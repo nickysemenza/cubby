@@ -1,10 +1,3 @@
-/**
- * The kernel's declarations (ADR 0029 section 3). Everything here is pure:
- * a domain module calls these at import type { WorkClass } from "@cubby/schemas/kernel/work-windows";
-import time, and the runtime reads the
- * resulting values. Nothing registers itself; `workflows/kernel-modules.ts`
- * lists every module explicitly.
- */
 import type { ActorContext } from "@cubby/schemas/context";
 import type { EdgeDefinition } from "@cubby/schemas/entity-definitions/edges";
 import type { MachineryCapability } from "@cubby/schemas/kernel/capability";
@@ -22,6 +15,13 @@ import type {
   KernelGap,
   KernelGapAction,
 } from "@cubby/schemas/kernel/stage";
+/**
+ * The kernel's declarations (ADR 0029 section 3). Everything here is pure:
+ * a domain module calls these at import time, and the runtime reads the
+ * resulting values. Nothing registers itself; `workflows/kernel-modules.ts`
+ * lists every module explicitly.
+ */
+import type { WorkClass } from "@cubby/schemas/kernel/work-windows";
 import type { ShortcodeType } from "@cubby/shared";
 import type { InferInsertModel, InferSelectModel } from "drizzle-orm";
 import { getTableName, sql, type SQL } from "drizzle-orm";
