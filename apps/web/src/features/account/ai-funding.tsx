@@ -155,13 +155,12 @@ export function AiFundingLine({ budget }: { budget: AiFundingStatus }) {
 
 /**
  * Background work spends credit and records refusals without touching this
- * query, so it refreshes on mount and focus and every minute while visible.
+ * query, so refresh when the member opens or returns to Settings.
  */
 export const aiFundingStatusQuery = () => ({
   ...aiFunding.status.queryOptions({}),
   refetchOnMount: true,
   refetchOnWindowFocus: true,
-  refetchInterval: 60_000,
 });
 
 /**
