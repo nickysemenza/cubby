@@ -1,5 +1,4 @@
 import { MEMBER_CANCELLED_AI_WORK } from "@cubby/schemas/ai-evaluation";
-import { systemActor } from "@cubby/schemas/context";
 import type { ActorContext } from "@cubby/schemas/context";
 import { runShortcode, type RunId } from "@cubby/schemas/identifiers";
 import {
@@ -13,6 +12,7 @@ import { grantPaid } from "~/server/ai/funding-wait";
 import type { Database } from "~/server/db";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers";
 import { ledgerParty, runStep, run as runTable } from "~/server/db/schema";
+import { workflowRunControlledBy } from "~/server/domains/run/repo/control-scope";
 import { reopenRunStep } from "~/server/domains/run/repo/run-step";
 import { runControlRefusal } from "~/server/domains/run/run-control-rules";
 import { createAppError } from "~/server/errors/app-error";
@@ -46,8 +46,11 @@ export async function controlWorkflowRun(
       shortcode: runTable.shortcode,
       status: runTable.status,
       failureCode: runTable.failureCode,
-      actorUserId: runTable.actorUserId,
-      memberUserId: ledgerParty.userId,
+      controlled: workflowRunControlledBy(
+        runTable.actorUserId,
+        ledgerParty.userId,
+        actor.userId,
+      ),
       attempt: sql<number>`coalesce((${runTable.progress}->>'attempt')::int, 0)`,
     })
     .from(runTable)
@@ -55,13 +58,7 @@ export async function controlWorkflowRun(
     .where(eq(runTable.shortcode, runShortcode.parse(input.runPublicId)))
     .limit(1);
   if (!row) throw createAppError("RUN_NOT_FOUND", "Run was not found");
-  if (
-    // Unattended work (AI refresh, nightly maintenance, routine Sweeps and
-    // their children) belongs to the household, so any member may control it.
-    row.actorUserId !== systemActor().userId &&
-    row.actorUserId !== actor.userId &&
-    row.memberUserId !== actor.userId
-  )
+  if (!row.controlled)
     throw new Error("Only the member this Run belongs to can control it");
   if (
     input.action === "pause" ||

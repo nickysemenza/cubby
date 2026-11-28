@@ -63,7 +63,7 @@ const usdaFood = (output: {
 export const MCP_TOOL_DESCRIPTIONS = {
   machinery_read: {
     description:
-      "Read record and field machinery: gaps, model Answers, Decisions and owed Asks.",
+      "Read the household work schedule, grouped backlog and next eligible targets, or inspect a record’s gaps, Answers, Decisions and owed Asks.",
   },
   machinery: {
     description:

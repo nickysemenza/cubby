@@ -1560,7 +1560,8 @@ surfaces (task-board trade badges, native journal rows) resolve the same field o
 
 `dashboardLocalCounts` owns the local navigation-count roster, including Spending Categories; the
 server count query and web navigation derive their keys from it. Each entry uses its entity's
-unfiltered list predicate. Missing responses stay absent; loaded zero counts stay visible.
+declared opening list predicate, preparing its derived dependencies before compiling SQL. Missing
+responses stay absent; loaded zero counts stay visible.
 
 ## Grouping, pivot and totals
 

@@ -28,7 +28,10 @@ type LocalCountEntity = keyof DashboardLocalCounts;
  * list opens on. Opening filters use column IDs; the shared compiler maps
  * those to request filter keys before validation.
  */
-const countWhere = (entity: LocalCountEntity): SQL | undefined => {
+const countWhere = async (
+  db: Database,
+  entity: LocalCountEntity,
+): Promise<SQL | undefined> => {
   const listEntity = listEntities.find((candidate) => candidate === entity);
   const scaffold = kernelScaffold(entity);
   if (!listEntity || !scaffold)
@@ -42,7 +45,7 @@ const countWhere = (entity: LocalCountEntity): SQL | undefined => {
       ),
     ),
   });
-  return scaffold.where(filters);
+  return scaffold.prepareWhere(db, filters);
 };
 
 type EntityCounts = Record<LocalCountEntity, number>;
@@ -51,8 +54,8 @@ const localCountEntities = dashboardLocalCounts.keyof().options;
 const entityCountsSchema = dashboardLocalCounts;
 
 /**
- * Live row count for every local browser list, as one round-trip of cheap scalar
- * `COUNT(*)` subqueries — NO list fetch and NO USDA enrichment. Driven by the
+ * Live row counts prepare each declared opening filter, then share one query
+ * of scalar `COUNT(*)` subqueries, without list fetches or USDA enrichment. Driven by the
  * shared dashboard local-count schema;
  * one query (not N) because N parallel counts overran the per-request pool
  * (max 5). The homepage still reads only `countableEntities` from this result.
@@ -60,7 +63,11 @@ const entityCountsSchema = dashboardLocalCounts;
  */
 export const getEntityCounts = async (db: Database): Promise<EntityCounts> => {
   const whereByEntity = new Map(
-    localCountEntities.map((entity) => [entity, countWhere(entity)] as const),
+    await Promise.all(
+      localCountEntities.map(
+        async (entity) => [entity, await countWhere(db, entity)] as const,
+      ),
+    ),
   );
 
   const countCol = (entity: LocalCountEntity): SQL => {

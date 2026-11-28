@@ -51,6 +51,8 @@ export const AppErrors = {
   CLIENT_UPDATE_REQUIRED: "UPGRADE_REQUIRED",
   // A cookie-authenticated request that can act arrived from another origin.
   FOREIGN_ORIGIN: "FORBIDDEN",
+  HOUSEHOLD_MEMBER_REQUIRED: "FORBIDDEN",
+  WORK_SCHEDULE_CONFLICT: "CONFLICT",
 
   // Operation dispatch: the id is unregistered or not exposed to the caller's
   // surface, its kind is not callable here, or the request was not a POST.

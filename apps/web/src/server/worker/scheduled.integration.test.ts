@@ -1,4 +1,8 @@
-import { upcomingWorkWindows } from "@cubby/schemas/kernel/work-windows";
+import {
+  WORK_WINDOW_SCHEDULE,
+  upcomingWorkWindows,
+  resolveWorkWindows,
+} from "@cubby/schemas/kernel/work-windows";
 import {
   backgroundTaskMessageSchema,
   type BackgroundTaskMessageInput,
@@ -39,7 +43,7 @@ const MORNING = upcoming
   .find((window) => window.opens.includes("maintenance.daily"))!
   .start.getTime();
 
-/** Deliver the hourly cron for `scheduledTime`, `lateMs` after it fires. */
+/** Deliver the minute cron for `scheduledTime`, `lateMs` after it fires. */
 const tick = (
   scheduledTime: number,
   options: {
@@ -52,8 +56,22 @@ const tick = (
   vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
   vi.setSystemTime(scheduledTime + (options.lateMs ?? 1_000));
   return handleScheduledInvocation(
-    { scheduledTime, cron: CRON_SCHEDULES.hourly },
+    { scheduledTime, cron: CRON_SCHEDULES.workWindows },
     fromPartial<Env>({
+      DB_FRESHNESS: {
+        getByName: () => ({
+          acknowledgeOpening: async () => {},
+          scheduledOpening: async (tick: number) => {
+            const window = resolveWorkWindows(new Date(tick)).current;
+            return window && Date.now() < window.admitUntil.getTime()
+              ? {
+                  window,
+                  schedule: { version: 1, windows: WORK_WINDOW_SCHEDULE },
+                }
+              : null;
+          },
+        }),
+      },
       HYPERDRIVE_BACKGROUND: {
         connectionString: options.connectionString ?? ctx.databaseUrl,
       },
@@ -62,7 +80,7 @@ const tick = (
     }),
   );
 };
-const tickHourly = () => tick(EVENING);
+const tickEvening = () => tick(EVENING);
 
 const requestPurchaseDiscovery = () =>
   publishBackgroundTasks(
@@ -174,7 +192,7 @@ it("recovers committed work whose wake was dropped at the next window opening", 
   expect(
     await readPasses(ctx.db, { name: "purchase.mailbox-discovery" }),
   ).toHaveLength(1);
-  await tickHourly();
+  await tickEvening();
   await expect(
     getDb(ctx.db).execute(
       sql`SELECT "doneAt" FROM "Pass" WHERE name = 'purchase.discovery'`,
@@ -183,7 +201,7 @@ it("recovers committed work whose wake was dropped at the next window opening", 
   ).resolves.toMatchObject([{ doneAt: expect.any(String) }]);
 });
 
-it("leaves spent discovery parked through the hourly tick and maintenance until Work retries it", async () => {
+it("leaves spent discovery parked through the evening opening and maintenance until Work retries it", async () => {
   const spent = { attempts: 3, maxAttempts: 3, lastError: "Synthetic failure" };
   const cursor = { censusStartedAt: "2026-01-15T13:00:00.000" };
   await seedPass(ctx.db, {
@@ -198,7 +216,7 @@ it("leaves spent discovery parked through the hourly tick and maintenance until 
     ...spent,
   });
 
-  await tickHourly();
+  await tickEvening();
   await requestPurchaseDiscovery();
   const parked = await readPasses(ctx.db, { name: "purchase.discovery" });
   expect(parked).toMatchObject([{ ...spent, doneAt: null }]);

@@ -5,6 +5,7 @@ import {
 } from "@cubby/schemas/execution";
 import type { RunId } from "@cubby/schemas/identifiers";
 import { askState } from "@cubby/schemas/kernel/machinery";
+import type { WorkWindow } from "@cubby/schemas/kernel/work-windows";
 import { runStatus } from "@cubby/schemas/run-fields";
 import { inArray, sql, type SQL } from "drizzle-orm";
 
@@ -14,6 +15,7 @@ import { textArrayParam } from "~/server/db/helpers/array-param";
 import { outer, related } from "~/server/db/helpers/related";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { run } from "~/server/db/retained-tables";
+import { admittingWorkWindow } from "~/server/kernel/work-window";
 
 import {
   readRunPasses,
@@ -31,10 +33,13 @@ import {
   settledAiRunPredicate,
 } from "./work-attention";
 const STALL_MS = 15 * 60_000;
-export function runStalledSql(now = new Date()): SQL<boolean> {
+export function runStalledSql(
+  window: WorkWindow | null,
+  now = new Date(),
+): SQL<boolean> {
   const id = outer(run.id);
   return sql<boolean>`(NOT ${runPassWorking(id)} AND (
-    ${runPassStalled(id, now, STALL_MS)} OR EXISTS (
+    ${runPassStalled(id, now, STALL_MS, window)} OR EXISTS (
       SELECT 1 FROM "Ask" a JOIN "AskScope" s ON s."askId" = a.id
       WHERE s."runId" = ${id} AND s."cancelledAt" IS NULL AND a."cancelledAt" IS NULL
         AND (a.state = ${askState.enum.unknown} OR a.state = ${askState.enum.queued} AND a.attempts >= a."maxAttempts")
@@ -63,7 +68,7 @@ export async function readRunRollups(
         funding: sql<
           string | null
         >`to_char((${fundingWaitUntilSql(sql`${run.id}`)}), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
-        stalled: runStalledSql(now),
+        stalled: runStalledSql(await admittingWorkWindow(now), now),
       })
       .from(run)
       .where(inArray(run.id, [...ids])),
@@ -113,7 +118,7 @@ export async function readRunRollups(
 }
 
 /** Member stops and retirement stay in history; successors take over stopped work. */
-export function runNeedsAttentionSql(): SQL<boolean> {
+export function runNeedsAttentionSql(window: WorkWindow | null): SQL<boolean> {
   // `IS NOT NULL` lets the planner read the few successor rows through
   // `Run_predecessorRunId_idx`; without it a list-wide OR hashes every live Run.
   const successor = related(
@@ -123,5 +128,5 @@ export function runNeedsAttentionSql(): SQL<boolean> {
   ).exists();
   return sql<boolean>`(NOT ${memberStoppedRunPredicate(sql`${run.failureCode}`)} AND NOT ${retiredRunPredicate(sql`${run.retiredAt}`)}
     AND NOT ${queuedMailDiscoveryPredicate({ id: outer(run.id), purpose: sql`${run.purpose}`, status: sql`${run.status}`, failureCode: sql`${run.failureCode}`, progress: sql`${run.progress}` })}
-    AND (${runStalledSql()} OR (${run.status} IN (${runStatus.enum.paused},${runStatus.enum.paused_auth},${runStatus.enum.needs_review},${runStatus.enum.failed},${runStatus.enum.dispatch_failed}) AND NOT ${successor} AND NOT ${historicalRoutineRunPredicate({ id: outer(run.id), purpose: sql`${run.purpose}`, status: sql`${run.status}`, trigger: sql`${run.trigger}`, endedAt: sql`${run.endedAt}`, failureCode: sql`${run.failureCode}` })} AND NOT ${settledAiRunPredicate({ id: outer(run.id), purpose: sql`${run.purpose}`, status: sql`${run.status}`, failureCode: sql`${run.failureCode}` })})))`;
+    AND (${runStalledSql(window)} OR (${run.status} IN (${runStatus.enum.paused},${runStatus.enum.paused_auth},${runStatus.enum.needs_review},${runStatus.enum.failed},${runStatus.enum.dispatch_failed}) AND NOT ${successor} AND NOT ${historicalRoutineRunPredicate({ id: outer(run.id), purpose: sql`${run.purpose}`, status: sql`${run.status}`, trigger: sql`${run.trigger}`, endedAt: sql`${run.endedAt}`, failureCode: sql`${run.failureCode}` })} AND NOT ${settledAiRunPredicate({ id: outer(run.id), purpose: sql`${run.purpose}`, status: sql`${run.status}`, failureCode: sql`${run.failureCode}` })})))`;
 }

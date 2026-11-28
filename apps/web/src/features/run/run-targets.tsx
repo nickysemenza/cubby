@@ -21,7 +21,7 @@ import { RecordPillHost } from "~/ui/records/record-pill";
 import { StateBadge } from "~/ui/records/state-badge";
 import { StatusText } from "~/ui/text/status-text";
 
-import { runPollInterval } from "./run-polling";
+import { useRunPolling } from "./run-polling";
 import {
   RUN_TARGET_STATE_LABEL,
   RUN_TARGET_STATE_STAGE,
@@ -313,6 +313,7 @@ export function RunTargetsTable({ rows }: { rows: readonly RunTarget[] }) {
 }
 
 export function RunTargets({ record }: { record: RunOut }) {
+  const { runPollInterval } = useRunPolling();
   const query = useQuery({
     ...runOperations.work.queryOptions({ runId: record.id }),
     refetchInterval: (current) => runPollInterval(current.state.data, 3_000),

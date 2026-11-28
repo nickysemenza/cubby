@@ -3,6 +3,13 @@ import type {
   WebSocket as CfWebSocket,
 } from "@cloudflare/workers-types";
 import {
+  editWorkScheduleSchema,
+  resolveWorkWindows,
+  WORK_WINDOW_SCHEDULE,
+  type WorkSchedule,
+  type EditWorkSchedule,
+} from "@cubby/schemas/kernel/work-windows";
+import {
   BACKGROUND_TASK_MESSAGE_VERSION,
   type BackgroundTaskMessageInput,
 } from "@cubby/schemas/queue-messages";
@@ -11,13 +18,14 @@ import { DurableObject } from "cloudflare:workers";
 import { z } from "zod";
 
 import { doorbellRing, type DatabaseChanges } from "~/lib/doorbell";
+import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import {
   acceptDoorbell,
   refuseDoorbellMessage,
   ringDoorbell,
 } from "~/server/lib/doorbell-socket";
 
-import type { DatabaseFreshnessRpc } from "./rpc";
+import type { DatabaseFreshnessRpc, ScheduleEditResult } from "./rpc";
 
 const RECOVERY_TOKEN_PREFIX = "wake-recovery:token:";
 const RECOVERY_DUE_PREFIX = "wake-recovery:due:";
@@ -25,6 +33,8 @@ const RECOVERY_GRACE_MS = 60_000;
 const RECOVERY_MAX_BACKOFF_MS = 5 * 60_000;
 const RECOVERY_BATCH_SIZE = 50;
 const log = createLogger("wake-recovery");
+
+type StoredSchedule = WorkSchedule & { acknowledged?: string[] };
 
 type RecoveryWake = Parameters<DatabaseFreshnessRpc["armWakeRecovery"]>[0] & {
   nextAttemptAt: number;
@@ -39,6 +49,83 @@ export class DatabaseFreshnessDurableObject
   extends DurableObject<Env>
   implements DatabaseFreshnessRpc
 {
+  private async storedSchedule(): Promise<StoredSchedule> {
+    return (
+      (await this.ctx.storage.get<StoredSchedule>("work-schedule")) ?? {
+        version: 1,
+        windows: WORK_WINDOW_SCHEDULE,
+      }
+    );
+  }
+
+  async readWorkSchedule(): Promise<WorkSchedule> {
+    const { version, windows } = await this.storedSchedule();
+    return { version, windows };
+  }
+
+  async scheduledOpening(
+    tick: number,
+  ): ReturnType<DatabaseFreshnessRpc["scheduledOpening"]> {
+    const { version, windows, acknowledged } = await this.storedSchedule();
+    const window = resolveWorkWindows(new Date(tick), windows).current;
+    const now = Date.now();
+    if (
+      !window ||
+      now < window.start.getTime() ||
+      now >= window.admitUntil.getTime() ||
+      acknowledged?.includes(window.occurrence)
+    )
+      return null;
+    return { window, schedule: { version, windows } };
+  }
+
+  async acknowledgeOpening(occurrence: string, version: number): Promise<void> {
+    // PG owns the idempotent effects. The receipt suppresses subsequent ticks
+    // only after all opening jobs succeeded, even across edits and eviction.
+    await this.ctx.storage.transaction(async (storage) => {
+      const current = (await storage.get<StoredSchedule>("work-schedule")) ?? {
+        version: 1,
+        windows: WORK_WINDOW_SCHEDULE,
+      };
+      if (current.version !== version) return;
+      const recent = shiftPlainDate(householdLocalDate(new Date()), -2);
+      const acknowledged = new Set(
+        current.acknowledged?.filter((key) => key >= recent),
+      );
+      acknowledged.add(occurrence);
+      await storage.put("work-schedule", {
+        ...current,
+        acknowledged: [...acknowledged],
+      });
+    });
+  }
+
+  async editWorkSchedule(input: EditWorkSchedule): Promise<ScheduleEditResult> {
+    const { expectedVersion, windows } = editWorkScheduleSchema.parse(input);
+    return this.ctx.storage.transaction(async (storage) => {
+      const current = (await storage.get<StoredSchedule>("work-schedule")) ?? {
+        version: 1,
+        windows: WORK_WINDOW_SCHEDULE,
+      };
+      if (expectedVersion !== current.version) return { kind: "conflict" };
+      const saved = { version: current.version + 1, windows };
+      const now = new Date();
+      const before = resolveWorkWindows(now, current.windows).current;
+      const after = resolveWorkWindows(now, windows).current;
+      // Extending a closed occurrence admits parked work again. The kernel
+      // drains it, while PG's occurrence key keeps its original Pass starts.
+      const reopened =
+        after &&
+        now < after.admitUntil &&
+        (before?.occurrence !== after.occurrence || now >= before.admitUntil);
+      const acknowledged = reopened
+        ? current.acknowledged?.filter((k) => k !== after.occurrence)
+        : current.acknowledged;
+      await storage.put("work-schedule", { ...saved, acknowledged });
+      return { kind: "saved", schedule: saved };
+    });
+  }
+
   async fetch(request: Request): Promise<Response> {
     return acceptDoorbell(this.ctx, request);
   }

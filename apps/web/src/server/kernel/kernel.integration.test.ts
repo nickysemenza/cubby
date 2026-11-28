@@ -193,7 +193,7 @@ describe("evidence-facts kernel", () => {
     expect(
       (
         await q.execute<{ later: boolean }>(
-          sql`SELECT ${nextWakeSql(kernel.registry)} > now() AS later`,
+          sql`SELECT ${await nextWakeSql(kernel.registry)} > now() AS later`,
         )
       ).rows,
     ).toEqual([{ later: true }]);
@@ -251,7 +251,7 @@ describe("evidence-facts kernel", () => {
     const next = async () =>
       (
         await q.execute<{ at: Date | null }>(
-          sql`SELECT ${nextWakeSql(kernel.registry, { window: null })} AS at`,
+          sql`SELECT ${await nextWakeSql(kernel.registry, { window: null })} AS at`,
         )
       ).rows[0]?.at;
     expect(await next()).toBeNull();
@@ -281,7 +281,7 @@ describe("evidence-facts kernel", () => {
     });
     expect(await next()).toBeNull();
 
-    const open = admittingWorkWindow()!;
+    const open = (await admittingWorkWindow())!;
     const windowEnd = new Date(Date.now() + 45_000);
     const window = {
       ...open,
@@ -292,8 +292,8 @@ describe("evidence-facts kernel", () => {
       immediate: Date | null;
       routine: Date | null;
     }>(sql`
-      SELECT ${nextWakeSql(kernel.registry, { window, only: "immediate" })} AS immediate,
-        ${nextWakeSql(kernel.registry, { window, only: "routine" })} AS routine`);
+      SELECT ${await nextWakeSql(kernel.registry, { window, only: "immediate" })} AS immediate,
+        ${await nextWakeSql(kernel.registry, { window, only: "routine" })} AS routine`);
     expect(slots.rows[0]?.immediate).toBeNull();
     expect(slots.rows[0]?.routine).not.toBeNull();
     const routine = await claimScopeBatch(
@@ -337,7 +337,7 @@ describe("evidence-facts kernel", () => {
     expect(
       (
         await q.execute<{ at: null }>(
-          sql`SELECT ${nextWakeSql(kernel.registry)} AS at`,
+          sql`SELECT ${await nextWakeSql(kernel.registry)} AS at`,
         )
       ).rows,
     ).toEqual([{ at: null }]);
@@ -2907,7 +2907,7 @@ describe("evidence-facts kernel", () => {
     await q.execute(sql`UPDATE "Ask" SET "availableAt" = now()`);
     const [wake] = (
       await q.execute<{ later: boolean }>(
-        sql`SELECT ${nextWakeSql(kernel.registry)} > now() + interval '50 minutes' AS later`,
+        sql`SELECT ${await nextWakeSql(kernel.registry)} > now() + interval '50 minutes' AS later`,
       )
     ).rows;
     expect(wake?.later).toBe(true);

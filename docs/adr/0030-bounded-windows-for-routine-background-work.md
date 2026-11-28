@@ -12,8 +12,11 @@ deliveries can run outside a window. A first-request cold start is acceptable.
 
 ## Scheduling and recovery
 
-Run routine Mail discovery for new messages at 7 a.m. and 7 p.m. Pacific. The
-morning window also starts daily maintenance. Historical discovery and other
+Members edit the household’s Pacific-time windows on Background Work. The
+defaults open Mail discovery at 7 a.m. and 7 p.m.; the morning opening also
+starts daily maintenance. The household Durable Object owns the saved schedule.
+An edit names the version the member saw so concurrent edits cannot overwrite
+one another. Historical discovery and other
 routine work drain while an eligible window has capacity. Start with two
 40-minute windows. Add backfill windows or adjust their duration when measured
 throughput and spend support it. A window may finish early

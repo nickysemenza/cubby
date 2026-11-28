@@ -377,9 +377,10 @@ export async function claimScopeBatch(
   kinds: readonly Reconciler[],
   limit: number,
   only?: readonly { kind: string; key: string }[],
-  window: WorkWindow | null = admittingWorkWindow(),
+  window?: WorkWindow | null,
 ): Promise<ClaimedScope[]> {
   if (!kinds.length) return [];
+  if (window === undefined) window = only ? null : await admittingWorkWindow();
   const token = crypto.randomUUID();
   const order = sql.join(
     kinds.map(
@@ -630,8 +631,9 @@ export async function claimAsks(
   db: Database,
   kinds: readonly AskKind[],
   limit: number,
-  window: WorkWindow | null = admittingWorkWindow(),
+  window?: WorkWindow | null,
 ): Promise<ClaimedAsk[]> {
+  if (window === undefined) window = await admittingWorkWindow();
   const groups = new Map<
     string,
     { features: string[]; limit: ClaimLimit | undefined }
@@ -799,8 +801,9 @@ const askEligibleAt = (a: SQL, window: WorkWindow | null): SQL =>
 export async function claimPass(
   db: Database,
   passes: readonly Pass[],
-  window: WorkWindow | null = admittingWorkWindow(),
+  window?: WorkWindow | null,
 ): Promise<ClaimedPass | null> {
+  if (window === undefined) window = await admittingWorkWindow();
   const candidates = await repositoryQueries(db).execute<{
     name: string;
   }>(sql`SELECT name FROM (SELECT name,
@@ -817,7 +820,7 @@ export async function claimPass(
     const claimed = await claimPassGroup(db, pass, window);
     if (claimed) {
       const recovery = claimed.routine
-        ? routineWakeAt(claimed.recoveryAt)
+        ? await routineWakeAt(claimed.recoveryAt)
         : claimed.recoveryAt;
       if (recovery)
         await wakeClaimRecovery(recovery, db, {
@@ -914,16 +917,16 @@ async function claimPassGroup(
  * claim uses. A closed window offers no routine wake.
  * Scalar SQL, also the drain's `next`.
  */
-export const nextWakeSql = (
+export const nextWakeSql = async (
   registry: KernelRegistry,
   options: {
     window?: WorkWindow | null;
     /** Only this class's work, for that class's wake slot. */
     only?: WorkClass;
   } = {},
-): SQL => {
+): Promise<SQL> => {
   const window =
-    options.window === undefined ? admittingWorkWindow() : options.window;
+    options.window === undefined ? await admittingWorkWindow() : options.window;
   if (options.only === "routine" && !window) return sql`NULL::timestamp`;
   const passes = [...registry.passes.values()];
   const ofClass = (routine: SQL) =>

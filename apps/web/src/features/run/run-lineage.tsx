@@ -12,10 +12,11 @@ import { Row } from "~/ui/layout";
 import { EnumPill } from "~/ui/text/enum-pill";
 
 import { runHasAgent, useAgentReviewSync } from "./agent-observation";
-import { runPollInterval } from "./run-polling";
+import { useRunPolling } from "./run-polling";
 
 /** Shared live Run read for detail slots and pointers to continued work. */
 export function useRun(runId: RunOut["id"]) {
+  const { runPollInterval } = useRunPolling();
   const [agentLive, setAgentLive] = useState(false);
   const query = useQuery({
     ...runOperations.work.queryOptions({ runId }),

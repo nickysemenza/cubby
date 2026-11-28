@@ -17,7 +17,7 @@ export const QUEUE_NAMES = {
 };
 
 export const CRON_SCHEDULES = {
-  hourly: identityKey(identity.crons.hourly),
+  workWindows: identityKey(identity.crons.workWindows),
 };
 
 export function localQueueNames(devId: string) {

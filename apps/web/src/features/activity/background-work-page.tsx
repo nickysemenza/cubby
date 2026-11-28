@@ -1,6 +1,7 @@
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import type { BackgroundWork } from "@cubby/schemas/kernel/background-work";
-import { useQuery } from "@tanstack/react-query";
+import { editWorkScheduleSchema } from "@cubby/schemas/kernel/work-windows";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 
@@ -10,6 +11,7 @@ import { machinery } from "~/integrations/tanstack-query/generated/domains/machi
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { useDisplayNow } from "~/ui/hooks/use-display-now";
 import { Button } from "~/ui/primitives/button";
+import { Input } from "~/ui/primitives/input";
 
 const PAGE_SIZE = 50;
 const STATES = ["active", "eligible", "waiting"] as const;
@@ -25,51 +27,368 @@ const time = new Intl.DateTimeFormat(undefined, {
 });
 const at = (value: string) => time.format(new Date(value));
 
-function WorkItem({ item }: { item: BackgroundWork["items"][number] }) {
+type WorkRecord = NonNullable<BackgroundWork["items"][number]["record"]>;
+function Target({ record }: { record: WorkRecord }) {
   return (
-    <li className="grid gap-1 border-t border-border py-2 md:grid-cols-[minmax(10rem,1fr)_minmax(12rem,2fr)_minmax(8rem,1fr)] md:gap-4">
-      <div className="min-w-0 font-medium">{item.label}</div>
-      <div className="min-w-0">
-        <p>{item.reason}</p>
-        {item.state !== "active" && item.eligibleAt ? (
-          <p className="text-xs text-muted-foreground">
-            Eligible {at(item.eligibleAt)} Pacific
-          </p>
-        ) : null}
+    <EntityRefLink
+      {...record}
+      name={`${entityRoster[record.entity].singular} ${record.id}`}
+    />
+  );
+}
+
+function GroupItems({
+  groupKey,
+  onRun,
+  running,
+}: {
+  groupKey: string;
+  onRun: (id: string) => void;
+  running: boolean;
+}) {
+  const [offset, setOffset] = useState(0);
+  const query = useQuery({
+    ...machinery.backgroundWork.queryOptions({
+      groupKey,
+      limit: PAGE_SIZE,
+      offset,
+    }),
+    staleTime: Infinity,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+  if (query.isError)
+    return (
+      <ErrorDisplay
+        title="work items"
+        error={query.error}
+        onRetry={() => void query.refetch()}
+      />
+    );
+  if (!query.data) return <output>Reading work items…</output>;
+  return (
+    <div className="mt-3">
+      <ul>
+        {query.data.items.map((item) => (
+          <li
+            key={item.id}
+            className="flex flex-wrap items-center justify-between gap-3 border-t border-border py-2"
+          >
+            <div>
+              <p>
+                <span className="font-medium">{STATE_LABELS[item.state]}</span>{" "}
+                · {item.reason}
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {item.record ? <Target record={item.record} /> : null}
+                {item.run ? <Target record={item.run} /> : null}
+                {!item.record && !item.run ? (
+                  <span className="text-muted-foreground">
+                    Target selected when work starts
+                  </span>
+                ) : null}
+              </div>
+              {item.eligibleAt ? (
+                <p className="text-xs text-muted-foreground">
+                  Earliest opportunity {at(item.eligibleAt)} Pacific
+                </p>
+              ) : null}
+            </div>
+            {item.canRunNow ? (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={running}
+                onClick={() => onRun(item.id)}
+              >
+                Run now
+              </Button>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs text-muted-foreground">
+          {query.data.count
+            ? `${offset + 1}–${offset + query.data.items.length} of ${query.data.count}`
+            : "No remaining items"}
+        </span>
+        <div className="flex gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={offset === 0 || query.isFetching}
+            onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
+          >
+            Previous
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={
+              offset + PAGE_SIZE >= query.data.count || query.isFetching
+            }
+            onClick={() => setOffset(offset + PAGE_SIZE)}
+          >
+            Next
+          </Button>
+        </div>
       </div>
-      <div className="flex min-w-0 flex-wrap items-start gap-2">
-        {item.record ? (
-          <EntityRefLink
-            {...item.record}
-            name={`${entityRoster[item.record.entity].singular} ${item.record.id}`}
-          />
-        ) : null}
-        {item.run ? (
-          <EntityRefLink
-            {...item.run}
-            name={`${entityRoster[item.run.entity].singular} ${item.run.id}`}
-          />
-        ) : null}
-        {!item.record && !item.run ? (
-          <span className="text-muted-foreground">
-            Targets determined during work
-          </span>
-        ) : null}
+    </div>
+  );
+}
+
+function ScheduleEditor({
+  schedule,
+  onSaved,
+  onReload,
+}: {
+  schedule: BackgroundWork["schedule"];
+  onSaved: () => void;
+  onReload: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const [draftVersion, setDraftVersion] = useState(schedule.version);
+  const staleDraft = draftVersion !== schedule.version;
+  const [windows, setWindows] = useState(
+    schedule.windows.map((window) => ({
+      ...window,
+      editorId: crypto.randomUUID(),
+    })),
+  );
+  const [validationError, setValidationError] = useState<Error | null>(null);
+  const save = useMutation(
+    machinery.updateWorkSchedule.mutationOptions({
+      onError: onReload,
+      onSuccess: (saved) => {
+        queryClient.setQueryData(machinery.workSchedule.queryKey({}), saved);
+        onSaved();
+      },
+    }),
+  );
+  return (
+    <form
+      className="mt-3 flex flex-col gap-3"
+      onSubmit={(event) => {
+        event.preventDefault();
+        const parsed = editWorkScheduleSchema.safeParse({
+          expectedVersion: draftVersion,
+          windows: windows.map(({ editorId: _editorId, ...window }) => window),
+        });
+        setValidationError(parsed.success ? null : parsed.error);
+        if (parsed.success && !staleDraft) save.mutate(parsed.data);
+      }}
+    >
+      <p className="text-xs text-muted-foreground">
+        Daily windows use Pacific time, including daylight saving time. Daily
+        maintenance includes scheduled upkeep and backfill.
+      </p>
+      {windows.map((window, index) => (
+        <div key={window.editorId} className="flex flex-wrap items-end gap-3">
+          <label
+            htmlFor={`window-time-${window.editorId}`}
+            className="flex flex-col gap-1"
+          >
+            Start time
+            <Input
+              id={`window-time-${window.editorId}`}
+              type="time"
+              required
+              value={`${String(window.startHour).padStart(2, "0")}:${String(window.startMinute).padStart(2, "0")}`}
+              onChange={(event) => {
+                const [startHour, startMinute] = event.target.value
+                  .split(":")
+                  .map(Number);
+                if (startHour !== undefined && startMinute !== undefined)
+                  setWindows(
+                    windows.map((entry, position) =>
+                      position === index
+                        ? { ...entry, startHour, startMinute }
+                        : entry,
+                    ),
+                  );
+              }}
+            />
+          </label>
+          <label
+            htmlFor={`window-duration-${window.editorId}`}
+            className="flex w-28 flex-col gap-1"
+          >
+            Minutes
+            <Input
+              id={`window-duration-${window.editorId}`}
+              type="number"
+              min={2}
+              max={1440}
+              required
+              value={window.durationMinutes}
+              onChange={(event) =>
+                setWindows(
+                  windows.map((entry, position) =>
+                    position === index
+                      ? {
+                          ...entry,
+                          durationMinutes: event.target.valueAsNumber,
+                        }
+                      : entry,
+                  ),
+                )
+              }
+            />
+          </label>
+          <label className="flex min-h-11 items-center gap-2">
+            <input
+              type="checkbox"
+              checked={window.opens.includes("maintenance.daily")}
+              onChange={(event) =>
+                setWindows(
+                  windows.map((entry, position) =>
+                    position === index
+                      ? {
+                          ...entry,
+                          opens: event.target.checked
+                            ? [...entry.opens, "maintenance.daily"]
+                            : entry.opens.filter(
+                                (value) => value !== "maintenance.daily",
+                              ),
+                        }
+                      : entry,
+                  ),
+                )
+              }
+            />
+            Daily maintenance
+          </label>
+          <label className="flex min-h-11 items-center gap-2">
+            <input
+              type="checkbox"
+              checked={window.opens.includes("mail.new")}
+              onChange={(event) =>
+                setWindows(
+                  windows.map((entry, position) =>
+                    position === index
+                      ? {
+                          ...entry,
+                          opens: event.target.checked
+                            ? [...entry.opens, "mail.new"]
+                            : entry.opens.filter(
+                                (value) => value !== "mail.new",
+                              ),
+                        }
+                      : entry,
+                  ),
+                )
+              }
+            />
+            Check new mail
+          </label>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={windows.length === 1}
+            onClick={() =>
+              setWindows(windows.filter((_, position) => position !== index))
+            }
+          >
+            Remove window
+          </Button>
+        </div>
+      ))}
+      <div>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={windows.length >= 48}
+          onClick={() =>
+            setWindows([
+              ...windows,
+              {
+                editorId: crypto.randomUUID(),
+                startHour: 12,
+                startMinute: 0,
+                durationMinutes: 30,
+                opens: ["mail.new"],
+              },
+            ])
+          }
+        >
+          Add window
+        </Button>
       </div>
-    </li>
+      {validationError ? (
+        <ErrorDisplay title="schedule" error={validationError} />
+      ) : null}
+      {save.isError ? (
+        <ErrorDisplay
+          title="saving schedule"
+          error={save.error}
+          onRetry={onReload}
+        />
+      ) : null}
+      {staleDraft ? (
+        <div className="flex flex-wrap items-center gap-3">
+          <output>
+            <span>
+              Another member saved a newer schedule. Your draft is preserved.
+              Load the saved settings before editing again.
+            </span>
+          </output>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setWindows(
+                schedule.windows.map((window) => ({
+                  ...window,
+                  editorId: crypto.randomUUID(),
+                })),
+              );
+              setDraftVersion(schedule.version);
+              setValidationError(null);
+              save.reset();
+            }}
+          >
+            Load saved settings
+          </Button>
+        </div>
+      ) : null}
+      <div>
+        <Button type="submit" size="sm" disabled={save.isPending || staleDraft}>
+          {save.isPending ? "Saving…" : "Save schedule"}
+        </Button>
+      </div>
+    </form>
   );
 }
 
 export function BackgroundWorkPage() {
-  const [offset, setOffset] = useState(0);
+  const [expandedGroups, setExpandedGroups] = useState<string[]>([]);
+  const [editingSchedule, setEditingSchedule] = useState(false);
   const query = useQuery({
-    ...machinery.backgroundWork.queryOptions({ limit: PAGE_SIZE, offset }),
+    ...machinery.backgroundWork.queryOptions({ limit: PAGE_SIZE }),
     staleTime: Infinity,
     refetchInterval: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     refetchOnMount: "always",
   });
+  const [runResult, setRunResult] = useState<string | null>(null);
+  const run = useMutation(
+    machinery.runNow.mutationOptions({
+      onSuccess: (result) => {
+        setRunResult(
+          result.started
+            ? "Selected work started."
+            : "Work changed before it could start. The overview has been refreshed.",
+        );
+        void query.refetch();
+      },
+    }),
+  );
   const now = useDisplayNow();
   const data = query.data;
   const nextMinutes =
@@ -124,13 +443,33 @@ export function BackgroundWorkPage() {
               aria-labelledby="background-schedule"
               className="border-b border-border pb-4"
             >
-              <h2 id="background-schedule" className="text-lg font-semibold">
-                Schedule
-              </h2>
+              <div className="flex items-center justify-between gap-3">
+                <h2 id="background-schedule" className="text-lg font-semibold">
+                  Schedule
+                </h2>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setEditingSchedule(!editingSchedule)}
+                >
+                  {editingSchedule ? "Cancel editing" : "Edit schedule"}
+                </Button>
+              </div>
+              {editingSchedule ? (
+                <ScheduleEditor
+                  schedule={data.schedule}
+                  onReload={() => void query.refetch()}
+                  onSaved={() => {
+                    setEditingSchedule(false);
+                    void query.refetch();
+                  }}
+                />
+              ) : null}
               <ul className="mt-1 flex flex-wrap gap-x-6 gap-y-1">
                 {data.schedule.windows.map((window) => (
-                  <li key={window.startHour}>
-                    {window.startHour % 12 || 12}{" "}
+                  <li key={`${window.startHour}:${window.startMinute}`}>
+                    {window.startHour % 12 || 12}:
+                    {String(window.startMinute).padStart(2, "0")}{" "}
                     {window.startHour < 12 ? "a.m." : "p.m."} Pacific ·{" "}
                     {window.durationMinutes} minutes
                     {window.opens.includes("maintenance.daily")
@@ -147,7 +486,9 @@ export function BackgroundWorkPage() {
               {nextMinutes !== null ? (
                 <p className="mt-1 text-xs text-muted-foreground">
                   Next eligibility change{" "}
-                  {nextMinutes === 0 ? "now" : `in ${nextMinutes} min`}
+                  {nextMinutes === 0
+                    ? "now"
+                    : `in ${Math.floor(nextMinutes / 60) ? `${Math.floor(nextMinutes / 60)} hr ` : ""}${nextMinutes % 60} min`}
                 </p>
               ) : null}
               <p className="mt-1 text-xs text-muted-foreground">
@@ -155,55 +496,145 @@ export function BackgroundWorkPage() {
                 Eligibility gives the earliest opportunity to start.
               </p>
             </section>
+            {runResult ? <output>{runResult}</output> : null}
+            {run.isError ? (
+              <ErrorDisplay
+                title="starting work"
+                error={run.error}
+                onRetry={() => void query.refetch()}
+              />
+            ) : null}
             {data.count === 0 ? (
               <p>No background work is pending.</p>
             ) : (
-              STATES.map((state) => {
-                const items = data.items.filter((item) => item.state === state);
-                return items.length ? (
-                  <section key={state} aria-labelledby={`background-${state}`}>
-                    <h2
-                      id={`background-${state}`}
-                      className="mb-2 text-lg font-semibold"
+              <>
+                <p className="text-muted-foreground">
+                  {data.count.toLocaleString()} pending items · Showing all work
+                  groups
+                </p>
+                {STATES.map((state) => {
+                  const groups = data.groups.filter(
+                    (group) => group.state === state,
+                  );
+                  const count = groups.reduce(
+                    (total, group) => total + group.count,
+                    0,
+                  );
+                  return groups.length ? (
+                    <section
+                      key={state}
+                      aria-labelledby={`background-${state}`}
                     >
-                      {STATE_LABELS[state]}
-                    </h2>
-                    <ul>
-                      {items.map((item) => (
-                        <WorkItem key={item.id} item={item} />
-                      ))}
-                    </ul>
-                  </section>
-                ) : null;
-              })
+                      <h2
+                        id={`background-${state}`}
+                        className="mb-2 text-lg font-semibold"
+                      >
+                        {STATE_LABELS[state]}{" "}
+                        <span className="text-sm font-normal text-muted-foreground tabular-nums">
+                          {count.toLocaleString()}
+                        </span>
+                      </h2>
+                      <ul>
+                        {groups.map((group) => (
+                          <li
+                            key={group.id}
+                            className="grid gap-2 border-t border-border py-3 md:grid-cols-[minmax(10rem,1fr)_minmax(12rem,2fr)_minmax(10rem,1fr)] md:gap-4"
+                          >
+                            <div>
+                              <p className="font-medium">{group.label}</p>
+                              <p className="text-xs text-muted-foreground tabular-nums">
+                                {group.count.toLocaleString()} items
+                                {group.canRunNowCount
+                                  ? ` · ${group.canRunNowCount.toLocaleString()} can run now`
+                                  : ""}
+                              </p>
+                            </div>
+                            <div>
+                              <p>{group.reason}</p>
+                              <Link
+                                to="/activity"
+                                className="text-xs text-link hover:underline"
+                              >
+                                Open Work diagnostics
+                              </Link>
+                              {group.nextEligibleAt ? (
+                                <p className="mt-1 text-xs text-muted-foreground">
+                                  Earliest opportunity{" "}
+                                  {at(group.nextEligibleAt)} Pacific
+                                </p>
+                              ) : null}
+                            </div>
+                            <div className="flex min-w-0 flex-col gap-1">
+                              {group.samples.map((sample) => (
+                                <div
+                                  key={sample.itemId}
+                                  className="flex flex-wrap gap-2"
+                                >
+                                  {sample.record ? (
+                                    <Target record={sample.record} />
+                                  ) : null}
+                                  {sample.run ? (
+                                    <Target record={sample.run} />
+                                  ) : null}
+                                  {sample.canRunNow ? (
+                                    <Button
+                                      variant="outline"
+                                      size="sm"
+                                      disabled={run.isPending}
+                                      onClick={() =>
+                                        run.mutate({ itemId: sample.itemId })
+                                      }
+                                    >
+                                      Run now
+                                    </Button>
+                                  ) : null}
+                                </div>
+                              ))}
+                              {group.unknownTargetCount ? (
+                                <p className="text-xs text-muted-foreground">
+                                  {group.unknownTargetCount.toLocaleString()}{" "}
+                                  select targets when work starts
+                                </p>
+                              ) : null}
+                            </div>
+                            <div className="md:col-span-3">
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                aria-expanded={expandedGroups.includes(
+                                  group.id,
+                                )}
+                                onClick={() =>
+                                  setExpandedGroups(
+                                    expandedGroups.includes(group.id)
+                                      ? expandedGroups.filter(
+                                          (id) => id !== group.id,
+                                        )
+                                      : [...expandedGroups, group.id],
+                                  )
+                                }
+                              >
+                                {expandedGroups.includes(group.id)
+                                  ? "Hide items"
+                                  : "View items"}
+                              </Button>
+                              {expandedGroups.includes(group.id) ? (
+                                <GroupItems
+                                  key={data.observedAt}
+                                  groupKey={group.id}
+                                  running={run.isPending}
+                                  onRun={(itemId) => run.mutate({ itemId })}
+                                />
+                              ) : null}
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
+                  ) : null;
+                })}
+              </>
             )}
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
-              <p className="text-xs text-muted-foreground">
-                {data.count
-                  ? `${offset + 1}–${offset + data.items.length} of ${data.count}`
-                  : "0 items"}
-              </p>
-              <div className="flex gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={offset === 0 || query.isFetching}
-                  onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
-                >
-                  Previous
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={
-                    offset + PAGE_SIZE >= data.count || query.isFetching
-                  }
-                  onClick={() => setOffset(offset + PAGE_SIZE)}
-                >
-                  Next
-                </Button>
-              </div>
-            </div>
           </>
         ) : null}
       </div>

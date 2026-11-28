@@ -8,8 +8,8 @@
     }
   },
   "crons": {
-    "hourly": {
-      "0 * * * *": true
+    "workWindows": {
+      "* * * * *": true
     }
   }
 }

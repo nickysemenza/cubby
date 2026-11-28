@@ -86,7 +86,7 @@ export async function runPlacedQueue(
  * and the next window's opening drains the work. Untagged, legacy or
  * unreadable permits always reach the kernel.
  */
-function staleRoutineBatch(batch: QueueDelivery): boolean {
+async function staleRoutineBatch(batch: QueueDelivery): Promise<boolean> {
   if (batch.queue !== QUEUE_NAMES.background || !batch.messages.length)
     return false;
   return (
@@ -94,7 +94,7 @@ function staleRoutineBatch(batch: QueueDelivery): boolean {
       (message) =>
         backgroundTaskMessageSchema.safeParse(message.body).data?.routine ===
         true,
-    ) && admittingWorkWindow() === null
+    ) && (await admittingWorkWindow()) === null
   );
 }
 
@@ -122,7 +122,7 @@ async function runQueueInvocation(
           batch.queue !== QUEUE_NAMES.background
         )
           throw new Error(`Unexpected queue: ${batch.queue}`);
-        if (staleRoutineBatch(batch)) {
+        if (await staleRoutineBatch(batch)) {
           for (const message of batch.messages) message.ack();
           return;
         }

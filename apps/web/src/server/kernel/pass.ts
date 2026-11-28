@@ -139,7 +139,10 @@ export async function startPass(
   // cron that opens the next window drains it otherwise.
   if (pass.window === "routine" && !member) {
     const now = new Date();
-    const at = routineWakeAt(row.due || !row.at ? now : new Date(row.at), now);
+    const at = await routineWakeAt(
+      row.due || !row.at ? now : new Date(row.at),
+      now,
+    );
     if (at && at <= now) await wakeAfterCommit(db, { routine: true });
     else if (at)
       await wakeAtDeadline(db, at, "kernel.pass-start", {
@@ -437,7 +440,7 @@ export async function runOnePass(
       // The page's wait is a deadline it set; a delivery's own offer also covers it.
       if (wait?.wait && wait.at) {
         const at = claimed.routine
-          ? routineWakeAt(new Date(wait.at))
+          ? await routineWakeAt(new Date(wait.at))
           : new Date(wait.at);
         if (at)
           await wakeAtDeadline(db, at, "kernel.pass-wait", {

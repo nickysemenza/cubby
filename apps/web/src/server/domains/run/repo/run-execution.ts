@@ -10,6 +10,7 @@ import type {
  * uses the same Pass claim and retains its provider-page checkpoint.
  */
 import { askState, kernelWaitCause } from "@cubby/schemas/kernel/machinery";
+import type { WorkWindow } from "@cubby/schemas/kernel/work-windows";
 import {
   isExecutedRunPurpose,
   type ExecutedRunPurpose,
@@ -28,7 +29,6 @@ import {
   passFreeAt,
   runOwnedPassRoutineSql,
 } from "~/server/kernel/pass-timing";
-import { admittingWorkWindow } from "~/server/kernel/work-window";
 
 export const RUN_EXECUTE_PASS = "run.execute";
 const RUN_PASSES = [RUN_EXECUTE_PASS, "purchase.dispatch"] as const;
@@ -192,9 +192,9 @@ export const runPassStalled = (
   runId: SQL,
   now: Date,
   stallMs: number,
+  window: WorkWindow | null,
 ): SQL<boolean> => {
   const cutoff = new Date(now.getTime() - stallMs);
-  const window = admittingWorkWindow(now);
   const p = sql`p`;
   const canStall =
     window && window.start <= cutoff

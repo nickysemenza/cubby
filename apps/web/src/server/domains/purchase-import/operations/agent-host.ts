@@ -63,6 +63,7 @@ import {
   agentModelTurn,
 } from "./agent-services";
 type HostContext = { waitUntil(promise: Promise<unknown>): void };
+const scheduleLog = createLogger("work-schedule");
 const retirementLog = createLogger("purchase-agent.retirement");
 
 /**
@@ -448,8 +449,6 @@ class PurchaseImportRunAgentHost
    */
   private async routineAlarmDeferral(): Promise<Date | null> {
     const now = new Date();
-    const eligible = routineEligibleAt(now);
-    if (eligible <= now) return null;
     this.workClass ??= await this.ctx.storage.get<WorkClass>(WORK_CLASS);
     if (this.workClass !== "routine") return null;
     if (await this.ctx.storage.get(ABORT_PENDING)) return null;
@@ -457,7 +456,18 @@ class PurchaseImportRunAgentHost
       prefix: PROMPT_PREFIX,
       limit: 1,
     });
-    return prompts.size ? null : eligible;
+    if (prompts.size) return null;
+    const schedule = await this.env.DB_FRESHNESS.getByName("household", {
+      locationHint: "wnam",
+    })
+      .readWorkSchedule()
+      .catch((error: unknown) => {
+        scheduleLog.warn("routine alarm schedule unavailable", { error });
+        return null;
+      });
+    if (!schedule) return new Date(now.getTime() + 60_000);
+    const eligible = routineEligibleAt(now, schedule.windows);
+    return eligible > now ? eligible : null;
   }
 
   private runUnderClaim<T>(

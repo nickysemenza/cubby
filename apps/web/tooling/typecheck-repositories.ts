@@ -19,6 +19,7 @@ export const repositoryOwners = [
   "src/server/kernel/work-errors.ts",
   "src/server/kernel/pass-timing.ts",
   "src/server/kernel/work-window.ts",
+  "src/server/kernel/work-schedule-context.ts",
   "src/server/kernel/sql-time.ts",
   "src/server/kernel/failure.ts",
   "src/server/kernel/page-work.ts",

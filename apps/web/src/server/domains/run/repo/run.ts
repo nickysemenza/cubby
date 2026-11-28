@@ -40,7 +40,10 @@ import {
 } from "~/server/domains/run/repo/run-rollup";
 import { defineRepository } from "~/server/entity-kernel/repo/repository";
 import { createEntityReader } from "~/server/entity-kernel/repo/repository";
-import { listReadValue } from "~/server/generic/list/repo/field-compiler";
+import {
+  listReadValue,
+  listPrepare,
+} from "~/server/generic/list/repo/field-compiler";
 import { listScaffold } from "~/server/generic/list/repo/list";
 import { runCostLabel } from "~/server/generic/list/repo/list-display-labels";
 import {
@@ -48,6 +51,7 @@ import {
   type ListReadOptions,
 } from "~/server/generic/list/repo/list-projection";
 import { lookupEntityReferences } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { admittingWorkWindow } from "~/server/kernel/work-window";
 
 import { AGENT_RETRYABLE, runActionReasons } from "../run-control-rules";
 import {
@@ -547,6 +551,8 @@ export const runDefaultPopulationSql = () =>
     AND ${inArray(runTable.purpose, [...VISIBLE_RUN_PURPOSES])}
     AND ${eq(runTable.routine, false)}`;
 
+const runWindow = listPrepare(() => admittingWorkWindow());
+
 export const runScaffold = listScaffold("run", runTable, {
   readSchema: runRepositoryReadSchema,
   // An explicit purpose or identity filter keeps hidden history directly accessible.
@@ -557,8 +563,8 @@ export const runScaffold = listScaffold("run", runTable, {
       : sql`true`;
   },
   derived: {
-    stalled: listReadValue(() => runStalledSql()),
-    needsAttention: listReadValue(() => runNeedsAttentionSql()),
+    stalled: runWindow.value((window) => runStalledSql(window)),
+    needsAttention: runWindow.value((window) => runNeedsAttentionSql(window)),
     displayStatus: listReadValue(() => runDisplayStatusSql()),
   },
   read: {
