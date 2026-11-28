@@ -5,10 +5,7 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import { alias } from "drizzle-orm/pg-core";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import {
-  productBrandNameSql,
-  productBrandCodeSql,
-} from "~/server/db/computed/product-brand-sql";
+import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
 import { categorySummarySql } from "~/server/db/computed/product-category-sql";
 import { unwrapDb, notDeleted } from "~/server/db/helpers";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
@@ -17,7 +14,6 @@ import {
   product as searchTableproduct,
 } from "~/server/db/schema";
 import { product } from "~/server/db/schema";
-import { loadAllGtins } from "~/server/domains/product/repo/gtin";
 import { withOptionalLimit } from "~/server/generic/embedding/repo/embedding-load-options";
 import { buildProductEmbeddingText } from "~/server/generic/embedding/repo/semantic/text";
 import type {
@@ -53,11 +49,6 @@ async function loadEmbeddingText(
             table,
             productBrandNameSql(product.brandId).as("brandName"),
           ),
-        brandCode: (table: PgTable) =>
-          relationalSql(
-            table,
-            productBrandCodeSql(product.brandId).as("brandCode"),
-          ),
         category: (table: PgTable) =>
           relationalSql(
             table,
@@ -71,8 +62,6 @@ async function loadEmbeddingText(
       columns: {
         id: true,
         name: true,
-
-        categoryId: true,
         model: true,
         notes: true,
         aliases: true,
@@ -81,17 +70,10 @@ async function loadEmbeddingText(
     options.limit,
   );
   const rows = await unwrapDb(db).query.product.findMany(queryConfig);
-  const gtins = await loadAllGtins(
-    db,
-    rows.map((row) => row.id),
-  );
   return rows.map((row) => ({
     entityKind: "product",
     entityId: row.id,
-    embeddingText: buildProductEmbeddingText({
-      ...row,
-      gtins: gtins.get(row.id) ?? [],
-    }),
+    embeddingText: buildProductEmbeddingText(row),
   }));
 }
 export const productSearch = {

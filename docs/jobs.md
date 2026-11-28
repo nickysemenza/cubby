@@ -12,6 +12,11 @@ Publication requires the current live claim. A Pass claim lasts 90 seconds;
 Run execution renews every 30 seconds; the kernel arranges a recovery wake at
 each claim deadline. Expired claims admit another worker. A funding or provider wait
 keeps its deadline and cause without spending a failure attempt.
+A dirty scope inherits the class of the Pass or scope that dirtied it. If
+routine and immediate writes reach the same pending scope, it stays immediate
+through settlement. Member controls and urgent Ask outcomes can dirty a scope
+immediately. Routine scope batches claim within a work window, and their claim
+deadlines stay within that window.
 Database connection loss, including an unusable client after a drop, backs off
 without spending a failure attempt. Shared connection, capacity and control
 failures retain their batch; target or unclassified faults may split a batch
@@ -49,7 +54,7 @@ starts before the queued census begins share that census. An active
 | `run.execute`                | Run id      | Step-ledger, AI-work and mailbox-discovery Runs; the cursor names the generation and frozen provider page; `RunStep` and Run progress keep committed outcomes                                                                                                             |
 | `purchase.dispatch`          | Run id      | Queued agent events and hosted model Asks; the Durable Object keeps its Pi transcript and alarms                                                                                                                                                                          |
 | `derived.snapshot`           | `default`   | One ordered snapshot cursor: target, last UUID, page attempts and aggregate progress                                                                                                                                                                                      |
-| `runs.reconcile`             | `default`   | Projects exhausted Run Passes and stopped dispatch execution onto Run status; checks active Runs every 15 minutes and idle work hourly                                                                                                                                    |
+| `runs.reconcile`             | `default`   | Projects exhausted Run Passes and stopped dispatch execution onto Run status; checks due Runs during work windows and on explicit recovery                                                                                                                                |
 | `purchase.discovery`         | `default`   | Email UUID pages for sender learning and retained mail, Shipment UUID pages for late linking. A budget stop checkpoints completed and skipped admission work. Skipped Emails appear in the page’s Pass error, are reported to Sentry, and are retried by the next census. |
 | `purchase.mailbox-discovery` | `default`   | Gmail mailbox admission, independent of the retained census cursor. Bounds Run reconciliation, sender proof for configured Vendor addresses, planning, and per-mailbox admission transactions.                                                                            |
 | `retention`                  | `default`   | Bounded pruning of execution rows, with immediate image-event pages until the cursor wraps                                                                                                                                                                                |
@@ -66,7 +71,7 @@ stop settles the partial page successfully and the next claim resumes at the
 saved mailbox, admission stage and sources. The next clean page clears the
 Pass error.
 
-The kernel also registers its version sweep. The hourly cron run starts it when scopes sit on older rules; queue deliveries do not check. Model, embedding and image calls are Asks. External image/device producers use `queueAsk`, `claimExternalAsk`, `renewExternalAsk`, `releaseExternalAsk`, `cancelExternalAsk` and `settleExternalAsk`; accepted results become retained Answers. Inline model calls use `withAsk` with their Run and Pass requester. Hosted agent Asks retain each turn's answer while the coordinator owns its transcript and tools.
+The kernel also registers its version sweep. The window opening starts it when scopes sit on older rules; queue deliveries do not check. Model, embedding and image calls are Asks. External image/device producers use `queueAsk`, `claimExternalAsk`, `renewExternalAsk`, `releaseExternalAsk`, `cancelExternalAsk` and `settleExternalAsk`; accepted results become retained Answers. Inline model calls use `withAsk` with their Run and Pass requester. Hosted agent Asks retain each turn's answer while the coordinator owns its transcript and tools.
 
 ## Waits and limits
 
@@ -75,23 +80,40 @@ Funding waits are `funding` waits on Asks and Passes. Resetting funding makes wa
 Recovering a Run that conflicts with another active Run waits 30 seconds with
 `provider_capacity` before rechecking admission. The wait spends no attempt.
 
+Retained statement-transaction Sweep steps have no executable driver. They contribute no source work and require no source-level lock.
+
+A field
+Sweep's evaluate step links its Run's Pass to the Run's unsettled Asks: an
+Answer or a member's decision brings the Pass forward. The Pass waits
+`in_flight`, and an Answer wakes such a Pass no sooner than five seconds after
+its last page, so Answers that settle together share one page. A 15-minute
+deadline recovers an Ask that spent its attempts or became unknown and Asks
+filed after the step last linked them. An AI-work Run settles one Email a page
+and its next page is due at once.
+
 A Run page that needs an Ask of unknown outcome pauses the Run with `ask_outcome` and checkpoints the Pass without a deadline or an attempt spend. The Run's machinery shows the Ask's retry and abandon decisions. A Run that had already failed on the Ask shows the same decisions; settling the Ask there leaves that Run failed until a member retries the Run. A member retry accepts a possible repeat charge. Settlement, including a late Answer, wakes the Pass to replay the retained page. A discovery pause frees its mailbox slot and announces the vacancy after commit. A parked automatic discovery page keeps ownership of its query cursor or the mailbox history cursor. Other automatic discovery scopes can use the vacancy. The woken discovery Pass goes through mailbox admission before it resumes. Abandoning mailbox triage leaves an uncertain verdict for relevance or the member to decide. Abandoning relevance preserves the uncertain verdict. Both allow the page to advance coverage.
 
-A mailbox-discovery Run that finds no free mailbox slot pauses as `mail_discovery_queued` and its Pass waits five minutes. Announcing a vacancy makes due the live waiting Passes it admits, in queue order, and increments their wake versions; the waiting Run's admission wait is the authority, so a stale funding marker on its Pass does not hold the wake back. A yield or an authorization pause announces under the mailbox admission lock in the transaction that frees the slot. Completion, member cancellation and an exhausted Pass hold the household write gate, which must be a transaction's first lock, so each announces after commit in a transaction of its own: admission lock, waiters, their Passes, never the gate. A funding pause announces the same way once its pause commits. A failed announcement is reported, never thrown into the transition. Waiters check and park under the same lock and read committed status, so either a waiter sees the vacancy or the announcement sees its wait. The five-minute deadline recovers what is never announced: a failure or crash between a commit and its announcement, a funding-paused worker that stops before announcing, a waiting Run whose Pass spends its final attempt, and a queued owner leaving the queue without a status write. Database lock or capacity errors retry after 15 seconds.
+A mailbox-discovery Run that finds no free mailbox slot pauses as `mail_discovery_queued` and its Pass waits for a vacancy. Its deadline is the start of the next work window for a routine Run and five minutes for a member's Run or a recovery. Announcing a vacancy makes due the live waiting Passes it admits, in queue order, and increments their wake versions; the waiting Run's admission wait is the authority, so a stale funding marker on its Pass does not hold the wake back. A yield or an authorization pause announces under the mailbox admission lock in the transaction that frees the slot. Completion, member cancellation and an exhausted Pass hold the household write gate, which must be a transaction's first lock, so each announces after commit in a transaction of its own: admission lock, waiters, their Passes, never the gate. A funding pause announces the same way once its pause commits. A failed announcement is reported, never thrown into the transition. Waiters check and park under the same lock and read committed status, so either a waiter sees the vacancy or the announcement sees its wait. The deadline recovers what is never announced: a failure or crash between a commit and its announcement, a funding-paused worker that stops before announcing, a waiting Run whose Pass spends its final attempt, and a queued owner leaving the queue without a status write. Database lock or capacity errors retry after 15 seconds.
 
 `purchase.dispatch` uses the `household.agent-turns` ClaimLimit partition with six slots. Its live Pass holds one slot across a coordinator turn, its tools and its hosted model Asks. A hosted Ask borrows that live Pass's slot; independent Asks acquire their own slot in the same partition. At most six live turns run household-wide. The mail agent's Durable Object retains its alarms.
 
 ## Wakes and progress
 
-Queue permits contain no work identity: the consumer invokes the kernel runner directly, then offers the next durable deadline, including the next result-alert claim or retry. A permit is sent only for claimable work: work a runner claim would select now or at a known time. The next deadline is read with the claim statements' own predicates, so exhausted, hosted, externally executed, unregistered, cancelled and finished rows never schedule a successor. At most one future permit is pending: the `KernelWake` row holds its time, an offer sends only when it moves that time earlier or finds it empty or past, and a delivery clears the row when it carries the pending time ([ADR 0029 §7](adr/0029-evidence-facts-and-reconcilers.md#7-three-work-forms-one-claim)). Immediate commit wakes and device ring wakes are always sent, and only by the writer that created or brought forward claimable work: a write that dirtied a scope, an Answer or Ask settlement that dirtied a scope or made a waiting Pass due, a member's `reconcileNow` or Drift approval however it ends, a queued Ask the runner produces, a prepared rendition that brings device-waiting image work forward, `startPass`, a member retry, a funding release that freed work or failed part-way, and a Run retry or relaunch that revives Asks. A writer outside one transaction registers the wake right after its first durable write, so a later failure cannot skip it. An ordinary source write that creates no kernel work sends nothing, and a start of a spent Pass sends nothing unless it revives the Pass. An expired Pass claim spends one attempt. A replacement starts after the same backoff as a failed attempt, measured from lease expiry. A Pass page counts consecutive transient failures separately from attempts. It starts with the normal attempt delay, doubles on each retry up to one hour, and spends an attempt every five transient failures. When attempts run out, Work shows the page as Stuck with its last error. Funding, provider capacity and other waits keep their own deadlines. A successful page resets its attempt budget and transient streak. Every wake for a deadline is classified and sent only after the writer's transaction commits. Claim admission outside a delivery, a timed `startPass`, a Run's funding pause and a Pass page that publishes a future wait offer their own deadlines; inside a delivery, redelivery of the unacknowledged permit covers a crash. A backoff settled by an in-line producer call outside a delivery sends none: like offers refused while a permit was pending, it waits for the next pending wake's delivery or the hourly cron. A delivery whose runner stopped on its budget with work due continues immediately; one that drained while a row became free without a writer retries after 15 seconds. The hourly cron starts the scheduled Passes, invokes the runner and sends a backstop permit. Lost or duplicate permits do not lose or duplicate persisted work.
+Routine work starts in two 40-minute windows at 07:00 and 19:00 Pacific.
+Both openings admit new Mail discovery. The morning opening also starts daily
+maintenance. Between windows, routine pages retain their cursors. A member
+request, a foreground data read and a time-sensitive delivery can proceed
+immediately. Opening the web or Apple app does not submit a discovery job.
+
+Queue permits contain no work identity: the consumer invokes the kernel runner directly, then offers the next durable deadline, including the next result-alert claim or retry. A permit is sent only for claimable work: work a runner claim would select now or at a known time. The next deadline is read with the claim statements' own predicates, so exhausted, hosted, externally executed, unregistered, cancelled and finished rows never schedule a successor. The singleton `KernelWake` row tracks the earliest pending deadline for each work class. A delivery clears only its matching class and deadline. Outside admission hours the consumer acknowledges routine-only batches before opening Postgres. Immediate and device-ring permits retain their delivery path. See [ADR 0029 §7](adr/0029-evidence-facts-and-reconcilers.md#7-three-work-forms-one-claim). Immediate commit wakes and device ring wakes are always sent, and only by the writer that created or brought forward claimable work: a write that dirtied a scope, an Answer or Ask settlement that dirtied a scope or made a waiting Pass due, a member's `reconcileNow` or Drift approval however it ends, a queued Ask the runner produces, a prepared rendition that brings device-waiting image work forward, `startPass`, a member retry, a funding release that freed work or failed part-way, and a Run retry or relaunch that revives Asks. A writer outside one transaction registers the wake right after its first durable write, so a later failure cannot skip it. An ordinary source write that creates no kernel work sends nothing, and a start of a spent Pass sends nothing unless it revives the Pass. An expired Pass claim spends one attempt. A replacement starts after the same backoff as a failed attempt, measured from lease expiry. A Pass page counts consecutive transient failures separately from attempts. It starts with the normal attempt delay, doubles on each retry up to one hour, and spends an attempt every five transient failures. When attempts run out, Work shows the page as Stuck with its last error. Funding, provider capacity and other waits keep their own deadlines. A successful page resets its attempt budget and transient streak. Every wake for a deadline is classified and sent only after the writer's transaction commits. Claim admission outside a delivery, a timed `startPass`, a Run's funding pause and a Pass page that publishes a future wait offer their own deadlines; inside a delivery, redelivery of the unacknowledged permit covers a crash. A backoff settled by an in-line producer call outside a delivery sends none: like offers refused while a permit was pending, it waits for the next pending wake's delivery or the next window opening. A delivery whose runner stopped on its budget with work due continues immediately; one that drained while a row became free without a writer retries after 15 seconds. If scheduled starts fail, a routine permit retries their atomic transaction for that occurrence while admission remains open. The window opening starts the scheduled Passes, invokes the runner and sends a backstop permit. Lost or duplicate permits do not lose or duplicate persisted work.
 
 Starting or retrying a Run with attempts left preserves its active transient
-backoff. Work offers a retry after the Pass spends its attempts. The hourly
+backoff. Work offers a retry after the Pass spends its attempts. The scheduled
 snapshot start revives an exhausted snapshot and preserves active transient
 backoff while attempts remain. An explicit rebuild clears snapshot backoff
 and makes the retained page due now.
 
-The hourly cron revives spent `runs.reconcile` and `retention` Passes.
+The window opening revives spent `runs.reconcile` and `retention` Passes.
 It starts `purchase.discovery` and `email.purchase-discovery` without revival.
 Spent discovery Passes stay Stuck in Work until a member retries them.
 A Work retry of `purchase.discovery` resumes the retained census at its saved
@@ -104,7 +126,18 @@ recovery, as does daily maintenance.
 
 `machinery` reads a record's scopes, gaps, inputs and Passes. `runWork` reads a Run's scopes, requesting Asks and Passes with stages and costs; Run waiting summaries read those claims. A Pass that reports a page duration keeps the latest twelve samples for pace and ETA. Recording a sample requires only the Pass claim fence. `needsYou` reports records requiring member input and serves the Work page, Home, navigation and MCP. The browser combines kernel gaps with distinct records from the member's human Work queue. Kernel rows come first, with their actions and ordering preserved. One kernel statement returns the requested page and exact combined count. The browser's filtered `/work-queue` list evaluates its sources live.
 
-The derived snapshot Pass walks views and typed snapshots in one scheduled bulk cycle. Source writes stay quick; reads may lag by up to an hour. The cursor lives in Pass; current snapshot state is the derived progress read.
+`machinery.backgroundWork` supplies the Background Work page and the read-only
+MCP action with one bounded observation of active, eligible and waiting work.
+Ownership filters apply before counting and paging. Run references follow the
+current live source account or member party. Source-free member Runs follow
+their actor. Source-free system Runs remain private. Mixed Ask requesters
+select an authorized Run and scope. Queued Asks use the kernel's scheduling
+class across all live requesters. Sent Asks await immediate settlement or claim
+recovery. Unknown outcomes await a member decision. Routine scope and retry
+eligibility resolves to a work window. The read creates no work. The page
+refreshes on open or demand and derives its observation age and countdown locally.
+
+The derived snapshot Pass walks views and typed snapshots in one scheduled bulk cycle. Reads use the last published page while the next snapshot waits for a work window. The cursor lives in Pass; current snapshot state is the derived progress read.
 
 Retention repairs incomplete image execution and prunes completed Passes after eight days and cancelled Passes after fourteen. It pages through image events older than 30 days in timestamp and ID order. Each page rechecks eligibility under the publication fence and commits the deletion with the cursor. The cursor advances past protected events and wraps at the cutoff, then waits an hour. Unfinished work, Answers, the latest receipt for each image attempt, bound evidence, source evidence, decisions, Run and RunStep stay. Calendar invalidation keeps its post-commit Durable Object fast path; only a failed mark starts the origin-keyed fallback Pass.
 
@@ -128,7 +161,7 @@ Delivery identity is the device and created record, independent of retries or Ru
 successors. A fixed two-minute window starts with the oldest pending result;
 later arrivals cannot extend it. Claimed batch membership and its collapse key
 survive retries. Network requests run outside database transactions. The existing
-background queue carries deadline wakes and the hourly backstop recovers missed
+background queue carries deadline wakes and the next window opening recovers missed
 wakes. APNs acceptance records provider acceptance, not device display; ambiguous
 retries can repeat a displayed alert.
 

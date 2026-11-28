@@ -1,0 +1,52 @@
+# ADR 0030: Bounded windows for routine background work
+
+Status: Accepted.
+
+This decision replaces the hourly scheduling and recovery policy in
+[ADR 0025](0025-radical-simplification-of-background-work.md) and
+[ADR 0029](0029-evidence-facts-and-reconcilers.md) for routine background work. Cubby keeps the
+durable work, evidence and checkpoints it already owns. Routine work runs in
+bounded work windows so Neon can suspend naturally between bursts. Member
+requests, work needed to preserve their current freshness, and time-sensitive
+deliveries can run outside a window. A first-request cold start is acceptable.
+
+## Scheduling and recovery
+
+Run routine Mail discovery for new messages at 7 a.m. and 7 p.m. Pacific. The
+morning window also starts daily maintenance. Historical discovery and other
+routine work drain while an eligible window has capacity. Start with two
+40-minute windows. Add backfill windows or adjust their duration when measured
+throughput and spend support it. A window may finish early
+when eligible work runs out. A closing window stops admitting routine pages;
+work already underway settles at a checkpoint and resumes from saved progress.
+
+The same eligibility policy governs claims and future wakes. Routine recovery
+and retry deadlines fall in the next eligible window, subject to any later
+provider deadline. Mailbox vacancy, Ask settlement and other known progress
+events wake eligible dependents. Scheduled invocations and stale routine
+permits skip Postgres when their window is closed. Work requested by a member
+keeps its priority through continuations. Live claims, uncertain paid outcomes,
+funding rules and upstream quotas retain their existing guarantees.
+
+## Cost and throughput
+
+Aim for a Neon bill below $75 per month, with public transfer within the 500 GB
+monthly allowance. Evaluate the bill using public transfer, CU-hours and the
+other billed resources. Measure active time independently, with a target of at
+most two hours in 24 hours without member use and with time-sensitive deliveries
+visible in the attribution.
+
+Attribute transfer by branch and workload. Keep scheduling and status queries
+on the fields they need, and read retained mail content when the operation uses
+it. Eliminate redundant work before increasing local throughput limits. Compare
+useful progress, public transfer and CU-hours for the same work.
+
+## Background Work
+
+A dedicated page under Work and a read-only MCP capability expose the same
+authorized snapshot. Show current and upcoming windows, work in progress,
+the next eligible work, and what each waiting item depends on. Name and link
+entities and Runs when their targets are known. Discovery and other work with
+unresolved targets show the scope or next step. A time or order that depends on
+future data is presented as eligibility. The page fetches on open or on demand
+and links to existing controls for retry and approval.

@@ -11,10 +11,12 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   MAX_SCOPE_ATTEMPTS,
+  promotedPassCursorSql,
   UNREGISTERED_RECONCILER,
 } from "~/server/kernel/claim";
 import { machineryErrorText } from "~/server/kernel/error-presentation";
 import { productionKernel } from "~/server/kernel/kernel";
+import { WORK_WINDOW_OPENING } from "~/server/kernel/pass";
 import { isoText } from "~/server/kernel/sql-time";
 import { ASK } from "~/server/kernel/vocab";
 import { wakeAfterCommit } from "~/server/kernel/wake";
@@ -58,7 +60,7 @@ export async function readKernelDiagnostics(
     }>(sql`SELECT ${isoText(sql`max(at)`)} AS at FROM (
       SELECT "reconciledAt" AS at FROM "ScopeState"
       UNION ALL SELECT "answeredAt" FROM "Ask"
-      UNION ALL SELECT "doneAt" FROM "Pass"
+      UNION ALL SELECT "doneAt" FROM "Pass" WHERE name <> ${WORK_WINDOW_OPENING}
     ) finished`),
   ]);
   const kernel = await productionKernel();
@@ -164,7 +166,9 @@ export async function retryKernelWork(
           sql`UPDATE "ScopeDirty" SET ${common} WHERE "scopeKind"=${target.kind} AND "scopeKey"=${target.key} AND attempts>=${MAX_SCOPE_ATTEMPTS} AND ${free} RETURNING 1`,
         )
       : await q.execute<{ retried: number }>(
-          sql`UPDATE "Pass" SET ${common}, "transientFailures" = 0 WHERE name=${target.kind} AND key=${target.key} AND attempts>="maxAttempts" AND "doneAt" IS NULL AND "cancelledAt" IS NULL AND ${free} RETURNING 1`,
+          // A member's retry runs now even when the Pass is routine work.
+          sql`UPDATE "Pass" SET ${common}, "transientFailures" = 0,
+            cursor = ${promotedPassCursorSql(sql`cursor`)} WHERE name=${target.kind} AND key=${target.key} AND attempts>="maxAttempts" AND "doneAt" IS NULL AND "cancelledAt" IS NULL AND ${free} RETURNING 1`,
         );
   if (!result.rows.length) return { retried: false };
   await wakeAfterCommit(db);

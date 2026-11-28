@@ -40,18 +40,23 @@ import {
 } from "~/server/db/repository-access.boundary";
 import { isShortcodeEntity } from "~/server/entity-kernel/repo/entity-identity";
 import { inheritedResetPreview } from "~/server/generic/field-explanation/repo/inherited-reset-preview";
+import { isoText } from "~/server/kernel/sql-time";
 
 import { askGapState, askIsStuck, askMemberGap } from "./ask-gap";
 import { MAX_SCOPE_ATTEMPTS } from "./claim";
 import { computeBatch } from "./compute";
-import type { ColumnValues, Json, ScopeRef } from "./define";
+import {
+  evidenceVisibleTo,
+  type ColumnValues,
+  type Json,
+  type ScopeRef,
+} from "./define";
 import { machineryErrorText as rawText } from "./error-presentation";
 import { resolveForRead } from "./identity";
 import { recordSubject } from "./keys";
 import { memberActionScopes } from "./projection";
 import { idColumn, KernelContractError } from "./reads";
 import type { KernelRegistry } from "./registry";
-import { isoText } from "./sql-time";
 import { ASK, RECORD_WAITER } from "./vocab";
 import { loadRunPasses } from "./work";
 
@@ -338,32 +343,25 @@ export async function machinery(
             input.fact.id,
           ]);
       const evidenceRows = new Map<string, ColumnValues>();
-      const evidenceOwners = new Map<string, string | null>();
+      const evidenceVisibility = new Map<string, boolean>();
       await Promise.all(
         [...evidenceIds].map(async ([kind, ids]) => {
           const evidence = registry.evidence.get(kind);
           if (!evidence) return;
           const rows: ColumnValues[] = await q
-            .select()
+            .select({
+              ...getTableColumns(evidence.table),
+              visibleToViewer: evidenceVisibleTo(
+                evidence.ownership,
+                viewer.userId,
+              ),
+            })
             .from(evidence.table)
             .where(inArray(idColumn(evidence.table), ids));
-          for (const row of rows)
-            evidenceRows.set(`${kind}:${String(row.id)}`, row);
-          if (evidence.resolveOwners && evidence.owner) {
-            const keys = [
-              ...new Set(
-                rows.flatMap((row) => {
-                  // SAFETY: selected from this evidence kind's own table.
-                  const key = evidence.owner!(row as never);
-                  return key ? [key] : [];
-                }),
-              ),
-            ];
-            const owners = keys.length
-              ? await evidence.resolveOwners(tx, keys)
-              : new Map<string, string | null>();
-            for (const [key, owner] of owners)
-              evidenceOwners.set(`${kind}:${key}`, owner);
+          for (const row of rows) {
+            const key = `${kind}:${String(row.id)}`;
+            evidenceRows.set(key, row);
+            evidenceVisibility.set(key, row.visibleToViewer === true);
           }
         }),
       );
@@ -421,14 +419,9 @@ export async function machinery(
         if (input.kind === "evidence") {
           const row = evidenceRows.get(`${input.fact.kind}:${input.fact.id}`);
           const evidence = registry.evidence.get(input.fact.kind);
-          // SAFETY: the row was selected from this evidence kind's own table.
-          const owner =
-            row && evidence?.owner ? evidence.owner(row as never) : null;
-          const user =
-            owner && evidence?.resolveOwners
-              ? evidenceOwners.get(`${input.fact.kind}:${owner}`)
-              : owner;
-          const visible = !owner || user === viewer.userId;
+          const visible =
+            evidenceVisibility.get(`${input.fact.kind}:${input.fact.id}`) ??
+            false;
           if (!visible) hidden = true;
           const shortcode =
             row && "shortcode" in getTableColumns(evidence!.table)

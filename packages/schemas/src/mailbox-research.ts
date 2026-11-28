@@ -117,7 +117,6 @@ export const mailboxCoverage = z.object({
     pageToken: z.string().nullable(),
     targetHistoryId: z.string().nullable(),
   }),
-  nextLane: z.enum(["scan", "history"]),
 });
 export type MailboxCoverage = z.infer<typeof mailboxCoverage>;
 /**

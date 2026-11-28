@@ -125,7 +125,6 @@ import { StatusText } from "~/ui/text/status-text";
 import { DateDisplay } from "~/ui/values/date-display";
 
 import {
-  LIVE_RUN_STATUSES,
   photoReviewPollInterval,
   useAgentReviewSync,
 } from "./agent-observation";
@@ -290,7 +289,7 @@ export function usePhotoRunReview(
 ) {
   const agentLive = useAgentReviewSync(
     runId,
-    hasAgent && LIVE_RUN_STATUSES.has(runStatus),
+    hasAgent && runStatus === "running",
   );
   return useQuery({
     ...photoImport.review.queryOptions({ runId }),

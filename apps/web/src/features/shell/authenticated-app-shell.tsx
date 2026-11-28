@@ -8,7 +8,6 @@ import { cn } from "cn";
 import {
   type ReactNode,
   Suspense,
-  useEffect,
   useId,
   useMemo,
   useSyncExternalStore,
@@ -21,7 +20,6 @@ import { WorkNavStatus } from "~/entity/navigation/work-nav-status";
 import { preloadCommandMenu } from "~/features/command-menu/command-menu-loader";
 import { MainNav } from "~/features/shell/main-nav";
 import { useDatabaseChanges } from "~/integrations/tanstack-query/use-database-changes";
-import type { UnparsedError } from "~/lib/error-utils";
 import {
   BackgroundRefreshStatus,
   ShellStatusSlot,
@@ -61,27 +59,6 @@ const LOGO_SRC = import.meta.env.DEV ? "/favicon-dev.svg" : "/favicon.svg";
 const collapsedPreferenceSchema = z.boolean();
 const foldedGroupsSchema = z.record(z.string(), z.boolean());
 const defaultFoldOverrides = {};
-let lastCatchUpRequestAt = 0;
-let catchUpRequestPending = false;
-
-function requestCatchUpWhenVisible() {
-  if (document.visibilityState !== "visible") return;
-  const now = Date.now();
-  if (catchUpRequestPending || now - lastCatchUpRequestAt < 5 * 60_000) return;
-  catchUpRequestPending = true;
-  void import("~/integrations/tanstack-query/generated/domains/maintenance.gen")
-    .then(({ maintenance }) => maintenance.requestCatchUp.call())
-    .then(() => {
-      lastCatchUpRequestAt = Date.now();
-    })
-    .catch((error: UnparsedError) =>
-      console.error("App-open catch-up request failed", error),
-    )
-    .finally(() => {
-      catchUpRequestPending = false;
-    });
-}
-
 const ShellControls = AuthenticatedShellControls;
 const ShellAccount = AuthenticatedShellAccount;
 
@@ -118,16 +95,6 @@ export function AuthenticatedAppShell({
   const keyboardOpen = useVirtualKeyboard();
   const hydrated = useHydrated();
   useDatabaseChanges();
-
-  useEffect(() => {
-    requestCatchUpWhenVisible();
-    document.addEventListener("visibilitychange", requestCatchUpWhenVisible);
-    return () =>
-      document.removeEventListener(
-        "visibilitychange",
-        requestCatchUpWhenVisible,
-      );
-  }, []);
 
   return (
     <div

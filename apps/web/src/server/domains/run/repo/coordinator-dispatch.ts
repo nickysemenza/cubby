@@ -5,7 +5,7 @@ import {
   type PurchaseAgentEvent,
 } from "@cubby/schemas/purchase-import";
 import { runStatus } from "@cubby/schemas/run-fields";
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
@@ -17,6 +17,7 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import type { RepositoryQueryInput } from "~/server/db/repository-access.boundary";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { promotedPassCursorSql } from "~/server/kernel/claim";
 import { wakeAfterCommit } from "~/server/kernel/wake";
 
 import { runPurposeLifecycle } from "./purpose-lifecycle";
@@ -27,14 +28,17 @@ const EVENT_QUEUE = "events";
 async function dispatchRunEvent(
   db: RepositoryQueryInput,
   submitted: PurchaseAgentEvent,
+  memberRequested = false,
 ) {
   const event = purchaseAgentEvent.parse(submitted);
+  const promote = (cursor: SQL) =>
+    memberRequested ? promotedPassCursorSql(cursor) : cursor;
   await repositoryQueries(db)
     .execute(sql`INSERT INTO "Pass" (name, key, "runId", cursor)
     VALUES ('purchase.dispatch', ${event.runId}, ${event.runId}::uuid,
-      ${JSON.stringify({ runId: event.runId, events: [event] })}::jsonb)
+      ${promote(sql`${JSON.stringify({ runId: event.runId, events: [event] })}::jsonb`)})
     ON CONFLICT (name, key) DO UPDATE SET
-      cursor = coalesce("Pass".cursor, '{}'::jsonb) || jsonb_build_object('runId', excluded.key, ${EVENT_QUEUE}::text,
+      cursor = ${promote(sql`coalesce("Pass".cursor, '{}'::jsonb)`)} || jsonb_build_object('runId', excluded.key, ${EVENT_QUEUE}::text,
         CASE WHEN "Pass"."doneAt" IS NOT NULL OR "Pass"."cancelledAt" IS NOT NULL THEN excluded.cursor->${EVENT_QUEUE}::text
           WHEN coalesce("Pass".cursor->${EVENT_QUEUE}::text, '[]'::jsonb) @> (excluded.cursor->${EVENT_QUEUE}::text) THEN "Pass".cursor->${EVENT_QUEUE}::text
           ELSE coalesce("Pass".cursor->${EVENT_QUEUE}::text, '[]'::jsonb) || (excluded.cursor->${EVENT_QUEUE}::text) END),
@@ -48,15 +52,21 @@ async function dispatchRunEvent(
 export async function dispatchStartedRun(
   db: RepositoryQueryInput,
   run: { id: RunId; eventId: string; purpose: string },
+  /** The Run inherits a member's request: its Pass runs outside work windows. */
+  memberRequested = false,
 ): Promise<"running"> {
-  await dispatchRunEvent(db, {
-    version: 1,
-    runId: run.id,
-    purpose: agentImportRunPurpose.parse(run.purpose),
-    eventId: run.eventId,
-    generation: run.eventId,
-    type: "start_or_resume",
-  });
+  await dispatchRunEvent(
+    db,
+    {
+      version: 1,
+      runId: run.id,
+      purpose: agentImportRunPurpose.parse(run.purpose),
+      eventId: run.eventId,
+      generation: run.eventId,
+      type: "start_or_resume",
+    },
+    memberRequested,
+  );
   return "running";
 }
 

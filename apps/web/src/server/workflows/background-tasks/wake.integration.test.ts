@@ -1,22 +1,98 @@
-import type { BackgroundTaskMessage } from "@cubby/schemas/queue-messages";
+import {
+  BACKGROUND_TASK_MESSAGE_VERSION,
+  type BackgroundTaskMessage,
+} from "@cubby/schemas/queue-messages";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { setCfEnv } from "~/server/cf-env";
+import type { DatabaseFreshnessRpc } from "~/server/db/freshness/rpc";
 import { withTransactionDatabase } from "~/server/db/helpers";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { startPass } from "~/server/kernel/api";
 import { productionKernel } from "~/server/kernel/kernel";
+import { seedPass } from "~/server/kernel/pass.fixtures";
 import { kernelNextSql } from "~/server/kernel/runner";
+import { handleQueueInvocation } from "~/server/worker/queue";
 
+import { handleBackgroundQueueBatch } from "./consume";
 import { clearDeliveredWakes, offerWake, wakeAt } from "./publish";
 
 // Duplicate and stale permits must not clone wake chains.
 describe("single pending future wake", () => {
   const ctx = withTestDb();
   afterEach(() => setCfEnv(undefined));
+
+  it("retains an urgent deadline before enqueue and acknowledges its exact token after consumption", async () => {
+    const sent: BackgroundTaskMessage[] = [];
+    const retained = new Map<
+      string,
+      Parameters<DatabaseFreshnessRpc["armWakeRecovery"]>[0]
+    >();
+    const arm = vi.fn(
+      async (input: Parameters<DatabaseFreshnessRpc["armWakeRecovery"]>[0]) => {
+        retained.set(input.token, input);
+      },
+    );
+    const ack = vi.fn(async (tokens: readonly string[]) => {
+      // Consumer success includes clearing this permit's exact pending marker.
+      const result = await repositoryQueries(ctx.db).execute<{
+        at: string | null;
+      }>(sql`SELECT at::text AS at FROM "KernelWake"`);
+      expect(result.rows[0]?.at).toBeNull();
+      for (const token of tokens) retained.delete(token);
+    });
+    setCfEnv(
+      fromPartial<Env>({
+        BACKGROUND_QUEUE: {
+          sendBatch: async (
+            messages: Iterable<{ body: BackgroundTaskMessage }>,
+          ) => {
+            for (const { body } of messages) {
+              const armed =
+                body.recovery === undefined || retained.has(body.recovery);
+              expect(armed).toBe(true);
+              sent.push(body);
+            }
+          },
+        },
+        DB_FRESHNESS: {
+          getByName: () =>
+            fromPartial({ armWakeRecovery: arm, ackWakeRecovery: ack }),
+        },
+      }),
+    );
+    const at = new Date(Date.now() + 5 * 60_000);
+    await offerWake(ctx.db, at, "synthetic.routine", { routine: true });
+    expect(arm).not.toHaveBeenCalled();
+    expect(sent[0]?.recovery).toBeUndefined();
+    await offerWake(ctx.db, at, "synthetic.member-deadline");
+    const permit = sent.at(-1);
+    if (!permit?.recovery)
+      throw new Error("Urgent permit lost its recovery token");
+    expect(permit.at).toBe(at.toISOString());
+    expect(retained.get(permit.recovery)?.at).toBe(at.toISOString());
+    const acknowledged = vi.fn();
+    const retry = vi.fn();
+    await handleBackgroundQueueBatch(
+      ctx.db,
+      {
+        queue: "cubby-background",
+        messages: [{ body: permit, ack: acknowledged, retry }],
+      },
+      {
+        captureException: (error) => {
+          throw error;
+        },
+      },
+    );
+    expect(ack).toHaveBeenCalledExactlyOnceWith([permit.recovery]);
+    expect(retained.has(permit.recovery)).toBe(false);
+    expect(acknowledged).toHaveBeenCalledTimes(1);
+    expect(retry).not.toHaveBeenCalled();
+  });
 
   it("sends one permit per pending deadline, re-arms on its own delivery and ignores a past one", async () => {
     const sent: BackgroundTaskMessage[] = [];
@@ -122,5 +198,139 @@ describe("single pending future wake", () => {
     await startPass(ctx.db, "retention", { key: "synthetic-exhausted" });
     expect(await next()).toBe(before);
     expect(sent).toEqual([]);
+  });
+});
+
+// Routine permits (ADR 0030) use their own slot and are skipped before the
+// database outside a work window; nothing immediate may ride on them.
+describe("routine permits", () => {
+  const ctx = withTestDb();
+  afterEach(() => setCfEnv(undefined));
+  const capture = () => {
+    const sent: { body: BackgroundTaskMessage; delaySeconds?: number }[] = [];
+    setCfEnv(
+      fromPartial<Env>({
+        BACKGROUND_QUEUE: {
+          sendBatch: async (
+            messages: Iterable<{
+              body: BackgroundTaskMessage;
+              delaySeconds?: number;
+            }>,
+          ) => {
+            for (const message of messages) sent.push(message);
+          },
+        },
+      }),
+    );
+    return sent;
+  };
+  const slots = async () =>
+    (
+      await repositoryQueries(ctx.db).execute<{
+        at: string | null;
+        routineAt: string | null;
+      }>(
+        sql`SELECT at::text AS at, "routineAt"::text AS "routineAt" FROM "KernelWake"`,
+      )
+    ).rows[0];
+  const closeWindows = () =>
+    Object.assign(globalThis, {
+      [Symbol.for("cubby.kernel.work-window")]: () => null,
+    });
+  const delivery = (bodies: readonly unknown[]) => {
+    const outcomes: string[] = [];
+    return {
+      outcomes,
+      batch: {
+        queue: "cubby-background" as const,
+        messages: bodies.map((body) => ({
+          body,
+          ack: () => outcomes.push("ack"),
+          retry: () => outcomes.push("retry"),
+        })),
+      },
+    };
+  };
+  const routinePermit = {
+    version: BACKGROUND_TASK_MESSAGE_VERSION,
+    queueType: "background",
+    routine: true,
+  };
+
+  it("never refuses or masks an immediate wake", async () => {
+    const sent = capture();
+    const sooner = new Date(Date.now() + 5 * 60_000);
+    const later = new Date(Date.now() + 10 * 60_000);
+    await offerWake(ctx.db, sooner, "synthetic.routine", { routine: true });
+    await offerWake(ctx.db, later, "synthetic.routine-later", {
+      routine: true,
+    });
+    await offerWake(ctx.db, later, "synthetic.immediate");
+    expect(sent.map(({ body }) => [body.at, body.routine ?? false])).toEqual([
+      [sooner.toISOString(), true],
+      [later.toISOString(), false],
+    ]);
+    expect(sent[0]?.body.recovery).toBeUndefined();
+
+    // Each delivery clears only its own slot.
+    await clearDeliveredWakes(ctx.db, [sooner.toISOString()]);
+    expect(await slots()).toMatchObject({ routineAt: expect.any(String) });
+    await clearDeliveredWakes(ctx.db, [sooner.toISOString()], {
+      routine: true,
+    });
+    expect(await slots()).toMatchObject({
+      at: expect.any(String),
+      routineAt: null,
+    });
+  });
+
+  it("acknowledges a routine-only batch outside a window without opening the database", async () => {
+    const env = fromPartial<Env>({
+      HYPERDRIVE_BACKGROUND: {
+        connectionString: "postgres://synthetic:synthetic@127.0.0.1:1/none",
+      },
+      CF_VERSION_METADATA: { id: "synthetic-version" },
+    });
+    const waitUntil = { waitUntil: () => undefined };
+    closeWindows();
+    const stale = delivery([routinePermit, routinePermit]);
+    await handleQueueInvocation(stale.batch, env, waitUntil);
+    expect(stale.outcomes).toEqual(["ack", "ack"]);
+
+    // A legacy or untagged permit in the batch reaches the kernel, which
+    // here cannot connect, so the batch is retried rather than dropped.
+    const mixed = delivery([
+      routinePermit,
+      { version: BACKGROUND_TASK_MESSAGE_VERSION, queueType: "background" },
+    ]);
+    await handleQueueInvocation(mixed.batch, env, waitUntil);
+    expect(mixed.outcomes).toEqual(["retry", "retry"]);
+  });
+
+  it("offers routine work in the admitting window through the routine slot", async () => {
+    const sent = capture();
+    const due = new Date(Date.now() + 5 * 60_000);
+    await seedPass(ctx.db, {
+      name: "retention",
+      key: "default",
+      availableAt: due,
+    });
+    const delivered = new Date(Date.now() - 1_000).toISOString();
+    await repositoryQueries(ctx.db).execute(
+      sql`INSERT INTO "KernelWake" ("routineAt") VALUES (${delivered}::timestamp)`,
+    );
+    const { batch, outcomes } = delivery([{ ...routinePermit, at: delivered }]);
+    await handleBackgroundQueueBatch(ctx.db, batch, {
+      captureException: (error) => {
+        throw error;
+      },
+    });
+    expect(outcomes).toEqual(["ack"]);
+    const routine = sent.filter(({ body }) => body.routine);
+    expect(routine.map(({ body }) => body.at)).toEqual([
+      new Date(Math.floor(due.getTime())).toISOString(),
+    ]);
+    expect(await slots()).toMatchObject({ routineAt: expect.any(String) });
+    expect(sent.some(({ body }) => !body.routine && body.at)).toBe(false);
   });
 });

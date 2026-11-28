@@ -173,21 +173,28 @@ describe("photoReviewPollInterval", () => {
     ).toBe(30_000);
   });
 
-  it("continues observing manually paused Runs", () => {
-    expect(
-      photoReviewPollInterval({
-        runStatus: "paused",
-        agentLive: false,
-        data: idle,
-      }),
-    ).toBe(3_000);
+  it("stops polling a paused Run until real worker work is pending", () => {
     expect(
       photoReviewPollInterval({
         runStatus: "paused",
         agentLive: true,
         data: idle,
       }),
-    ).toBe(30_000);
+    ).toBe(false);
+    expect(
+      photoReviewPollInterval({
+        runStatus: "paused",
+        agentLive: false,
+        data: { images: [{ cutout: "waiting_for_device", describe: "done" }] },
+      }),
+    ).toBe(false);
+    expect(
+      photoReviewPollInterval({
+        runStatus: "paused",
+        agentLive: false,
+        data: busy,
+      }),
+    ).toBe(15_000);
   });
 
   it("keeps the 15s worker poll, which the agent stream does not signal", () => {

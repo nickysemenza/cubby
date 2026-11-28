@@ -19,6 +19,7 @@ import { textArrayParam } from "~/server/db/helpers/array-param";
 import { kernelApplyScopes } from "~/server/db/kernel-apply-context";
 import type { RepositoryQueryClient } from "~/server/db/repository-access.boundary";
 
+import { isRoutineScopeWork } from "./context";
 import type { Key, ScopeRef } from "./define";
 import { holdsHouseholdGate, takeHouseholdGate } from "./gate";
 import type { KernelRegistry } from "./registry";
@@ -85,22 +86,27 @@ export type DirtyInput = {
   /** A coherent batch publishes its snapshot together. */
   excludes?: readonly ScopeRef[];
   reason: string;
+  /** Member controls and urgent Ask outcomes can override inherited routine work. */
+  routine?: boolean;
 };
+
+export type DirtiedScopes = { count: number; routine: boolean };
 
 /**
  * Raise the keys, then upsert `ScopeDirty` for every scope that read one of
  * them or that the mutation discovers. A new input clears attempts and backoff:
  * the scope runs again under the current rules. Unregistered scope kinds are
- * skipped. Returns how many scopes were dirtied.
+ * skipped. A wake is routine only when every affected scope is routine.
  */
 export async function markDirty(
   q: Q,
   registry: KernelRegistry,
   input: DirtyInput,
-): Promise<number> {
+): Promise<DirtiedScopes> {
   await raiseKeys(q, input.keys);
   const kinds = [...registry.reconcilers.values()];
-  if (!kinds.length) return 0;
+  if (!kinds.length) return { count: 0, routine: false };
+  const routine = input.routine ?? isRoutineScopeWork();
   const lanes = sql.join(
     kinds.map(
       (reconciler) =>
@@ -114,7 +120,10 @@ export async function markDirty(
       key: scope.key,
     })),
   );
-  const result = await q.execute<{ n: string | number }>(sql`
+  const result = await q.execute<{
+    count: string | number;
+    routine: boolean;
+  }>(sql`
     WITH gate AS MATERIALIZED (SELECT ${takeHouseholdGate}),
     lanes (kind, lane) AS (VALUES ${lanes}),
     targets AS (
@@ -123,8 +132,8 @@ export async function markDirty(
       UNION
       SELECT found.kind, found.key FROM jsonb_to_recordset(${discovered}::jsonb) AS found(kind text, key text)
     ), upserted AS (
-      INSERT INTO "ScopeDirty" ("scopeKind", "scopeKey", lane, seq, reason, "availableAt")
-      SELECT targets.kind, targets.key, lanes.lane, 1, ${input.reason}, now()
+      INSERT INTO "ScopeDirty" ("scopeKind", "scopeKey", lane, seq, reason, "availableAt", routine)
+      SELECT targets.kind, targets.key, lanes.lane, 1, ${input.reason}, now(), ${routine}
       FROM targets JOIN lanes ON lanes.kind = targets.kind CROSS JOIN gate
       WHERE NOT EXISTS (
         SELECT 1 FROM jsonb_to_recordset(${JSON.stringify([...(input.excludes ?? []), ...(input.exclude ? [input.exclude] : []), ...kernelApplyScopes()])}::jsonb) AS excluded(kind text, key text)
@@ -134,14 +143,18 @@ export async function markDirty(
       ON CONFLICT ("scopeKind", "scopeKey") DO UPDATE SET
         seq = "ScopeDirty".seq + 1,
         reason = excluded.reason,
+        routine = "ScopeDirty".routine AND excluded.routine,
         attempts = 0,
         "availableAt" = LEAST("ScopeDirty"."availableAt", now()),
         "waitCause" = NULL,
         "updatedAt" = now()
-      RETURNING 1
+      RETURNING routine
     )
-    SELECT count(*) AS n FROM upserted`);
-  return Number(result.rows[0]?.n ?? 0);
+    SELECT count(*) AS count, coalesce(bool_and(routine), false) AS routine FROM upserted`);
+  return {
+    count: Number(result.rows[0]?.count ?? 0),
+    routine: result.rows[0]?.routine ?? false,
+  };
 }
 
 /** Record the keys a fact is read by, so `Reads.facts` finds it. */

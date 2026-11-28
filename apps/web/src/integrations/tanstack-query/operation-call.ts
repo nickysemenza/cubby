@@ -61,8 +61,7 @@ export function beginOperationCall(options: {
   input: OperationWireValue;
 }) {
   const definition = operationDefinition(options.operation);
-  const writes =
-    definition.kind !== "query" && definition.changesHouseholdData !== false;
+  const writes = definition.kind !== "query";
   const observed = beginObservedOperation({ ...options, transport: "start" });
   if (writes) beginMemberWrite();
   return {

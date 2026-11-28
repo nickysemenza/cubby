@@ -27,6 +27,7 @@ import { z } from "zod";
 
 import { runWithExecutionCtx, withCfEnv } from "~/server/cf-env";
 import type {
+  PurchaseCoordinatorClaim,
   PurchaseDispatchEnvironment,
   RunServices,
 } from "~/server/domains/purchase-agent/service/environment";
@@ -122,11 +123,15 @@ export async function admissionRead<T>(
   }
 }
 
-/** Wake the Run's Pass for a durable coordinator alarm or member prompt. */
+/**
+ * Wake the Run's Pass for a durable coordinator alarm or member prompt. A
+ * member's prompt or abort promotes it: a routine Run's dispatch runs now.
+ */
 export function wakeWaitingDispatch(
   env: Env,
   ctx: HostContext,
   rawRunId: string,
+  options: { memberRequested?: boolean } = {},
 ): Promise<void> {
   return withHostDatabase(env, ctx, async (db) => {
     const { startPass } = await import("~/server/kernel/api");
@@ -136,6 +141,7 @@ export function wakeWaitingDispatch(
       key: rawRunId,
       runId: rawRunId,
       cursor: { runId: rawRunId, events: [] },
+      memberRequested: options.memberRequested,
     });
   });
 }
@@ -199,10 +205,10 @@ export function authorizeLegacyRetirement(
 export function purchaseDispatchEnvironment(
   env: Env,
   ctx: HostContext,
-  claimToken: string,
+  claim: PurchaseCoordinatorClaim,
 ): PurchaseDispatchEnvironment {
   return {
-    claimToken,
+    claim,
     run: (runId) => runServicesFor(env, ctx, runId),
     coordinator: (agentId) => env.PURCHASE_IMPORT_RUN.getByName(agentId),
   };

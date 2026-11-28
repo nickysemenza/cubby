@@ -36,6 +36,7 @@ import {
   PhotoRunGroupingAction,
 } from "~/features/run/photo-run-detail";
 import { useRun } from "~/features/run/run-lineage";
+import { runPollInterval } from "~/features/run/run-polling";
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { aiFunding } from "~/integrations/tanstack-query/generated/domains/aiFunding.gen";
 import { run as runOperations } from "~/integrations/tanstack-query/generated/domains/run.gen";
@@ -81,6 +82,9 @@ const TERMINAL_RUN_STATUSES = new Set([
 const EMPTY_AGENT_SNAPSHOT: AgentConversationObservationSnapshot = {
   phase: "connecting",
 };
+
+const emptyAgentSnapshot = () => EMPTY_AGENT_SNAPSHOT;
+const noopAgentSubscribe = () => () => {};
 
 type RunControlInput = Parameters<typeof runOperations.control.call>[0];
 
@@ -326,13 +330,11 @@ function AgentWorkOverview({
     // after the settle point, including a cached read from before it when the
     // page is revisited later.
     refetchInterval: (query) =>
-      run.status === "running" ||
-      run.status.startsWith("paused") ||
-      (run.endedAt !== null &&
-        Math.max(query.state.dataUpdatedAt, query.state.errorUpdatedAt) <=
-          settledAt)
+      run.endedAt !== null &&
+      Math.max(query.state.dataUpdatedAt, query.state.errorUpdatedAt) <=
+        settledAt
         ? 5_000
-        : false,
+        : runPollInterval(run, 5_000),
   });
   const usageSettled = usage.dataUpdatedAt > settledAt;
   const work = [
@@ -576,18 +578,6 @@ function AgentOverview({
   );
 }
 
-function useAbsentAgentRefresh(
-  phase: string,
-  dispatchEventId: string | null | undefined,
-  observation: { refresh: () => void },
-) {
-  useEffect(() => {
-    if (phase !== "absent" || !dispatchEventId) return;
-    const timer = window.setInterval(() => observation.refresh(), 2_500);
-    return () => window.clearInterval(timer);
-  }, [phase, dispatchEventId, observation]);
-}
-
 /** A one-off `GET …/agent`: the whole conversation snapshot for a stopped run. */
 async function fetchAgentHistory(publicId: string) {
   const response = await fetch(agentUrl(publicId), {
@@ -603,11 +593,14 @@ function TerminalAgentSurface({ run }: { run: RunDetail }) {
   const history = useQuery({
     queryKey: ["agent-history", run.publicId],
     queryFn: () => fetchAgentHistory(run.publicId),
-    // The server ends the Run inside the finish tool, a moment before the
-    // coordinator commits that tool's result; a read in between is missing
-    // it, so keep reading until the conversation settles.
+    // The finish tool can end the Run just before its result is committed.
+    // Refresh only through the settlement interval after the terminal write.
     refetchInterval: (query) =>
-      query.state.data?.status === "running" ? 1_000 : false,
+      query.state.data?.status === "running" &&
+      run.endedAt !== null &&
+      Date.now() < Date.parse(run.endedAt) + USAGE_SETTLE_MS
+        ? 1_000
+        : false,
   });
   return (
     <Section caption="This terminal run is view-only. The complete materialized conversation remains available as durable evidence.">
@@ -638,13 +631,32 @@ function ActiveAgentSurface({ run }: { run: RunDetail }) {
   const [prompt, setPrompt] = useState("");
   const queryClient = useQueryClient();
   // Shared with the photo review, which refreshes from the same stream.
-  const observation = useAgentObservation(run.publicId);
-  const agent = useSyncExternalStore(
-    observation.subscribe,
-    observation.getSnapshot,
-    () => EMPTY_AGENT_SNAPSHOT,
+  const observing = Boolean(runPollInterval(run, 2_500));
+  const observation = useAgentObservation(run.publicId, observing);
+  const history = useQuery({
+    queryKey: ["agent-history", run.publicId],
+    queryFn: () => fetchAgentHistory(run.publicId),
+    enabled: !observing,
+  });
+  const observed = useSyncExternalStore(
+    observation?.subscribe ?? noopAgentSubscribe,
+    observation?.getSnapshot ?? emptyAgentSnapshot,
+    emptyAgentSnapshot,
   );
-  useAbsentAgentRefresh(agent.phase, run.dispatch?.eventId, observation);
+  const agent: AgentConversationObservationSnapshot = observing
+    ? observed
+    : history.data
+      ? {
+          phase: history.data.status === "absent" ? "absent" : "live",
+          conversation: history.data,
+        }
+      : history.error
+        ? { phase: "error", error: history.error }
+        : EMPTY_AGENT_SNAPSHOT;
+  const refreshConversation = () => {
+    if (observation) observation.refresh();
+    else void history.refetch();
+  };
   const promptMutation = useMutation({
     mutationFn: async (value: string) => {
       const response = await fetch(agentUrl(run.publicId), {
@@ -661,7 +673,7 @@ function ActiveAgentSurface({ run }: { run: RunDetail }) {
     },
     onSuccess: () => {
       setPrompt("");
-      observation.refresh();
+      refreshConversation();
     },
   });
   const abortMutation = useMutation({
@@ -674,7 +686,7 @@ function ActiveAgentSurface({ run }: { run: RunDetail }) {
         throw new Error(`Agent abort responded ${response.status}`);
     },
     onSuccess: () => {
-      observation.refresh();
+      refreshConversation();
       void invalidateOperationTags(queryClient, ripple.runOnly);
     },
   });

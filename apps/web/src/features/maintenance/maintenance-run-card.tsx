@@ -11,6 +11,7 @@ import type { ReactNode } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
+import { runPollInterval } from "~/features/run/run-polling";
 import { maintenance } from "~/integrations/tanstack-query/generated/domains/maintenance.gen";
 import { formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
@@ -27,7 +28,7 @@ import { Description } from "~/ui/text/description";
 /** Poll while a pass runs; an idle card has nothing to watch. */
 export const maintenanceRefetchInterval = (
   data: MaintenanceStatus | undefined,
-): number | false => (data?.active ? 5_000 : false);
+): number | false => runPollInterval(data?.active ?? undefined, 5_000);
 
 type BacklogKey = Exclude<
   keyof MaintenanceStatus["backlog"],

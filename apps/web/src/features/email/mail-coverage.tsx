@@ -16,6 +16,7 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import RTable from "~/entity/table/table";
 import { SenderAttributionDetails } from "~/features/email/sender-attribution";
+import { routinePollInterval } from "~/features/run/run-polling";
 import { run } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { householdLocalDate } from "~/lib/household-date";
 import { buildSelectColumn } from "~/ui/data-table/row-selection";
@@ -44,21 +45,22 @@ import { StatusText } from "~/ui/text/status-text";
 import { DateDisplay } from "~/ui/values/date-display";
 
 const activeRunStatuses = new Set<string>(ACTIVE_RUN_STATUSES);
-/**
- * Poll only while work runs. An enabled mailbox, a resumable search position, a
- * query queued for the next daily pass and a paused Run all sit still for days,
- * and a member's own control rings this view.
- */
-const mailCoverageRefetchInterval = (coverage: MailCoverage | undefined) =>
-  coverage?.discovery.some((row) => row.runStatus === "running") ||
-  coverage?.rows.some(
-    (row) =>
-      row.queue.state === "running" ||
-      row.controlledRun?.status === "running" ||
-      (row.controlledRun?.imports.running ?? 0) > 0,
+/** Controlled work follows the member's Run; automatic discovery follows its windows. */
+const mailCoverageRefetchInterval = (coverage: MailCoverage | undefined) => {
+  if (
+    coverage?.rows.some(
+      ({ controlledRun }) =>
+        controlledRun &&
+        ((!controlledRun.queued && controlledRun.status === "running") ||
+          controlledRun.imports.running > 0),
+    )
   )
-    ? 30_000
+    return 30_000;
+  return coverage?.discovery.some((row) => row.runStatus === "running") ||
+    coverage?.rows.some((row) => row.queue.state === "running")
+    ? routinePollInterval(30_000)
     : false;
+};
 const helper = createCubbyColumnHelper<MailCoverageRow>();
 const rowId = (row: MailCoverageRow) => row.key;
 const discoveryHelper =

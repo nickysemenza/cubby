@@ -1,9 +1,8 @@
 /**
  * The kernel runner (ADR 0029 section 7): drains dirty scopes in batches,
  * kinds taking turns in claim order; runs queued asks; runs due passes; and
- * expires lapsed ask claims. Queue permits and the hourly cron wake it
- * directly; a delivery then offers the least `availableAt` across
- * `ScopeDirty`, `Ask` and `Pass` as the single pending wake (`offerWake`).
+ * expires lapsed ask claims. Queue permits and work window openings wake it.
+ * A delivery offers the earliest eligible deadline for each work class.
  */
 import { kernelLane } from "@cubby/schemas/kernel/machinery";
 import { sleep } from "@cubby/shared/retry";
@@ -98,7 +97,7 @@ export async function runKernel(
     await stopUnregisteredWork(db, registry);
     await expireAsks(db, registry);
     // Queue deliveries skip the rules check: it walks every scope a held
-    // proposal keeps stale, and the hourly cron's run performs it.
+    // proposal keeps stale, and the opening of a work window performs it.
     if (options.rulesCheck !== false) await ensureVersionSweep(db, registry);
     let ran = 0;
     while (Date.now() < deadline) {
@@ -131,6 +130,7 @@ export async function reconcileNow(
     keys: [],
     discovers: scopes,
     reason: "reconcile-now",
+    routine: false,
   });
   const transactional = repositoryParentDatabase(db) !== undefined;
   // Inside a transaction the wake follows the commit. On a pool handle a wake

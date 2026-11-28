@@ -144,6 +144,7 @@ async function executedRunsActive(db: Database) {
 
 export const runsReconcilePass = definePass({
   name: RUNS_RECONCILE_PASS,
+  window: "routine",
   async run(db, cursor) {
     await reconcileRunPasses(db);
     const wait = (await executedRunsActive(db))
@@ -157,6 +158,16 @@ export const runsReconcilePass = definePass({
   },
 });
 
-/** Bring the reconciler forward, for a Pass about to spend its last attempt. */
-export const scheduleRunsReconcile = (db: Database, at = new Date()) =>
-  startPass(db, runsReconcilePass, { availableAt: at });
+/**
+ * Bring the reconciler forward, for a Pass about to spend its last attempt.
+ * For immediate work (a member's Run) it runs outside work windows too.
+ */
+export const scheduleRunsReconcile = (
+  db: Database,
+  at = new Date(),
+  options: { memberRequested?: boolean } = {},
+) =>
+  startPass(db, runsReconcilePass, {
+    availableAt: at,
+    memberRequested: options.memberRequested,
+  });

@@ -6,6 +6,7 @@ Status: Superseded in part by [ADR 0029](0029-evidence-facts-and-reconcilers.md)
 [ADR 0016](0016-shared-assessments-and-feedback.md) and
 [ADR 0017](0017-subscription-funded-model-fallback.md). Each superseded mechanism
 stays in force until the change that removes it ships.
+[ADR 0030](0030-bounded-windows-for-routine-background-work.md) governs routine scheduling and recovery.
 
 ## Context
 

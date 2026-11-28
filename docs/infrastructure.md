@@ -72,8 +72,9 @@ Postgres kernel claims own background execution;
 [ADR 0029](adr/0029-evidence-facts-and-reconcilers.md) the coordination decision. The infrastructure it depends on:
 
 - `cubby-background` carries wake permits. One delivery batch invokes the kernel runner within a bounded time budget, then schedules the next durable deadline. A database or transport failure retries the delivery.
+- Before sending an immediate kernel or device-ring permit, the producer arms an alarm in the household `DB_FRESHNESS` Durable Object. The consumer acknowledges that permit’s token after processing the batch and offering successor deadlines. The alarm resends outstanding permits with bounded backoff and preserves each device-ring flag and delayed deadline. Routine permits recover at a work window.
 - Telemetry has its separate `cubby-telemetry` queue.
-- The hourly cron starts scheduled Passes, invokes the kernel runner and sends a backstop permit. Claim deadlines arrange their own recovery wakes.
+- The 07:00 and 19:00 Pacific work windows admit routine Passes and recover missed routine work. Member requests and time-sensitive deliveries can wake the kernel between windows.
 
 ### Worker startup
 
@@ -392,7 +393,7 @@ The redirect URI is exact, including scheme and absence of a trailing slash.
 
 An External app may stay in Testing with household Google accounts listed as
 test users, but Google expires Testing-mode grants after seven days, so
-unattended hourly Gmail discovery requires publishing the app to Production. A
+unattended scheduled Gmail discovery requires publishing the app to Production. A
 private personal-use app may remain unverified and display Google's warning; do
 not expand its audience without revisiting Google's restricted-scope
 verification and data-handling requirements.
@@ -832,7 +833,13 @@ and selected step (`job.<kind>.<step>`) in preference to the span stack,
 including when no native span is recording. Other traced work falls back to its
 nearest non-database span; untraced work omits the attribute. This supplements
 `db.query.text`, `db.query.parameter_count`, binding role and returned-row count for caller-level query
-comparisons without exporting record identifiers or arguments.
+comparisons without exporting record identifiers or arguments. One percent of
+recording promise-query spans also carry `cubby.db.response.sampled_json_bytes`,
+the estimated UTF-8 JSON size of the decoded result rows. Group the sample by
+caller, query and binding role for attribution. Cached and uncached responses
+both contribute to application result sizes. Use Neon transfer metrics for
+origin billing. Streaming queries, callbacks and connections outside the
+traced pool do not contribute to this sample.
 
 Serialization failures also emit `db-transaction` structured logs
 independently of trace sampling. Each aborted attempt records `requestId` when

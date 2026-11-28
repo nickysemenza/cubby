@@ -521,13 +521,7 @@ const FIELD_SUGGEST_OVERRIDES = {
   } satisfies ReferenceSuggestSpec<{ id: string; name: string }>,
   "purchase.vendorId": {
     ...FIELD_SUGGEST_DECISIONS["purchase.vendorId"],
-    roster: async (db) => {
-      const vendors = await vendorOptions(db, VENDOR_ROSTER_CAP);
-      return vendors.map((v) => ({
-        id: v.id,
-        name: v.name,
-      }));
-    },
+    roster: (db) => vendorOptions(db, VENDOR_ROSTER_CAP),
     idOf: (c) => c.id,
     labelOf: (c) => c.name,
     renderLine: (c) => `${c.id} | ${c.name}`,

@@ -163,7 +163,6 @@ describe("automatic Mail import switch", () => {
           },
         ],
         history: { historyId: "100", pageToken: null, targetHistoryId: null },
-        nextLane: "scan",
       },
     });
     expect(await invoke("mailImport", {})).toMatchObject({

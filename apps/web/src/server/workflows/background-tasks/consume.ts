@@ -1,5 +1,5 @@
 import { backgroundTaskMessageSchema } from "@cubby/schemas/queue-messages";
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 
 import type { UnparsedError } from "~/lib/error-utils";
 import type { Database } from "~/server/db";
@@ -18,6 +18,13 @@ export interface BackgroundQueueConsumerPorts {
 }
 
 const BUDGET_MS = 20_000;
+
+const fromIso = (at: string | null | undefined) => (at ? new Date(at) : null);
+const earliestOf = (times: readonly (Date | null)[]) =>
+  times.reduce<Date | null>(
+    (earliest, at) => (at && (!earliest || at < earliest) ? at : earliest),
+    null,
+  );
 /**
  * `kernelNextSql` counts only rows a runner claim selects, so a drained runner
  * that still sees due work met a row that became free without a writer after
@@ -29,8 +36,12 @@ const BUDGET_MS = 20_000;
 const DUE_UNCLAIMED_RETRY_MS = 15_000;
 
 /**
- * The kernel rows own retries. A permit runs the kernel, then offers the
- * global next deadline through the single pending wake (`offerWake`).
+ * The kernel rows own retries. A permit runs the kernel, then offers each
+ * class's next deadline through that class's pending wake (`offerWake`):
+ * immediate work through `KernelWake.at`, routine work (ADR 0030), which
+ * counts only inside the admitting work window, through `routineAt`. Any
+ * permit, tagged, untagged or from an older deploy, drains every claimable
+ * row, so a mixed batch recovers both classes.
  */
 export async function handleBackgroundQueueBatch(
   db: Database,
@@ -46,9 +57,27 @@ export async function handleBackgroundQueueBatch(
     const bodies = batch.messages.map(
       (message) => backgroundTaskMessageSchema.safeParse(message.body).data,
     );
+    if (bodies.some((body) => body?.opening)) {
+      const { admittingWorkWindow } =
+        await import("~/server/kernel/work-window");
+      const window = admittingWorkWindow();
+      if (
+        window &&
+        bodies.some((body) => body?.opening === window.occurrence)
+      ) {
+        const { startWindowPasses } =
+          await import("~/server/worker/window-opening");
+        await startWindowPasses(db, window);
+      }
+    }
     await clearDeliveredWakes(
       db,
-      bodies.flatMap((body) => (body?.at ? [body.at] : [])),
+      bodies.flatMap((body) => (body?.at && !body.routine ? [body.at] : [])),
+    );
+    await clearDeliveredWakes(
+      db,
+      bodies.flatMap((body) => (body?.at && body.routine ? [body.at] : [])),
+      { routine: true },
     );
     if (bodies.some((body) => body?.ring))
       await (
@@ -70,28 +99,54 @@ export async function handleBackgroundQueueBatch(
       }
       return { ran, exhausted, alertAt };
     });
-    const kernel = await repositoryQueries(db).execute<{ at: string | null }>(
-      sql`SELECT to_char((${kernelNextSql((await productionKernel()).registry)}), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at`,
+    const { registry } = await productionKernel();
+    const iso = (at: SQL) =>
+      sql`to_char((${at}), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+    const kernel = await repositoryQueries(db).execute<{
+      immediate: string | null;
+      routine: string | null;
+    }>(
+      sql`SELECT ${iso(kernelNextSql(registry, { only: "immediate" }))} AS immediate,
+        ${iso(kernelNextSql(registry, { only: "routine" }))} AS routine`,
     );
-    const kernelAt = kernel.rows[0]?.at;
-    const next = [
-      kernelAt ? new Date(kernelAt) : null,
+    const immediate = earliestOf([
+      fromIso(kernel.rows[0]?.immediate),
       result.alertAt,
       future,
-    ].reduce<Date | null>(
-      (earliest, at) => (at && (!earliest || at < earliest) ? at : earliest),
-      null,
+    ]);
+    const routine = fromIso(kernel.rows[0]?.routine);
+    const now = Date.now();
+    // One immediate continuation drains both classes.
+    const continuing =
+      result.exhausted && !!immediate && immediate.getTime() <= now;
+    for (const [next, isRoutine] of [
+      [immediate, false],
+      [routine, true],
+    ] as const) {
+      if (!next) continue;
+      const options = { routine: isRoutine };
+      if (next.getTime() > now)
+        await offerWake(db, next, "kernel.next", options);
+      else if (result.exhausted) {
+        if (!isRoutine || !continuing)
+          await wakeKernel({ source: "kernel.continuation", ...options });
+      } else
+        await offerWake(
+          db,
+          new Date(now + DUE_UNCLAIMED_RETRY_MS),
+          "kernel.due-unclaimed",
+          options,
+        );
+    }
+    const recovery = bodies.flatMap((body) =>
+      body?.recovery ? [body.recovery] : [],
     );
-    if (next && next.getTime() > Date.now())
-      await offerWake(db, next, "kernel.next");
-    else if (next && result.exhausted)
-      await wakeKernel({ source: "kernel.continuation" });
-    else if (next)
-      await offerWake(
-        db,
-        new Date(Date.now() + DUE_UNCLAIMED_RETRY_MS),
-        "kernel.due-unclaimed",
-      );
+    if (recovery.length)
+      await (
+        await import("./wake-recovery")
+      )
+        .ackWakeRecovery(recovery)
+        .catch((error: unknown) => ports.captureException(error));
     for (const message of batch.messages) message.ack();
     if (result.ran) await ports.afterSuccess?.();
   } catch (error) {

@@ -147,7 +147,7 @@ describe("purchase import run admission", () => {
       ) => updateAgentProgress(ctx.db, { ...progress, runId: subject.id }),
     });
     const env = {
-      claimToken: crypto.randomUUID(),
+      claim: { token: crypto.randomUUID(), workClass: "routine" as const },
       run: () => services,
       coordinator: () => fromPartial<PurchaseImportRunAgentRpc>({ dispatch }),
     };
@@ -157,6 +157,10 @@ describe("purchase import run admission", () => {
     expect(await deliverPurchaseDispatch(event, env)).toBe("dispatched");
     expect(await deliverPurchaseDispatch(event, env)).toBe("fenced");
     expect(dispatch).toHaveBeenCalledTimes(2);
+    expect(dispatch.mock.calls.map(([, claim]) => claim)).toEqual([
+      env.claim,
+      env.claim,
+    ]);
     expect(dispatch.mock.calls[0]?.[0].operationId).toBe(
       dispatch.mock.calls[1]?.[0].operationId,
     );

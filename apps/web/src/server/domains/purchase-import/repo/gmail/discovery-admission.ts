@@ -313,7 +313,7 @@ function admissionDecision(
     return "capacity";
   // Older yielded work also owns a vacancy; fresh continuations cannot strand
   // its frozen page. A blocked recovery cannot reserve that vacancy away.
-  const eligibleWaiter = queued.some(
+  const eligibleWaiters = queued.filter(
     (owner) =>
       scopeOf(owner).kind === "query" &&
       (owner.progress?.admissionClass !== "recovery" || recoveryCapacity) &&
@@ -325,9 +325,13 @@ function admissionDecision(
           precedes(prior, owner) && conflicts(scopeOf(prior), scopeOf(owner)),
       ),
   );
+  // An existing owner leaves one lane for that work. A new search leaves one
+  // for every such waiter: a search holds its lane across its pages, so a
+  // lane taken ahead of a waiter stays taken until the search completes.
+  const reserved = input.runId ? 1 : eligibleWaiters.length;
   return input.recovery ||
-    !eligibleWaiter ||
-    active.length < MAIL_DISCOVERY_CAPACITY - 1
+    !eligibleWaiters.length ||
+    active.length + reserved < MAIL_DISCOVERY_CAPACITY
     ? "available"
     : "capacity";
 }
@@ -413,8 +417,8 @@ export async function mailDiscoveryShouldYield(
   // History event coverage is atomic over a whole provider page.
   if (page && (scope.kind === "mailbox" || page.scopedKey !== scope.key))
     return false;
+  const owners = await readMailDiscoveryOwners(db, input);
   if (page && scope.kind === "query") {
-    const owners = await readMailDiscoveryOwners(db, input);
     if (
       owners.some(
         (owner) =>
@@ -429,11 +433,24 @@ export async function mailDiscoveryShouldYield(
     )
       return false;
   }
+  // A frozen page yields only to new mail and to recovering or member work.
+  // An automatic search waiting its turn takes the lane at the page boundary,
+  // so searches sharing the lanes trade places once a page, never once a batch.
+  const contenders = page
+    ? owners.filter(
+        (owner) =>
+          owner.id === input.runId ||
+          owner.status === "running" ||
+          owner.failureCode === RUN_ASK_OUTCOME_WAIT ||
+          owner.progress?.discoveryScope?.kind !== "query" ||
+          owner.progress.admissionClass === "recovery",
+      )
+    : owners;
   return (
-    (await mailDiscoveryAdmission(db, {
-      ...input,
+    admissionDecision(contenders, {
+      runId: input.runId,
       scope,
       recovery: input.progress.admissionClass === "recovery",
-    })) !== "available"
+    }) !== "available"
   );
 }

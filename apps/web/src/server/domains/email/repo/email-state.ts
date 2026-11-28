@@ -8,11 +8,10 @@ import {
   emailPurchaseFact,
 } from "@cubby/schemas/email-relationship-facts";
 import { entitySchema } from "@cubby/schemas/entity";
-import { parseEntityId } from "@cubby/schemas/identifiers";
 import { decisionChannel } from "@cubby/schemas/kernel/stage";
 import { sourceActor } from "@cubby/schemas/kernel/stage";
 import { mailImportOutcome } from "@cubby/schemas/suggestion";
-import { sql, eq, inArray, and, isNull } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { isEqual } from "es-toolkit";
 import { z } from "zod";
 
@@ -52,6 +51,7 @@ import {
 } from "~/server/domains/email/repo/email-purchase-links";
 import {
   emailEvidence,
+  mailOwnerUserIdSql,
   orderEvidence,
 } from "~/server/domains/purchase-import/repo/order-evidence";
 import {
@@ -78,27 +78,11 @@ export const emailPredictionEvidence = defineEvidence({
     rowKey("EmailClassificationObservation", row.id),
   ],
   discovers: (row) => [{ kind: "emailState", key: row.emailId }],
-  owner: (row) => row.emailId,
-  async resolveOwners(db, keys) {
-    const { repositoryQueries } =
-      await import("~/server/db/repository-access.boundary");
-    const rows = await repositoryQueries(db)
-      .select({ id: email.id, owner: ledgerParty.userId })
-      .from(email)
-      .innerJoin(
-        ledgerParty,
-        and(
-          eq(ledgerParty.id, email.ledgerPartyId),
-          isNull(ledgerParty.deletedAt),
-        ),
-      )
-      .where(
-        inArray(
-          email.id,
-          keys.map((key) => parseEntityId("email", key)),
-        ),
-      );
-    return new Map(rows.map((row) => [row.id, row.owner]));
+  // includes-deleted: an immutable prediction retains the source Email's ownership after deletion.
+  ownership: {
+    key: sql`${emailClassificationObservation.emailId}`,
+    userId: sql`(SELECT ${mailOwnerUserIdSql(sql`original."ledgerPartyId"`)}
+      FROM "Email" original WHERE original.id=${emailClassificationObservation.emailId})`,
   },
 });
 /**

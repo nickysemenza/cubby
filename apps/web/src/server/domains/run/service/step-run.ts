@@ -133,6 +133,12 @@ export type StepPageContext = StepContext & { work: PageWork };
 
 export type StepDriver = {
   count?: StepCounter;
+  /**
+   * The step waits on its Run's Asks, which it links to the Run's Pass with
+   * `awaitRunAsks`: an Answer brings the Pass forward, and a page's
+   * `waitSeconds` stays the shortest time between pages.
+   */
+  awaitsAnswers?: true;
   page(context: StepPageContext): Promise<StepPage>;
 };
 
@@ -170,8 +176,15 @@ async function planForRun(
     });
 }
 
+/**
+ * How long a step waiting on Asks waits when no Answer wakes it: an Ask that
+ * spent its attempts or whose outcome became unknown raises no wake, and
+ * neither does one filed after the step last linked them.
+ */
+const ANSWER_WAIT_RECOVERY_SECONDS = 15 * 60;
+
 export type StepAdvance =
-  | { kind: "continue"; waitSeconds?: number }
+  | { kind: "continue"; waitSeconds?: number; awaitsAnswers?: true }
   | { kind: "paused"; waitReason?: ExecutionWaitReason }
   | { kind: "finished" }
   | { kind: "lost" };
@@ -295,7 +308,12 @@ export async function advanceStepRun(
   }
   const stamp = stampOf(params.attempt);
   const waitSeconds = remainingStepWaitSeconds(next);
-  if (waitSeconds !== null) return { kind: "continue", waitSeconds };
+  if (waitSeconds !== null)
+    return {
+      kind: "continue",
+      waitSeconds,
+      ...(entry.driver.awaitsAnswers && { awaitsAnswers: true }),
+    };
   // Retained failures can predate committed pages; reopening records their retry separately.
   const retrying =
     next.state === "queued" &&
@@ -333,7 +351,7 @@ export async function advanceStepRun(
   );
   if (!(await claimWorkflowRun(db, params, "id")))
     return lostAfterPage(db, owner);
-  return recordStepPage(db, owner, step, {
+  const recorded = await recordStepPage(db, owner, step, {
     declaration: entry.declaration,
     page,
     sample,
@@ -342,6 +360,16 @@ export async function advanceStepRun(
     attempt: params.attempt,
     stamp,
   });
+  // The page's wait is its floor; an Answer or the recovery deadline ends it.
+  return recorded.kind === "continue" &&
+    recorded.waitSeconds &&
+    entry.driver.awaitsAnswers
+    ? {
+        kind: "continue",
+        waitSeconds: ANSWER_WAIT_RECOVERY_SECONDS,
+        awaitsAnswers: true,
+      }
+    : recorded;
 }
 
 /** Folds one page into its step: counts, tallies, `removed`, meta and events. */

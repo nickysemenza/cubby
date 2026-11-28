@@ -34,7 +34,7 @@ const STALL_MS = 15 * 60_000;
 export function runStalledSql(now = new Date()): SQL<boolean> {
   const id = outer(run.id);
   return sql<boolean>`(NOT ${runPassWorking(id)} AND (
-    ${runPassStalled(id, sql`${now.toISOString()}::timestamp`, STALL_MS)} OR EXISTS (
+    ${runPassStalled(id, now, STALL_MS)} OR EXISTS (
       SELECT 1 FROM "Ask" a JOIN "AskScope" s ON s."askId" = a.id
       WHERE s."runId" = ${id} AND s."cancelledAt" IS NULL AND a."cancelledAt" IS NULL
         AND (a.state = ${askState.enum.unknown} OR a.state = ${askState.enum.queued} AND a.attempts >= a."maxAttempts")

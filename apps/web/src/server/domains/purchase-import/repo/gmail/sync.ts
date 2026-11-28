@@ -48,7 +48,6 @@ export async function initializeMailboxCoverage(
       pageToken: null,
       targetHistoryId: null,
     },
-    nextLane: "scan",
   });
 }
 
@@ -78,7 +77,7 @@ export function creditScopedPage(
 
 /**
  * The page as frozen in `Run.progress`. Its coverage keeps only what the page
- * advances (its own scoped query, the history lane and the next lane), never
+ * advances (its own scoped query and the history lane), never
  * the mailbox's whole query roster: two roster copies made a frozen page
  * ~850 KB, read and parsed by every step of the page, and the background
  * Worker ran out of memory. `rebaseMailboxPage` reads nothing else, and the
@@ -172,7 +171,6 @@ export function rebaseMailboxPage({
     }
     next.history = page.nextCoverage.history;
   }
-  next.nextLane = page.nextCoverage.nextLane;
   return { ...page, startCoverage: coverage, nextCoverage: next };
 }
 
@@ -202,7 +200,6 @@ export async function listGmailPage(
     const page = await provider.listMessages(request);
     position.pageToken = page.nextPageToken ?? null;
     position.completed = !page.nextPageToken;
-    nextCoverage.nextLane = "history";
     return {
       messageIds: [
         ...new Set(
@@ -231,8 +228,6 @@ export async function listGmailPage(
     position.historyId = position.targetHistoryId ?? position.historyId;
     position.targetHistoryId = null;
   }
-  // Finish a paginated history catch-up before continuing old history.
-  nextCoverage.nextLane = position.pageToken ? "history" : "scan";
   const events = normalizeHistoryPage(mailboxId, page).map((event) => ({
     ...event,
     labelIds: [...event.labelIds],

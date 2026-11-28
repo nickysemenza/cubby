@@ -1,9 +1,10 @@
 import { type RunId } from "@cubby/schemas/identifiers";
+import { resolveWorkWindows } from "@cubby/schemas/kernel/work-windows";
 import { parseShortcodeFor } from "@cubby/shared";
 import { eq } from "drizzle-orm";
 import { createRepoIdentity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test-setup";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { getDb } from "~/server/db/helpers";
 import { kernelPass } from "~/server/db/kernel-schema";
@@ -14,6 +15,7 @@ import {
 } from "~/server/db/schema";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { readRunPass } from "~/server/domains/run/repo/run-execution";
+import { readRunRollups } from "~/server/domains/run/repo/run-rollup";
 import { readRecordWorkQueue } from "~/server/domains/work/service/work-queue-read";
 import type { ShortcodeGeneratorPort } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { seedPass, readPasses } from "~/server/kernel/pass.fixtures";
@@ -402,6 +404,36 @@ describe("Run attention entity view", () => {
     expect(page.data).toHaveLength(2);
     expect(page.data.map((row) => row.stalled)).toEqual([true, false]);
     expect(page.data.map((row) => row.status)).toEqual(["running", "failed"]);
+    const routine = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "ai_suggest",
+      trigger: "scheduled",
+      cause: "scheduled",
+      execution: false,
+    });
+    await seedPass(ctx.db, {
+      name: "run.execute",
+      key: routine,
+      runId: routine,
+      availableAt: new Date("2026-11-27T12:00:00Z"),
+    });
+
+    vi.stubGlobal(
+      Symbol.for("cubby.kernel.work-window"),
+      (at: Date) => resolveWorkWindows(at).current,
+    );
+    try {
+      for (const [at, expected] of [
+        ["2026-11-27T14:55:00Z", false],
+        ["2026-11-27T15:08:00Z", false],
+        ["2026-11-27T15:18:00Z", true],
+        ["2026-11-27T15:45:00Z", false],
+      ] as const) {
+        const [rollup] = await readRunRollups(ctx.db, [routine], new Date(at));
+        expect(rollup?.stalled).toBe(expected);
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
     for (const history of stoppedHistories) {
       expect(await readRun(ctx.db, history.code)).toMatchObject({
         status: "failed",

@@ -9,42 +9,12 @@ import {
 } from "~/server/cf-env";
 import type { Database } from "~/server/db";
 import {
-  claimCatchUp,
-  releaseCatchUpClaim,
-} from "~/server/generic/work-queue/repo/catch-up-claim";
-import {
   PassPageBudgetError,
   type Claim,
   type PassResult,
 } from "~/server/kernel/api";
 
 const log = createLogger("catch-up");
-
-export async function requestCatchUp(
-  db: Database,
-): Promise<{ status: "queued" | "recent" }> {
-  const claimedAt = new Date();
-  if (!(await claimCatchUp(db, claimedAt))) return { status: "recent" };
-  try {
-    // A wake alone cannot discover new mail without a durable admission task.
-    await (
-      await import("~/server/workflows/background-tasks/publish")
-    ).publishBackgroundTasks(
-      db,
-      [
-        {
-          kind: "maintenance.purchase-discovery",
-          requestedAt: claimedAt.toISOString(),
-        },
-      ],
-      { source: "app-open" },
-    );
-  } catch (error) {
-    await releaseCatchUpClaim(db, claimedAt);
-    throw error;
-  }
-  return { status: "queued" };
-}
 
 /** Bring stopped-execution reconciliation forward; Pass admission owns its wake. */
 export async function recoverMissedWork(db: Database) {

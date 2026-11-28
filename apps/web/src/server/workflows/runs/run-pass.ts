@@ -4,9 +4,9 @@
  * names the execution generation; the RunStep ledger and the Run row are the
  * checkpoint and `RunStep` keeps counts and reasons. A member's pause or
  * cancel cancels the Pass, and the Run's status fences every page through
- * `claimWorkflowRun`. Funding pauses, capacity waits and Sweep waits are Pass
- * waits with their cause; an AI-work Run waits for the evaluations or asks
- * that carry its id, which wake it as they settle.
+ * `claimWorkflowRun`. Funding pauses and capacity waits are Pass
+ * waits with their cause; an AI-work Run settles one Email a page and its
+ * next page is due at once.
  */
 import type { ExecutionWaitReason } from "@cubby/schemas/execution";
 import { runEntityId, type RunId } from "@cubby/schemas/identifiers";
@@ -15,14 +15,13 @@ import {
   mailboxDiscoveryProgress,
 } from "@cubby/schemas/mailbox-research";
 import { RUN_ASK_OUTCOME_WAIT, RUN_KINDS } from "@cubby/schemas/run-fields";
-import { and, eq, sql, type SQL } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 
 import { findErrorCause } from "~/lib/error-diagnostics";
 import { findFundingWait } from "~/server/ai/budget";
 import { GatewayProviderStopError } from "~/server/ai/gateway-egress-client";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { run } from "~/server/db/retained-tables";
 import {
   readRun,
@@ -31,7 +30,6 @@ import {
 import { pendingFundingResumeAt } from "~/server/domains/run/repo/execution-context";
 import {
   readRunPass,
-  sweepPassSourceHeld,
   RUN_EXECUTE_PASS,
   runPassCursor,
   type PassRunPurpose,
@@ -60,11 +58,6 @@ import {
 } from "./lifecycle";
 
 const HEARTBEAT_MS = 30_000;
-/**
- * An AI-work Run is woken when its evaluations or asks settle; this only
- * recovers a wake that never came.
- */
-const AI_WORK_FALLBACK_MS = 15 * 60_000;
 
 const fundingRelease = mailboxDiscoveryProgress.pick({
   fundingReleasedAt: true,
@@ -210,51 +203,49 @@ async function advance(
   }
   // SAFETY: the cursor was written by `startRunPass` for a Pass-executed kind.
   const purpose = cursor.purpose as PassRunPurpose;
-  if (purpose === "sweep" && (await sweepPassSourceHeld(db, runId)))
-    return waitResult(
-      cursor,
-      new Date(Date.now() + 1_000 + Math.random() * 2_000),
-      "provider_capacity",
-    );
-  if (RUN_KINDS[purpose].execution === "steps") {
-    const next = await (
-      await import("~/server/domains/run/service/step-run")
-    ).advanceStepRun(db, params);
-    if (next.kind === "finished" || next.kind === "lost")
-      return { cursor, done: true };
-    if (next.kind === "paused") {
-      const paused = (await listRunSteps(db, runId)).find(
-        (step) => step.state === "paused",
-      );
-      if (paused?.pausedUntil)
-        return waitResult(
-          cursor,
-          paused.pausedUntil,
-          next.waitReason ?? "provider_capacity",
-        );
-      await holdForMember(claim, runId, paused?.pausedReason ?? null);
-      return { cursor, done: true };
-    }
-    const seconds = next.waitSeconds ?? 0;
-    if (seconds > 0)
-      return waitResult(
-        cursor,
-        new Date(Date.now() + seconds * 1000),
-        "provider_capacity",
-      );
-    return { cursor, done: false };
-  }
+  if (RUN_KINDS[purpose].execution === "steps")
+    return advanceSteps(db, claim, cursor, runId, params);
   const pending = await (
     await import("~/server/domains/run/service/ai-work")
   ).advanceAiWorkRun(db, params);
-  return pending
-    ? {
+  // A page settles its own Email, so the next one is due at once.
+  return { cursor, done: !pending };
+}
+
+async function advanceSteps(
+  db: Database,
+  claim: Claim,
+  cursor: RunPassCursor,
+  runId: RunId,
+  params: { runId: RunId; attempt: number },
+): Promise<PassResult> {
+  const next = await (
+    await import("~/server/domains/run/service/step-run")
+  ).advanceStepRun(db, params);
+  if (next.kind === "finished" || next.kind === "lost")
+    return { cursor, done: true };
+  if (next.kind === "paused") {
+    const paused = (await listRunSteps(db, runId)).find(
+      (step) => step.state === "paused",
+    );
+    if (paused?.pausedUntil)
+      return waitResult(
         cursor,
-        done: false,
-        availableAt: new Date(Date.now() + AI_WORK_FALLBACK_MS),
-        waitCause: "in_flight",
-      }
-    : { cursor, done: true };
+        paused.pausedUntil,
+        next.waitReason ?? "provider_capacity",
+      );
+    await holdForMember(claim, runId, paused?.pausedReason ?? null);
+    return { cursor, done: true };
+  }
+  const seconds = next.waitSeconds ?? 0;
+  if (seconds > 0) {
+    const until = new Date(Date.now() + seconds * 1000);
+    // The kernel holds an Answer's wake to this wait's page floor.
+    return next.awaitsAnswers
+      ? { cursor, done: false, availableAt: until, waitCause: "in_flight" }
+      : waitResult(cursor, until, "provider_capacity");
+  }
+  return { cursor, done: false };
 }
 
 /** A failure that spends this Pass's last attempt fails its Run promptly. */
@@ -271,8 +262,16 @@ async function reconcileIfLastAttempt(
     (pass.transientFailures + 1) % PASS_TRANSIENT_FAILURES_PER_ATTEMPT !== 0
   )
     return;
+  // An immediate Run's exhaustion shows now; a routine one's next window.
+  const { passRoutineSql } = await import("~/server/kernel/claim");
+  const routine = await getDb(db).execute<{ routine: boolean }>(
+    sql`SELECT ${passRoutineSql(sql`p`, [runExecutePass])} AS routine FROM "Pass" p
+      WHERE p.name = ${RUN_EXECUTE_PASS} AND p.key = ${runId}`,
+  );
   const { scheduleRunsReconcile } = await import("./reconcile-pass");
-  await scheduleRunsReconcile(db, new Date(Date.now() + 5_000));
+  await scheduleRunsReconcile(db, new Date(Date.now() + 5_000), {
+    memberRequested: routine.rows[0]?.routine === false,
+  });
 }
 
 /** A funding or provider stop is a wait with its cause, never a spent attempt. */
@@ -311,6 +310,7 @@ async function asWait(
 
 export const runExecutePass = definePass({
   name: RUN_EXECUTE_PASS,
+  window: "run",
   async run(db, raw, claim) {
     const cursor = runPassCursor.parse(raw);
     const runId = runEntityId.parse(cursor.runId);
@@ -384,6 +384,8 @@ export async function startRunPass(
     purpose: PassRunPurpose;
     generation: number;
     restart: boolean;
+    /** An explicit launch, resume or retry: run now even when the Run is routine. */
+    memberRequested?: boolean;
   },
 ) {
   const target = passTarget(input.runId);
@@ -397,32 +399,10 @@ export async function startRunPass(
       purpose: input.purpose,
       generation: input.generation,
     },
+    memberRequested: input.memberRequested,
   });
 }
 
 /** Stop a Run's Pass; a live page stops at its next renewal or fence. */
 export const cancelRunPass = (db: Database, runId: string) =>
   cancelWork(db, passTarget(runId));
-
-/**
- * Bring the pending Passes of these Runs (a SQL list of Run ids) forward:
- * an AI-work Run continues as soon as the work it waits on settles.
- */
-export async function wakeRunPasses(db: Database, runIds: SQL) {
-  const waiting = await repositoryQueries(db).execute<{
-    key: string;
-    cursor: unknown;
-  }>(sql`SELECT p.key, p.cursor FROM "Pass" p
-    WHERE p.name = ${RUN_EXECUTE_PASS} AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL
-      AND p."availableAt" > now() AND isfinite(p."availableAt")
-      AND p.key IN (SELECT ids."runId"::text FROM (${runIds}) ids("runId"))`);
-  for (const row of waiting.rows) {
-    const cursor = runPassCursor.safeParse(row.cursor).data;
-    if (cursor)
-      await startPass(db, runExecutePass, {
-        key: row.key,
-        runId: row.key,
-        cursor,
-      });
-  }
-}

@@ -31,6 +31,8 @@ import {
   type RepositoryQueryClient,
 } from "~/server/db/repository-access.boundary";
 import { findPgError } from "~/server/errors/db-errors";
+import { PASS_ANSWER_WAKE_FLOOR_MS } from "~/server/kernel/pass-timing";
+import { isoText } from "~/server/kernel/sql-time";
 import {
   WorkDeferredError,
   WorkEvidenceObsoleteError,
@@ -42,6 +44,7 @@ import {
   claimAsks,
   claimAsk,
   claimExternalAskRow,
+  promotedPassCursorSql,
   rawError,
   runnerAskKinds,
   CLAIM_LEASE_MS,
@@ -57,7 +60,6 @@ import { answerKey } from "./keys";
 import { runProduce } from "./produce-ledger";
 import { KernelContractError } from "./reads";
 import type { KernelRegistry } from "./registry";
-import { isoText } from "./sql-time";
 import { ASK, PASS_WAITER, RECORD_WAITER, RUN_WAITER } from "./vocab";
 import { wakeAfterCommit, wakeAtDeadline, wakeClaimRecovery } from "./wake";
 
@@ -255,10 +257,25 @@ export async function registerUnknownAskWait(
   return "waiting";
 }
 
-/** Passes waiting on an ask run as soon as it settles; returns how many became due. */
-async function wakeWaitingPasses(q: Q, askId: string): Promise<number> {
+const answerWakeFloor = sql`p."updatedAt" + make_interval(secs => ${PASS_ANSWER_WAKE_FLOOR_MS / 1000})`;
+/** An `in_flight` wait keeps its cause while its last page is that recent. */
+const answerWakeFloored = sql`(p."waitCause" = ${kernelWaitCause.enum.in_flight} AND ${answerWakeFloor} > now())`;
+
+/**
+ * Passes waiting on an ask run as soon as it settles; returns how many became
+ * due. A member's settlement promotes them, so a routine Run replays now.
+ */
+async function wakeWaitingPasses(
+  q: Q,
+  askId: string,
+  options: { member?: boolean } = {},
+): Promise<number> {
   const woken = await q.execute<{ woken: number }>(sql`
-    UPDATE "Pass" p SET "availableAt" = now(), "waitCause" = NULL, "wakeVersion" = p."wakeVersion" + 1
+    UPDATE "Pass" p SET "availableAt" = CASE WHEN ${answerWakeFloored}
+        THEN least(p."availableAt", ${answerWakeFloor}) ELSE now() END,
+      "waitCause" = CASE WHEN ${answerWakeFloored} THEN p."waitCause" END,
+      "wakeVersion" = p."wakeVersion" + 1
+      ${options.member ? sql`, cursor = ${promotedPassCursorSql(sql`p.cursor`)}` : sql``}
     FROM "AskScope" s
     WHERE s."askId" = ${askId}::uuid AND s."cancelledAt" IS NULL AND s."scopeKind" = ${PASS_WAITER}
       AND s."scopeKey" = p.name || ':' || p.key AND p."doneAt" IS NULL AND p."waitCause" IS DISTINCT FROM ${kernelWaitCause.enum.funding}
@@ -299,13 +316,16 @@ export async function settleAskOutcome(
     throw new KernelContractError(
       `The ask ${inputHash} is not in a state that "${outcome}" applies to.${outcome === "retry" && actor !== "member" ? " A member must choose whether to retry an unknown call; it may charge again." : ""}`,
     );
-  const passes = await wakeWaitingPasses(q, ask.id);
+  const passes = await wakeWaitingPasses(q, ask.id, {
+    member: actor === "member",
+  });
   const dirtied = await markDirty(q, registry, {
     keys: [answerKey(inputHash)],
     discovers: await waitingScopes(q, ask.id),
     reason: `ask:${outcome}`,
+    routine: false,
   });
-  if (passes || dirtied || outcome === "retry") await wakeAfterCommit(tx);
+  if (passes || dirtied.count || outcome === "retry") await wakeAfterCommit(tx);
 }
 
 /** Scopes waiting on an ask, so its settlement dirties them. */
@@ -374,9 +394,10 @@ async function commitAnswer(
       keys: [answerKey(ask.inputHash)],
       discovers: await waitingScopes(q, ask.id),
       reason: `answer:${kind.feature}`,
+      routine: false,
     });
     const passes = await wakeWaitingPasses(q, ask.id);
-    if (dirtied || passes) await wakeAfterCommit(tx);
+    if (dirtied.count || passes) await wakeAfterCommit(tx);
     return true;
   });
 }
@@ -490,11 +511,14 @@ async function settleSent(
       );
       if (
         stale &&
-        (await markDirty(q, registry, {
-          keys: [],
-          discovers: await waitingScopes(q, ask.id),
-          reason: "ask-stale-input",
-        }))
+        (
+          await markDirty(q, registry, {
+            keys: [],
+            discovers: await waitingScopes(q, ask.id),
+            reason: "ask-stale-input",
+            routine: false,
+          })
+        ).count
       )
         await wakeAfterCommit(tx);
       return;
@@ -506,11 +530,14 @@ async function settleSent(
       RETURNING id`);
     if (!changed.rows.length) return;
     if (
-      await markDirty(q, registry, {
-        keys: [],
-        discovers: await waitingScopes(q, ask.id),
-        reason: "ask-unknown",
-      })
+      (
+        await markDirty(q, registry, {
+          keys: [],
+          discovers: await waitingScopes(q, ask.id),
+          reason: "ask-unknown",
+          routine: false,
+        })
+      ).count
     )
       await wakeAfterCommit(tx);
   });
@@ -915,11 +942,14 @@ export async function expireAsks(
     const scopes = result.rows.filter((row) => row.kind !== null);
     if (
       scopes.length &&
-      (await markDirty(q, registry, {
-        keys: [],
-        discovers: scopes.map((row) => ({ kind: row.kind, key: row.key })),
-        reason: "ask-expired",
-      }))
+      (
+        await markDirty(q, registry, {
+          keys: [],
+          discovers: scopes.map((row) => ({ kind: row.kind, key: row.key })),
+          reason: "ask-expired",
+          routine: false,
+        })
+      ).count
     )
       await wakeAfterCommit(tx);
     return new Set(result.rows.map((row) => row.id)).size;

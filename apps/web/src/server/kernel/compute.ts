@@ -20,6 +20,7 @@ import { answer, evidenceBinding, recordKey } from "~/server/db/kernel-schema";
 import type { RepositoryQueryClient } from "~/server/db/repository-access.boundary";
 import { isShortcodeEntity } from "~/server/entity-kernel/repo/entity-identity";
 import { classifyWorkFailure } from "~/server/kernel/failure";
+import { isoText } from "~/server/kernel/sql-time";
 
 import type {
   AskKind,
@@ -67,7 +68,6 @@ import {
   validateKernelReadKeys,
   type KernelRegistry,
 } from "./registry";
-import { isoText } from "./sql-time";
 
 type Q = Pick<RepositoryQueryClient, "select" | "execute">;
 

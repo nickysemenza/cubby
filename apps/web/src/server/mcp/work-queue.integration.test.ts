@@ -1,11 +1,28 @@
+import { buildActorContext, systemActor } from "@cubby/schemas/context";
+import { backgroundWork } from "@cubby/schemas/kernel/background-work";
 import { needsYouPage } from "@cubby/schemas/kernel/work";
+import { testUserId } from "@cubby/schemas/testing";
+import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
+import { fieldAsk } from "~/server/ai/fields/ask";
+import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
+import { user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers";
+import { ask, askScope, scopeDirty } from "~/server/db/kernel-schema";
+import { kernelPass } from "~/server/db/kernel-schema";
 import { scopeState } from "~/server/db/kernel-schema";
+import {
+  repositoryQueries,
+  repositoryTransactionDatabase,
+} from "~/server/db/repository-access.boundary";
+import { run } from "~/server/db/schema";
+import { ensureRun } from "~/server/domains/run/repo/ensure-run";
+import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
 import { requireActor } from "~/server/http/request-context";
+import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
 import { createMcpServer } from "~/server/mcp/server";
 import { callMcpTool } from "~/server/testing/mcp-test-utils";
 import {
@@ -101,5 +118,708 @@ describe("machinery.needsYou MCP read", () => {
       products[1]?.id,
     ]);
     expect((await read(second.nextCursor ?? "")).items).toEqual([]);
+  });
+});
+
+describe("machinery.backgroundWork MCP read", () => {
+  const ctx = withTestDb("mcp");
+
+  it("pages work metadata without touching the queue and filters Run ownership before counting", async () => {
+    const runId = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "ai_suggest",
+      trigger: "manual",
+      execution: false,
+    });
+    const [owner] = await getDb(ctx.db)
+      .select()
+      .from(run)
+      .where(eq(run.id, runId));
+    if (!owner) throw new Error("Synthetic Run missing");
+    await getDb(ctx.db)
+      .insert(kernelPass)
+      .values([
+        {
+          name: "run.execute",
+          key: "synthetic-owned",
+          runId,
+          cursor: { secret: "synthetic-private-cursor" },
+        },
+        {
+          name: "purchase.discovery",
+          key: "synthetic-routine",
+          availableAt: new Date("2099-01-01T00:00:00.000Z"),
+        },
+      ]);
+    const before = await getDb(ctx.db).select().from(kernelPass);
+    const response = await callMcpTool(
+      createMcpServer(),
+      "machinery_read",
+      {
+        action: "background_work",
+        pageSize: 1,
+        resultDetail: "full",
+      },
+      requireActor(
+        createTestRequestContext(ctx.db, {
+          auth: { userId: ctx.actor.userId },
+        }),
+      ),
+      {},
+    );
+    expect(response.isError).not.toBe(true);
+    const pageSchema = backgroundWork.extend({
+      nextCursor: z.string().nullable(),
+    });
+    const first = pageSchema.parse(response.structuredContent);
+    expect(first.items).toHaveLength(1);
+    expect(first.count).toBeGreaterThanOrEqual(2);
+    expect(first.nextCursor).toEqual(expect.any(String));
+    const next = await callMcpTool(
+      createMcpServer(),
+      "machinery_read",
+      {
+        action: "background_work",
+        pageSize: 1,
+        cursor: first.nextCursor,
+        resultDetail: "full",
+      },
+      requireActor(
+        createTestRequestContext(ctx.db, {
+          auth: { userId: ctx.actor.userId },
+        }),
+      ),
+      {},
+    );
+    const second = pageSchema.parse(next.structuredContent);
+    expect(second.items[0]?.id).not.toBe(first.items[0]?.id);
+    expect(second.count).toBe(first.count);
+    expect(JSON.stringify(first)).not.toContain("synthetic-private-cursor");
+    expect(JSON.stringify(first)).not.toContain("synthetic-owned");
+    const other = await readBackgroundWork(
+      ctx.db,
+      buildActorContext(testUserId("synthetic-other-member"), "mcp"),
+      {},
+    );
+    expect(other.count).toBe(first.count - 1);
+    expect(other.items.some((item) => item.run?.id === owner.shortcode)).toBe(
+      false,
+    );
+    expect(await getDb(ctx.db).select().from(kernelPass)).toEqual(before);
+  });
+
+  it("hides private scopes and orphan asks, selects a visible mixed requester, and reports closed-window waits", async () => {
+    const party = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic unresolved private owner",
+      kind: "member",
+    });
+    const email = await insertFieldsFixture(ctx.db, "email", {
+      ledgerPartyId: party.id,
+      mailboxId: "synthetic-private-mailbox",
+      messageId: "synthetic-private-message",
+      checksum: "synthetic-private-checksum",
+      status: "excluded",
+      classification: "unrelated",
+      classificationVersion: "synthetic",
+    });
+    const product = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic shared target" }),
+      ctx.actor,
+    );
+    const privateKey = email.id;
+    const publicKey = `product:${product.entityId}`;
+    await getDb(ctx.db)
+      .insert(scopeDirty)
+      .values({
+        scopeKind: "emailState",
+        scopeKey: privateKey,
+        lane: "money",
+        reason: "synthetic",
+      })
+      .onConflictDoNothing();
+    const inserted = await getDb(ctx.db)
+      .insert(ask)
+      .values([
+        {
+          feature: fieldAsk.feature,
+          producer: "model",
+          promptVersion: fieldAsk.promptVersion,
+          inputHash: "synthetic-hidden-ask",
+          input: { secret: "synthetic-private-payload" },
+          state: "unknown",
+        },
+        {
+          feature: fieldAsk.feature,
+          producer: "model",
+          promptVersion: fieldAsk.promptVersion,
+          inputHash: "synthetic-mixed-ask",
+          input: {},
+          state: "unknown",
+        },
+        {
+          feature: fieldAsk.feature,
+          producer: "model",
+          promptVersion: fieldAsk.promptVersion,
+          inputHash: "synthetic-orphan-ask",
+          input: {},
+          state: "unknown",
+        },
+      ])
+      .returning({ id: ask.id });
+    const hidden = inserted[0];
+    const mixed = inserted[1];
+    if (!hidden || !mixed) throw new Error("Synthetic Asks missing");
+    await getDb(ctx.db)
+      .insert(askScope)
+      .values([
+        { askId: hidden.id, scopeKind: "emailState", scopeKey: privateKey },
+        { askId: mixed.id, scopeKind: "emailState", scopeKey: privateKey },
+        { askId: mixed.id, scopeKind: "fields", scopeKey: publicKey },
+      ]);
+    await getDb(ctx.db)
+      .insert(kernelPass)
+      .values([
+        {
+          name: "purchase.discovery",
+          key: "synthetic-active",
+          claimToken: crypto.randomUUID(),
+          claimDeadline: new Date("2026-11-28T20:05:00Z"),
+        },
+        { name: "purchase.discovery", key: "synthetic-window-wait" },
+        {
+          name: "purchase.discovery",
+          key: "synthetic-dependency-wait",
+          waitCause: "in_flight",
+        },
+      ]);
+    await getDb(ctx.db).execute(
+      sql`UPDATE "Pass" SET "availableAt"='infinity'::timestamp WHERE key='synthetic-dependency-wait'`,
+    );
+    const snapshot = await readBackgroundWork(
+      ctx.db,
+      ctx.actor,
+      {},
+      new Date("2026-11-28T20:00:00Z"),
+    );
+    expect(snapshot.schedule.current).toBeNull();
+    expect(snapshot.schedule.next.start).toBe("2026-11-29T03:00:00.000Z");
+    expect(snapshot.items.some((item) => item.state === "active")).toBe(true);
+    expect(
+      snapshot.items.some(
+        (item) =>
+          item.reason === "Waiting for a routine work window" &&
+          item.eligibleAt === snapshot.schedule.next.start,
+      ),
+    ).toBe(true);
+    expect(
+      snapshot.items.some(
+        (item) =>
+          item.reason === "Waiting for in flight" && item.eligibleAt === null,
+      ),
+    ).toBe(true);
+    const timezoneRead = await repositoryTransactionDatabase(
+      ctx.db,
+      async (tx) => {
+        await repositoryQueries(tx).execute(
+          sql`SET LOCAL TIME ZONE 'Pacific/Honolulu'`,
+        );
+        return readBackgroundWork(
+          tx,
+          ctx.actor,
+          {},
+          new Date("2026-11-28T20:00:00Z"),
+        );
+      },
+    );
+    expect(timezoneRead).toEqual(snapshot);
+    const visibleAsks = snapshot.items.filter((item) => item.kind === "ask");
+    expect(visibleAsks).toHaveLength(1);
+    expect(visibleAsks[0]?.record).toEqual({
+      entity: "product",
+      id: product.id,
+    });
+    expect(visibleAsks[0]?.reason).toContain("unknown outcome");
+    expect(
+      snapshot.items.some((item) => item.record?.id === email.shortcode),
+    ).toBe(false);
+    expect(JSON.stringify(snapshot)).not.toContain("synthetic-private");
+    expect(
+      snapshot.items.some((item) => item.record === null && item.run === null),
+    ).toBe(true);
+    const absentSourceKey = `product:${crypto.randomUUID()}`;
+    await getDb(ctx.db)
+      .insert(scopeState)
+      .values({
+        scopeKind: "fields",
+        scopeKey: absentSourceKey,
+        version: 1,
+        rules: "synthetic-private-source",
+        stage: "waiting",
+        inputs: [
+          {
+            kind: "evidence",
+            fact: { kind: "email", id: crypto.randomUUID() },
+          },
+        ],
+      });
+    await getDb(ctx.db).insert(scopeDirty).values({
+      scopeKind: "fields",
+      scopeKey: absentSourceKey,
+      lane: "catalog",
+      reason: "synthetic-private-source",
+    });
+    const missingSource = await readBackgroundWork(
+      ctx.db,
+      ctx.actor,
+      {},
+      new Date("2026-11-28T20:00:00Z"),
+    );
+    expect(missingSource.count).toBe(snapshot.count);
+  });
+
+  it("uses current Run source authority for system actors, mixed requesters and account changes", async () => {
+    const otherUserId = testUserId("synthetic-background-other-member");
+    await getDb(ctx.db).insert(user).values({
+      id: otherUserId,
+      name: "Synthetic other member",
+      email: "background-other@example.test",
+      emailVerified: true,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    const mine = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic mailbox owner",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const other = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic other mailbox owner",
+      kind: "member",
+      userId: otherUserId,
+    });
+    const unresolved = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic unresolved owner",
+      kind: "guest",
+    });
+    const deleted = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic deleted member",
+      kind: "member",
+      userId: ctx.actor.userId,
+      deletedAt: new Date(),
+    });
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic mailbox provider",
+    });
+    const myAccount = await insertFieldsFixture(ctx.db, "vendorAccount", {
+      vendorId: vendor.id,
+      ledgerPartyId: mine.id,
+    });
+    const otherAccount = await insertFieldsFixture(ctx.db, "vendorAccount", {
+      vendorId: vendor.id,
+      ledgerPartyId: other.id,
+    });
+    const deletedAccount = await insertFieldsFixture(ctx.db, "vendorAccount", {
+      vendorId: vendor.id,
+      ledgerPartyId: mine.id,
+      deletedAt: new Date(),
+    });
+    const base = {
+      purpose: "mail_discovery" as const,
+      trigger: "scheduled" as const,
+      status: "paused" as const,
+      ledgerPartyId: mine.id,
+      actorUserId: systemActor().userId,
+      actorName: "Synthetic background actor",
+      actorEmail: "background@example.test",
+      actorLedgerPartyShortcode: mine.shortcode,
+      actorLedgerPartyName: mine.name,
+      actorLedgerPartyKind: mine.kind,
+    };
+    const cases = [
+      { key: "synthetic-system-mine", values: {}, visibleTo: "mine" },
+      {
+        key: "synthetic-system-other",
+        values: { ledgerPartyId: other.id },
+        visibleTo: "other",
+      },
+      {
+        key: "synthetic-own-account",
+        values: { vendorAccountId: myAccount.id },
+        visibleTo: "mine",
+      },
+      {
+        key: "synthetic-reassigned-account",
+        values: { vendorAccountId: otherAccount.id },
+        visibleTo: "other",
+      },
+      {
+        key: "synthetic-deleted-account",
+        values: { vendorAccountId: deletedAccount.id },
+        visibleTo: "none",
+      },
+      {
+        key: "synthetic-foreign-actor-own-source",
+        values: { actorUserId: otherUserId },
+        visibleTo: "mine",
+      },
+      {
+        key: "synthetic-unresolved-party",
+        values: { ledgerPartyId: unresolved.id },
+        visibleTo: "none",
+      },
+      {
+        key: "synthetic-deleted-party",
+        values: { ledgerPartyId: deleted.id },
+        visibleTo: "none",
+      },
+      {
+        key: "synthetic-member-source-free",
+        values: {
+          purpose: "background" as const,
+          ledgerPartyId: null,
+          actorUserId: ctx.actor.userId,
+        },
+        visibleTo: "mine",
+      },
+      {
+        key: "synthetic-system-source-free",
+        values: { purpose: "background" as const, ledgerPartyId: null },
+        visibleTo: "none",
+      },
+    ];
+    const runs = await Promise.all(
+      cases.map(async (entry) => {
+        const row = await insertFieldsFixture(ctx.db, "run", {
+          ...base,
+          ...entry.values,
+        });
+        await getDb(ctx.db)
+          .insert(kernelPass)
+          .values({ name: "run.execute", key: entry.key, runId: row.id });
+        return { ...entry, row };
+      }),
+    );
+    const myRun = runs.find((entry) => entry.key === "synthetic-system-mine");
+    const privateRun = runs.find(
+      (entry) => entry.key === "synthetic-system-other",
+    );
+    if (!myRun || !privateRun) throw new Error("Synthetic source Runs missing");
+    const questions = await getDb(ctx.db)
+      .insert(ask)
+      .values([
+        {
+          feature: fieldAsk.feature,
+          producer: "model",
+          promptVersion: fieldAsk.promptVersion,
+          inputHash: "synthetic-owner-mixed",
+          input: {},
+          state: "unknown",
+        },
+        {
+          feature: fieldAsk.feature,
+          producer: "model",
+          promptVersion: fieldAsk.promptVersion,
+          inputHash: "synthetic-owner-private",
+          input: {},
+          state: "unknown",
+        },
+      ])
+      .returning({ id: ask.id });
+    const mixed = questions[0];
+    const privateQuestion = questions[1];
+    if (!mixed || !privateQuestion)
+      throw new Error("Synthetic source Asks missing");
+    await getDb(ctx.db)
+      .insert(askScope)
+      .values([
+        {
+          askId: mixed.id,
+          scopeKind: "run",
+          scopeKey: privateRun.row.id,
+          runId: privateRun.row.id,
+          createdAt: new Date("2026-01-01T00:00:00Z"),
+        },
+        {
+          askId: mixed.id,
+          scopeKind: "run",
+          scopeKey: myRun.row.id,
+          runId: myRun.row.id,
+          createdAt: new Date("2026-01-02T00:00:00Z"),
+        },
+        {
+          askId: privateQuestion.id,
+          scopeKind: "run",
+          scopeKey: privateRun.row.id,
+          runId: privateRun.row.id,
+        },
+      ]);
+    const mineRead = await readBackgroundWork(ctx.db, ctx.actor, {
+      limit: 100,
+    });
+    const otherRead = await readBackgroundWork(
+      ctx.db,
+      buildActorContext(otherUserId, "mcp"),
+      { limit: 100 },
+    );
+    for (const [who, snapshot] of [
+      ["mine", mineRead],
+      ["other", otherRead],
+    ] as const) {
+      const expected = runs
+        .filter((entry) => entry.visibleTo === who)
+        .map((entry) => entry.row.shortcode)
+        .sort();
+      expect(
+        [
+          ...new Set(
+            snapshot.items
+              .filter((item) => item.kind === "pass")
+              .flatMap((item) => (item.run ? [item.run.id] : [])),
+          ),
+        ].sort(),
+      ).toEqual(expected);
+      for (const entry of runs.filter((entry) => entry.visibleTo !== who))
+        expect(JSON.stringify(snapshot)).not.toContain(entry.row.shortcode);
+    }
+    expect(
+      mineRead.items
+        .filter((item) => item.kind === "ask")
+        .map((item) => item.run?.id),
+    ).toEqual([myRun.row.shortcode]);
+    expect(otherRead.items.filter((item) => item.kind === "ask")).toHaveLength(
+      2,
+    );
+    expect(mineRead.count).toBe(mineRead.items.length);
+    expect(otherRead.count).toBe(otherRead.items.length);
+  });
+
+  it("reports the runner's Ask classes and routine scope eligibility outside a window", async () => {
+    const now = new Date("2026-11-28T20:00:00Z");
+    const due = new Date("2026-11-28T19:59:00Z");
+    const makeRun = (manual = false) =>
+      insertFieldsFixture(ctx.db, "run", {
+        purpose: "background",
+        trigger: manual ? "manual" : "scheduled",
+        cause: manual ? "member_request" : "scheduled",
+        status: "paused",
+        actorUserId: ctx.actor.userId,
+        actorName: "Synthetic snapshot actor",
+        actorEmail: "snapshot@example.test",
+      });
+    const cases = [
+      {
+        key: "routine",
+        state: "queued" as const,
+        expectedState: "waiting",
+        expectedClass: "routine",
+      },
+      {
+        key: "routine-retry",
+        state: "queued" as const,
+        future: true,
+        expectedState: "waiting",
+        expectedClass: "routine",
+      },
+      {
+        key: "manual",
+        state: "queued" as const,
+        manual: true,
+        expectedState: "eligible",
+        expectedClass: "immediate",
+      },
+      {
+        key: "mixed",
+        state: "queued" as const,
+        mixed: true,
+        expectedState: "eligible",
+        expectedClass: "immediate",
+      },
+      {
+        key: "promoted",
+        state: "queued" as const,
+        promoted: true,
+        expectedState: "eligible",
+        expectedClass: "immediate",
+      },
+      {
+        key: "sent",
+        state: "sent" as const,
+        expectedState: "active",
+        expectedClass: "immediate",
+      },
+      {
+        key: "unknown",
+        state: "unknown" as const,
+        expectedState: "waiting",
+        expectedClass: "immediate",
+      },
+      {
+        key: "expired-sent",
+        state: "sent" as const,
+        expired: true,
+        expectedState: "waiting",
+        expectedClass: "immediate",
+      },
+      {
+        key: "hosted",
+        state: "queued" as const,
+        hosted: true,
+        expectedState: "waiting",
+        expectedClass: "immediate",
+      },
+      {
+        key: "external",
+        state: "queued" as const,
+        external: true,
+        expectedState: "waiting",
+        expectedClass: "immediate",
+      },
+    ];
+    const seeded = [];
+    for (const entry of cases) {
+      const owner = await makeRun(entry.manual);
+      const [question] = await getDb(ctx.db)
+        .insert(ask)
+        .values({
+          feature: fieldAsk.feature,
+          producer: "model",
+          promptVersion: fieldAsk.promptVersion,
+          inputHash: `synthetic-class-${entry.key}`,
+          input: {},
+          state: entry.state,
+          availableAt: entry.future ? new Date("2026-11-28T20:05:00Z") : due,
+          hosted: entry.hosted ?? false,
+          executor: entry.external ? "synthetic-producer" : null,
+          claimToken: entry.state === "sent" ? crypto.randomUUID() : null,
+          claimDeadline:
+            entry.state === "sent"
+              ? new Date(
+                  entry.expired
+                    ? "2026-11-28T19:59:30Z"
+                    : "2026-11-28T20:05:00Z",
+                )
+              : null,
+        })
+        .returning({ id: ask.id });
+      if (!question) throw new Error("Synthetic Ask missing");
+      await getDb(ctx.db).insert(askScope).values({
+        askId: question.id,
+        scopeKind: "run",
+        scopeKey: owner.id,
+        runId: owner.id,
+        createdAt: due,
+      });
+      if (entry.promoted)
+        await getDb(ctx.db)
+          .insert(kernelPass)
+          .values({
+            name: "run.execute",
+            key: owner.id,
+            runId: owner.id,
+            cursor: { [PASS_MEMBER_KEY]: due.toISOString() },
+            availableAt: due,
+          });
+      if (entry.mixed) {
+        const member = await makeRun(true);
+        await getDb(ctx.db).insert(askScope).values({
+          askId: question.id,
+          scopeKind: "run",
+          scopeKey: member.id,
+          runId: member.id,
+          createdAt: now,
+        });
+      }
+      seeded.push({ ...entry, owner });
+    }
+    const routineTarget = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic routine scope target" }),
+      ctx.actor,
+    );
+    const immediateTarget = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic immediate scope target" }),
+      ctx.actor,
+    );
+    await getDb(ctx.db)
+      .insert(scopeDirty)
+      .values([
+        {
+          scopeKind: "fields",
+          scopeKey: `product:${routineTarget.entityId}`,
+          lane: "catalog",
+          reason: "synthetic-window",
+          routine: true,
+          availableAt: due,
+        },
+        {
+          scopeKind: "fields",
+          scopeKey: `product:${immediateTarget.entityId}`,
+          lane: "catalog",
+          reason: "synthetic-member",
+          routine: false,
+          availableAt: due,
+        },
+      ])
+      .onConflictDoUpdate({
+        target: [scopeDirty.scopeKind, scopeDirty.scopeKey],
+        set: { availableAt: due, routine: sql`excluded.routine` },
+      });
+    const snapshot = await readBackgroundWork(
+      ctx.db,
+      ctx.actor,
+      { limit: 100 },
+      now,
+    );
+    for (const entry of seeded) {
+      const item = snapshot.items.find(
+        (item) => item.kind === "ask" && item.run?.id === entry.owner.shortcode,
+      );
+      const expectedEligibleAt =
+        entry.expectedClass === "routine"
+          ? snapshot.schedule.next.start
+          : entry.expectedState === "eligible"
+            ? due.toISOString()
+            : null;
+      expect({ key: entry.key, item }).toMatchObject({
+        key: entry.key,
+        item: {
+          state: entry.expectedState,
+          workClass: entry.expectedClass,
+          eligibleAt: expectedEligibleAt,
+        },
+      });
+    }
+    expect(
+      snapshot.items.find(
+        (item) => item.kind === "scope" && item.record?.id === routineTarget.id,
+      ),
+    ).toMatchObject({
+      state: "waiting",
+      workClass: "routine",
+      eligibleAt: snapshot.schedule.next.start,
+    });
+    expect(
+      snapshot.items.find(
+        (item) =>
+          item.kind === "scope" && item.record?.id === immediateTarget.id,
+      ),
+    ).toMatchObject({
+      state: "eligible",
+      workClass: "immediate",
+      eligibleAt: due.toISOString(),
+    });
+    expect(snapshot.nextRelevantAt).toBe(now.toISOString());
+    await getDb(ctx.db)
+      .update(ask)
+      .set({ state: "unknown", claimToken: null, claimDeadline: null })
+      .where(eq(ask.state, "sent"));
+    const recovered = await readBackgroundWork(
+      ctx.db,
+      ctx.actor,
+      { limit: 100 },
+      now,
+    );
+    expect(recovered.nextRelevantAt).toBe(snapshot.schedule.next.start);
   });
 });

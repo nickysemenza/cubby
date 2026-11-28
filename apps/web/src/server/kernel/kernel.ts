@@ -42,7 +42,7 @@ import {
   type Pass,
   type ScopeRef,
 } from "./define";
-import { markDirty, replaceFactKeys } from "./dirty";
+import { markDirty, replaceFactKeys, type DirtiedScopes } from "./dirty";
 import {
   approveDrift,
   approveDriftClass,
@@ -134,7 +134,7 @@ export type Kernel = {
     q: Pick<RepositoryQueryClient, "execute">,
     keys: readonly Key[],
     reason: string,
-  ): Promise<number>;
+  ): Promise<DirtiedScopes>;
   /**
    * Take the household write gate before an authored writer locks the rows
    * its `emitWrites` will key: kernel locks follow the gate, so a writer that
@@ -244,7 +244,6 @@ export function createKernel(modules: readonly DomainModule[]): Kernel {
             decide(tx, bound, actor, decisions, writers),
           )
         : await decide(db, bound, actor, decisions, writers);
-      if (refs.length) await wakeAfterCommit(db);
       return refs;
     },
     reconcileNow: (db, scopes, options) =>
@@ -256,7 +255,7 @@ export function createKernel(modules: readonly DomainModule[]): Kernel {
     raiseKeys: (q, keys, reason) =>
       keys.length
         ? markDirty(q, bound, { keys: [...new Set(keys)], reason })
-        : Promise.resolve(0),
+        : Promise.resolve({ count: 0, routine: false }),
     async lockWrites(db, write) {
       if (write.ids.length) await enterHouseholdGate(db);
     },
@@ -401,8 +400,8 @@ export function createKernel(modules: readonly DomainModule[]): Kernel {
         discovers,
         reason: `write:${name}`,
       });
-      if (dirtied) await wakeAfterCommit(db);
-      return dirtied;
+      if (dirtied.count) await wakeAfterCommit(db, dirtied);
+      return dirtied.count;
     },
     merge: (db, merge) =>
       householdWrite(
@@ -412,12 +411,13 @@ export function createKernel(modules: readonly DomainModule[]): Kernel {
             mergeRecords(tx, bound, merge),
           );
           if (verdict.merged) {
-            await markDirty(repositoryQueries(tx), bound, {
+            const dirtied = await markDirty(repositoryQueries(tx), bound, {
               keys: verdict.keys,
               discovers: verdict.scopes,
               reason: "merge",
+              routine: false,
             });
-            await wakeAfterCommit(tx);
+            if (dirtied.count) await wakeAfterCommit(tx, dirtied);
           }
           return verdict;
         },

@@ -1,0 +1,81 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "bb0d0ca7-75c1-43ab-a5dc-42b3afba362c",
+  "prevIds": [
+    "cf645d47-f849-4845-935d-a449507f6153"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "KernelWake",
+        "routineAt"
+      ],
+      "writes": [
+        "s|col|public.KernelWake.routineAt",
+        "n|col|public.KernelWake.routineAt",
+        "e|col|public.KernelWake.routineAt"
+      ],
+      "reads": [
+        "n|tbl|public.KernelWake",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ScopeDirty",
+        "routine"
+      ],
+      "writes": [
+        "s|col|public.ScopeDirty.routine",
+        "n|col|public.ScopeDirty.routine",
+        "e|col|public.ScopeDirty.routine"
+      ],
+      "reads": [
+        "n|tbl|public.ScopeDirty",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "KernelWake",
+        "name": "routineAt",
+        "type": "timestamp(3)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ScopeDirty",
+        "name": "routine",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

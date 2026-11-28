@@ -1,4 +1,3 @@
-import type { MailImportStatus } from "@cubby/schemas/mail-import-settings";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 
@@ -12,20 +11,6 @@ import { Stack } from "~/ui/layout";
 import { Switch } from "~/ui/primitives/switch";
 import { Description } from "~/ui/text/description";
 import { StatusText } from "~/ui/text/status-text";
-
-const MAIL_IMPORT_REFRESH_MS = 30_000;
-/**
- * Poll only while a switched-on mailbox is part-way through a search. Untouched
- * searches wait for the next daily pass, which can be a long idle wait.
- */
-export const mailImportRefetchInterval = (
-  status: MailImportStatus | undefined,
-): number | false =>
-  status?.mailboxes.some(
-    ({ enabled, searches }) => enabled && searches.inProgress !== null,
-  )
-    ? MAIL_IMPORT_REFRESH_MS
-    : false;
 
 /**
  * Only Emails the import routed to the member (`needs_member`) wait on them;
@@ -53,10 +38,8 @@ export function MailImportSettings() {
   const queryClient = useQueryClient();
   const status = useQuery({
     ...run.mailImport.queryOptions({}),
-    // Vendor writes don't invalidate this query, so a cached "all done" result
-    // would otherwise keep polling off after targets change.
     refetchOnMount: true,
-    refetchInterval: (query) => mailImportRefetchInterval(query.state.data),
+    refetchOnWindowFocus: true,
   });
   const toggle = useActionMutation({
     mutationFn: () => run.setMailImport.mutationOptions(),
@@ -78,9 +61,10 @@ export function MailImportSettings() {
   return (
     <div className="space-y-3">
       <Description size="xs">
-        When on, daily discovery reads new mail and searches the history of
-        known Vendors, observed shared senders and unmatched transactions.
-        Unambiguous purchases are imported; anything uncertain waits in the{" "}
+        At 7 a.m. and 7 p.m. Pacific, discovery reads new mail and searches the
+        history of known Vendors, observed shared senders and unmatched
+        transactions. Unambiguous purchases are imported; anything uncertain
+        waits in the{" "}
         <Link to="/work-queue" className="underline">
           Work queue
         </Link>

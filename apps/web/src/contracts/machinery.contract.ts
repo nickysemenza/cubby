@@ -2,6 +2,7 @@ import { entitySchema } from "@cubby/schemas/entity";
 import { shortcodeEntities } from "@cubby/schemas/entity-manifest";
 import { anyShortcodeSchema } from "@cubby/schemas/identifiers";
 import { runShortcode } from "@cubby/schemas/identifiers";
+import { backgroundWork } from "@cubby/schemas/kernel/background-work";
 import { machinery } from "@cubby/schemas/kernel/machinery";
 import { decisionChannel, decisionKind } from "@cubby/schemas/kernel/stage";
 import { needsYouPage, runWork } from "@cubby/schemas/kernel/work";
@@ -57,6 +58,17 @@ const DECISION_INVALIDATES = [
 export const machineryContract = defineContract(
   "machinery",
   {
+    backgroundWork: query({
+      exposure: "capability",
+      description:
+        "Read-only snapshot of active, eligible and waiting background work and its Pacific-time schedule. Eligibility does not guarantee a start time.",
+      input: z.strictObject({
+        limit: z.number().int().min(1).max(100).optional(),
+        offset: z.number().int().nonnegative().optional(),
+      }),
+      output: backgroundWork,
+      cache: { tags: [] },
+    }),
     needsYou: query({
       exposure: "capability",
       description: "Records with a gap supplied by a member, oldest first.",

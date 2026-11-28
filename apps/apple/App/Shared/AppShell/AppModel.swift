@@ -63,8 +63,6 @@ final class AppModel {
     private(set) var companionImageActivity = CompanionImageWorkerActivity(phase: .stopped)
     @ObservationIgnored private var companionSceneActive = false
     @ObservationIgnored private var companionSystemAsleep = false
-    @ObservationIgnored private var catchUpRequestPending = false
-    @ObservationIgnored private var lastCatchUpRequestAt: Date?
     /// The SQLite cache opens away from the UI actor and attaches matching/classification once
     /// available. Local photo browsing never waits for it.
     @ObservationIgnored private var storedPhotoAnalysisStore: PhotoAnalysisStore?
@@ -347,25 +345,6 @@ final class AppModel {
         }
     }
 
-    /// Foreground entry is the wakeup; the server owns the household-wide hour gate.
-    func requestCatchUpIfNeeded() async {
-        guard phase == .signedIn, !catchUpRequestPending else { return }
-        if let lastCatchUpRequestAt, Date().timeIntervalSince(lastCatchUpRequestAt) < 5 * 60 {
-            return
-        }
-        catchUpRequestPending = true
-        defer { catchUpRequestPending = false }
-        let client = self.client
-        do {
-            try await client.requestCatchUp()
-            if self.client === client { lastCatchUpRequestAt = .now }
-        } catch is CancellationError {
-            return
-        } catch {
-            handle(error) { [weak self] in await self?.requestCatchUpIfNeeded() }
-        }
-    }
-
     func signIn(email: String, password: String) async {
         dismissLastError()
         let flow = auth
@@ -598,7 +577,6 @@ final class AppModel {
     private func rebindClients() {
         dismissLastError()
         stopAutomaticPhotoMatching()
-        lastCatchUpRequestAt = nil
         storedLibraryMetadataSync?.cancel()
         photoMatches.reset()
         photoLibrary.reset()

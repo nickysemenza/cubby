@@ -12,7 +12,9 @@ import {
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
+import { RUN_EXECUTE_PASS } from "~/server/domains/run/repo/run-execution";
 import { buildCrudServices } from "~/server/http/request-context";
+import { PASS_ANSWER_WAKE_FLOOR_MS } from "~/server/kernel/pass-timing";
 import { launchWorkflowRun } from "~/server/workflows/runs/lifecycle";
 
 import { ensureRun } from "../repo/ensure-run";
@@ -185,15 +187,20 @@ const fieldRoster: StepDriversFor<"sweep">["field_roster"] = {
 };
 
 const fieldEvaluate: StepDriversFor<"sweep">["field_evaluate"] = {
+  awaitsAnswers: true,
   count: async ({ db, run }) => ({
     total: (await (await import("~/server/kernel/api")).runWork(db, run.id))
       .asks.length,
     boundary: null,
   }),
   page: async ({ db, run, step }) => {
-    const { asks } = await (
-      await import("~/server/kernel/api")
-    ).runWork(db, run.id);
+    const kernel = await import("~/server/kernel/api");
+    // Linked before the read: an Ask that settles after it wakes this Pass.
+    await kernel.awaitRunAsks(db, run.id, {
+      name: RUN_EXECUTE_PASS,
+      key: run.id,
+    });
+    const { asks } = await kernel.runWork(db, run.id);
     const completed = asks.filter((ask) => ask.state === "answered").length;
     const failed = asks.filter((ask) => ask.stage === "stuck").length;
     const skipped = asks.filter((ask) => ask.state === "abandoned").length;
@@ -216,7 +223,10 @@ const fieldEvaluate: StepDriversFor<"sweep">["field_evaluate"] = {
       },
       tallies: { answers: completed, pending },
       ...(pending
-        ? { action: `Waiting for ${pending} answers`, waitSeconds: 5 }
+        ? {
+            action: `Waiting for ${pending} answers`,
+            waitSeconds: PASS_ANSWER_WAKE_FLOOR_MS / 1000,
+          }
         : {}),
       done: pending === 0,
     };

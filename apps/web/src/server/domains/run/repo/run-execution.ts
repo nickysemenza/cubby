@@ -15,17 +15,20 @@ import {
   type ExecutedRunPurpose,
   type RunPurpose,
 } from "@cubby/schemas/run-fields";
-import { runCause, runTrigger, runPurpose } from "@cubby/schemas/run-fields";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import { textArrayParam } from "~/server/db/helpers/array-param";
-import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   repositoryQueries,
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
-import { passFreeAt } from "~/server/kernel/pass-timing";
+import {
+  memberRunForPassSql,
+  passFreeAt,
+  runOwnedPassRoutineSql,
+} from "~/server/kernel/pass-timing";
+import { admittingWorkWindow } from "~/server/kernel/work-window";
 
 export const RUN_EXECUTE_PASS = "run.execute";
 const RUN_PASSES = [RUN_EXECUTE_PASS, "purchase.dispatch"] as const;
@@ -35,6 +38,30 @@ export type PassRunPurpose = ExecutedRunPurpose;
 export const isPassRunPurpose = (
   purpose: RunPurpose | string,
 ): purpose is PassRunPurpose => isExecutedRunPurpose(purpose);
+
+export { runWorkClass } from "@cubby/schemas/run-fields";
+
+/** A Run's own member request or a member's promotion of one of its Passes. */
+export const runPassMemberRequestedSql = (
+  runId: SQL,
+  passes: readonly (typeof RUN_PASSES)[number][] = RUN_PASSES,
+): SQL<boolean> => sql<boolean>`EXISTS (
+  SELECT 1 FROM "Pass" p
+  WHERE p.name = ANY(${textArrayParam(passes)}) AND p.key = ${runId}
+    AND NOT ${runOwnedPassRoutineSql(sql`p`)}
+)`;
+
+/** Work the Run starts inherits a member request; a paid grant is never inherited. */
+export async function runPassMemberRequested(
+  db: RepositoryQueryInput,
+  runId: string,
+  pass: (typeof RUN_PASSES)[number] = RUN_EXECUTE_PASS,
+): Promise<boolean> {
+  const result = await repositoryQueries(db).execute<{ member: boolean }>(
+    sql`SELECT ${runPassMemberRequestedSql(sql`${runId}`, [pass])} AS member`,
+  );
+  return result.rows[0]?.member ?? false;
+}
 
 /** The Pass cursor: which Run, of which kind, under which execution generation. */
 export const runPassCursor = z.object({
@@ -160,16 +187,24 @@ export const runPassWorking = (
     AND p."claimToken" IS NOT NULL AND p."claimDeadline" > now()
     AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL)`;
 
-/** SQL true while `runId`'s Pass is due and unclaimed for longer than `stallMs`. */
+/** Due and unclaimed for the grace period in which the Pass was eligible to run. */
 export const runPassStalled = (
   runId: SQL,
-  at: SQL,
+  now: Date,
   stallMs: number,
-): SQL<boolean> => sql<boolean>`EXISTS (
-  SELECT 1 FROM "Pass" p WHERE p.name = ANY(${textArrayParam(RUN_PASSES)}) AND p.key = (${runId})::text
-    AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL AND p.attempts < p."maxAttempts"
-    AND (p."claimToken" IS NULL OR p."claimDeadline" <= ${at})
-    AND p."availableAt" <= ${at} - ${stallMs} * interval '1 millisecond')`;
+): SQL<boolean> => {
+  const cutoff = new Date(now.getTime() - stallMs);
+  const window = admittingWorkWindow(now);
+  const p = sql`p`;
+  const canStall =
+    window && window.start <= cutoff
+      ? sql`true`
+      : sql`NOT ${runOwnedPassRoutineSql(p)}`;
+  return sql<boolean>`EXISTS (
+    SELECT 1 FROM "Pass" p WHERE p.name = ANY(${textArrayParam(RUN_PASSES)}) AND p.key = (${runId})::text
+      AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL AND p.attempts < p."maxAttempts"
+      AND ${passFreeAt(p)} <= ${cutoff.toISOString()}::timestamp AND ${canStall})`;
+};
 
 const PASS_GROUP_REASON = {
   funding: "ai_funding_window",
@@ -252,7 +287,7 @@ export async function readDuePassPositions(
   }>(sql`
     SELECT ranked.key, ranked.position, ranked.total FROM (
       -- includes-deleted: priority follows the originating Run's member request.
-      SELECT name, key, row_number() OVER (ORDER BY EXISTS (SELECT 1 FROM "Run" r WHERE r.id = "Pass"."runId" AND (r.cause = ${runCause.enum.member_request} OR r.trigger IN (${runTrigger.enum.manual}, ${runTrigger.enum.foreground}))) DESC, "availableAt", "createdAt", name, key)::int AS position,
+      SELECT name, key, row_number() OVER (ORDER BY ${memberRunForPassSql(sql`"Pass"`)} DESC, "availableAt", "createdAt", name, key)::int AS position,
         count(*) OVER ()::int AS total
       FROM "Pass"
       WHERE "doneAt" IS NULL AND "cancelledAt" IS NULL AND ${passFreeAt(sql`"Pass"`)} <= now()
@@ -265,26 +300,6 @@ export async function readDuePassPositions(
       { position: row.position, total: row.total },
     ]),
   );
-}
-
-/** Scoped statement Sweeps yield while another page works on the same import source. */
-export async function sweepPassSourceHeld(
-  db: RepositoryQueryInput,
-  runId: string,
-): Promise<boolean> {
-  const result = await repositoryQueries(db).execute<{ held: boolean }>(sql`
-    WITH sweep_sources AS (
-      SELECT r.id, ti.source FROM "Run" r
-      JOIN "TransactionImport" ti ON ti.id = (jsonb_path_query_first(r.input,
-        '$.families[*] ? (@.family == "statement_transaction").scope.importId') #>> '{}')::uuid
-      WHERE r.purpose = ${runPurpose.enum.sweep} AND ${notDeleted("r")}
-    ) SELECT EXISTS (
-      SELECT 1 FROM sweep_sources own JOIN sweep_sources other ON other.source = own.source AND other.id <> own.id
-      JOIN "Pass" p ON p.name = ${RUN_EXECUTE_PASS} AND p.key = other.id::text
-      WHERE own.id = ${runId}::uuid AND p."claimToken" IS NOT NULL AND p."claimDeadline" > now()
-        AND p."cancelledAt" IS NULL AND p."doneAt" IS NULL
-    ) AS held`);
-  return result.rows[0]?.held ?? false;
 }
 
 /** A mail admission owner must still owe this exact Run generation. */

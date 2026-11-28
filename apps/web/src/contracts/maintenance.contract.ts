@@ -13,7 +13,7 @@ import { z } from "zod";
 import { defineContract, mutation, query } from "~/contracts/define";
 
 /**
- * Maintenance passes are `maintenance` Runs: the nightly cron and "Run now"
+ * Maintenance passes are `maintenance` Runs: the morning window and "Run now"
  * launch one (one active at a time), and its steps keep the history of what
  * each backlog found, did and failed. The backlog counts are read from the
  * source rows' own staleness markers.
@@ -21,13 +21,6 @@ import { defineContract, mutation, query } from "~/contracts/define";
 export const maintenanceContract = defineContract(
   "maintenance",
   {
-    requestCatchUp: mutation({
-      exposure: "view",
-      note: "Apple app launch hook",
-      changesHouseholdData: false,
-      input: z.undefined(),
-      output: z.object({ status: z.enum(["queued", "recent"]) }),
-    }),
     run: mutation({
       description:
         "Start the named maintenance operation. It may update derived or support records; inspect maintenance_read.status for progress and outcome.",

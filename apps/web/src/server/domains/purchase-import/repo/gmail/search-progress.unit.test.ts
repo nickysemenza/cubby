@@ -15,7 +15,6 @@ const coverage = (scoped: MailboxScopedPosition[]): MailboxCoverage =>
     broad: { pageToken: null, completed: false },
     scoped,
     history: { historyId: "100", pageToken: null, targetHistoryId: null },
-    nextLane: "scan",
   });
 const vendorA = {
   key: "vendor:a:from:orders@a.example.test",

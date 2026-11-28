@@ -437,7 +437,6 @@ export const vendorOptions = async (
     .select({
       shortcode: vendor.shortcode,
       name: vendor.name,
-      count: vendorPurchaseCount,
     })
     .from(vendor)
     .where(notDeleted(vendor))
@@ -447,7 +446,6 @@ export const vendorOptions = async (
   return rows.map((row) => ({
     id: parseShortcodeFor("vendor", row.shortcode),
     name: row.name,
-    count: Number(row.count),
   }));
 };
 

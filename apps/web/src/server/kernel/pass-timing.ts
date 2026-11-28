@@ -1,4 +1,14 @@
+import { runCause, runTrigger } from "@cubby/schemas/run-fields";
 import { sql, type SQL } from "drizzle-orm";
+
+import { sqlEnumConstant } from "~/server/db/sql-enum";
+
+/**
+ * A Pass waiting `in_flight` on its Asks pages at most this often: an Answer
+ * brings it forward no sooner than this long after its last page, so Answers
+ * that settle together share one page.
+ */
+export const PASS_ANSWER_WAKE_FLOOR_MS = 5_000;
 
 /** A Pass spends an attempt after this many consecutive transient failures. */
 export const PASS_TRANSIENT_FAILURES_PER_ATTEMPT = 5;
@@ -24,3 +34,34 @@ export const passRecoveryAt = (p: SQL): SQL =>
 export const passFreeAt = (p: SQL): SQL =>
   sql`nullif(CASE WHEN ${p}."claimToken" IS NULL THEN ${p}."availableAt"
     WHEN ${p}."claimDeadline" IS NOT NULL THEN greatest(${p}."availableAt", ${passRecoveryAt(p)}) END, 'infinity'::timestamp)`;
+
+const memberCause = sqlEnumConstant(runCause, "member_request");
+const foregroundTrigger = sqlEnumConstant(runTrigger, "foreground");
+const manualTrigger = sqlEnumConstant(runTrigger, "manual");
+
+/** includes-deleted: the origin keeps its admission class after deletion or retirement. */
+export const memberRunForPassSql = (p: SQL): SQL => sql`EXISTS (
+  SELECT 1 FROM "Run" r WHERE r.id = ${p}."runId"
+    AND (r.cause = ${memberCause} OR r.trigger IN (${manualTrigger}, ${foregroundTrigger}))
+)`;
+
+/**
+ * The kernel's cursor key marking a Pass row a member promoted (a Work retry,
+ * an explicit rebuild or start): routine declarations then run it
+ * immediately. The page never sees it; settlement keeps it through the
+ * member's cycle and drops it when the page completes, restarts or schedules
+ * its next recheck.
+ */
+export const PASS_MEMBER_KEY = "memberRequestedAt";
+
+/** `cursor` with the member promotion added; a non-object cursor is left alone. */
+export const promotedPassCursorSql = (cursor: SQL): SQL =>
+  sql`CASE WHEN ${cursor} IS NULL OR ${cursor} = 'null'::jsonb OR jsonb_typeof(${cursor}) = 'object'
+    THEN coalesce(nullif(${cursor}, 'null'::jsonb), '{}'::jsonb)
+      || jsonb_build_object(${PASS_MEMBER_KEY}::text, now()::timestamp)
+    ELSE ${cursor} END`;
+export const passUnpromotedSql = (p: SQL): SQL =>
+  sql`NOT coalesce(${p}.cursor ? ${PASS_MEMBER_KEY}, false)`;
+
+export const runOwnedPassRoutineSql = (p: SQL): SQL =>
+  sql`(NOT ${memberRunForPassSql(p)} AND ${passUnpromotedSql(p)})`;

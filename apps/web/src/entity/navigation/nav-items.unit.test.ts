@@ -25,6 +25,7 @@ const authenticatedRoutes = [
 ];
 // These routes are contextual, global controls, account pages or retired redirects.
 const contextualRoutes = new Set([
+  "/background-work", // Opened from Work.
   "/connections",
   "/emails/coverage",
   "/automatic-decisions",

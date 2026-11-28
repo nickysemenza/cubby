@@ -597,8 +597,7 @@ export type RunOperationOptions<
   outputSchema: OutputSchema | OutputSchemaResolver<InputSchema, OutputSchema>;
   request: OperationRequest;
   readPolicy?: QueryReadPolicy;
-  /** False for a bookkeeping-only mutation (see `MutationContract`). */
-  changesHouseholdData?: false;
+
   workload?: Workload;
   run: (
     context: AuthenticatedOperationContext,
@@ -709,8 +708,7 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
         throwIfOperationAborted(options.request.signal);
 
         state.stage = "run";
-        state.mutationStarted =
-          options.type === "mutation" && options.changesHouseholdData !== false;
+        state.mutationStarted = options.type === "mutation";
         const rawOutput = await options.run(context, input, signal);
         throwIfOperationAborted(options.request.signal);
 

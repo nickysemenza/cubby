@@ -1,6 +1,5 @@
 import { entitySchema } from "@cubby/schemas/entity";
 import { entityRoster } from "@cubby/schemas/entity-roster";
-import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
 import { countLabel } from "@cubby/shared/pluralize";
 import { CheckCircleIcon } from "@phosphor-icons/react/dist/csr/CheckCircle";
 import { MinusCircleIcon } from "@phosphor-icons/react/dist/csr/MinusCircle";
@@ -23,6 +22,8 @@ import { Section } from "~/ui/layout";
 import { Button } from "~/ui/primitives/button";
 import { RecordList, RecordRow } from "~/ui/records/record-list";
 
+import { runPollInterval } from "./run-polling";
+
 /** "about 12 min", "about 3 h", "under a minute". */
 function formatMinutesLeft(minutes: number) {
   if (minutes < 1) return "under a minute";
@@ -39,9 +40,6 @@ function formatPace(perMinute: number) {
 }
 
 const LIVE_POLL_MS = 5_000;
-
-const live = (status: string) =>
-  ACTIVE_RUN_STATUSES.some((active) => active === status);
 
 const kindLabel = (entity: string | null) => {
   const parsed = entitySchema.safeParse(entity);
@@ -96,11 +94,9 @@ function OutcomeGlyph({ outcome }: { outcome: Outcome }) {
  */
 export function RunEvaluations({ record }: { record: EvaluationRun }) {
   const [failedOnly, setFailedOnly] = useState(false);
-  // Active statuses include pauses for polling; only running work has a live pace.
-  const polling = live(record.status) ? LIVE_POLL_MS : false;
   const result = useQuery({
     ...runDetail.evaluations.queryOptions({ runId: record.id, failedOnly }),
-    refetchInterval: polling,
+    refetchInterval: () => runPollInterval(record, LIVE_POLL_MS),
   });
   const data = result.data;
   const now = useDisplayNow() ?? Date.now();
@@ -277,4 +273,5 @@ export function RunEvaluations({ record }: { record: EvaluationRun }) {
   );
 }
 
-type EvaluationRun = Pick<DetailRecordOf<"run">, "id" | "status">;
+type EvaluationRun = Pick<DetailRecordOf<"run">, "id" | "status"> &
+  Partial<Pick<DetailRecordOf<"run">, "trigger" | "cause">>;

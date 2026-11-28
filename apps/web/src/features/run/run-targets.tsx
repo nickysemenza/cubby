@@ -1,5 +1,4 @@
 import { runTargetState } from "@cubby/schemas/purchase-import";
-import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 
@@ -22,6 +21,7 @@ import { RecordPillHost } from "~/ui/records/record-pill";
 import { StateBadge } from "~/ui/records/state-badge";
 import { StatusText } from "~/ui/text/status-text";
 
+import { runPollInterval } from "./run-polling";
 import {
   RUN_TARGET_STATE_LABEL,
   RUN_TARGET_STATE_STAGE,
@@ -33,7 +33,6 @@ import {
   type RunTarget,
 } from "./run-targets-model";
 
-const activeStatuses = new Set<string>(ACTIVE_RUN_STATUSES);
 const helper = createCubbyColumnHelper<RunTarget>();
 const rowId = (row: RunTarget) => row.id;
 const search = {
@@ -316,10 +315,7 @@ export function RunTargetsTable({ rows }: { rows: readonly RunTarget[] }) {
 export function RunTargets({ record }: { record: RunOut }) {
   const query = useQuery({
     ...runOperations.work.queryOptions({ runId: record.id }),
-    refetchInterval: (current) =>
-      current.state.data && activeStatuses.has(current.state.data.status)
-        ? 3_000
-        : false,
+    refetchInterval: (current) => runPollInterval(current.state.data, 3_000),
   });
   useSectionCount(query.data?.targets.length);
   const loading = useHydratedLoading(query.isPending);

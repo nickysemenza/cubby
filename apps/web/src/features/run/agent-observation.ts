@@ -2,10 +2,7 @@ import {
   agentConversationSchema,
   type AgentConversation,
 } from "@cubby/schemas/agent-conversation";
-import {
-  ACTIVE_RUN_STATUSES,
-  AGENT_OBSERVATION_HEADER,
-} from "@cubby/shared/client-constants";
+import { AGENT_OBSERVATION_HEADER } from "@cubby/shared/client-constants";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { EventSourceParserStream } from "eventsource-parser/stream";
 import { useEffect, useSyncExternalStore } from "react";
@@ -264,9 +261,11 @@ export const runHasAgent = (run: {
  * created in render (as a per-surface `useMemo` would) and retained from the
  * effect.
  */
-export function useAgentObservation(publicId: string) {
-  const { observation } = entryFor(publicId);
-  useEffect(() => retainAgentObservation(publicId), [publicId]);
+export function useAgentObservation(publicId: string, observing: boolean) {
+  const observation = observing ? entryFor(publicId).observation : undefined;
+  useEffect(() => {
+    if (observing) return retainAgentObservation(publicId);
+  }, [observing, publicId]);
   return observation;
 }
 
@@ -372,10 +371,7 @@ export function useAgentReviewSync(publicId: string, observing: boolean) {
   return useHeldLive(observation);
 }
 
-const WORKER_PENDING_STATES = ["pending", "waiting_for_device", "leased"];
-
-/** Statuses during which the agent or the device may still change the run. */
-export const LIVE_RUN_STATUSES = new Set<string>(ACTIVE_RUN_STATUSES);
+const WORKER_PENDING_STATES = ["pending", "leased"];
 
 /**
  * How often a photo run's review refetches. A live agent stream reports the
@@ -404,7 +400,7 @@ export function photoReviewPollInterval({
     ),
   );
   if (workersPending)
-    return LIVE_RUN_STATUSES.has(runStatus) && !agentLive ? 3_000 : 15_000;
-  if (!LIVE_RUN_STATUSES.has(runStatus)) return false;
+    return runStatus === "running" && !agentLive ? 3_000 : 15_000;
+  if (runStatus !== "running") return false;
   return agentLive ? 30_000 : 3_000;
 }

@@ -35,7 +35,7 @@ import type {
 } from "~/server/generic/embedding/service/semantic/vector-store";
 import {
   searchCoverageIncomplete,
-  prepareSearchDocuments,
+  prepareSearchDocumentBodies,
 } from "~/server/generic/search/repo/search-document";
 
 import { vectorPayloadHash } from "./embedding-artifact";
@@ -56,6 +56,7 @@ async function selectedArtifacts(
   db: Database,
   config: SemanticEmbeddingConfig,
   where: SQL | undefined,
+  includeVectorHash = false,
 ) {
   if (!where) return [];
   return getDb(db)
@@ -64,7 +65,7 @@ async function selectedArtifacts(
       entityKind: entityEmbedding.entityKind,
       entityId: entityEmbedding.entityId,
       hash: entityEmbedding.artifactHash,
-      vectorHash: entityEmbedding.vectorHash,
+      ...(includeVectorHash && { vectorHash: entityEmbedding.vectorHash }),
     })
     .from(entityEmbedding)
     .innerJoin(
@@ -103,9 +104,10 @@ async function currentArtifacts(
   db: Database,
   config: SemanticEmbeddingConfig,
   where: SQL | undefined,
+  includeVectorHash = false,
 ) {
   if (!where) return [];
-  const rows = await selectedArtifacts(db, config, where);
+  const rows = await selectedArtifacts(db, config, where, includeVectorHash);
   return validateCurrentArtifacts(db, config, rows);
 }
 
@@ -115,9 +117,9 @@ async function validateCurrentArtifacts(
   rows: Awaited<ReturnType<typeof selectedArtifacts>>,
 ) {
   if (rows.length === 0) return [];
-  const prepared = await prepareSearchDocuments(db, rows);
+  const bodies = await prepareSearchDocumentBodies(db, rows);
   const liveText = new Map(
-    prepared.entries.map(({ source, body }) => [
+    bodies.map(({ source, body }) => [
       entityRefKey(source.entityKind, source.entityId),
       body,
     ]),
@@ -306,6 +308,7 @@ export async function findSimilarEntitiesPage(
           entity: sql`${entityEmbedding.entityKind}`,
           id: sql`${entityEmbedding.entityId}`,
         }),
+        true,
       )),
     );
   const byRef = new Map(

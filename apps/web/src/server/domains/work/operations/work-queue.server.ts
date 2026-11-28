@@ -28,7 +28,8 @@ export const workQueueHandlers = implementOperationDomain(workQueueContract, {
       return retryKernelWork(context.db, input, context.actorContext);
     return withTransactionDatabase(context.db, async (tx) => {
       const result = await retryKernelWork(tx, input, context.actorContext);
-      if (result.retried) await startPass(tx, mailboxDiscoveryPass);
+      if (result.retried)
+        await startPass(tx, mailboxDiscoveryPass, { memberRequested: true });
       return result;
     });
   },

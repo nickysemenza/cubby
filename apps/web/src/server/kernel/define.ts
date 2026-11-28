@@ -21,9 +21,10 @@ import type {
   KernelGap,
   KernelGapAction,
 } from "@cubby/schemas/kernel/stage";
+import type { WorkClass } from "@cubby/schemas/kernel/work-windows";
 import type { ShortcodeType } from "@cubby/shared";
 import type { InferInsertModel, InferSelectModel } from "drizzle-orm";
-import { getTableName, type SQL } from "drizzle-orm";
+import { getTableName, sql, type SQL } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import type { z } from "zod";
 
@@ -42,6 +43,22 @@ export type Json = KernelJson;
 /** A table whose rows carry a uuid `id`: evidence, reconciled records. */
 export type KeyedTable = PgTable & { id: PgTable["_"]["columns"][string] };
 
+/** A null key is public; an unresolved non-null key remains private. */
+export type EvidenceOwnership = {
+  readonly key: SQL;
+  readonly userId: SQL;
+};
+
+/** The same ownership predicate guards record inputs and paginated work metadata. */
+export function evidenceVisibleTo(
+  ownership: EvidenceOwnership | undefined,
+  userId: string,
+): SQL<boolean> {
+  return ownership
+    ? sql<boolean>`coalesce((${ownership.key} IS NULL OR ${ownership.userId} = ${userId}), false)`
+    : sql<boolean>`true`;
+}
+
 export type EvidenceKind<T extends KeyedTable = KeyedTable> = {
   readonly type: "evidence";
   readonly kind: string;
@@ -50,13 +67,7 @@ export type EvidenceKind<T extends KeyedTable = KeyedTable> = {
   readonly entity?: ShortcodeType;
   keys(row: InferSelectModel<T>): Key[];
   discovers(row: InferSelectModel<T>): ScopeRef[];
-  /** User id, or an indirect owner key when `resolveOwners` is declared. */
-  owner?(row: InferSelectModel<T>): string | null;
-  /** Resolve indirect owners once per batch; an unresolved owner stays private. */
-  resolveOwners?(
-    db: Database,
-    keys: readonly string[],
-  ): Promise<ReadonlyMap<string, string | null>>;
+  readonly ownership?: EvidenceOwnership;
 };
 
 type EvidenceSpec<T extends KeyedTable> = {
@@ -65,11 +76,7 @@ type EvidenceSpec<T extends KeyedTable> = {
   entity?: ShortcodeType;
   keys(row: InferSelectModel<T>): Key[];
   discovers(row: InferSelectModel<T>): ScopeRef[];
-  owner?(row: InferSelectModel<T>): string | null;
-  resolveOwners?(
-    db: Database,
-    keys: readonly string[],
-  ): Promise<ReadonlyMap<string, string | null>>;
+  ownership?: EvidenceOwnership;
 };
 
 export function defineEvidence<T extends KeyedTable>(
@@ -579,6 +586,8 @@ export function defineReconciler<In>(spec: {
 /** A claim lent to a pass run; its writes publish only while it is live. */
 export type Claim = {
   readonly token: string;
+  /** The admission class of this claim, including any member promotion. */
+  readonly workClass: WorkClass;
   readonly deadline: Date;
   readonly signal: AbortSignal;
   /** Extends the deadline; false once the claim lapsed or was cancelled. */
@@ -587,6 +596,12 @@ export type Claim = {
   fence(tx: Database): Promise<void>;
   /** A transaction that commits only while this claim is live. */
   fenced<T>(work: (tx: Database) => Promise<T>): Promise<T>;
+  /**
+   * True once the work window that admitted a routine page has closed.
+   * Renewal still extends the claim so an admitted step settles; a page that
+   * loops past its step checkpoints and returns, resuming next window.
+   */
+  windowClosed?(): boolean;
 };
 
 export type PassResult = {
@@ -603,12 +618,19 @@ export type PassResult = {
   publish?(tx: Database): Promise<void>;
 };
 
+/**
+ * `routine`: every instance waits for a work window. `run`: an instance waits
+ * unless its Run was requested by a member, who keeps priority across pages.
+ */
+export type PassWindow = "routine" | "run";
+
 export type Pass = {
   readonly type: "pass";
   readonly claimLimit?: ClaimLimit;
   readonly name: string;
   readonly activeStart?: "restart";
   readonly restartFloorMs?: number;
+  readonly window?: PassWindow;
   readonly key?: (input: Json) => string;
   run(db: Database, cursor: Json | null, claim: Claim): Promise<PassResult>;
 };
@@ -620,6 +642,8 @@ export function definePass(spec: {
   activeStart?: "restart";
   /** Minimum time between starts, measured from the first claim of a census. */
   restartFloorMs?: number;
+  /** Claim pages only inside work windows (ADR 0030); absent runs immediately. */
+  window?: PassWindow;
   key?(input: Json): string;
   run(db: Database, cursor: Json | null, claim: Claim): Promise<PassResult>;
 }): Pass {

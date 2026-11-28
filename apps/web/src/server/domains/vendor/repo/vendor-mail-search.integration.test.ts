@@ -130,7 +130,6 @@ describe("vendor Mail search status", () => {
       broad: { pageToken: null, completed: false },
       scoped,
       history: { historyId: "100", pageToken: null, targetHistoryId: null },
-      nextLane: "scan",
     });
     const [a, b] = members;
     if (!a || !b) throw new Error("Two synthetic members are required");

@@ -7,6 +7,10 @@ import {
   importRunAgentManifest,
   importRunIdFromAgentIdentity,
 } from "@cubby/schemas/import-run-agent";
+import {
+  routineEligibleAt,
+  type WorkClass,
+} from "@cubby/schemas/kernel/work-windows";
 import { aiGatewayId } from "@cubby/shared/ai/gateway-metadata";
 import { createLogger } from "@cubby/worker-tracing";
 /**
@@ -36,6 +40,7 @@ import {
 import type {
   DispatchInput,
   PurchaseAgentEnvironment,
+  PurchaseCoordinatorClaim,
   PurchaseImportRunAgentRpc,
 } from "~/server/domains/purchase-agent/service/environment";
 import {
@@ -43,6 +48,7 @@ import {
   isMaintenanceMode,
   maintenanceResponse,
 } from "~/server/http/maintenance";
+import { withScopeWorkClass } from "~/server/kernel/context";
 import { markTransmitted } from "~/server/kernel/produce-ledger";
 import { withInvocationTrace } from "~/server/observability/tracing";
 import { workerSentryOptions } from "~/server/observability/worker-sentry";
@@ -154,6 +160,7 @@ const RETIREMENT_FENCE = "cubby_retirement_fence";
 /** Prompts wait in the coordinator's durable storage until its Pass holds a slot. */
 const PROMPT_PREFIX = "cubby_pending_prompt:";
 const ABORT_PENDING = "cubby_abort_pending";
+const WORK_CLASS = "cubby_work_class";
 
 type RunAgent =
   import("~/server/domains/purchase-agent/service/run-agent").PurchaseImportRunAgent;
@@ -187,6 +194,7 @@ class PurchaseImportRunAgentHost
   private liveUntil = 0;
   private readonly admitted = new Set<Promise<unknown>>();
   private claimToken: string | undefined;
+  private workClass: WorkClass | undefined;
 
   private async executionFence(): Promise<void> {
     if (!this.claimToken) throw new Error("Coordinator has no Pass claim");
@@ -301,7 +309,9 @@ class PurchaseImportRunAgentHost
       if (request.method === "POST" && pathname === "/abort") {
         if (this.agent) return (await this.agent).fetch(request);
         await this.ctx.storage.put(ABORT_PENDING, true);
-        await wakeWaitingDispatch(this.env, this.ctx, this.runId());
+        await wakeWaitingDispatch(this.env, this.ctx, this.runId(), {
+          memberRequested: true,
+        });
         return Response.json({ aborted: true });
       }
       if (request.method !== "POST" || pathname !== "/")
@@ -330,7 +340,9 @@ class PurchaseImportRunAgentHost
         `${PROMPT_PREFIX}${operationId}`,
         parsed.data.body,
       );
-      await wakeWaitingDispatch(this.env, this.ctx, this.runId());
+      await wakeWaitingDispatch(this.env, this.ctx, this.runId(), {
+        memberRequested: true,
+      });
       return Response.json({ operationId }, { status: 202 });
     }, retired());
   }
@@ -417,64 +429,114 @@ class PurchaseImportRunAgentHost
       await this.ctx.storage.setAlarm(Date.now() + 300_000);
       return;
     }
+    const deferred = await this.routineAlarmDeferral();
+    if (deferred) {
+      await this.ctx.storage.setAlarm(deferred);
+      return;
+    }
     if (await this.fenced()) return;
     // Lifecycle alarms remain durable; loading or resuming Pi requires a Pass slot.
     await wakeWaitingDispatch(this.env, this.ctx, this.runId());
   }
 
-  async work(token: string): Promise<boolean> {
+  /**
+   * When a routine Run's lifecycle alarm should fire instead of now: the
+   * start of the next work window, while none admits routine work. Its Pass
+   * is not claimed before then, so the alarm moves there without opening the
+   * database. A member's Run, a pending member prompt or abort, and a Run
+   * whose class no Pass has reported yet keep the immediate wake.
+   */
+  private async routineAlarmDeferral(): Promise<Date | null> {
+    const now = new Date();
+    const eligible = routineEligibleAt(now);
+    if (eligible <= now) return null;
+    this.workClass ??= await this.ctx.storage.get<WorkClass>(WORK_CLASS);
+    if (this.workClass !== "routine") return null;
+    if (await this.ctx.storage.get(ABORT_PENDING)) return null;
+    const prompts = await this.ctx.storage.list({
+      prefix: PROMPT_PREFIX,
+      limit: 1,
+    });
+    return prompts.size ? null : eligible;
+  }
+
+  private runUnderClaim<T>(
+    claim: PurchaseCoordinatorClaim,
+    work: () => Promise<T>,
+    refused: T,
+  ): Promise<T> {
+    return this.admit(
+      () =>
+        withScopeWorkClass(claim.workClass === "routine", async () => {
+          if (await this.fenced()) return refused;
+          await fenceDispatch(this.env, this.ctx, this.runId(), claim.token);
+          this.claimToken = claim.token;
+          if (this.workClass !== claim.workClass) {
+            await this.ctx.storage.put(WORK_CLASS, claim.workClass);
+            this.workClass = claim.workClass;
+          }
+          return work();
+        }),
+      refused,
+    );
+  }
+
+  async work(claim: PurchaseCoordinatorClaim): Promise<boolean> {
     assertNotInMaintenance(this.env);
-    return this.admit(async () => {
-      if (await this.fenced()) return false;
-      this.claimToken = token;
-      await this.executionFence();
-      const agent = await this.loaded();
-      await agent.__unsafe_ensureInitialized();
-      if (await this.ctx.storage.get(ABORT_PENDING)) {
-        await agent.fetch(
-          new Request("https://cubby.internal/abort", { method: "POST" }),
-        );
-        await this.ctx.storage.delete(ABORT_PENDING);
-      }
-      const prompts = await this.ctx.storage.list<string>({
-        prefix: PROMPT_PREFIX,
-      });
-      for (const [key, body] of prompts) {
-        await this.executionFence();
-        const response = await agent.fetch(
-          new Request("https://cubby.internal/", {
-            method: "POST",
-            headers: {
-              "content-type": "application/json",
-              "x-cubby-operation": key.slice(PROMPT_PREFIX.length),
-            },
-            body: JSON.stringify({ body }),
-          }),
-        );
-        if (!response.ok)
-          throw new Error(
-            `Coordinator refused durable prompt (${response.status}): ${await response.text()}`,
+    return this.runUnderClaim(
+      claim,
+      async () => {
+        const agent = await this.loaded();
+        await agent.__unsafe_ensureInitialized();
+        if (await this.ctx.storage.get(ABORT_PENDING)) {
+          await withScopeWorkClass(false, () =>
+            agent.fetch(
+              new Request("https://cubby.internal/abort", { method: "POST" }),
+            ),
           );
-        await this.ctx.storage.delete(key);
-      }
-      await agent.alarm();
-      return agent.working();
-    }, false);
+          await this.ctx.storage.delete(ABORT_PENDING);
+        }
+        const prompts = await this.ctx.storage.list<string>({
+          prefix: PROMPT_PREFIX,
+        });
+        for (const [key, body] of prompts) {
+          await this.executionFence();
+          const response = await withScopeWorkClass(false, () =>
+            agent.fetch(
+              new Request("https://cubby.internal/", {
+                method: "POST",
+                headers: {
+                  "content-type": "application/json",
+                  "x-cubby-operation": key.slice(PROMPT_PREFIX.length),
+                },
+                body: JSON.stringify({ body }),
+              }),
+            ),
+          );
+          if (!response.ok)
+            throw new Error(
+              `Coordinator refused durable prompt (${response.status}): ${await response.text()}`,
+            );
+          await this.ctx.storage.delete(key);
+        }
+        await agent.alarm();
+        return agent.working();
+      },
+      false,
+    );
   }
 
   async dispatch(
     input: DispatchInput,
-    token: string,
+    claim: PurchaseCoordinatorClaim,
   ): ReturnType<PurchaseImportRunAgentRpc["dispatch"]> {
     assertNotInMaintenance(this.env);
     return withInvocationTrace(
       "purchase-agent.dispatch",
       () =>
-        this.admit(
+        this.runUnderClaim(
+          claim,
           async () => {
-            if (await this.fenced()) return { accepted: false };
-            this.claimToken = token;
-            await this.executionFence();
             const agent = await this.loaded();
             await agent.__unsafe_ensureInitialized();
             return agent.dispatch(input);

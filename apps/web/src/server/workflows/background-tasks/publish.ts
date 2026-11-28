@@ -86,9 +86,37 @@ async function sendWake(
   }
 }
 
-/** Best-effort permit for intent already committed in Postgres. */
+/** An immediate permit's recovery token; a failed arm sends the permit without one. */
+async function armRecovery(
+  source: string,
+  at: Date | null,
+  ring?: true,
+): Promise<{ recovery?: string }> {
+  try {
+    const { armWakeRecovery } = await import("./wake-recovery");
+    const recovery = await armWakeRecovery({
+      source,
+      at,
+      ...(ring ? { ring } : {}),
+    });
+    return recovery ? { recovery } : {};
+  } catch (error) {
+    logger.error("wake recovery arm failed", { source, error });
+    return {};
+  }
+}
+
+/**
+ * Best-effort permit for intent already committed in Postgres. A `routine`
+ * permit (ADR 0030) is tagged so a delivery outside a work window ends
+ * before opening Postgres; the next window's opening drains its work.
+ */
 export async function wakeKernel(
-  options: PublishOptions & { queue?: BackgroundQueueProducer },
+  options: PublishOptions & {
+    queue?: BackgroundQueueProducer;
+    routine?: boolean;
+    opening?: string;
+  },
 ) {
   if (withinDelivery()) return;
   const queue = options.queue ?? getBackgroundQueue();
@@ -96,19 +124,28 @@ export async function wakeKernel(
   // Only the wake is deferred: callers commit durable intent before getting here.
   // Queue and cron invocations have no request lifetime and still await the send.
   await afterResponse(
-    sendWake(
-      queue,
-      () => ({
-        body: {
-          version: BACKGROUND_TASK_MESSAGE_VERSION,
-          queueType: "background",
+    (async () => {
+      const tag = options.routine
+        ? { routine: true as const }
+        : await armRecovery(options.source, null);
+      await sendWake(
+        queue,
+        () => ({
+          body: {
+            version: BACKGROUND_TASK_MESSAGE_VERSION,
+            queueType: "background",
+            ...tag,
+            ...(options.opening ? { opening: options.opening } : {}),
+          },
+        }),
+        {
+          source: options.source,
+          exhausted: options.routine
+            ? "routine wake failed; the next work window drains committed work"
+            : "wake failed; committed work waits for its next wake",
         },
-      }),
-      {
-        source: options.source,
-        exhausted: "wake failed; the hourly cron will drain committed work",
-      },
-    ),
+      );
+    })(),
   );
 }
 
@@ -130,10 +167,16 @@ const delaySecondsUntil = (at: Date) =>
  */
 export async function wakeAt(
   at: Date,
-  options: PublishOptions & { ring?: boolean; db?: Database },
+  options: PublishOptions & {
+    ring?: boolean;
+    db?: Database;
+    routine?: boolean;
+  },
 ) {
   if (options.ring) return sendRing(at, options.source);
   const delivery = deliveryWakes.getStore();
+  // A delivery offers the routine slot from the rows themselves.
+  if (delivery && options.routine) return;
   if (delivery) {
     if (at.getTime() > Date.now() && (!delivery.future || at < delivery.future))
       delivery.future = at;
@@ -142,8 +185,8 @@ export async function wakeAt(
   const db = options.db ?? (await import("~/server/db")).db;
   await repositoryAfterCommit(db, (committed) =>
     at.getTime() <= Date.now()
-      ? wakeKernel({ source: options.source })
-      : offerWake(committed, at, options.source),
+      ? wakeKernel({ source: options.source, routine: options.routine })
+      : offerWake(committed, at, options.source, { routine: options.routine }),
   );
 }
 
@@ -152,22 +195,26 @@ async function sendRing(at: Date, source: string) {
   const queue = getBackgroundQueue();
   if (!queue) return;
   await afterResponse(
-    sendWake(
-      queue,
-      () => ({
-        body: {
-          version: BACKGROUND_TASK_MESSAGE_VERSION,
-          queueType: "background",
-          ring: true,
+    (async () => {
+      const tag = await armRecovery(source, at, true);
+      await sendWake(
+        queue,
+        () => ({
+          body: {
+            version: BACKGROUND_TASK_MESSAGE_VERSION,
+            queueType: "background",
+            ring: true,
+            ...tag,
+          },
+          // A retry still lands when the work is due.
+          delaySeconds: delaySecondsUntil(at),
+        }),
+        {
+          source,
+          exhausted: "device ring wake failed; its recovery rings it",
         },
-        // A retry still lands when the work is due.
-        delaySeconds: delaySecondsUntil(at),
-      }),
-      {
-        source,
-        exhausted: "device ring wake failed; the hourly cron will ring",
-      },
-    ),
+      );
+    })(),
   );
 }
 
@@ -194,19 +241,24 @@ export async function offerWake(
   db: Database,
   at: Date,
   source: string,
+  options: { routine?: boolean } = {},
 ): Promise<void> {
   if (delaySecondsUntil(at) > MAX_WAKE_DELAY_SECONDS) return;
   const queue = getBackgroundQueue();
   if (!queue) return;
+  // Each class has its own slot: a routine offer never refuses or masks an
+  // immediate one, and a skipped routine permit leaves no immediate deadline
+  // waiting on it.
+  const slot = sql.raw(options.routine ? `"routineAt"` : `"at"`);
   await afterResponse(
     (async () => {
       let pending: string | undefined;
       try {
         const won = await repositoryQueries(db).execute<{ at: string }>(sql`
-          INSERT INTO "KernelWake" (at) VALUES (${at.toISOString()}::timestamp)
-          ON CONFLICT (singleton) DO UPDATE SET at = excluded.at
-          WHERE "KernelWake".at IS NULL OR "KernelWake".at <= now() OR "KernelWake".at > excluded.at
-          RETURNING ${isoText(sql`"KernelWake".at`)} AS at`);
+          INSERT INTO "KernelWake" (${slot}) VALUES (${at.toISOString()}::timestamp)
+          ON CONFLICT (singleton) DO UPDATE SET ${slot} = excluded.${slot}
+          WHERE "KernelWake".${slot} IS NULL OR "KernelWake".${slot} <= now() OR "KernelWake".${slot} > excluded.${slot}
+          RETURNING ${isoText(sql`"KernelWake".${slot}`)} AS at`);
         pending = won.rows[0]?.at;
         if (!pending) return;
       } catch (error) {
@@ -216,6 +268,9 @@ export async function offerWake(
           error,
         });
       }
+      const tag = options.routine
+        ? { routine: true as const }
+        : await armRecovery(source, at);
       await sendWake(
         queue,
         () => ({
@@ -223,31 +278,35 @@ export async function offerWake(
             version: BACKGROUND_TASK_MESSAGE_VERSION,
             queueType: "background",
             ...(pending ? { at: pending } : {}),
+            ...tag,
           },
           // A retry still lands when the work is due.
           delaySeconds: delaySecondsUntil(at),
         }),
         {
           source,
-          exhausted:
-            "delayed wake failed; the hourly cron will reach this work",
+          exhausted: options.routine
+            ? "delayed routine wake failed; the next work window drains this work"
+            : "delayed wake failed; this work waits for its next wake",
         },
-        // Nothing carries this `at`, so a later offer must be able to win.
-        pending ? () => clearDeliveredWakes(db, [pending]) : undefined,
+        // Nothing carries this time, so a later offer must be able to win.
+        pending ? () => clearDeliveredWakes(db, [pending], options) : undefined,
       );
     })(),
   );
 }
 
-/** Empty the pending wake when it is the one these permits carried. */
+/** Empty a class's pending wake when it is the one these permits carried. */
 export async function clearDeliveredWakes(
   db: Database,
   delivered: readonly string[],
+  options: { routine?: boolean } = {},
 ): Promise<void> {
   if (!delivered.length) return;
+  const slot = sql.raw(options.routine ? `"routineAt"` : `"at"`);
   await repositoryQueries(db).execute(sql`
-    UPDATE "KernelWake" SET at = NULL
-    WHERE at = ANY(${textArrayParam(delivered)}::timestamp[])`);
+    UPDATE "KernelWake" SET ${slot} = NULL
+    WHERE ${slot} = ANY(${textArrayParam(delivered)}::timestamp[])`);
 }
 
 /** Persist using the caller's transaction; the transport carries only a wake. */

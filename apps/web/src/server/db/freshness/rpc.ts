@@ -7,5 +7,11 @@ import type { DatabaseChanges } from "~/lib/doorbell";
 /** What callers reach through the `DB_FRESHNESS` stub; the Durable Object implements it. */
 export interface DatabaseFreshnessRpc {
   publishChanges(changes: DatabaseChanges): Promise<void>;
+  armWakeRecovery(input: {
+    token: string;
+    at: string | null;
+    ring?: true;
+  }): Promise<void>;
+  ackWakeRecovery(tokens: readonly string[]): Promise<void>;
   fetch(request: Request): Promise<Response>;
 }

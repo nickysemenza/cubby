@@ -7,11 +7,11 @@ import { moneyToMinor } from "@cubby/shared";
 import { and, eq, or, inArray, isNull, sql, type SQL } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { requestedRows } from "~/server/db/helpers/requested";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   email,
-  ledgerParty,
   orderMail,
   sourceOrderObservation,
   purchasePaymentEvidence,
@@ -41,21 +41,10 @@ export {
   paymentOrderKey,
 } from "~/server/domains/purchase-import/policy/payment-keys";
 
-/** Email and its originals resolve viewer ownership in one roster query. */
-export async function resolveMailOwners(db: Database, ids: readonly string[]) {
-  const rows = await repositoryQueries(db)
-    .select({ id: ledgerParty.id, userId: ledgerParty.userId })
-    .from(ledgerParty)
-    .where(
-      and(
-        inArray(
-          ledgerParty.id,
-          ids.map((id) => parseEntityId("ledgerParty", id)),
-        ),
-        isNull(ledgerParty.deletedAt),
-      ),
-    );
-  return new Map(rows.map((row) => [row.id, row.userId]));
+/** Immutable mail sources resolve through the current, live member party. */
+export function mailOwnerUserIdSql(partyId: SQL): SQL {
+  return sql`(SELECT owner."userId" FROM "LedgerParty" owner
+    WHERE owner.id=${partyId} AND ${notDeleted("owner")})`;
 }
 
 export const emailEvidence = defineEvidence({
@@ -67,8 +56,10 @@ export const emailEvidence = defineEvidence({
     `mail:${row.ledgerPartyId}:${row.provider}:${row.mailboxId}:${row.messageId}`,
   ],
   discovers: (row) => [{ kind: "emailState", key: row.id }],
-  owner: (row) => row.ledgerPartyId,
-  resolveOwners: resolveMailOwners,
+  ownership: {
+    key: sql`${email.ledgerPartyId}`,
+    userId: mailOwnerUserIdSql(sql`${email.ledgerPartyId}`),
+  },
 });
 
 export async function appendEmailIdentity(
@@ -124,8 +115,10 @@ export const mailOriginalEvidence = defineEvidence({
     `mail:checksum:${row.rawChecksum}`,
   ],
   discovers: () => [],
-  owner: (row) => row.ledgerPartyId,
-  resolveOwners: resolveMailOwners,
+  ownership: {
+    key: sql`${orderMail.ledgerPartyId}`,
+    userId: mailOwnerUserIdSql(sql`${orderMail.ledgerPartyId}`),
+  },
 });
 
 export const orderClaimPurchaseKey = (claim: string, purchase: string) =>
@@ -150,8 +143,10 @@ export const orderEvidence = defineEvidence({
     ...orderPaymentKeys(row).map((key) => ({ kind: "purchaseEvent", key })),
     ...(row.emailId ? [{ kind: "emailState", key: row.emailId }] : []),
   ],
-  owner: (row) => row.ledgerPartyId,
-  resolveOwners: resolveMailOwners,
+  ownership: {
+    key: sql`${sourceOrderObservation.ledgerPartyId}`,
+    userId: mailOwnerUserIdSql(sql`${sourceOrderObservation.ledgerPartyId}`),
+  },
 });
 
 export const retainedPaymentEvidence = defineEvidence({

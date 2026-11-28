@@ -20,6 +20,8 @@ import {
   inArray,
   isNotNull,
   isNull,
+  like,
+  notLike,
   lte,
   or,
   ne,
@@ -55,7 +57,7 @@ import {
   cleanupAbandonedMailAttachmentUploads,
 } from "~/server/domains/mail/repo/mail-attachment-uploads";
 import {
-  readRetainedMail,
+  readRetainedMailIdentity,
   retainedMailJoin,
 } from "~/server/domains/mail/repo/retained-mail";
 import type {
@@ -523,7 +525,7 @@ export async function clearUnrelatedOriginal(
   storage: OrderMailAttachmentStorage,
 ): Promise<{ orderMailId: string; checksum: string } | null> {
   return publicationTransaction(db, async (tx) => {
-    const [original] = await readRetainedMail(
+    const [original] = await readRetainedMailIdentity(
       tx,
       {
         ledgerPartyIds: [parseEntityId("ledgerParty", input.ledgerPartyId)],
@@ -569,12 +571,12 @@ export async function clearUnrelatedOriginal(
     await tx
       .update(orderMail)
       .set({
-        content: {
-          snippet: null,
-          bodyText: null,
-          bodyHtml: null,
-          headers: original.content.headers,
-        },
+        content: sql`jsonb_build_object(
+          'snippet', null, 'bodyText', null, 'bodyHtml', null
+        ) || case when ${orderMail.content} ? 'headers'
+          then jsonb_build_object('headers', ${orderMail.content}->'headers')
+          else '{}'::jsonb
+        end`,
       })
       .where(eq(orderMail.id, original.id));
     await tx
@@ -802,7 +804,12 @@ export const upsertOrderMail = async (
   return publicationTransaction(db, async (tx) => {
     await enterWriteTransaction(tx, { lane: "money", mode: "member" });
     const [email] = await tx
-      .select()
+      .select({
+        id: emailTable.id,
+        orderMailId: emailTable.orderMailId,
+        mailboxId: emailTable.mailboxId,
+        messageId: emailTable.messageId,
+      })
       .from(emailTable)
       .where(
         and(
@@ -819,7 +826,7 @@ export const upsertOrderMail = async (
     if (!email)
       throw new GmailPersistenceError("Gmail original has no live Email owner");
     const [existing] = email.orderMailId
-      ? await readRetainedMail(
+      ? await readRetainedMailIdentity(
           tx,
           {
             ledgerPartyIds: [ownerId],
@@ -839,8 +846,8 @@ export const upsertOrderMail = async (
       existing?.rawChecksum === fields.rawChecksum
         ? existing.id
         : crypto.randomUUID();
-    if (id !== existing?.id)
-      await append(databaseForTransaction(tx), [
+    if (id !== existing?.id) {
+      const facts = await append(databaseForTransaction(tx), [
         evidenceRow(
           (await import("~/server/domains/purchase-import/repo/order-evidence"))
             .mailOriginalEvidence,
@@ -851,20 +858,21 @@ export const upsertOrderMail = async (
           },
         ),
       ]);
-    const [row] = await tx.select().from(orderMail).where(eq(orderMail.id, id));
-    if (!row)
-      throw new GmailPersistenceError("Gmail mail upsert returned no id");
-    await assertMailSourceIdentityReady(tx, {
-      ...row,
-      mailboxId: email.mailboxId,
-      messageId: email.messageId,
-    });
+      if (!facts.some((fact) => fact.id === id))
+        throw new GmailPersistenceError("Gmail mail upsert returned no id");
+      await assertMailSourceIdentityReady(tx, {
+        id,
+        ledgerPartyId: ownerId,
+        mailboxId: email.mailboxId,
+        messageId: email.messageId,
+      });
+    }
     await tx
       .update(emailTable)
-      .set({ orderMailId: row.id })
+      .set({ orderMailId: id })
       .where(eq(emailTable.id, email.id));
     await recordChange(tx, { kind: "source", categories: ["email"] });
-    return row.id;
+    return id;
   });
 };
 
@@ -909,23 +917,39 @@ export async function attachmentHasRetainedBytes(
   db: Database,
   input: { orderMailId: string; attachment: GmailOrderMailAttachment },
 ) {
-  const rows = await getDb(db)
-    .select()
+  const { attachment, orderMailId } = input;
+  const exactPart = eq(
+    orderMailAttachment.providerAttachmentId,
+    attachment.sourceKey,
+  );
+  const [row] = await getDb(db)
+    .select({
+      retained: sql<boolean>`(coalesce(${orderMailAttachment.pendingObjectKey} <> '', false) or ${orderMailAttachment.imageId} is not null)`,
+    })
     .from(orderMailAttachment)
-    .where(eq(orderMailAttachment.orderMailId, input.orderMailId))
-    .orderBy(asc(orderMailAttachment.createdAt), asc(orderMailAttachment.id));
-  const row =
-    rows.find(
-      (part) => part.providerAttachmentId === input.attachment.sourceKey,
-    ) ??
-    rows.find(
-      (part) =>
-        (!part.providerAttachmentId.startsWith("gmail:") ||
-          part.providerAttachmentId.startsWith("gmail:me:")) &&
-        part.filename === input.attachment.filename &&
-        part.mimeType === input.attachment.mimeType,
-    );
-  return Boolean(row?.pendingObjectKey || row?.imageId);
+    .where(
+      and(
+        eq(orderMailAttachment.orderMailId, orderMailId),
+        or(
+          exactPart,
+          and(
+            or(
+              notLike(orderMailAttachment.providerAttachmentId, "gmail:%"),
+              like(orderMailAttachment.providerAttachmentId, "gmail:me:%"),
+            ),
+            eq(orderMailAttachment.filename, attachment.filename),
+            eq(orderMailAttachment.mimeType, attachment.mimeType),
+          ),
+        ),
+      ),
+    )
+    .orderBy(
+      desc(exactPart),
+      asc(orderMailAttachment.createdAt),
+      asc(orderMailAttachment.id),
+    )
+    .limit(1);
+  return row?.retained ?? false;
 }
 
 /** Register only missing staged payloads before publication can PUT any bytes.

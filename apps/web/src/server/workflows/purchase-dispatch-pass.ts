@@ -19,6 +19,7 @@ const dispatchCursor = z.object({
 /** Six live coordinators, including their model turns, tools and lifecycle work. */
 export const purchaseDispatchPass = definePass({
   name: "purchase.dispatch",
+  window: "run",
   claimLimit: { partition: "household.agent-turns", slots: 6 },
   async run(db, raw, claim) {
     const cursor = dispatchCursor.parse(raw);
@@ -33,14 +34,13 @@ export const purchaseDispatchPass = definePass({
           pending.push(work);
         },
       },
-      claim.token,
+      { token: claim.token, workClass: claim.workClass },
     );
     const runId = runEntityId.parse(cursor.runId);
     const scope = await host.run(cursor.runId).loadScope();
     const coordinator = host.coordinator(
       importRunAgentIdentity(cursor.runId, scope.purpose),
     );
-    const token = claim.token;
     const heartbeat = setInterval(() => {
       void claim.renew().catch(() => {
         // SILENT: the next fence reports lost ownership.
@@ -72,7 +72,7 @@ export const purchaseDispatchPass = definePass({
             waitCause: "funding",
           };
         }
-        const working = await coordinator.work(token);
+        const working = await coordinator.work(host.claim);
         await Promise.all(pending.splice(0));
         if (!working) {
           const stopped = await readRun(db, runId);
@@ -89,6 +89,14 @@ export const purchaseDispatchPass = definePass({
             };
           return { cursor: { runId: cursor.runId, events: [] }, done: true };
         }
+        // An automatic dispatch checkpoints when its window closes; the
+        // coordinator keeps its transcript and the next window resumes it.
+        if (claim.windowClosed?.())
+          return {
+            cursor: { runId: cursor.runId, events: [] },
+            done: false,
+            availableAt: new Date(),
+          };
         await new Promise((resolve) => setTimeout(resolve, 5_000));
       }
     } finally {
