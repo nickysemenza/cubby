@@ -302,9 +302,6 @@ export const { definition, readSchemas } = defineEntityModel({
         },
       ],
     },
-    list: {
-      links: [{ label: "Garden workbench", path: "/garden" }],
-    },
   },
   model: {
     fields: [

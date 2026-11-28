@@ -150,7 +150,6 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         "timeline",
       ],
-      links: [{ label: "Garden workbench", path: "/garden" }],
       timeline: {
         fields: [
           "season.start",

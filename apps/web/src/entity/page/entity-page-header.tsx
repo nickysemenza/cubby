@@ -493,7 +493,9 @@ export function ListPageHeader({
       </div>
     );
   }
-  if (onHubTab && !actions && !facts) return null;
+  // Keep the old header's spacing below the hub row on desktop.
+  if (onHubTab && !actions && !facts)
+    return <div aria-hidden="true" className="h-3 max-md:hidden" />;
   return (
     <PageHeader
       layout="inline"
