@@ -5,7 +5,7 @@ import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { getDb, notDeleted, withTransaction } from "~/server/db/helpers";
-import { expense, purchase } from "~/server/db/schema";
+import { expense, purchase, run } from "~/server/db/schema";
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { acceptedOrders } from "~/server/domains/purchase-import/repo/accepted-order-read";
@@ -188,6 +188,18 @@ describe("one order from two source documents", () => {
         orders: [receiptOrder],
       }),
     ).rejects.toThrow(/same Email thread.*may already hold this order/);
+    // The refused preparation rolls back the file_import Run it opened.
+    expect(
+      await getDb(ctx.db)
+        .select({ id: run.id })
+        .from(run)
+        .where(
+          eq(
+            run.clientKey,
+            `purchase-import:${ctx.actor.userId}:prepare:receipt-untargeted`,
+          ),
+        ),
+    ).toEqual([]);
 
     const targeted = await memberImport(ctx.db, ctx.actor, {
       key: "receipt-targeted",
