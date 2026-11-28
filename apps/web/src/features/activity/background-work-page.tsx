@@ -149,6 +149,8 @@ function ScheduleEditor({
   onReload: () => void;
 }) {
   const queryClient = useQueryClient();
+  const [draftVersion, setDraftVersion] = useState(schedule.version);
+  const staleDraft = draftVersion !== schedule.version;
   const [windows, setWindows] = useState(
     schedule.windows.map((window) => ({
       ...window,
@@ -171,11 +173,11 @@ function ScheduleEditor({
       onSubmit={(event) => {
         event.preventDefault();
         const parsed = editWorkScheduleSchema.safeParse({
-          expectedVersion: schedule.version,
+          expectedVersion: draftVersion,
           windows: windows.map(({ editorId: _editorId, ...window }) => window),
         });
         setValidationError(parsed.success ? null : parsed.error);
-        if (parsed.success) save.mutate(parsed.data);
+        if (parsed.success && !staleDraft) save.mutate(parsed.data);
       }}
     >
       <p className="text-xs text-muted-foreground">
@@ -326,13 +328,36 @@ function ScheduleEditor({
           onRetry={onReload}
         />
       ) : null}
-      {save.isError ? (
-        <p className="text-xs text-muted-foreground">
-          Refresh the schedule before trying again if another member changed it.
-        </p>
+      {staleDraft ? (
+        <div className="flex flex-wrap items-center gap-3">
+          <output>
+            <span>
+              Another member saved a newer schedule. Your draft is preserved.
+              Load the saved settings before editing again.
+            </span>
+          </output>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setWindows(
+                schedule.windows.map((window) => ({
+                  ...window,
+                  editorId: crypto.randomUUID(),
+                })),
+              );
+              setDraftVersion(schedule.version);
+              setValidationError(null);
+              save.reset();
+            }}
+          >
+            Load saved settings
+          </Button>
+        </div>
       ) : null}
       <div>
-        <Button type="submit" size="sm" disabled={save.isPending}>
+        <Button type="submit" size="sm" disabled={save.isPending || staleDraft}>
           {save.isPending ? "Saving…" : "Save schedule"}
         </Button>
       </div>
@@ -432,7 +457,6 @@ export function BackgroundWorkPage() {
               </div>
               {editingSchedule ? (
                 <ScheduleEditor
-                  key={data.schedule.version}
                   schedule={data.schedule}
                   onReload={() => void query.refetch()}
                   onSaved={() => {
