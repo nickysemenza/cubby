@@ -31,8 +31,10 @@ Leave these out of every partition; they stay with their owners:
   own `queued` Ask for a choice the decision model makes stays on Workers AI.
   Research it only when it adds evidence the model lacks.
 
-Done when every page is in the snapshot and each item is assigned or left out
-with its reason.
+Done when every page is in the snapshot, `coverage` reported no incomplete
+source on any page (an incomplete source means the worklist is not exhausted:
+report it and page again later rather than calling the drain done), and each
+item is assigned or left out with its reason.
 
 ## 2. Lead: partition
 
@@ -50,18 +52,23 @@ Done when every assigned record belongs to exactly one worker.
 For each record, read it fully (`entity_read.get`, `machinery_read.read` with
 `field` for one field's inputs), research, and write:
 
-1. Evidence first. Write the sourced finding to the record's `notes` (useful
-   links and quoted excerpts) through `entity.update`. Notes are the basis of
-   most of Cubby's field questions, so the field's question is derived again
-   from the new evidence.
-2. A field Cubby fills (its machinery read shows a `fields` scope for that
-   field): call `suggestions.research` with the value as the entity's update
-   takes it (a reference's shortcode), your `confidence`, the `sources`
-   (url and note) and the `model` you run on. At confidence 0.85 or above Cubby
-   saves it on its own; below, it waits as a suggestion. A person's value, veto
-   or inheritance still wins. Recording it gives up Cubby's own queued or
-   unknown Ask for that field. `recorded: false` means another session already
-   answered the same question.
+1. A field Cubby fills: read `suggestions_read.research_basis` for the field
+   before researching. `inherited: true` means another record's value decides
+   it; leave the field alone. Research, then call `suggestions.research` with
+   that `basis`, the value as the entity's update takes it (a reference's
+   shortcode), your `confidence`, the `sources` (url and note), your sourced
+   finding as `notes` (useful links and quoted excerpts, appended to the
+   record's notes in the same write) and the `model` you run on. Cubby derives
+   the field's question again from that evidence and answers it with yours. At
+   confidence 0.85 or above Cubby saves it on its own; below, it waits as a
+   suggestion. A person's value or veto still wins. A refusal saying the record
+   changed means its basis moved since you read it: read the basis again,
+   check your research still holds, and retry. `status` is `recorded`,
+   `already_answered` (another session answered this exact question; move on)
+   or `in_progress` (another session's write holds it; retry shortly).
+   Recording gives up Cubby's own queued or unknown Asks for the same question.
+2. Other evidence: write sourced notes through `entity.update` (links and
+   quoted excerpts), as the playbook says.
 3. Any other field, an identifier or an image: write it the way the playbook
    says (`entity.update`, `product_enrichment`, `image.attach_file`). Record
    "searched, not available" with `data_exception.set_exception`.

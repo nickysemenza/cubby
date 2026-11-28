@@ -64,15 +64,21 @@ by a gap or an assignment, veto or release on the record's own field.
 A Member session ([ADR 0031](../adr/0031-member-sessions-answer-record-gaps.md))
 pages `machinery_read.gaps`: the Work queue's agent rows over every entity, each
 failing check with the field it names and Cubby's own field Ask when it is
-queued or unknown. `suggestions.research` records the session's sourced value
-for a field the `fields` scope fills as a `field-research` Answer keyed by the
-field's stored basis without the field itself: model named by the session, no
-cost, executor `member-session:<client>`. The reconciler reads it before the
-decision model and applies it under ADR 0028's rules, so it is Cubby's value and
-never an assignment; recording it abandons that field's queued or unknown
-`field-suggestion` Asks through the ask-outcome decision. A basis change
-(sourced notes) is a new question. Only a member's OAuth session calls it; Run
-tokens cannot. A decided field or connection is
+queued or unknown, plus the queue's `coverage` (incomplete sources mean the
+list is not exhaustive). `suggestions_read.research_basis` returns a field's
+question token (the hash of its stored basis without the field itself) and
+whether another record's value decides it (`effectiveSourceSql`); research on
+an inherited value is refused. `suggestions.research` takes that token and, in
+one household transaction, refuses a changed basis, appends the session's
+sourced `notes`, and records a `field-research` Answer for the resulting
+question: model named by the session, no cost, executor
+`member-session:<client>`; a lapsed claim is reclaimed. The reconciler reads it
+before the decision model and applies it under ADR 0028's rules, so it is
+Cubby's value and never an assignment. The same transaction abandons the
+field's queued or unknown `field-suggestion` Asks whose basis matches the
+question the session read or answered, through the ask-outcome decision; a
+replay completes that set. Only a member's OAuth session calls it; Run tokens
+cannot. A decided field or connection is
 read from Decisions, and a paid model result is read from Answer. A field Sweep
 is a Run, and its AskScope requester links carry that Run even when an Answer
 is replayed. Funding refusal leaves an Ask queued with cause `funding`.

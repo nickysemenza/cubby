@@ -120,6 +120,7 @@ export {
   columnKey,
   decisionKey,
   driftSubject,
+  hashCanonical,
   indexKey,
   legacyKey,
   ownerKey,

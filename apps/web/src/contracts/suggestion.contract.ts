@@ -3,6 +3,8 @@ import {
   fieldAuthorityActionOut,
   fieldGuessInput,
   fieldGuessOut,
+  fieldResearchBasisInput,
+  fieldResearchBasisOut,
   fieldResearchInput,
   fieldResearchOut,
 } from "@cubby/schemas/field-authority";
@@ -78,9 +80,15 @@ export const suggestionContract = defineContract(
         "suggestions",
       ],
     }),
+    researchBasis: query({
+      description:
+        "The question a Member session answers for one field Cubby fills: its basis token as stored now, the stored value, and whether another record's value decides it (research is then refused). Read it before researching and pass the basis to suggestions.research.",
+      input: fieldResearchBasisInput,
+      output: fieldResearchBasisOut,
+    }),
     research: mutation({
       description:
-        "A Member session records its researched value for a field Cubby fills, with the sources it read. Cubby applies it under the same rule as its own answers (saved on its own at confidence 0.85 or above, otherwise a suggestion to review); it is never a member's decision, so a person's value, veto or inheritance still wins. Write sourced notes first: the answer belongs to the record's basis as stored. Gives up Cubby's own queued or unknown Asks for the field.",
+        "A Member session records its researched value for a field Cubby fills, with the sources it read and its sourced finding as notes, appended in the same write. Refused when the field's research basis changed since it was read, or when another record's value decides the field. Cubby applies it under the same rule as its own answers (saved on its own at confidence 0.85 or above, otherwise a suggestion to review); it is never a member's decision, so a person's value or veto still wins. Gives up Cubby's own queued or unknown Asks for the same question.",
       input: fieldResearchInput,
       output: fieldResearchOut,
       invalidates: [

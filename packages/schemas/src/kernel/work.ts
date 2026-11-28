@@ -1,4 +1,5 @@
 import { entitySchema } from "../entity";
+import { workQueueOutSchema } from "../work-queue";
 import { z } from "zod";
 
 import { passWork, kernelWaitCause } from "./machinery";
@@ -46,6 +47,16 @@ export const recordGapsPage = z.object({
     }),
   ),
   totalCount: z.number().int().nonnegative(),
+  /**
+   * Work sources whose inputs were incomplete for this read: the page and
+   * total cover known work only, so the worklist is not exhausted while any
+   * is present.
+   */
+  coverage: workQueueOutSchema.shape.meta.pick({
+    incompleteProjectIds: true,
+    incompleteDiagnosticSources: true,
+    incompleteSources: true,
+  }),
 });
 export type RecordGapsPage = z.infer<typeof recordGapsPage>;
 

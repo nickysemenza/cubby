@@ -67,6 +67,11 @@ export async function readRecordGaps(
   );
   return {
     totalCount: queue.meta.totalCount,
+    coverage: {
+      incompleteProjectIds: queue.meta.incompleteProjectIds,
+      incompleteDiagnosticSources: queue.meta.incompleteDiagnosticSources,
+      incompleteSources: queue.meta.incompleteSources,
+    },
     items: rows.map((row) => {
       const asks = new Map(
         owed

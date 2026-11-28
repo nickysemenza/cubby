@@ -42,7 +42,8 @@ export const fieldResearchAsk = defineAsk({
   promptVersion: "1",
   input: fieldResearchInput,
   output: fieldResearchAnswer,
-  maxAttempts: 1,
+  // Each lapsed claim an interrupted session leaves spends one; no call is paid.
+  maxAttempts: 5,
   label: "A member session's research",
 });
 
