@@ -3,7 +3,7 @@ import type { BackgroundWork } from "@cubby/schemas/kernel/background-work";
 import { editWorkScheduleSchema } from "@cubby/schemas/kernel/work-windows";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { Page } from "~/entity/page/page";
@@ -12,6 +12,14 @@ import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { useDisplayNow } from "~/ui/hooks/use-display-now";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "~/ui/primitives/table";
 
 const PAGE_SIZE = 50;
 const STATES = ["active", "eligible", "waiting"] as const;
@@ -534,102 +542,150 @@ export function BackgroundWorkPage() {
                           {count.toLocaleString()}
                         </span>
                       </h2>
-                      <ul>
-                        {groups.map((group) => (
-                          <li
-                            key={group.id}
-                            className="grid gap-2 border-t border-border py-3 md:grid-cols-[minmax(10rem,1fr)_minmax(12rem,2fr)_minmax(10rem,1fr)] md:gap-4"
-                          >
-                            <div>
-                              <p className="font-medium">{group.label}</p>
-                              <p className="text-xs text-muted-foreground tabular-nums">
-                                {group.count.toLocaleString()} items
-                                {group.canRunNowCount
-                                  ? ` · ${group.canRunNowCount.toLocaleString()} can run now`
-                                  : ""}
-                              </p>
-                            </div>
-                            <div>
-                              <p>{group.reason}</p>
-                              <Link
-                                to="/activity"
-                                className="text-xs text-link hover:underline"
-                              >
-                                Open Work diagnostics
-                              </Link>
-                              {group.nextEligibleAt ? (
-                                <p className="mt-1 text-xs text-muted-foreground">
-                                  Earliest opportunity{" "}
-                                  {at(group.nextEligibleAt)} Pacific
-                                </p>
-                              ) : null}
-                            </div>
-                            <div className="flex min-w-0 flex-col gap-1">
-                              {group.samples.map((sample) => (
-                                <div
-                                  key={sample.itemId}
-                                  className="flex flex-wrap gap-2"
+                      <Table
+                        containerClassName="overflow-visible"
+                        className="max-md:block max-md:text-sm"
+                      >
+                        <TableHeader className="max-md:sr-only">
+                          <TableRow>
+                            <TableHead className="w-[18%]">Work</TableHead>
+                            <TableHead className="w-20 text-right">
+                              Items
+                            </TableHead>
+                            <TableHead className="w-[25%]">Reason</TableHead>
+                            <TableHead className="w-44">
+                              Next opportunity
+                            </TableHead>
+                            <TableHead>Targets</TableHead>
+                            <TableHead className="w-24">
+                              <span className="sr-only">Actions</span>
+                            </TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody className="max-md:block">
+                          {groups.map((group) => (
+                            <Fragment key={group.id}>
+                              <TableRow className="max-md:grid max-md:grid-cols-[minmax(0,1fr)_auto] max-md:gap-x-3 max-md:gap-y-1 max-md:py-2">
+                                <TableCell className="whitespace-normal max-md:block max-md:p-0">
+                                  <span className="font-medium">
+                                    {group.label}
+                                  </span>
+                                </TableCell>
+                                <TableCell className="text-right max-md:block max-md:p-0">
+                                  {group.count.toLocaleString()}
+                                </TableCell>
+                                <TableCell className="whitespace-normal max-md:col-span-2 max-md:block max-md:p-0">
+                                  {group.reason}
+                                </TableCell>
+                                <TableCell
+                                  className={`whitespace-normal text-muted-foreground max-md:col-span-2 max-md:block max-md:p-0 ${group.nextEligibleAt ? "" : "max-md:hidden"}`}
                                 >
-                                  {sample.record ? (
-                                    <Target record={sample.record} />
-                                  ) : null}
-                                  {sample.run ? (
-                                    <Target record={sample.run} />
-                                  ) : null}
-                                  {sample.canRunNow ? (
-                                    <Button
-                                      variant="outline"
-                                      size="sm"
-                                      disabled={run.isPending}
-                                      onClick={() =>
-                                        run.mutate({ itemId: sample.itemId })
-                                      }
-                                    >
-                                      Run now
-                                    </Button>
-                                  ) : null}
-                                </div>
-                              ))}
-                              {group.unknownTargetCount ? (
-                                <p className="text-xs text-muted-foreground">
-                                  {group.unknownTargetCount.toLocaleString()}{" "}
-                                  select targets when work starts
-                                </p>
-                              ) : null}
-                            </div>
-                            <div className="md:col-span-3">
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                aria-expanded={expandedGroups.includes(
-                                  group.id,
-                                )}
-                                onClick={() =>
-                                  setExpandedGroups(
-                                    expandedGroups.includes(group.id)
-                                      ? expandedGroups.filter(
-                                          (id) => id !== group.id,
-                                        )
-                                      : [...expandedGroups, group.id],
-                                  )
-                                }
-                              >
-                                {expandedGroups.includes(group.id)
-                                  ? "Hide items"
-                                  : "View items"}
-                              </Button>
+                                  {group.nextEligibleAt ? (
+                                    <>
+                                      <span className="md:hidden">
+                                        Next opportunity{" "}
+                                      </span>
+                                      {at(group.nextEligibleAt)}
+                                      <span className="sr-only"> Pacific</span>
+                                    </>
+                                  ) : (
+                                    "—"
+                                  )}
+                                </TableCell>
+                                <TableCell className="whitespace-normal max-md:col-span-2 max-md:block max-md:p-0">
+                                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                                    {group.samples.map((sample) => (
+                                      <div
+                                        key={sample.itemId}
+                                        className="flex flex-wrap items-center gap-2"
+                                      >
+                                        {sample.record ? (
+                                          <Target record={sample.record} />
+                                        ) : null}
+                                        {sample.run ? (
+                                          <Target record={sample.run} />
+                                        ) : null}
+                                        {sample.canRunNow ? (
+                                          <Button
+                                            variant="outline"
+                                            size="sm"
+                                            disabled={run.isPending}
+                                            onClick={() =>
+                                              run.mutate({
+                                                itemId: sample.itemId,
+                                              })
+                                            }
+                                          >
+                                            Run now
+                                          </Button>
+                                        ) : null}
+                                      </div>
+                                    ))}
+                                    {group.unknownTargetCount ? (
+                                      <span className="text-muted-foreground">
+                                        {group.unknownTargetCount.toLocaleString()}{" "}
+                                        targets selected when work starts
+                                      </span>
+                                    ) : null}
+                                    {group.canRunNowCount ? (
+                                      <span className="text-muted-foreground">
+                                        {group.canRunNowCount.toLocaleString()}{" "}
+                                        can run now
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                </TableCell>
+                                <TableCell className="text-right max-md:col-span-2 max-md:block max-md:p-0">
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    aria-expanded={expandedGroups.includes(
+                                      group.id,
+                                    )}
+                                    onClick={() =>
+                                      setExpandedGroups(
+                                        expandedGroups.includes(group.id)
+                                          ? expandedGroups.filter(
+                                              (id) => id !== group.id,
+                                            )
+                                          : [...expandedGroups, group.id],
+                                      )
+                                    }
+                                  >
+                                    {expandedGroups.includes(group.id)
+                                      ? "Hide items"
+                                      : "View items"}
+                                  </Button>
+                                </TableCell>
+                              </TableRow>
                               {expandedGroups.includes(group.id) ? (
-                                <GroupItems
-                                  key={data.observedAt}
-                                  groupKey={group.id}
-                                  running={run.isPending}
-                                  onRun={(itemId) => run.mutate({ itemId })}
-                                />
+                                <TableRow className="hover:bg-transparent max-md:block">
+                                  <TableCell
+                                    colSpan={6}
+                                    className="whitespace-normal max-md:block max-md:p-0"
+                                  >
+                                    <GroupItems
+                                      key={data.observedAt}
+                                      groupKey={group.id}
+                                      running={run.isPending}
+                                      onRun={(itemId) => run.mutate({ itemId })}
+                                    />
+                                  </TableCell>
+                                </TableRow>
                               ) : null}
-                            </div>
-                          </li>
-                        ))}
-                      </ul>
+                            </Fragment>
+                          ))}
+                        </TableBody>
+                      </Table>
+                      <p className="mt-2 text-xs text-muted-foreground">
+                        Times are Pacific.{" "}
+                        <Link
+                          to="/activity"
+                          className="text-link hover:underline"
+                        >
+                          Open Work diagnostics
+                        </Link>
+                      </p>
                     </section>
                   ) : null;
                 })}
