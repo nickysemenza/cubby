@@ -774,6 +774,12 @@ const passEligibleAt = (
   window: WorkWindow | null,
 ): SQL => windowedFreeAtSql(passFreeAt(p), passRoutineSql(p, passes), window);
 
+/** A Run requester is immediate if the member started or promoted its work. */
+export const runWaiterImmediateSql = (waiter: SQL): SQL =>
+  sql`(${memberRunForPassSql(waiter)} OR EXISTS (
+    SELECT 1 FROM "Pass" promoted WHERE promoted."runId" = ${waiter}."runId"
+      AND NOT ${passUnpromotedSql(sql`promoted`)}))`;
+
 /**
  * SQL true when a runner Ask is routine work: every live waiter is an
  * automatic Run whose Pass no member promoted. An Ask a record's scope waits
@@ -781,9 +787,7 @@ const passEligibleAt = (
  */
 export const askRoutineSql = (a: SQL): SQL => sql`NOT EXISTS (
   SELECT 1 FROM "AskScope" s WHERE s."askId" = ${a}.id AND s."cancelledAt" IS NULL
-    AND (s."runId" IS NULL OR ${memberRunForPassSql(sql`s`)} OR EXISTS (
-      SELECT 1 FROM "Pass" promoted WHERE promoted."runId" = s."runId"
-        AND NOT ${passUnpromotedSql(sql`promoted`)})))`;
+    AND (s."runId" IS NULL OR ${runWaiterImmediateSql(sql`s`)}))`;
 
 const askEligibleAt = (a: SQL, window: WorkWindow | null): SQL =>
   windowedFreeAtSql(freeAt(a), askRoutineSql(a), window);

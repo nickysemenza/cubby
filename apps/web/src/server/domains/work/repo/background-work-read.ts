@@ -16,12 +16,12 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { workRunVisibleTo } from "~/server/domains/run/repo/work-owners";
 import {
-  askRoutineSql,
   freeAt,
   MAX_SCOPE_ATTEMPTS,
   passRoutineSql,
   runnerAsk,
   runnerAskKinds,
+  runWaiterImmediateSql,
 } from "~/server/kernel/claim";
 import { evidenceVisibleTo } from "~/server/kernel/define";
 import { productionKernel } from "~/server/kernel/kernel";
@@ -103,10 +103,17 @@ export async function readBackgroundWork(
     nextRoutineAt: string | null;
   }>(sql`
     WITH consumers AS (SELECT * FROM jsonb_to_recordset(${JSON.stringify(consumerScopes)}::jsonb) c(kind text, entity text)),
-    candidate_scopes AS MATERIALIZED (
+    open_asks AS MATERIALIZED (
+      SELECT id, feature, state, hosted, executor, "cancelledAt", "availableAt", "claimDeadline",
+        "claimToken", "waitCause", attempts, "maxAttempts", "createdAt"
+      FROM "Ask"
+      WHERE state IN (${"queued"}::text, ${"sent"}::text, ${"unknown"}::text) AND "cancelledAt" IS NULL
+    ), candidate_ask_links AS MATERIALIZED (
+      SELECT s."askId", s."scopeKind", s."scopeKey", s."runId", s."createdAt"
+      FROM open_asks a JOIN "AskScope" s ON s."askId"=a.id AND s."cancelledAt" IS NULL
+    ), candidate_scopes AS MATERIALIZED (
       SELECT "scopeKind", "scopeKey" FROM "ScopeDirty"
-      UNION SELECT s."scopeKind", s."scopeKey" FROM "AskScope" s JOIN "Ask" a ON a.id=s."askId"
-        WHERE s."cancelledAt" IS NULL AND a."cancelledAt" IS NULL AND a.state IN (${"queued"}::text, ${"sent"}::text, ${"unknown"}::text)
+      UNION SELECT "scopeKind", "scopeKey" FROM candidate_ask_links
     ), candidate_evidence AS MATERIALIZED (
       SELECT DISTINCT input->${"fact"}::text->>${"kind"}::text AS kind, input->${"fact"}::text->>${"id"}::text AS id
       FROM candidate_scopes c JOIN "ScopeState" s USING ("scopeKind", "scopeKey")
@@ -128,9 +135,7 @@ export async function readBackgroundWork(
       FROM candidate_scopes c WHERE c."scopeKind"=${"run"}::text
     ), candidate_runs AS MATERIALIZED (
       SELECT p."runId" AS id FROM "Pass" p WHERE p."doneAt" IS NULL AND p."cancelledAt" IS NULL AND p."runId" IS NOT NULL
-      UNION SELECT s."runId" FROM "AskScope" s JOIN "Ask" a ON a.id=s."askId"
-        WHERE s."cancelledAt" IS NULL AND a."cancelledAt" IS NULL AND a.state IN (${"queued"}::text, ${"sent"}::text, ${"unknown"}::text)
-          AND s."runId" IS NOT NULL
+      UNION SELECT "runId" FROM candidate_ask_links WHERE "runId" IS NOT NULL
       UNION SELECT target.id FROM candidate_records target WHERE target.entity=${"run"}::text AND target.id IS NOT NULL
     ), visible_runs AS MATERIALIZED (
       SELECT r.id, r.shortcode FROM candidate_runs candidate JOIN "Run" r ON r.id=candidate.id
@@ -149,6 +154,33 @@ export async function readBackgroundWork(
       UNION
       SELECT target."scopeKind", target."scopeKey" FROM candidate_records target
       WHERE target.entity=${"run"}::text AND NOT EXISTS (SELECT 1 FROM visible_runs r WHERE r.id=target.id)
+    ), first_visible_ask_link AS (
+      SELECT DISTINCT ON (s."askId") s."askId", s."runId", s."scopeKind", s."scopeKey"
+      FROM candidate_ask_links s
+      LEFT JOIN visible_runs requester ON requester.id=s."runId"
+      WHERE NOT EXISTS (
+        SELECT 1 FROM hidden_scopes h WHERE h."scopeKind"=s."scopeKind" AND h."scopeKey"=s."scopeKey"
+      ) AND (s."runId" IS NULL OR requester.id IS NOT NULL)
+      ORDER BY s."askId", s."createdAt", s."scopeKind", s."scopeKey"
+    ), immediate_ask_runs AS MATERIALIZED (
+      SELECT requester."runId"
+      FROM (SELECT DISTINCT "runId" FROM candidate_ask_links WHERE "runId" IS NOT NULL) requester
+      WHERE ${runWaiterImmediateSql(sql`requester`)}
+    ), immediate_asks AS (
+      SELECT DISTINCT s."askId"
+      FROM candidate_ask_links s LEFT JOIN immediate_ask_runs r ON r."runId"=s."runId"
+      WHERE s."runId" IS NULL OR r."runId" IS NOT NULL
+    ), visible_asks AS MATERIALIZED (
+      SELECT a.*, link."runId", link."scopeKind", link."scopeKey", ${runnerAsk(sql`a`, runnerFeatures)} AS runnable,
+        immediate."askId" IS NOT NULL AS immediate
+      FROM open_asks a JOIN first_visible_ask_link link ON link."askId"=a.id
+      LEFT JOIN immediate_asks immediate ON immediate."askId"=a.id
+    ), first_record AS (
+      SELECT DISTINCT ON (target."scopeKind", target."scopeKey") target."scopeKind", target."scopeKey", e.kind, e.shortcode, e.id
+      FROM candidate_records target
+      JOIN "Entity" e ON e.id=target.id AND e.kind=target.entity
+      WHERE ${notDeleted("e")} AND e."mergedIntoId" IS NULL
+      ORDER BY target."scopeKind", target."scopeKey", e.kind, e.shortcode
     ), kinds AS (SELECT jsonb_array_elements_text(${JSON.stringify(kinds)}::jsonb) AS kind),
     asks AS (SELECT * FROM jsonb_to_recordset(${JSON.stringify(asks)}::jsonb) AS a(feature text, label text)),
     passes AS (SELECT jsonb_array_elements_text(${JSON.stringify(passes)}::jsonb) AS name),
@@ -165,27 +197,15 @@ export async function readBackgroundWork(
       WHERE p."doneAt" IS NULL AND p."cancelledAt" IS NULL
       UNION ALL
       SELECT ${"ask"}::text, a.feature, a.id::text, asks.label, CASE WHEN a.state=${"sent"}::text THEN a."claimDeadline" ELSE nullif(${freeAt(sql`a`)}, 'infinity'::timestamp) END, a."claimDeadline", a."claimToken", a."waitCause", a.attempts,
-        a."maxAttempts", a.state=${"unknown"}::text, link."runId", link."scopeKind", link."scopeKey", a."createdAt", (${runnerAsk(sql`a`, runnerFeatures)} AND ${askRoutineSql(sql`a`)}),
-        ${runnerAsk(sql`a`, runnerFeatures)}, a.state=${"sent"}::text
-      FROM "Ask" a JOIN asks ON asks.feature=a.feature
-      LEFT JOIN LATERAL (
-        SELECT s."runId", s."scopeKind", s."scopeKey" FROM "AskScope" s
-        WHERE s."askId"=a.id AND s."cancelledAt" IS NULL
-          AND NOT EXISTS (SELECT 1 FROM hidden_scopes h WHERE h."scopeKind"=s."scopeKind" AND h."scopeKey"=s."scopeKey")
-          AND (s."runId" IS NULL OR EXISTS (SELECT 1 FROM visible_runs requester WHERE requester.id=s."runId"))
-        ORDER BY s."createdAt" LIMIT 1
-      ) link ON true
-      WHERE a.state IN (${"queued"}::text,${"sent"}::text,${"unknown"}::text) AND a."cancelledAt" IS NULL AND link."scopeKind" IS NOT NULL
+        a."maxAttempts", a.state=${"unknown"}::text, a."runId", a."scopeKind", a."scopeKey", a."createdAt",
+        a.runnable AND NOT a.immediate,
+        a.runnable, a.state=${"sent"}::text
+      FROM visible_asks a JOIN asks ON asks.feature=a.feature
     ), visible AS MATERIALIZED (
       SELECT w.*, r.shortcode AS "runCode", entity.kind AS "recordKind", entity.shortcode AS "recordCode"
       FROM work w
       LEFT JOIN visible_runs r ON r.id=w."runId"
-      LEFT JOIN LATERAL (
-        SELECT e.kind, e.shortcode, e.id FROM candidate_records target
-        JOIN "Entity" e ON e.id=target.id AND e.kind=target.entity
-        WHERE target."scopeKind"=w."scopeKind" AND target."scopeKey"=w."scopeKey" AND ${notDeleted("e")} AND e."mergedIntoId" IS NULL
-        ORDER BY e.kind, e.shortcode LIMIT 1
-      ) entity ON true
+      LEFT JOIN first_record entity ON entity."scopeKind"=w."scopeKind" AND entity."scopeKey"=w."scopeKey"
       WHERE (w."runId" IS NULL OR r.id IS NOT NULL)
       AND NOT EXISTS (SELECT 1 FROM hidden_scopes h WHERE h."scopeKind"=w."scopeKind" AND h."scopeKey"=w."scopeKey")
       AND NOT EXISTS (
