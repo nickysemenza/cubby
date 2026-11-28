@@ -6,6 +6,10 @@ import { backgroundWork } from "@cubby/schemas/kernel/background-work";
 import { machinery } from "@cubby/schemas/kernel/machinery";
 import { decisionChannel, decisionKind } from "@cubby/schemas/kernel/stage";
 import { needsYouPage, runWork } from "@cubby/schemas/kernel/work";
+import {
+  editWorkScheduleSchema,
+  workScheduleSchema,
+} from "@cubby/schemas/kernel/work-windows";
 import { z } from "zod";
 
 import { ENTITY_ROOT_TAGS } from "~/contracts/cache-policy";
@@ -61,13 +65,39 @@ export const machineryContract = defineContract(
     backgroundWork: query({
       exposure: "capability",
       description:
-        "Read-only snapshot of active, eligible and waiting background work and its Pacific-time schedule. Eligibility does not guarantee a start time.",
+        "Read the Pacific-time schedule and authorized work grouped by target and wait reason. Pass a returned groupId to page through that group’s items. Eligibility gives the earliest opportunity to start.",
       input: z.strictObject({
+        groupId: z
+          .string()
+          .regex(/^[0-9a-f]{32}$/)
+          .optional(),
         limit: z.number().int().min(1).max(100).optional(),
         offset: z.number().int().nonnegative().optional(),
       }),
       output: backgroundWork,
       cache: { tags: [] },
+    }),
+    runNow: mutation({
+      exposure: "internal",
+      description:
+        "Promote one visible, ready routine work item and wake the background runner.",
+      input: z.strictObject({ itemId: z.string().regex(/^[0-9a-f]{32}$/) }),
+      output: z.object({ started: z.boolean() }),
+      invalidates: ["runOnly"],
+    }),
+    workSchedule: query({
+      exposure: "internal",
+      description: "Read the household’s routine work windows in Pacific time.",
+      input: z.strictObject({}),
+      output: workScheduleSchema,
+      cache: { tags: [] },
+    }),
+    updateWorkSchedule: mutation({
+      exposure: "internal",
+      description: "Save the household’s routine work windows in Pacific time.",
+      input: editWorkScheduleSchema,
+      output: workScheduleSchema,
+      invalidates: [],
     }),
     needsYou: query({
       exposure: "capability",

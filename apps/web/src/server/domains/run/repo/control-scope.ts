@@ -1,11 +1,20 @@
 /** Run lifecycle authority does not require a purchase-agent execution session. */
-import type { ActorContext } from "@cubby/schemas/context";
+import { systemActor, type ActorContext } from "@cubby/schemas/context";
 import { runShortcode } from "@cubby/schemas/purchase-import";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql, type SQLWrapper } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { getDb, notDeleted } from "~/server/db/helpers";
 import { ledgerParty, run, user } from "~/server/db/schema";
+
+/** System workflows belong to the household. Member workflows follow their actor or linked member. */
+export function workflowRunControlledBy(
+  actorUserId: SQLWrapper,
+  memberUserId: SQLWrapper,
+  viewerId: string,
+) {
+  return sql<boolean>`(${actorUserId} IN (${systemActor().userId}, ${viewerId}) OR ${memberUserId} = ${viewerId})`;
+}
 
 export async function loadRunController(db: Database, actor: ActorContext) {
   const [controller] = await getDb(db)

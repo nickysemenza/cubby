@@ -99,9 +99,11 @@ A mailbox-discovery Run that finds no free mailbox slot pauses as `mail_discover
 
 ## Wakes and progress
 
-Routine work starts in two 40-minute windows at 07:00 and 19:00 Pacific.
-Both openings admit new Mail discovery. The morning opening also starts daily
-maintenance. Between windows, routine pages retain their cursors. A member
+The household schedule defaults to two 40-minute windows at 07:00 and
+19:00 Pacific. Both default openings admit new Mail discovery and the morning
+opening also starts daily maintenance. Members can edit the windows on
+Background Work. The household Durable Object stores the schedule so checking
+a closed window leaves Postgres asleep. Between windows, routine pages retain their cursors. A member
 request, a foreground data read and a time-sensitive delivery can proceed
 immediately. Opening the web or Apple app does not submit a discovery job.
 
@@ -128,7 +130,13 @@ recovery, as does daily maintenance.
 
 `machinery.backgroundWork` supplies the Background Work page and the read-only
 MCP action with one bounded observation of active, eligible and waiting work.
-Ownership filters apply before counting and paging. Run references follow the
+The overview groups the full visible backlog by work, state and reason, with
+counts and example targets. Attempt exhaustion, provider backoff, dependencies
+and the next work window have distinct explanations. Ownership filters apply
+before counting, selecting examples and paging. A member can run a specific
+window-held item now when the server confirms authority and eligibility.
+A promoted record scope stays immediate until its pending reconciliation
+settles. The normal claim still enforces attempts, deadlines and funding. Run references follow the
 current live source account or member party. Source-free member Runs follow
 their actor. Source-free system Runs remain private. Mixed Ask requesters
 select an authorized Run and scope. Queued Asks use the kernel's scheduling

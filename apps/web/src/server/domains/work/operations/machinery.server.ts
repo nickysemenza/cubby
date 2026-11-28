@@ -8,6 +8,7 @@ import { z } from "zod";
 
 import { machineryContract } from "~/contracts/machinery.contract";
 import type { Database } from "~/server/db/database";
+import { runBackgroundWorkNow } from "~/server/domains/work/repo/background-work-control";
 /**
  * The machinery read and the decisions it offers (ADR 0029 section 10). An
  * entity without a machinery capability reads null, so its clients keep the
@@ -157,6 +158,20 @@ async function approveForRecord(
 export const machineryHandlers = implementOperationDomain(machineryContract, {
   backgroundWork: (context, input) =>
     readBackgroundWork(context.db, context.actorContext, input),
+  runNow: (context, input) =>
+    runBackgroundWorkNow(context.db, context.actorContext, input.itemId),
+  workSchedule: async () =>
+    (await import("~/server/kernel/work-schedule")).readWorkSchedule(),
+  updateWorkSchedule: async (context, input) => {
+    if (context.actorContext.runId || !(await context.currentParty()))
+      throw createAppError(
+        "HOUSEHOLD_MEMBER_REQUIRED",
+        "A household member must edit the work schedule.",
+      );
+    return (await import("~/server/kernel/work-schedule")).editWorkSchedule(
+      input,
+    );
+  },
   needsYou: async (context, input) => {
     const kernel = await import("~/server/kernel/api");
     const memberPartyId = (await context.currentParty())?.id ?? null;
