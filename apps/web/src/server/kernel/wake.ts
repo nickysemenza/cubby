@@ -1,5 +1,3 @@
-import type { WorkClass } from "@cubby/schemas/kernel/work-windows";
-
 import type { Database } from "~/server/db/database";
 import {
   repositoryAfterCommit,
@@ -13,10 +11,8 @@ import {
  */
 export async function wakeAfterCommit(
   db: RepositoryQueryInput,
-  /** `routine: true` (as `markDirty`'s result carries) means the same as `workClass: "routine"`. */
-  options: { workClass?: WorkClass; routine?: boolean } = {},
+  { routine = false }: { routine?: boolean } = {},
 ): Promise<void> {
-  const routine = options.workClass === "routine" || options.routine === true;
   await repositoryAfterCommit(
     db,
     async () => {
@@ -36,11 +32,11 @@ export async function wakeAtDeadline(
   db: Database,
   at: Date,
   source: string,
-  options: { workClass?: WorkClass } = {},
+  { routine = false }: { routine?: boolean } = {},
 ): Promise<void> {
   const { wakeAt } =
     await import("~/server/workflows/background-tasks/publish");
-  await wakeAt(at, { source, db, routine: options.workClass === "routine" });
+  await wakeAt(at, { source, db, routine });
 }
 
 /**
@@ -51,7 +47,7 @@ export async function wakeAtDeadline(
 export async function wakeClaimRecovery(
   deadline: Date,
   db?: Database,
-  options: { workClass?: WorkClass } = {},
+  { routine = false }: { routine?: boolean } = {},
 ): Promise<void> {
   const { wakeAt, withinDelivery } =
     await import("~/server/workflows/background-tasks/publish");
@@ -59,6 +55,6 @@ export async function wakeClaimRecovery(
   await wakeAt(deadline, {
     source: "kernel.claim-recovery",
     db,
-    routine: options.workClass === "routine",
+    routine,
   });
 }

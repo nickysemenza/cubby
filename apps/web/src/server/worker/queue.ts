@@ -1,3 +1,4 @@
+import { backgroundTaskMessageSchema } from "@cubby/schemas/queue-messages";
 import * as Sentry from "@sentry/cloudflare";
 import { z } from "zod";
 
@@ -5,6 +6,7 @@ import { TELEMETRY_SCHEMA_VERSION } from "~/lib/http-cache";
 import { withCfEnv } from "~/server/cf-env";
 import { db, withInvocationDb } from "~/server/db";
 import { recordDatabaseWrite } from "~/server/db/freshness/client";
+import { admittingWorkWindow } from "~/server/kernel/work-window";
 import { withInvocationTrace } from "~/server/observability/tracing";
 import { QUEUE_NAMES } from "~/server/worker-identity";
 import type { BackgroundQueueBatch } from "~/server/workflows/background-queue-types";
@@ -75,6 +77,27 @@ export async function runPlacedQueue(
   );
 }
 
+/**
+ * A batch of only routine permits delivered while no work window admits
+ * routine claims (ADR 0030): a late, retried or redelivered window wake. It
+ * would claim nothing, and no immediate deadline rides on it (routine wakes
+ * use their own `KernelWake` slot), so it is acknowledged without opening
+ * Postgres. That slot's time is now past, so the next routine offer wins,
+ * and the next window's opening drains the work. Untagged, legacy or
+ * unreadable permits always reach the kernel.
+ */
+function staleRoutineBatch(batch: QueueDelivery): boolean {
+  if (batch.queue !== QUEUE_NAMES.background || !batch.messages.length)
+    return false;
+  return (
+    batch.messages.every(
+      (message) =>
+        backgroundTaskMessageSchema.safeParse(message.body).data?.routine ===
+        true,
+    ) && admittingWorkWindow() === null
+  );
+}
+
 // A background batch wakes the bounded kernel runner; the kernel rows own
 // its retries, including when a permit envelope is unreadable.
 export async function handleQueueInvocation(
@@ -99,6 +122,10 @@ async function runQueueInvocation(
           batch.queue !== QUEUE_NAMES.background
         )
           throw new Error(`Unexpected queue: ${batch.queue}`);
+        if (staleRoutineBatch(batch)) {
+          for (const message of batch.messages) message.ack();
+          return;
+        }
         if (
           !placed &&
           batch.queue === QUEUE_NAMES.background &&

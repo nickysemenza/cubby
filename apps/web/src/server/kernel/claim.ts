@@ -814,7 +814,7 @@ export async function claimPass(
         : claimed.recoveryAt;
       if (recovery)
         await wakeClaimRecovery(recovery, db, {
-          workClass: claimed.routine ? "routine" : "immediate",
+          routine: claimed.routine,
         });
       return claimed;
     }

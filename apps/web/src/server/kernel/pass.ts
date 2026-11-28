@@ -140,10 +140,10 @@ export async function startPass(
   if (pass.window === "routine" && !member) {
     const now = new Date();
     const at = routineWakeAt(row.due || !row.at ? now : new Date(row.at), now);
-    if (at && at <= now) await wakeAfterCommit(db, { workClass: "routine" });
+    if (at && at <= now) await wakeAfterCommit(db, { routine: true });
     else if (at)
       await wakeAtDeadline(db, at, "kernel.pass-start", {
-        workClass: "routine",
+        routine: true,
       });
   } else if (row.due) await wakeAfterCommit(db);
   else if (row.at)
@@ -432,7 +432,7 @@ export async function runOnePass(
           : new Date(wait.at);
         if (at)
           await wakeAtDeadline(db, at, "kernel.pass-wait", {
-            workClass: claimed.routine ? "routine" : "immediate",
+            routine: claimed.routine,
           });
       }
       return true;

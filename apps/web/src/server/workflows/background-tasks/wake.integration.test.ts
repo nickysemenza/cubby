@@ -1,4 +1,7 @@
-import type { BackgroundTaskMessage } from "@cubby/schemas/queue-messages";
+import {
+  BACKGROUND_TASK_MESSAGE_VERSION,
+  type BackgroundTaskMessage,
+} from "@cubby/schemas/queue-messages";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
@@ -9,8 +12,11 @@ import { withTransactionDatabase } from "~/server/db/helpers";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { startPass } from "~/server/kernel/api";
 import { productionKernel } from "~/server/kernel/kernel";
+import { seedPass } from "~/server/kernel/pass.fixtures";
 import { kernelNextSql } from "~/server/kernel/runner";
+import { handleQueueInvocation } from "~/server/worker/queue";
 
+import { handleBackgroundQueueBatch } from "./consume";
 import { clearDeliveredWakes, offerWake, wakeAt } from "./publish";
 
 // Duplicate and stale permits must not clone wake chains.
@@ -122,5 +128,139 @@ describe("single pending future wake", () => {
     await startPass(ctx.db, "retention", { key: "synthetic-exhausted" });
     expect(await next()).toBe(before);
     expect(sent).toEqual([]);
+  });
+});
+
+// Routine permits (ADR 0030) use their own slot and are skipped before the
+// database outside a work window; nothing immediate may ride on them.
+describe("routine permits", () => {
+  const ctx = withTestDb();
+  afterEach(() => setCfEnv(undefined));
+  const capture = () => {
+    const sent: { body: BackgroundTaskMessage; delaySeconds?: number }[] = [];
+    setCfEnv(
+      fromPartial<Env>({
+        BACKGROUND_QUEUE: {
+          sendBatch: async (
+            messages: Iterable<{
+              body: BackgroundTaskMessage;
+              delaySeconds?: number;
+            }>,
+          ) => {
+            for (const message of messages) sent.push(message);
+          },
+        },
+      }),
+    );
+    return sent;
+  };
+  const slots = async () =>
+    (
+      await repositoryQueries(ctx.db).execute<{
+        at: string | null;
+        routineAt: string | null;
+      }>(
+        sql`SELECT at::text AS at, "routineAt"::text AS "routineAt" FROM "KernelWake"`,
+      )
+    ).rows[0];
+  const closeWindows = () =>
+    Object.assign(globalThis, {
+      [Symbol.for("cubby.kernel.work-window")]: () => null,
+    });
+  const delivery = (bodies: readonly unknown[]) => {
+    const outcomes: string[] = [];
+    return {
+      outcomes,
+      batch: {
+        queue: "cubby-background" as const,
+        messages: bodies.map((body) => ({
+          body,
+          ack: () => outcomes.push("ack"),
+          retry: () => outcomes.push("retry"),
+        })),
+      },
+    };
+  };
+  const routinePermit = {
+    version: BACKGROUND_TASK_MESSAGE_VERSION,
+    queueType: "background",
+    routine: true,
+  };
+
+  it("never refuses or masks an immediate wake", async () => {
+    const sent = capture();
+    const sooner = new Date(Date.now() + 5 * 60_000);
+    const later = new Date(Date.now() + 10 * 60_000);
+    await offerWake(ctx.db, sooner, "synthetic.routine", { routine: true });
+    await offerWake(ctx.db, later, "synthetic.routine-later", {
+      routine: true,
+    });
+    await offerWake(ctx.db, later, "synthetic.immediate");
+    expect(sent.map(({ body }) => [body.at, body.routine ?? false])).toEqual([
+      [sooner.toISOString(), true],
+      [later.toISOString(), false],
+    ]);
+    expect(sent[0]?.body.recovery).toBeUndefined();
+
+    // Each delivery clears only its own slot.
+    await clearDeliveredWakes(ctx.db, [sooner.toISOString()]);
+    expect(await slots()).toMatchObject({ routineAt: expect.any(String) });
+    await clearDeliveredWakes(ctx.db, [sooner.toISOString()], {
+      routine: true,
+    });
+    expect(await slots()).toMatchObject({
+      at: expect.any(String),
+      routineAt: null,
+    });
+  });
+
+  it("acknowledges a routine-only batch outside a window without opening the database", async () => {
+    const env = fromPartial<Env>({
+      HYPERDRIVE_BACKGROUND: {
+        connectionString: "postgres://synthetic:synthetic@127.0.0.1:1/none",
+      },
+      CF_VERSION_METADATA: { id: "synthetic-version" },
+    });
+    const waitUntil = { waitUntil: () => undefined };
+    closeWindows();
+    const stale = delivery([routinePermit, routinePermit]);
+    await handleQueueInvocation(stale.batch, env, waitUntil);
+    expect(stale.outcomes).toEqual(["ack", "ack"]);
+
+    // A legacy or untagged permit in the batch reaches the kernel, which
+    // here cannot connect, so the batch is retried rather than dropped.
+    const mixed = delivery([
+      routinePermit,
+      { version: BACKGROUND_TASK_MESSAGE_VERSION, queueType: "background" },
+    ]);
+    await handleQueueInvocation(mixed.batch, env, waitUntil);
+    expect(mixed.outcomes).toEqual(["retry", "retry"]);
+  });
+
+  it("offers routine work in the admitting window through the routine slot", async () => {
+    const sent = capture();
+    const due = new Date(Date.now() + 5 * 60_000);
+    await seedPass(ctx.db, {
+      name: "retention",
+      key: "default",
+      availableAt: due,
+    });
+    const delivered = new Date(Date.now() - 1_000).toISOString();
+    await repositoryQueries(ctx.db).execute(
+      sql`INSERT INTO "KernelWake" ("routineAt") VALUES (${delivered}::timestamp)`,
+    );
+    const { batch, outcomes } = delivery([{ ...routinePermit, at: delivered }]);
+    await handleBackgroundQueueBatch(ctx.db, batch, {
+      captureException: (error) => {
+        throw error;
+      },
+    });
+    expect(outcomes).toEqual(["ack"]);
+    const routine = sent.filter(({ body }) => body.routine);
+    expect(routine.map(({ body }) => body.at)).toEqual([
+      new Date(Math.floor(due.getTime())).toISOString(),
+    ]);
+    expect(await slots()).toMatchObject({ routineAt: expect.any(String) });
+    expect(sent.some(({ body }) => !body.routine && body.at)).toBe(false);
   });
 });
