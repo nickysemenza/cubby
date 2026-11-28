@@ -34,6 +34,7 @@ import { run, runStep } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { RUN_EXECUTE_PASS } from "~/server/domains/run/repo/run-execution";
 import { recordChange } from "~/server/generic/changes/repo/change";
+import { passUnpromotedSql } from "~/server/kernel/pass-timing";
 import { wakeAfterCommit } from "~/server/kernel/wake";
 import {
   assertWorkflowEffect,
@@ -371,17 +372,22 @@ const runPass = (r: string, p: string) =>
 
 /**
  * Scheduled Sweeps run one at a time, oldest first: true while an older
- * scheduled Sweep still owes work. A member's Sweep never waits.
+ * scheduled Sweep still owes work or another scheduled Sweep holds its page
+ * claim right now (an older Sweep resumed after a newer one started). A
+ * member's Sweep, or one a member promoted, never waits.
  */
 export async function scheduledSweepAhead(db: Database, runId: RunId) {
   const result = await getDb(db).execute<{ ahead: boolean }>(sql`
     SELECT EXISTS (
       SELECT 1 FROM "Run" own
-      JOIN "Run" other ON (other."createdAt", other.id) < (own."createdAt", own.id)
-        AND ${notDeleted("other")}
+      JOIN ${runPass("own", "op")}
+      JOIN "Run" other ON other.id <> own.id AND ${notDeleted("other")}
       JOIN ${runPass("other", "p")}
       WHERE own.id = ${runId}::uuid AND own.trigger = ${SCHEDULED} AND ${notDeleted("own")}
+        AND ${passUnpromotedSql(sql`op`)}
         AND ${liveScheduledSweep("other", "p")}
+        AND ((other."createdAt", other.id) < (own."createdAt", own.id)
+          OR p."claimDeadline" > now())
     ) AS ahead`);
   return result.rows[0]?.ahead ?? false;
 }
@@ -406,13 +412,16 @@ export async function wakeNextScheduledSweep(db: Database, finished: RunId) {
 }
 
 /**
- * Offers the newest scheduled Sweep no page has started to `merge`, which
- * returns its widened input or null to decline. The Run and its Pass are
+ * Offers `parentRunId`'s newest scheduled Sweep no page has started to
+ * `merge`, which returns its widened input or null to decline. A Sweep
+ * spends under its parent's funding grant and actor, so it only gathers its
+ * own parent's Products. The Run and its Pass are
  * locked until the write commits, and a page starts only under a claim of
  * that Pass, so no page reads the input it replaces.
  */
 export async function widenQueuedScheduledSweep(
   db: Database,
+  parentRunId: RunId | null,
   merge: (input: SweepRunInput) => SweepRunInput | null,
 ): Promise<RunId | null> {
   return withTransactionDatabase(db, async (tx) => {
@@ -420,6 +429,7 @@ export async function widenQueuedScheduledSweep(
       await getDb(tx).execute<{ id: RunId; input: unknown }>(sql`
         SELECT r.id, r.input FROM "Run" r JOIN ${runPass("r", "p")}
         WHERE ${liveScheduledSweep("r", "p")} AND r.status = ${RUNNING}
+          AND r."parentRunId" IS NOT DISTINCT FROM ${parentRunId}::uuid
           AND p."claimToken" IS NULL
           AND NOT EXISTS (SELECT 1 FROM "RunStep" s WHERE s."runId" = r.id
             AND (s.state <> ${runStepState.enum.queued} OR s.pages > 0))

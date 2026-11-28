@@ -44,8 +44,8 @@ export function refusedBeforeSending<E extends UnparsedError>(
 
 /**
  * The provider answered with a client error that proves it produced no
- * billable completion. Request timeout (408), conflict (409) and rate limit
- * (429) do not prove that.
+ * billable completion: it refused the request as malformed, unauthorized,
+ * unknown, too large or unprocessable before running the model.
  */
 class ProviderRejectedError extends Error {
   override name = "ProviderRejectedError";
@@ -57,18 +57,25 @@ class ProviderRejectedError extends Error {
   }
 }
 
-const UNCERTAIN_CLIENT_ERRORS = new Set([408, 409, 429]);
+/**
+ * Client errors a provider returns before running the model. Any other 4xx
+ * (a timeout, conflict, rate limit or a gateway's client-disconnect 499) can
+ * follow an accepted request upstream.
+ */
+const REJECTED_BEFORE_RUNNING = new Set([
+  400, 401, 403, 404, 405, 413, 415, 422,
+]);
 
 /**
- * Record a provider response the transport received. A 4xx other than 408,
- * 409 and 429 is a definite rejection; every other response may have been
- * billed. A classified funding or configuration stop is declared with
+ * Record a provider response the transport received. A status in
+ * {@link REJECTED_BEFORE_RUNNING} is a definite rejection; every other
+ * response may have been billed. A classified funding or configuration stop is declared with
  * {@link refusedBeforeSending} instead.
  */
 export function recordProviderResponse(status: number, body: string): void {
   const ledger = ledgers.getStore();
   if (!ledger) return;
-  if (status >= 400 && status < 500 && !UNCERTAIN_CLIENT_ERRORS.has(status))
+  if (REJECTED_BEFORE_RUNNING.has(status))
     ledger.rejection ??= new ProviderRejectedError(status, body);
   else ledger.transmitted = true;
 }

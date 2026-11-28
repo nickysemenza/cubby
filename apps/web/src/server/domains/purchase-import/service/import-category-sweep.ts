@@ -54,9 +54,9 @@ function withProducts(
 /**
  * Suggest categories for the Products an import commit just created, as a
  * `scheduled` field Sweep: import Runs grant no entity writes, and nobody
- * started this sweep. Products join the scheduled category Sweep no page has
- * started yet when there is one, so imports that land before it runs share
- * it; otherwise a new Sweep nests under the import Run and waits its turn
+ * started this sweep. Products join their import's scheduled category Sweep
+ * when no page has started it yet, so the import's later commits share it
+ * (another import's Sweep spends under that import's grant); otherwise a new Sweep nests under the import Run and waits its turn
  * behind older scheduled Sweeps. Additions at the auto-apply threshold apply;
  * an applied category settles the Purchase's arrival prompt
  * (`suggestion-sweep.ts`). The household automatic-work stop prevents launch.
@@ -77,8 +77,10 @@ export async function sweepImportedProductCategories(
   });
   if (ids.length === 0) return;
   if (
-    await widenQueuedScheduledSweep(context.db, (input) =>
-      withProducts(input, ids),
+    await widenQueuedScheduledSweep(
+      context.db,
+      context.actorContext.runId ?? null,
+      (input) => withProducts(input, ids),
     )
   )
     return;

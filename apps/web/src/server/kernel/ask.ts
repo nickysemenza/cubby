@@ -190,6 +190,21 @@ async function ensureAsk(
       (state = ${ASK.sent} AND "claimDeadline" <= now()) AS lapsed,
       "cancelledAt" IS NOT NULL AS cancelled`);
   const row = result.rows[0]!;
+  await recordWaiters(q, kind, row.id, waiters);
+  await recordAnswerReceipts(q, row.id, inputHash);
+  return row;
+}
+
+/**
+ * Link the waiters to the Ask. A hosted request restores the waiters its
+ * earlier failed try retired.
+ */
+async function recordWaiters(
+  q: Q,
+  kind: AskKind,
+  askId: string,
+  waiters: AskWaiters,
+): Promise<void> {
   const runId = waiters.runId ?? null;
   const scopes = waiters.scopes ?? [];
   const rows = [
@@ -214,11 +229,10 @@ async function ensureAsk(
         ]
       : []),
   ];
-  // A hosted request restores the waiters its earlier failed try retired.
   if (rows.length)
     await q.execute(sql`
       INSERT INTO "AskScope" ("askId", "scopeKind", "scopeKey", "runId")
-      SELECT ${row.id}::uuid, w.kind, w.key, w."runId"::uuid
+      SELECT ${askId}::uuid, w.kind, w.key, w."runId"::uuid
       FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS w(kind text, key text, "runId" text)
       ${
         kind.hosted
@@ -226,8 +240,6 @@ async function ensureAsk(
               WHERE "AskScope"."cancelledAt" IS NOT NULL`
           : sql`ON CONFLICT DO NOTHING`
       }`);
-  await recordAnswerReceipts(q, row.id, inputHash);
-  return row;
 }
 
 /**
@@ -858,6 +870,10 @@ export async function withAsk<I, O>(
           : `Another request holds this ask${kind.claimLimit ? " or its claim partition is full" : ""}; no duplicate call was placed.`,
       );
     claimed = held;
+    // Another caller's failed try may have retired the waiters this call
+    // restored before its claim; holding the claim now, restore them again so
+    // an outcome of this send reaches its Run and Pass.
+    if (kind.hosted) await recordWaiters(q, untyped, row.id, options);
   } catch (error) {
     // On a pool handle `ensureAsk` may already have committed a queued Ask
     // and its waiter, which the runner claims; a failure before this call's
