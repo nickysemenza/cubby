@@ -215,8 +215,8 @@ describe("evidence-facts kernel", () => {
       reconcile: (_key, c) => c.done(),
     });
     const q = repositoryQueries(ctx.db);
-    const dirties = (keys: string[]) =>
-      markDirty(q, kernel.registry, {
+    const dirties = (keys: string[], source = q) =>
+      markDirty(source, kernel.registry, {
         keys: [],
         discovers: keys.map((key) => ({ kind: reconciler.scope, key })),
         reason: "synthetic-window",
@@ -225,11 +225,17 @@ describe("evidence-facts kernel", () => {
       name: "fixture.windowed-scope",
       window: "routine",
       async run() {
-        expect(await dirties(["parked", "mixed"])).toEqual({
-          count: 2,
-          routine: true,
-        });
-        return { done: true, cursor: null };
+        expect(await dirties(["parked"])).toEqual({ count: 1, routine: true });
+        return {
+          done: true,
+          cursor: null,
+          async publish(tx) {
+            expect(await dirties(["mixed"], repositoryQueries(tx))).toEqual({
+              count: 1,
+              routine: true,
+            });
+          },
+        };
       },
     });
     const kernel = createKernel([

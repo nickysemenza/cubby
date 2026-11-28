@@ -548,6 +548,9 @@ cache. Bindings, the OAuth client and deploy constraints are in
   duplicate and late starts with the Run's dispatch generation and
   `coordinatorStartedAt`. Stable operation IDs survive lost replies. Its cursor
   retains pending events, and its live claim spans active coordinator work.
+  Both coordinator RPCs carry the class that admitted the claim, and scope
+  writes inherit it. An alarm only wakes the dispatch Pass. A member prompt
+  or abort keeps its immediate authority.
   The Pass owns bounded retries and raw errors; the coordinator keeps its
   transcript, settlement and SDK alarms. Funding pauses use kernel
   [funding waits](../../../../../../../docs/jobs.md#waits-and-limits); domain

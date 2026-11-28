@@ -388,18 +388,25 @@ export async function runOnePass(
         RETURNING ${isoText(sql`"availableAt"`)} AS at, "doneAt" IS NULL AND "availableAt" > now()
           AND isfinite("availableAt") AS wait`);
         };
+        const publishPage = result.publish;
+        const publish =
+          publishPage &&
+          ((tx: Database) =>
+            withScopeWorkClass(claim.workClass === "routine", () =>
+              publishPage(tx),
+            ));
         const published =
-          result.publish && result.availableAt !== null
+          publish && result.availableAt !== null
             ? await claim.fenced(async (tx) => {
-                await result.publish?.(tx);
+                await publish(tx);
                 return settle(tx);
               })
             : await repositoryTransactionDatabase(db, async (tx) => {
                 // Register a dependency under the gate before locking the Pass.
                 // Settlement locks the same dependency before waking the Pass.
-                if (result.publish) {
+                if (publish) {
                   await enterHouseholdGate(tx);
-                  await result.publish(tx);
+                  await publish(tx);
                 }
                 await claim.fence(tx);
                 return settle(tx);
