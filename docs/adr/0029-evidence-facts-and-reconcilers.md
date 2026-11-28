@@ -572,13 +572,7 @@ permit is sent only for claimable work: runner-claimable work that is due now
 or falls due at a known time. The next wake is the least time a runner claim
 could select a row, read with the claim statements' own predicates; exhausted,
 hosted, externally executed, unregistered, cancelled and finished rows never
-count. Exactly one
-future wake is pending, in the single `KernelWake` row: an offer for time T
-sends a delayed permit carrying T only when it sets the row's `at` to T, which
-it may when the row is empty, already due or later than T. A delivery clears
-the row while it still holds its own permit's `at`, runs, and offers the global
-next deadline (with the alert minimum) by the same rule, so duplicate and stale
-permits end without a successor. A wake for a deadline is classified as due or
+count. The singleton `KernelWake` row stores an immediate-work deadline in `at` and a routine-work deadline in `routineAt`. An offer sends a permit when its slot is empty, due or later than the new deadline. Delivery clears its own matching slot and recomputes deadlines using the claim predicates. Device rings and alerts use immediate delivery. A routine-only batch received after admission closes exits before opening Postgres. A wake for a deadline is classified as due or
 future only after the caller's commit, and the offer is one statement after
 that commit, never inside a gated transaction. Immediate commit wakes and
 device ring wakes do not touch the row. A delivery whose runner stopped on its
