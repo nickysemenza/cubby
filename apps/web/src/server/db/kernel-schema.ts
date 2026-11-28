@@ -326,6 +326,8 @@ export const scopeDirty = pgTable(
     lane: text("lane").$type<KernelLane>().notNull(),
     seq: bigint("seq", { mode: "number" }).notNull().default(1),
     reason: text("reason").notNull(),
+    /** Immediate work wins when multiple writes dirty the same scope. */
+    routine: boolean("routine").notNull().default(false),
     /** The `seq` this claim loaded at; the apply fence compares it. */
     claimedSeq: bigint("claimedSeq", { mode: "number" }),
     /** Consecutive `seq`/`rev` conflicts; three switch to a locked run. */
@@ -503,15 +505,18 @@ export const kernelPass = pgTable(
 );
 
 /**
- * The one pending future kernel wake (ADR 0029 section 7). A delayed queue
- * permit carries this `at` and is sent only by the offer that set it; see
- * `wakeAt`. Its single statements run outside every transaction.
+ * The pending future kernel wakes (ADR 0029 section 7), one per class. A
+ * delayed queue permit carries its slot's time and is sent only by the offer
+ * that set it; see `offerWake`. `at` is immediate work's; `routineAt` is a
+ * routine permit's (ADR 0030), so a routine wake never refuses or masks an
+ * immediate one. Its single statements run outside every transaction.
  */
 export const kernelWake = pgTable(
   "KernelWake",
   {
     singleton: boolean("singleton").primaryKey().default(true),
     at: timestamp("at", { mode: "date", precision: 3 }),
+    routineAt: timestamp("routineAt", { mode: "date", precision: 3 }),
   },
   (table) => [check("KernelWake_singleton_check", sql`${table.singleton}`)],
 );
