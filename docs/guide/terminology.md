@@ -884,6 +884,11 @@ already-booked charge. Any other attach to an existing transaction needs review.
 is listed in Changes by Cubby and can be kept or cleared.
 _Avoid_: auto-apply threshold, confidence cutoff, member switch
 
+## Background Work
+
+**Work window**:
+A scheduled period when Cubby can start routine automatic work. Work that reaches the end of the window resumes from its saved progress in an eligible window. Work a member requests and time-sensitive deliveries can start outside a window. See [ADR 0030](../adr/0030-bounded-windows-for-routine-background-work.md) for scheduling and recovery.
+
 ## Purchase research
 
 **Email**:

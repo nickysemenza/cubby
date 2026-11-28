@@ -426,8 +426,8 @@ native PostgreSQL installation remain owned by their existing runners.
   configuration dependencies. Runtime/local adapters use `server/worker-identity.ts`.
   Keep resource IDs, binding declarations, placement and DO lifecycle in native config;
   generated Env inference remains authoritative. DO named exports preserve namespaces.
-- **Background work.** Queue wakes, the hourly cron, the daily `maintenance`
-  Run and app-open recovery are in
+- **Background work.** Queue wakes, scheduled work windows and the daily `maintenance`
+  Run are in
   [Kernel work](jobs.md#wakes-and-progress).
   Exceptional repair tools live in Work's Advanced maintenance view; Settings
   contains connection diagnostics. The read-only `/api/debug/timing` endpoint

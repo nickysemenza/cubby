@@ -13,7 +13,7 @@ import { z } from "zod";
 import { defineContract, mutation, query } from "~/contracts/define";
 
 /**
- * Maintenance passes are `maintenance` Runs: the nightly cron and "Run now"
+ * Maintenance passes are `maintenance` Runs: the morning window and "Run now"
  * launch one (one active at a time), and its steps keep the history of what
  * each backlog found, did and failed. The backlog counts are read from the
  * source rows' own staleness markers.

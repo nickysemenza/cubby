@@ -73,7 +73,7 @@ Postgres kernel claims own background execution;
 
 - `cubby-background` carries wake permits. One delivery batch invokes the kernel runner within a bounded time budget, then schedules the next durable deadline. A database or transport failure retries the delivery.
 - Telemetry has its separate `cubby-telemetry` queue.
-- The hourly cron starts scheduled Passes, invokes the kernel runner and sends a backstop permit. Claim deadlines arrange their own recovery wakes.
+- The 07:00 and 19:00 Pacific work windows admit routine Passes and recover missed routine work. Member requests and time-sensitive deliveries can wake the kernel between windows.
 
 ### Worker startup
 

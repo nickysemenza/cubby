@@ -2418,12 +2418,12 @@ totals; callers may select rule types (Project list filters and Work sources req
 rules), blocked-work checks still load the Task dependency graph, and unscoped Problems and dashboard
 reports keep every rule.
 
-### Hourly pass
+### Scheduled snapshot pass
 
 `derived.snapshot`, keyed `default`, holds one ordered cursor: target, last
 committed UUID, cursor attempts, pass failures, counters and the last three
 summaries and durations. Views and typed snapshots remain the publication
-sources, with up to an hour of lag. The hourly cron admits one bulk Pass;
+sources. Scheduled windows admit the bulk Pass and it resumes at the last committed page;
 manual repair joins an active cursor. Each kernel page prepares at most 50
 identities, with adapters declaring a smaller `preparationBatchSize` (default
 20; the recipe ingredient graph stays at 20). The shared 90-second claim owns

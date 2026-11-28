@@ -7,6 +7,7 @@ Status: Accepted by the owner 2026-11-12. Supersedes items 3 and 5 of
 read" rule of [ADR 0024](0024-repository-read-declaration.md). It amends item 1
 of ADR 0028 for one case (section 9). Everything else in those ADRs stays in
 force, including ADR 0026's occurrence, head-selection and proof rules.
+[ADR 0030](0030-bounded-windows-for-routine-background-work.md) governs routine scheduling and recovery.
 
 The implemented money scopes are `bankEvent`, `purchaseEvent`, `transferPair`
 and `emailState`. Purchase events accept statement and Order/Email evidence.
