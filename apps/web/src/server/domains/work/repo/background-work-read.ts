@@ -37,7 +37,12 @@ import { readWorkSchedule } from "~/server/kernel/work-schedule-context";
 export async function readBackgroundWork(
   db: Database,
   viewer: ActorContext,
-  input: { limit?: number; offset?: number; itemId?: string; groupId?: string },
+  input: {
+    limit?: number;
+    offset?: number;
+    itemId?: string;
+    groupKey?: string;
+  },
   now: Date = new Date(),
 ): Promise<BackgroundWork> {
   const [kernel, schedule, controller] = await Promise.all([
@@ -277,7 +282,7 @@ export async function readBackgroundWork(
       FROM classified
     ), selected AS NOT MATERIALIZED (
       SELECT * FROM explained WHERE true
-        ${input.groupId ? sql`AND ${groupId}=${input.groupId}` : sql``}
+        ${input.groupKey ? sql`AND ${groupId}=${input.groupKey}` : sql``}
     ), for_group AS MATERIALIZED (
       SELECT kind, label, routine, state, reason, "recordKind", "recordCode", "runCode", "availableAt",
         runnable, uncertain, attempts, maximum, "itemId", "canRunNow",

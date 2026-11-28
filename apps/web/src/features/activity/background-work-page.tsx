@@ -38,18 +38,18 @@ function Target({ record }: { record: WorkRecord }) {
 }
 
 function GroupItems({
-  groupId,
+  groupKey,
   onRun,
   running,
 }: {
-  groupId: string;
+  groupKey: string;
   onRun: (id: string) => void;
   running: boolean;
 }) {
   const [offset, setOffset] = useState(0);
   const query = useQuery({
     ...machinery.backgroundWork.queryOptions({
-      groupId,
+      groupKey,
       limit: PAGE_SIZE,
       offset,
     }),
@@ -621,7 +621,7 @@ export function BackgroundWorkPage() {
                               {expandedGroups.includes(group.id) ? (
                                 <GroupItems
                                   key={data.observedAt}
-                                  groupId={group.id}
+                                  groupKey={group.id}
                                   running={run.isPending}
                                   onRun={(itemId) => run.mutate({ itemId })}
                                 />

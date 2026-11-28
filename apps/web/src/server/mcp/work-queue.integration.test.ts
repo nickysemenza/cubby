@@ -242,7 +242,7 @@ describe("machinery.backgroundWork MCP read", () => {
       samples: [{ record: { entity: "product", id: product.id }, run: null }],
     });
     const detail = await readBackgroundWork(ctx.db, ctx.actor, {
-      groupId: exhaustedGroup.id,
+      groupKey: exhaustedGroup.id,
       limit: 1,
       offset: 2,
     });
