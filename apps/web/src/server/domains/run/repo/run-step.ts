@@ -1,5 +1,11 @@
 import { type RunId } from "@cubby/schemas/identifiers";
-import { isMemberStartedRun } from "@cubby/schemas/run-fields";
+import {
+  isMemberStartedRun,
+  runPurpose,
+  runStatus,
+  runTrigger,
+  sweepRunInput,
+} from "@cubby/schemas/run-fields";
 import {
   RUN_STEP_ERROR_SAMPLE,
   runStepErrors,
@@ -15,11 +21,20 @@ import {
 } from "@cubby/schemas/run-work-progress";
 import { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
 import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
+import type { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { getDb, unwrapDb, withTransactionDatabase } from "~/server/db/helpers";
+import {
+  getDb,
+  notDeleted,
+  unwrapDb,
+  withTransactionDatabase,
+} from "~/server/db/helpers";
 import { run, runStep } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { RUN_EXECUTE_PASS } from "~/server/domains/run/repo/run-execution";
 import { recordChange } from "~/server/generic/changes/repo/change";
+import { wakeAfterCommit } from "~/server/kernel/wake";
 import {
   assertWorkflowEffect,
   currentRunExecution,
@@ -27,6 +42,7 @@ import {
 } from "~/server/workflows/runs/execution";
 
 export type RunStepRow = typeof runStep.$inferSelect;
+type SweepRunInput = z.infer<typeof sweepRunInput>;
 export type StepRunOwner = typeof run.$inferSelect;
 export type RunStepDefinition = { key: string; label: string };
 /** `left` is null for a step without a frozen count (a tally or an estimate). */
@@ -335,24 +351,91 @@ export async function readStepRunOwner(db: Database, runId: RunId) {
   return owner ?? null;
 }
 
+const SWEEP = sqlEnumConstant(runPurpose, "sweep");
+const SCHEDULED = sqlEnumConstant(runTrigger, "scheduled");
+const RUNNING = sqlEnumConstant(runStatus, "running");
+const PAUSED_AUTH = sqlEnumConstant(runStatus, "paused_auth");
+
+// A scheduled Sweep that still owes work: unfinished, with a Pass that has
+// attempts left. An exhausted or cancelled one holds no other Sweep back.
+const liveScheduledSweep = (
+  r: string,
+  p: string,
+) => sql`${sql.identifier(r)}.purpose = ${SWEEP}
+  AND ${sql.identifier(r)}.trigger = ${SCHEDULED} AND ${sql.identifier(r)}.status IN (${RUNNING}, ${PAUSED_AUTH})
+  AND ${notDeleted(r)} AND ${livePass(p)}`;
+const livePass = (p: string) => sql`${sql.identifier(p)}."doneAt" IS NULL
+  AND ${sql.identifier(p)}."cancelledAt" IS NULL AND ${sql.identifier(p)}.attempts < ${sql.identifier(p)}."maxAttempts"`;
+const runPass = (r: string, p: string) =>
+  sql`"Pass" ${sql.identifier(p)} ON ${sql.identifier(p)}.name = ${RUN_EXECUTE_PASS} AND ${sql.identifier(p)}.key = ${sql.identifier(r)}.id::text`;
+
 /**
- * An unfinished Sweep that covers this whole family (no scope), if one
- * exists; a member's scoped Sweep never stands in for routine coverage.
+ * Scheduled Sweeps run one at a time, oldest first: true while an older
+ * scheduled Sweep still owes work. A member's Sweep never waits.
  */
-export async function activeSweepFor(db: Database, family: string) {
-  const [row] = await getDb(db)
-    .select({ id: run.id })
-    .from(run)
-    .where(
-      and(
-        eq(run.purpose, "sweep"),
-        inArray(run.status, ["running", "paused_auth"]),
-        sql`EXISTS (SELECT 1 FROM jsonb_array_elements(${run.input}->'families') covered
-          WHERE covered->>'family' = ${family} AND coalesce(covered->${"scope"}, '{}'::jsonb) = '{}'::jsonb)`,
-      ),
-    )
-    .limit(1);
-  return row?.id ?? null;
+export async function scheduledSweepAhead(db: Database, runId: RunId) {
+  const result = await getDb(db).execute<{ ahead: boolean }>(sql`
+    SELECT EXISTS (
+      SELECT 1 FROM "Run" own
+      JOIN "Run" other ON (other."createdAt", other.id) < (own."createdAt", own.id)
+        AND ${notDeleted("other")}
+      JOIN ${runPass("other", "p")}
+      WHERE own.id = ${runId}::uuid AND own.trigger = ${SCHEDULED} AND ${notDeleted("own")}
+        AND ${liveScheduledSweep("other", "p")}
+    ) AS ahead`);
+  return result.rows[0]?.ahead ?? false;
+}
+
+/**
+ * Brings the next scheduled Sweep in line forward once `finished` ends, so it
+ * need not wait for its recheck. The bumped version keeps a page that is
+ * checking its turn right now from replacing this wake with its recheck.
+ */
+export async function wakeNextScheduledSweep(db: Database, finished: RunId) {
+  const woken = await getDb(db).execute<{ key: string }>(sql`
+    UPDATE "Pass" SET "availableAt" = least("availableAt", now()),
+      "wakeVersion" = "wakeVersion" + 1, "updatedAt" = now()
+    WHERE name = ${RUN_EXECUTE_PASS} AND "waitCause" IS NULL AND ${livePass("Pass")}
+      AND ("availableAt" > now() OR "claimToken" IS NOT NULL)
+      AND key = (
+        SELECT r.id::text FROM "Run" r JOIN ${runPass("r", "p")}
+        WHERE ${liveScheduledSweep("r", "p")} AND r.id <> ${finished}::uuid
+        ORDER BY r."createdAt", r.id LIMIT 1)
+    RETURNING key`);
+  if (woken.rows.length) await wakeAfterCommit(db);
+}
+
+/**
+ * Offers the newest scheduled Sweep no page has started to `merge`, which
+ * returns its widened input or null to decline. The Run and its Pass are
+ * locked until the write commits, and a page starts only under a claim of
+ * that Pass, so no page reads the input it replaces.
+ */
+export async function widenQueuedScheduledSweep(
+  db: Database,
+  merge: (input: SweepRunInput) => SweepRunInput | null,
+): Promise<RunId | null> {
+  return withTransactionDatabase(db, async (tx) => {
+    const [queued] = (
+      await getDb(tx).execute<{ id: RunId; input: unknown }>(sql`
+        SELECT r.id, r.input FROM "Run" r JOIN ${runPass("r", "p")}
+        WHERE ${liveScheduledSweep("r", "p")} AND r.status = ${RUNNING}
+          AND p."claimToken" IS NULL
+          AND NOT EXISTS (SELECT 1 FROM "RunStep" s WHERE s."runId" = r.id
+            AND (s.state <> ${runStepState.enum.queued} OR s.pages > 0))
+        ORDER BY r."createdAt" DESC, r.id DESC LIMIT 1
+        FOR UPDATE OF r, p SKIP LOCKED`)
+    ).rows;
+    const stored = sweepRunInput.safeParse(queued?.input);
+    if (!queued || !stored.success) return null;
+    const input = merge(stored.data);
+    if (!input) return null;
+    await getDb(tx)
+      .update(run)
+      .set({ input, updatedAt: new Date() })
+      .where(eq(run.id, queued.id));
+    return queued.id;
+  });
 }
 
 /** Another unfinished Run of a purpose that allows only one at a time. */

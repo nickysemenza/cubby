@@ -35,7 +35,11 @@ import {
   type PassRunPurpose,
   type RunPassCursor,
 } from "~/server/domains/run/repo/run-execution";
-import { listRunSteps } from "~/server/domains/run/repo/run-step";
+import {
+  listRunSteps,
+  scheduledSweepAhead,
+  wakeNextScheduledSweep,
+} from "~/server/domains/run/repo/run-step";
 import {
   AskUnknownError,
   cancelWork,
@@ -58,6 +62,11 @@ import {
 } from "./lifecycle";
 
 const HEARTBEAT_MS = 30_000;
+/**
+ * A scheduled Sweep behind another rechecks its turn this often; the one ahead
+ * wakes it when it finishes, so this only covers one that stops otherwise.
+ */
+const SWEEP_TURN_RECHECK_MS = 5 * 60_000;
 
 const fundingRelease = mailboxDiscoveryProgress.pick({
   fundingReleasedAt: true,
@@ -203,6 +212,12 @@ async function advance(
   }
   // SAFETY: the cursor was written by `startRunPass` for a Pass-executed kind.
   const purpose = cursor.purpose as PassRunPurpose;
+  if (purpose === "sweep" && (await scheduledSweepAhead(db, runId)))
+    return {
+      cursor,
+      done: false,
+      availableAt: new Date(Date.now() + SWEEP_TURN_RECHECK_MS),
+    };
   if (RUN_KINDS[purpose].execution === "steps")
     return advanceSteps(db, claim, cursor, runId, params);
   const pending = await (
@@ -222,28 +237,31 @@ async function advanceSteps(
   const next = await (
     await import("~/server/domains/run/service/step-run")
   ).advanceStepRun(db, params);
-  if (next.kind === "finished" || next.kind === "lost")
+  if (next.kind === "finished" || next.kind === "lost") {
+    if (cursor.purpose === "sweep") await wakeNextScheduledSweep(db, runId);
     return { cursor, done: true };
+  }
   if (next.kind === "paused") {
     const paused = (await listRunSteps(db, runId)).find(
       (step) => step.state === "paused",
     );
+    // Only a stated reason names a cause; an unexplained timed pause is a
+    // plain deadline, so Background Work never claims provider capacity.
     if (paused?.pausedUntil)
-      return waitResult(
-        cursor,
-        paused.pausedUntil,
-        next.waitReason ?? "provider_capacity",
-      );
+      return next.waitReason
+        ? waitResult(cursor, paused.pausedUntil, next.waitReason)
+        : { cursor, done: false, availableAt: paused.pausedUntil };
     await holdForMember(claim, runId, paused?.pausedReason ?? null);
     return { cursor, done: true };
   }
   const seconds = next.waitSeconds ?? 0;
   if (seconds > 0) {
     const until = new Date(Date.now() + seconds * 1000);
-    // The kernel holds an Answer's wake to this wait's page floor.
+    // The kernel holds an Answer's wake to this wait's page floor. A step's
+    // own pacing between pages is a deadline, not a provider wait.
     return next.awaitsAnswers
       ? { cursor, done: false, availableAt: until, waitCause: "in_flight" }
-      : waitResult(cursor, until, "provider_capacity");
+      : { cursor, done: false, availableAt: until };
   }
   return { cursor, done: false };
 }

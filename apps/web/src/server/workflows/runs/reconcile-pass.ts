@@ -1,7 +1,9 @@
 /**
  * `runs.reconcile` (ADR 0029 section 7): projects stopped execution onto Run
- * status. A `run.execute` Pass that spent its attempts fails its Run with the
- * raw error; `purchase.dispatch` projects exhausted dispatch claims. A lapsed Pass claim needs no
+ * status, and finished Runs onto their execution. A `run.execute` Pass that
+ * spent its attempts fails its Run with the raw error; `purchase.dispatch`
+ * projects exhausted dispatch claims; a finished Run's execution Passes and
+ * hosted calls are retired. A lapsed Pass claim needs no
  * reconciliation: the kernel's claim expiry hands the page to the next
  * worker. One instance; it re-checks every 15 minutes while executed Runs are
  * active and hourly otherwise, and a Pass that fails its last attempt brings
@@ -18,7 +20,10 @@ import {
   repositoryTransactionDatabase,
 } from "~/server/db/repository-access.boundary";
 import { reconcileCoordinatorDispatches } from "~/server/domains/run/repo/coordinator-dispatch";
-import { RUN_EXECUTE_PASS } from "~/server/domains/run/repo/run-execution";
+import {
+  RUN_EXECUTE_PASS,
+  retireFinishedRunWork,
+} from "~/server/domains/run/repo/run-execution";
 import {
   definePass,
   startPass,
@@ -129,10 +134,11 @@ export async function reconcileRunPasses(
 ): Promise<number> {
   const runTransaction: PassPageTransaction =
     transaction ?? ((work) => work(db));
-  return (
+  const changed =
     (await runTransaction(reconcileCoordinatorDispatches)) +
-    (await runTransaction((tx) => reconcileStuckRunPasses(tx, transaction)))
-  );
+    (await runTransaction((tx) => reconcileStuckRunPasses(tx, transaction)));
+  await runTransaction((tx) => retireFinishedRunWork(tx));
+  return changed;
 }
 
 async function executedRunsActive(db: Database) {

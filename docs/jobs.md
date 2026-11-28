@@ -27,7 +27,14 @@ answered with a classified funding or configuration stop. That Ask returns to
 `queued` with its wait cause and no spent attempt, and a funding reset releases
 it. A producer that finds its input stale also returns the Ask to `queued`
 without spending an attempt and reruns its waiting scopes, which drop it when
-their inputs moved on. An Answer's `costMicros` is the charged cost of the usage rows its produce
+their inputs moved on. A provider's definite rejection (a 4xx other than 408,
+409 and 429, when no request of the call got any other response) returns the
+Ask to `queued` as a failed attempt with its error; the produce ledger owns
+that classification, and timeouts, aborts, 408, 409, 429, 5xx and malformed
+2xx responses stay `unknown`. Only its in-line host produces a hosted Ask, so a
+hosted Ask left `queued` after a failed try retires its waiters and no longer
+reads as owed work; the same request filed again restores them, and a retry
+after a funding wait still finds and claims it. An Answer's `costMicros` is the charged cost of the usage rows its produce
 call wrote, or null when one is unknown.
 
 An Ask or Pass declaration may name a `claimLimit` partition and slot count.
@@ -75,10 +82,30 @@ The kernel also registers its version sweep. The window opening starts it when s
 
 ## Waits and limits
 
-Funding waits are `funding` waits on Asks and Passes. Resetting funding makes waits due in database time and increments their wake versions in one statement, so a holder cannot publish an older wait over the reset. Provider capacity, rate limits, in-flight producers and device waits keep their causes and deadlines. A member pause or cancellation revokes the execution claim; retaining paid Answers does not authorize another model call.
+A finished Run (completed, failed or stopped for review) retires its hosted
+Asks and its `run.execute` and `purchase.dispatch` Passes: a member's
+cancellation in its transaction, and `runs.reconcile` for every other finished
+Run, leaving live claims to stop on their own. It keeps its Run summary and
+other Passes, and shared scope Asks. A retry, resume or paid run-now relaunches
+the execution Pass at a new dispatch generation, whose hosted turns are new
+Asks. A member pause cancels every Pass of the Run and its hosted Asks.
+
+A member's abandonment settles only that Ask: a scope that asks the same
+question again reads a member gap with the Ask again action and no Cubby
+answer, which a member or a Member session can fill, and a changed question
+files a new Ask that is sent as usual.
+
+Funding waits are `funding` waits on Asks and Passes. Resetting funding makes waits due in database time and increments their wake versions in one statement, so a holder cannot publish an older wait over the reset. Provider capacity, rate limits, in-flight producers and device waits keep their causes and deadlines. Background Work names a stored cause only until its deadline passes; after that a routine item reads as waiting for a work window. A Run step's own pacing and an unexplained timed pause are deadlines with no cause. A member pause or cancellation revokes the execution claim; retaining paid Answers does not authorize another model call.
 
 Recovering a Run that conflicts with another active Run waits 30 seconds with
 `provider_capacity` before rechecking admission. The wait spends no attempt.
+
+Scheduled Sweeps run one at a time, oldest first. A scheduled Sweep's page
+waits five minutes, with no cause, while an older scheduled Sweep is unfinished
+and its Pass has attempts left; a finishing Sweep brings the next one forward.
+New import Products join the newest scheduled category Sweep whose steps are
+all queued, under a lock on its Run and unclaimed Pass, so imports that land
+before it runs share one Sweep. A member's Sweep never waits.
 
 Retained statement-transaction Sweep steps have no executable driver. They contribute no source work and require no source-level lock.
 

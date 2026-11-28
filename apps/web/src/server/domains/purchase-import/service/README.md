@@ -273,7 +273,11 @@ in process through the MCP handler with a run-bound delegation
 `server/domains/purchase-agent/service/import-run-workflows.ts`. The host runs agent work under the Run's `purchase.dispatch` kernel Pass.
 Its six-slot `household.agent-turns` partition bounds the household's live
 coordinators. Every model turn uses a hosted `withAsk` with Run and Pass
-identity. The Pass holds its slot through tools and lifecycle work; host
+identity; each funding rung's request is its own Ask. A rung refused before
+sending or rejected by its provider leaves its Ask without waiters while the
+ladder moves on, and a local funding refusal is recorded as a funding wait.
+A finished Run retires its unanswered turns
+([Durable Jobs](../../../../../../../docs/jobs.md#waits-and-limits)). The Pass holds its slot through tools and lifecycle work; host
 services fence on its claim token. The Durable Object retains Pi's transcript,
 alarms and durable prompts, and an alarm requests a Pass before loading Pi
 ([budget](../../../../../../../docs/infrastructure.md#background-connection-budget)).
@@ -423,8 +427,9 @@ otherwise start with.
 `readMail`); `purchase_import.prepare/commit` (`import-orders.ts`) import an
 order through `writer.ts`. A mail-sourced commit (message or attachment) links
 and settles the Email as the Purchase's confirmation, and a commit that
-creates Products starts a `scheduled` category suggestion sweep for them when
-AI refresh is active (`import-category-sweep.ts`). The writer also links other
+creates Products queues them for a `scheduled` category suggestion sweep when
+AI refresh is active (`import-category-sweep.ts`): they join the scheduled
+sweep no page has started yet, or start one. The writer also links other
 retained Emails whose undecided order event names the new or updated
 Purchase's order id and no other Purchase (`linkExactOrderEmails`, an automatic
 decision; see [Emails sections](../../../../../../../docs/entities.md#one-declaration-several-consumers)).
@@ -709,9 +714,8 @@ until a session itemizes it.
 
 `MAIL_REPLAY_READ_CODE=1` selects the read-only Code Mode experiment in the
 isolated replay harness. The default uses ordinary tools. Production follows
-the Mail manifest's `readCode` policy; a model peer uses the explicit replay
-override instead. The manifest keeps Code Mode disabled until its cost and
-outcome comparison qualifies.
+the Mail manifest's `readCode` policy, which enables Code Mode for Mail
+imports; a model peer uses the explicit replay override instead.
 Photo inventory and external MCP retain their ordinary tools.
 
 The experiment uses Pi's `createCodemodeExtension` and its durable nested-tool

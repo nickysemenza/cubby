@@ -335,7 +335,60 @@ export async function hasLiveRunPassClaim(
   return result.rows[0]?.held ?? false;
 }
 
-/** Stop Run-owned Passes and hosted calls without cancelling shared scope Asks. */
+/** Hosted calls a Run still owes: not answered, not cancelled. */
+const runHostedAsksSql = (a: SQL): SQL =>
+  sql`${a}.hosted AND ${a}."cancelledAt" IS NULL AND ${a}.state <> ${askState.enum.answered}`;
+
+/**
+ * A finished Run (completed, failed or stopped for review) owes no more
+ * execution: its hosted calls and its execution Passes are cancelled. It keeps
+ * every other Pass, such as its Run summary, and shared scope Asks. A retry,
+ * resume or paid run-now relaunches the execution Pass at a fresh dispatch
+ * generation, whose hosted calls are new Asks. Scoped to one Run, it cancels
+ * live claims too, which stop at their next renewal or fence. Unscoped, it
+ * retires the work of every finished Run except live claims, skipping a Run
+ * another transaction holds; returns how many rows it retired.
+ */
+export async function retireFinishedRunWork(
+  db: RepositoryQueryInput,
+  runId?: string,
+): Promise<number> {
+  const live = (t: SQL) =>
+    runId ? sql`false` : sql`coalesce(${t}."claimDeadline" > now(), false)`;
+  const result = await repositoryQueries(db).execute<{ retired: number }>(sql`
+    WITH candidates AS (
+      SELECT s."runId" AS id FROM "AskScope" s JOIN "Ask" a ON a.id = s."askId"
+      WHERE ${runHostedAsksSql(sql`a`)} AND s."runId" IS NOT NULL
+        ${runId ? sql`AND s."runId" = ${runId}::uuid` : sql``}
+      UNION
+      SELECT p."runId" FROM "Pass" p
+      WHERE p.name = ANY(${textArrayParam(RUN_PASSES)}) AND p."doneAt" IS NULL
+        AND p."cancelledAt" IS NULL AND p."runId" IS NOT NULL
+        ${runId ? sql`AND p."runId" = ${runId}::uuid` : sql``}
+    ), finished AS MATERIALIZED (
+      -- includes-deleted: a deleted Run owes no execution either.
+      SELECT r.id FROM "Run" r JOIN candidates c ON c.id = r.id
+      WHERE r.status = ANY(${textArrayParam(FINISHED_RUN_STATUSES)})
+      FOR SHARE OF r SKIP LOCKED
+    ), asks AS (
+      UPDATE "Ask" a SET "cancelledAt" = now(), "updatedAt" = now()
+      WHERE ${runHostedAsksSql(sql`a`)} AND NOT ${live(sql`a`)}
+        AND EXISTS (SELECT 1 FROM "AskScope" s JOIN finished f ON f.id = s."runId" WHERE s."askId" = a.id)
+      RETURNING 1
+    ), passes AS (
+      UPDATE "Pass" p SET "cancelledAt" = now(), "updatedAt" = now()
+      FROM finished f
+      WHERE p."runId" = f.id AND p.name = ANY(${textArrayParam(RUN_PASSES)})
+        AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL AND NOT ${live(sql`p`)}
+      RETURNING 1
+    )
+    SELECT ((SELECT count(*) FROM asks) + (SELECT count(*) FROM passes))::int AS retired`);
+  return result.rows[0]?.retired ?? 0;
+}
+
+const FINISHED_RUN_STATUSES = ["completed", "failed", "needs_review"] as const;
+
+/** Stop a paused Run's Passes and hosted calls without cancelling shared scope Asks. */
 export async function cancelRunWork(
   db: RepositoryQueryInput,
   runId: string,

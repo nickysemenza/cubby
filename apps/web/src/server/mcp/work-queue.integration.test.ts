@@ -444,7 +444,7 @@ describe("machinery.backgroundWork MCP read", () => {
     expect(
       snapshot.items.some(
         (item) =>
-          item.reason === "Waiting for in flight" && item.eligibleAt === null,
+          item.reason === "Waiting for its answers" && item.eligibleAt === null,
       ),
     ).toBe(true);
     const timezoneRead = await repositoryTransactionDatabase(

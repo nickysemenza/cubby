@@ -50,7 +50,7 @@ describe("agent model turn", () => {
     return { holder };
   };
 
-  it("stores no Answer for a failed response and re-queues a refusal made before sending", async () => {
+  it("stores no Answer for a failed response, re-queues a refusal or rejection and leaves it no waiters", async () => {
     const runId = await ensureRun(ctx.db, ctx.actor, {
       purpose: "maintenance",
       trigger: "manual",
@@ -64,8 +64,11 @@ describe("agent model turn", () => {
       );
       const ask = await repositoryQueries(ctx.db).execute<{
         state: string;
+        attempts: number;
         answers: number;
-      }>(sql`SELECT DISTINCT a.state, (SELECT count(*)::int FROM "Answer" r WHERE r."inputHash" = a."inputHash") AS answers
+        waiters: number;
+      }>(sql`SELECT DISTINCT a.state, a.attempts, (SELECT count(*)::int FROM "Answer" r WHERE r."inputHash" = a."inputHash") AS answers,
+          (SELECT count(*)::int FROM "AskScope" s WHERE s."askId" = a.id AND s."cancelledAt" IS NULL) AS waiters
         FROM "Ask" a WHERE a.input->${"input"}->>${"generation"} = ${generation}`);
       return { status: response.status, ask: ask.rows };
     };
@@ -79,7 +82,29 @@ describe("agent model turn", () => {
           ),
         ),
       ),
-    ).toEqual({ status: 502, ask: [{ state: "unknown", answers: 0 }] });
+    ).toEqual({
+      status: 502,
+      ask: [{ state: "unknown", attempts: 0, answers: 0, waiters: 2 }],
+    });
+    // A definite client error proves no billable completion: a failed attempt.
+    expect(
+      await turn("synthetic-rejected", () =>
+        receivedGatewayResponse(
+          Response.json(
+            {
+              error: {
+                type: "invalid_request_error",
+                message: "Synthetic PDF is password protected",
+              },
+            },
+            { status: 400 },
+          ),
+        ),
+      ),
+    ).toEqual({
+      status: 400,
+      ask: [{ state: "queued", attempts: 1, answers: 0, waiters: 0 }],
+    });
     // Cubby's admission refused before any transport sent it.
     expect(
       await turn("synthetic-refused", async () =>
@@ -93,7 +118,10 @@ describe("agent model turn", () => {
           { status: 403 },
         ),
       ),
-    ).toEqual({ status: 403, ask: [{ state: "queued", answers: 0 }] });
+    ).toEqual({
+      status: 403,
+      ask: [{ state: "queued", attempts: 1, answers: 0, waiters: 0 }],
+    });
   });
 
   it("publishes a held response once the busy gate admits it, calling the model once", async () => {

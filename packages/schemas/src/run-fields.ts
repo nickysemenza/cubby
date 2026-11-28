@@ -452,7 +452,7 @@ export const sweepFieldTargets = z
   .max(50);
 
 /** The Suggestion families a Sweep can cover, each with its own scope. */
-export const sweepFamilyScope = z.discriminatedUnion("family", [
+const sweepFamilyScope = z.discriminatedUnion("family", [
   z.strictObject({
     family: z.literal("field"),
     scope: z
