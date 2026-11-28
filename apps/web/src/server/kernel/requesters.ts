@@ -5,6 +5,7 @@ import { sql } from "drizzle-orm";
 import type { Database } from "~/server/db/database";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 
+import { ASK, PASS_WAITER } from "./vocab";
 import { wakeAfterCommit } from "./wake";
 
 export async function cancelRunAsks(db: Database, runId: string) {
@@ -35,4 +36,31 @@ export async function retryRunAsks(
     WHERE a.state = ${askState.enum.queued} AND a.attempts >= a."maxAttempts"
       AND EXISTS (SELECT 1 FROM "AskScope" s WHERE s."askId" = a.id AND s."runId" = ${runId}::uuid)`);
   if (options.wake) await wakeAfterCommit(db);
+}
+
+/**
+ * Make a Pass wait on its Run's unsettled Asks: an Answer or a member's
+ * decision on any of them brings the Pass forward. Each Ask is linked once
+ * and stays locked through this commit, so its settlement either precedes the
+ * link, and the page's next read sees it settled, or follows it and wakes the
+ * Pass. Read the Run's Asks after this returns.
+ */
+export async function awaitRunAsks(
+  db: Database,
+  runId: string,
+  pass: { name: string; key: string },
+): Promise<void> {
+  const scopeKey = `${pass.name}:${pass.key}`;
+  await repositoryQueries(db).execute(sql`
+    WITH unlinked AS (
+      SELECT a.id FROM "Ask" a
+      WHERE a.id IN (SELECT "askId" FROM "AskScope" WHERE "runId" = ${runId}::uuid)
+        AND a.state IN (${ASK.queued}, ${ASK.sent}) AND a."cancelledAt" IS NULL
+        AND NOT EXISTS (SELECT 1 FROM "AskScope" s WHERE s."askId" = a.id
+          AND s."scopeKind" = ${PASS_WAITER} AND s."scopeKey" = ${scopeKey} AND s."cancelledAt" IS NULL)
+      ORDER BY a.id FOR UPDATE OF a
+    )
+    INSERT INTO "AskScope" ("askId", "scopeKind", "scopeKey", "runId")
+    SELECT id, ${PASS_WAITER}, ${scopeKey}, ${runId}::uuid FROM unlinked
+    ON CONFLICT ("askId", "scopeKind", "scopeKey") DO UPDATE SET "cancelledAt" = NULL`);
 }

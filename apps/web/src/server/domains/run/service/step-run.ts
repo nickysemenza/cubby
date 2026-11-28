@@ -69,6 +69,12 @@ export type StepPage =
       /** An `estimate` step's provider-reported "about N". */
       estimate?: number | null;
       waitSeconds?: number;
+      /**
+       * The step waits for an event that brings its Pass forward, and for at
+       * most this long when none arrives. `waitSeconds` stays the shortest
+       * time between pages.
+       */
+      eventWaitSeconds?: number;
       /** Nothing is left: the step ends, failed when it recorded failures. */
       done: boolean;
     }
@@ -432,10 +438,8 @@ async function recordStepPage(
     return { kind: "paused", waitReason: page.waitReason };
   }
   if (ending) await stepEnded(db, owner, step, counts, stamp);
-  return {
-    kind: "continue",
-    ...(page.waitSeconds && { waitSeconds: page.waitSeconds }),
-  };
+  const waitSeconds = page.eventWaitSeconds ?? page.waitSeconds;
+  return { kind: "continue", ...(waitSeconds && { waitSeconds }) };
 }
 
 /**

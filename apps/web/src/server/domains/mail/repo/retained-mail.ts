@@ -1,6 +1,5 @@
 import type { LedgerPartyId } from "@cubby/schemas/identifiers";
 import { and, asc, eq, inArray } from "drizzle-orm";
-import type { SelectedFields } from "drizzle-orm/pg-core";
 
 import { type Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -40,40 +39,54 @@ type RetainedMailFilter = {
   orderMailIds?: readonly string[];
 };
 
+const retainedMailIdentityProjection = {
+  id: retainedMailProjection.id,
+  ledgerPartyId: retainedMailProjection.ledgerPartyId,
+  mailboxId: retainedMailProjection.mailboxId,
+  messageId: retainedMailProjection.messageId,
+  rawChecksum: retainedMailProjection.rawChecksum,
+};
+
+const retainedMailCondition = (input: RetainedMailFilter) =>
+  and(
+    inArray(emailTable.ledgerPartyId, [...input.ledgerPartyIds]),
+    eq(emailTable.provider, "gmail"),
+    notDeleted(emailTable),
+    input.mailboxId === undefined
+      ? undefined
+      : eq(emailTable.mailboxId, input.mailboxId),
+    input.messageId === undefined
+      ? undefined
+      : eq(emailTable.messageId, input.messageId),
+    input.orderMailIds === undefined
+      ? undefined
+      : inArray(orderMail.id, [...input.orderMailIds]),
+  );
+
 export async function readRetainedMail(
   db: Database | DrizzleTransaction,
   input: RetainedMailFilter,
   lock?: "update" | "share",
 ) {
-  return readRetainedMailFields(db, input, retainedMailProjection, lock);
+  const query = unwrapDb(db)
+    .select(retainedMailProjection)
+    .from(orderMail)
+    .innerJoin(emailTable, retainedMailJoin)
+    .where(retainedMailCondition(input))
+    .orderBy(asc(orderMail.id));
+  return lock ? query.for(lock) : query;
 }
 
-export async function readRetainedMailFields<Fields extends SelectedFields>(
+export async function readRetainedMailIdentity(
   db: Database | DrizzleTransaction,
   input: RetainedMailFilter,
-  fields: Fields,
   lock?: "update" | "share",
 ) {
   const query = unwrapDb(db)
-    .select(fields)
+    .select(retainedMailIdentityProjection)
     .from(orderMail)
     .innerJoin(emailTable, retainedMailJoin)
-    .where(
-      and(
-        inArray(emailTable.ledgerPartyId, [...input.ledgerPartyIds]),
-        eq(emailTable.provider, "gmail"),
-        notDeleted(emailTable),
-        input.mailboxId === undefined
-          ? undefined
-          : eq(emailTable.mailboxId, input.mailboxId),
-        input.messageId === undefined
-          ? undefined
-          : eq(emailTable.messageId, input.messageId),
-        input.orderMailIds === undefined
-          ? undefined
-          : inArray(orderMail.id, [...input.orderMailIds]),
-      ),
-    )
+    .where(retainedMailCondition(input))
     .orderBy(asc(orderMail.id));
   return lock ? query.for(lock) : query;
 }

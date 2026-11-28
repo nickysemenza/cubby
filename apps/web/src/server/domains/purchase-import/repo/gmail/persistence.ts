@@ -57,8 +57,7 @@ import {
   cleanupAbandonedMailAttachmentUploads,
 } from "~/server/domains/mail/repo/mail-attachment-uploads";
 import {
-  readRetainedMailFields,
-  retainedMailProjection,
+  readRetainedMailIdentity,
   retainedMailJoin,
 } from "~/server/domains/mail/repo/retained-mail";
 import type {
@@ -519,14 +518,6 @@ function mailboxMetadataFields(
   };
 }
 
-const retainedMailIdentity = {
-  id: retainedMailProjection.id,
-  ledgerPartyId: retainedMailProjection.ledgerPartyId,
-  mailboxId: retainedMailProjection.mailboxId,
-  messageId: retainedMailProjection.messageId,
-  rawChecksum: retainedMailProjection.rawChecksum,
-};
-
 /** Content disposal keeps identity, checksums and history; accepted evidence remains protected. */
 export async function clearUnrelatedOriginal(
   db: Database,
@@ -534,14 +525,13 @@ export async function clearUnrelatedOriginal(
   storage: OrderMailAttachmentStorage,
 ): Promise<{ orderMailId: string; checksum: string } | null> {
   return publicationTransaction(db, async (tx) => {
-    const [original] = await readRetainedMailFields(
+    const [original] = await readRetainedMailIdentity(
       tx,
       {
         ledgerPartyIds: [parseEntityId("ledgerParty", input.ledgerPartyId)],
         mailboxId: input.mailboxId,
         messageId: input.messageId,
       },
-      retainedMailIdentity,
       "update",
     );
     if (!original) return null;
@@ -836,7 +826,7 @@ export const upsertOrderMail = async (
     if (!email)
       throw new GmailPersistenceError("Gmail original has no live Email owner");
     const [existing] = email.orderMailId
-      ? await readRetainedMailFields(
+      ? await readRetainedMailIdentity(
           tx,
           {
             ledgerPartyIds: [ownerId],
@@ -844,7 +834,6 @@ export const upsertOrderMail = async (
             messageId: mail.messageId,
             orderMailIds: [email.orderMailId],
           },
-          retainedMailIdentity,
           "update",
         )
       : [];

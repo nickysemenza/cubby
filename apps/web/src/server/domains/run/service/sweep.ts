@@ -184,6 +184,15 @@ const fieldRoster: StepDriversFor<"sweep">["field_roster"] = {
   },
 };
 
+/** Answers settling together share one page. */
+const ANSWER_PAGE_FLOOR_SECONDS = 5;
+/**
+ * An Ask's Answer or member decision wakes the step. This recovers what
+ * raises no wake: an Ask that spent its attempts or whose outcome became
+ * unknown, and Asks filed after the step last read them.
+ */
+const ANSWER_WAIT_RECOVERY_SECONDS = 15 * 60;
+
 const fieldEvaluate: StepDriversFor<"sweep">["field_evaluate"] = {
   count: async ({ db, run }) => ({
     total: (await (await import("~/server/kernel/api")).runWork(db, run.id))
@@ -191,9 +200,13 @@ const fieldEvaluate: StepDriversFor<"sweep">["field_evaluate"] = {
     boundary: null,
   }),
   page: async ({ db, run, step }) => {
-    const { asks } = await (
-      await import("~/server/kernel/api")
-    ).runWork(db, run.id);
+    const kernel = await import("~/server/kernel/api");
+    // Linked before the read: an Ask that settles after it wakes this Pass.
+    await kernel.awaitRunAsks(db, run.id, {
+      name: RUN_EXECUTE_PASS,
+      key: run.id,
+    });
+    const { asks } = await kernel.runWork(db, run.id);
     const completed = asks.filter((ask) => ask.state === "answered").length;
     const failed = asks.filter((ask) => ask.stage === "stuck").length;
     const skipped = asks.filter((ask) => ask.state === "abandoned").length;
@@ -216,7 +229,11 @@ const fieldEvaluate: StepDriversFor<"sweep">["field_evaluate"] = {
       },
       tallies: { answers: completed, pending },
       ...(pending
-        ? { action: `Waiting for ${pending} answers`, waitSeconds: 5 }
+        ? {
+            action: `Waiting for ${pending} answers`,
+            waitSeconds: ANSWER_PAGE_FLOOR_SECONDS,
+            eventWaitSeconds: ANSWER_WAIT_RECOVERY_SECONDS,
+          }
         : {}),
       done: pending === 0,
     };

@@ -24,8 +24,7 @@ import { hasAcceptedEmailAssociation } from "~/server/domains/email/repo/email";
 import { discardMailAttachmentUpload } from "~/server/domains/mail/repo/mail-attachment-uploads";
 import {
   readRetainedMail,
-  readRetainedMailFields,
-  retainedMailProjection,
+  readRetainedMailIdentity,
 } from "~/server/domains/mail/repo/retained-mail";
 import { originalChecksum } from "~/server/domains/purchase-import/repo/gmail/checksum";
 import { normalizeMessage } from "~/server/domains/purchase-import/repo/gmail/normalize";
@@ -461,16 +460,12 @@ async function stageGmailAttachments(
   storage: OrderMailAttachmentStorage,
 ) {
   const [retained] = orderMailId
-    ? await readRetainedMailFields(
-        db,
-        {
-          ledgerPartyIds: [ledgerPartyId.parse(identity.ledgerPartyId)],
-          mailboxId: identity.mailboxId,
-          messageId: identity.messageId,
-          orderMailIds: [orderMailId],
-        },
-        { rawChecksum: retainedMailProjection.rawChecksum },
-      )
+    ? await readRetainedMailIdentity(db, {
+        ledgerPartyIds: [ledgerPartyId.parse(identity.ledgerPartyId)],
+        mailboxId: identity.mailboxId,
+        messageId: identity.messageId,
+        orderMailIds: [orderMailId],
+      })
     : [];
   // A refreshed original owns separate attachments even when part labels match.
   if (retained?.rawChecksum !== checksum) orderMailId = null;
