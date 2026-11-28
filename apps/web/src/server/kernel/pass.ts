@@ -17,6 +17,7 @@ import {
 import { reportServerError } from "~/server/errors/report-error";
 import { classifyWorkFailure, stopsPage } from "~/server/kernel/failure";
 import { isoText } from "~/server/kernel/sql-time";
+import { routineWakeAt } from "~/server/kernel/work-window";
 import { withTrace } from "~/server/observability/tracing";
 
 import {
@@ -36,7 +37,6 @@ import type { Claim, Json, Pass } from "./define";
 import { enterHouseholdGate } from "./gate";
 import type { KernelRegistry } from "./registry";
 import { wakeAfterCommit, wakeAtDeadline } from "./wake";
-import { routineWakeAt } from "./work-window";
 
 const log = createLogger("kernel.pass");
 

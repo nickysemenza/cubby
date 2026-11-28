@@ -101,7 +101,7 @@ describe("database notification Durable Object", () => {
   it("bounds recovery batches and backs off while the Queue fails", async () => {
     const stub = env.DB_FRESHNESS.getByName(crypto.randomUUID());
     const at = new Date(Date.now() + 3_600_000).toISOString();
-    const tokens = Array.from({ length: 52 }, () => crypto.randomUUID());
+    const tokens = Array.from({ length: 72 }, () => crypto.randomUUID());
     for (const token of tokens) await stub.armWakeRecovery({ token, at });
     await runInDurableObject(stub, async (instance, state) => {
       const sendBatch = vi
@@ -117,7 +117,7 @@ describe("database notification Durable Object", () => {
         await instance.alarm();
         expect(sendBatch.mock.calls[0]?.[0]).toHaveLength(50);
         await instance.alarm();
-        expect(sendBatch.mock.calls[1]?.[0]).toHaveLength(2);
+        expect(sendBatch.mock.calls[1]?.[0]).toHaveLength(22);
         await instance.alarm();
         expect(sendBatch).toHaveBeenCalledTimes(2);
         expect(await state.storage.getAlarm()).toBe(now + 60_000);
@@ -125,7 +125,7 @@ describe("database notification Durable Object", () => {
         await instance.alarm();
         await instance.alarm();
         expect(sendBatch.mock.calls[2]?.[0]).toHaveLength(50);
-        expect(sendBatch.mock.calls[3]?.[0]).toHaveLength(2);
+        expect(sendBatch.mock.calls[3]?.[0]).toHaveLength(22);
         expect(await state.storage.getAlarm()).toBe(now + 180_000);
         await instance.ackWakeRecovery(tokens);
         expect(await state.storage.getAlarm()).toBeNull();

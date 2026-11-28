@@ -53,6 +53,7 @@ import {
   WorkEvidenceObsoleteError,
   WorkRetryableError,
 } from "~/server/kernel/work-errors";
+import { admittingWorkWindow } from "~/server/kernel/work-window";
 import * as backgroundTasks from "~/server/workflows/background-tasks/publish";
 
 import {
@@ -131,7 +132,6 @@ import {
 } from "./testing/kernel.fixtures";
 import { ASK } from "./vocab";
 import { loadRunPasses } from "./work";
-import { admittingWorkWindow } from "./work-window";
 
 const RUN = { budgetMs: 20_000 };
 

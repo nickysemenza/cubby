@@ -46,12 +46,15 @@ import {
 } from "~/server/kernel/pass-timing";
 import { fromIso, isoText } from "~/server/kernel/sql-time";
 import { WorkSupersededError } from "~/server/kernel/work-errors";
+import {
+  admittingWorkWindow,
+  routineWakeAt,
+} from "~/server/kernel/work-window";
 
 import type { AskKind, ClaimLimit, Pass, Reconciler } from "./define";
 import type { KernelRegistry } from "./registry";
 import { ASK } from "./vocab";
 import { wakeClaimRecovery } from "./wake";
-import { admittingWorkWindow, routineWakeAt } from "./work-window";
 
 type Q = Pick<RepositoryQueryClient, "execute">;
 

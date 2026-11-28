@@ -85,12 +85,17 @@ export class DatabaseFreshnessDurableObject
       const keys = [...new Set(tokens)].map(
         (token) => RECOVERY_TOKEN_PREFIX + token,
       );
-      const pending = await storage.get<number>(keys);
-      const removed = [...pending].flatMap(([key, at]) => [
-        key,
-        recoveryDueKey(at, key.slice(RECOVERY_TOKEN_PREFIX.length)),
-      ]);
-      if (removed.length) await storage.delete(removed);
+      // Each acknowledgement removes two keys; KV calls accept at most 128.
+      for (let offset = 0; offset < keys.length; offset += 64) {
+        const pending = await storage.get<number>(
+          keys.slice(offset, offset + 64),
+        );
+        const removed = [...pending].flatMap(([key, at]) => [
+          key,
+          recoveryDueKey(at, key.slice(RECOVERY_TOKEN_PREFIX.length)),
+        ]);
+        if (removed.length) await storage.delete(removed);
+      }
       await this.setRecoveryAlarm(storage);
     });
   }
@@ -136,6 +141,7 @@ export class DatabaseFreshnessDurableObject
             version: BACKGROUND_TASK_MESSAGE_VERSION,
             queueType: "background",
             recovery: wake.token,
+            // A ring deadline does not own a KernelWake marker.
             ...(wake.at && !wake.ring ? { at: wake.at } : {}),
             ...(wake.ring ? { ring: wake.ring } : {}),
           } satisfies BackgroundTaskMessageInput,

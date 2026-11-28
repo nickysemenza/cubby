@@ -31,6 +31,7 @@ import {
   type RepositoryQueryClient,
 } from "~/server/db/repository-access.boundary";
 import { findPgError } from "~/server/errors/db-errors";
+import { PASS_ANSWER_WAKE_FLOOR_MS } from "~/server/kernel/pass-timing";
 import { isoText } from "~/server/kernel/sql-time";
 import {
   WorkDeferredError,
@@ -56,7 +57,6 @@ import { markDirty } from "./dirty";
 import { askEnvelope, inputHashOf, type AskEnvelope } from "./envelope";
 import { enterHouseholdGate } from "./gate";
 import { answerKey } from "./keys";
-import { PASS_ANSWER_WAKE_FLOOR_MS } from "./pass-timing";
 import { runProduce } from "./produce-ledger";
 import { KernelContractError } from "./reads";
 import type { KernelRegistry } from "./registry";
