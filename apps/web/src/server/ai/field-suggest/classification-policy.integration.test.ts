@@ -1,11 +1,16 @@
 import type { FieldSuggestionsInput } from "@cubby/schemas/ai";
 import { taxonomyShortcode } from "tooling/product-category-fixtures";
+import { expectStatementBudget } from "tooling/statement-budget";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it, vi } from "vitest";
 
 import type { DecisionPort } from "~/server/ai/decision-model";
 import { createProductCategory } from "~/server/domains/product-category/repo/product-category";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
+import {
+  prepareSuggestionClassification,
+  type SuggestionClassification,
+} from "~/server/domains/spending-category/repo/classification-field-policy";
 
 import type { ReferenceSuggestSpec } from "./registry";
 import { suggestFields } from "./suggest-fields";
@@ -53,7 +58,10 @@ const pickFirst = () =>
 describe("decision targets follow classification field policies", () => {
   const ctx = withTestDb();
 
-  async function suggestIngredient(categoryId: string | null) {
+  async function suggestIngredient(
+    categoryId: string | null,
+    classification?: SuggestionClassification,
+  ) {
     const runId = await ensureRun(ctx.db, ctx.actor, { purpose: "ai_suggest" });
     const decisionPort = pickFirst();
     const input: FieldSuggestionsInput = {
@@ -64,6 +72,7 @@ describe("decision targets follow classification field policies", () => {
     };
     const result = await suggestFields(ctx.db, { runId }, input, {
       decisionPort,
+      classification,
       registry: { "product.ingredientId": ingredientSpec },
     });
     return { result, decisionPort };
@@ -96,7 +105,42 @@ describe("decision targets follow classification field policies", () => {
       },
       ctx.actor,
     );
-    const { result, decisionPort } = await suggestIngredient(rice.output.id);
+    const codes = [
+      rice.output.id,
+      taxonomyShortcode("tools"),
+      rice.output.id.toLowerCase(),
+      rice.output.id.replace(/[^-]+$/, "ZZZZ"),
+      null,
+    ];
+    const targets = [...codes, ...codes].map((categoryId) => ({
+      entity: "product",
+      field: "ingredientId",
+      basis: { categoryId },
+    }));
+    const classification = await expectStatementBudget(
+      async () => {
+        const admits = await prepareSuggestionClassification(ctx.db, targets);
+        expect(await Promise.all(targets.map(admits))).toEqual([
+          true,
+          false,
+          true,
+          true,
+          false,
+          true,
+          false,
+          true,
+          true,
+          false,
+        ]);
+        return admits;
+      },
+      { statements: 1, parameters: 1 },
+    );
+
+    const { result, decisionPort } = await suggestIngredient(
+      rice.output.id,
+      classification,
+    );
     expect(decisionPort).toHaveBeenCalled();
     expect(result.suggestions.ingredientId?.value).toBe("ING-4K7M");
   });

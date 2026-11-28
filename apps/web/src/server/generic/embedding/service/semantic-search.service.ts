@@ -21,7 +21,11 @@ import {
   semanticEmbeddingsConfigured,
 } from "~/server/generic/embedding/service/semantic/embeddings";
 import { productionVectorStore } from "~/server/generic/embedding/service/semantic/vector-store";
-import { hydrateSearchHitRefs } from "~/server/generic/search/service/search.service";
+import {
+  hydrateSearchHitRefs,
+  readSearchHitRefs,
+  type InternalSearchCandidate,
+} from "~/server/generic/search/service/search.service";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
 const log = createLogger("semantic-search");
@@ -102,20 +106,26 @@ function rankRowsByRef<Row extends { entityKind: string; entityId: string }>(
   });
 }
 
-/** Internal semantic fallback for candidate matching; never used by global UX. */
-export async function semanticEntityCandidates(
+type SemanticCandidate<Hit> = {
+  item: Hit & { name: string };
+  similarity: number;
+  reason: string;
+};
+
+async function semanticCandidates<Hit extends InternalSearchCandidate>(
   db: Database,
   query: string,
   limit: number,
   entityKind: SearchableEntity,
+  readHits: (db: Database, refs: readonly SemanticRef[]) => Promise<Hit[]>,
   owner?: AiCallOwner,
 ): Promise<
-  SemanticProductCandidate[] | ReturnType<typeof optionalAiUnavailable>
+  SemanticCandidate<Hit>[] | ReturnType<typeof optionalAiUnavailable>
 > {
   try {
     const scan = await scanSemanticRefs(db, query, limit, entityKind, owner);
     const refs = scan.candidates;
-    const hits = await hydrateSearchHitRefs(db, refs);
+    const hits = await readHits(db, refs);
     const { provider, model } = getSemanticEmbeddingConfig();
     const candidates = rankRowsByRef(refs, hits).map(
       ({ row: hit, similarity }) => ({
@@ -138,6 +148,15 @@ export async function semanticEntityCandidates(
   }
 }
 
+/** Field rosters consume canonical candidate text without display-only hydration. */
+export const semanticEntityCandidates = (
+  db: Database,
+  query: string,
+  limit: number,
+  entityKind: SearchableEntity,
+  owner?: AiCallOwner,
+) => semanticCandidates(db, query, limit, entityKind, readSearchHitRefs, owner);
+
 export const semanticProductCandidates = (
   db: Database,
   query: string,
@@ -145,4 +164,5 @@ export const semanticProductCandidates = (
   owner?: AiCallOwner,
 ): Promise<
   SemanticProductCandidate[] | ReturnType<typeof optionalAiUnavailable>
-> => semanticEntityCandidates(db, query, limit, "product", owner);
+> =>
+  semanticCandidates(db, query, limit, "product", hydrateSearchHitRefs, owner);

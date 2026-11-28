@@ -26,6 +26,7 @@ import { aiRunOwner } from "~/server/ai/policy/call-owner";
 import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
 import { fieldJson, valueKey } from "~/server/ai/policy/field-rules";
 import type { Database } from "~/server/db";
+import { prepareSuggestionClassification } from "~/server/domains/spending-category/repo/classification-field-policy";
 import { lookupEntityLabels } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import type { Produced } from "~/server/kernel/api";
 import { refusedBeforeSending } from "~/server/kernel/produce-ledger";
@@ -105,7 +106,7 @@ export async function produceFieldAnswer(
         "The record or its field result is unavailable",
       ),
     );
-  return evaluateField(db, input, runId, prepared, false);
+  return evaluateField(db, input, runId, prepared, { prepareOnly: false });
 }
 
 /** Prepare tracked rows together; admission is checked again before a producer call. */
@@ -133,7 +134,18 @@ export async function prepareFieldQuestions(
       if (model.reference && code) codes.add(code);
     }
   }
-  const labels = await resolveFieldReferenceLabels(db, [...codes]);
+  const [labels, classification] = await Promise.all([
+    resolveFieldReferenceLabels(db, [...codes]),
+    prepareSuggestionClassification(
+      db,
+      current.flatMap((input, index) => {
+        const field = prepared[index];
+        return field
+          ? [{ entity: field.entity, field: input.field, basis: field.basis }]
+          : [];
+      }),
+    ),
+  ]);
   const resolveLabels: NonNullable<SuggestFieldsPorts["resolveLabels"]> = (
     readDb,
     wanted,
@@ -146,17 +158,14 @@ export async function prepareFieldQuestions(
       const basis = byInput.get(input);
       if (!basis)
         return { questions: [], queryEmbeddings: [], incomplete: false };
-      const result = await evaluateField(
-        db,
-        input,
-        null,
-        basis,
-        true,
+      const result = await evaluateField(db, input, null, basis, {
+        prepareOnly: true,
         resolveLabels,
-        options.readQueryEmbedding
+        readQueryEmbedding: options.readQueryEmbedding
           ? (query) => options.readQueryEmbedding!(input, query)
           : undefined,
-      );
+        classification,
+      });
       return {
         questions: result.output.questions ?? [],
         queryEmbeddings: result.output.queryEmbeddings ?? [],
@@ -171,9 +180,17 @@ async function evaluateField(
   input: FieldAskInput,
   runId: string | null,
   prepared: PreparedField,
-  prepareOnly: boolean,
-  resolveLabels?: SuggestFieldsPorts["resolveLabels"],
-  readQueryEmbedding?: QueryEmbeddingReader,
+  {
+    prepareOnly,
+    resolveLabels,
+    readQueryEmbedding,
+    classification,
+  }: {
+    prepareOnly: boolean;
+    resolveLabels?: SuggestFieldsPorts["resolveLabels"];
+    readQueryEmbedding?: QueryEmbeddingReader;
+    classification?: SuggestFieldsPorts["classification"];
+  },
 ): Promise<Produced<FieldAnswer & Partial<PreparedFieldQuestions>>> {
   const plan = fieldPlan(input.entity, input.field);
   if (!plan)
@@ -215,6 +232,7 @@ async function evaluateField(
           recordId: input.recordId,
           precedentText: precedentLines(input.precedents, labelById),
           resolveLabels,
+          classification,
         },
       ),
     {
