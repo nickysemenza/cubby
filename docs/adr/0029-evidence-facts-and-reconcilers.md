@@ -169,7 +169,7 @@ a replacement Expense or take over the original event.
 
 Adding a scope kind needs a measured reason. One reconciler per derived field
 is ADR 0021's engine again and is not allowed; derived values stay views,
-typed snapshots and the hourly pass (ADR 0025 item 4).
+typed snapshots and their scheduled Pass (ADR 0025 item 4 and ADR 0030).
 
 A reconciler that must create an authored catalog record declares its initial
 values in `writes(..., { createOnly: [...] })`. Those values are supplied only
@@ -191,6 +191,7 @@ defineEvidence<T>(spec: {
   table: PgTable;
   keys(row: T): Key[];
   discovers(row: T): ScopeRef[];
+  ownership?: { key: SQL; userId: SQL };
 }): EvidenceKind<T>;
 
 defineAsk<I, O>(spec: {
@@ -566,8 +567,7 @@ fences its claim and commits the callback with its cursor and completion.
 A page without a callback fences its claim and settles only its own Pass row
 in a transaction without the gate. Settlement appends any duration sample
 and keeps the latest twelve on the Pass row. The wake version governs cursor
-and completion updates in both cases. Queue permits
-and the hourly cron stay as the wake and the backstop (ADR 0025 item 2). A
+and completion updates in both cases. Queue permits wake eligible work. The scheduled window opening recovers routine work (ADR 0030). A
 permit is sent only for claimable work: runner-claimable work that is due now
 or falls due at a known time. The next wake is the least time a runner claim
 could select a row, read with the claim statements' own predicates; exhausted,
@@ -597,7 +597,7 @@ claim; a prepared rendition that brings device-waiting image work forward;
 A writer outside one transaction registers the wake right after its first
 durable write, so a later failure cannot skip it. A `startPass` for a Pass that spent its attempts sends none, because no
 runner claims it until a member retries it or a scheduled start revives it.
-The hourly cron revives spent `runs.reconcile` and `retention` Passes with a
+Each scheduled work window revives spent `runs.reconcile` and `retention` Passes with a
 fresh attempt budget, keeping their cursor and last error. It starts
 `purchase.discovery` and `email.purchase-discovery` without revival. Spent
 discovery Passes stay Stuck in Work until a member retries them. A Work retry
@@ -630,7 +630,7 @@ deadline offers it. A commit that creates no kernel work, including an
 ordinary source write, sends no permit. Offers refused while a permit is
 pending rely on its delivery, so a lost permit, or a send whose retries are
 exhausted, leaves their deadlines to the next offer after its `at` passes, or
-the hourly cron. Deadline writers that send no wake of their own are bounded
+the scheduled recovery for their work class (ADR 0030). Deadline writers that send no wake of their own are bounded
 the same way: writes inside a delivery (its offer covers them) and backoffs
 settled by an in-line producer call outside a delivery. `household.changed` freshness notifications stay
 with `generic/changes`, and a kernel apply emits the same change record as any
@@ -802,8 +802,11 @@ Queue position is the item's rank in the order the runner actually claims:
 lane, upstream rank, `availableAt`, `seq`. An ETA is that rank times the median
 duration of that queue, or `availableAt` for a timer, and is null with too few
 observations. Every source is checked against the viewer's access (Email
-evidence is viewer-owned); credentials are scrubbed; a raw error is capped at
-16 KB and the response at 256 KB. Stored raw errors put the deepest driver
+evidence is viewer-owned). An evidence declaration supplies its ownership key
+and resolved user as SQL expressions. A null key is public; a non-null key
+whose user cannot be resolved is private. The same predicate guards machinery
+inputs and background-work metadata before counting or paging. Credentials are
+scrubbed. A raw error is capped at 16 KB and the response at 256 KB. Stored raw errors put the deepest driver
 cause before wrapping messages, so a large SQL statement cannot consume the
 cap before its SQLSTATE and reason. Labels come from the twin presentation
 owners; no client derives a stage or humanizes a key.

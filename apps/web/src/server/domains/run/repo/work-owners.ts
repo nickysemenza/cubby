@@ -14,6 +14,25 @@ export const workRunOwners = (id: SQL): SQL => sql`ARRAY(
   WHERE work_source_run.id = ${id} AND ${notDeleted(alias(run, "work_source_run"))}
 )`;
 
+/** Background metadata follows current source ownership, independent of its execution actor. */
+export const workRunVisibleTo = (
+  source: SQL,
+  userId: string,
+): SQL<boolean> => sql<boolean>`(
+  CASE WHEN ${source}."ledgerPartyId" IS NULL AND ${source}."vendorAccountId" IS NULL
+    THEN ${source}."actorUserId"=${userId}
+    ELSE EXISTS (
+      SELECT 1 FROM (SELECT ${workRunOwners(sql`${source}.id`)} AS owners) authority
+      WHERE cardinality(authority.owners)>0 AND NOT EXISTS (
+        SELECT 1 FROM unnest(authority.owners) owner(id)
+        LEFT JOIN "LedgerParty" work_visible_member ON work_visible_member.id=owner.id
+          AND work_visible_member.kind=${ledgerPartyKind.enum.member}
+          AND ${notDeleted("work_visible_member")}
+        WHERE work_visible_member."userId" IS DISTINCT FROM ${userId}
+      )
+    ) END
+)`;
+
 /** Retained Run controls require the live member/login and current source account
  * to agree. Both bulk candidates and per-finding lookups use this policy. */
 const runReviewAuthority = (aliasName: string) => {

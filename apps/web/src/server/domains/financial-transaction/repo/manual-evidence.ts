@@ -1,3 +1,5 @@
+import { sql } from "drizzle-orm";
+
 import { manualEntry } from "~/server/db/kernel-schema";
 import { defineEvidence } from "~/server/kernel/api";
 
@@ -31,5 +33,8 @@ export const manualTransactionEvidence = defineEvidence({
           typeof row.payload.purchaseEvent === "string"
         ? [{ kind: "purchaseEvent", key: row.payload.purchaseEvent }]
         : [{ kind: "bankEvent", key: `manual:${row.id}` }],
-  owner: (row) => row.userId,
+  ownership: {
+    key: sql`${manualEntry.userId}`,
+    userId: sql`${manualEntry.userId}`,
+  },
 });

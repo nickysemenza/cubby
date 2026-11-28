@@ -146,7 +146,10 @@ export const receiptEvidence = defineEvidence({
     ...(row.merchant ? [`merchant:${row.merchant}`] : []),
   ],
   discovers: (row) => [{ kind: PURCHASE_SCOPE, key: row.orderRef }],
-  owner: (row) => row.owner,
+  ownership: {
+    key: sql`${fixtureReceipt.owner}`,
+    userId: sql`${fixtureReceipt.owner}`,
+  },
 });
 
 export type FixtureHooks = {

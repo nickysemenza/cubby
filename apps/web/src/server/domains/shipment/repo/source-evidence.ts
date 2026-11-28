@@ -1,3 +1,5 @@
+import { sql } from "drizzle-orm";
+
 import { shipmentSourceCapture } from "~/server/db/schema";
 import { defineEvidence, rowKey } from "~/server/kernel/api";
 
@@ -12,5 +14,8 @@ export const shipmentCaptureEvidence = defineEvidence({
   ],
   discovers: (row) =>
     row.emailId ? [{ kind: "emailState", key: row.emailId }] : [],
-  owner: (row) => row.actorUserId,
+  ownership: {
+    key: sql`${shipmentSourceCapture.actorUserId}`,
+    userId: sql`${shipmentSourceCapture.actorUserId}`,
+  },
 });

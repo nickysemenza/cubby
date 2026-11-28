@@ -27,7 +27,10 @@ export const shipmentPackageEvidence = defineEvidence({
     rowKey("ShipmentPackageObservation", row.id),
   ],
   discovers: (row) => [{ kind: "shipment", key: row.scopeKey }],
-  owner: (row) => row.actorUserId,
+  ownership: {
+    key: sql`${shipmentPackageObservation.actorUserId}`,
+    userId: sql`${shipmentPackageObservation.actorUserId}`,
+  },
 });
 export const shipmentColumns = [
   "name",

@@ -15,6 +15,7 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import type { Database } from "~/server/db";
 import { getDb, withTransaction } from "~/server/db/helpers";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   auditLog,
   email as emailTable,
@@ -51,7 +52,7 @@ import {
 } from "~/server/domains/purchase-import/repo/accepted-order-read";
 import {
   appendOrderEvidence,
-  resolveMailOwners,
+  mailOwnerUserIdSql,
 } from "~/server/domains/purchase-import/repo/order-evidence";
 import { startImportRunFixture } from "~/server/domains/purchase-import/service/import-run.fixtures";
 import { mergePurchases } from "~/server/domains/purchase/repo/purchase";
@@ -146,9 +147,12 @@ describe("reviewed accepted source Product association", () => {
     ).toBe(true);
     expect(await appendOrderEvidence(ctx.db, inputs)).toEqual(before);
     expect(await getDb(ctx.db).select().from(purchase)).toEqual([]);
-    expect(await resolveMailOwners(ctx.db, [world.party.id])).toEqual(
-      new Map([[world.party.id, ctx.actor.userId]]),
+    const owner = await repositoryQueries(ctx.db).execute<{
+      userId: string | null;
+    }>(
+      sql`SELECT ${mailOwnerUserIdSql(sql`${world.party.id}::uuid`)} AS "userId"`,
     );
+    expect(owner.rows).toEqual([{ userId: ctx.actor.userId }]);
   });
   // The imported order is the expensive part of every case, so each variant
   // is seeded once per run (in beforeAll, outside the tests' timeout) and every
