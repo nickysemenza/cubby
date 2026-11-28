@@ -268,7 +268,9 @@ export async function readBackgroundWork(
           WHEN uncertain THEN 'Waiting for a member to settle an unknown outcome'
           WHEN settling THEN 'Waiting for an answer or claim recovery'
           WHEN attempts>=maximum THEN 'Attempt limit reached'
-          WHEN "waitCause" IS NOT NULL THEN 'Waiting for ' || replace("waitCause", '_', ' ')
+          WHEN "waitCause" IS NOT NULL AND ("availableAt" IS NULL OR "availableAt">${observed}) THEN
+            CASE "waitCause" WHEN ${"in_flight"}::text THEN 'Waiting for its answers'
+              ELSE 'Waiting for ' || replace("waitCause", '_', ' ') END
           WHEN NOT runnable THEN 'Waiting for its producer'
           WHEN "availableAt" IS NULL THEN 'Waiting for a dependency'
           WHEN "availableAt">${observed} AND (attempts>0 OR retrying) THEN 'Retry backoff'

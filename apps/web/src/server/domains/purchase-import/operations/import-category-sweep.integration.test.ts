@@ -11,7 +11,6 @@ import { describe, expect, it } from "vitest";
 import { fieldAsk, fieldAskInput } from "~/server/ai/fields/ask";
 import { getDb } from "~/server/db/helpers";
 import { product, productCategory, run } from "~/server/db/schema";
-import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import {
   categoryPorts,
   kernelCtx,
@@ -87,12 +86,6 @@ describe("post-commit category suggestions", () => {
       ],
     });
     const context = kernelCtx(ctx);
-    // The sweep nests under the import Run without joining it.
-    const importRunId = await ensureRun(ctx.db, ctx.actor, {
-      purpose: "file_import",
-      trigger: "manual",
-      status: "running",
-    });
     const sweepPorts = {
       ...categoryPorts(),
       decisionModel: () => PRIMARY_MODEL,
@@ -104,14 +97,8 @@ describe("post-commit category suggestions", () => {
       ctx.actor,
       undefined,
       {
-        onProductsCreated: (ids) =>
-          sweepImportedProductCategories(
-            {
-              ...context,
-              actorContext: { ...context.actorContext, runId: importRunId },
-            },
-            ids,
-          ),
+        onProductsCreated: (ids, runId) =>
+          sweepImportedProductCategories(context, ids, runId),
       },
     );
     // A replay reads the ledger's original result: the sweep changed nothing.
@@ -131,8 +118,13 @@ describe("post-commit category suggestions", () => {
     expect(sweep).toMatchObject({
       trigger: "scheduled",
       cause: "import_completed",
-      parentRunId: importRunId,
     });
+    // The sweep nests under the import Run that committed.
+    const [parent] = await getDb(ctx.db)
+      .select({ shortcode: run.shortcode })
+      .from(run)
+      .where(eq(run.id, sweep!.parentRunId!));
+    expect(parent?.shortcode).toBe(preparation.commitInput._runExecution.run);
     const family = sweepRunInput
       .parse(sweep?.input)
       .families.find((entry) => entry.family === "field");

@@ -14,6 +14,7 @@ import { findErrorCause } from "~/lib/error-diagnostics";
 import type { UnparsedError } from "~/lib/error-utils";
 import {
   markTransmitted,
+  recordProviderResponse,
   refusedBeforeSending,
 } from "~/server/kernel/produce-ledger";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
@@ -119,23 +120,22 @@ export async function coordinatedGatewayRequest(
 /**
  * Record a provider response in the produce ledger (ADR 0029 section 8). A
  * classified funding or configuration stop is the provider refusing the
- * request without paid work; every other response may have been billed.
+ * request without paid work; the ledger classifies every other status.
  */
 export async function receivedGatewayResponse(
   response: Response,
 ): Promise<Response> {
-  if (!response.ok) {
-    const body = await response
-      .clone()
-      .text()
-      .catch(() => "");
-    const stop = gatewayProviderStop(response.status, body);
-    if (stop) {
-      refusedBeforeSending(stop);
-      return response;
-    }
+  if (response.ok) {
+    recordProviderResponse(response.status, "");
+    return response;
   }
-  markTransmitted();
+  const body = await response
+    .clone()
+    .text()
+    .catch(() => "");
+  const stop = gatewayProviderStop(response.status, body);
+  if (stop) refusedBeforeSending(stop);
+  else recordProviderResponse(response.status, body);
   return response;
 }
 

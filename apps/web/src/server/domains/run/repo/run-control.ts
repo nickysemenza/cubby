@@ -69,7 +69,10 @@ import {
   readRunPurpose,
   runPurposePolicy,
 } from "~/server/domains/run/repo/purpose-policy";
-import { cancelRunWork } from "~/server/domains/run/repo/run-execution";
+import {
+  cancelRunWork,
+  retireFinishedRunWork,
+} from "~/server/domains/run/repo/run-execution";
 import { failOperationsForRun } from "~/server/domains/run/repo/run-operation";
 import { recordRunProgress } from "~/server/domains/run/repo/run-progress";
 import {
@@ -818,7 +821,7 @@ export async function controlRun(
           updatedAt: new Date(),
         })
         .where(eq(runTable.id, scope.runId));
-      await cancelRunWork(tx, scope.runId);
+      await retireFinishedRunWork(tx, scope.runId);
       await kernel.emitWrites(databaseForTransaction(tx), ended);
       await failOperationsForRun(
         tx,

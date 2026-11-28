@@ -101,23 +101,18 @@ async function recordScopes(
     UNION
     SELECT member.kind, member.key, false FROM (${memberActionScopes(entity, sql`${id}`)}) member
     ORDER BY kind, key`);
+  // Each scope once: RecordKey also lists the declared and record scopes, and
+  // every read below joins this list, so a repeat doubles its rows.
   const scopes: ScopeRef[] = [];
-  if (!field)
-    for (const row of owned.rows)
-      if (
-        !scopes.some(
-          (scope) => scope.kind === row.kind && scope.key === row.key,
-        )
-      )
-        scopes.push({ kind: row.kind, key: row.key });
-  if (!field)
-    for (const kind of capability.scopes ?? [])
-      if (!scopes.some((scope) => scope.kind === kind && scope.key === id))
-        scopes.push({ kind, key: id });
-  if (capability.fields)
-    scopes.push({ kind: FIELDS_SCOPE, key: recordScopeKey(entity, id) });
+  const add = (kind: string, key: string) => {
+    if (!scopes.some((scope) => scope.kind === kind && scope.key === key))
+      scopes.push({ kind, key });
+  };
+  if (!field) for (const row of owned.rows) add(row.kind, row.key);
+  if (!field) for (const kind of capability.scopes ?? []) add(kind, id);
+  if (capability.fields) add(FIELDS_SCOPE, recordScopeKey(entity, id));
   if (capability.quality && !field)
-    scopes.push({ kind: QUALITY_SCOPE, key: recordScopeKey(entity, id) });
+    add(QUALITY_SCOPE, recordScopeKey(entity, id));
   return { scopes, rejected: owned.rows.some((row) => row.rejected) };
 }
 
@@ -241,6 +236,7 @@ export async function machinery(
         q.execute<{
           kind: string;
           key: string;
+          askId: string;
           inputHash: string;
           sentAt: string | null;
           answeredAt: string | null;
@@ -261,7 +257,7 @@ export async function machinery(
               count(*) OVER ()::int AS of
             FROM "Ask" WHERE state = ${ASK.queued} AND "cancelledAt" IS NULL AND attempts < "maxAttempts"
           )
-          SELECT s.kind, s.key, a."inputHash", a.feature, a.state,
+          SELECT s.kind, s.key, a.id::text AS "askId", a."inputHash", a.feature, a.state,
             a.attempts, a."maxAttempts", (a."claimToken" IS NOT NULL AND a."claimDeadline" > now()) AS live,
             a."cancelledAt" IS NOT NULL AS cancelled,
             ${isoText(sql`a."availableAt"`)} AS "availableAt", ${isoText(sql`a."createdAt"`)} AS "createdAt",
@@ -645,7 +641,11 @@ export async function machinery(
           ...states.rows.map((row) => row.inputsChangedAt),
           ...dirty.rows.map((row) => row.updatedAt),
         ]),
-        asks: asks.rows.map((ask) => ({
+        // One entry per Ask: an Ask linked to several of the record's scopes
+        // has one row per link.
+        asks: [
+          ...new Map(asks.rows.map((ask) => [ask.askId, ask])).values(),
+        ].map((ask) => ({
           feature: ask.feature,
           inputHash: ask.inputHash,
           attempts: ask.attempts,

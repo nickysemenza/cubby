@@ -33,13 +33,35 @@ const CUBBY_LOCAL_REFUSAL =
 /**
  * A failed model response reaches Pi as it arrived and is never an Answer:
  * the transport's produce ledger settles the Ask queued when it proves nothing
- * was sent, and `unknown` otherwise.
+ * was sent or the provider definitely rejected it, and `unknown` otherwise.
  */
 class ModelTurnResponseError extends Error {
   override name = "ModelTurnResponseError";
   constructor(readonly response: z.infer<typeof agentTurnResponse>) {
     super(`The model answered HTTP ${response.status}: ${response.body}`);
   }
+}
+
+/** The funding wait of a Run its funding limit paused, or null. */
+async function fundingDeferral(
+  db: Database,
+  runId: string,
+): Promise<WorkDeferredError | null> {
+  const { pendingFundingResumeAt } =
+    await import("~/server/domains/run/repo/execution-context");
+  const { readRun } = await import("~/server/domains/run/repo/ai-work-state");
+  const owner = await readRun(db, runEntityId.parse(runId));
+  const until =
+    owner?.status === "paused_auth" && owner.failureCode === "execution_limit"
+      ? await pendingFundingResumeAt(db, runId)
+      : null;
+  return until
+    ? new WorkDeferredError(
+        "Model turn waits for funding",
+        until,
+        "ai_funding_window",
+      )
+    : null;
 }
 
 /** One model turn through its Ask: the committed Answer, or the failed response unstored. */
@@ -58,7 +80,10 @@ export async function runAgentTurn(
   const kind = {
     ...agentTurnAsk,
     produce: async () => {
-      await fence();
+      // A lost dispatch claim stops the turn before any transport runs.
+      await fence().catch((error: unknown) => {
+        throw refusedBeforeSending(error);
+      });
       const response = await send();
       const output = {
         status: response.status,
@@ -69,28 +94,16 @@ export async function runAgentTurn(
       };
       if (response.ok) return { output };
       const failure = new ModelTurnResponseError(output);
+      const deferral =
+        response.status === 403 || response.status === 429
+          ? await fundingDeferral(db, runId)
+          : null;
       // Cubby's own refusals answer before any transport; the transports
       // record what they sent, so the ledger proves which ones were unsent.
-      if (CUBBY_LOCAL_REFUSAL.test(output.body)) refusedBeforeSending(failure);
-      if (response.status === 403 || response.status === 429) {
-        const { pendingFundingResumeAt } =
-          await import("~/server/domains/run/repo/execution-context");
-        const { readRun } =
-          await import("~/server/domains/run/repo/ai-work-state");
-        const owner = await readRun(db, runEntityId.parse(runId));
-        const until =
-          owner?.status === "paused_auth" &&
-          owner.failureCode === "execution_limit"
-            ? await pendingFundingResumeAt(db, runId)
-            : null;
-        if (until)
-          throw new WorkDeferredError(
-            "Model turn waits for funding",
-            until,
-            "ai_funding_window",
-          );
-      }
-      throw failure;
+      // A funding refusal settles the Ask as a funding wait.
+      if (CUBBY_LOCAL_REFUSAL.test(output.body))
+        refusedBeforeSending(failure, deferral ?? failure);
+      throw deferral ?? failure;
     },
   };
   try {

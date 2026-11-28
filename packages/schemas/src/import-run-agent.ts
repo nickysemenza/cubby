@@ -221,7 +221,7 @@ export const importRunAgentManifest = {
     model: FAST_MODEL,
     escalationModel: STANDARD_MODEL,
     effort: "medium",
-    readCode: false,
+    readCode: true,
     agentTools: [
       ...RUN_AGENT_TOOLS.filter((tool) => tool !== "report_agent_progress"),
       ESCALATE_TOOL,

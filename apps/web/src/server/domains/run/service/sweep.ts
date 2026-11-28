@@ -1,9 +1,8 @@
-import { buildActorContext, systemActor } from "@cubby/schemas/context";
+import { buildActorContext } from "@cubby/schemas/context";
 import { suggestFieldKeys } from "@cubby/schemas/entity-fields";
 import { shortcodeEntities } from "@cubby/schemas/entity-manifest";
 import type { RunId } from "@cubby/schemas/identifiers";
 import {
-  sweepFamilyScope,
   sweepRunInput,
   type RunCause,
   type SweepFamily,
@@ -18,12 +17,13 @@ import { PASS_ANSWER_WAKE_FLOOR_MS } from "~/server/kernel/pass-timing";
 import { launchWorkflowRun } from "~/server/workflows/runs/lifecycle";
 
 import { ensureRun } from "../repo/ensure-run";
-import { activeSweepFor, type StepRunOwner } from "../repo/run-step";
+import type { StepRunOwner } from "../repo/run-step";
 import type { StepDriversFor } from "./run-step-registry";
 
 /**
  * Starts a Sweep: the declared steps of each family in scope, run by the
- * universal task. A scheduled Sweep that found nothing ends routine.
+ * universal task. Scheduled Sweeps run one at a time, oldest first
+ * (`scheduledSweepAhead`). A scheduled Sweep that found nothing ends routine.
  */
 export async function startSweep(
   db: Database,
@@ -48,21 +48,6 @@ export async function startSweep(
   });
   await launchWorkflowRun(db, { runId, purpose: "sweep" });
   return runId;
-}
-
-/**
- * The automatic pass over one whole family: a routine Sweep, unless one
- * covering that family is already unfinished.
- */
-export async function startRoutineSweep(
-  db: Database,
-  family: SweepFamilyScope["family"],
-) {
-  if (await activeSweepFor(db, family)) return null;
-  return startSweep(db, systemActor(), {
-    trigger: "scheduled",
-    families: [sweepFamilyScope.parse({ family, scope: {} })],
-  });
 }
 
 /**

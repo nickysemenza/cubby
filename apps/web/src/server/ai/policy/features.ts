@@ -569,7 +569,9 @@ export const RUN_SUMMARY_FEATURE = defineFeature({
   request: runSummaryRequest,
   feature: RUN_SUMMARY_FEATURE_ID,
   tier: "fast",
-  maxTokens: 400,
+  // Room for reasoning plus the forced respond call around 1,200 characters;
+  // 400 truncated the call ("length") before the text was complete.
+  maxTokens: 1500,
   effort: "low",
   cache: true,
   promptVersion: "2026-11-11.1",

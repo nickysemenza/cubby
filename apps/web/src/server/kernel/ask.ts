@@ -3,7 +3,8 @@ import { recordScopeKey } from "@cubby/schemas/kernel/capability";
  * Paid producer calls (ADR 0029 section 8). An Ask moves `queued → sent →
  * answered`, or to `unknown`. Funding admission comes first; a refusal, or a
  * failure proven to have sent nothing, leaves the ask `queued` with a wait
- * cause. A batch is marked `sent` in one statement before any request
+ * cause, and a definite provider rejection leaves it `queued` with a spent
+ * attempt. A batch is marked `sent` in one statement before any request
  * leaves, under the response cache's in-flight claim for each `inputHash`.
  * The `Answer` is committed before a result is returned or applied. A `sent`
  * ask whose claim lapses with no Answer becomes `unknown`, and an `unknown`
@@ -189,6 +190,21 @@ async function ensureAsk(
       (state = ${ASK.sent} AND "claimDeadline" <= now()) AS lapsed,
       "cancelledAt" IS NOT NULL AS cancelled`);
   const row = result.rows[0]!;
+  await recordWaiters(q, kind, row.id, waiters);
+  await recordAnswerReceipts(q, row.id, inputHash);
+  return row;
+}
+
+/**
+ * Link the waiters to the Ask. A hosted request restores the waiters its
+ * earlier failed try retired.
+ */
+async function recordWaiters(
+  q: Q,
+  kind: AskKind,
+  askId: string,
+  waiters: AskWaiters,
+): Promise<void> {
   const runId = waiters.runId ?? null;
   const scopes = waiters.scopes ?? [];
   const rows = [
@@ -216,11 +232,38 @@ async function ensureAsk(
   if (rows.length)
     await q.execute(sql`
       INSERT INTO "AskScope" ("askId", "scopeKind", "scopeKey", "runId")
-      SELECT ${row.id}::uuid, w.kind, w.key, w."runId"::uuid
+      SELECT ${askId}::uuid, w.kind, w.key, w."runId"::uuid
       FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS w(kind text, key text, "runId" text)
-      ON CONFLICT DO NOTHING`);
-  await recordAnswerReceipts(q, row.id, inputHash);
-  return row;
+      ${
+        kind.hosted
+          ? sql`ON CONFLICT ("askId", "scopeKind", "scopeKey") DO UPDATE SET "cancelledAt" = NULL
+              WHERE "AskScope"."cancelledAt" IS NOT NULL`
+          : sql`ON CONFLICT DO NOTHING`
+      }`);
+}
+
+/**
+ * Only its in-line host produces a hosted Ask, and the host owns every retry:
+ * an Ask left `queued` after the host's failed try keeps no waiters, so it is
+ * not owed work once the host moves on. The same request filed again restores
+ * them. A claim another caller now holds is left alone.
+ */
+async function retireHostedWaiters(
+  q: Q,
+  asks: readonly { id: string; token: string | null }[],
+): Promise<void> {
+  if (!asks.length) return;
+  // Lock each Ask as claims do, so a retry's claim either precedes this
+  // check or its waiter restoration follows it.
+  await q.execute(sql`
+    WITH idle AS (
+      SELECT a.id FROM "Ask" a
+      JOIN jsonb_to_recordset(${JSON.stringify(asks)}::jsonb) AS r(id uuid, token uuid) ON a.id = r.id
+      WHERE a.state = ${ASK.queued}
+        AND (a."claimToken" IS NULL OR a."claimToken" = r.token OR a."claimDeadline" <= now())
+      FOR UPDATE OF a)
+    UPDATE "AskScope" s SET "cancelledAt" = now()
+    FROM idle WHERE s."askId" = idle.id AND s."cancelledAt" IS NULL`);
 }
 
 /**
@@ -479,20 +522,23 @@ async function publishAnswer(
  * queued again and settled by the claim classifier with its refusal, so a
  * wait keeps its cause and spends no attempt. An input found stale spends
  * none either: its waiting scopes re-derive and drop it, or ask it again
- * after a backoff when their inputs return to it. Anything else, including a
- * malformed response or a provider error after a request left, cannot prove
- * that the provider did no paid work and becomes `unknown`.
+ * after a backoff when their inputs return to it. A definite provider
+ * rejection (a 4xx that proves no billable completion) is queued again as a
+ * failed attempt with its error. Anything else, including a malformed
+ * response, a timeout or a provider error that may have been billed, cannot
+ * prove that the provider did no paid work and becomes `unknown`.
  */
 async function settleSent(
   db: Database,
   registry: KernelRegistry,
   ask: ClaimedAsk,
   error: UnparsedError,
-  unsent: UnparsedError | null,
+  ledger: { unsent: UnparsedError | null; rejected: UnparsedError | null },
 ): Promise<void> {
+  const { unsent, rejected } = ledger;
   await repositoryTransactionDatabase(db, async (tx) => {
     const q = repositoryQueries(tx);
-    if (unsent) {
+    if (unsent || rejected) {
       const requeued = await q.execute<{ id: string }>(sql`
         UPDATE "Ask" SET state = ${ASK.queued}, "sentAt" = NULL
         WHERE id = ${ask.id}::uuid AND state = ${ASK.sent} AND "claimToken" = ${ask.token}::uuid
@@ -506,7 +552,7 @@ async function settleSent(
         ask.attempts,
         stale
           ? new WorkRetryableError(unsent.message, { cause: unsent })
-          : unsent,
+          : (rejected ?? unsent),
         ask.wakeVersion,
       );
       if (
@@ -555,7 +601,8 @@ type ClaimedEntry = {
 
 /**
  * Run claimed asks: admission, the response cache's in-flight claims, one
- * `sent` statement for the batch, the calls, then each Answer committed.
+ * `sent` statement for the batch, the calls, then each Answer committed. A
+ * hosted Ask whose try failed and left it queued retires its waiters.
  */
 async function executeClaimed(
   db: Database,
@@ -563,6 +610,32 @@ async function executeClaimed(
   entries: readonly ClaimedEntry[],
   runId: string | null,
   background = false,
+): Promise<AskResult<unknown>[]> {
+  const results = await executeClaimedCalls(
+    db,
+    registry,
+    entries,
+    runId,
+    background,
+  );
+  await retireHostedWaiters(
+    repositoryQueries(db),
+    entries
+      .filter(
+        (entry, index) =>
+          entry.kind.hosted && results[index]!.status === "failed",
+      )
+      .map((entry) => ({ id: entry.ask.id, token: entry.ask.token })),
+  );
+  return results;
+}
+
+async function executeClaimedCalls(
+  db: Database,
+  registry: KernelRegistry,
+  entries: readonly ClaimedEntry[],
+  runId: string | null,
+  background: boolean,
 ): Promise<AskResult<unknown>[]> {
   const q = repositoryQueries(db);
   const results: AskResult<unknown>[] = entries.map(() => ({
@@ -697,7 +770,9 @@ async function executeClaimed(
           registry,
           ask,
           error,
-          outcome.status === "failed" ? outcome.unsent : null,
+          outcome.status === "failed"
+            ? outcome
+            : { unsent: null, rejected: null },
         );
         results[index] = { status: "failed", error };
         return;
@@ -759,7 +834,7 @@ export async function withAsk<I, O>(
   const q = repositoryQueries(db);
   const envelope = askEnvelope(untyped, input);
   const inputHash = await inputHashOf(envelope);
-  let row: AskRow;
+  let row: AskRow | undefined;
   let claimed: NonNullable<Awaited<ReturnType<typeof claimAsk>>>;
   try {
     row = await ensureAsk(q, untyped, envelope, inputHash, options);
@@ -801,11 +876,19 @@ export async function withAsk<I, O>(
           : `Another request holds this ask${kind.claimLimit ? " or its claim partition is full" : ""}; no duplicate call was placed.`,
       );
     claimed = held;
+    // Another caller's failed try may have retired the waiters this call
+    // restored before its claim; holding the claim now, restore them again so
+    // an outcome of this send reaches its Run and Pass.
+    if (kind.hosted) await recordWaiters(q, untyped, row.id, options);
   } catch (error) {
     // On a pool handle `ensureAsk` may already have committed a queued Ask
     // and its waiter, which the runner claims; a failure before this call's
     // own claim leaves it to the runner.
     if (runnerOwned(untyped, options)) await wakeAfterCommit(db);
+    if (kind.hosted && row)
+      await retireHostedWaiters(q, [{ id: row.id, token: null }])
+        // SILENT: a Run that finishes retires its hosted Asks; the caller's error wins.
+        .catch(() => undefined);
     throw error;
   }
   const [result] = await executeClaimed(
