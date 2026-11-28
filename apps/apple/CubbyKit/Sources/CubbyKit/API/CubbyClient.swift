@@ -641,11 +641,6 @@ public actor CubbyClient {
         return try await native_search_find(body: query)
     }
 
-    public func requestCatchUp() async throws {
-        // This operation declares no input, so its shared envelope omits the input key.
-        _ = try await native_maintenance_requestCatchUp()
-    }
-
     /// The meals planned for one household calendar day.
     public func meals(on date: Date) async throws -> [EntityRow] {
         let day = HouseholdDay.string(for: date)

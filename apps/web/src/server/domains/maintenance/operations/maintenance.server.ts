@@ -9,12 +9,10 @@ import {
 import { requestDerivedRebuild } from "~/server/generic/derived/repo/rebuild";
 import { wakeAfterCommit } from "~/server/kernel/wake";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
-import { requestCatchUp } from "~/server/workflows/catch-up";
 
 export const maintenanceHandlers = implementOperationDomain(
   maintenanceContract,
   {
-    requestCatchUp: (context) => requestCatchUp(context.db),
     run: (context) =>
       launchMaintenanceRun(context.db, context.actorContext, "manual"),
     status: (context) => readMaintenanceStatus(context.db),

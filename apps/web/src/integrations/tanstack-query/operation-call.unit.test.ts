@@ -19,18 +19,18 @@ afterEach(() => restore());
 const ok = <T>(data: T): OperationResult<T> => ({ ok: true, data });
 
 describe("operation call", () => {
-  it("preserves member freshness during bookkeeping without weakening household writes", () => {
+  it("preserves member freshness for reads and abandoned household writes", () => {
     const document = { cookie: "cubby.last_write=synthetic-signed-marker" };
     vi.stubGlobal("document", document);
     vi.stubGlobal("location", { protocol: "https:" });
     try {
-      const catchUp = beginOperationCall({
-        operation: "maintenance.requestCatchUp",
-        kind: "mutation",
+      const read = beginOperationCall({
+        operation: "entity.detail",
+        kind: "query",
         input: undefined,
       });
       expect(document.cookie).toBe("cubby.last_write=synthetic-signed-marker");
-      catchUp.finish({ error: new Error("abandoned") }, true);
+      read.finish({ error: new Error("abandoned") }, true);
       expect(document.cookie).toBe("cubby.last_write=synthetic-signed-marker");
 
       const write = beginOperationCall({

@@ -252,22 +252,6 @@ describe("executeOperation", () => {
     expect(recordDatabaseWrite).toHaveBeenCalledOnce();
   });
 
-  it("does not mark a bookkeeping-only mutation as a household data write", async () => {
-    await executeOperation({
-      operation: "maintenance.requestCatchUp",
-      type: "mutation",
-      input: undefined,
-      inputSchema: z.undefined(),
-      outputSchema: z.object({ status: z.literal("recent") }),
-      request: request(),
-      changesHouseholdData: false,
-      run: async () => ({ status: "recent" as const }),
-    });
-
-    expect(recordDatabaseWrite).not.toHaveBeenCalled();
-    expect(markCalendarDirty).not.toHaveBeenCalled();
-  });
-
   it("does not record freshness for a pure read", async () => {
     await expect(
       executeOperation({

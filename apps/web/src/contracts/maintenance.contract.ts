@@ -21,13 +21,6 @@ import { defineContract, mutation, query } from "~/contracts/define";
 export const maintenanceContract = defineContract(
   "maintenance",
   {
-    requestCatchUp: mutation({
-      exposure: "view",
-      note: "Apple app launch hook",
-      changesHouseholdData: false,
-      input: z.undefined(),
-      output: z.object({ status: z.enum(["queued", "recent"]) }),
-    }),
     run: mutation({
       description:
         "Start the named maintenance operation. It may update derived or support records; inspect maintenance_read.status for progress and outcome.",

@@ -119,8 +119,6 @@ export interface MutationContract<
    * effect a readiness poll observes).
    */
   readonly invalidates?: readonly RippleKey[];
-  /** False for bookkeeping-only writes that must not mark household data changed. */
-  readonly changesHouseholdData?: false;
 }
 
 /**
