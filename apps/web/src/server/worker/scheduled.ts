@@ -1,4 +1,9 @@
 import { systemActor } from "@cubby/schemas/context";
+import {
+  windowOpenedAt,
+  type WorkWindow,
+} from "@cubby/schemas/kernel/work-windows";
+import { retryWithBackoff } from "@cubby/shared/retry";
 import { createLogger } from "@cubby/worker-tracing";
 import * as Sentry from "@sentry/cloudflare";
 
@@ -13,9 +18,18 @@ import { forwardToPlaced } from "./placed";
 
 const cronLog = createLogger("cron");
 
-/** Start scheduled Passes and the kernel; a single queue wake recovers retained producer work. */
-async function runHourlyBackstop(
+/** Waits between attempts to open a window occurrence, well inside its admission. */
+const OPENING_RETRY_DELAYS_MS = [1_000, 5_000, 15_000];
+
+/**
+ * Open a work window: start its scheduled Passes once per occurrence, then
+ * run the kernel and send one queue wake, which also recovers wakes lost
+ * since the last window. A duplicate invocation of the occurrence only
+ * drains; a retry after a failed opening starts everything afresh.
+ */
+async function openWorkWindow(
   env: Env,
+  window: WorkWindow,
 ): Promise<{ failed: false } | { failed: true; error: unknown }> {
   try {
     await withInvocationDb(
@@ -23,12 +37,13 @@ async function runHourlyBackstop(
       async () => {
         const [
           { wakeKernel },
-          { purchaseDiscoveryPass },
+          { mailboxDiscoveryPass, purchaseDiscoveryPass },
           { ringDueDeviceWork },
           { retentionPass },
           { runsReconcilePass },
-          { runProductionKernel, startPass },
+          { openWorkWindowOnce, runProductionKernel, startPass },
           { requestDerivedRebuild },
+          { classifyWorkFailure },
         ] = await Promise.all([
           import("~/server/workflows/background-tasks/publish"),
           import("~/server/workflows/purchase-discovery-pass"),
@@ -37,28 +52,45 @@ async function runHourlyBackstop(
           import("~/server/workflows/runs/reconcile-pass"),
           import("~/server/kernel/api"),
           import("~/server/generic/derived/repo/rebuild"),
+          import("~/server/kernel/failure"),
         ]);
         await withTrace(
           "cf.scheduled.job",
-          async () => {
+          async (span) => {
             const errors: unknown[] = [];
+            // The opening is atomic, so a transient failure retries whole;
+            // the cron itself is never redelivered.
+            const opened = await retryWithBackoff(
+              () =>
+                openWorkWindowOnce(db, window.occurrence, async (tx) => {
+                  for (const pass of [runsReconcilePass, retentionPass])
+                    await startPass(tx, pass, { revive: true });
+                  // New mail: the census, Email suggestions and Gmail mailbox
+                  // planning. Spent discovery Passes resume through a member
+                  // retry in Work.
+                  if (window.opens.includes("mail.new"))
+                    for (const pass of [
+                      purchaseDiscoveryPass,
+                      "email.purchase-discovery",
+                      mailboxDiscoveryPass,
+                    ])
+                      await startPass(tx, pass);
+                  await requestDerivedRebuild(tx, { force: false });
+                }),
+              {
+                delayFor: (outcome, attempt) =>
+                  outcome.ok ||
+                  classifyWorkFailure(outcome.error).kind !== "transient"
+                    ? null
+                    : (OPENING_RETRY_DELAYS_MS[attempt] ?? null),
+              },
+            ).catch((error: unknown) => {
+              errors.push(error);
+              return false;
+            });
+            span.setAttribute("cubby.work_window.opened", opened);
             await ringDueDeviceWork(db).catch((error: unknown) =>
               errors.push(error),
-            );
-            for (const pass of [runsReconcilePass, retentionPass])
-              await startPass(db, pass, { revive: true }).catch(
-                (error: unknown) => errors.push(error),
-              );
-            // Spent discovery Passes resume through a member retry in Work.
-            for (const pass of [
-              purchaseDiscoveryPass,
-              "email.purchase-discovery",
-            ])
-              await startPass(db, pass).catch((error: unknown) =>
-                errors.push(error),
-              );
-            await requestDerivedRebuild(db, { force: false }).catch(
-              (error: unknown) => errors.push(error),
             );
             await runProductionKernel(db, { budgetMs: 20_000 }).catch(
               (error: unknown) => errors.push(error),
@@ -68,13 +100,16 @@ async function runHourlyBackstop(
             )
               .dispatchBackgroundAlerts(db)
               .catch((error: unknown) => errors.push(error));
-            await wakeKernel({ source: "cron.backstop" }).catch(
+            await wakeKernel({ source: "cron.window" }).catch(
               (error: unknown) => errors.push(error),
             );
             if (errors.length)
-              throw new AggregateError(errors, "Hourly background work failed");
+              throw new AggregateError(errors, "Work window opening failed");
           },
-          { "cubby.scheduled.job": "hourly-backstop" },
+          {
+            "cubby.scheduled.job": "work-window",
+            "cubby.work_window.occurrence": window.occurrence,
+          },
         );
       },
     );
@@ -84,15 +119,6 @@ async function runHourlyBackstop(
     return { failed: true, error };
   }
 }
-
-/** The occurrence's date in the household's zone, which a retry of it shares. */
-const householdDateOf = (instant: Date) =>
-  new Intl.DateTimeFormat("en-CA", {
-    timeZone: "America/Los_Angeles",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(instant);
 
 type ScheduledController = { scheduledTime: number; cron: string };
 
@@ -127,6 +153,11 @@ async function runScheduledInvocation(
         }
         if (controller.cron !== CRON_SCHEDULES.hourly)
           throw new Error(`Unexpected cron trigger: ${controller.cron}`);
+        // The hourly cron opens work windows (ADR 0030). Every other hour,
+        // and an invocation arriving after its window stopped admitting
+        // routine work, ends here without touching Postgres.
+        const window = windowOpenedAt(new Date(controller.scheduledTime));
+        if (!window || Date.now() >= window.admitUntil.getTime()) return;
         if (
           !placed &&
           (await forwardToPlaced(env, {
@@ -136,14 +167,8 @@ async function runScheduledInvocation(
           }))
         )
           return;
-        const backstop = await runHourlyBackstop(env);
-        const instant = new Date(controller.scheduledTime);
-        const hour = new Intl.DateTimeFormat("en-US", {
-          timeZone: "America/Los_Angeles",
-          hour: "numeric",
-          hourCycle: "h23",
-        }).format(instant);
-        if (hour !== "07" && hour !== "7") {
+        const backstop = await openWorkWindow(env, window);
+        if (!window.opens.includes("maintenance.daily")) {
           if (backstop.failed) throw backstop.error;
           return;
         }
@@ -167,7 +192,7 @@ async function runScheduledInvocation(
                       const launched = await launchMaintenanceRun(
                         db,
                         systemActor(),
-                        { householdDate: householdDateOf(instant) },
+                        { householdDate: window.householdDate },
                       );
                       span.setAttributes({
                         "cubby.maintenance.run": launched.runId,

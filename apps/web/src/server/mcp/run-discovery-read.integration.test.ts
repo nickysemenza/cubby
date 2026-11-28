@@ -133,7 +133,6 @@ describe("member discovery readiness through MCP", () => {
         completed: index < 2,
       })),
       history: { historyId: "110", pageToken: null, targetHistoryId: null },
-      nextLane: "scan",
     });
     await checkpointMailboxCoverage(ctx.db, {
       ledgerPartyId: party.id,
@@ -227,7 +226,6 @@ describe("member discovery readiness through MCP", () => {
           historyId: "110",
           coverage: {
             baselineHistoryId: "100",
-            nextLane: "scan",
             scoped: {
               total: 12,
               completed: 2,

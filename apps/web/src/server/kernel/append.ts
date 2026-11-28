@@ -190,7 +190,7 @@ export async function append(
       discovers,
       reason: `evidence:${[...groups.keys()].join(",")}`,
     });
-    if (dirtied) await wakeAfterCommit(tx);
+    if (dirtied.count) await wakeAfterCommit(tx, dirtied);
     return facts.map((fact) => ({ kind: fact.kind, id: fact.id }));
   });
 }

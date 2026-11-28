@@ -44,6 +44,7 @@ import {
 } from "./keys";
 import { KernelContractError } from "./reads";
 import type { KernelRegistry } from "./registry";
+import { wakeAfterCommit } from "./wake";
 
 export type StoredDecision = DecisionInput & {
   id: string;
@@ -304,7 +305,7 @@ export async function decide(
       )
         await writers.field(tx, decision);
     }
-    await markDirty(q, registry, {
+    const dirtied = await markDirty(q, registry, {
       keys: [
         ...new Set(
           stored.flatMap((decision) => [
@@ -319,6 +320,7 @@ export async function decide(
       discovers: discovered,
       reason: "decision",
     });
+    if (dirtied.count) await wakeAfterCommit(tx, dirtied);
     return stored.map((decision) => ({
       id: decision.id,
       subject: decision.subject,

@@ -5,7 +5,6 @@
  */
 import { askState } from "@cubby/schemas/kernel/machinery";
 import { kernelStage } from "@cubby/schemas/kernel/stage";
-import { runCause, runTrigger } from "@cubby/schemas/run-fields";
 
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 
@@ -33,9 +32,3 @@ export const RECORD_WAITER = "record";
 
 /** The `AskScope` kind of a pass that waits on an ask, keyed `name:key`. */
 export const PASS_WAITER = "pass";
-
-export const MEMBER_PASS = {
-  cause: sqlEnumConstant(runCause, "member_request"),
-  manual: sqlEnumConstant(runTrigger, "manual"),
-  foreground: sqlEnumConstant(runTrigger, "foreground"),
-};

@@ -116,6 +116,25 @@ Object.assign(globalThis, {
 });
 
 /**
+ * Database time is real, so routine kernel work would claim only during
+ * household work windows. Tests see one window that is always open; window
+ * tests replace `globalThis[Symbol.for("cubby.kernel.work-window")]`.
+ */
+const ALWAYS_OPEN_WINDOW = {
+  start: new Date("2000-01-01T00:00:00Z"),
+  end: new Date("2100-01-01T00:00:00Z"),
+  admitUntil: new Date("2100-01-01T00:00:00Z"),
+  householdDate: "2000-01-01",
+  occurrence: "2000-01-01T00",
+  opens: [],
+};
+const installAlwaysOpenWindow = () =>
+  Object.assign(globalThis, {
+    [Symbol.for("cubby.kernel.work-window")]: () => ALWAYS_OPEN_WINDOW,
+  });
+installAlwaysOpenWindow();
+
+/**
  * File-level teardown for the integration project (a vitest `setupFiles`
  * entry, so this `afterAll` is scoped to the whole test file).
  *
@@ -132,6 +151,7 @@ afterAll(async () => {
 });
 
 afterEach(() => {
+  installAlwaysOpenWindow();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();

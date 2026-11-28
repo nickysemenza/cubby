@@ -1,4 +1,3 @@
-import { ledgerPartyId } from "@cubby/schemas/identifiers";
 import { MACHINERY_RAW_ERROR_BYTES } from "@cubby/schemas/kernel/machinery";
 import { askProducer, kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import { eq, inArray, sql } from "drizzle-orm";
@@ -38,6 +37,7 @@ import {
 } from "~/server/db/schema";
 import { manualTransactionEvidence } from "~/server/domains/financial-transaction/repo/manual-evidence";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
+import { mailOwnerUserIdSql } from "~/server/domains/purchase-import/repo/order-evidence";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import {
   cancelRunWork,
@@ -102,6 +102,7 @@ import {
 } from "./claim";
 import * as kernelClaim from "./claim";
 import { computeBatch } from "./compute";
+import { withScopeWorkClass, isRoutineScopeWork } from "./context";
 import type { Reconciler } from "./define";
 import { markDirty } from "./dirty";
 import { enterWriteTransaction, householdWrite } from "./gate";
@@ -130,6 +131,7 @@ import {
 } from "./testing/kernel.fixtures";
 import { ASK } from "./vocab";
 import { loadRunPasses } from "./work";
+import { admittingWorkWindow } from "./work-window";
 
 const RUN = { budgetMs: 20_000 };
 
@@ -196,6 +198,123 @@ describe("evidence-facts kernel", () => {
       ).rows,
     ).toEqual([{ later: true }]);
   });
+  it("parks routine scope work, preserves immediate dirties and caps routine claims at the window", async () => {
+    const loaded: Array<{ key: string; routine: boolean }> = [];
+    const reconciler = defineReconciler<string>({
+      scope: "synthetic.windowed",
+      lane: "money",
+      version: 1,
+      reads: [],
+      writes: [],
+      load: async (_reads, keys) => {
+        loaded.push(
+          ...keys.map((key) => ({ key, routine: isRoutineScopeWork() })),
+        );
+        return new Map(keys.map((key) => [key, key]));
+      },
+      reconcile: (_key, c) => c.done(),
+    });
+    const q = repositoryQueries(ctx.db);
+    const dirties = (keys: string[]) =>
+      markDirty(q, kernel.registry, {
+        keys: [],
+        discovers: keys.map((key) => ({ kind: reconciler.scope, key })),
+        reason: "synthetic-window",
+      });
+    const pass = definePass({
+      name: "fixture.windowed-scope",
+      window: "routine",
+      async run() {
+        expect(await dirties(["parked", "mixed"])).toEqual({
+          count: 2,
+          routine: true,
+        });
+        return { done: true, cursor: null };
+      },
+    });
+    const kernel = createKernel([
+      defineModule({
+        name: "scope-window",
+        reconcilers: [reconciler],
+        passes: [pass],
+      }),
+    ]);
+    await seedPass(ctx.db, { name: pass.name, key: "default" });
+    expect(await runOnePass(ctx.db, kernel.registry)).toBe(true);
+
+    const next = async () =>
+      (
+        await q.execute<{ at: Date | null }>(
+          sql`SELECT ${nextWakeSql(kernel.registry, { window: null })} AS at`,
+        )
+      ).rows[0]?.at;
+    expect(await next()).toBeNull();
+    expect(await claimScopeBatch(q, [reconciler], 10, undefined, null)).toEqual(
+      [],
+    );
+
+    expect(await dirties(["mixed"])).toEqual({ count: 1, routine: false });
+    expect(await withScopeWorkClass(true, () => dirties(["mixed"]))).toEqual({
+      count: 1,
+      routine: false,
+    });
+    expect(await next()).not.toBeNull();
+    const immediate = await claimScopeBatch(
+      q,
+      [reconciler],
+      10,
+      undefined,
+      null,
+    );
+    expect(immediate.map(({ key, routine }) => [key, routine])).toEqual([
+      ["mixed", false],
+    ]);
+    await runClaimedScopes(ctx.db, kernel.registry, reconciler, immediate, {
+      mode: "background",
+      releaseBaseline: false,
+    });
+    expect(await next()).toBeNull();
+
+    const open = admittingWorkWindow()!;
+    const windowEnd = new Date(Date.now() + 45_000);
+    const window = {
+      ...open,
+      end: windowEnd,
+      admitUntil: new Date(Date.now() + 30_000),
+    };
+    const slots = await q.execute<{
+      immediate: Date | null;
+      routine: Date | null;
+    }>(sql`
+      SELECT ${nextWakeSql(kernel.registry, { window, only: "immediate" })} AS immediate,
+        ${nextWakeSql(kernel.registry, { window, only: "routine" })} AS routine`);
+    expect(slots.rows[0]?.immediate).toBeNull();
+    expect(slots.rows[0]?.routine).not.toBeNull();
+    const routine = await claimScopeBatch(
+      q,
+      [reconciler],
+      10,
+      undefined,
+      window,
+    );
+    expect(
+      routine.map(({ key, routine, deadline }) => [key, routine, deadline]),
+    ).toEqual([["parked", true, windowEnd]]);
+    await renewScopeClaims(q, routine);
+    const renewed = await q.execute<{ capped: boolean }>(sql`
+      SELECT "claimDeadline" = ${windowEnd.toISOString()}::timestamp AS capped
+      FROM "ScopeDirty" WHERE "scopeKind" = ${reconciler.scope} AND "scopeKey" = 'parked'`);
+    expect(renewed.rows).toEqual([{ capped: true }]);
+    await runClaimedScopes(ctx.db, kernel.registry, reconciler, routine, {
+      mode: "background",
+      releaseBaseline: false,
+    });
+    expect(loaded).toEqual([
+      { key: "mixed", routine: false },
+      { key: "parked", routine: true },
+    ]);
+  });
+
   it("parks unregistered work as Stuck, keeps a dirty scope claimable, and excludes it from the next wake", async () => {
     const { kernel } = kernelWith();
     const q = repositoryQueries(ctx.db);
@@ -1259,7 +1378,7 @@ describe("evidence-facts kernel", () => {
     );
   });
 
-  it("resolves ledger-party evidence owners once per batch and hides unresolved owners", async () => {
+  it("resolves ledger-party evidence ownership and hides unresolved owners", async () => {
     const party = await insertWithShortcode(ctx.db, "ledgerParty", {
       name: "Synthetic evidence owner",
       kind: "member",
@@ -1267,21 +1386,11 @@ describe("evidence-facts kernel", () => {
     });
     const fixture = fixtureModule({ categorize: async () => "Groceries" });
     const unknownOwner = crypto.randomUUID();
-    const resolved: string[][] = [];
     const privateEvidence = {
       ...receiptEvidence,
-      async resolveOwners(db: Database, keys: readonly string[]) {
-        resolved.push([...keys]);
-        const rows = await repositoryQueries(db)
-          .select({ id: ledgerParty.id, userId: ledgerParty.userId })
-          .from(ledgerParty)
-          .where(
-            inArray(
-              ledgerParty.id,
-              keys.map((key) => ledgerPartyId.parse(key)),
-            ),
-          );
-        return new Map(rows.map((row) => [row.id, row.userId]));
+      ownership: {
+        key: sql`${fixtureReceipt.owner}`,
+        userId: mailOwnerUserIdSql(sql`${fixtureReceipt.owner}::uuid`),
       },
     };
     const kernel = createKernel([
@@ -1308,9 +1417,6 @@ describe("evidence-facts kernel", () => {
       entity: PURCHASE_TABLE,
       id: booked!.id,
     });
-    expect(resolved.map((keys) => keys.sort())).toEqual([
-      [party.id, unknownOwner].sort(),
-    ]);
     expect(
       own.inputs.items
         .filter((input) => input.kind === "evidence")
@@ -1329,7 +1435,6 @@ describe("evidence-facts kernel", () => {
       entity: PURCHASE_TABLE,
       id: booked!.id,
     });
-    expect(resolved).toHaveLength(2);
     expect(
       hidden.inputs.items.filter(
         (input) => input.kind === "evidence" && input.at === null,

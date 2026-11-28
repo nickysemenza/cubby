@@ -126,6 +126,6 @@ export async function repointOwnedReference(
       targets.flatMap((target) => target.discovers?.(row) ?? []),
     ),
   });
-  if (changed) await wakeAfterCommit(tx);
+  if (changed.count) await wakeAfterCommit(tx, changed);
   return rows.length;
 }

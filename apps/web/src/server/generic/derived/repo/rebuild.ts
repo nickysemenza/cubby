@@ -1,4 +1,4 @@
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
 import {
@@ -22,6 +22,10 @@ import {
   DERIVED_SNAPSHOT_KEY,
   DERIVED_SNAPSHOT_PASS,
 } from "~/server/generic/derived/repo/snapshot-state";
+import {
+  PASS_MEMBER_KEY,
+  promotedPassCursorSql,
+} from "~/server/kernel/pass-timing";
 
 const HISTORY_KEY = "history";
 
@@ -151,7 +155,12 @@ export async function rebuildActive(db: Database): Promise<boolean> {
   return result.rows[0]?.active ?? false;
 }
 
-/** A repair joins active work; the scheduled admission starts at most one new pass per hour. */
+/**
+ * A repair joins active work; the scheduled admission starts at most one new
+ * pass per hour. A forced rebuild is a member's or a repair's request: it
+ * runs now, outside work windows, until its cycle completes; the next
+ * scheduled cycle starts routine again.
+ */
 export async function requestDerivedRebuild(
   db: Database,
   options: { force?: boolean; runId?: string } = {},
@@ -161,12 +170,14 @@ export async function requestDerivedRebuild(
   const keepsRetry = sql`"Pass"."doneAt" IS NULL AND "Pass"."cancelledAt" IS NULL
     AND NOT ${force} AND "Pass"."transientFailures" > 0
     AND "Pass".attempts < "Pass"."maxAttempts"`;
+  const promote = (cursor: SQL) =>
+    force ? promotedPassCursorSql(cursor) : cursor;
   await getDb(db).execute(sql`INSERT INTO "Pass" (name, key, "runId", cursor)
-    VALUES (${DERIVED_SNAPSHOT_PASS}, ${DERIVED_SNAPSHOT_KEY}, ${options.runId ?? null}::uuid, '{}'::jsonb)
+    VALUES (${DERIVED_SNAPSHOT_PASS}, ${DERIVED_SNAPSHOT_KEY}, ${options.runId ?? null}::uuid, ${promote(sql`'{}'::jsonb`)})
     ON CONFLICT (name, key) DO UPDATE SET
-      cursor = CASE WHEN "Pass"."doneAt" IS NOT NULL OR "Pass"."cancelledAt" IS NOT NULL THEN jsonb_build_object(
+      cursor = ${promote(sql`(CASE WHEN "Pass"."doneAt" IS NOT NULL OR "Pass"."cancelledAt" IS NOT NULL THEN jsonb_build_object(
         ${HISTORY_KEY}::text, coalesce("Pass".cursor->${HISTORY_KEY}::text, '[]'::jsonb), 'durationsMs', coalesce("Pass".cursor->'durationsMs', '[]'::jsonb),
-        'cleanAt', "Pass".cursor->'cleanAt', 'failures', coalesce("Pass".cursor->'failures', '0'::jsonb)) ELSE "Pass".cursor END,
+        'cleanAt', "Pass".cursor->'cleanAt', 'failures', coalesce("Pass".cursor->'failures', '0'::jsonb)) ELSE "Pass".cursor END)`)},
       "runId" = coalesce(excluded."runId", "Pass"."runId"), "doneAt" = NULL, "cancelledAt" = NULL,
       attempts = CASE WHEN ${keepsRetry} THEN "Pass".attempts ELSE 0 END,
       "transientFailures" = CASE WHEN ${keepsRetry} THEN "Pass"."transientFailures" ELSE 0 END,
@@ -185,7 +196,10 @@ export async function recordSnapshotCursor(
 ): Promise<void> {
   await fenced(async (tx) => {
     await getDb(tx)
+      // The kernel's promotion key survives the page's own cursor writes.
       .execute(sql`UPDATE "Pass" SET cursor = ${JSON.stringify(cursor)}::jsonb
+        || CASE WHEN cursor ? ${PASS_MEMBER_KEY}
+          THEN jsonb_build_object(${PASS_MEMBER_KEY}::text, cursor->${PASS_MEMBER_KEY}) ELSE '{}'::jsonb END
       WHERE name = ${DERIVED_SNAPSHOT_PASS} AND key = ${DERIVED_SNAPSHOT_KEY}`);
   });
 }

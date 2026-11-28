@@ -12,6 +12,11 @@ Publication requires the current live claim. A Pass claim lasts 90 seconds;
 Run execution renews every 30 seconds; the kernel arranges a recovery wake at
 each claim deadline. Expired claims admit another worker. A funding or provider wait
 keeps its deadline and cause without spending a failure attempt.
+A dirty scope inherits the class of the Pass or scope that dirtied it. If
+routine and immediate writes reach the same pending scope, it stays immediate
+through settlement. Member controls and urgent Ask outcomes can dirty a scope
+immediately. Routine scope batches claim within a work window, and their claim
+deadlines stay within that window.
 Database connection loss, including an unusable client after a drop, backs off
 without spending a failure attempt. Shared connection, capacity and control
 failures retain their batch; target or unclassified faults may split a batch

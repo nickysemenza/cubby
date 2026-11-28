@@ -17,11 +17,11 @@ import {
   repositoryTransactionDatabase,
   type RepositoryQueryClient,
 } from "~/server/db/repository-access.boundary";
+import { isoText } from "~/server/kernel/sql-time";
 
 import { passOrder } from "./claim";
 import { machineryErrorText } from "./error-presentation";
 import type { KernelRegistry } from "./registry";
-import { isoText } from "./sql-time";
 import { ASK, STAGE } from "./vocab";
 
 const publicEntity = alias(entityIdentity, "e");

@@ -65,6 +65,7 @@ import {
   usedInputs,
   type Computed,
 } from "./compute";
+import { withScopeWorkClass } from "./context";
 import type {
   ColumnRef,
   ColumnValues,
@@ -1371,22 +1372,26 @@ async function applyBatch(
       );
       return followsItself ? [...changeFollowups, scope] : changeFollowups;
     });
-    if (followups.length) {
-      // Explicit follow-ups follow a published change, not implicit output
-      // invalidation. A no-op or fully held proposal schedules no follow-up.
-      await withKernelApply(
-        null,
-        () =>
-          markDirty(q, registry, {
-            keys: [],
-            discovers: followups,
-            reason: "follow-up",
-          }),
-        undefined,
-        [],
-      );
-    }
-    if (downstream || followups.length) await wakeAfterCommit(tx);
+    // Explicit follow-ups follow a published change, not implicit output invalidation.
+    const followup = followups.length
+      ? await withKernelApply(
+          null,
+          () =>
+            markDirty(q, registry, {
+              keys: [],
+              discovers: followups,
+              reason: "follow-up",
+            }),
+          undefined,
+          [],
+        )
+      : null;
+    if (downstream.count || followup?.count)
+      await wakeAfterCommit(tx, {
+        routine:
+          (!downstream.count || downstream.routine) &&
+          (!followup?.count || followup.routine),
+      });
     const metadata = plans.map((plan) => ({
       kind: plan.computed.scope.kind,
       key: plan.computed.scope.key,
@@ -1596,6 +1601,7 @@ async function redirectMergedScopes(
         key: row.into,
       })),
       reason: `merged:${reconciler.scope}`,
+      routine: false,
     });
     const absorbed = rows.rows.map((row) =>
       claimed.find((entry) => entry.key === row.key)!,
@@ -1634,12 +1640,9 @@ export async function runClaimedScopes(
       });
   }, 20_000);
   try {
-    return await runHeldScopes(
-      db,
-      registry,
-      reconciler,
-      claimedScopes,
-      options,
+    return await withScopeWorkClass(
+      options.mode === "background" && claimedScopes[0]?.routine === true,
+      () => runHeldScopes(db, registry, reconciler, claimedScopes, options),
     );
   } finally {
     clearInterval(heartbeat);

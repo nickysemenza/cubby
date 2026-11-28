@@ -86,6 +86,7 @@ export {
   PassPageBudgetError,
   rethrowPassPageControl,
   withPassPageTransaction,
+  openWorkWindowOnce,
   type PassPageTransaction,
 } from "./pass";
 export type { DecisionWriters, StoredDecision } from "./decide";
@@ -216,8 +217,8 @@ export async function raiseKeys(
   const dirtied = await (
     await productionKernel()
   ).raiseKeys(repositoryQueries(db), keys, reason);
-  if (dirtied) await wakeAfterCommit(db);
-  return dirtied;
+  if (dirtied.count) await wakeAfterCommit(db, dirtied);
+  return dirtied.count;
 }
 
 /** Take the household write gate before a writer locks the rows `emitWrites` will key. */
@@ -281,6 +282,7 @@ export async function startPass(
     runId?: string | null;
     availableAt?: Date;
     revive?: boolean;
+    memberRequested?: boolean;
   },
 ): Promise<boolean> {
   const kernel = await productionKernel();
@@ -371,7 +373,7 @@ export {
   settleExternalAsk,
   type ExternalAskClaim,
 } from "./ask";
-export { cancelRunAsks, retryRunAsks } from "./requesters";
+export { awaitRunAsks, cancelRunAsks, retryRunAsks } from "./requesters";
 export { releaseFundingWaits } from "./claim";
 
 export { defineReadIndex } from "./define";

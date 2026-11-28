@@ -18,10 +18,10 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { fromIso, isoText } from "~/server/kernel/sql-time";
 
 import { MAX_SCOPE_ATTEMPTS } from "./claim";
 import type { KernelRegistry } from "./registry";
-import { fromIso, isoText } from "./sql-time";
 import { STAGE } from "./vocab";
 
 const ETA_MIN_OBSERVATIONS = 5;

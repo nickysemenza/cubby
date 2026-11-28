@@ -21,6 +21,7 @@ import {
   repositoryQueries,
   type RepositoryQueryClient,
 } from "~/server/db/repository-access.boundary";
+import { fromIso, isoText } from "~/server/kernel/sql-time";
 
 import { applyComputed } from "./apply";
 import { CLAIM_LEASE_MS, releaseClaim, type ClaimedScope } from "./claim";
@@ -47,7 +48,6 @@ import {
   scopeDependencyChanges,
   scopeDependencyPages,
 } from "./scope-dependencies";
-import { fromIso, isoText } from "./sql-time";
 import { wakeAfterCommit, wakeClaimRecovery } from "./wake";
 
 type Q = Pick<RepositoryQueryClient, "execute" | "insert" | "select">;
@@ -189,15 +189,14 @@ async function proposeOrAdvance(
       DELETE FROM "Drift" p USING advanced
       WHERE p."scopeKind" = advanced.kind AND p."scopeKey" = advanced.key`);
   const fills = fenced.filter((plan) => !plan.clean && plan.fill);
-  if (
-    fills.length &&
-    (await markDirty(q, registry, {
+  if (fills.length) {
+    const dirtied = await markDirty(q, registry, {
       keys: [],
       discovers: fills.map((plan) => plan.computed.scope),
       reason: "sweep:fill",
-    }))
-  )
-    await wakeAfterCommit(tx);
+    });
+    if (dirtied.count) await wakeAfterCommit(tx, dirtied);
+  }
   const drifts = fenced.filter((plan) => !plan.clean && !plan.fill);
   await recordDrifts(q, drifts, { hold: true });
 }
@@ -310,6 +309,7 @@ export async function recordDrifts(
 export function versionSweepPass(registry: () => KernelRegistry): Pass {
   return definePass({
     name: VERSION_SWEEP,
+    window: "routine",
     async run(db, cursor) {
       const current = registry();
       const kinds = [...current.reconcilers.keys()].sort();
@@ -407,7 +407,7 @@ async function claimForApproval(
     INSERT INTO "ScopeDirty" ("scopeKind", "scopeKey", lane, seq, reason, "claimToken", "claimDeadline", "claimedSeq")
     VALUES (${scope.kind}, ${scope.key}, ${registry.laneOf(scope.kind)}, 1, ${"drift-approved"},
       ${token}::uuid, now() + make_interval(secs => ${CLAIM_LEASE_MS / 1000}), 1)
-    ON CONFLICT ("scopeKind", "scopeKey") DO UPDATE SET "claimToken" = excluded."claimToken",
+    ON CONFLICT ("scopeKind", "scopeKey") DO UPDATE SET routine = false, "claimToken" = excluded."claimToken",
       "claimDeadline" = excluded."claimDeadline", "claimedSeq" = "ScopeDirty".seq
     WHERE "ScopeDirty"."claimToken" IS NULL OR "ScopeDirty"."claimDeadline" <= now()
     RETURNING seq, attempts, conflicts, ${isoText(sql`"updatedAt"`)} AS "updatedAt", ${isoText(sql`"claimDeadline"`)} AS deadline`);
