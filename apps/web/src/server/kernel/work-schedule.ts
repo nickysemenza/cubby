@@ -5,10 +5,9 @@ import {
 
 import { getDatabaseFreshnessNamespace } from "~/server/cf-env";
 import { createAppError } from "~/server/errors/app-error";
+import { setWorkScheduleSnapshot } from "~/server/kernel/work-schedule-context";
 
-import { setWorkScheduleSnapshot } from "./work-schedule-context";
-
-export { readWorkSchedule } from "./work-schedule-context";
+export { readWorkSchedule } from "~/server/kernel/work-schedule-context";
 
 export async function editWorkSchedule(
   input: EditWorkSchedule,
