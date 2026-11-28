@@ -1,5 +1,6 @@
 import type { LedgerPartyId } from "@cubby/schemas/identifiers";
 import { and, asc, eq, inArray } from "drizzle-orm";
+import type { SelectedFields } from "drizzle-orm/pg-core";
 
 import { type Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -32,18 +33,29 @@ export const retainedMailJoin = and(
   eq(orderMail.ledgerPartyId, emailTable.ledgerPartyId),
 );
 
+type RetainedMailFilter = {
+  ledgerPartyIds: readonly LedgerPartyId[];
+  mailboxId?: string;
+  messageId?: string;
+  orderMailIds?: readonly string[];
+};
+
 export async function readRetainedMail(
   db: Database | DrizzleTransaction,
-  input: {
-    ledgerPartyIds: readonly LedgerPartyId[];
-    mailboxId?: string;
-    messageId?: string;
-    orderMailIds?: readonly string[];
-  },
+  input: RetainedMailFilter,
+  lock?: "update" | "share",
+) {
+  return readRetainedMailFields(db, input, retainedMailProjection, lock);
+}
+
+export async function readRetainedMailFields<Fields extends SelectedFields>(
+  db: Database | DrizzleTransaction,
+  input: RetainedMailFilter,
+  fields: Fields,
   lock?: "update" | "share",
 ) {
   const query = unwrapDb(db)
-    .select(retainedMailProjection)
+    .select(fields)
     .from(orderMail)
     .innerJoin(emailTable, retainedMailJoin)
     .where(

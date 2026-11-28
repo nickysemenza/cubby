@@ -23,6 +23,20 @@ export type RequestDbRole = "strong" | "bounded-stale";
 
 const DB_SYSTEM = "postgresql";
 const DB_NAMESPACE = "cubby";
+const RESULT_SIZE_SAMPLE_RATE = 0.01;
+
+/** Estimate bytes for decoded rows without cloning the full result into one string. */
+function sampledJsonBytes(rows: readonly unknown[]): number | undefined {
+  try {
+    let bytes = 2 + Math.max(0, rows.length - 1);
+    for (const row of rows)
+      bytes += Buffer.byteLength(JSON.stringify(row), "utf8");
+    return bytes;
+  } catch {
+    // Custom pg decoders can produce values without a JSON representation.
+    return undefined;
+  }
+}
 
 const extractOperation = (sql: string): string | undefined =>
   /^\s*(\w+)/u.exec(sql)?.[1]?.toUpperCase();
@@ -257,6 +271,13 @@ const traceQuery = (
             "db.response.returned_rows",
             response.rowCount ?? response.rows.length,
           );
+          if (span.isRecording && Math.random() < RESULT_SIZE_SAMPLE_RATE) {
+            // Measure the decoded rows before ORM mapping. Export only their size.
+            span.setAttribute(
+              "cubby.db.response.sampled_json_bytes",
+              sampledJsonBytes(response.rows),
+            );
+          }
           return response;
         } finally {
           finishQuery();

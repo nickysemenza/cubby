@@ -1,5 +1,5 @@
 import type { EmailId } from "@cubby/schemas/identifiers";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { getDb, withTransaction } from "~/server/db/helpers";
@@ -9,7 +9,7 @@ import {
   orderMail,
 } from "~/server/db/schema";
 import { emailMemberClassificationSql } from "~/server/domains/email/repo/email-sql";
-import { hasRetainedEmailImportContent } from "~/server/domains/purchase-import/repo/email-content";
+import { retainedEmailImportContentCondition } from "~/server/domains/purchase-import/repo/email-content";
 import { reconcileDeferredEmailState } from "~/server/domains/purchase-import/repo/gmail/admitted-source";
 import { recordChange } from "~/server/generic/changes/repo/change";
 
@@ -32,15 +32,13 @@ export async function hasRetainedOrderMailContent(
   orderMailId: string,
 ) {
   const [original] = await getDb(db)
-    .select({ content: orderMail.content })
+    .select({ id: orderMail.id })
     .from(orderMail)
-    .where(eq(orderMail.id, orderMailId))
+    .where(
+      and(eq(orderMail.id, orderMailId), retainedEmailImportContentCondition()),
+    )
     .limit(1);
-  return hasRetainedEmailImportContent(
-    getDb(db),
-    orderMailId,
-    original?.content ?? null,
-  );
+  return original !== undefined;
 }
 
 /** A republished original is retained again. */
@@ -63,20 +61,19 @@ export async function hasStoredClassificationForChecksum(
   email: typeof emailTable.$inferSelect,
   checksum: string,
 ): Promise<boolean> {
-  const observations = await getDb(db)
-    .select()
+  const [observation] = await getDb(db)
+    .select({ id: emailClassificationObservation.id })
     .from(emailClassificationObservation)
     .where(
       and(
         eq(emailClassificationObservation.emailId, email.id),
         eq(emailClassificationObservation.checksum, checksum),
+        sql`${emailClassificationObservation.classification} is not distinct from ${email.classification}`,
+        sql`${emailClassificationObservation.stage} is not distinct from ${email.classificationStage}`,
+        sql`${emailClassificationObservation.reason} is not distinct from ${email.classificationReason}`,
+        sql`${emailClassificationObservation.classificationVersion} is not distinct from ${email.classificationVersion}`,
       ),
-    );
-  return observations.some(
-    (observation) =>
-      observation.classification === email.classification &&
-      observation.stage === email.classificationStage &&
-      observation.reason === email.classificationReason &&
-      observation.classificationVersion === email.classificationVersion,
-  );
+    )
+    .limit(1);
+  return observation !== undefined;
 }

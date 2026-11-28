@@ -8,7 +8,7 @@ import {
   isStepRunPurpose,
 } from "@cubby/schemas/run-fields";
 import { runWorkSamples } from "@cubby/schemas/run-work-progress";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
@@ -114,23 +114,27 @@ export async function recordRunProgress(
     const tx = getDb(database);
     // The Run row before the Pass row, the order a Run cancel takes them.
     const [current] = await tx
-      .select()
+      .select({
+        purpose: run.purpose,
+        shortcode: run.shortcode,
+        dispatchEventId: run.dispatchEventId,
+        duplicate: sql<boolean>`coalesce(${run.progressEventIds} ? ${input.eventId}, false)`,
+        stale: sql<boolean>`coalesce(
+          ${run.liveProgress}->>'generation' = ${input.generation}
+          and (${run.liveProgress}->>'sequence')::numeric >= ${input.sequence}, false
+        )`,
+      })
       .from(run)
       .where(eq(run.id, id))
       .for("no key update");
     await assertWorkflowEffect(database);
     if (!current) throw new Error("Progress Run does not exist");
-    const eventIds = current.progressEventIds ?? [];
-    if (eventIds.includes(input.eventId)) return { recorded: false };
+    if (current.duplicate) return { recorded: false };
     const generation =
       current.dispatchEventId ??
       (owner?.runId === id ? `job:${owner.generation}` : null);
     if (generation !== input.generation) return { recorded: false };
-    if (
-      current.liveProgress?.generation === input.generation &&
-      current.liveProgress.sequence >= input.sequence
-    )
-      return { recorded: false };
+    if (current.stale) return { recorded: false };
     const event: RunProgressEvent = runProgressEvent.parse({
       ...input,
       currentItem: input.currentItem ?? null,
@@ -150,10 +154,13 @@ export async function recordRunProgress(
           ...event,
           ...(work && { work: runWorkSamples.parse(work) }),
         },
-        progressHistory: [...(current.progressHistory ?? []), event].slice(
-          -100,
-        ),
-        progressEventIds: [...eventIds, input.eventId],
+        progressHistory: sql`jsonb_path_query_array(
+          coalesce(nullif(${run.progressHistory}, 'null'::jsonb), '[]'::jsonb)
+            || ${JSON.stringify([event])}::jsonb,
+          '$[last - 99 to last]'
+        )`,
+        progressEventIds: sql`coalesce(nullif(${run.progressEventIds}, 'null'::jsonb), '[]'::jsonb)
+          || ${JSON.stringify([input.eventId])}::jsonb`,
         heartbeatAt: now,
       })
       .where(eq(run.id, id));

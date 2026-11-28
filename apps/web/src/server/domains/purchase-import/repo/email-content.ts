@@ -1,5 +1,6 @@
 import { and, eq, isNotNull, or, sql } from "drizzle-orm";
 
+import { hasTextSql } from "~/server/db/computed/text-whitespace";
 import {
   type RepositoryQueryClient as DrizzleClient,
   type RepositoryQueryTransaction as DrizzleTransaction,
@@ -9,9 +10,9 @@ import { orderMail, orderMailAttachment } from "~/server/db/retained-tables";
 /** Apply before pagination so retained shells cannot starve usable evidence. */
 export function retainedEmailImportContentCondition() {
   return sql`(
-    ${orderMail.content}->>'snippet' ~ '[^[:space:]]'
-    or ${orderMail.content}->>'bodyText' ~ '[^[:space:]]'
-    or ${orderMail.content}->>'bodyHtml' ~ '[^[:space:]]'
+    ${hasTextSql(sql`${orderMail.content}->>'snippet'`)}
+    or ${hasTextSql(sql`${orderMail.content}->>'bodyText'`)}
+    or ${hasTextSql(sql`${orderMail.content}->>'bodyHtml'`)}
     or exists (
       select 1 from ${orderMailAttachment}
       where ${orderMailAttachment.orderMailId} = ${orderMail.id}

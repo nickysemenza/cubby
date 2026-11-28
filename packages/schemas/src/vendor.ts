@@ -50,7 +50,6 @@ const vendorOptionsOut = z.array(
   z.object({
     id: vendorShortcode,
     name: z.string(),
-    count: z.number().int(),
   }),
 );
 export type VendorOptionsOut = z.infer<typeof vendorOptionsOut>;

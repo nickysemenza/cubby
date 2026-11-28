@@ -832,7 +832,13 @@ and selected step (`job.<kind>.<step>`) in preference to the span stack,
 including when no native span is recording. Other traced work falls back to its
 nearest non-database span; untraced work omits the attribute. This supplements
 `db.query.text`, `db.query.parameter_count`, binding role and returned-row count for caller-level query
-comparisons without exporting record identifiers or arguments.
+comparisons without exporting record identifiers or arguments. One percent of
+recording promise-query spans also carry `cubby.db.response.sampled_json_bytes`,
+the estimated UTF-8 JSON size of the decoded result rows. Group the sample by
+caller, query and binding role for attribution. Cached and uncached responses
+both contribute to application result sizes. Use Neon transfer metrics for
+origin billing. Streaming queries, callbacks and connections outside the
+traced pool do not contribute to this sample.
 
 Serialization failures also emit `db-transaction` structured logs
 independently of trace sampling. Each aborted attempt records `requestId` when

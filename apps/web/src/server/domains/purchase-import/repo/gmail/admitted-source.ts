@@ -20,7 +20,10 @@ import {
   ledgerParty,
   run,
 } from "~/server/db/schema";
-import { readRetainedMail } from "~/server/domains/mail/repo/retained-mail";
+import {
+  readRetainedMailFields,
+  retainedMailProjection,
+} from "~/server/domains/mail/repo/retained-mail";
 import {
   assertEmailEvidenceScope,
   withEmailEvidenceWrite,
@@ -36,7 +39,11 @@ async function classificationRefreshDisposition(
 ) {
   if (!email.runId) return "refresh";
   const [owner] = await getDb(db)
-    .select()
+    .select({
+      purpose: run.purpose,
+      ledgerPartyId: run.ledgerPartyId,
+      input: run.input,
+    })
     .from(run)
     .where(eq(run.id, email.runId))
     .limit(1);
@@ -54,12 +61,16 @@ async function classificationRefreshDisposition(
       candidate.checksum === email.checksum,
   );
   if (!source) return "historical";
-  const [original] = await readRetainedMail(db, {
-    ledgerPartyIds: [email.ledgerPartyId],
-    mailboxId: email.mailboxId,
-    messageId: email.messageId,
-    orderMailIds: [source.orderMailId],
-  });
+  const [original] = await readRetainedMailFields(
+    db,
+    {
+      ledgerPartyIds: [email.ledgerPartyId],
+      mailboxId: email.mailboxId,
+      messageId: email.messageId,
+      orderMailIds: [source.orderMailId],
+    },
+    { rawChecksum: retainedMailProjection.rawChecksum },
+  );
   return original?.rawChecksum === source.checksum ? "frozen" : "historical";
 }
 
