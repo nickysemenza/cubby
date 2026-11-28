@@ -448,11 +448,13 @@ export function ListPageHeader({
           </span>,
         ]
       : undefined;
-  // On a hub tab the shell's hub row names the page and owns the one H1.
+  // On a hub tab the shell's hub row names the hub; the page keeps its own
+  // title as a visually hidden H1.
   const onHubTab = useLocation({
     select: (location) => hubTabForPath(location.pathname) !== undefined,
   });
   const heading = onHubTab ? undefined : title;
+  const hiddenHeading = onHubTab ? <h1 className="sr-only">{title}</h1> : null;
   const breadcrumb =
     eyebrow != null && !onHubTab ? <span>{eyebrow}</span> : undefined;
   if (chrome === "workbench") {
@@ -472,6 +474,7 @@ export function ListPageHeader({
         data-workbench-band
         className="border-b border-border bg-card px-2 py-2 max-md:sticky max-md:top-[var(--app-chrome-top)] max-md:z-20 md:px-4"
       >
+        {hiddenHeading}
         <PageHeader
           layout="inline"
           title={heading}
@@ -501,21 +504,29 @@ export function ListPageHeader({
   }
   // Keep the old header's spacing below the hub row on desktop.
   if (onHubTab && !actions && !facts)
-    return <div aria-hidden="true" className="h-3 max-md:hidden" />;
+    return (
+      <>
+        {hiddenHeading}
+        <div aria-hidden="true" className="h-3 max-md:hidden" />
+      </>
+    );
   return (
-    <PageHeader
-      layout="inline"
-      title={heading}
-      breadcrumb={breadcrumb}
-      facts={facts}
-      actions={actions}
-      className={cn(
-        "mb-3",
-        gutter && "px-2 pt-2 md:px-4",
-        !mobileTitleVisible && !actions && "max-md:hidden",
-        !mobileTitleVisible &&
-          "max-md:[&_[data-slot=page-header-identity]]:sr-only",
-      )}
-    />
+    <>
+      {hiddenHeading}
+      <PageHeader
+        layout="inline"
+        title={heading}
+        breadcrumb={breadcrumb}
+        facts={facts}
+        actions={actions}
+        className={cn(
+          "mb-3",
+          gutter && "px-2 pt-2 md:px-4",
+          !mobileTitleVisible && !actions && "max-md:hidden",
+          !mobileTitleVisible &&
+            "max-md:[&_[data-slot=page-header-identity]]:sr-only",
+        )}
+      />
+    </>
   );
 }

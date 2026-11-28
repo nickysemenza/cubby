@@ -586,7 +586,8 @@ destinations.
   sidebar already caches.
 - The web sidebar shows one row per hub, current on every path under its
   prefix; search (Cmd+K Go to and the More sheet) still lists every hub page by
-  name. On a hub tab `ListPageHeader` drops its title and eyebrow, and a
+  name. On a hub tab the hub name is plain text, not a heading: `ListPageHeader`
+  keeps the page's title as a visually hidden H1, drops its eyebrow, and a
   workbench's saved-view tabs lead its tools row.
 - A moved path keeps a redirect route that preserves search and hash.
 

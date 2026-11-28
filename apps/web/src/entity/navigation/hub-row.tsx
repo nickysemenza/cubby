@@ -44,11 +44,11 @@ export function HubRow({ immersive }: { immersive: boolean }) {
           : "flex min-w-0 items-stretch gap-4 border-b border-border bg-card px-2 md:px-4 print:hidden"
       }
     >
-      {/* Phones name the hub in the top bar; the heading stays for assistive tech. */}
-      <h1 className="shrink-0 self-center text-xl/7 font-semibold text-foreground-strong max-md:sr-only">
+      {/* Phones name the hub in the top bar. The page's own title stays its
+          H1 (visually hidden), so the hub name is not a second heading. */}
+      <p className="shrink-0 self-center text-xl/7 font-semibold text-foreground-strong max-md:hidden">
         {hub.label}
-        <span className="sr-only">: {tab.label}</span>
-      </h1>
+      </p>
       <RouteTabs
         key={hub.id}
         label={`${hub.label} pages`}
