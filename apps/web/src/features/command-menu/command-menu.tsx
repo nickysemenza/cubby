@@ -403,6 +403,10 @@ export function GlobalCommandMenu({
                 onGoToPage={goToPage}
               />
 
+              {!searchScope && (
+                <MatchingPages search={search} onGoToPage={goToPage} />
+              )}
+
               <DefaultCommandMenu
                 recentPages={recentPages}
                 filteredActions={filteredActions}
@@ -562,6 +566,41 @@ function MatchingQuickActions({
     <>
       {hasResults && <CommandSeparator />}
       <QuickActionItems actions={actions} onGoToPage={onGoToPage} />
+    </>
+  );
+}
+
+/** Pages by name while typing, so hub tabs the sidebar folds stay one search away. */
+function MatchingPages({
+  search,
+  onGoToPage,
+}: {
+  search: string;
+  onGoToPage: GoToPage;
+}) {
+  const needle = search.trim().toLocaleLowerCase();
+  if (!needle) return null;
+  const pages = goToLeaves.filter((leaf) =>
+    [leaf.label, ...(leaf.aliases ?? [])].some((name) =>
+      name.toLocaleLowerCase().includes(needle),
+    ),
+  );
+  if (pages.length === 0) return null;
+  return (
+    <>
+      <CommandSeparator />
+      <CommandGroup heading="Go to">
+        {pages.map((leaf) => (
+          <CommandItem
+            key={leaf.to}
+            value={`page ${leaf.label}`}
+            onSelect={() => onGoToPage(leaf.to)}
+          >
+            <leaf.icon className="size-4" />
+            <span>{leaf.label}</span>
+          </CommandItem>
+        ))}
+      </CommandGroup>
     </>
   );
 }

@@ -108,7 +108,8 @@ const renderIndexRoute = (entity: RoutedEntity, listed: boolean): string => {
 /**
  * A dialog-created entity has no form route: its capture dialog is the list's
  * `?create=true`. This static `/new` keeps a bookmark or share link off the
- * `/$shortcode` detail route (which would read "new" as a record id).
+ * `/$shortcode` detail route (which would read "new" as a record id), and
+ * keeps the link's own search and fragment.
  */
 const renderNewRoute = (entity: RoutedEntity): string => {
   const { basePath } = browserRoutes(entity);
@@ -116,8 +117,8 @@ const renderNewRoute = (entity: RoutedEntity): string => {
     generatedHeader +
     'import { createFileRoute, redirect } from "@tanstack/react-router";\n\n' +
     `export const Route = createFileRoute(${JSON.stringify(`/_authenticated/${basePath}/new`)})({\n` +
-    "  beforeLoad: () => {\n" +
-    `    throw redirect({ to: ${JSON.stringify(`/${basePath}`)}, search: { create: true }, replace: true });\n` +
+    "  beforeLoad: ({ location }) => {\n" +
+    `    throw redirect({ to: ${JSON.stringify(`/${basePath}`)}, search: { ...location.search, create: true }, hash: location.hash.replace(/^#/u, "") || undefined, replace: true });\n` +
     "  },\n" +
     "});\n"
   );

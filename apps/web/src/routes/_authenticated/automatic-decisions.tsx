@@ -8,7 +8,7 @@ export const Route = createFileRoute("/_authenticated/automatic-decisions")({
     record: z.string().optional(),
     family: suggestionFamily.optional(),
   }),
-  beforeLoad: ({ search }) => {
+  beforeLoad: ({ search, location }) => {
     const record = search.record ? parseShortcode(search.record) : null;
     throw redirect({
       to: "/work/suggestions",
@@ -17,6 +17,7 @@ export const Route = createFileRoute("/_authenticated/automatic-decisions")({
         auditFamily: search.family,
         record: record ? `${record.type}:${record.shortcode}` : undefined,
       },
+      hash: location.hash.replace(/^#/u, "") || undefined,
       replace: true,
     });
   },

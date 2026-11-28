@@ -44,6 +44,8 @@ export type NavItem = {
   domain?: WayfindingDomain | null;
   /** Set on a hub's sidebar row and its other pages. */
   hub?: string;
+  /** Other names search matches, such as a hub row's first page (Finance: Expenses). */
+  aliases?: readonly string[];
 };
 export type NavGroup = {
   id: string;
@@ -86,6 +88,7 @@ function hubRow(hub: Hub, domain: WayfindingDomain | null): NavItem {
     icon: first.icon,
     domain,
     hub: hub.id,
+    ...(first.name !== hub.label ? { aliases: [first.name] } : {}),
     ...(first.entity ? { entity: first.entity } : {}),
   };
 }

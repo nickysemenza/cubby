@@ -156,14 +156,17 @@ const COPY_ACTIONS: BulkActionsConfig<QueueTableRow> = {
     }),
   ],
 };
-const buildQueueFilters = (state: TableStateReturn): QueueFilters => {
+const buildQueueFilters = (
+  state: TableStateReturn,
+  specs: readonly FilterSpecCore[],
+): QueueFilters => {
   const {
     pageIndex: _pageIndex,
     pageSize: _pageSize,
     sort: _sort,
     ...filters
   } = workQueueInput.parse(
-    buildFiltersFromManifest(FILTER_SPECS, state.getColumnFilterValues),
+    buildFiltersFromManifest(specs, state.getColumnFilterValues),
   );
   return filters;
 };
@@ -533,10 +536,19 @@ function WorkQueue({
     embedded ? undefined : PREVIEW_OPTIONS,
   );
   const openingSort = workQueueList.defaultSortOf(routeView);
+  // A preset tab owns its column's predicates, include and exclude alike: the
+  // URL cannot reach them (`?familyExclude=research` on Missing facts).
+  const filterSpecs = useMemo(
+    () =>
+      preset
+        ? FILTER_SPECS.filter((spec) => !Object.hasOwn(preset, spec.columnId))
+        : FILTER_SPECS,
+    [preset],
+  );
   const tableState = useTableState({
     initialSort: openingSort.orderBy,
     initialSortDesc: openingSort.direction === "desc",
-    filterSpecs: FILTER_SPECS,
+    filterSpecs,
     urlSync: !embedded,
     readUrlState: !embedded,
     syncPaginationToUrl: false,
@@ -546,12 +558,12 @@ function WorkQueue({
   );
   const queueFilters = useCallback(
     (state: TableStateReturn) => ({
-      ...buildQueueFilters(state),
+      ...buildQueueFilters(state, filterSpecs),
       ...preset,
       ...fixedScope,
       group: workQueueInput.shape.group.safeParse(activeGroup?.key).data,
     }),
-    [activeGroup, preset, fixedScope],
+    [activeGroup, preset, fixedScope, filterSpecs],
   );
   const list = useInfiniteTableList({
     queryOptions: queueQueryPlan,
@@ -780,7 +792,7 @@ function WorkQueue({
   const hasFilters = tableState.columnFilters.length > 0;
   const meta = firstPage?.meta;
   const viewCounts = firstPage?.meta.viewCounts;
-  const view = buildQueueFilters(tableState).view;
+  const view = buildQueueFilters(tableState, filterSpecs).view;
   const setView = (next: WorkQueueView | undefined) => {
     const sort = workQueueList.defaultSortOf(next);
     tableState.setSorting([
@@ -915,7 +927,7 @@ function WorkQueue({
             renderRecords={(reason) => (
               <WorkQueue
                 scope={{
-                  ...buildQueueFilters(tableState),
+                  ...buildQueueFilters(tableState, filterSpecs),
                   ...preset,
                   reason: [reason],
                 }}

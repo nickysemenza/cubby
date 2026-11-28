@@ -78,9 +78,10 @@ function DetailBreadcrumb({
   if (!isBrowserRoutedEntity(entity)) return null;
   const def = entities[entity];
   const domain = wayfinding ? wayfinding.domain : domainForEntity(entity);
-  // A record whose list is a later hub tab leads with a link to the hub.
+  // A record under a hub leads with a link to the hub; when the hub opens on
+  // this list, that link is the list crumb too.
   const hub = hubForRoute(String(def.routes.list));
-  const hubRoot = hub && hub.tabs[0].to !== def.routes.list ? hub : undefined;
+  const listIsHubRoot = hub?.tabs[0].to === def.routes.list;
   const leadingLabel =
     wayfinding?.label ??
     (domain
@@ -91,30 +92,35 @@ function DetailBreadcrumb({
       aria-label="Breadcrumb"
       className="flex flex-wrap items-center gap-x-1 gap-y-1"
     >
-      {hubRoot ? (
-        <>
-          <Link to={hubRoot.tabs[0].to} className="hover:text-foreground">
-            {hubRoot.label}
-          </Link>
-          <Separator />
-        </>
+      {hub ? (
+        <Link
+          to={hub.tabs[0].to}
+          className={cn(
+            "hover:text-foreground",
+            listIsHubRoot && !heroNo
+              ? "text-foreground"
+              : "text-muted-foreground",
+          )}
+        >
+          {hub.label}
+        </Link>
       ) : (
-        leadingLabel && (
-          <>
-            <span>{leadingLabel}</span>
-            <Separator />
-          </>
-        )
+        leadingLabel && <span>{leadingLabel}</span>
       )}
-      <Link
-        to={def.routes.list}
-        className={cn(
-          "hover:text-foreground",
-          heroNo ? "text-muted-foreground" : "text-foreground",
-        )}
-      >
-        {def.pluralLabel}
-      </Link>
+      {!listIsHubRoot && (
+        <>
+          {(hub || leadingLabel) && <Separator />}
+          <Link
+            to={def.routes.list}
+            className={cn(
+              "hover:text-foreground",
+              heroNo ? "text-muted-foreground" : "text-foreground",
+            )}
+          >
+            {def.pluralLabel}
+          </Link>
+        </>
+      )}
       {crumbs.map((crumb) => {
         const parsed = entitySchema.safeParse(crumb.entity);
         return (

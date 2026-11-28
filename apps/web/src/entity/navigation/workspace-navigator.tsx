@@ -31,9 +31,12 @@ const searchableItems: SearchItem[] = sidebarSections.flatMap((section) =>
     .map((item) => ({
       item,
       section: section.label,
-      keywords: actionItems
-        .filter((action) => action.path === item.to)
-        .flatMap((action) => action.keywords ?? []),
+      keywords: [
+        ...(item.aliases ?? []),
+        ...actionItems
+          .filter((action) => action.path === item.to)
+          .flatMap((action) => action.keywords ?? []),
+      ],
     })),
 );
 export function filterWorkspaceDestinations(query: string): SearchItem[] {

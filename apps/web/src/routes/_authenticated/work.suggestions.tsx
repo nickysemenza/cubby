@@ -10,11 +10,13 @@ export const Route = createFileRoute("/_authenticated/work/suggestions")({
   // `family`, `record` (`<kind>:<CODE>`) and `runId` scope the list; column
   // filters ride beside them under their column ids (`useTableState`).
   validateSearch: suggestionsSearchSchema,
-  beforeLoad: ({ search }) => {
+  beforeLoad: ({ search, location }) => {
     if (search.status === "applied_automatically")
       throw redirect({
         to: "/work/suggestions",
         search: { ...search, status: "automatic" },
+        hash: location.hash.replace(/^#/u, "") || undefined,
+        replace: true,
       });
   },
   component: SuggestionsRoute,

@@ -27,6 +27,8 @@ const retiredSearch = z.object({
 export const Route = createFileRoute("/_authenticated/activity")({
   validateSearch: retiredSearch,
   beforeLoad: ({ search, location }) => {
+    // Every destination keeps the link's fragment except Maintenance's own anchor.
+    const hash = location.hash.replace(/^#/u, "") || undefined;
     // An exact Work locator named one value: its record's page explains it.
     // An old filter on one Run: its page shows that Run's kernel work.
     if (search.runId)
@@ -39,22 +41,24 @@ export const Route = createFileRoute("/_authenticated/activity")({
       throw redirect({
         to: "/$shortcode",
         params: { shortcode: search.refresh.entityId },
+        hash,
         replace: true,
       });
     if (search.tab === "maintenance")
       throw redirect({ to: "/settings", hash: "maintenance", replace: true });
     if (search.tab === "improvements")
-      throw redirect({ to: "/work/suggestions", replace: true });
+      throw redirect({ to: "/work/suggestions", hash, replace: true });
     if (search.tab === "history" || search.entityKind || search.channel)
       throw redirect({
         to: "/work/history",
         search: { entityKind: search.entityKind, channel: search.channel },
+        hash,
         replace: true,
       });
     throw redirect({
       to: "/work",
       search: { from: search.from },
-      hash: location.hash,
+      hash,
       replace: true,
     });
   },
