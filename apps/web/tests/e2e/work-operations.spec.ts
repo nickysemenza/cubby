@@ -4,6 +4,7 @@ import { ingredientShortcode } from "@cubby/schemas/identifiers";
 import { workQueueOutSchema } from "@cubby/schemas/work-queue";
 import { z } from "zod";
 
+import { ensureMemberParty } from "./fixtures/core";
 import { entityApi } from "./support/entity-api";
 import { gotoAuthenticatedPage } from "./support/e2e-helpers";
 import { expect, test } from "./support/e2e-test";
@@ -300,6 +301,7 @@ test("a member can move the evening work window and see it after reload", async 
   page,
 }) => {
   await gotoAuthenticatedPage(page, "/background-work");
+  await ensureMemberParty(page, "Synthetic scheduler");
   const edit = page.getByRole("button", { name: "Edit schedule" });
   await edit.click();
   const evening = page.getByLabel("Start time").last();
