@@ -72,6 +72,7 @@ Postgres kernel claims own background execution;
 [ADR 0029](adr/0029-evidence-facts-and-reconcilers.md) the coordination decision. The infrastructure it depends on:
 
 - `cubby-background` carries wake permits. One delivery batch invokes the kernel runner within a bounded time budget, then schedules the next durable deadline. A database or transport failure retries the delivery.
+- Before sending an immediate kernel or device-ring permit, the producer arms an alarm in the household `DB_FRESHNESS` Durable Object. The consumer acknowledges that permit’s token after processing the batch and offering successor deadlines. The alarm resends outstanding permits with bounded backoff and preserves each device-ring flag and delayed deadline. Routine permits recover at a work window.
 - Telemetry has its separate `cubby-telemetry` queue.
 - The 07:00 and 19:00 Pacific work windows admit routine Passes and recover missed routine work. Member requests and time-sensitive deliveries can wake the kernel between windows.
 

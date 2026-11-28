@@ -5,9 +5,10 @@ import {
 import { fromPartial } from "@total-typescript/shoehorn";
 import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { setCfEnv } from "~/server/cf-env";
+import type { DatabaseFreshnessRpc } from "~/server/db/freshness/rpc";
 import { withTransactionDatabase } from "~/server/db/helpers";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { startPass } from "~/server/kernel/api";
@@ -23,6 +24,75 @@ import { clearDeliveredWakes, offerWake, wakeAt } from "./publish";
 describe("single pending future wake", () => {
   const ctx = withTestDb();
   afterEach(() => setCfEnv(undefined));
+
+  it("retains an urgent deadline before enqueue and acknowledges its exact token after consumption", async () => {
+    const sent: BackgroundTaskMessage[] = [];
+    const retained = new Map<
+      string,
+      Parameters<DatabaseFreshnessRpc["armWakeRecovery"]>[0]
+    >();
+    const arm = vi.fn(
+      async (input: Parameters<DatabaseFreshnessRpc["armWakeRecovery"]>[0]) => {
+        retained.set(input.token, input);
+      },
+    );
+    const ack = vi.fn(async (tokens: readonly string[]) => {
+      // Consumer success includes clearing this permit's exact pending marker.
+      const result = await repositoryQueries(ctx.db).execute<{
+        at: string | null;
+      }>(sql`SELECT at::text AS at FROM "KernelWake"`);
+      expect(result.rows[0]?.at).toBeNull();
+      for (const token of tokens) retained.delete(token);
+    });
+    setCfEnv(
+      fromPartial<Env>({
+        BACKGROUND_QUEUE: {
+          sendBatch: async (
+            messages: Iterable<{ body: BackgroundTaskMessage }>,
+          ) => {
+            for (const { body } of messages) {
+              const armed =
+                body.recovery === undefined || retained.has(body.recovery);
+              expect(armed).toBe(true);
+              sent.push(body);
+            }
+          },
+        },
+        DB_FRESHNESS: {
+          getByName: () =>
+            fromPartial({ armWakeRecovery: arm, ackWakeRecovery: ack }),
+        },
+      }),
+    );
+    const at = new Date(Date.now() + 5 * 60_000);
+    await offerWake(ctx.db, at, "synthetic.routine", { routine: true });
+    expect(arm).not.toHaveBeenCalled();
+    expect(sent[0]?.recovery).toBeUndefined();
+    await offerWake(ctx.db, at, "synthetic.member-deadline");
+    const permit = sent.at(-1);
+    if (!permit?.recovery)
+      throw new Error("Urgent permit lost its recovery token");
+    expect(permit.at).toBe(at.toISOString());
+    expect(retained.get(permit.recovery)?.at).toBe(at.toISOString());
+    const acknowledged = vi.fn();
+    const retry = vi.fn();
+    await handleBackgroundQueueBatch(
+      ctx.db,
+      {
+        queue: "cubby-background",
+        messages: [{ body: permit, ack: acknowledged, retry }],
+      },
+      {
+        captureException: (error) => {
+          throw error;
+        },
+      },
+    );
+    expect(ack).toHaveBeenCalledExactlyOnceWith([permit.recovery]);
+    expect(retained.has(permit.recovery)).toBe(false);
+    expect(acknowledged).toHaveBeenCalledTimes(1);
+    expect(retry).not.toHaveBeenCalled();
+  });
 
   it("sends one permit per pending deadline, re-arms on its own delivery and ignores a past one", async () => {
     const sent: BackgroundTaskMessage[] = [];
