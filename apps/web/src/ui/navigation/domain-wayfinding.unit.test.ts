@@ -9,12 +9,12 @@ describe("Field Guide domain wayfinding", () => {
     ["/products/PROD-42", "pantry"],
     ["/labels", "pantry"],
     ["/meals/shopping-list", "plan"],
-    ["/garden-workbench?mode=plan", "garden"],
+    ["/garden?mode=plan", "garden"],
     ["/tools", "house"],
-    ["/plants", "garden"],
+    ["/garden/plants", "garden"],
     ["/emails", "purchases"],
     ["/vendor-accounts", "purchases"],
-    ["/expenses/EXP-42?view=list", "finance"],
+    ["/finance/expenses/EXP-42?view=list", "finance"],
   ])("classifies %s as %s", (path, expected) => {
     expect(domainForRoute(path)).toBe(expected);
   });

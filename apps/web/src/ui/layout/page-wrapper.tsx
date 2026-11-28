@@ -24,7 +24,7 @@ export const PageWrapper = ({
         layout === "contained" &&
           "mx-auto max-w-7xl px-2 pt-3 md:px-4 2xl:max-w-[90rem]",
         layout === "viewport" &&
-          "h-[calc(100dvh-var(--app-chrome-top)-var(--app-chrome-bottom))] overflow-hidden",
+          "h-[calc(100dvh-var(--app-chrome-top)-var(--app-chrome-bottom)-var(--app-hub-row,0px))] overflow-hidden",
         className,
       )}
     >

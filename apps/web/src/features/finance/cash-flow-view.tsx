@@ -369,7 +369,7 @@ export function CashFlowView({
           params: { shortcode: target.id },
         })
       : void navigate({
-          to: "/expenses",
+          to: "/finance/expenses",
           search: { ...target.filter, view: "table" },
         });
 
@@ -537,7 +537,7 @@ export function CashFlowView({
                                   >
                                     {row.ledgerFilter ? (
                                       <Link
-                                        to="/expenses"
+                                        to="/finance/expenses"
                                         search={{
                                           ...row.ledgerFilter,
                                           view: "table",

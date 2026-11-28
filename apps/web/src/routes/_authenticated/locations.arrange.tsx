@@ -45,7 +45,7 @@ function ArrangePage() {
   const navigate = useNavigate({ from: Route.fullPath });
 
   return (
-    <Page variant="list" title="Arrange" eyebrow="Locations" layout="full">
+    <Page variant="list" title="Arrange" layout="full">
       <Suspense fallback={<SimpleLoading text="Loading locations..." />}>
         <ArrangeSurface
           view={view}

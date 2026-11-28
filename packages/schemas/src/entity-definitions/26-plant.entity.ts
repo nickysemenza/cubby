@@ -212,7 +212,7 @@ export const { definition, readSchemas } = defineEntityModel({
     }),
   ],
   names: { singular: "Plant", plural: "Plants" },
-  route: { basePath: "plants" },
+  route: { basePath: "garden/plants" },
   table: "Plant",
   identifiers: { brand: "PlantId", shortcode: "PLANT-" },
   presentation: {
@@ -303,7 +303,7 @@ export const { definition, readSchemas } = defineEntityModel({
       ],
     },
     list: {
-      links: [{ label: "Garden workbench", path: "/garden-workbench" }],
+      links: [{ label: "Garden workbench", path: "/garden" }],
     },
   },
   model: {

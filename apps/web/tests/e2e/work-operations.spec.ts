@@ -58,7 +58,7 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
     (await api.get("recipe", recipeId)).parsedBody;
 
   await page.setViewportSize({ width: 1440, height: 1100 });
-  await gotoAuthenticatedPage(page, "/activity");
+  await gotoAuthenticatedPage(page, "/work");
   await expect(
     page.getByRole("heading", { name: "Needs you", exact: false }),
   ).toBeVisible();
@@ -69,10 +69,14 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
   await expect(
     page.getByRole("heading", { name: "Queue and evaluations" }),
   ).toBeVisible();
-  const more = page.getByRole("navigation", { name: "More work" });
-  await expect(more.getByRole("link", { name: "Suggestions" })).toBeVisible();
-  await expect(more.getByRole("link", { name: "Missing facts" })).toBeVisible();
-  await expect(more.getByRole("link", { name: "All work" })).toBeVisible();
+  const workPages = page.getByRole("navigation", { name: "Work pages" });
+  await expect(
+    workPages.getByRole("link", { name: "Suggestions" }),
+  ).toBeVisible();
+  await expect(
+    workPages.getByRole("link", { name: "Missing facts" }),
+  ).toBeVisible();
+  await expect(workPages.getByRole("link", { name: "Queue" })).toBeVisible();
   await page.screenshot({
     path: testInfo.outputPath("work-desktop.png"),
     fullPage: true,
@@ -80,7 +84,7 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
 
   // Overview counts open the same full population in Records, then the
   // shared pivot narrows it by Type without dropping the Reason predicate.
-  await more.getByRole("link", { name: "All work", exact: true }).click();
+  await workPages.getByRole("link", { name: "Queue" }).click();
   const summary = page
     .locator('[data-detail-section][id^="work-reason-"]')
     .first();
@@ -174,10 +178,10 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
       .getByRole("group", { name: "Work queue layout" })
       .getByRole("button", { name: "Records", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");
-  await gotoAuthenticatedPage(page, "/activity");
+  await gotoAuthenticatedPage(page, "/work");
 
   // Automatic AI work has no Run to stop, so a member stops and resumes it here.
-  await more.getByRole("button", { name: "Stop automatic AI work" }).click();
+  await page.getByRole("button", { name: "Stop automatic AI work" }).click();
   const stopped = page.getByTestId("automatic-work-stopped");
   await expect(stopped).toContainText("waits until you resume");
   await page.screenshot({
@@ -189,12 +193,12 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
   await stopped.getByRole("button", { name: "Resume" }).click();
   await expect(stopped).toBeHidden();
   await expect(
-    more.getByRole("button", { name: "Stop automatic AI work" }),
+    page.getByRole("button", { name: "Stop automatic AI work" }),
   ).toBeVisible();
 
   // Links into the retired views still land on their new owners.
   await page.goto("/activity?tab=history");
-  await expect(page).toHaveURL(/\/history/);
+  await expect(page).toHaveURL(/\/work\/history/);
   await expect(
     page.getByRole("heading", { name: "Run history", exact: true }),
   ).toBeVisible();
@@ -203,7 +207,7 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
   // So do links to the retired Jobs pages and codes.
   for (const retired of ["/jobs", "/jobs/JOB-SYNTH12345", "/JOB-SYNTH12345"]) {
     await page.goto(retired);
-    await expect(page).toHaveURL(/\/activity\?from=jobs/);
+    await expect(page).toHaveURL(/\/work\?from=jobs/);
     await expect(
       page.getByText(
         "Open a record's machinery to inspect its scopes, Asks and Passes.",
@@ -253,7 +257,7 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
   await expect(apply).toBeDisabled();
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await gotoAuthenticatedPage(page, "/activity");
+  await gotoAuthenticatedPage(page, "/work");
   await expect(page.getByTestId("work-health")).toContainText(
     /stuck|Catching up/i,
   );
@@ -266,7 +270,7 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
     path: testInfo.outputPath("work-phone.png"),
     fullPage: true,
   });
-  await gotoAuthenticatedPage(page, "/work-queue?layout=pivot");
+  await gotoAuthenticatedPage(page, "/work/queue?layout=pivot");
   await expect(page.locator("[data-pivot-cell]").first()).toBeVisible();
   expect(
     await page.evaluate(
@@ -286,7 +290,7 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
       () => document.documentElement.scrollWidth <= window.innerWidth,
     ),
   ).toBe(true);
-  await gotoAuthenticatedPage(page, "/history");
+  await gotoAuthenticatedPage(page, "/work/history");
   await expect(
     page.getByRole("heading", { name: "Run history", exact: true }),
   ).toBeVisible();
@@ -300,7 +304,7 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
 test("a member can move the evening work window and see it after reload", async ({
   page,
 }) => {
-  await gotoAuthenticatedPage(page, "/background-work");
+  await gotoAuthenticatedPage(page, "/work/background");
   await ensureMemberParty(page, "Synthetic scheduler");
   const edit = page.getByRole("button", { name: "Edit schedule" });
   await edit.click();

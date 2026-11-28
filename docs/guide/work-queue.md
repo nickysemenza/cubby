@@ -1,6 +1,7 @@
 # One view of the work
 
-Work is the household's operational entry point at `/activity`: the Kernel work
+Work is the household's operational entry point, the Work hub at `/work`. Its
+Overview tab shows the Kernel work
 health verdict and stuck records, followed by Needs you grouped by stage.
 Needs you reads public records with a member-supplied kernel gap. Home, Work,
 sidebar and MCP read that population directly; each item links its record and
@@ -8,21 +9,20 @@ carries the offered actions. A failed read shows raw diagnostics and Retry.
 Waiting never implies failure. A Run's scopes, asks and passes appear on that
 Run; record machinery holds the complete execution and evidence details.
 
-Work's "More work" row opens the Agent backlog first (`Agent backlog · N`,
-the `executor: agent` view of `/work-queue`, newest first). It is a quiet link:
-it never counts toward the sidebar badge or Home, and members keep every action
-on its items. Footer links open Suggestions, Missing facts (the research view of `/work-queue`),
-All work (`/work-queue` with its executor, family, owner and reason facets) and
-History (`/history`: Run outcomes and recorded changes). Maintenance lives at Settings
-→ Maintenance. Stuck kernel records appear on Work, and a Run's scopes, asks and passes appear
-on that Run.
+The hub's other tabs are Background (`/work/background`), Queue (`/work/queue`
+with its executor, family, owner and reason facets), Agent backlog
+(`/work/agent-backlog`, the `executor: agent` view, newest first), Missing facts
+(`/work/missing-facts`, the research view), Suggestions (`/work/suggestions`)
+and History (`/work/history`: Run outcomes and recorded changes). The Agent
+backlog never counts toward the sidebar badge or Home, and members keep every
+action on its items. Maintenance lives at Settings → Maintenance.
 Old `/activity?tab=…` links redirect to those owners; a `refresh=` locator opens the
 value's record and a `runId=` filter opens that Run. Old `/jobs` links and `JOB-` codes
 open Work, or the Run when the link named one. List
 counts, detail and inspector suggestion review stay in place.
 These views do not persist lanes, assignments or another work ledger. A record
 can appear in more than one view when it has different actionable work.
-The filtered browser `/work-queue` list discloses incomplete Project, diagnostic
+The filtered browser `/work/queue` list discloses incomplete Project, diagnostic
 and quality inputs. Those records contribute completeness metadata rather than
 guessed gaps or actionable rows. Candidate filters, routing and planned-Purchase
 deferral apply before counts and paging. Counts cover known work while any
@@ -297,7 +297,7 @@ Work's Needs you reads public records with a member-supplied kernel gap, grouped
 by stage, with affected-record navigation and the offered action. Automatic
 recovery and ordinary waits stay in each record's machinery; stopped work
 appears under Kernel work ([execution](../jobs.md#wakes-and-progress)).
-All Work queue executor views remain available at `/work-queue`.
+All Work queue executor views remain available at `/work/queue`.
 History opens retained Runs and audit changes; it is not a second completed-task
 ledger. Settings → Maintenance holds the nightly pass and one-off repairs.
 Recipe re-parsing previews a bounded

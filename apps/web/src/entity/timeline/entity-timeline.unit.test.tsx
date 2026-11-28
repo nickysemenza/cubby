@@ -185,7 +185,7 @@ describe("EntityTimeline", () => {
     expect(screen.getByText("1 planned movement is omitted.")).toBeVisible();
     expect(screen.getByRole("link", { name: "Bench vise" })).toHaveAttribute(
       "href",
-      "/expenses/EXP-2222",
+      "/finance/expenses/EXP-2222",
     );
     expect(screen.queryByRole("button", { name: "Lifecycles" })).toBeNull();
   });
@@ -209,7 +209,7 @@ describe("EntityTimeline", () => {
     expect(screen.getByText("Inferred")).toBeVisible();
     expect(
       screen.getByRole("link", { name: "Recommended transplant · Tomato" }),
-    ).toHaveAttribute("href", "/plantings/PLT-2222");
+    ).toHaveAttribute("href", "/garden/plantings/PLT-2222");
     expect(screen.getByText("Unlinked recommendation").closest("a")).toBeNull();
   });
 

@@ -42,7 +42,10 @@ test("Changes by Cubby lists a reconciled field and its provenance", async ({
         .where(eq(productTable.id, itemId))
     )[0]?.categoryId,
   ).toBe(await resolveOrThrow(db, "productCategory", category.id));
-  await gotoAuthenticatedPage(page, `/automatic-decisions?record=${item.id}`);
+  await gotoAuthenticatedPage(
+    page,
+    `/work/suggestions?status=automatic&record=product:${item.id}`,
+  );
   const feed = page.getByRole("list", {
     name: "Activity",
     exact: true,
@@ -88,7 +91,7 @@ test("Changes by Cubby lists a reconciled field and its provenance", async ({
   });
   await gotoAuthenticatedPage(
     page,
-    `/automatic-decisions?record=${rejected.id}`,
+    `/work/suggestions?status=automatic&record=product:${rejected.id}`,
   );
   await feed
     .getByRole("button", { name: "Wrong, clear it", exact: true })
@@ -157,7 +160,7 @@ test("new proposal families require explicit review and preserve merge confirmat
     actionable: true,
     conflict: true,
   });
-  await gotoAuthenticatedPage(page, "/suggestions");
+  await gotoAuthenticatedPage(page, "/work/suggestions");
   const table = page.getByRole("table", { name: "Suggestions", exact: true });
   const conflictRow = table
     .getByRole("row")
@@ -167,7 +170,7 @@ test("new proposal families require explicit review and preserve merge confirmat
   ).toHaveCount(0);
   await gotoAuthenticatedPage(
     page,
-    `/suggestions?family=product_pair&record=product:${second.id}`,
+    `/work/suggestions?family=product_pair&record=product:${second.id}`,
   );
   await page.getByRole("button", { name: "Review merge", exact: true }).click();
   const dialog = page.getByRole("dialog");

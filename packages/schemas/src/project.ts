@@ -358,7 +358,7 @@ export const expenseFilterFields = {
   orderIdPresenceFilter: presenceFilter,
   /**
    * Exact match on the vendor's own order id — the "show me the rest of this
-   * order" scope behind `/expenses?order=…`.
+   * order" scope behind `/finance/expenses?order=…`.
    *
    * Exact (`eqAny`) for the same reason `vendor` is: an order id is an
    * identifier, not a search term, and a substring match would let

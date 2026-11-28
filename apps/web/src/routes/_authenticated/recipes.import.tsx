@@ -22,7 +22,7 @@ function ImportPage() {
   const { from } = Route.useSearch();
 
   return (
-    <Page variant="list" title="Import recipes" eyebrow="Recipes">
+    <Page variant="list" title="Import recipes">
       <CookbookImport loadCookbookId={from} />
     </Page>
   );

@@ -140,7 +140,7 @@ export function ProductCategoryConnections({ id }: { id: CategoryRow["id"] }) {
                   return (
                     <Link
                       className="underline underline-offset-4"
-                      to="/expenses"
+                      to="/finance/expenses"
                       search={{
                         productCategory: id,
                         includeSubProductCategories: "true",
@@ -212,7 +212,7 @@ export function ContributingCategories({
           limit.{" "}
           <Link
             className="underline underline-offset-4"
-            to="/expenses"
+            to="/finance/expenses"
             search={{ ...bucket.filter, view: "table" }}
           >
             Open this spending category in the Ledger.
@@ -252,7 +252,7 @@ export function ContributingCategories({
                 return (
                   <Link
                     className="underline underline-offset-4"
-                    to="/expenses"
+                    to="/finance/expenses"
                     search={{ ...bucket.filter, ...row.filter, view: "table" }}
                   >
                     {formatCurrency(current?.net ?? 0)}

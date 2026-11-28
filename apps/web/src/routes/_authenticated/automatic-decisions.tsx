@@ -11,7 +11,7 @@ export const Route = createFileRoute("/_authenticated/automatic-decisions")({
   beforeLoad: ({ search }) => {
     const record = search.record ? parseShortcode(search.record) : null;
     throw redirect({
-      to: "/suggestions",
+      to: "/work/suggestions",
       search: {
         status: "automatic",
         auditFamily: search.family,

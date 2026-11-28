@@ -21,7 +21,7 @@ export const { definition, readSchemas } = defineEntityModel({
   key: "planting",
   names: { singular: "Planting", plural: "Plantings" },
   route: {
-    basePath: "plantings",
+    basePath: "garden/plantings",
   },
   table: "Planting",
   identifiers: { brand: "PlantingId", shortcode: "PLT-" },
@@ -150,7 +150,7 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         "timeline",
       ],
-      links: [{ label: "Garden workbench", path: "/garden-workbench" }],
+      links: [{ label: "Garden workbench", path: "/garden" }],
       timeline: {
         fields: [
           "season.start",

@@ -310,7 +310,7 @@ describe("renderIcs planting events (garden feed)", () => {
     expect(lines).toContain(
       "DESCRIPTION:Location: Raised bed 2\\nPlanned window: Late spring",
     );
-    expect(lines).toContain(`URL:${ORIGIN}/plantings/PLT-3B2C`);
+    expect(lines).toContain(`URL:${ORIGIN}/garden/plantings/PLT-3B2C`);
   });
 
   it("gives each milestone of the same planting its own UID", () => {

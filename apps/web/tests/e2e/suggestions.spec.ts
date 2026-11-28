@@ -106,7 +106,10 @@ test("reviews a field suggestion for a named record", async ({
   await expect(
     page.getByText("Category", { exact: true }).first(),
   ).toBeVisible();
-  await gotoAuthenticatedPage(page, `/suggestions?record=product:${item.id}`);
+  await gotoAuthenticatedPage(
+    page,
+    `/work/suggestions?record=product:${item.id}`,
+  );
   const rows = suggestionsTable(page).getByRole("row");
   const field = rows
     .filter({ hasText: "Field" })

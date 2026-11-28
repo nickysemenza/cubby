@@ -186,13 +186,13 @@ export const renderBrowserRouteArtifacts = (
         entity.route !== null && entity.descriptor.browserRoutes !== false,
     )
     .flatMap((entity) => {
-      const { basePath, detailParam } = browserRoutes(entity);
+      const { stem, detailParam } = browserRoutes(entity);
       return [
         ...(entity.route.list === null
           ? []
           : [
               {
-                relativePath: `${directory}/${basePath}.index.tsx`,
+                relativePath: `${directory}/${stem}.index.tsx`,
                 source: rawSource(
                   renderIndexRoute(entity, listed.has(entity.key)),
                 ),
@@ -202,14 +202,14 @@ export const renderBrowserRouteArtifacts = (
           ? []
           : [
               {
-                relativePath: `${directory}/${basePath}.$${detailParam}.tsx`,
+                relativePath: `${directory}/${stem}.$${detailParam}.tsx`,
                 source: rawSource(renderDetailRoute(entity)),
               },
             ]),
         ...(entity.route.create === "dialog"
           ? [
               {
-                relativePath: `${directory}/${basePath}.new.tsx`,
+                relativePath: `${directory}/${stem}.new.tsx`,
                 source: rawSource(renderNewRoute(entity)),
               },
             ]

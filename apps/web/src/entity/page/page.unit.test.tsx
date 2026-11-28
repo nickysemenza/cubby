@@ -49,7 +49,7 @@ describe("Page bare variant", () => {
 
     const viewport = screen.getByText("Pantry workspace").parentElement;
     expect(viewport).toHaveClass(
-      "h-[calc(100dvh-var(--app-chrome-top)-var(--app-chrome-bottom))]",
+      "h-[calc(100dvh-var(--app-chrome-top)-var(--app-chrome-bottom)-var(--app-hub-row,0px))]",
       "overflow-hidden",
     );
     expect(viewport?.className).not.toContain("-mx-");

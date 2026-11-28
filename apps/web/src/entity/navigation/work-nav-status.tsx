@@ -61,6 +61,30 @@ export function WorkNavStatus() {
   );
 }
 
+/**
+ * One part of the same signal on a Work tab: Overview carries the needs-you
+ * count, Background the stuck glyph. Same cached reads, no extra request.
+ */
+export function WorkTabStatus({ part }: { part: "needsYou" | "stuck" }) {
+  const { needsYou, stuck } = useWorkNavStatus();
+  if (part === "needsYou") {
+    if (!needsYou) return null;
+    return (
+      <span className="font-mono text-xs font-normal text-muted-foreground tabular-nums">
+        <span aria-hidden="true">{formatCount(needsYou)}</span>
+        <span className="sr-only">, {formatCount(needsYou)} need you</span>
+      </span>
+    );
+  }
+  if (!stuck) return null;
+  return (
+    <>
+      <WarningIcon aria-hidden className="size-3.5 shrink-0 text-warning-ink" />
+      <span className="sr-only">, background work stuck</span>
+    </>
+  );
+}
+
 /** The collapsed rail's form of the same signal, labelled for its icon-only link. */
 export function WorkNavDot() {
   const { needsYou, stuck, behind } = useWorkNavStatus();

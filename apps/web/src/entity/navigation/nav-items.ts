@@ -1,26 +1,18 @@
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import type { WayfindingDomain } from "@cubby/schemas/entity-summary";
 import { SIDEBAR_SECTIONS } from "@cubby/schemas/sidebar-manifest";
-import { ArrowsLeftRightIcon } from "@phosphor-icons/react/dist/csr/ArrowsLeftRight";
-import { BookOpenTextIcon } from "@phosphor-icons/react/dist/csr/BookOpenText";
 import { CalendarBlankIcon } from "@phosphor-icons/react/dist/csr/CalendarBlank";
-import { ChartLineIcon } from "@phosphor-icons/react/dist/csr/ChartLine";
 import { ChefHatIcon } from "@phosphor-icons/react/dist/csr/ChefHat";
 import { CreditCardIcon } from "@phosphor-icons/react/dist/csr/CreditCard";
-import { CubeFocusIcon } from "@phosphor-icons/react/dist/csr/CubeFocus";
 import { DatabaseIcon } from "@phosphor-icons/react/dist/csr/Database";
 import { FileTextIcon } from "@phosphor-icons/react/dist/csr/FileText";
 import { GearIcon } from "@phosphor-icons/react/dist/csr/Gear";
 import { LayoutIcon } from "@phosphor-icons/react/dist/csr/Layout";
-import { LightbulbIcon } from "@phosphor-icons/react/dist/csr/Lightbulb";
-import { ListChecksIcon } from "@phosphor-icons/react/dist/csr/ListChecks";
 import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
 import { NetworkIcon } from "@phosphor-icons/react/dist/csr/Network";
 import { PlantIcon } from "@phosphor-icons/react/dist/csr/Plant";
-import { PulseIcon } from "@phosphor-icons/react/dist/csr/Pulse";
 import { QrCodeIcon } from "@phosphor-icons/react/dist/csr/QrCode";
 import { ShoppingBagIcon } from "@phosphor-icons/react/dist/csr/ShoppingBag";
-import { ShoppingCartIcon } from "@phosphor-icons/react/dist/csr/ShoppingCart";
 import { SparkleIcon } from "@phosphor-icons/react/dist/csr/Sparkle";
 import { SunHorizonIcon } from "@phosphor-icons/react/dist/csr/SunHorizon";
 import { WarehouseIcon } from "@phosphor-icons/react/dist/csr/Warehouse";
@@ -30,6 +22,12 @@ import { type LinkProps, useLocation } from "@tanstack/react-router";
 import { uniq } from "es-toolkit";
 
 import { entities } from "~/entity/entities";
+import {
+  HUBS,
+  type Hub,
+  hubForPath,
+  hubForRoute,
+} from "~/entity/navigation/hubs";
 
 import {
   domainForEntity,
@@ -44,6 +42,8 @@ export type NavItem = {
   label: string;
   icon: Icon;
   domain?: WayfindingDomain | null;
+  /** Set on a hub's sidebar row and its other pages. */
+  hub?: string;
 };
 export type NavGroup = {
   id: string;
@@ -55,30 +55,16 @@ export type NavGroup = {
   to?: LinkProps["to"];
 };
 
-const routeIcons = {
-  "/": SunHorizonIcon,
-  "/activity": PulseIcon,
-  "/work-queue": ListChecksIcon,
-  "/calendar": CalendarBlankIcon,
-  "/meals/suggestions": SparkleIcon,
-  "/meals/shopping-list": ShoppingCartIcon,
-  "/ingredients/workbench": ListChecksIcon,
-  "/ingredients/equivalences": ArrowsLeftRightIcon,
-  "/recipes/compare": LayoutIcon,
-  "/recipes/import": BookOpenTextIcon,
-  "/pantry-view": CubeFocusIcon,
-  "/inventory/triage": ListChecksIcon,
-  "/locations/arrange": WarehouseIcon,
-  "/labels": QrCodeIcon,
-  "/garden-workbench": PlantIcon,
-  "/tools": WrenchIcon,
-  "/cash-flow": ChartLineIcon,
-  "/household-contribution": ArrowsLeftRightIcon,
-  "/suggestions": LightbulbIcon,
-  "/entities": NetworkIcon,
-  "/graph": NetworkIcon,
-  "/ai": SparkleIcon,
-};
+/** Glyphs for specialist routes outside any hub; entities bring their own. */
+const routeIcons = new Map<string, Icon>([
+  ["/", SunHorizonIcon],
+  ["/calendar", CalendarBlankIcon],
+  ["/labels", QrCodeIcon],
+  ["/tools", WrenchIcon],
+  ["/entities", NetworkIcon],
+  ["/graph", NetworkIcon],
+  ["/ai", SparkleIcon],
+]);
 const sectionIcons = {
   top: SunHorizonIcon,
   plan: CalendarBlankIcon,
@@ -92,25 +78,56 @@ const sectionIcons = {
   dev: WrenchIcon,
 };
 
-/** Web adds glyph components; ordering, labels, membership and defaults stay shared. */
-export const sidebarSections: NavGroup[] = SIDEBAR_SECTIONS.map((section) => ({
-  id: section.id,
-  label: section.label,
-  domain: section.domain,
-  defaultFolded: section.defaultFolded,
-  icon: sectionIcons[section.id],
-  children: section.destinations.map((destination): NavItem => ({
-    to: destination.route,
-    label: destination.label,
+function hubRow(hub: Hub, domain: WayfindingDomain | null): NavItem {
+  const [first] = hub.tabs;
+  return {
+    to: first.to,
+    label: hub.label,
+    icon: first.icon,
+    domain,
+    hub: hub.id,
+    ...(first.entity ? { entity: first.entity } : {}),
+  };
+}
+
+/**
+ * Web adds glyph components and collapses each hub's destinations into one row
+ * at its first member's position, even across sections; ordering, labels, membership and defaults
+ * stay shared with native, which keeps every destination.
+ */
+const seenHubs = new Set<string>();
+export const sidebarSections: NavGroup[] = SIDEBAR_SECTIONS.map((section) => {
+  const children: NavItem[] = [];
+  for (const destination of section.destinations) {
+    const hub = hubForRoute(destination.route);
+    if (hub) {
+      if (!seenHubs.has(hub.id)) children.push(hubRow(hub, section.domain));
+      seenHubs.add(hub.id);
+      continue;
+    }
+    children.push({
+      to: destination.route,
+      label: destination.label,
+      domain: section.domain,
+      ...("entity" in destination
+        ? {
+            entity: destination.entity,
+            icon: entities[destination.entity].phosphorIcon,
+          }
+        : {
+            icon: routeIcons.get(destination.route) ?? LayoutIcon,
+          }),
+    });
+  }
+  return {
+    id: section.id,
+    label: section.label,
     domain: section.domain,
-    ...("entity" in destination
-      ? {
-          entity: destination.entity,
-          icon: entities[destination.entity].phosphorIcon,
-        }
-      : { icon: routeIcons[destination.route] }),
-  })),
-}));
+    defaultFolded: section.defaultFolded,
+    icon: sectionIcons[section.id],
+    children,
+  };
+});
 export const navGroups = sidebarSections.filter(
   (section) => section.id !== "top",
 );
@@ -123,8 +140,24 @@ export const settingsNavItem: NavItem = {
   label: "Settings",
   icon: GearIcon,
 };
+/** Hub pages beyond each hub's first tab, so search still finds every page. */
+export const hubPageLeaves: NavItem[] = HUBS.flatMap((hub) => {
+  const domain =
+    sidebarSections.find((section) =>
+      section.children.some((item) => item.hub === hub.id),
+    )?.domain ?? null;
+  return hub.tabs.slice(1).map((tab): NavItem => ({
+    to: tab.to,
+    label: tab.name,
+    icon: tab.icon,
+    domain,
+    hub: hub.id,
+    ...(tab.entity ? { entity: tab.entity } : {}),
+  }));
+});
 export const completeNavLeaves = [
   ...sidebarSections.flatMap((section) => section.children),
+  ...hubPageLeaves,
   settingsNavItem,
 ];
 export function navIconClass(node: NavItem | NavGroup): string {
@@ -167,8 +200,13 @@ export const publicNavItems: NavItem[] = [
 export function getEntityNavGroup(
   entity: BrowserRoutedEntity,
 ): NavGroup | undefined {
+  const hub = HUBS.find((entry) =>
+    entry.tabs.some((tab) => tab.entity === entity),
+  );
   return sidebarSections.find((section) =>
-    section.children.some((item) => item.entity === entity),
+    section.children.some(
+      (item) => item.entity === entity || (hub && item.hub === hub.id),
+    ),
   );
 }
 /** Every reachable nav target, deduped — the universe active matching resolves over. */
@@ -179,12 +217,15 @@ const allTargets: string[] = uniq(
 );
 
 /**
- * The active target is the longest *segment* prefix of the pathname. The
+ * A path a hub owns activates the hub's row, whichever tab or record it shows.
+ * Otherwise the active target is the longest *segment* prefix of the pathname. The
  * `to === path || path.startsWith(`${to}/`)` test makes `/` exact for free
  * (`"/" + "/"` never prefixes a subpath), so no per-leaf match logic is needed.
  * Returns the matching `to`; consumers compare their own `to` against it.
  */
 export function findActiveTo(pathname: string): string | undefined {
+  const hub = hubForPath(pathname);
+  if (hub) return String(hub.tabs[0].to);
   let best: string | undefined;
   for (const to of allTargets) {
     if (

@@ -75,7 +75,7 @@ point of the cash-flow page.
 
 ## Cash flow
 
-`/cash-flow` (Finance) and MCP `finance_read.projection` project household-local
+`/finance/cash-flow` (Finance) and MCP `finance_read.projection` project household-local
 months over a 6-, 12-, or 24-month horizon. Inputs live in URL state; there are
 no stored presets because the view manifest declares only entity list views.
 

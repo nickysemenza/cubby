@@ -6,18 +6,28 @@ import { useEffect } from "react";
 import { postNativeWorkspaceMessage } from "./native-workspace/bridge";
 export type { NativeWorkspaceMessage } from "./native-workspace/contract";
 
+import { generatedBrowserRoutes } from "~/entity/generated/entity-routes.gen";
 import { exactRippleTags } from "~/integrations/tanstack-query/cache-tags";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
+
+/** A record page: the bare `/$shortcode` or the code under its entity's full
+ * declared base path (`/garden/plantings/PLT-…`). */
+function recordShortcode(pathname: string) {
+  const parts = pathname.split("/").filter(Boolean);
+  const parsed = parseShortcode(parts.at(-1) ?? "");
+  if (!parsed) return null;
+  if (parts.length === 1) return parsed;
+  const route = generatedBrowserRoutes[parsed.type];
+  return route && parts.slice(0, -1).join("/") === route.basePath
+    ? parsed
+    : null;
+}
 
 export function isNativeRunEvidence(
   pathname: string,
   mode: "run-evidence" | "connections" | undefined,
 ) {
-  if (mode !== "run-evidence") return false;
-  const parts = pathname.split("/").filter(Boolean);
-  if (parts.length !== 1 && !(parts.length === 2 && parts[0] === "runs"))
-    return false;
-  return parseShortcode(parts.at(-1) ?? "")?.type === "run";
+  return mode === "run-evidence" && recordShortcode(pathname)?.type === "run";
 }
 
 export function isNativeConnections(
@@ -36,8 +46,7 @@ function recordDestination(url: URL) {
   ) {
     return { entity: "usda-food", id: parts[1] ?? "" };
   }
-  if (parts.length !== 1 && parts.length !== 2) return null;
-  const parsed = parseShortcode(parts.at(-1) ?? "");
+  const parsed = recordShortcode(url.pathname);
   return parsed ? { entity: parsed.type, id: parsed.shortcode } : null;
 }
 

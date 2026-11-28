@@ -34,21 +34,30 @@ interface BrowserRouteSet {
   new?: string;
 }
 
+/**
+ * The route module filename stem for a base path. TanStack's flat file
+ * convention joins URL segments with `.`, so `garden/plantings` emits
+ * `garden.plantings.index.tsx` beside the hand-written routes, not a
+ * subdirectory outside the generate task's cached output glob.
+ */
+const routeFileStem = (basePath: string): string =>
+  basePath.replaceAll("/", ".");
+
 export const browserRoutes = (entity: CompiledEntity) => {
   const basePath = entity.route?.basePath ?? browserBasePath(entity.key);
   const detailParam = entity.route?.detailParam ?? "shortcode";
   const detail = `/${basePath}/$${detailParam}`;
   const list = `/${basePath}`;
-  // `routes.new` exists exactly when a hand-written `<basePath>.new.tsx`
+  // `routes.new` exists exactly when a hand-written `<stem>.new.tsx`
   // does; a dialog-created entity deep-links through `?create=true`, and its
-  // generated `<basePath>.new.tsx` only redirects there.
+  // generated `<stem>.new.tsx` only redirects there.
   const routes: BrowserRouteSet = {
     detail,
     list,
   };
   if (entity.route?.create !== undefined) routes.create = entity.route.create;
   if (entity.route?.create === "page") routes.new = `/${basePath}/new`;
-  return { basePath, detailParam, routes };
+  return { basePath, stem: routeFileStem(basePath), detailParam, routes };
 };
 
 const routeDirectory = "apps/web/src/routes/_authenticated";
@@ -70,16 +79,16 @@ const handWrittenBrowserRouteFiles = (
   entities: readonly CompiledEntity[],
 ): readonly string[] =>
   routedEntities(entities).flatMap((entity) => {
-    const { basePath, detailParam } = browserRoutes(entity);
+    const { stem, detailParam } = browserRoutes(entity);
     return [
       ...(entity.route.list === null
-        ? [`${routeDirectory}/${basePath}.index.tsx`]
+        ? [`${routeDirectory}/${stem}.index.tsx`]
         : []),
       ...(entity.route.detail === null
-        ? [`${routeDirectory}/${basePath}.$${detailParam}.tsx`]
+        ? [`${routeDirectory}/${stem}.$${detailParam}.tsx`]
         : []),
       ...(entity.route.create === "page"
-        ? [`${routeDirectory}/${basePath}.new.tsx`]
+        ? [`${routeDirectory}/${stem}.new.tsx`]
         : []),
     ];
   });

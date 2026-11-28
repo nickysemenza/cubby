@@ -29,7 +29,7 @@ export function inheritanceContract() {
       .first();
     await gotoAuthenticatedPage(
       page,
-      `/expenses/${fixture.expense.id}`,
+      `/finance/expenses/${fixture.expense.id}`,
       page.getByRole("region", { name: "Facts", exact: true }),
     );
     await showAllFacts(page);

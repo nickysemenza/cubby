@@ -4,7 +4,7 @@ import { createFileRoute, redirect } from "@tanstack/react-router";
 export const Route = createFileRoute("/_authenticated/jobs/$shortcode")({
   beforeLoad: () => {
     throw redirect({
-      to: "/activity",
+      to: "/work",
       search: { from: "jobs" },
       replace: true,
     });

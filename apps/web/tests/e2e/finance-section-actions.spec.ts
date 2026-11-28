@@ -41,7 +41,7 @@ test.describe("split and attach, with the server's rules", () => {
 
     await gotoDetailActions(
       page,
-      `/expenses/${source.shortcode}`,
+      `/finance/expenses/${source.shortcode}`,
       page.getByRole("button", { name: "Split..." }),
     );
     await page.getByRole("button", { name: "Split..." }).click();

@@ -240,7 +240,7 @@ describe("EditableCalendarItem", () => {
     ).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "Open full record" }),
-    ).toHaveAttribute("href", `/plantings/${planting.id}`);
+    ).toHaveAttribute("href", `/garden/plantings/${planting.id}`);
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
   });
 
@@ -258,7 +258,7 @@ describe("EditableCalendarItem", () => {
     ).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "Open full record" }),
-    ).toHaveAttribute("href", `/expenses/${expense.id}`);
+    ).toHaveAttribute("href", `/finance/expenses/${expense.id}`);
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
   });
 });

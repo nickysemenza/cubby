@@ -116,7 +116,7 @@ export function SidebarRailLeaf({
           className={cn("size-3.5", navIconClass(item))}
           weight={active ? "bold" : "regular"}
         />
-        {item.to === "/activity" && <WorkNavDot />}
+        {item.to === "/work" && <WorkNavDot />}
       </TooltipTrigger>
       <TooltipContent side="right" role="tooltip">
         {item.label}

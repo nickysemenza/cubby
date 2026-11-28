@@ -3,6 +3,7 @@ import type { LinkProps } from "@tanstack/react-router";
 
 import { entities } from "~/entity/entities";
 
+import { hubTabForPath, owningHubTab } from "./hubs";
 import { completeNavLeaves, findActiveTo } from "./nav-items";
 
 type MobileTabId = "today" | "inventory" | "search" | "more";
@@ -15,14 +16,9 @@ export interface MobileRouteDescriptor {
   presentation: MobilePresentation;
 }
 
-const INVENTORY_PREFIXES = [
-  "/inventory",
-  "/products",
-  "/locations",
-  "/pantry-view",
-] as const;
+const INVENTORY_PREFIXES = ["/inventory", "/products", "/locations"] as const;
 
-const IMMERSIVE_PREFIXES = ["/pantry-view"] as const;
+const IMMERSIVE_PREFIXES = ["/inventory/pantry-view"] as const;
 
 function segmentMatches(pathname: string, prefix: string) {
   return pathname === prefix || pathname.startsWith(`${prefix}/`);
@@ -36,6 +32,11 @@ function titleFromPath(pathname: string) {
 
 function labelForPath(pathname: string) {
   if (segmentMatches(pathname, "/account")) return "Account";
+  // A hub's tabs share its name; its records name their owning tab.
+  const hubTab = hubTabForPath(pathname);
+  if (hubTab) return hubTab.hub.label;
+  const owner = owningHubTab(pathname);
+  if (owner) return owner.name;
   const activeTo = findActiveTo(pathname);
   const item = completeNavLeaves.find((entry) => entry.to === activeTo);
   return item?.entity
@@ -46,6 +47,9 @@ function labelForPath(pathname: string) {
 function parentForPath(pathname: string): LinkProps["to"] | null {
   if (pathname === "/") return null;
   if (segmentMatches(pathname, "/account")) return "/settings";
+  if (hubTabForPath(pathname)) return "/";
+  const owner = owningHubTab(pathname);
+  if (owner) return owner.to;
 
   const activeTo = findActiveTo(pathname);
   const activeItem = completeNavLeaves.find((item) => item.to === activeTo);

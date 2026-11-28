@@ -14,6 +14,8 @@ import {
 } from "react";
 import { z } from "zod";
 
+import { HubRow } from "~/entity/navigation/hub-row";
+import { hubTabForPath } from "~/entity/navigation/hubs";
 import { NavigationCountBadge } from "~/entity/navigation/navigation-count-badge";
 import { QuickActionsMenu } from "~/entity/navigation/quick-actions-menu";
 import { WorkNavStatus } from "~/entity/navigation/work-nav-status";
@@ -92,6 +94,7 @@ export function AuthenticatedAppShell({
   const pathname = useLocation({ select: (location) => location.pathname });
   const routeDescriptor = resolveMobileRoute(pathname);
   const viewportSurface = routeDescriptor.presentation === "immersive";
+  const onHubTab = hubTabForPath(pathname) !== undefined;
   const keyboardOpen = useVirtualKeyboard();
   const hydrated = useHydrated();
   useDatabaseChanges();
@@ -104,6 +107,8 @@ export function AuthenticatedAppShell({
       className={cn(
         "min-h-dvh bg-card [--app-chrome-bottom:calc(3.5rem+1px+env(safe-area-inset-bottom))] [--app-chrome-top:calc(3rem+1px+env(safe-area-inset-top))] md:flex md:[--app-chrome-bottom:0rem] md:[--app-chrome-top:0rem]",
         keyboardOpen && "[--app-chrome-bottom:0rem]",
+        // Viewport pages subtract the desktop hub row; phones hide it there.
+        onHubTab && "md:[--app-hub-row:calc(2.25rem+1px)]",
       )}
     >
       <WorkspaceSidebar
@@ -132,6 +137,7 @@ export function AuthenticatedAppShell({
               : "pb-[calc(var(--app-chrome-bottom)+1rem)] md:pb-0",
           )}
         >
+          <HubRow immersive={viewportSurface} />
           {children}
         </main>
         {!viewportSurface && <div className="hidden md:block">{footer}</div>}
@@ -276,13 +282,6 @@ function WorkspaceSidebar({
             expanded={expanded}
             activeTo={activeTo}
             folded={foldedGroups[group.id] ?? group.defaultFolded}
-            toolsOpen={foldedGroups[`${group.id}:tools`] === false}
-            onToggleTools={() =>
-              setFoldedGroups((overrides) => ({
-                ...overrides,
-                [`${group.id}:tools`]: overrides[`${group.id}:tools`] === false,
-              }))
-            }
             onToggleFolded={() =>
               setFoldedGroups((overrides) => ({
                 ...overrides,
@@ -371,16 +370,12 @@ function SidebarGroup({
   expanded,
   activeTo,
   folded,
-  toolsOpen,
-  onToggleTools,
   onToggleFolded,
 }: {
   group: NavGroup;
   expanded: boolean;
   activeTo: string | undefined;
   folded: boolean;
-  toolsOpen: boolean;
-  onToggleTools: () => void;
   onToggleFolded: () => void;
 }) {
   return (
@@ -396,30 +391,12 @@ function SidebarGroup({
             group={group}
             activeTo={activeTo}
             folded={folded}
-            toolsOpen={toolsOpen}
-            onToggleTools={onToggleTools}
             onToggleFolded={onToggleFolded}
           />
         </div>
       )}
     </>
   );
-}
-
-/**
- * Records stay visible; specialist tools after the section's first record fold
- * under one row. Views leading the section (Calendar) are its front door.
- */
-function splitGroupRoutes(group: NavGroup) {
-  const firstRecord = group.children.findIndex((item) => item.entity);
-  const primary: NavItem[] = [];
-  const tools: NavItem[] = [];
-  group.children.forEach((item, index) => {
-    if (item.entity || firstRecord === -1 || index < firstRecord)
-      primary.push(item);
-    else tools.push(item);
-  });
-  return { primary, tools };
 }
 
 /**
@@ -430,19 +407,14 @@ function SidebarExpandedDomainGroup({
   group,
   activeTo,
   folded,
-  toolsOpen,
-  onToggleTools,
   onToggleFolded,
 }: {
   group: NavGroup;
   activeTo: string | undefined;
   folded: boolean;
-  toolsOpen: boolean;
-  onToggleTools: () => void;
   onToggleFolded: () => void;
 }) {
   const routesId = useId();
-  const { primary, tools } = splitGroupRoutes(group);
 
   return (
     <section className="mt-2.5" aria-label={group.label}>
@@ -474,35 +446,8 @@ function SidebarExpandedDomainGroup({
       {/* A folded section still shows its current route, so the rail never
           loses the you-are-here cue. */}
       <div id={routesId}>
-        {primary
+        {group.children
           .filter((item) => !folded || item.to === activeTo)
-          .map((item) => (
-            <SidebarFullLeaf
-              key={item.to}
-              item={item}
-              active={activeTo === item.to}
-            />
-          ))}
-        {!folded && tools.length > 0 && (
-          <button
-            type="button"
-            onClick={onToggleTools}
-            aria-expanded={toolsOpen}
-            className="flex h-(--nav-row-height) w-full items-center gap-2 rounded-lg px-2 text-sm text-muted-foreground transition-colors hover:bg-black/[0.04] hover:text-foreground-strong"
-          >
-            <CaretDownIcon
-              className={cn(
-                "size-2.5 shrink-0 transition-transform",
-                !toolsOpen && "-rotate-90",
-              )}
-              aria-hidden="true"
-            />
-            Tools
-            <span className="ml-auto font-mono text-xs">{tools.length}</span>
-          </button>
-        )}
-        {tools
-          .filter((item) => (toolsOpen && !folded) || item.to === activeTo)
           .map((item) => (
             <SidebarFullLeaf
               key={item.to}
@@ -546,7 +491,7 @@ function SidebarFullLeaf({ item, active }: { item: NavItem; active: boolean }) {
       />
       <span className="min-w-0 truncate">{item.label}</span>
       {item.entity && <NavigationCountBadge entity={item.entity} />}
-      {item.to === "/activity" && <WorkNavStatus />}
+      {item.to === "/work" && <WorkNavStatus />}
     </Link>
   );
 }

@@ -83,7 +83,7 @@ export function HomeMoney({ asOf }: { asOf: HomeAsOfWindow }) {
       title="Money"
       headingAs="h2"
       ruled
-      actions={<Link to="/expenses">Ledger</Link>}
+      actions={<Link to="/finance/expenses">Ledger</Link>}
     >
       {query.isError ? (
         <ErrorDisplay

@@ -2847,7 +2847,7 @@ merge, delete, money, stock, contradiction and personal decisions to a member; e
 work reason declares its decision. Reasons without a member decision are agent work.
 The Agent saved view is the agent backlog.
 
-The `/work-queue` page composes those predicates with Problems, Email attention, findings,
+The `/work/queue` page composes those predicates with Problems, Email attention, findings,
 Suggestions and account work as Work sources ([work queue](guide/work-queue.md)). Each domain exports
 its sources from `server/domains/<domain>/repo/work-sources.ts`; `server/domains/work` composes them
 explicitly (ADR 0019 forbids a registry), and `server/generic/work-queue` imports no domain module. A
@@ -2874,7 +2874,7 @@ The `activity.report` count read budgets each detector statement and stops start
 the report budget expires. When `incompleteTypes` appears, those categories did not finish and the
 totals count only completed categories.
 
-The browser's separate `/work-queue` list evaluates the composed source union live.
+The browser's separate `/work/queue` list evaluates the composed source union live.
 Filters, search, sorting, groups, counts, summaries and hydration operate over that
 read projection. `workQueue.forRecord` scopes the same sources to one record.
 No queue publication or stored Work rows carry member decisions; source evidence,
@@ -3596,7 +3596,7 @@ The review implementation and wire use Suggestion names (`suggestionId`, `sugges
 `targetSuggestionId`). Immutable publication keys and receipt kinds keep their original spelling so
 retries and existing decisions keep their identity.
 
-The `/suggestions` page lists what needs a member from fields (Disagreements and `apply: "review"`
+The `/work/suggestions` page lists what needs a member from fields (Disagreements and `apply: "review"`
 fields, through the field family's `disposition` column; guesses are listed only when asked for with
 `disposition: ["guess"]`), statement transactions, connections
 and recommendations, Product pairs and transfer pairs on one server-filtered table (`suggestions.list`

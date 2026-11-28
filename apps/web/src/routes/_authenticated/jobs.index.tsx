@@ -18,7 +18,7 @@ export const Route = createFileRoute("/_authenticated/jobs/")({
         replace: true,
       });
     throw redirect({
-      to: "/activity",
+      to: "/work",
       search: { from: "jobs" },
       replace: true,
     });

@@ -35,7 +35,7 @@ export const Route = createFileRoute("/_authenticated/$shortcode")({
     // A retired Job code on an old link or bookmark: Jobs have no public record now.
     if (/^JOB-/iu.test(params.shortcode))
       throw redirect({
-        to: "/activity",
+        to: "/work",
         search: { from: "jobs" },
         replace: true,
       });

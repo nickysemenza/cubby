@@ -1470,18 +1470,24 @@ const buildMetadataSchemas = () => {
 
   /**
    * Browser route ownership. `list` / `detail` `true` generates the page
-   * module (`routes/_authenticated/<basePath>.index.tsx` / `.$<detailParam>.tsx`)
+   * module (`routes/_authenticated/<stem>.index.tsx` / `.$<detailParam>.tsx`)
    * over the generic list/detail renderers; `null` keeps that file
    * hand-written. `detail.query` is `(shortcode: string) => queryOptions` for
    * an entity outside the kernel detail roster (image). `create` is how a
    * record is made from the list: a create contract and capture intent infer
    * `"dialog"`, putting `?create=true` in the list's search schema.
-   * `createOverride: "page"` links a hand-written `<basePath>.new.tsx` as
+   * `createOverride: "page"` links a hand-written `<stem>.new.tsx` as
    * `routes.new`; `createOverride: null` omits the generic entry point.
+   * `basePath` is one or more lowercase slug segments joined by `/`
+   * (`garden/plantings`); route module filenames join them with `.`.
    */
   const entityRouteMetadataSchema = z
     .strictObject({
-      basePath: nonEmptyString(),
+      basePath: z
+        .string()
+        .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*(?:\/[a-z0-9]+(?:-[a-z0-9]+)*)*$/u, {
+          error: "must be lowercase slug segments joined by /",
+        }),
       detailParamOverride: nonEmptyString().optional(),
       nativeRead: z.literal("usdaFood").optional(),
       /** Replaces the capture-dialog default; null opts out. */

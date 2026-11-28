@@ -377,7 +377,7 @@ extension SidebarManifest.Destination {
         }
         switch route {
         case "/": return .section(.today)
-        case "/activity": return .section(.activity)
+        case "/work": return .section(.activity)
         case "/graph": return .section(.graph)
         default: return nil
         }

@@ -576,7 +576,7 @@ describe("EntityReportSlot records", () => {
     ).toEqual(["Issue", "Amount", "Records"]);
     expect(screen.getByRole("link", { name: "EXP-4K7M" })).toHaveAttribute(
       "href",
-      "/expenses/EXP-4K7M",
+      "/finance/expenses/EXP-4K7M",
     );
     expect(
       screen.getByRole("link", { name: "Sub-project spend" }),

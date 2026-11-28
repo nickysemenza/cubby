@@ -122,7 +122,7 @@ describe("HouseholdContributionLedgerReport", () => {
     );
     expect(screen.getByRole("link", { name: "EXP-TEST" })).toHaveAttribute(
       "href",
-      "/expenses/EXP-TEST",
+      "/finance/expenses/EXP-TEST",
     );
   });
 });

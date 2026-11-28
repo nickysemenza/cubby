@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Work shows this device's work, the device backlog, Runs in progress and Runs needing
 /// attention, then All changes (the audit history). The household's actionable work across every
-/// source is web's `/activity`.
+/// source is web's `/work`.
 struct ActivityView: View {
     @Environment(AppModel.self) private var appModel
 
@@ -32,7 +32,7 @@ struct ActivityView: View {
                         .contentShape(Rectangle())
                 }
                 .accessibilityIdentifier("activity.changes")
-                OpenOnWebButton(target: .route(path: "/activity"), label: "Open Work on web")
+                OpenOnWebButton(target: .route(path: "/work"), label: "Open Work on web")
             }
         }
         .fieldGuideSectionStyle()
