@@ -264,6 +264,7 @@ export function GlobalCommandMenu({
 
   // Determine what to show based on search state
   const hasSearch = search.length > 0;
+  const pages = searchScope ? [] : matchingPages(search);
   const hasResults = (results?.length ?? 0) > 0;
   const scopeLabel = searchScope ? entities[searchScope].pluralLabel : null;
 
@@ -357,13 +358,16 @@ export function GlobalCommandMenu({
               )}
 
               {/* Empty state */}
-              {isEmpty && !isLoading && !parsedShortcode && (
-                <output className="block py-6 text-center text-xs/relaxed text-muted-foreground">
-                  {scopeLabel
-                    ? `No ${scopeLabel.toLocaleLowerCase()} matched “${search}”.`
-                    : "Nothing matched — try another word."}
-                </output>
-              )}
+              {isEmpty &&
+                pages.length === 0 &&
+                !isLoading &&
+                !parsedShortcode && (
+                  <output className="block py-6 text-center text-xs/relaxed text-muted-foreground">
+                    {scopeLabel
+                      ? `No ${scopeLabel.toLocaleLowerCase()} matched “${search}”.`
+                      : "Nothing matched — try another word."}
+                  </output>
+                )}
 
               {searchScope && !hasSearch && (
                 <output className="block py-6 text-center text-xs/relaxed text-muted-foreground">
@@ -402,6 +406,8 @@ export function GlobalCommandMenu({
                 isLoading={isLoading}
                 onGoToPage={goToPage}
               />
+
+              <MatchingPages pages={pages} onGoToPage={goToPage} />
 
               <DefaultCommandMenu
                 recentPages={recentPages}
@@ -562,6 +568,44 @@ function MatchingQuickActions({
     <>
       {hasResults && <CommandSeparator />}
       <QuickActionItems actions={actions} onGoToPage={onGoToPage} />
+    </>
+  );
+}
+
+/** Pages by name while typing, so hub tabs the sidebar folds stay one search away. */
+function matchingPages(search: string): RoutedNavItem[] {
+  const needle = search.trim().toLocaleLowerCase();
+  if (!needle) return [];
+  return goToLeaves.filter((leaf) =>
+    [leaf.label, ...(leaf.aliases ?? [])].some((name) =>
+      name.toLocaleLowerCase().includes(needle),
+    ),
+  );
+}
+
+function MatchingPages({
+  pages,
+  onGoToPage,
+}: {
+  pages: readonly RoutedNavItem[];
+  onGoToPage: GoToPage;
+}) {
+  if (pages.length === 0) return null;
+  return (
+    <>
+      <CommandSeparator />
+      <CommandGroup heading="Go to">
+        {pages.map((leaf) => (
+          <CommandItem
+            key={leaf.to}
+            value={`page ${leaf.label}`}
+            onSelect={() => onGoToPage(leaf.to)}
+          >
+            <leaf.icon className="size-4" />
+            <span>{leaf.label}</span>
+          </CommandItem>
+        ))}
+      </CommandGroup>
     </>
   );
 }

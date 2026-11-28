@@ -128,7 +128,7 @@ describe("record connection evidence", () => {
     ).toHaveAttribute("href", "/products/PRD-SEED");
     expect(
       screen.getByRole("link", { name: "Example expense" }),
-    ).toHaveAttribute("href", "/expenses/EXP-TEST");
+    ).toHaveAttribute("href", "/finance/expenses/EXP-TEST");
     expect(
       screen.getAllByRole("link", { name: "Example order" })[0],
     ).toHaveAttribute("href", "/purchases/PUR-TEST");

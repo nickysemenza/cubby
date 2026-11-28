@@ -24,7 +24,7 @@ export const PurchaseProjectAllocation: DetailSlotComponent<"purchase"> = ({
         emptyCopy={block.empty}
         nullLabel="Unassigned"
         expenseHref={(target) =>
-          `/expenses?purchaseId=${encodeURIComponent(purchase.id)}&project=${encodeURIComponent(target?.id ?? "__none__")}`
+          `/finance/expenses?purchaseId=${encodeURIComponent(purchase.id)}&project=${encodeURIComponent(target?.id ?? "__none__")}`
         }
       />
     )}

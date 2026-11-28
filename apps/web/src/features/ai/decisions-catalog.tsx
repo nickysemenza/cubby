@@ -63,7 +63,7 @@ function PendingLink({ row }: { row: DecisionCatalogRow }) {
     );
   return (
     <Link
-      to="/suggestions"
+      to="/work/suggestions"
       search={{ family: "field", entity: row.entity, field: row.field }}
       onClick={(event) => event.stopPropagation()}
       className="font-medium text-info underline-offset-2 hover:underline"
@@ -266,7 +266,7 @@ function DecisionDetail({ row }: { row: DecisionCatalogRow }) {
             <>
               {" · "}
               <Link
-                to="/suggestions"
+                to="/work/suggestions"
                 search={{
                   family: "field",
                   entity: row.entity,

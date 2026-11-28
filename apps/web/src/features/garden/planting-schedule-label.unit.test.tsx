@@ -89,7 +89,7 @@ describe("planting schedule labels", () => {
     const plantingLink = within(planting).getByRole("link", {
       name: "Test carrot",
     });
-    expect(plantingLink).toHaveAttribute("href", "/plantings/PLT-TEST");
+    expect(plantingLink).toHaveAttribute("href", "/garden/plantings/PLT-TEST");
     expect(plantingLink.querySelector("img")).toHaveAttribute(
       "src",
       "https://example.com/seed.jpg",
@@ -99,7 +99,10 @@ describe("planting schedule labels", () => {
     const noCoverLink = within(noCover).getByRole("link", {
       name: "Test pea",
     });
-    expect(noCoverLink).toHaveAttribute("href", "/plantings/PLT-NO-COVER");
+    expect(noCoverLink).toHaveAttribute(
+      "href",
+      "/garden/plantings/PLT-NO-COVER",
+    );
     expect(noCoverLink.querySelector("svg")).not.toBeNull();
 
     const guide = within(grid).getByRole("row", {

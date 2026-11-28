@@ -53,7 +53,7 @@ export function CategorySpendingRemainders({
           <Description>
             <Link
               className="underline underline-offset-4"
-              to="/expenses"
+              to="/finance/expenses"
               search={{ view: "table" }}
             >
               All booked net:{" "}
@@ -75,7 +75,7 @@ export function CategorySpendingRemainders({
                   <li key={row.key}>
                     <Link
                       className="underline underline-offset-4"
-                      to="/expenses"
+                      to="/finance/expenses"
                       search={{ ...row.filter, view: "table" }}
                     >
                       {row.label} · {formatCurrency(value?.net ?? 0)}

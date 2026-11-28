@@ -62,7 +62,7 @@ import { expense } from "~/integrations/tanstack-query/generated/domains/expense
 
 import { ExpenseSummaryStrip } from "./expense-summary-strip";
 
-const route = getRouteApi("/_authenticated/expenses/");
+const route = getRouteApi("/_authenticated/finance/expenses/");
 
 // The analytics route itself is lazy from the Ledger route, and Analyze is a
 // second, table-heavy chunk inside it. That keeps the default charts useful
@@ -209,7 +209,7 @@ export function ProjectExpenseAnalytics({ projectId }: { projectId: string }) {
   const openLedger = useCallback(
     (filter: Record<string, string>) =>
       void navigate({
-        to: "/expenses",
+        to: "/finance/expenses",
         search: {
           ...scope,
           includeSubProjects: filter.project ? "false" : undefined,

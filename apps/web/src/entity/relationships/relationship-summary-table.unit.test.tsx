@@ -81,7 +81,7 @@ async function renderTable(operations: RelationshipSummaryOperations) {
       columns={["target", "acquired", "netSpend"]}
       defaultSort={{ field: "latestActivity", direction: "desc" }}
       emptyCopy="Nothing yet."
-      expenseHref={() => "/expenses?vendor=VEN-TEST"}
+      expenseHref={() => "/finance/expenses?vendor=VEN-TEST"}
       operations={operations}
     />,
     { wrapper: harness.routerWrapper },
@@ -121,7 +121,7 @@ describe("RelationshipSummaryTable", () => {
         defaultSort={{ field: "netSpend", direction: "desc" }}
         emptyCopy="Nothing yet."
         nullLabel="Unassigned"
-        expenseHref={() => "/expenses?purchaseId=PUR-TEST"}
+        expenseHref={() => "/finance/expenses?purchaseId=PUR-TEST"}
         operations={createOperations(allocation)}
       />,
       { wrapper: harness.routerWrapper },
@@ -142,7 +142,7 @@ describe("RelationshipSummaryTable", () => {
     expect(screen.getByText(/\$18\.50 net/)).toBeVisible();
     expect(
       screen.getByRole("link", { name: "View Brush expenses" }),
-    ).toHaveAttribute("href", "/expenses?vendor=VEN-TEST");
+    ).toHaveAttribute("href", "/finance/expenses?vendor=VEN-TEST");
   });
 
   it("preserves a null relationship bucket as a warning-labelled ledger scope", async () => {
@@ -161,7 +161,9 @@ describe("RelationshipSummaryTable", () => {
         defaultSort={{ field: "latestActivity", direction: "desc" }}
         emptyCopy="Nothing yet."
         nullLabel="No purchase/vendor"
-        expenseHref={() => "/expenses?productId=PRD-TEST&vendor=__none__"}
+        expenseHref={() =>
+          "/finance/expenses?productId=PRD-TEST&vendor=__none__"
+        }
         operations={createOperations(nullTarget)}
       />,
       { wrapper: harness.routerWrapper },
@@ -172,6 +174,9 @@ describe("RelationshipSummaryTable", () => {
     );
     expect(
       screen.getByRole("link", { name: "View No purchase/vendor expenses" }),
-    ).toHaveAttribute("href", "/expenses?productId=PRD-TEST&vendor=__none__");
+    ).toHaveAttribute(
+      "href",
+      "/finance/expenses?productId=PRD-TEST&vendor=__none__",
+    );
   });
 });

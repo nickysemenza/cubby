@@ -181,7 +181,7 @@ export function expenseOrderIdColumn(
         <>
           <span className="font-mono">{v}</span>
           <Link
-            to="/expenses"
+            to="/finance/expenses"
             search={{ order: v }}
             className="text-muted-foreground hover:text-foreground"
             aria-label={`Show the rest of order ${v}`}

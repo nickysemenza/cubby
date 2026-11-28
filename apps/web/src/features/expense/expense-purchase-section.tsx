@@ -162,7 +162,7 @@ export const ExpensePurchaseSection: FC<ExpensePurchaseSectionProps> = ({
         <FieldRecordValue record={data.purchase} field="vendorId">
           {vendorId ? (
             <Link
-              to="/expenses"
+              to="/finance/expenses"
               search={{ vendor: vendorId }}
               className="shrink-0 text-muted-foreground hover:text-foreground"
               aria-label={`Show every Expense from ${data.purchase.vendorName ?? "this vendor"}`}

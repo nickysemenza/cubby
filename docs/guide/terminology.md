@@ -244,7 +244,7 @@ The household project tracker is a self-contained module:
   `task.trade` is the shared trade/costType taxonomy (see
   `TRADE_LABELS`), not free-form text. `taskDependency` mirrors the project
   blocked-by structure.
-- **Expense** — the spend ledger (route `/expenses`). `future = true` marks
+- **Expense** — the spend ledger (route `/finance/expenses`). `future = true` marks
   planned (not yet actual) spend. Free-text `name` + `cost`, with an optional
   `productId` link (bridge v1) and an optional `purchaseId` naming the Purchase it
   came from. `lineKind = principal` identifies merchandise/services; ancillary

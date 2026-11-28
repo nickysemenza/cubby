@@ -2548,7 +2548,7 @@ function PhotoProductSuggestions({
                     variant="outline"
                     render={
                       <Link
-                        to="/suggestions"
+                        to="/work/suggestions"
                         search={{
                           family: "product_pair",
                           record: `product:${proposal.committedProduct.id}`,

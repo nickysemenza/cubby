@@ -33,7 +33,7 @@ export const SIDEBAR_SECTIONS = [
       },
       {
         label: "Work",
-        route: "/activity",
+        route: "/work",
         sfSymbol: "waveform.path.ecg",
       },
     ],
@@ -137,7 +137,7 @@ export const SIDEBAR_SECTIONS = [
       },
       {
         label: "Pantry view",
-        route: "/pantry-view",
+        route: "/inventory/pantry-view",
         sfSymbol: "shippingbox",
       },
       {
@@ -170,22 +170,22 @@ export const SIDEBAR_SECTIONS = [
     destinations: [
       {
         label: "Overview",
-        route: "/garden-workbench",
+        route: "/garden",
         sfSymbol: "leaf",
       },
       {
         label: "Plantings",
-        route: "/plantings",
+        route: "/garden/plantings",
         entity: "planting",
       },
       {
         label: "Plants",
-        route: "/plants",
+        route: "/garden/plants",
         entity: "plant",
       },
       {
         label: "Garden log",
-        route: "/garden-entries",
+        route: "/garden/log",
         entity: "gardenEntry",
       },
     ],
@@ -254,17 +254,17 @@ export const SIDEBAR_SECTIONS = [
     destinations: [
       {
         label: "Expenses",
-        route: "/expenses",
+        route: "/finance/expenses",
         entity: "expense",
       },
       {
         label: "Cash flow",
-        route: "/cash-flow",
+        route: "/finance/cash-flow",
         sfSymbol: "chart.xyaxis.line",
       },
       {
         label: "Contributions",
-        route: "/household-contribution",
+        route: "/finance/contributions",
         sfSymbol: "arrow.left.arrow.right",
       },
       {
@@ -337,7 +337,7 @@ export const SIDEBAR_SECTIONS = [
       },
       {
         label: "Suggestions",
-        route: "/suggestions",
+        route: "/work/suggestions",
         sfSymbol: "lightbulb",
       },
       {

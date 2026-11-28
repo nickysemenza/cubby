@@ -82,7 +82,7 @@ Native owns a photo Run's capture, upload, description progress, per-photo recov
 
 ## Work hands off household diagnostics
 
-Native Work owns this device's work: the device backlog, the companion worker, local activities and the automatic-work toggle, then Runs in progress and Runs needing attention. Household decisions, improvements, lanes, waiting reasons, kernel retries, explanations and claims live in web Work at `/activity`. The automatic-work toggle leads This device as a normal row. Native Work ends with All changes and one handoff row, Open Work on web; image-work concurrency lives in Settings › Advanced. Existing internal Activity route identities remain unchanged.
+Native Work owns this device's work: the device backlog, the companion worker, local activities and the automatic-work toggle, then Runs in progress and Runs needing attention. Household decisions, improvements, lanes, waiting reasons, kernel retries, explanations and claims live in web Work at `/work`. The automatic-work toggle leads This device as a normal row. Native Work ends with All changes and one handoff row, Open Work on web; image-work concurrency lives in Settings › Advanced. Existing internal Activity route identities remain unchanged.
 
 ## Hosted workspaces
 

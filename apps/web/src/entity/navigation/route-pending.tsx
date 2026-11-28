@@ -1,5 +1,6 @@
 import { useLocation, useParams } from "@tanstack/react-router";
 
+import { hubTabForPath } from "~/entity/navigation/hubs";
 import { completeNavLeaves, findActiveTo } from "~/entity/navigation/nav-items";
 import {
   DashboardSectionLoading,
@@ -15,16 +16,22 @@ import { PageWrapper } from "~/ui/layout/page-wrapper";
  * their destination name and the ruled dashboard/ledger cadence. */
 export function RoutePending() {
   const pathname = useLocation({ select: (location) => location.pathname });
+  const hubTab = hubTabForPath(pathname);
   const activeTo = findActiveTo(pathname);
   const destination =
-    completeNavLeaves.find((item) => item.to === activeTo)?.label ?? "Cubby";
+    hubTab?.tab.name ??
+    completeNavLeaves.find((item) => item.to === activeTo)?.label ??
+    "Cubby";
   const label = `Loading ${destination.toLocaleLowerCase()}…`;
 
   return (
     <PageWrapper>
-      <header className="border-b bg-card px-4 py-4">
-        <h1 className="font-heading text-2xl font-semibold">{destination}</h1>
-      </header>
+      {/* A hub tab's name and tabs stay in the shell's hub row meanwhile. */}
+      {!hubTab && (
+        <header className="border-b bg-card px-4 py-4">
+          <h1 className="font-heading text-2xl font-semibold">{destination}</h1>
+        </header>
+      )}
       <DashboardSectionLoading label={label} />
     </PageWrapper>
   );

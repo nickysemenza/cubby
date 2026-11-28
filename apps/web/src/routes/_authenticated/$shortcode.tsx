@@ -31,11 +31,11 @@ import { RouteErrorComponent } from "~/ui/feedback/route-error";
 import { Button } from "~/ui/primitives/button";
 
 export const Route = createFileRoute("/_authenticated/$shortcode")({
-  loader: ({ params }) => {
+  loader: ({ params, location }) => {
     // A retired Job code on an old link or bookmark: Jobs have no public record now.
     if (/^JOB-/iu.test(params.shortcode))
       throw redirect({
-        to: "/activity",
+        to: "/work",
         search: { from: "jobs" },
         replace: true,
       });
@@ -46,6 +46,7 @@ export const Route = createFileRoute("/_authenticated/$shortcode")({
       to: entities[parsed.type].routes.detail,
       params: entityDetailParams(parsed.shortcode),
       search: (previous) => previous,
+      hash: location.hash || undefined,
       replace: true,
     });
   },

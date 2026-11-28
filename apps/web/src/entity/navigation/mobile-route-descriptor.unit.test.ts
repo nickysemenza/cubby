@@ -11,7 +11,7 @@ describe("mobile route descriptors", () => {
     ["/inventory", "inventory"],
     ["/products/PRD-TEST", "inventory"],
     ["/locations/new", "inventory"],
-    ["/pantry-view", "inventory"],
+    ["/inventory/pantry-view", "inventory"],
     ["/search", "search"],
     ["/recipes/RCP-TEST", "more"],
     ["/settings", "more"],
@@ -28,7 +28,9 @@ describe("mobile route descriptors", () => {
   });
 
   it("marks only the intended viewport-owned flows immersive", () => {
-    expect(resolveMobileRoute("/pantry-view").presentation).toBe("immersive");
+    expect(resolveMobileRoute("/inventory/pantry-view").presentation).toBe(
+      "immersive",
+    );
     expect(resolveMobileRoute("/products/PRD-TEST").presentation).toBe(
       "standard",
     );

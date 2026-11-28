@@ -77,7 +77,7 @@ function PlantingsScheduleSlot({ search, navigate }: ListSlotProps) {
           <Button
             variant="outline"
             size="sm"
-            render={<Link to="/garden-workbench" search={{ year }} />}
+            render={<Link to="/garden" search={{ year }} />}
           >
             Garden workbench
           </Button>

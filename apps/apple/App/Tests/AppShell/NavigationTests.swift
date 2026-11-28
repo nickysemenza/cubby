@@ -50,7 +50,7 @@ struct NavigationTests {
             }
         }
         #expect(destinations.first { $0.route == "/" }?.nativeDestination == .section(.today))
-        #expect(destinations.first { $0.route == "/activity" }?.nativeDestination == .section(.activity))
+        #expect(destinations.first { $0.route == "/work" }?.nativeDestination == .section(.activity))
         #expect(destinations.first { $0.route == "/graph" }?.nativeDestination == .section(.graph))
     }
 
@@ -302,7 +302,7 @@ struct NavigationTests {
 
         navigator.section = .browse
         navigator.browseKey = .expense
-        #expect(url() == "https://cubby.example.invalid/expenses")
+        #expect(url() == "https://cubby.example.invalid/finance/expenses")
 
         navigator.selectedRecords[.browse] = record(.expense, "EXP-4K7M")
         #expect(url() == "https://cubby.example.invalid/EXP-4K7M")

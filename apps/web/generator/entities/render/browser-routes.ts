@@ -108,7 +108,8 @@ const renderIndexRoute = (entity: RoutedEntity, listed: boolean): string => {
 /**
  * A dialog-created entity has no form route: its capture dialog is the list's
  * `?create=true`. This static `/new` keeps a bookmark or share link off the
- * `/$shortcode` detail route (which would read "new" as a record id).
+ * `/$shortcode` detail route (which would read "new" as a record id), and
+ * keeps the link's own search and fragment.
  */
 const renderNewRoute = (entity: RoutedEntity): string => {
   const { basePath } = browserRoutes(entity);
@@ -116,8 +117,8 @@ const renderNewRoute = (entity: RoutedEntity): string => {
     generatedHeader +
     'import { createFileRoute, redirect } from "@tanstack/react-router";\n\n' +
     `export const Route = createFileRoute(${JSON.stringify(`/_authenticated/${basePath}/new`)})({\n` +
-    "  beforeLoad: () => {\n" +
-    `    throw redirect({ to: ${JSON.stringify(`/${basePath}`)}, search: { create: true }, replace: true });\n` +
+    "  beforeLoad: ({ location }) => {\n" +
+    `    throw redirect({ to: ${JSON.stringify(`/${basePath}`)}, search: { ...location.search, create: true }, hash: location.hash || undefined, replace: true });\n` +
     "  },\n" +
     "});\n"
   );
@@ -186,13 +187,13 @@ export const renderBrowserRouteArtifacts = (
         entity.route !== null && entity.descriptor.browserRoutes !== false,
     )
     .flatMap((entity) => {
-      const { basePath, detailParam } = browserRoutes(entity);
+      const { stem, detailParam } = browserRoutes(entity);
       return [
         ...(entity.route.list === null
           ? []
           : [
               {
-                relativePath: `${directory}/${basePath}.index.tsx`,
+                relativePath: `${directory}/${stem}.index.tsx`,
                 source: rawSource(
                   renderIndexRoute(entity, listed.has(entity.key)),
                 ),
@@ -202,14 +203,14 @@ export const renderBrowserRouteArtifacts = (
           ? []
           : [
               {
-                relativePath: `${directory}/${basePath}.$${detailParam}.tsx`,
+                relativePath: `${directory}/${stem}.$${detailParam}.tsx`,
                 source: rawSource(renderDetailRoute(entity)),
               },
             ]),
         ...(entity.route.create === "dialog"
           ? [
               {
-                relativePath: `${directory}/${basePath}.new.tsx`,
+                relativePath: `${directory}/${stem}.new.tsx`,
                 source: rawSource(renderNewRoute(entity)),
               },
             ]

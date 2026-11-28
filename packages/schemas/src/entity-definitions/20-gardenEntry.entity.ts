@@ -91,7 +91,7 @@ export const { definition, readSchemas } = defineEntityModel({
 
   names: { singular: "Garden Entry", plural: "Garden Entries" },
   route: {
-    basePath: "garden-entries",
+    basePath: "garden/log",
   },
   table: "GardenEntry",
   identifiers: { brand: "GardenEntryId", shortcode: "GDE-" },

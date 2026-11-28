@@ -566,6 +566,31 @@ never call `PageWrapper` directly. Detail bodies use `DetailSections`
   table toolbar leaves no border or spacing. Run detail owns the shared agent
   controls, transcript and progress presentation.
 
+### Hubs
+
+Sibling pages that share a sidebar row are a hub, declared once in `HUBS`
+(`~/entity/navigation/hubs`): Work, Meals, Recipes, Ingredients, Inventory,
+Locations, Garden, Emails and Finance. The declaration is a web-only projection
+over `SIDEBAR_SECTIONS`; native clients keep the manifest's individual
+destinations.
+
+- Every hub page has its own path under the hub's prefix (`/work/queue`,
+  `/garden/plantings`, `/finance/cash-flow`), so a tab is a URL with its own
+  search state, history entry and deep link. A preset view is its own path
+  (`/work/agent-backlog`), never a search-param tab.
+- The shell renders `HubRow` above the route outlet only when the pathname is
+  exactly a tab, so it stays mounted across tab switches; record and create
+  pages under a hub show their own header, and a record whose list is a later
+  tab leads its breadcrumb with a link to the hub. `RouteTabs` is a `nav` of
+  links with `aria-current`, not a tablist. Hub tab counts reuse reads the
+  sidebar already caches.
+- The web sidebar shows one row per hub, current on every path under its
+  prefix; search (Cmd+K Go to and the More sheet) still lists every hub page by
+  name. On a hub tab the hub name is plain text, not a heading: `ListPageHeader`
+  keeps the page's title as a visually hidden H1, drops its eyebrow, and a
+  workbench's saved-view tabs lead its tools row.
+- A moved path keeps a redirect route that preserves search and hash.
+
 ### Ordinary overlays
 
 Use [`Overlay`](../src/ui/overlays/overlay.tsx) for modal workflows and workspace
@@ -576,9 +601,10 @@ surfaces keep their own engines.
 
 ## Work page
 
-`/activity` is the Work page: a kernel health line, stuck records when present,
-the Needs you list, then links to Agent backlog, Suggestions, Changes by Cubby,
-Missing facts, All work and History. Run and record machinery disclose execution
+`/work` is the Work hub's Overview: a kernel health line, stuck records when
+present, then the Needs you list. Its tabs are Overview, Background, Queue,
+Agent backlog, Missing facts, Suggestions and History; Changes by Cubby is the
+Suggestions tab's own status tab. Run and record machinery disclose execution
 details beside the affected evidence.
 
 - The health line states whether kernel work is stuck or catching up and when
@@ -590,7 +616,8 @@ details beside the affected evidence.
 - Needs you reads `machinery.needsYou`, the kernel’s gaps whose actor is a member, grouped by the six stage words. Each row links its record and offers an inline decision when the gap has exactly one action. Page controls retain the full count; empty reads say `Nothing needs you.` Loading uses skeletons and failures show raw diagnostics and Retry. Home and sidebar use the same member-gap population. The health verdict remains independent.
 - The sidebar Work row shows the needs-you count and, only when something is
   stuck or the count is behind, a static warning glyph; the collapsed rail shows
-  one dot with the same label. Healthy work shows nothing at any backlog size, a
+  one dot with the same label. On the hub row, Overview carries the count and
+  Background the stuck glyph. Healthy work shows nothing at any backlog size, a
   failed read stays silent, and the read never polls.
 - Settings → Maintenance keeps the daily pass and repair tools behind a closed
   disclosure, so opening Settings reads no maintenance status. Recipe re-parsing

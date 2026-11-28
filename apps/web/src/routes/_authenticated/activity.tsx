@@ -5,13 +5,10 @@ import { runShortcode } from "@cubby/schemas/identifiers";
 import { createFileRoute, redirect } from "@tanstack/react-router";
 import { z } from "zod";
 
-import { Page } from "~/entity/page/page";
-import { WorkPage } from "~/features/activity/work-page";
-import { pageTitle } from "~/lib/page-title";
-
 /**
- * This page has no search state of its own. These keys are links into the views
- * it replaced (`tab=now&refresh=…` and older filters), which still resolve.
+ * Work's former path. These keys are links into the views it replaced
+ * (`tab=now&refresh=…` and older filters), which still resolve in order;
+ * anything else opens Work, keeping `from=jobs` and the fragment.
  */
 const retiredSearch = z.object({
   tab: z
@@ -24,47 +21,46 @@ const retiredSearch = z.object({
   runId: runShortcode.optional().catch(undefined),
   attention: z.boolean().optional().catch(undefined),
   refresh: fieldRefreshLocator.optional().catch(undefined),
-  /** Arrived from a retired Jobs link, which the page explains once. */
   from: z.literal("jobs").optional().catch(undefined),
 });
 
 export const Route = createFileRoute("/_authenticated/activity")({
   validateSearch: retiredSearch,
-  beforeLoad: ({ search }) => {
+  beforeLoad: ({ search, location }) => {
+    // Every destination keeps the link's fragment except Maintenance's own anchor.
+    const hash = location.hash || undefined;
     // An exact Work locator named one value: its record's page explains it.
     // An old filter on one Run: its page shows that Run's kernel work.
     if (search.runId)
       throw redirect({
         to: "/runs/$shortcode",
         params: { shortcode: search.runId },
+        hash,
         replace: true,
       });
     if (search.refresh)
       throw redirect({
         to: "/$shortcode",
         params: { shortcode: search.refresh.entityId },
+        hash,
         replace: true,
       });
     if (search.tab === "maintenance")
       throw redirect({ to: "/settings", hash: "maintenance", replace: true });
     if (search.tab === "improvements")
-      throw redirect({ to: "/suggestions", replace: true });
+      throw redirect({ to: "/work/suggestions", hash, replace: true });
     if (search.tab === "history" || search.entityKind || search.channel)
       throw redirect({
-        to: "/history",
+        to: "/work/history",
         search: { entityKind: search.entityKind, channel: search.channel },
+        hash,
         replace: true,
       });
+    throw redirect({
+      to: "/work",
+      search: { from: search.from },
+      hash,
+      replace: true,
+    });
   },
-  head: () => ({ meta: [{ title: pageTitle("Work") }] }),
-  component: WorkRoute,
 });
-
-function WorkRoute() {
-  const { from } = Route.useSearch();
-  return (
-    <Page variant="list" title="Work" layout="full" bodyGutter="standard">
-      <WorkPage fromRetiredJobs={from === "jobs"} />
-    </Page>
-  );
-}

@@ -1,8 +1,6 @@
-import { ArrowLeftIcon } from "@phosphor-icons/react/dist/csr/ArrowLeft";
 import { useQueries } from "@tanstack/react-query";
 import {
   createFileRoute,
-  Link,
   stripSearchParams,
   useNavigate,
 } from "@tanstack/react-router";
@@ -28,7 +26,6 @@ import { computeRecipeCosting } from "~/lib/recipe-costing";
 import { urlStringParam } from "~/lib/search-params";
 import { EmptyState } from "~/ui/feedback/empty-state";
 import { SimpleLoading } from "~/ui/feedback/loading-skeletons";
-import { buttonVariants } from "~/ui/primitives/button";
 
 const searchParamsSchema = z.object({
   ids: urlStringParam,
@@ -98,13 +95,13 @@ function RecipeComparePage() {
     });
   }, [recipes, ingMap, recipeMap]);
 
+  // Removing the last recipe stays here, back at the empty picker.
   const handleRemove = (recipeId: string) => {
     const newIds = recipeIds.filter((id) => id !== recipeId).join(",");
-    if (newIds) {
-      navigate({ to: "/recipes/compare", search: { ids: newIds } });
-    } else {
-      navigate({ to: "/recipes" });
-    }
+    navigate({
+      to: "/recipes/compare",
+      search: { ids: newIds || undefined },
+    });
   };
 
   // Add a recipe to comparison, preserving the current selection.
@@ -113,58 +110,43 @@ function RecipeComparePage() {
     navigate({ to: "/recipes/compare", search: { ids: newIds } });
   };
 
+  const picker = (placeholder: string) => (
+    <div className="mx-auto w-full max-w-sm">
+      <EntityReferencePicker
+        entity="recipe"
+        label="recipe"
+        value={null}
+        placeholder={placeholder}
+        setValue={(recipe) => {
+          if (!recipe) return;
+          handleAdd(recipe.id);
+        }}
+      />
+    </div>
+  );
+
   if (recipeIds.length === 0) {
     return (
       <Page variant="list" title="Compare recipes">
         <EmptyState
           size="page"
-          description="Select 2 or more recipes from the recipes list."
-          action={
-            <Link
-              to="/recipes"
-              className={buttonVariants({ variant: "outline" })}
-            >
-              <ArrowLeftIcon />
-              Back to recipes
-            </Link>
-          }
+          description="Pick recipes here, or select several in the recipes list and choose Compare."
+          action={picker("Add a recipe…")}
         >
-          No recipes selected for comparison.
+          No recipes to compare yet.
         </EmptyState>
       </Page>
     );
   }
 
   return (
-    <Page
-      variant="list"
-      title="Compare recipes"
-      layout="full"
-      actions={
-        <Link to="/recipes" className={buttonVariants({ variant: "outline" })}>
-          <ArrowLeftIcon />
-          Back to recipes
-        </Link>
-      }
-    >
+    <Page variant="list" title="Compare recipes" layout="full">
       {isLoading ? (
         <SimpleLoading text="Loading recipes…" />
       ) : (
         <div className="space-y-4">
           <RecipeCompareGrid compared={compared} onRemove={handleRemove} />
-
-          <div className="mx-auto max-w-sm">
-            <EntityReferencePicker
-              entity="recipe"
-              label="recipe"
-              value={null}
-              placeholder="Add another recipe…"
-              setValue={(recipe) => {
-                if (!recipe) return;
-                handleAdd(recipe.id);
-              }}
-            />
-          </div>
+          {picker("Add another recipe…")}
         </div>
       )}
     </Page>

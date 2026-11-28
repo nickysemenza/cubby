@@ -503,25 +503,20 @@ export function BackgroundWorkPage() {
       bodyGutter="standard"
     >
       <div className="flex flex-col gap-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <Link to="/activity" className="text-link hover:underline">
-            Work
-          </Link>
-          <div className="flex items-center gap-3">
-            {data ? (
-              <span className="text-xs text-muted-foreground">
-                Observed {age === 0 ? "just now" : `${age} min ago`}
-              </span>
-            ) : null}
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={query.isFetching}
-              onClick={() => void query.refetch()}
-            >
-              {query.isFetching ? "Refreshing…" : "Refresh"}
-            </Button>
-          </div>
+        <div className="flex items-center justify-end gap-3">
+          {data ? (
+            <span className="text-xs text-muted-foreground">
+              Observed {age === 0 ? "just now" : `${age} min ago`}
+            </span>
+          ) : null}
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={query.isFetching}
+            onClick={() => void query.refetch()}
+          >
+            {query.isFetching ? "Refreshing…" : "Refresh"}
+          </Button>
         </div>
         {query.isError ? (
           <ErrorDisplay
@@ -778,10 +773,7 @@ export function BackgroundWorkPage() {
                       </Table>
                       <p className="mt-2 text-xs text-muted-foreground">
                         Times are Pacific.{" "}
-                        <Link
-                          to="/activity"
-                          className="text-link hover:underline"
-                        >
+                        <Link to="/work" className="text-link hover:underline">
                           Open Work diagnostics
                         </Link>
                       </p>

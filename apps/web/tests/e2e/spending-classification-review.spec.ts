@@ -360,7 +360,7 @@ test("reviews historical item classification and preserves explicit purpose", as
   });
   await gotoAuthenticatedPage(
     page,
-    `/expenses/${explicitExpense}`,
+    `/finance/expenses/${explicitExpense}`,
     page.getByRole("button", { name: "Use item detail", exact: true }),
   );
   await page

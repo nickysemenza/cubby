@@ -42,7 +42,7 @@ export function RunSuggestions({ record }: { record: RunOut }) {
         status={record.status}
       />
       <Link
-        to="/suggestions"
+        to="/work/suggestions"
         search={{ runId: record.id }}
         className="text-sm font-medium text-primary underline-offset-2 hover:underline"
       >

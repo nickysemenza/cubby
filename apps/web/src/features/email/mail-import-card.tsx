@@ -65,7 +65,7 @@ export function MailImportSettings() {
         history of known Vendors, observed shared senders and unmatched
         transactions. Unambiguous purchases are imported; anything uncertain
         waits in the{" "}
-        <Link to="/work-queue" className="underline">
+        <Link to="/work/queue" className="underline">
           Work queue
         </Link>
         . Turning this off prevents new automatic imports; previously admitted

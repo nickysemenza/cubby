@@ -10,6 +10,7 @@ import { Input } from "~/ui/primitives/input";
 
 import { domainChipClass } from "../../ui/navigation/domain-wayfinding";
 import {
+  hubPageLeaves,
   sidebarSections,
   settingsNavItem,
   type NavItem,
@@ -21,13 +22,22 @@ import { WorkNavStatus } from "./work-nav-status";
 
 type SearchItem = { item: NavItem; section: string; keywords: string[] };
 const searchableItems: SearchItem[] = sidebarSections.flatMap((section) =>
-  section.children.map((item) => ({
-    item,
-    section: section.label,
-    keywords: actionItems
-      .filter((action) => action.path === item.to)
-      .flatMap((action) => action.keywords ?? []),
-  })),
+  section.children
+    .flatMap((item) =>
+      item.hub
+        ? [item, ...hubPageLeaves.filter((page) => page.hub === item.hub)]
+        : [item],
+    )
+    .map((item) => ({
+      item,
+      section: section.label,
+      keywords: [
+        ...(item.aliases ?? []),
+        ...actionItems
+          .filter((action) => action.path === item.to)
+          .flatMap((action) => action.keywords ?? []),
+      ],
+    })),
 );
 export function filterWorkspaceDestinations(query: string): SearchItem[] {
   const needle = query.trim().toLocaleLowerCase();
@@ -69,7 +79,7 @@ function NavigatorLink({
       />
       <span className="min-w-0 flex-1 truncate">{item.label}</span>
       {item.entity && <NavigationCountBadge entity={item.entity} />}
-      {item.to === "/activity" && <WorkNavStatus />}
+      {item.to === "/work" && <WorkNavStatus />}
       {section && (
         <span className="shrink-0 text-xs text-muted-foreground">
           {section}

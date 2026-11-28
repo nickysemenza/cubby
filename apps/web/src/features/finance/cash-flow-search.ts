@@ -8,7 +8,7 @@ import {
 import { spendingCategoryShortcode } from "@cubby/schemas/identifiers";
 import { z } from "zod";
 
-/** `/cash-flow` URL state. Scenarios live here only (decision 17). */
+/** `/finance/cash-flow` URL state. Scenarios live here only (decision 17). */
 export const cashFlowSearchSchema = z.object({
   horizon: z.coerce
     .number()

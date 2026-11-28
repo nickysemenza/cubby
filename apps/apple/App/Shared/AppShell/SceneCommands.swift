@@ -14,7 +14,7 @@ enum CommandTarget: Equatable {
         }
     }
 
-    /// Lists open their web index (`/expenses`), which shares the manifest `basePath`; native list
+    /// Lists open their web index (`/finance/expenses`), which shares the manifest `basePath`; native list
     /// filters have no web query contract, so the index opens unfiltered.
     var webTarget: WebHandoff.Target {
         switch self {

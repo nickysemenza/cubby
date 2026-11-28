@@ -2,7 +2,8 @@ import { cn } from "cn";
 import { Fragment, type ReactNode } from "react";
 
 type PageHeaderProps = {
-  title: ReactNode;
+  /** Omitted only where the shell already names the page (a hub tab). */
+  title?: ReactNode;
   /**
    * `stacked`: facts on their own line under the title (record details, Home).
    * `inline`: facts beside the title on one row (list and tool pages).
@@ -24,6 +25,8 @@ type PageHeaderProps = {
   description?: ReactNode;
   /** Inline only: page-owned query tools between identity and actions. */
   tools?: ReactNode;
+  /** Inline only: content before the identity, such as saved-view tabs on a hub tab. */
+  lead?: ReactNode;
   /** Edit and one ink primary; anything further belongs in overflow. */
   actions?: ReactNode;
   /** Full-width content under the header: key numbers, saved-view tabs. */
@@ -46,6 +49,7 @@ export function PageHeader({
   facts,
   description,
   tools,
+  lead,
   actions,
   below,
   className,
@@ -57,7 +61,7 @@ export function PageHeader({
       {actions}
     </div>
   );
-  const heading = (
+  const heading = title != null && (
     <h1 className="min-w-0 text-xl/7 font-semibold break-words text-foreground-strong">
       {title}
     </h1>
@@ -76,14 +80,17 @@ export function PageHeader({
           </div>
         )}
         <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
-          <div
-            data-slot="page-header-identity"
-            className="flex min-w-0 items-center gap-x-3"
-          >
-            {heading}
-            {status}
-            {factLine}
-          </div>
+          {lead}
+          {(heading || status != null || factLine) && (
+            <div
+              data-slot="page-header-identity"
+              className="flex min-w-0 items-center gap-x-3"
+            >
+              {heading}
+              {status}
+              {factLine}
+            </div>
+          )}
           {tools != null && (
             <div className="flex min-w-0 flex-1 items-center gap-1.5 max-md:order-last max-md:basis-full md:min-w-64">
               {tools}

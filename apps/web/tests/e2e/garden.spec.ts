@@ -78,16 +78,19 @@ test("location relation sections create a planting and list both plantings", asy
   await dialog.getByRole("button", { name: "Create", exact: true }).click();
   await expect(dialog).not.toBeVisible();
 
-  // Both plantings for this location now show on `/plantings`, the generic
-  // entry point (Decision #8 — `/garden` is gone).
-  await gotoAuthenticatedPage(page, `/plantings?locationId=${growingBed.id}`);
-  const plantingRows = page.locator('a[href^="/plantings/"]', {
+  // Both plantings for this location show on `/garden/plantings`, the
+  // generic entry point.
+  await gotoAuthenticatedPage(
+    page,
+    `/garden/plantings?locationId=${growingBed.id}`,
+  );
+  const plantingRows = page.locator('a[href^="/garden/plantings/"]', {
     hasText: cropName,
   });
   await expect(plantingRows.first()).toBeVisible();
   await expect(plantingRows).toHaveCount(2);
   await expect(
-    page.locator(`a[href="/plants/${crop.id}"]`, { hasText: cropName }),
+    page.locator(`a[href="/garden/plants/${crop.id}"]`, { hasText: cropName }),
   ).toHaveCount(2);
 });
 
@@ -101,7 +104,7 @@ test("a planting journal entry persists and appears in its location relation", a
   // planting's id.
   await gotoAuthenticatedPage(
     page,
-    `/plantings/${existingPlanting.id}#garden-history`,
+    `/garden/plantings/${existingPlanting.id}#garden-history`,
   );
   await page.getByRole("button", { name: "Log entry...", exact: true }).click();
   const dialog = page.getByRole("dialog");

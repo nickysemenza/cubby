@@ -1,5 +1,4 @@
 import { MACHINERY_UNKNOWN_CALL_NOTE } from "@cubby/schemas/field-envelope-presentation";
-import { AGENT_BACKLOG_INPUT } from "@cubby/schemas/work-queue";
 import type { WorkStatus, WorkStuckItem } from "@cubby/schemas/work-status";
 import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -197,29 +196,6 @@ function UnknownStatus({
   );
 }
 
-/**
- * Agent work never needs the member, so it is one quiet link with its size
- * and no badge. It opens the queue's Agent view, newest first.
- */
-function AgentBacklogLink() {
-  const backlog = useQuery({
-    ...workQueue.queue.queryOptions(AGENT_BACKLOG_INPUT),
-    refetchInterval: false,
-  });
-  const count = backlog.data?.meta.totalCount;
-  return (
-    <Link to="/work-queue" search={{ view: "agent" }}>
-      Agent backlog
-      {count ? (
-        <span className="text-muted-foreground tabular-nums">
-          {" "}
-          <span aria-hidden="true">·</span> {formatCount(count)}
-        </span>
-      ) : null}
-    </Link>
-  );
-}
-
 /** Automatic AI work has no Run to stop, so its Stop lives here. */
 function useAutomaticWork() {
   const state = useQuery(ai.automaticWork.queryOptions({}));
@@ -266,7 +242,7 @@ function AutomaticWorkStopped({
   );
 }
 
-/** Kernel health and member gaps, with separate links to research and history. */
+/** Kernel health and member gaps; the Work tabs reach the queue, research and history. */
 export function WorkPage({ fromRetiredJobs }: { fromRetiredJobs: boolean }) {
   const status = useQuery({
     ...workQueue.status.queryOptions(STATUS_INPUT),
@@ -307,33 +283,18 @@ export function WorkPage({ fromRetiredJobs }: { fromRetiredJobs: boolean }) {
       ) : null}
       <KernelDiagnostics />
       <NeedsYou />
-      <nav
-        aria-label="More work"
-        className="flex flex-wrap items-center gap-x-3.5 gap-y-1 border-t border-border pt-2 [&>a]:text-link [&>a]:hover:underline [&>a]:max-md:inline-flex [&>a]:max-md:min-h-11 [&>a]:max-md:items-center"
-      >
-        <Link to="/background-work">Background Work</Link>
-        <AgentBacklogLink />
-        <Link to="/suggestions">Suggestions</Link>
-        <Link to="/suggestions" search={{ status: "automatic" }}>
-          Changes by Cubby
-        </Link>
-        <Link to="/work-queue" search={{ family: "research" }}>
-          Missing facts
-        </Link>
-        <Link to="/work-queue">All work</Link>
-        <Link to="/history">History</Link>
-        {automatic.stoppedAt === null ? (
+      {automatic.stoppedAt === null ? (
+        <div className="flex justify-end border-t border-border pt-2">
           <Button
             variant="ghost"
             size="sm"
-            className="ml-auto"
             disabled={automatic.stop.isPending}
             onClick={() => automatic.stop.mutate({})}
           >
             {automatic.stop.isPending ? "Stopping…" : "Stop automatic AI work"}
           </Button>
-        ) : null}
-      </nav>
+        </div>
+      ) : null}
     </Stack>
   );
 }

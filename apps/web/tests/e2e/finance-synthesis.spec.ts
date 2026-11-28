@@ -34,7 +34,7 @@ test("expense analytics breaks spend down by root Spending Category and charts m
 
   await gotoAuthenticatedPage(
     page,
-    `/expenses?view=analytics&project=${project.id}`,
+    `/finance/expenses?view=analytics&project=${project.id}`,
   );
   await expect(
     page.getByRole("heading", { name: "Spending by Cost Type" }),

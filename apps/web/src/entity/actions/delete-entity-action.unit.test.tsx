@@ -101,7 +101,7 @@ describe("generated CRUD delete action", () => {
     await waitFor(() => expect(removedIds).toEqual([[expenseRow.id]]));
     await waitFor(() => expect(resolved).toEqual([true]));
     await waitFor(() =>
-      expect(harness.router.state.location.pathname).toBe("/expenses"),
+      expect(harness.router.state.location.pathname).toBe("/finance/expenses"),
     );
   });
 

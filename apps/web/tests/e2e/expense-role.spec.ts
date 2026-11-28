@@ -41,7 +41,10 @@ test("unclassified Expense explains its role gap and resolution preserves money"
   const { item } = z
     .object({ item: expenseOut.pick({ id: true }) })
     .parse(await response.json());
-  await gotoAuthenticatedPage(page, `/expenses?q=${encodeURIComponent(name)}`);
+  await gotoAuthenticatedPage(
+    page,
+    `/finance/expenses?q=${encodeURIComponent(name)}`,
+  );
   const row = page.getByRole("row").filter({ hasText: name });
   await expect(row).toContainText("$2.13");
   // A new record can precede its stored quality publication; the table hides
@@ -108,7 +111,7 @@ test("capture keeps pending role controls available and saves an explicitly sele
     .parse(await created.json()).item;
   await gotoAuthenticatedPage(
     page,
-    `/expenses?create=true&searchQuery=${encodeURIComponent(name)}`,
+    `/finance/expenses?create=true&searchQuery=${encodeURIComponent(name)}`,
   );
   await waitForFormHydration(page);
   const dialog = page.getByRole("dialog");
@@ -162,7 +165,10 @@ test("capture keeps pending role controls available and saves an explicitly sele
     future: true,
   });
   expect(planned.ok(), await planned.text()).toBe(true);
-  await gotoAuthenticatedPage(page, `/expenses?q=${encodeURIComponent(name)}`);
+  await gotoAuthenticatedPage(
+    page,
+    `/finance/expenses?q=${encodeURIComponent(name)}`,
+  );
   const row = page.getByRole("row").filter({ hasText: name });
   await row.getByRole("button", { name: "Row actions" }).click();
   await page

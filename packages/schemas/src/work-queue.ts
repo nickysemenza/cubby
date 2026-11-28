@@ -308,11 +308,6 @@ export const workQueueInput = workQueueList.input.extend({
     ),
 });
 export const workQueueLayout = z.enum(["summary", "pivot", "table"]);
-/** The agent backlog's size for Work's quiet line; it never counts toward a badge. */
-export const AGENT_BACKLOG_INPUT = workQueueInput.parse({
-  view: "agent",
-  pageSize: 0,
-});
 export type WorkQueueInput = z.input<typeof workQueueInput>;
 export type WorkQueueView = NonNullable<
   z.output<typeof workQueueInput>["view"]

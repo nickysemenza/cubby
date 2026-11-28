@@ -5,7 +5,7 @@ import {
 } from "@cubby/schemas/entity-detail-summary";
 import type { ImageUrlSummary } from "@cubby/schemas/image-summary";
 import { useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { Link, useLocation } from "@tanstack/react-router";
 import { cn } from "cn";
 import type { ReactNode } from "react";
 import { z } from "zod";
@@ -19,6 +19,7 @@ import {
 } from "~/entity/entities";
 import { ImageChainPopover } from "~/entity/fields/explanation/image-chain";
 import { useEntityMetadata } from "~/entity/metadata";
+import { hubForRoute, hubTabForPath } from "~/entity/navigation/hubs";
 import { getEntityNavGroup } from "~/entity/navigation/nav-items";
 import { formatCount } from "~/lib/number-format";
 import { PageHeader } from "~/ui/layout/page-header";
@@ -77,6 +78,10 @@ function DetailBreadcrumb({
   if (!isBrowserRoutedEntity(entity)) return null;
   const def = entities[entity];
   const domain = wayfinding ? wayfinding.domain : domainForEntity(entity);
+  // A record under a hub leads with a link to the hub; when the hub opens on
+  // this list, that link is the list crumb too.
+  const hub = hubForRoute(String(def.routes.list));
+  const listIsHubRoot = hub?.tabs[0].to === def.routes.list;
   const leadingLabel =
     wayfinding?.label ??
     (domain
@@ -87,21 +92,35 @@ function DetailBreadcrumb({
       aria-label="Breadcrumb"
       className="flex flex-wrap items-center gap-x-1 gap-y-1"
     >
-      {leadingLabel && (
+      {hub ? (
+        <Link
+          to={hub.tabs[0].to}
+          className={cn(
+            "hover:text-foreground",
+            listIsHubRoot && !heroNo
+              ? "text-foreground"
+              : "text-muted-foreground",
+          )}
+        >
+          {hub.label}
+        </Link>
+      ) : (
+        leadingLabel && <span>{leadingLabel}</span>
+      )}
+      {!listIsHubRoot && (
         <>
-          <span>{leadingLabel}</span>
-          <Separator />
+          {(hub || leadingLabel) && <Separator />}
+          <Link
+            to={def.routes.list}
+            className={cn(
+              "hover:text-foreground",
+              heroNo ? "text-muted-foreground" : "text-foreground",
+            )}
+          >
+            {def.pluralLabel}
+          </Link>
         </>
       )}
-      <Link
-        to={def.routes.list}
-        className={cn(
-          "hover:text-foreground",
-          heroNo ? "text-muted-foreground" : "text-foreground",
-        )}
-      >
-        {def.pluralLabel}
-      </Link>
       {crumbs.map((crumb) => {
         const parsed = entitySchema.safeParse(crumb.entity);
         return (
@@ -429,18 +448,39 @@ export function ListPageHeader({
           </span>,
         ]
       : undefined;
-  const breadcrumb = eyebrow != null ? <span>{eyebrow}</span> : undefined;
+  // On a hub tab the shell's hub row names the hub; the page keeps its own
+  // title as a visually hidden H1.
+  const onHubTab = useLocation({
+    select: (location) => hubTabForPath(location.pathname) !== undefined,
+  });
+  const heading = onHubTab ? undefined : title;
+  const hiddenHeading = onHubTab ? <h1 className="sr-only">{title}</h1> : null;
+  const breadcrumb =
+    eyebrow != null && !onHubTab ? <span>{eyebrow}</span> : undefined;
   if (chrome === "workbench") {
+    // The list's saved-view tabs; collapsed when the entity declares none.
+    // Under a hub row they lead the tools row instead of adding a third row.
+    const viewTabs = (
+      <div
+        data-workbench-tabs
+        className={cn(
+          "flex min-w-0 empty:hidden",
+          onHubTab ? "-my-2 self-stretch max-md:basis-full" : "-mb-2",
+        )}
+      />
+    );
     return (
       <div
         data-workbench-band
         className="border-b border-border bg-card px-2 py-2 max-md:sticky max-md:top-[var(--app-chrome-top)] max-md:z-20 md:px-4"
       >
+        {hiddenHeading}
         <PageHeader
           layout="inline"
-          title={title}
+          title={heading}
           breadcrumb={breadcrumb}
           facts={facts}
+          lead={onHubTab ? viewTabs : undefined}
           tools={
             // Phone: the view control wraps under the search.
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
@@ -457,31 +497,36 @@ export function ListPageHeader({
               {actions}
             </div>
           }
-          below={
-            // The list's saved-view tabs; collapsed when the entity declares none.
-            <div
-              data-workbench-tabs
-              className="-mb-2 flex min-w-0 empty:hidden"
-            />
-          }
+          below={onHubTab ? undefined : viewTabs}
         />
       </div>
     );
   }
+  // Keep the old header's spacing below the hub row on desktop.
+  if (onHubTab && !actions && !facts)
+    return (
+      <>
+        {hiddenHeading}
+        <div aria-hidden="true" className="h-3 max-md:hidden" />
+      </>
+    );
   return (
-    <PageHeader
-      layout="inline"
-      title={title}
-      breadcrumb={breadcrumb}
-      facts={facts}
-      actions={actions}
-      className={cn(
-        "mb-3",
-        gutter && "px-2 pt-2 md:px-4",
-        !mobileTitleVisible && !actions && "max-md:hidden",
-        !mobileTitleVisible &&
-          "max-md:[&_[data-slot=page-header-identity]]:sr-only",
-      )}
-    />
+    <>
+      {hiddenHeading}
+      <PageHeader
+        layout="inline"
+        title={heading}
+        breadcrumb={breadcrumb}
+        facts={facts}
+        actions={actions}
+        className={cn(
+          "mb-3",
+          gutter && "px-2 pt-2 md:px-4",
+          !mobileTitleVisible && !actions && "max-md:hidden",
+          !mobileTitleVisible &&
+            "max-md:[&_[data-slot=page-header-identity]]:sr-only",
+        )}
+      />
+    </>
   );
 }

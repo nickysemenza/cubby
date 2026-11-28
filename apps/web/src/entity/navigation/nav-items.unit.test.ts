@@ -7,7 +7,13 @@ import { describe, expect, it } from "vitest";
 import { entities } from "~/entity/entities";
 
 import { domainForRoute } from "../../ui/navigation/domain-wayfinding";
-import { findActiveTo, getEntityNavGroup, sidebarSections } from "./nav-items";
+import { HUBS } from "./hubs";
+import {
+  completeNavLeaves,
+  findActiveTo,
+  getEntityNavGroup,
+  sidebarSections,
+} from "./nav-items";
 
 const manifestRoutes = SIDEBAR_SECTIONS.flatMap((section) =>
   section.destinations.map((destination) => destination.route),
@@ -23,19 +29,30 @@ const authenticatedRoutes = [
     ),
   ),
 ];
-// These routes are contextual, global controls, account pages or retired redirects.
+// These routes are contextual, global controls, account pages or redirects from moved paths.
 const contextualRoutes = new Set([
-  "/background-work", // Opened from Work.
   "/connections",
-  "/emails/coverage",
-  "/automatic-decisions",
   "/search",
   "/settings",
   "/account",
-  "/history",
   "/jobs",
+  "/finance",
+  "/activity",
+  "/automatic-decisions",
+  "/background-work",
+  "/cash-flow",
+  "/expenses",
+  "/garden-entries",
+  "/garden-workbench",
+  "/history",
+  "/household-contribution",
+  "/pantry-view",
+  "/plantings",
+  "/plants",
+  "/suggestions",
   "/work-queue",
 ]);
+const hubRoutes = HUBS.flatMap((hub) => hub.tabs.map((tab) => String(tab.to)));
 
 describe("workspace navigation contract", () => {
   it("contains no duplicate routes", () => {
@@ -44,13 +61,13 @@ describe("workspace navigation contract", () => {
   it.each(browserRoutedEntities)(
     "gives %s exactly one canonical list destination",
     (entity) => {
-      const entries = sidebarSections
-        .flatMap((section) => section.children)
-        .filter((item) => item.entity === entity);
+      const entries = completeNavLeaves.filter(
+        (item) => item.entity === entity,
+      );
       expect(entries.map((item) => item.to)).toEqual([
         entities[entity].routes.list,
       ]);
-      expect(getEntityNavGroup(entity)?.children).toContain(entries[0]);
+      expect(getEntityNavGroup(entity)).toBeDefined();
     },
   );
   it.each(
@@ -61,7 +78,18 @@ describe("workspace navigation contract", () => {
         !contextualRoutes.has(route),
     ),
   )("gives static authenticated page %s a navigation home", (route) => {
-    expect(manifestRoutes).toContain(route);
+    expect([...manifestRoutes, ...hubRoutes]).toContain(route);
+  });
+  it.each(hubRoutes)(
+    "uses an existing authenticated route for tab %s",
+    (route) => {
+      expect(authenticatedRoutes).toContain(route);
+    },
+  );
+  it("shows each hub as one sidebar row", () => {
+    const rows = sidebarSections.flatMap((section) => section.children);
+    for (const hub of HUBS)
+      expect(rows.filter((item) => item.hub === hub.id)).toHaveLength(1);
   });
   it.each(manifestRoutes.filter((route) => route !== "/"))(
     "uses an existing authenticated route for %s",
@@ -78,10 +106,14 @@ describe("workspace navigation contract", () => {
   });
   it.each([
     ["/", "/"],
-    ["/expenses", "/expenses"],
-    ["/expenses/EXP-42", "/expenses"],
-    ["/ingredients/workbench", "/ingredients/workbench"],
+    ["/finance/expenses", "/finance/expenses"],
+    ["/finance/expenses/EXP-42", "/finance/expenses"],
+    ["/finance/cash-flow", "/finance/expenses"],
+    ["/ingredients/workbench", "/ingredients"],
     ["/ingredients/ING-42", "/ingredients"],
+    ["/work/history", "/work"],
+    ["/garden/plantings/PLT-42", "/garden"],
+    ["/financial-accounts", "/financial-accounts"],
     ["/products-extra", undefined],
   ])("matches %s to its longest navigation target", (pathname, expected) => {
     expect(findActiveTo(pathname)).toBe(expected);

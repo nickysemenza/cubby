@@ -302,7 +302,7 @@ test("suggests an existing variant and previews every merge decision for a creat
   await page.locator(`a[href*="candidate=${existing.id}"]`).click();
   await expect(page).toHaveURL(
     (url) =>
-      url.pathname === "/suggestions" &&
+      url.pathname === "/work/suggestions" &&
       url.searchParams.get("family") === "product_pair" &&
       url.searchParams.get("record") === `product:${createdId}`,
   );

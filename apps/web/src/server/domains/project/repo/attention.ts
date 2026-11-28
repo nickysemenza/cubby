@@ -42,6 +42,7 @@ import {
   sql,
 } from "drizzle-orm";
 
+import { generatedBrowserRoutes } from "~/entity/generated/entity-routes.gen";
 import {
   householdDaysAgo,
   householdLocalDate,
@@ -114,7 +115,6 @@ const attentionItem = <T extends ProjectAttentionType>(
     entityId: string;
     date: string | null;
     amount: number | null;
-    href: string;
     // Parsed by `projectAttentionItemSchema` below, which brands the code.
     parentProject?: { id: string; name: string };
     discriminator?: string;
@@ -130,7 +130,7 @@ const attentionItem = <T extends ProjectAttentionType>(
     entityId: row.entityId,
     date: row.date,
     amount: row.amount,
-    href: row.href,
+    href: `${generatedBrowserRoutes[row.entityKind].routes.list}/${row.entityId}`,
     parentProject: row.parentProject,
     facts: row.facts,
   });
@@ -278,7 +278,6 @@ export async function computeAttentionItems(
           entityId: row.shortcode,
           date: effectiveDue,
           amount: null,
-          href: `/tasks/${row.shortcode}`,
           parentProject: parentProject(row.projectId),
           facts: {
             due: effectiveDue,
@@ -314,7 +313,6 @@ export async function computeAttentionItems(
           entityId: row.shortcode,
           date: lastActivityDate,
           amount: null,
-          href: `/projects/${row.shortcode}`,
           facts: {
             lastActivity: lastActivityDate,
             daysSinceActivity: plainDateDaysBetween(lastActivityDate, today),
@@ -351,7 +349,6 @@ export async function computeAttentionItems(
           entityId: row.shortcode,
           date: null,
           amount: spend,
-          href: `/projects/${row.shortcode}`,
           facts: {
             spend,
             actualSpend: subtree.actualSpent,
@@ -400,7 +397,6 @@ export async function computeAttentionItems(
           entityId: row.shortcode,
           date: null,
           amount: actualSpend,
-          href: `/projects/${row.shortcode}`,
           facts: {
             costEstimate,
             actualSpend,
@@ -428,7 +424,6 @@ export async function computeAttentionItems(
           entityId: row.shortcode,
           date: plannedFor,
           amount: row.cost,
-          href: `/expenses/${row.shortcode}`,
           parentProject: parentProject(row.projectId),
           facts: {
             plannedFor,
@@ -454,7 +449,6 @@ export async function computeAttentionItems(
         entityId: row.shortcode,
         date: row.date,
         amount: null,
-        href: `/expenses/${row.shortcode}`,
         parentProject: parentProject(row.projectId),
         facts: { date: row.date },
       }),
@@ -487,7 +481,6 @@ export async function computeAttentionItems(
           entityId: row.shortcode,
           date: null,
           amount: null,
-          href: `/projects/${row.shortcode}`,
           facts: { blockedTasks },
         }),
       );
@@ -523,7 +516,6 @@ export async function computeAttentionItems(
             entityId: row.shortcode,
             date: window.derivedStart,
             amount: null,
-            href: `/projects/${row.shortcode}`,
             discriminator: "start",
             facts: {
               side: "start",
@@ -551,7 +543,6 @@ export async function computeAttentionItems(
             entityId: row.shortcode,
             date: window.derivedEnd,
             amount: null,
-            href: `/projects/${row.shortcode}`,
             discriminator: "end",
             facts: {
               side: "end",

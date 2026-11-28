@@ -80,6 +80,6 @@ test("project contribution shows credits as a negative adjustment, both party li
   await expect(gaps).toContainText("$40.08");
   await expect(gaps.getByRole("link", { name: unfunded.id })).toHaveAttribute(
     "href",
-    `/expenses/${unfunded.id}`,
+    `/finance/expenses/${unfunded.id}`,
   );
 });

@@ -335,7 +335,7 @@ export const { definition, readSchemas } = defineEntityModel({
       module: "~/features/expense/list-read",
       export: "expenseListReadProjection",
     },
-    basePath: "expenses",
+    basePath: "finance/expenses",
   },
   table: "Expense",
   children: expenseChildren,

@@ -11,6 +11,7 @@ import {
 import { hasKnownEstimate } from "@cubby/schemas/nutrition";
 import ICAL from "ical.js";
 
+import { generatedBrowserRoutes } from "~/entity/generated/entity-routes.gen";
 import { householdDateTime } from "~/lib/household-date";
 import { formatEstimate } from "~/lib/nutrition-format";
 
@@ -177,7 +178,7 @@ interface CalendarKindSpec<K extends PublishableKind> {
 
 const KIND_SPECS = {
   meal: {
-    detailBase: "/meals",
+    detailBase: generatedBrowserRoutes.meal.routes.list,
     includes: (_item: ItemOfKind<"meal">) => true,
     summary: (item) => item.title,
     // An unslotted meal has no time of day to claim, so it stays the full-day
@@ -212,7 +213,7 @@ const KIND_SPECS = {
     },
   },
   task: {
-    detailBase: "/tasks",
+    detailBase: generatedBrowserRoutes.task.routes.list,
     // The feed is a plan, not a log.
     includes: (item) => item.status !== "done",
     // No `timing`: a task is due on a day, not at an hour.
@@ -227,7 +228,7 @@ const KIND_SPECS = {
     },
   },
   planting: {
-    detailBase: "/plantings",
+    detailBase: generatedBrowserRoutes.planting.routes.list,
     // `mapPlantingItems` emits one item per populated milestone, all sharing
     // the planting's id — without this, two milestones of one planting would
     // collide onto the same UID and the second would silently overwrite the
