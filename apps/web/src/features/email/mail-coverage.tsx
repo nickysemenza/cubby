@@ -16,7 +16,7 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import RTable from "~/entity/table/table";
 import { SenderAttributionDetails } from "~/features/email/sender-attribution";
-import { routinePollInterval } from "~/features/run/run-polling";
+import { useRunPolling } from "~/features/run/run-polling";
 import { run } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { householdLocalDate } from "~/lib/household-date";
 import { buildSelectColumn } from "~/ui/data-table/row-selection";
@@ -46,7 +46,10 @@ import { DateDisplay } from "~/ui/values/date-display";
 
 const activeRunStatuses = new Set<string>(ACTIVE_RUN_STATUSES);
 /** Controlled work follows the member's Run; automatic discovery follows its windows. */
-const mailCoverageRefetchInterval = (coverage: MailCoverage | undefined) => {
+const mailCoverageRefetchInterval = (
+  coverage: MailCoverage | undefined,
+  routinePollInterval: (interval: number) => number | false,
+) => {
   if (
     coverage?.rows.some(
       ({ controlledRun }) =>
@@ -1804,10 +1807,11 @@ export function MailCoveragePage({
   view?: MailCoverageView;
   onViewChange?: (view: MailCoverageView) => void;
 }) {
+  const { routinePollInterval } = useRunPolling();
   const query = useQuery({
     ...run.mailCoverage.queryOptions({}),
     refetchInterval: (current) =>
-      mailCoverageRefetchInterval(current.state.data),
+      mailCoverageRefetchInterval(current.state.data, routinePollInterval),
   });
   const loading = useHydratedLoading(query.isPending);
   return (

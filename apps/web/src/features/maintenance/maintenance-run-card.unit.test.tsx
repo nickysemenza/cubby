@@ -1,15 +1,25 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { WORK_WINDOW_SCHEDULE } from "@cubby/schemas/kernel/work-windows";
 import type {
   MaintenanceRunSummary,
   MaintenanceStatus,
 } from "@cubby/schemas/maintenance";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  act,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   referenceTitleQueryOptions,
   type ReferenceTitle,
 } from "~/entity/components/ref-link/reference-title";
+import { useRunPolling } from "~/features/run/run-polling";
+import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { maintenance } from "~/integrations/tanstack-query/generated/domains/maintenance.gen";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
@@ -88,6 +98,10 @@ let harness: ReturnType<typeof createBrowserTestHarness>;
 describe("MaintenanceRunCard", () => {
   beforeEach(() => {
     harness = createBrowserTestHarness();
+    harness.queryClient.setQueryData(
+      machinery.workSchedule.queryOptions({}).queryKey,
+      { version: 1, windows: WORK_WINDOW_SCHEDULE },
+    );
     const queryKey = referenceTitleQueryOptions("run", "RUN-4K7M").queryKey;
     harness.queryClient.setQueryDefaults(queryKey, { enabled: false });
     const label: ReferenceTitle = {
@@ -161,6 +175,56 @@ describe("MaintenanceRunCard", () => {
     expect(screen.getByText("EXIF/GPS extraction")).toBeVisible();
     expect(screen.getByText(/1,720 left/)).toBeVisible();
     expect(screen.getByRole("button", { name: "Running…" })).toBeDisabled();
+  });
+
+  it("updates mounted polling from the saved receipt and resumes at a local boundary", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-28T20:15:00Z"));
+    const running = { status: "running", trigger: "scheduled" };
+    const polling = renderHook(() => useRunPolling(), {
+      wrapper: harness.wrapper,
+    });
+    expect(polling.result.current.runPollInterval(running, 5_000)).toBe(false);
+    await act(async () => {
+      harness.queryClient.setQueryData(
+        machinery.workSchedule.queryOptions({}).queryKey,
+        {
+          version: 2,
+          windows: [
+            { startHour: 12, startMinute: 16, durationMinutes: 20, opens: [] },
+          ],
+        },
+      );
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(polling.result.current.runPollInterval(running, 5_000)).toBe(false);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(polling.result.current.runPollInterval(running, 5_000)).toBe(5_000);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20 * 60_000);
+    });
+    expect(polling.result.current.runPollInterval(running, 5_000)).toBe(false);
+    polling.unmount();
+    vi.useRealTimers();
+  });
+
+  it("follows edited routine windows and stays quiet without a saved schedule", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-28T20:15:00Z"));
+    const running = status({ active: pass({ status: "running" }) });
+    const edited = [
+      { startHour: 12, startMinute: 10, durationMinutes: 20, opens: [] },
+    ];
+    expect(maintenanceRefetchInterval(running)).toBe(false);
+    expect(maintenanceRefetchInterval(running, WORK_WINDOW_SCHEDULE)).toBe(
+      false,
+    );
+    expect(maintenanceRefetchInterval(running, edited)).toBe(5_000);
+    vi.setSystemTime(new Date("2026-11-28T20:29:56Z"));
+    expect(maintenanceRefetchInterval(running, edited)).toBe(false);
+    vi.useRealTimers();
   });
 
   it("polls an active member pass and stops when it is paused", () => {

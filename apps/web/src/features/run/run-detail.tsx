@@ -21,7 +21,7 @@ import { RecordList } from "~/ui/records/record-list";
 import { DecisionLedger } from "./decision-ledger";
 import { decisionFacetCounts, presenterFor } from "./decision-presenters";
 import { RunMachinery } from "./run-machinery";
-import { runPollInterval } from "./run-polling";
+import { useRunPolling } from "./run-polling";
 import { RunStepStrip } from "./run-step-strip";
 import {
   type BreakdownGroup,
@@ -95,6 +95,7 @@ const scrollTo = (id: string) =>
  * Steps, Decisions and Diagnostics sections poll once together.
  */
 function useRunDetail(record: RunOut) {
+  const { runPollInterval } = useRunPolling();
   const polling = () => runPollInterval(record, LIVE_POLL_MS);
   const [selectedFamily, setFamily] = useRunFamily(record.id);
   const steps = useQuery({
@@ -292,6 +293,7 @@ export function RunStepsDetail({ record }: { record: RunOut }) {
 
 /** The Suggestions the Run published in its current family, with evidence. */
 export function RunDecisions({ record }: { record: RunOut }) {
+  const { runPollInterval } = useRunPolling();
   const { decisions, presenter, rows, family, families, setFamily } =
     useRunDetail(record);
   const [facet, setFacet] = useRunFacet(record.id);

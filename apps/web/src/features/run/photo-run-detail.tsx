@@ -27,9 +27,10 @@ import { AiCost } from "~/ui/values/ai-cost";
 import { runHasAgent } from "./agent-observation";
 import { PhotoGroupReview, usePhotoRunReview } from "./photo-group-review";
 import { RunLink, useRun } from "./run-lineage";
-import { runPollInterval } from "./run-polling";
+import { useRunPolling } from "./run-polling";
 
 function PhotoRunCost({ run }: { run: RunDetail }) {
+  const { runPollInterval } = useRunPolling();
   const usage = useQuery({
     ...runOperations.aiUsage.queryOptions({ runId: run.publicId, limit: 1 }),
     refetchInterval: () => runPollInterval(run, 5_000),

@@ -1,3 +1,4 @@
+import type { WorkWindowSpec } from "@cubby/schemas/kernel/work-windows";
 import type {
   MaintenanceRunSummary,
   MaintenanceStatus,
@@ -11,7 +12,7 @@ import type { ReactNode } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
-import { runPollInterval } from "~/features/run/run-polling";
+import { runPollInterval, useRunPolling } from "~/features/run/run-polling";
 import { maintenance } from "~/integrations/tanstack-query/generated/domains/maintenance.gen";
 import { formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
@@ -28,7 +29,8 @@ import { Description } from "~/ui/text/description";
 /** Poll while a pass runs; an idle card has nothing to watch. */
 export const maintenanceRefetchInterval = (
   data: MaintenanceStatus | undefined,
-): number | false => runPollInterval(data?.active ?? undefined, 5_000);
+  windows?: readonly WorkWindowSpec[],
+): number | false => runPollInterval(data?.active ?? undefined, 5_000, windows);
 
 type BacklogKey = Exclude<
   keyof MaintenanceStatus["backlog"],
@@ -104,11 +106,12 @@ export function MaintenanceRunCard({
   operations?: MaintenanceRunOperations;
   visible?: boolean;
 }) {
+  const { windows } = useRunPolling();
   const status = useQuery({
     ...operations.status(),
     enabled: visible,
     refetchInterval: (query) =>
-      visible && maintenanceRefetchInterval(query.state.data),
+      visible && maintenanceRefetchInterval(query.state.data, windows),
   });
   const launch = useActionMutation({
     mutationFn: operations.run,
