@@ -17,6 +17,7 @@ import {
   ResponsiveLine,
   ResponsivePie,
 } from "~/ui/charts/nivo-responsive";
+import { Button } from "~/ui/primitives/button";
 import { Visualization } from "~/ui/visualizations/visualization";
 
 // Shared building blocks behind Field Guide charts: a horizontal
@@ -94,6 +95,9 @@ export interface RankedBarBreakdownProps<T extends BarDatum> {
   /** Full tooltip override, for rows whose copy isn't "label — formatted value". */
   tooltip?: (row: T) => ReactNode;
   onClick?: (row: T) => void;
+  /** Compact bars pair each label with its exact value and keyboard action. */
+  layout?: "chart" | "compact";
+  selectedKey?: string;
   /** Screen-reader summary for a chart whose SVG labels are not enough context. */
   summary?: string;
   emptyIcon?: Icon;
@@ -121,6 +125,8 @@ export function RankedBarBreakdown<T extends BarDatum>({
   renderLabel,
   tooltip,
   onClick,
+  layout = "chart",
+  selectedKey,
   summary,
   emptyIcon,
   emptyTitle,
@@ -152,6 +158,72 @@ export function RankedBarBreakdown<T extends BarDatum>({
     ((row: T) =>
       Number(row[valueKey]) < 0 ? "var(--chart-negative)" : "var(--chart-1)");
   const indexBy = idKey ?? labelKey;
+
+  if (layout === "compact") {
+    const maximum = Math.max(1, Math.abs(Number(rows.at(-1)?.[valueKey] ?? 0)));
+    const displayRows = rows.toReversed().map((row) => ({
+      row,
+      display: formatValue(Number(row[valueKey])),
+    }));
+    const valueWidth = Math.max(
+      ...displayRows.map(({ display }) => display.length),
+    );
+    const columns = {
+      gridTemplateColumns: `minmax(0, 2fr) minmax(0, 1fr) ${valueWidth}ch`,
+    };
+    return (
+      <ul aria-label={summary}>
+        {displayRows.map(({ row, display }) => {
+          const key = String(row[indexBy]);
+          const value = Number(row[valueKey]);
+          const selected = key === selectedKey;
+          const contents = (
+            <>
+              <span className="min-w-0 text-left leading-snug">
+                {renderLabel ? renderLabel(row) : String(row[labelKey])}
+              </span>
+              <span aria-hidden="true" className="h-1.5 rounded-sm bg-muted">
+                <span
+                  className="block h-full rounded-sm"
+                  style={{
+                    backgroundColor: colorFor(row),
+                    width: `${(Math.abs(value) / maximum) * 100}%`,
+                  }}
+                />
+              </span>
+              <span className="text-right font-mono tabular-nums">
+                {display}
+              </span>
+            </>
+          );
+          return (
+            <li key={key}>
+              {onClick ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  aria-pressed={selected}
+                  onClick={() => onClick(row)}
+                  className="grid h-auto min-h-(--control-height-sm) w-full gap-2 py-1 whitespace-normal aria-pressed:bg-muted"
+                  style={columns}
+                >
+                  {contents}
+                </Button>
+              ) : (
+                <div
+                  className="grid items-center gap-2 px-2 py-1"
+                  style={columns}
+                >
+                  {contents}
+                </div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    );
+  }
 
   const chart = (
     <HorizontalBarChart
