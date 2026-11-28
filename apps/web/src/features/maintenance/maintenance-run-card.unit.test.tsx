@@ -163,13 +163,18 @@ describe("MaintenanceRunCard", () => {
     expect(screen.getByRole("button", { name: "Running…" })).toBeDisabled();
   });
 
-  it("polls only while a pass is active", () => {
+  it("polls an active member pass and stops when it is paused", () => {
     expect(maintenanceRefetchInterval(undefined)).toBe(false);
     expect(maintenanceRefetchInterval(status({ last: pass() }))).toBe(false);
     expect(
       maintenanceRefetchInterval(
-        status({ active: pass({ status: "running" }) }),
+        status({ active: pass({ status: "running", trigger: "manual" }) }),
       ),
     ).toBe(5_000);
+    expect(
+      maintenanceRefetchInterval(
+        status({ active: pass({ status: "paused", trigger: "manual" }) }),
+      ),
+    ).toBe(false);
   });
 });

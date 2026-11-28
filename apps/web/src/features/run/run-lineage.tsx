@@ -1,5 +1,4 @@
 import { type RunOut } from "@cubby/schemas/entities/run";
-import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
 import { ArrowSquareOutIcon } from "@phosphor-icons/react/dist/csr/ArrowSquareOut";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
@@ -13,8 +12,7 @@ import { Row } from "~/ui/layout";
 import { EnumPill } from "~/ui/text/enum-pill";
 
 import { runHasAgent, useAgentReviewSync } from "./agent-observation";
-
-const ACTIVE_STATUSES = new Set<string>(ACTIVE_RUN_STATUSES);
+import { runPollInterval } from "./run-polling";
 
 /** Shared live Run read for detail slots and pointers to continued work. */
 export function useRun(runId: RunOut["id"]) {
@@ -22,18 +20,12 @@ export function useRun(runId: RunOut["id"]) {
   const query = useQuery({
     ...runOperations.work.queryOptions({ runId }),
     refetchInterval: (current) =>
-      current.state.data && ACTIVE_STATUSES.has(current.state.data.status)
-        ? agentLive
-          ? 30_000
-          : 3_000
-        : false,
+      runPollInterval(current.state.data, agentLive ? 30_000 : 3_000),
   });
   const live = useAgentReviewSync(
     query.data?.publicId ?? "",
     Boolean(
-      query.data &&
-      ACTIVE_STATUSES.has(query.data.status) &&
-      runHasAgent(query.data),
+      query.data && runPollInterval(query.data, 1) && runHasAgent(query.data),
     ),
   );
   useEffect(() => setAgentLive(live), [live]);

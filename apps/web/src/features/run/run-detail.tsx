@@ -1,5 +1,4 @@
 import type { SuggestionFamily } from "@cubby/schemas/suggestion";
-import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
 import { StackIcon } from "@phosphor-icons/react/dist/csr/Stack";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useSyncExternalStore } from "react";
@@ -22,6 +21,7 @@ import { RecordList } from "~/ui/records/record-list";
 import { DecisionLedger } from "./decision-ledger";
 import { decisionFacetCounts, presenterFor } from "./decision-presenters";
 import { RunMachinery } from "./run-machinery";
+import { runPollInterval } from "./run-polling";
 import { RunStepStrip } from "./run-step-strip";
 import {
   type BreakdownGroup,
@@ -34,9 +34,6 @@ const LIVE_POLL_MS = 3_000;
 // The declared Run slot ids, which the detail page uses as section ids.
 const DIAGNOSTICS_ID = "diagnostics";
 const DECISIONS_ID = "decisions";
-
-const live = (status: string) =>
-  ACTIVE_RUN_STATUSES.some((active) => active === status);
 
 /**
  * The ledger facet a step tally drilled into. The Steps and Decisions slots
@@ -98,7 +95,7 @@ const scrollTo = (id: string) =>
  * Steps, Decisions and Diagnostics sections poll once together.
  */
 function useRunDetail(record: RunOut) {
-  const polling = live(record.status) ? LIVE_POLL_MS : false;
+  const polling = () => runPollInterval(record, LIVE_POLL_MS);
   const [selectedFamily, setFamily] = useRunFamily(record.id);
   const steps = useQuery({
     ...runDetail.steps.queryOptions({ runId: record.id }),
@@ -336,7 +333,7 @@ export function RunDecisions({ record }: { record: RunOut }) {
         <DecisionLedger
           key={family}
           runId={record.id}
-          poll={live(record.status)}
+          poll={() => runPollInterval(record, LIVE_POLL_MS)}
           rows={rows}
           total={decisions.data.total}
           presenter={presenter}

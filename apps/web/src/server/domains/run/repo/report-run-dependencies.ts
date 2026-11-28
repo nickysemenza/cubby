@@ -8,19 +8,20 @@ import {
   isExecutedRunPurpose,
   runPurpose,
   runStatus,
+  runWorkClass,
   isStepRunPurpose,
 } from "@cubby/schemas/run-fields";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 
 import { listAiUsageForRun } from "~/server/ai/repo/ai-usage";
 import { getDb, notDeleted } from "~/server/db/helpers";
+import { outer } from "~/server/db/helpers/related";
 import { run as runTable } from "~/server/db/schema";
 import {
   aiUsageBlocks,
   changesBlocks,
   importReportBlocks,
   isImportReportSlot,
-  isLiveRunStatus,
   liveProgressBlocks,
   runDiagnosticsBlocks,
   runFindingBlocks,
@@ -36,6 +37,7 @@ import {
   loadRunLog,
   loadRunTimeline,
 } from "~/server/domains/run/repo/run-detail";
+import { runPassMemberRequestedSql } from "~/server/domains/run/repo/run-execution";
 import { loadRunFindings } from "~/server/domains/run/repo/run-finding";
 import { getRunLiveProgress } from "~/server/domains/run/repo/run-progress";
 import { readRunSteps } from "~/server/domains/run/repo/run-step";
@@ -50,13 +52,19 @@ import { runId } from "~/server/generic/entity-report/repo/record-dependencies";
 import { lookupEntityLabels } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { suggestionCountsByFamily } from "~/server/generic/suggestions/repo/suggestion-list";
 import { runWork } from "~/server/kernel/api";
+import { admittingWorkWindow } from "~/server/kernel/work-window";
 
 const PAGE_SIZE = 25;
 
+type ReportRunHeader = Pick<
+  typeof runTable.$inferSelect,
+  "purpose" | "status" | "input" | "cause" | "trigger"
+> & { passMemberRequested: boolean };
+
 const reportHeaderReader = createEntityReader<
-  Pick<typeof runTable.$inferSelect, "purpose" | "status" | "input">,
-  Pick<RunOut, "purpose" | "status"> &
-    Pick<typeof runTable.$inferSelect, "input">,
+  ReportRunHeader,
+  Pick<RunOut, "purpose" | "status" | "cause" | "trigger"> &
+    Pick<ReportRunHeader, "input" | "passMemberRequested">,
   "run"
 >({
   entity: "run",
@@ -66,6 +74,11 @@ const reportHeaderReader = createEntityReader<
         purpose: runTable.purpose,
         status: runTable.status,
         input: runTable.input,
+        cause: runTable.cause,
+        trigger: runTable.trigger,
+        passMemberRequested: runPassMemberRequestedSql(
+          sql`${outer(runTable.id)}::text`,
+        ),
       })
       .from(runTable)
       .where(and(eq(runTable.id, id), notDeleted(runTable)))
@@ -76,6 +89,9 @@ const reportHeaderReader = createEntityReader<
     input: row.input,
     purpose: runPurpose.parse(row.purpose),
     status: runStatus.parse(row.status),
+    cause: row.cause,
+    trigger: row.trigger,
+    passMemberRequested: row.passMemberRequested,
   }),
 });
 const runHeader = reportDependency(async (execution) =>
@@ -105,6 +121,8 @@ const runBase = reportDependency(async (execution) => {
     status: runStatus.parse((detail ?? header).status),
     purpose: (detail ?? header).purpose,
     input: header.input,
+    immediate:
+      header.passMemberRequested || runWorkClass(header) === "immediate",
   };
 });
 
@@ -157,11 +175,12 @@ function runSlot(
   ) => Promise<Pick<EntityReportOut, "blocks" | "nextCursor">>,
 ) {
   return reportDependency(async (execution): Promise<EntityReportOut> => {
-    const { status } = await execution.read(runBase);
+    const { status, immediate } = await execution.read(runBase);
     return {
       ...(await blocks(execution)),
       status,
-      live: isLiveRunStatus(status),
+      live:
+        status === "running" && (immediate || Boolean(admittingWorkWindow())),
     };
   });
 }

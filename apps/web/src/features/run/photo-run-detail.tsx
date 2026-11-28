@@ -27,11 +27,12 @@ import { AiCost } from "~/ui/values/ai-cost";
 import { runHasAgent } from "./agent-observation";
 import { PhotoGroupReview, usePhotoRunReview } from "./photo-group-review";
 import { RunLink, useRun } from "./run-lineage";
+import { runPollInterval } from "./run-polling";
 
 function PhotoRunCost({ run }: { run: RunDetail }) {
   const usage = useQuery({
     ...runOperations.aiUsage.queryOptions({ runId: run.publicId, limit: 1 }),
-    refetchInterval: run.status === "running" ? 5000 : false,
+    refetchInterval: () => runPollInterval(run, 5_000),
   });
   if (usage.isError)
     return <StatusText tone="destructive">{usage.error.message}</StatusText>;

@@ -1,5 +1,6 @@
 import type { ReportBlock } from "@cubby/schemas/entity-report";
 import { runShortcode } from "@cubby/schemas/identifiers";
+import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 
@@ -38,7 +39,7 @@ export function useRunningSweep(enabled: boolean): string | null {
 /**
  * One line for a Sweep: its Run link, "step N of M", and the current step's
  * own count line, polled from the Run's Steps report while it moves.
- * `onSettled` fires once when a watched Sweep stops being live.
+ * `onSettled` fires once when the Run reaches a stopped state.
  */
 export function SweepStatusLine({
   runId,
@@ -52,17 +53,19 @@ export function SweepStatusLine({
       slot: "run.steps",
       scope: { kind: "record", id: runId },
     }),
-    refetchInterval: (query) =>
-      query.state.data?.live === false ? false : POLL_MS,
+    refetchInterval: (query) => (query.state.data?.live ? POLL_MS : false),
   });
-  const live = report.data?.live;
+  const status = report.data?.status;
+  const stopped =
+    status !== undefined &&
+    !ACTIVE_RUN_STATUSES.some((active) => active === status);
   const settled = useRef(false);
   useEffect(() => {
-    if (live === false && !settled.current) {
+    if (stopped && !settled.current) {
       settled.current = true;
       onSettled?.();
     }
-  }, [live, onSettled]);
+  }, [stopped, onSettled]);
   const steps: StepRow[] =
     report.data?.blocks.flatMap((block) =>
       block.kind === "records"
@@ -88,7 +91,7 @@ export function SweepStatusLine({
         <ErrorDisplay error={report.error} title="Sweep steps" />
       ) : !report.data ? (
         <span className="text-muted-foreground">Loading steps…</span>
-      ) : live ? (
+      ) : status === "running" ? (
         <>
           <span>running</span>
           {steps.length ? (

@@ -421,10 +421,10 @@ function RunDecisionQueue({
   runId,
   poll,
   ...props
-}: LedgerProps & { runId: RunOut["id"]; poll: boolean }) {
+}: LedgerProps & { runId: RunOut["id"]; poll: () => number | false }) {
   const query = useQuery({
     ...suggestions.list.queryOptions({ runId, limit: 200 }),
-    refetchInterval: poll ? 3_000 : false,
+    refetchInterval: poll,
   });
   const loading = useHydratedLoading(query.isPending);
   if (loading) return <StatusText>Loading review actions…</StatusText>;
@@ -458,9 +458,9 @@ function RunDecisionQueue({
 
 export function DecisionLedger({
   runId,
-  poll = false,
+  poll = () => false,
   ...props
-}: LedgerProps & { runId?: RunOut["id"]; poll?: boolean }) {
+}: LedgerProps & { runId?: RunOut["id"]; poll?: () => number | false }) {
   return runId ? (
     <RunDecisionQueue key={runId} runId={runId} poll={poll} {...props} />
   ) : (

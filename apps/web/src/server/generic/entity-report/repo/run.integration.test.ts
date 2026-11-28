@@ -1,7 +1,7 @@
 import { runShortcode } from "@cubby/schemas/identifiers";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers";
@@ -16,6 +16,8 @@ import { startPhotoInventoryRun } from "~/server/domains/photo-import/repo/run/p
 import { startImportRunFixture } from "~/server/domains/purchase-import/service/import-run.fixtures";
 import { recordFeedback } from "~/server/generic/suggestions/repo/suggestion";
 import { publishExactSuggestion } from "~/server/generic/suggestions/repo/suggestion-publication";
+import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
+import { seedPass } from "~/server/kernel/pass.fixtures";
 import { seedRunFinding } from "~/server/testing/run-finding.fixtures";
 
 import {
@@ -241,15 +243,39 @@ describe("Run detail reports", () => {
     });
   });
 
-  it("reports a live import run's counts with its status and liveness", async () => {
-    const { id } = await startRun();
-    const report = await buildEntityReport(ctx.db, {
-      slot: "run.import-stats",
-      scope: { kind: "record", id: id },
-    });
-    expect(report.live).toBe(true);
-    expect(report.status).toBe("running");
-    expect(report.blocks[0]?.kind).toBe("stats");
+  it("reports import progress while the Run or its Pass has a member request", async () => {
+    const { id, run } = await startRun();
+    const report = () =>
+      buildEntityReport(ctx.db, {
+        slot: "run.import-stats",
+        scope: { kind: "record", id },
+      });
+    const initial = await report();
+    expect(initial).toMatchObject({ live: true, status: "running" });
+    expect(initial.blocks[0]?.kind).toBe("stats");
+
+    vi.stubGlobal(Symbol.for("cubby.kernel.work-window"), () => null);
+    try {
+      await getDb(ctx.db)
+        .update(runTable)
+        .set({ trigger: "scheduled", cause: "scheduled" })
+        .where(eq(runTable.id, run.id));
+      expect(await report()).toMatchObject({ live: false, status: "running" });
+      await seedPass(ctx.db, {
+        name: "purchase.dispatch",
+        key: run.id,
+        runId: run.id,
+        cursor: { [PASS_MEMBER_KEY]: new Date().toISOString() },
+      });
+      expect(await report()).toMatchObject({ live: true, status: "running" });
+      await getDb(ctx.db)
+        .update(runTable)
+        .set({ status: "paused" })
+        .where(eq(runTable.id, run.id));
+      expect(await report()).toMatchObject({ live: false, status: "paused" });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("shows the live progress variant and hides the stopped one while the run moves", async () => {

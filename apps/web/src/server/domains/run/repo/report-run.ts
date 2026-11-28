@@ -84,7 +84,7 @@ interface RowFields {
 
 const LIVE_STATUSES: ReadonlySet<string> = new Set(ACTIVE_RUN_STATUSES);
 
-/** A run that is still moving: clients poll and offer controls only while this holds. */
+/** A Run that still has an active workflow or can resume from a pause. */
 export const isLiveRunStatus = (status: string): boolean =>
   LIVE_STATUSES.has(status);
 
