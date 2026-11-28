@@ -21,6 +21,12 @@ import {
   TableRow,
 } from "~/ui/primitives/table";
 
+import {
+  BackgroundWorkSummary,
+  workGroupMatchesFilter,
+  type BackgroundWorkFilter,
+} from "./background-work-summary";
+
 const PAGE_SIZE = 50;
 const STATES = ["active", "eligible", "waiting"] as const;
 const STATE_LABELS = {
@@ -36,28 +42,35 @@ const time = new Intl.DateTimeFormat(undefined, {
 const at = (value: string) => time.format(new Date(value));
 
 type WorkRecord = NonNullable<BackgroundWork["items"][number]["record"]>;
-function Target({ record }: { record: WorkRecord }) {
+function Target({
+  record,
+  className,
+}: {
+  record: WorkRecord;
+  className?: string;
+}) {
   return (
     <EntityRefLink
       {...record}
+      className={className}
       name={`${entityRoster[record.entity].singular} ${record.id}`}
     />
   );
 }
 
 function GroupItems({
-  groupKey,
+  group,
   onRun,
   running,
 }: {
-  groupKey: string;
+  group: BackgroundWork["groups"][number];
   onRun: (id: string) => void;
   running: boolean;
 }) {
   const [offset, setOffset] = useState(0);
   const query = useQuery({
     ...machinery.backgroundWork.queryOptions({
-      groupKey,
+      groupKey: group.id,
       limit: PAGE_SIZE,
       offset,
     }),
@@ -75,74 +88,145 @@ function GroupItems({
       />
     );
   if (!query.data) return <output>Reading work items…</output>;
+  const items = query.data.items;
+  const baseline =
+    query.data.groups.find((candidate) => candidate.id === group.id) ?? group;
+  const showDetails = items.some(
+    (item) =>
+      item.label !== baseline.label ||
+      item.state !== baseline.state ||
+      item.reason !== baseline.reason,
+  );
+  const showTiming = items.some(
+    (item) => item.eligibleAt !== baseline.nextEligibleAt,
+  );
+  const showActions = items.some((item) => item.canRunNow);
+  const hasAnotherPage = offset > 0 || offset + items.length < query.data.count;
   return (
-    <div className="mt-3">
-      <ul>
-        {query.data.items.map((item) => (
-          <li
-            key={item.id}
-            className="flex flex-wrap items-center justify-between gap-3 border-t border-border py-2"
-          >
-            <div>
-              <p>
-                <span className="font-medium">{STATE_LABELS[item.state]}</span>{" "}
-                · {item.reason}
-              </p>
-              <div className="flex flex-wrap gap-2">
-                {item.record ? <Target record={item.record} /> : null}
-                {item.run ? <Target record={item.run} /> : null}
-                {!item.record && !item.run ? (
-                  <span className="text-muted-foreground">
-                    Target selected when work starts
-                  </span>
-                ) : null}
-              </div>
-              {item.eligibleAt ? (
-                <p className="text-xs text-muted-foreground">
-                  Earliest opportunity {at(item.eligibleAt)} Pacific
-                </p>
-              ) : null}
-            </div>
-            {item.canRunNow ? (
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={running}
-                onClick={() => onRun(item.id)}
-              >
-                Run now
-              </Button>
+    <div className="mt-2">
+      {baseline.nextEligibleAt !== group.nextEligibleAt ? (
+        <p className="mb-1 text-xs text-muted-foreground">
+          {baseline.nextEligibleAt
+            ? `Earliest opportunity ${at(baseline.nextEligibleAt)} Pacific`
+            : "No scheduled opportunity"}
+        </p>
+      ) : null}
+      {items.length === 0 ? <p>No remaining items</p> : null}
+      <Table
+        aria-label={`${baseline.label} targets`}
+        containerClassName="overflow-visible"
+        className="max-md:block max-md:text-sm"
+      >
+        <TableHeader className="max-md:sr-only">
+          <TableRow>
+            <TableHead>Target</TableHead>
+            {showDetails ? <TableHead>Different details</TableHead> : null}
+            {showTiming ? <TableHead>Different opportunity</TableHead> : null}
+            {showActions ? (
+              <TableHead className="w-24">
+                <span className="sr-only">Action</span>
+              </TableHead>
             ) : null}
-          </li>
-        ))}
-      </ul>
-      <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs text-muted-foreground">
-          {query.data.count
-            ? `${offset + 1}–${offset + query.data.items.length} of ${query.data.count}`
-            : "No remaining items"}
-        </span>
-        <div className="flex gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={offset === 0 || query.isFetching}
-            onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
-          >
-            Previous
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={
-              offset + PAGE_SIZE >= query.data.count || query.isFetching
-            }
-            onClick={() => setOffset(offset + PAGE_SIZE)}
-          >
-            Next
-          </Button>
+          </TableRow>
+        </TableHeader>
+        <TableBody className="max-md:block">
+          {items.map((item) => (
+            <TableRow
+              key={item.id}
+              className="max-md:grid max-md:grid-cols-[minmax(0,1fr)_auto] max-md:gap-x-2"
+            >
+              <TableCell className="py-0.5 whitespace-normal max-md:flex max-md:items-center">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  {item.record ? (
+                    <Target record={item.record} className="max-md:min-h-11" />
+                  ) : null}
+                  {item.run ? (
+                    <Target record={item.run} className="max-md:min-h-11" />
+                  ) : null}
+                  {!item.record && !item.run ? (
+                    <span className="text-muted-foreground">
+                      Target selected when work starts
+                    </span>
+                  ) : null}
+                </div>
+              </TableCell>
+              {showDetails ? (
+                <TableCell
+                  className={`py-0.5 whitespace-normal max-md:col-span-2 max-md:block ${item.label === baseline.label && item.state === baseline.state && item.reason === baseline.reason ? "max-md:hidden" : ""}`}
+                >
+                  {item.label !== baseline.label ? (
+                    <span className="mr-2 font-medium">{item.label}</span>
+                  ) : null}
+                  {item.state !== baseline.state ? (
+                    <span className="mr-2">{STATE_LABELS[item.state]}</span>
+                  ) : null}
+                  {item.reason !== baseline.reason ? item.reason : null}
+                </TableCell>
+              ) : null}
+              {showTiming ? (
+                <TableCell
+                  className={`py-0.5 whitespace-normal text-muted-foreground max-md:col-span-2 max-md:block ${item.eligibleAt === baseline.nextEligibleAt ? "max-md:hidden" : ""}`}
+                >
+                  {item.eligibleAt !== baseline.nextEligibleAt ? (
+                    item.eligibleAt ? (
+                      <>
+                        <span className="md:hidden">Earliest opportunity </span>
+                        {at(item.eligibleAt)} Pacific
+                      </>
+                    ) : (
+                      "No scheduled opportunity"
+                    )
+                  ) : null}
+                </TableCell>
+              ) : null}
+              {showActions ? (
+                <TableCell className="py-0.5 text-right max-md:col-start-2 max-md:row-start-1 max-md:block">
+                  {item.canRunNow ? (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={running}
+                      aria-label={`Run ${item.label} ${item.record?.id ?? item.run?.id ?? "with target selection"} now`}
+                      onClick={() => onRun(item.id)}
+                    >
+                      Run now
+                    </Button>
+                  ) : null}
+                </TableCell>
+              ) : null}
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+      {hasAnotherPage ? (
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs text-muted-foreground">
+            {query.data.count
+              ? `${offset + 1}–${offset + query.data.items.length} of ${query.data.count}`
+              : "No remaining items"}
+          </span>
+          <div className="flex gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={offset === 0 || query.isFetching}
+              onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
+            >
+              Previous
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={
+                offset + PAGE_SIZE >= query.data.count || query.isFetching
+              }
+              onClick={() => setOffset(offset + PAGE_SIZE)}
+            >
+              Next
+            </Button>
+          </div>
         </div>
-      </div>
+      ) : null}
     </div>
   );
 }
@@ -374,6 +458,7 @@ function ScheduleEditor({
 }
 
 export function BackgroundWorkPage() {
+  const [filter, setFilter] = useState<BackgroundWorkFilter | null>(null);
   const [expandedGroups, setExpandedGroups] = useState<string[]>([]);
   const [editingSchedule, setEditingSchedule] = useState(false);
   const query = useQuery({
@@ -399,6 +484,9 @@ export function BackgroundWorkPage() {
   );
   const now = useDisplayNow();
   const data = query.data;
+  const groups =
+    data?.groups.filter((group) => workGroupMatchesFilter(group, filter)) ?? [];
+  const matchingCount = groups.reduce((count, group) => count + group.count, 0);
   const nextMinutes =
     data?.nextRelevantAt && now
       ? Math.max(0, Math.ceil((Date.parse(data.nextRelevantAt) - now) / 60_000))
@@ -517,18 +605,29 @@ export function BackgroundWorkPage() {
             ) : (
               <>
                 <p className="text-muted-foreground">
-                  {data.count.toLocaleString()} pending items · Showing all work
-                  groups
+                  {data.count.toLocaleString()} pending items in snapshot
                 </p>
+                <BackgroundWorkSummary
+                  groups={data.groups}
+                  filter={filter}
+                  onFilterChange={setFilter}
+                />
+                {filter ? (
+                  <p className="text-muted-foreground">
+                    {matchingCount.toLocaleString()} matching items in{" "}
+                    {groups.length.toLocaleString()}{" "}
+                    {groups.length === 1 ? "group" : "groups"}
+                  </p>
+                ) : null}
                 {STATES.map((state) => {
-                  const groups = data.groups.filter(
+                  const stateGroups = groups.filter(
                     (group) => group.state === state,
                   );
-                  const count = groups.reduce(
+                  const count = stateGroups.reduce(
                     (total, group) => total + group.count,
                     0,
                   );
-                  return groups.length ? (
+                  return stateGroups.length ? (
                     <section
                       key={state}
                       aria-labelledby={`background-${state}`}
@@ -563,7 +662,7 @@ export function BackgroundWorkPage() {
                           </TableRow>
                         </TableHeader>
                         <TableBody className="max-md:block">
-                          {groups.map((group) => (
+                          {stateGroups.map((group) => (
                             <Fragment key={group.id}>
                               <TableRow className="max-md:grid max-md:grid-cols-[minmax(0,1fr)_auto] max-md:gap-x-3 max-md:gap-y-1 max-md:py-2">
                                 <TableCell className="whitespace-normal max-md:block max-md:p-0">
@@ -666,7 +765,7 @@ export function BackgroundWorkPage() {
                                   >
                                     <GroupItems
                                       key={data.observedAt}
-                                      groupKey={group.id}
+                                      group={group}
                                       running={run.isPending}
                                       onRun={(itemId) => run.mutate({ itemId })}
                                     />
