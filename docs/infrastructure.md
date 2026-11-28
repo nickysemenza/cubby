@@ -392,7 +392,7 @@ The redirect URI is exact, including scheme and absence of a trailing slash.
 
 An External app may stay in Testing with household Google accounts listed as
 test users, but Google expires Testing-mode grants after seven days, so
-unattended hourly Gmail discovery requires publishing the app to Production. A
+unattended scheduled Gmail discovery requires publishing the app to Production. A
 private personal-use app may remain unverified and display Google's warning; do
 not expand its audience without revisiting Google's restricted-scope
 verification and data-handling requirements.

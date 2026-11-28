@@ -1,3 +1,4 @@
+import type { WorkClass } from "./kernel/work-windows";
 import type { RunWorkSamples } from "./run-work-progress";
 import {
   type AiRefreshRunInput,
@@ -75,10 +76,7 @@ export const isMemberStartedRun = (run: {
   trigger: string;
   cause?: string | null;
 }) =>
-  MEMBER_FACING_PURPOSES.has(run.purpose) &&
-  (run.cause === "member_request" ||
-    run.trigger === "foreground" ||
-    run.trigger === "manual");
+  MEMBER_FACING_PURPOSES.has(run.purpose) && runWorkClass(run) === "immediate";
 export const RUN_ASK_OUTCOME_WAIT = "ask_outcome";
 
 export const runStatus = z.enum([
@@ -142,6 +140,17 @@ export const runCause = z.enum([
   "retry",
 ]);
 export type RunCause = z.infer<typeof runCause>;
+
+/** Member requests can run immediately; automatic Runs use the work windows. */
+export const runWorkClass = (run: {
+  cause?: string | null;
+  trigger?: string | null;
+}): WorkClass =>
+  run.cause === runCause.enum.member_request ||
+  run.trigger === runTrigger.enum.manual ||
+  run.trigger === runTrigger.enum.foreground
+    ? "immediate"
+    : "routine";
 
 /**
  * The AI-written summary of a Run that ended: what it did and what is left

@@ -1,5 +1,6 @@
 import { runEntityId, type RunId } from "@cubby/schemas/identifiers";
 import { askState } from "@cubby/schemas/kernel/machinery";
+import { resolveWorkWindows } from "@cubby/schemas/kernel/work-windows";
 import {
   mailboxDiscoveryInput,
   mailboxDiscoveryProgress,
@@ -38,6 +39,7 @@ import {
 import {
   readRunPass,
   RUN_EXECUTE_PASS,
+  runPassMemberRequested,
   type PassRunPurpose,
 } from "~/server/domains/run/repo/run-execution";
 import { recordRunProgress as recordProgress } from "~/server/domains/run/repo/run-progress";
@@ -57,14 +59,25 @@ import { type WorkflowRunParams } from "./contract";
 
 const log = createLogger("workflow");
 
+const MAIL_ADMISSION_RECOVERY_MS = 5 * 60_000;
+
 /**
  * A Run waiting for a mailbox slot is brought forward by the transition that
  * frees one. Its own deadline only recovers a vacancy nothing announced: a
  * queued owner leaving the queue without a status write, an announcement lost
  * between the transition's commit and its own transaction, or a funding pause
- * whose worker stops before announcing.
+ * whose worker stops before announcing. A routine Run rechecks when the next
+ * work window opens; a member's Run or a recovery rechecks in five minutes.
  */
-const MAIL_ADMISSION_RECOVERY_MS = 5 * 60_000;
+const mailAdmissionRecoveryAt = async (
+  tx: Database,
+  runId: RunId,
+  recovery: boolean,
+  now = new Date(),
+): Promise<Date> =>
+  recovery || (await runPassMemberRequested(tx, runId))
+    ? new Date(now.getTime() + MAIL_ADMISSION_RECOVERY_MS)
+    : resolveWorkWindows(now).next.start;
 
 /**
  * Bring forward the admission waiters a vacancy on this mailbox admits.
@@ -212,6 +225,8 @@ type LaunchWorkflowRunInput = {
   runId: RunId;
   purpose: ExecutedRunPurpose;
   automatic?: boolean;
+  /** A member's run control: an automatic Run's Pass runs now, outside work windows. */
+  memberRequested?: boolean;
 };
 
 function launchWaitsOnAsk(
@@ -324,12 +339,14 @@ export async function launchWorkflowRun(
       ? (pass.generation ?? 1)
       : (progressAttempt.safeParse(owner.progress).data?.attempt ?? 0) + 1;
     const { startRunPass } = await import("./run-pass");
-    if (!input.automatic || !live)
+    // An inherited member request also promotes a Pass that is already live.
+    if (!input.automatic || !live || input.memberRequested)
       await startRunPass(tx, {
         runId: input.runId,
         purpose: input.purpose,
         generation,
         restart: Boolean(pass && !live),
+        memberRequested: input.memberRequested,
       });
     await getDb(tx)
       .update(runTable)
@@ -442,6 +459,7 @@ async function launchPassRun(
       purpose: input.purpose,
       generation,
       restart: pass !== null && !live,
+      memberRequested: input.memberRequested,
     });
     await getDb(tx)
       .update(runTable)
@@ -475,9 +493,9 @@ export async function yieldClaimedMailDiscovery(
 ): Promise<void> {
   if (!currentRunClaim(params)) return;
   const runId = runEntityId.parse(params.runId);
-  const yielded = await withTransactionDatabase(db, async (tx) => {
+  const recoverAt = await withTransactionDatabase(db, async (tx) => {
     const mailbox = await lockMailDiscoveryRunAdmission(tx, runId);
-    if (!mailbox) return false;
+    if (!mailbox) return null;
     const [owner] = await getDb(tx)
       .select()
       .from(runTable)
@@ -492,7 +510,7 @@ export async function yieldClaimedMailDiscovery(
       owner.deletedAt ||
       owner.retiredAt
     )
-      return false;
+      return null;
     const input = mailboxDiscoveryInput.parse(owner.input);
     const progress = mailboxDiscoveryProgress.parse(owner.progress);
     if (
@@ -509,7 +527,7 @@ export async function yieldClaimedMailDiscovery(
         progress,
       }))
     )
-      return false;
+      return null;
     const [queued] = await getDb(tx)
       .update(runTable)
       .set({
@@ -521,18 +539,22 @@ export async function yieldClaimedMailDiscovery(
       .where(and(eq(runTable.id, runId), not(successor)))
       .returning({ id: runTable.id });
     // A concurrent stop, lease loss or new generation rolls back the yield.
-    if (!queued) return false;
+    if (!queued) return null;
     await assertWorkflowEffect(tx);
     // Older waiters own the vacancy; this Run queues behind them.
     await releaseMailDiscoveryAdmission(tx, { ...mailbox, except: runId });
-    return true;
+    return mailAdmissionRecoveryAt(
+      tx,
+      runId,
+      progress.admissionClass === "recovery",
+    );
   }).catch((error: unknown) => {
     throw mailDiscoveryBackpressure(error) ?? error;
   });
-  if (yielded)
+  if (recoverAt)
     throw new WorkDeferredError(
       "Mail discovery yielded shared search capacity",
-      new Date(Date.now() + MAIL_ADMISSION_RECOVERY_MS),
+      recoverAt,
       "provider_capacity",
     );
 }
@@ -559,7 +581,7 @@ export async function resumeClaimedWorkflowRun(
     } as const
   )[reason];
   try {
-    const waiting = await withTransactionDatabase(db, async (tx) => {
+    const recoverAt = await withTransactionDatabase(db, async (tx) => {
       const mailbox = await lockMailDiscoveryRunAdmission(tx, runId);
       const [mailOwner] = mailbox
         ? await getDb(tx)
@@ -633,7 +655,7 @@ export async function resumeClaimedWorkflowRun(
           )
           .returning({ id: runTable.id });
         if (queued) await assertWorkflowEffect(tx);
-        return Boolean(queued);
+        return queued ? mailAdmissionRecoveryAt(tx, runId, recovery) : null;
       }
 
       const [resumed] = await getDb(tx)
@@ -659,12 +681,12 @@ export async function resumeClaimedWorkflowRun(
       // Run-before-Pass ordering matches launch/control. A member stop or stale
       // generation rolls the restoration back before any domain work can run.
       if (resumed) await assertWorkflowEffect(tx);
-      return false;
+      return null;
     });
-    if (waiting)
+    if (recoverAt)
       throw new WorkDeferredError(
         "Mail discovery is queued for shared search capacity",
-        new Date(Date.now() + MAIL_ADMISSION_RECOVERY_MS),
+        recoverAt,
         "provider_capacity",
       );
   } catch (error) {
@@ -684,6 +706,20 @@ export async function resumeClaimedWorkflowRun(
   }
 }
 
+/** What a discovery page reads of its Run: never the progress history. */
+const discoveryClaimColumns = {
+  id: runTable.id,
+  ledgerPartyId: runTable.ledgerPartyId,
+  actorUserId: runTable.actorUserId,
+  shortcode: runTable.shortcode,
+  input: runTable.input,
+  progress: runTable.progress,
+};
+type ClaimedDiscoveryRun = Pick<
+  typeof runTable.$inferSelect,
+  keyof typeof discoveryClaimColumns
+>;
+
 export function claimWorkflowRun(
   db: Database,
   params: WorkflowRunParams,
@@ -692,18 +728,27 @@ export function claimWorkflowRun(
 export function claimWorkflowRun(
   db: Database,
   params: WorkflowRunParams,
+  projection: "discovery",
+): Promise<ClaimedDiscoveryRun | null>;
+export function claimWorkflowRun(
+  db: Database,
+  params: WorkflowRunParams,
 ): Promise<typeof runTable.$inferSelect | null>;
 export async function claimWorkflowRun(
   db: Database,
   params: WorkflowRunParams,
-  projection?: "id",
+  projection?: "id" | "discovery",
 ) {
   await assertWorkflowEffect(db);
   const current = currentRunClaim(params);
   if (!current) return null;
   const [row] = await getDb(db)
     .select(
-      projection === "id" ? { id: runTable.id } : getTableColumns(runTable),
+      projection === "id"
+        ? { id: runTable.id }
+        : projection === "discovery"
+          ? discoveryClaimColumns
+          : getTableColumns(runTable),
     )
     .from(runTable)
     .where(

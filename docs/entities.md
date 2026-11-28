@@ -14,7 +14,7 @@ HTTP, MCP and server artifacts. Load the one section a task needs:
 - [Grouping, pivot and totals](#grouping-pivot-and-totals): Group by, memberships, summaries, Pivot, evidence metrics, selection
 - [List reads](#list-reads): Server list and detail read contracts, write receipts, read timing harness
 - [Filters and search](#filters-and-search): Search, filter semantics and compiler, derived list fields, row sets, scopes
-- [Background derived data](#background-derived-data): Stored results, SQL views, the hourly pass, completeness
+- [Background derived data](#background-derived-data): Stored results, SQL views, the scheduled pass, completeness
 - [Runtime interface](#runtime-interface), [Workflows](#workflows), [Transports](#transports), [Browser cache policy](#browser-cache-policy): Kernel entry point, workflow runtime, operation dispatch, cache tags
 - [Child storage](#child-storage): Child and module tables, storage retention
 - [Data quality](#data-quality): Stored checks, statuses, exceptions, Research and Work queue
@@ -1069,7 +1069,7 @@ owner's account links automatically (`linkExactOrderEmails`: proposer `heuristic
 whose "Dismiss link" correction records a member dismissal it never overrides. Any active decision on
 the event, a member dismissal of that Purchase on another of the Email's events, an accepted import
 source, a second equal-order Purchase on any account, or an amount match keeps the pair a
-suggestion. Purchase create, order id or Vendor edits and import writes link inline; the hourly pass
+suggestion. Purchase create, order id or Vendor edits and import writes link inline; the scheduled pass
 catches up the rest.
 
 The section sorts by link state, newest first; a single included link-state filter fixes the rank,
@@ -1939,7 +1939,7 @@ Related search preserves the semantic reader's coverage flag through grouping. I
 stays visible even with no matches; it is not a complete empty result. Pending publication work and
 an exhausted candidate budget keep distinct explanations; only pending work is described as
 updating. Coverage checks eligible sources missing a search document and published documents missing
-a current embedding. Source edits may keep the prior published text until the next hourly pass while
+a current embedding. Source edits may keep the prior published text until the next scheduled pass while
 application gates validate current evidence. Completeness never promises exhaustive ANN recall.
 Provider and read failures keep scrubbed diagnostics without hiding lexical results; related search
 shows the unavailable reason and detail, and an unavailable provider with no diagnostic stays
@@ -2300,14 +2300,14 @@ declared relationship arrays to public shortcodes, including tombstones.
 
 ## Background derived data
 
-A stored result declaring `reconciler` is published by that kernel scope; the hourly derived pass excludes it. Its declared snapshot source remains the shared read contract.
+A stored result declaring `reconciler` is published by that kernel scope; the scheduled derived pass excludes it. Its declared snapshot source remains the shared read contract.
 
-ADR 0025 replaces per-value admission with SQL views for read-computable values and one hourly
+ADR 0025 replaces per-value admission with SQL views for read-computable values and one scheduled
 deterministic pass for stored results. A declaration names its compute adapter, typed result storage
 and upstream `dependsOn` values; dependencies order phases and self-dependencies describe domain
 hierarchies the computation handles. The data-quality and search capabilities declare their phases,
 and `rebuildPhase` orders facts, quality, search and household diagnostics. A sink prepares outside
-publication and commits its own typed storage with the coarse cursor. The hourly runtime reads only
+publication and commits its own typed storage with the coarse cursor. The snapshot runtime reads only
 entity declarations. Missing records create no placeholders.
 
 ### Views
@@ -2316,7 +2316,7 @@ Product service Cost reads its declared ProductCostView, so charge edits affect 
 ordering immediately; it keeps the positive actual-charge selection, averaging, rounding and
 latest-charge evidence, beside the positive charge total its explanation reads. Project effective
 start reads ProjectStartDateView: an explicit start comes from the Project; otherwise the view reuses
-the `rollups.dateWindow.derivedStart` fact on the hourly cadence (the derived side, so clearing an
+the `rollups.dateWindow.derivedStart` fact in each work window (the derived side, so clearing an
 override cannot reuse it). An unpublished rollup stays missing, not a successful empty date. The pass
 skips declared views. View explanations compare the displayed decision, not the view query time, so
 an unchanged live value is never reported as superseded.
@@ -2341,7 +2341,7 @@ come from one live stock-facts batch per page (pickers, kit previews and purchas
 so a member's own Expense, Inventory or Location write shows at once. List sorts, filters and
 totals over expected quantity, variance, kit double-counting, disposal reconciliation and
 unquantified lines compile the same rules as correlated SQL; disposal membership includes unlinked
-Expenses. Owners and price keep the hourly lag. Recipe totals prepare bounded batches through a
+Expenses. Owners and price use the most recently published snapshot. Recipe totals prepare bounded batches through a
 shared costing context.
 
 A stored result may declare `resultSchema` and supply several scalar fields through
@@ -2402,7 +2402,7 @@ the decision transaction with the pass's compute and publisher. Before a page of
 pass links their undecided exact order events, each in its own transaction, so older rows and Purchase
 writers that do not link inline (removal, merge, reconciliation) converge within the hour.
 
-Home and Work queue diagnostic sources read one hourly publication on the reserved household Project.
+Home and Work queue diagnostic sources read the latest scheduled publication on the reserved household Project.
 Canonical detectors, including private financial findings, run only in background preparation;
 display reads fetch compact counts and status, and private finding arrays stay in SQL through
 ownership fences, search, totals and pagination. Missing counts stay unavailable, stale or failed
@@ -2440,10 +2440,9 @@ so a failed page cannot leave partial values or effects.
 
 The last three pass summaries keep processed-record and failed-page counts and duration.
 `finishedAt` records completion even with errors; `cleanAt` advances only for a pass with no
-failures. Interrupted passes resume their committed cursor across hour boundaries (five-minute
-retries resume running passes); completed passes, failed ones included, wait for the next hourly
-slot, and only a healthy pass clears failures. A requested new pass clears the previous error first;
-a manual request never resets an active cursor. Queue continuations and the hourly timer enter the
+failures. Interrupted passes resume their committed cursor across work windows. Completed passes, failed ones included, wait for the next
+opening, and only a healthy pass clears failures. A requested new pass clears the previous error first;
+a manual request never resets an active cursor. Queue continuations and the window opening enter the
 kernel; an interrupted isolate's duplicate delivery waits out the shared claim.
 Pass errors schedule a retry without blocking purchase dispatch reconciliation. Search
 publication uses a sorted upsert, retires missing documents in the same transaction, and re-marks
@@ -2456,8 +2455,7 @@ Recipe invalidation only marks totals stale; USDA release activation, selected i
 explicit search repair and image-search backfill converge through the same pass (backfill reports
 zero publications until the pass writes output).
 
-Activity checks committed cursor movement for two missed hourly periods or three failures; a
-75-minute lag marks it behind without flapping at an hour. The maintenance rebuild command starts or
+The maintenance rebuild command starts or
 resumes the same Worker pass; its status query exposes aggregate progress and timings without
 triggering work. Incomplete diagnostic sources omit their counts, so Work reports unavailable rather
 than a partial healthy zero. AI responses and vectors are retained; the pass never waits for AI or
@@ -2760,7 +2758,7 @@ rollups and complete reason membership under negative filters.
 
 Each scored entity's `dataQuality` block declares the rows its evaluator reads beyond its own row;
 waivers, attachments and attached images' integrity are inputs of every scored entity. A change to a
-declared input marks the record's stored quality for recompute; the hourly pass revisits the full
+declared input marks the record's stored quality for recompute; the scheduled pass revisits the full
 declared population, so a rules-version change republishes every record without a migration and catches
 undeclared reads. Old publications stay readable until republished. Tombstoning removes stored
 quality. Reads never repair it. Exception mutation responses evaluate the saved decision live
@@ -3728,7 +3726,8 @@ probability, so outcome summaries never count them as proposed changes.
 A member-started field Sweep is a Run. Its roster step reconciles the matching
 records' `fields` scopes, and every Ask it requests carries that Run through
 AskScope. Replayed Answers also acquire the requesting Run's link. The evaluate
-step reads the Run's Asks until each is answered, abandoned or needs attention.
+step reads the Run's Asks until each is answered, abandoned or needs attention;
+[an Ask's settlement wakes it](jobs.md#waits-and-limits).
 Pause, cancellation and explicit retry retain the Run's checkpoint and paid
 Answers. Cancelling one requester withdraws only that Run's demand.
 

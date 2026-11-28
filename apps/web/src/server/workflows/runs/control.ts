@@ -97,11 +97,19 @@ export async function controlWorkflowRun(
         `Only a funding-paused Run can run now with paid models (${purpose}, ${row.status}, ${row.failureCode})`,
       );
     await grantPaid(db, actor, row.id, input.paidOverBudgetUsd);
-    await launchWorkflowRun(db, { runId: row.id, purpose });
+    await launchWorkflowRun(db, {
+      runId: row.id,
+      purpose,
+      memberRequested: true,
+    });
     return;
   }
   if (input.action === "resume") {
-    await launchWorkflowRun(db, { runId: row.id, purpose });
+    await launchWorkflowRun(db, {
+      runId: row.id,
+      purpose,
+      memberRequested: true,
+    });
     return;
   }
   if (input.action === "retry") {
@@ -127,7 +135,11 @@ export async function controlWorkflowRun(
       for (const step of stoppedSteps)
         await reopenRunStep(db, row.id, step.key);
     }
-    await launchWorkflowRun(db, { runId: row.id, purpose });
+    await launchWorkflowRun(db, {
+      runId: row.id,
+      purpose,
+      memberRequested: true,
+    });
     return;
   }
   if (input.action !== "cancel")

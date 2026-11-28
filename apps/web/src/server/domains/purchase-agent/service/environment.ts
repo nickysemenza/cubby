@@ -10,6 +10,7 @@ import type { CoordinatorModels } from "@cubby/schemas/coordinator-models";
  * anything else (apps/web/src/server/domains/purchase-import/service/README.md#trust-boundary).
  */
 import type { AgentImportRunPurpose } from "@cubby/schemas/import-run-agent";
+import type { WorkClass } from "@cubby/schemas/kernel/work-windows";
 import type {
   AgentProgressEvent,
   AgentUsageEvent,
@@ -55,8 +56,12 @@ export interface PurchaseImportRunAgentRpc {
     input: DispatchInput,
     claimToken: string,
   ): Promise<{ accepted: boolean }>;
-  /** Resume durable lifecycle work under the Run's live Pass; true until idle. */
-  work(claimToken: string): Promise<boolean>;
+  /**
+   * Resume durable lifecycle work under the Run's live Pass; true until idle.
+   * `workClass` is how the Run is scheduled, which the coordinator keeps for
+   * the alarms it handles without a database.
+   */
+  work(claimToken: string, workClass: WorkClass): Promise<boolean>;
   /** Destroy a settled Run's transcript; never enters a model turn. */
   retire(): Promise<{ disposed: boolean }>;
 }

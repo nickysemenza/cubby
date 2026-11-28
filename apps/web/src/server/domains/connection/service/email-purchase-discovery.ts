@@ -60,6 +60,7 @@ export async function discoverEmailPurchaseConnections(
 /** One resumable deterministic census over retained Email evidence. */
 export const emailPurchaseDiscoveryPass = definePass({
   name: "email.purchase-discovery",
+  window: "routine",
   async run(db, raw, claim) {
     const cursor = z
       .object({ after: z.uuid().nullable().default(null) })

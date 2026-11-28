@@ -266,6 +266,8 @@ type MailImportAdmission = {
   expectedChecksums?: readonly { orderMailId: string; checksum: string }[];
   parentRunId?: RunId;
   automatic?: boolean;
+  /** The parent runs on a member's request, which a Run this starts inherits. */
+  memberRequested?: boolean;
   /** A newly verified identity can revisit an untouched automatic unresolved outcome once. */
   senderRecheck?: {
     sender: string;
@@ -1038,11 +1040,15 @@ export async function admitMailImport(
           );
         }
         await recordChange(tx, { kind: "source", categories: ["email"] });
-        await dispatchStartedRun(tx, {
-          id: row.id,
-          eventId: row.dispatchEventId!,
-          purpose: row.purpose,
-        });
+        await dispatchStartedRun(
+          tx,
+          {
+            id: row.id,
+            eventId: row.dispatchEventId!,
+            purpose: row.purpose,
+          },
+          input.memberRequested,
+        );
         return { created: true, row };
       };
       const admitted = [...existing];

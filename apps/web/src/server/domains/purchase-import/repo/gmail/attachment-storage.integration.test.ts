@@ -686,7 +686,6 @@ describe("Gmail ingestion and attachment storage", () => {
         broad: { pageToken: null, completed: false },
         scoped: [],
         history: { historyId, pageToken: null, targetHistoryId: null },
-        nextLane: "scan",
       });
     const checkpoint = (from: string | null, to: string) =>
       checkpointMailboxCoverage(ctx.db, {

@@ -7,6 +7,10 @@ import {
   importRunAgentManifest,
   importRunIdFromAgentIdentity,
 } from "@cubby/schemas/import-run-agent";
+import {
+  routineEligibleAt,
+  type WorkClass,
+} from "@cubby/schemas/kernel/work-windows";
 import { aiGatewayId } from "@cubby/shared/ai/gateway-metadata";
 import { createLogger } from "@cubby/worker-tracing";
 /**
@@ -154,6 +158,7 @@ const RETIREMENT_FENCE = "cubby_retirement_fence";
 /** Prompts wait in the coordinator's durable storage until its Pass holds a slot. */
 const PROMPT_PREFIX = "cubby_pending_prompt:";
 const ABORT_PENDING = "cubby_abort_pending";
+const WORK_CLASS = "cubby_work_class";
 
 type RunAgent =
   import("~/server/domains/purchase-agent/service/run-agent").PurchaseImportRunAgent;
@@ -187,6 +192,7 @@ class PurchaseImportRunAgentHost
   private liveUntil = 0;
   private readonly admitted = new Set<Promise<unknown>>();
   private claimToken: string | undefined;
+  private workClass: WorkClass | undefined;
 
   private async executionFence(): Promise<void> {
     if (!this.claimToken) throw new Error("Coordinator has no Pass claim");
@@ -301,7 +307,9 @@ class PurchaseImportRunAgentHost
       if (request.method === "POST" && pathname === "/abort") {
         if (this.agent) return (await this.agent).fetch(request);
         await this.ctx.storage.put(ABORT_PENDING, true);
-        await wakeWaitingDispatch(this.env, this.ctx, this.runId());
+        await wakeWaitingDispatch(this.env, this.ctx, this.runId(), {
+          memberRequested: true,
+        });
         return Response.json({ aborted: true });
       }
       if (request.method !== "POST" || pathname !== "/")
@@ -330,7 +338,9 @@ class PurchaseImportRunAgentHost
         `${PROMPT_PREFIX}${operationId}`,
         parsed.data.body,
       );
-      await wakeWaitingDispatch(this.env, this.ctx, this.runId());
+      await wakeWaitingDispatch(this.env, this.ctx, this.runId(), {
+        memberRequested: true,
+      });
       return Response.json({ operationId }, { status: 202 });
     }, retired());
   }
@@ -417,16 +427,46 @@ class PurchaseImportRunAgentHost
       await this.ctx.storage.setAlarm(Date.now() + 300_000);
       return;
     }
+    const deferred = await this.routineAlarmDeferral();
+    if (deferred) {
+      await this.ctx.storage.setAlarm(deferred);
+      return;
+    }
     if (await this.fenced()) return;
     // Lifecycle alarms remain durable; loading or resuming Pi requires a Pass slot.
     await wakeWaitingDispatch(this.env, this.ctx, this.runId());
   }
 
-  async work(token: string): Promise<boolean> {
+  /**
+   * When a routine Run's lifecycle alarm should fire instead of now: the
+   * start of the next work window, while none admits routine work. Its Pass
+   * is not claimed before then, so the alarm moves there without opening the
+   * database. A member's Run, a pending member prompt or abort, and a Run
+   * whose class no Pass has reported yet keep the immediate wake.
+   */
+  private async routineAlarmDeferral(): Promise<Date | null> {
+    const now = new Date();
+    const eligible = routineEligibleAt(now);
+    if (eligible <= now) return null;
+    this.workClass ??= await this.ctx.storage.get<WorkClass>(WORK_CLASS);
+    if (this.workClass !== "routine") return null;
+    if (await this.ctx.storage.get(ABORT_PENDING)) return null;
+    const prompts = await this.ctx.storage.list({
+      prefix: PROMPT_PREFIX,
+      limit: 1,
+    });
+    return prompts.size ? null : eligible;
+  }
+
+  async work(token: string, workClass: WorkClass): Promise<boolean> {
     assertNotInMaintenance(this.env);
     return this.admit(async () => {
       if (await this.fenced()) return false;
       this.claimToken = token;
+      if (this.workClass !== workClass) {
+        await this.ctx.storage.put(WORK_CLASS, workClass);
+        this.workClass = workClass;
+      }
       await this.executionFence();
       const agent = await this.loaded();
       await agent.__unsafe_ensureInitialized();

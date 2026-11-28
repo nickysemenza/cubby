@@ -14,6 +14,7 @@ const imageEventPruneCursor = z.object({
 /** Prune expired execution history and keep answers, decisions, evidence, Run history, latest attempt receipts and unfinished work. */
 export const retentionPass = definePass({
   name: "retention",
+  window: "routine",
   async run(db, cursor) {
     const { repairImageProcessingExecution } =
       await import("~/server/domains/image-processing/repo/image-processing");

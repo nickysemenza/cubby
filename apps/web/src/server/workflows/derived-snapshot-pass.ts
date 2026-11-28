@@ -6,6 +6,7 @@ import { derivedComputes } from "./derived-computes";
 
 export const derivedSnapshotPass = definePass({
   name: DERIVED_SNAPSHOT_PASS,
+  window: "routine",
   run: (db, cursor, claim) =>
     rebuildSnapshotPage(db, derivedComputes, cursor, claim),
 });

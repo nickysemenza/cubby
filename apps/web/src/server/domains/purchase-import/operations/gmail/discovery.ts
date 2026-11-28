@@ -54,12 +54,16 @@ import { mailImportEnabled } from "~/server/domains/purchase-import/repo/mail-im
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/server/domains/purchase-import/repo/mail-source-identity";
 import { readRun } from "~/server/domains/run/repo/ai-work-state";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
+import { runPassMemberRequested } from "~/server/domains/run/repo/run-execution";
 import { recordRunProgress } from "~/server/domains/run/repo/run-progress";
 import type { PassPageTransaction } from "~/server/kernel/api";
 import type { Json } from "~/server/kernel/define";
 import { WorkPausedError } from "~/server/kernel/work-errors";
 import type { WorkflowRunParams } from "~/server/workflows/runs/contract";
-import { currentRunExecution } from "~/server/workflows/runs/execution";
+import {
+  assertWorkflowEffect,
+  currentRunExecution,
+} from "~/server/workflows/runs/execution";
 import {
   announceMailDiscoveryVacancy,
   claimWorkflowRun,
@@ -137,10 +141,9 @@ export async function recordDeletedHistoryEvent(
 
 type DiscoveryMode = "new_mail" | "targeted";
 type DiscoveryPaidGrant = { actor: ActorContext; paidOverBudgetUsd?: number };
-/** A paginated new-mail catch-up finishes first; otherwise pending targets alternate with new mail. */
+/** A paginated new-mail catch-up finishes first; pending searches follow. Planning asks for new mail itself. */
 const discoveryMode = (coverage: MailboxCoverage): DiscoveryMode =>
   coverage.history.pageToken ||
-  coverage.nextLane === "history" ||
   !coverage.scoped.some((query) => !query.completed)
     ? "new_mail"
     : "targeted";
@@ -154,25 +157,11 @@ const scopedQueriesPending = (
       )
     : queries.length > 0;
 
-/** Discovery always classifies connected mail; continuations need remaining coverage. */
-async function discoveryAllowed(
-  db: Database,
-  target: Pick<
-    GmailSyncTarget,
-    "ledgerPartyId" | "mailboxId" | "scopedQueries"
-  >,
-) {
-  const { coverage } = await loadGmailCursor(db, {
-    ledgerPartyId: target.ledgerPartyId,
-    mailboxId: target.mailboxId,
-  });
-  return (
-    Boolean(coverage?.history.pageToken) ||
-    scopedQueriesPending(coverage, target.scopedQueries)
-  );
-}
-
-/** The current roster is reconciled once; each execution owns only its selected position. */
+/**
+ * Planning reconciles the mailbox's roster once and checks for new mail
+ * before any search. A continuation starts only the searches still pending.
+ * Each execution owns only its selected position.
+ */
 async function createDiscoveryPasses(
   db: Database,
   input: {
@@ -181,7 +170,9 @@ async function createDiscoveryPasses(
     frozen: z.output<typeof mailboxDiscoveryInput>;
     notes: string;
     clientKey?: string;
-    reconcileRoster: boolean;
+    planning: boolean;
+    /** The Run that continues here ran on a member's request; its successors inherit it. */
+    memberRequested?: boolean;
     paidGrant?: DiscoveryPaidGrant;
     /** `manual` with `member_request` when a member asked; the cron and continuations are `scheduled`. */
     trigger: "manual" | "scheduled";
@@ -202,12 +193,17 @@ async function createDiscoveryPasses(
           runId,
           input.paidGrant.paidOverBudgetUsd,
         );
-        await launchWorkflowRun(tx, { runId, purpose: "mail_discovery" });
+        await launchWorkflowRun(tx, {
+          runId,
+          purpose: "mail_discovery",
+          memberRequested: true,
+        });
       } else
         await launchWorkflowRun(tx, {
           runId,
           purpose: "mail_discovery",
           automatic: true,
+          memberRequested: input.memberRequested,
         });
     };
     if (input.clientKey) {
@@ -230,7 +226,7 @@ async function createDiscoveryPasses(
       }
     }
     let { coverage } = await loadGmailCursor(tx, { ...identity, lock: true });
-    if (coverage && input.reconcileRoster) {
+    if (coverage && input.planning) {
       const merged = mergeMailboxQueries(coverage, input.frozen.scopedQueries);
       if (JSON.stringify(merged) !== JSON.stringify(coverage)) {
         if (
@@ -256,7 +252,7 @@ async function createDiscoveryPasses(
       .map((query) => ({ kind: "query", key: query.key }));
     const scopes: MailboxDiscoveryScope[] = !coverage
       ? [{ kind: "mailbox" }]
-      : discoveryMode(coverage) === "new_mail"
+      : input.planning || discoveryMode(coverage) === "new_mail"
         ? [{ kind: "mailbox", mode: "new_mail" }, ...queries]
         : queries;
     const scheduled: RunId[] = [];
@@ -304,6 +300,7 @@ async function createDiscoveryPasses(
             purpose: "mail_discovery",
             generation: 1,
             restart: false,
+            memberRequested: input.memberRequested || Boolean(input.paidGrant),
           });
           await getDb(tx)
             .update(runTable)
@@ -375,7 +372,7 @@ const attemptIs = (attempt: number) => {
 const patchProgress = (patch: Partial<MailboxDiscoveryProgress>) =>
   sql`coalesce(${runTable.progress}, '{}'::jsonb) || ${JSON.stringify(patch)}::jsonb`;
 const claimDiscovery = async (db: Database, params: WorkflowRunParams) => {
-  const row = await claimWorkflowRun(db, params);
+  const row = await claimWorkflowRun(db, params, "discovery");
   if (!row?.ledgerPartyId) return null;
   return {
     row,
@@ -384,6 +381,7 @@ const claimDiscovery = async (db: Database, params: WorkflowRunParams) => {
     progress: mailboxDiscoveryProgress.parse(row.progress),
   };
 };
+type ClaimedDiscovery = NonNullable<Awaited<ReturnType<typeof claimDiscovery>>>;
 /** The claim fence alone, without reading the Run's frozen query roster. */
 const discoveryStillClaimed = async (db: Database, params: WorkflowRunParams) =>
   Boolean(await claimWorkflowRun(db, params, "id"));
@@ -523,7 +521,7 @@ export async function startMailDiscovery(
         notes: options.requestedBy
           ? "Member-requested Gmail discovery"
           : "Scheduled Gmail discovery",
-        reconcileRoster: true,
+        planning: true,
         paidGrant: options.paidGrant,
         frozen: {
           emailAuditVersion: 1,
@@ -547,10 +545,11 @@ export async function startMailDiscovery(
   return { started, running };
 }
 
-export async function beginMailDiscovery(
+/** The page's one read of its Run; the list or save step reuses it. */
+async function beginMailDiscovery(
   db: Database,
   params: WorkflowRunParams,
-): Promise<{ kind: "stopped" } | { kind: "page"; index: number }> {
+): Promise<ClaimedDiscovery | null> {
   const claimed = await claimDiscovery(db, params);
   if (claimed?.input.controlled && claimed.progress.pagesDone === 0)
     await waitForActiveMailboxImports(db, {
@@ -558,9 +557,7 @@ export async function beginMailDiscovery(
       memberId: claimed.ledgerPartyId,
       controlRunId: claimed.row.id,
     });
-  return claimed
-    ? { kind: "page", index: claimed.progress.pagesDone }
-    : { kind: "stopped" };
+  return claimed;
 }
 
 /** Freeze only the next provider page; the mailbox baseline is already durable. */
@@ -568,14 +565,16 @@ export async function listMailDiscovery(
   db: Database,
   params: WorkflowRunParams,
   ports: DiscoveryPorts = {},
+  begun?: ClaimedDiscovery,
 ): Promise<{ kind: "stopped" } | { kind: "listed"; more: boolean }> {
-  const claimed = await claimDiscovery(db, params);
+  const claimed = begun ?? (await claimDiscovery(db, params));
   if (!claimed) return { kind: "stopped" };
   const queryKey =
     claimed.progress.discoveryScope?.kind === "query"
       ? claimed.progress.discoveryScope.key
       : undefined;
-  // A new-mail catch-up keeps paginating; each targeted page is its own pass.
+  // One Run pages through its search, or its new-mail catch-up, to the end.
+  // A search the roster revised or retired ends with the page in hand.
   const continuing = (coverage: MailboxCoverage) =>
     claimed.input.controlled
       ? coverage.scoped.some(
@@ -586,7 +585,15 @@ export async function listMailDiscovery(
             ),
         )
       : queryKey !== undefined
-        ? false
+        ? coverage.scoped.some(
+            (query) =>
+              query.key === queryKey &&
+              !query.completed &&
+              claimed.input.scopedQueries.some(
+                (frozen) =>
+                  frozen.key === query.key && frozen.query === query.query,
+              ),
+          )
         : Boolean(coverage.history.pageToken);
   if (claimed.progress.page)
     return {
@@ -696,8 +703,9 @@ export async function saveMailDiscoveryBatch(
   params: WorkflowRunParams,
   index: number,
   ports: DiscoveryPorts = {},
+  begun?: ClaimedDiscovery,
 ): Promise<{ kind: "stopped" } | { kind: "more" } | { kind: "done" }> {
-  const claimed = await claimDiscovery(db, params);
+  const claimed = begun ?? (await claimDiscovery(db, params));
   if (!claimed) return { kind: "stopped" };
   if (claimed.progress.pagesDone > index) return { kind: "done" };
   const { page } = claimed.progress;
@@ -786,27 +794,28 @@ export async function saveMailDiscoveryBatch(
         .returning({ id: runTable.id });
       if (!saved) return { kind: "stopped" };
     }
-    for (
-      let offset = 0;
-      claimed.input.executionPolicy === "import" &&
-      offset < importMailIds.length;
-      offset += 50
-    ) {
-      if (!(await discoveryStillClaimed(db, params)))
-        return { kind: "stopped" };
-      // Admission commits durable child dispatch intent. An existing child's
-      // terminal failure belongs to that child, not to discovery's checkpoint.
-      await (
-        ports.research ??
-        (await import("../../repo/mail-import-run")).startMailImport
-      )(db, {
-        ledgerPartyId: claimed.ledgerPartyId,
-        userId: claimed.row.actorUserId,
-        parentRunId: claimed.row.id,
-        automatic: true,
-        mailboxId: claimed.input.mailboxId,
-        messageIds: importMailIds.slice(offset, offset + 50),
-      });
+    const importing =
+      claimed.input.executionPolicy === "import" && importMailIds.length > 0;
+    if (importing) {
+      const memberRequested = await runPassMemberRequested(db, claimed.row.id);
+      for (let offset = 0; offset < importMailIds.length; offset += 50) {
+        if (!(await discoveryStillClaimed(db, params)))
+          return { kind: "stopped" };
+        // Admission commits durable child dispatch intent. An existing child's
+        // terminal failure belongs to that child, not to discovery's checkpoint.
+        await (
+          ports.research ??
+          (await import("../../repo/mail-import-run")).startMailImport
+        )(db, {
+          ledgerPartyId: claimed.ledgerPartyId,
+          userId: claimed.row.actorUserId,
+          parentRunId: claimed.row.id,
+          automatic: true,
+          memberRequested,
+          mailboxId: claimed.input.mailboxId,
+          messageIds: importMailIds.slice(offset, offset + 50),
+        });
+      }
     }
     return withTransactionDatabase(db, async (tx) => {
       // History events raise their originals' kernel keys; the gate precedes
@@ -814,21 +823,27 @@ export async function saveMailDiscoveryBatch(
       if (!more && page.events.length)
         await (await import("~/server/kernel/api")).enterHouseholdGate(tx);
       const [locked] = await getDb(tx)
-        .select({ id: runTable.id })
+        .select({ id: runTable.id, progress: runTable.progress })
         .from(runTable)
-        .where(eligibleAttempt(params))
+        .where(
+          and(
+            eligibleAttempt(params),
+            isNull(runTable.deletedAt),
+            isNull(runTable.retiredAt),
+          ),
+        )
         .for("update")
         .limit(1);
       if (!locked) return { kind: "stopped" as const };
-      const current = await claimDiscovery(tx, params);
-      if (!current || current.progress.pagesDone !== index)
-        return { kind: "stopped" as const };
+      await assertWorkflowEffect(tx);
+      const current = mailboxDiscoveryProgress.parse(locked.progress);
+      if (current.pagesDone !== index) return { kind: "stopped" as const };
       const batchProgress = {
-        ...current.progress,
-        saved: current.progress.saved + ingested.orderMailIds.length,
-        deleted: current.progress.deleted + ingested.deleted.length,
-        excluded: current.progress.excluded + ingested.excluded.length,
-        unrelated: current.progress.unrelated + ingested.unrelated.length,
+        ...current,
+        saved: current.saved + ingested.orderMailIds.length,
+        deleted: current.deleted + ingested.deleted.length,
+        excluded: current.excluded + ingested.excluded.length,
+        unrelated: current.unrelated + ingested.unrelated.length,
       };
       if (more) {
         await getDb(tx)
@@ -843,7 +858,7 @@ export async function saveMailDiscoveryBatch(
               },
             },
           })
-          .where(eq(runTable.id, current.row.id));
+          .where(eq(runTable.id, locked.id));
         return { kind: "more" as const };
       }
       const events = await persistGmailEvents(tx, {
@@ -884,16 +899,16 @@ export async function saveMailDiscoveryBatch(
         phase: "listing" as const,
         pagesDone: index + 1,
         deleted: batchProgress.deleted + removed.size,
-        events: current.progress.events + events.saved,
-        droppedEvents: current.progress.droppedEvents + events.dropped,
+        events: current.events + events.saved,
+        droppedEvents: current.droppedEvents + events.dropped,
       };
       delete progress.page;
       await getDb(tx)
         .update(runTable)
         .set({ progress })
-        .where(eq(runTable.id, current.row.id));
+        .where(eq(runTable.id, locked.id));
       await recordRunProgress(tx, {
-        runId: current.row.id,
+        runId: locked.id,
         eventId: `gmail:${params.attempt}:page:${index}`,
         // Discovery progress is fenced by its universal Job generation.
         generation: `job:${params.attempt}`,
@@ -969,7 +984,13 @@ export async function continueMailDiscovery(
   params: WorkflowRunParams,
 ): Promise<void> {
   const [previous] = await getDb(db)
-    .select()
+    .select({
+      id: runTable.id,
+      ledgerPartyId: runTable.ledgerPartyId,
+      actorUserId: runTable.actorUserId,
+      input: runTable.input,
+      progress: runTable.progress,
+    })
     .from(runTable)
     .where(
       and(
@@ -992,9 +1013,14 @@ export async function continueMailDiscovery(
 }
 
 /** Returns whether continuation decided this Run's successors from its roster. */
+type CompletedDiscovery = Pick<
+  typeof runTable.$inferSelect,
+  "id" | "ledgerPartyId" | "actorUserId" | "input" | "progress"
+>;
+
 async function continueMailDiscoveryFrom(
   db: Database,
-  previous: typeof runTable.$inferSelect & { ledgerPartyId: string },
+  previous: CompletedDiscovery & { ledgerPartyId: string },
   input: z.output<typeof mailboxDiscoveryInput>,
 ): Promise<boolean> {
   const control = await findControlledMailImport(db, input.mailboxId);
@@ -1018,14 +1044,19 @@ async function continueMailDiscoveryFrom(
       (current) => current.key === query.key && current.query === query.query,
     ),
   );
-  if (!(await discoveryAllowed(db, { ...target, scopedQueries }))) return true;
+  if (
+    !coverage?.history.pageToken &&
+    !scopedQueriesPending(coverage, scopedQueries)
+  )
+    return true;
   await createDiscoveryPasses(db, {
     ledgerPartyId: previous.ledgerPartyId,
     actor: buildActorContext(previous.actorUserId, "system"),
     frozen: { ...input, scopedQueries, emailAuditVersion: 1 },
     notes: "Continue Gmail history coverage",
     clientKey,
-    reconcileRoster: false,
+    planning: false,
+    memberRequested: await runPassMemberRequested(db, previous.id),
     trigger: "scheduled",
     cause: "scheduled",
   });
@@ -1043,7 +1074,7 @@ async function continueMailDiscoveryFrom(
  */
 async function releaseDiscoveryRoster(
   db: Database,
-  previous: typeof runTable.$inferSelect,
+  previous: CompletedDiscovery,
   input: z.output<typeof mailboxDiscoveryInput>,
 ) {
   if (input.controlled) return;
@@ -1075,8 +1106,9 @@ const discoveryCursor = z.object({
 });
 
 /**
- * One `run.execute` quantum: list a provider page, then save it in batches,
- * then finish and admit the next pass. The Pass cursor carries the phase.
+ * One `run.execute` quantum: list a provider page or save one batch of it.
+ * The Run pages on while its search or new-mail catch-up has more, then
+ * finishes and admits the next. The Pass cursor carries the phase.
  */
 export async function advanceMailDiscoveryPage(
   db: Database,
@@ -1084,20 +1116,26 @@ export async function advanceMailDiscoveryPage(
   claimed: Json | null,
   ports: DiscoveryPorts = {},
 ): Promise<{ done: boolean; cursor?: Json }> {
-  const resumed = await beginMailDiscovery(db, params);
-  if (resumed.kind === "stopped") return stopDiscoveryPage(db, params);
+  const begun = await beginMailDiscovery(db, params);
+  if (!begun) return stopDiscoveryPage(db, params);
   const cursor = discoveryCursor.parse(
-    claimed ?? { phase: "list", index: resumed.index },
+    claimed ?? { phase: "list", index: begun.progress.pagesDone },
   );
   if (cursor.phase === "list") {
-    const page = await listMailDiscovery(db, params, ports);
+    const page = await listMailDiscovery(db, params, ports, begun);
     if (page.kind === "stopped") return stopDiscoveryPage(db, params);
     return {
       done: false,
       cursor: { phase: "save", index: cursor.index, more: page.more },
     };
   }
-  const saved = await saveMailDiscoveryBatch(db, params, cursor.index, ports);
+  const saved = await saveMailDiscoveryBatch(
+    db,
+    params,
+    cursor.index,
+    ports,
+    begun,
+  );
   if (saved.kind === "stopped") return stopDiscoveryPage(db, params);
   if (saved.kind === "more") return { done: false, cursor };
   if (!cursor.more) {

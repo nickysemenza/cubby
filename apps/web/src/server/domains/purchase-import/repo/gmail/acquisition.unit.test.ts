@@ -49,7 +49,6 @@ describe("durable Gmail page acquisition", () => {
       },
     });
     const coverage = await initializeMailboxCoverage(provider, []);
-    coverage.nextLane = "history";
     await expect(
       listGmailPage(provider, "google-subject", coverage),
     ).rejects.toThrow(/expired history/);
@@ -202,7 +201,6 @@ describe("durable Gmail page acquisition", () => {
       .mockResolvedValueOnce({ historyId: "119" });
     const provider = gmail({ listHistory });
     const coverage = await initializeMailboxCoverage(provider, []);
-    coverage.nextLane = "history";
     const page = await listGmailPage(
       provider,
       "google-subject",
@@ -273,7 +271,6 @@ describe("durable Gmail page acquisition", () => {
     const coverage = await initializeMailboxCoverage(provider, [
       { key: "vendor", query: "forge" },
     ]);
-    coverage.nextLane = "history";
     coverage.scoped[0]!.pageToken = "scoped-page";
     coverage.broad = { pageToken: "old-page", completed: true };
     const checkpoint = structuredClone(coverage);

@@ -563,12 +563,6 @@ describe("scheduled Gmail discovery", () => {
       const [mailbox] = await getDb(ctx.db).select().from(mailboxCursor);
       if (!mailbox?.coverage)
         throw new Error("Synthetic mailbox coverage missing");
-      // Select a targeted continuation before admission; history owners never
-      // switch into another search because the shared lane changed later.
-      await getDb(ctx.db)
-        .update(mailboxCursor)
-        .set({ coverage: { ...mailbox.coverage, nextLane: "scan" } })
-        .where(eq(mailboxCursor.id, mailbox.id));
       await continueMailDiscovery(ctx.db, state.params);
       const successor = (await created())[1];
       if (!successor) throw new Error("Synthetic continuation missing");
@@ -626,7 +620,6 @@ describe("scheduled Gmail discovery", () => {
       const intervening = {
         ...cursor.coverage,
         history: { historyId: "160", pageToken: null, targetHistoryId: null },
-        nextLane: "history" as const,
         scoped: cursor.coverage.scoped
           .filter(
             (query) => search !== "pruned" || query.key !== frozen.scopedKey,
@@ -882,8 +875,23 @@ describe("scheduled Gmail discovery", () => {
           "mail_discovery",
         );
         expect(await queryCoverage()).toMatchObject({ completed: false });
-        expect(await startMailDiscovery(ctx.db)).toMatchObject({ started: 0 });
-        expect(await created()).toHaveLength(2);
+        // Planning checks new mail beside the parked search, never the search.
+        expect(await startMailDiscovery(ctx.db)).toMatchObject({ started: 1 });
+        const newMail = (await created()).find(
+          (pass) => pass.runId !== runId && pass.runId !== waitingRun,
+        );
+        if (!newMail) throw new Error("Synthetic new-mail Run not launched");
+        const newMailRun = await readRun(newMail.runId);
+        expect(newMailRun.progress).toMatchObject({
+          discoveryScope: { kind: "mailbox", mode: "new_mail" },
+        });
+        await controlWorkflowRun(
+          ctx.db,
+          ctx.actor,
+          { runPublicId: newMailRun.shortcode, action: "cancel" },
+          "mail_discovery",
+        );
+        expect(await created()).toHaveLength(3);
 
         const { startRunPass } =
           await import("~/server/workflows/runs/run-pass");
@@ -1040,70 +1048,116 @@ describe("scheduled Gmail discovery", () => {
     expect(await created()).toHaveLength(3);
   });
 
-  it("alternates verified Vendor history with new mail and continues only while coverage remains", async () => {
-    const state = await seed({ targeted: false });
-    const baseline = ports(gmail());
-    await listMailDiscovery(ctx.db, state.params, baseline);
-    await saveMailDiscoveryBatch(ctx.db, state.params, 0, baseline);
-    await finishMailDiscovery(ctx.db, state.params);
-    await insertWithShortcode(ctx.db, "vendor", {
-      name: "Synthetic Priority Vendor",
-      orderEmailSenders: ["orders@priority.example.test"],
-    });
-    const queries: string[] = [];
-    const historyStarts: string[] = [];
-    const provider = gmail({
-      listMessages: async ({ query }) => {
-        queries.push(query);
-        return { messages: [{ id: "synthetic-targeted-original" }] };
-      },
-      listHistory: async ({ startHistoryId }) => {
-        historyStarts.push(startHistoryId);
-        return {
-          historyId: "130",
-          history: [
-            {
-              id: "120",
-              messagesAdded: [
-                { message: { id: "synthetic-incremental-original" } },
-              ],
-            },
-          ],
-        };
-      },
-    });
-    const research = vi.fn(async () => []);
-    const seam: DiscoveryPorts = { ...ports(provider), research };
-    for (const pass of [1, 2]) {
-      await startMailDiscovery(ctx.db);
-      const params = (await created())[pass];
-      if (!params) throw new Error(`Synthetic pass ${pass} not launched`);
-      await listMailDiscovery(ctx.db, params, seam);
-      await saveMailDiscoveryBatch(ctx.db, params, 0, seam);
-      await finishMailDiscovery(ctx.db, params);
-      // Completed coverage never chains another pass.
-      await continueMailDiscovery(ctx.db, params);
-      expect(await created()).toHaveLength(pass + 1);
-    }
-    expect(queries).toEqual([
-      "(from:orders@priority.example.test) -in:spam -in:trash",
-    ]);
-    expect(historyStarts).toEqual(["110"]);
-    expect(research).toHaveBeenCalledTimes(2);
-    const [cursor] = await getDb(ctx.db).select().from(mailboxCursor);
-    expect(cursor?.coverage).toMatchObject({
-      broad: { pageToken: null, completed: false },
-      history: { historyId: "130", pageToken: null },
-      scoped: [
-        {
-          completed: true,
-          pageToken: null,
-          completedAt: expect.any(String),
-          emailCount: expect.any(Number),
+  it.each([
+    { requester: "the schedule", member: false },
+    { requester: "a member", member: true },
+  ])(
+    "checks new mail for $requester before a Vendor search and pages that search to its end in one Run",
+    async ({ member }) => {
+      const state = await seed({ targeted: false });
+      const baseline = ports(gmail());
+      await listMailDiscovery(ctx.db, state.params, baseline);
+      await saveMailDiscoveryBatch(ctx.db, state.params, 0, baseline);
+      await finishMailDiscovery(ctx.db, state.params);
+      await insertWithShortcode(ctx.db, "vendor", {
+        name: "Synthetic Priority Vendor",
+        orderEmailSenders: ["orders@priority.example.test"],
+      });
+      const searchPages: (string | undefined)[] = [];
+      const historyStarts: string[] = [];
+      const provider = gmail({
+        listMessages: async ({ pageToken }) => {
+          searchPages.push(pageToken);
+          return pageToken
+            ? { messages: [{ id: "synthetic-targeted-second" }] }
+            : {
+                messages: [{ id: "synthetic-targeted-original" }],
+                nextPageToken: "synthetic-page-two",
+              };
         },
-      ],
-    });
-  });
+        listHistory: async ({ startHistoryId }) => {
+          historyStarts.push(startHistoryId);
+          return {
+            historyId: "130",
+            history: [
+              {
+                id: "120",
+                messagesAdded: [
+                  { message: { id: "synthetic-incremental-original" } },
+                ],
+              },
+            ],
+          };
+        },
+      });
+      const research = vi.fn<NonNullable<DiscoveryPorts["research"]>>(
+        async () => [],
+      );
+      const seam: DiscoveryPorts = { ...ports(provider), research };
+      await startMailDiscovery(
+        ctx.db,
+        member ? { requestedBy: ctx.actor } : {},
+      );
+      const newMail = (await created())[1];
+      if (!newMail) throw new Error("Synthetic new-mail Run not launched");
+      await listMailDiscovery(ctx.db, newMail, seam);
+      expect(searchPages).toEqual([]);
+      await saveMailDiscoveryBatch(ctx.db, newMail, 0, seam);
+      await finishMailDiscovery(ctx.db, newMail);
+      await continueMailDiscovery(ctx.db, newMail);
+      const search = (await created())[2];
+      if (!search) throw new Error("Synthetic search Run not launched");
+      // The search keeps its scheduled origin and inherits a member's request,
+      // as does each import it starts.
+      expect(await readRun(search.runId)).toMatchObject({
+        trigger: "scheduled",
+      });
+      expect(
+        (
+          await repositoryQueries(ctx.db).execute<{ promoted: boolean }>(
+            sql`SELECT cursor ? 'memberRequestedAt' AS promoted FROM "Pass" WHERE name = 'run.execute' AND key = ${search.runId}`,
+          )
+        ).rows,
+      ).toEqual([{ promoted: member }]);
+      expect(await listMailDiscovery(ctx.db, search, seam)).toEqual({
+        kind: "listed",
+        more: true,
+      });
+      await saveMailDiscoveryBatch(ctx.db, search, 0, seam);
+      expect(await listMailDiscovery(ctx.db, search, seam)).toEqual({
+        kind: "listed",
+        more: false,
+      });
+      await saveMailDiscoveryBatch(ctx.db, search, 1, seam);
+      await finishMailDiscovery(ctx.db, search);
+      // Completed coverage never chains another pass.
+      await continueMailDiscovery(ctx.db, search);
+      expect(await created()).toHaveLength(3);
+      expect(await readRun(search.runId)).toMatchObject({
+        status: "completed",
+        progress: { pagesDone: 2, discoveryScope: { kind: "query" } },
+      });
+      expect(searchPages).toEqual([undefined, "synthetic-page-two"]);
+      expect(historyStarts).toEqual(["110"]);
+      expect(research).toHaveBeenCalledTimes(3);
+      expect(
+        research.mock.calls.map(([, input]) => input.memberRequested),
+      ).toEqual([member, member, member]);
+      const [cursor] = await getDb(ctx.db).select().from(mailboxCursor);
+      expect(cursor?.coverage).toMatchObject({
+        broad: { pageToken: null, completed: false },
+        history: { historyId: "130", pageToken: null },
+        scoped: [
+          {
+            completed: true,
+            pageToken: null,
+            completedAt: expect.any(String),
+            emailCount: expect.any(Number),
+          },
+        ],
+      });
+    },
+  );
 
   // A classifier's uncertainty must remain actionable after the page checkpoint;
   // otherwise an unfamiliar acquisition is lost without a Mail import owner.

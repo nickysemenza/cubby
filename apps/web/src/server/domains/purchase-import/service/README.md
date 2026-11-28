@@ -99,7 +99,16 @@ their funding admission.
 
 Mailbox discovery admits at most four independent targeted searches per member
 and mailbox. Each Run freezes the complete query roster and a stable selected
-query resource. A completed ordinary Run with no Ask scope or step keeps only
+query resource. One Run pages through its search until the search completes;
+a search the roster revised or retired ends with the page in hand. Planning,
+which a work window's opening, a mailbox change or a member's request starts,
+checks for new mail before any search: its new-mail Run owns the whole mailbox,
+running searches yield to it, and its completion continues the searches still
+pending. A search page does not request a new-mail check. A discovery Run
+that runs on a member's request, by its own origin or a member's retry of its
+Pass, passes that request to the searches its completion continues and to the
+Mail imports its pages start: they keep their scheduled origin and run outside
+work windows. A paid grant stays with the Run it was given to. A completed ordinary Run with no Ask scope or step keeps only
 the query it searched once its continuation has fanned out; controlled Runs
 keep their roster as coverage evidence. History and controlled scans own the
 whole mailbox.
@@ -113,8 +122,11 @@ resource is occupied it reads as queued automatic work, using the paused state
 with a specific admission reason, and its fenced Pass claim admits it later.
 Repeated capacity deferrals consume no failure attempts.
 
-- Eligible recovery or an older yielded query reserves one vacancy; fresh
-  continuations cannot strand a parked page. Recovery query owners use at most
+- Eligible recovery or an older yielded query reserves one vacancy against an
+  existing owner. A new search leaves a vacancy for every such waiter, because
+  it holds its lane until its search completes. A running search yields a
+  frozen page only to new mail, recovery and member work; an automatic search
+  waiting its turn takes the lane at a page boundary. Recovery query owners use at most
   three slots. Only a recovery with available recovery capacity and an
   unoccupied resource reserves a vacancy, so blocked recovery cannot strand the
   normal lane. Eligibility includes the candidate's own reservation: a younger
@@ -186,8 +198,8 @@ the mailbox page. Automatic continuations defer to an existing funding-paused
 discovery for the same member and mailbox. Completing a retained page leaves the
 next acquisition with that owner and its retained funding wait. Continuation
 idempotency uses `mailbox-continuation:<completed Run id>`; descendant
-readbacks must follow that key as well as explicit parent links. The Run
-completes its one page, not the whole query. Targeted pages carry no history
+readbacks must follow that key as well as explicit parent links. A query Run
+completes with its search. Targeted pages carry no history
 events, so history recovery still requires its numeric coverage proof.
 Discovery page and completion receipts use the Run Pass generation,
 matching the progress owner's fence.
@@ -265,6 +277,9 @@ identity. The Pass holds its slot through tools and lifecycle work; host
 services fence on its claim token. The Durable Object retains Pi's transcript,
 alarms and durable prompts, and an alarm requests a Pass before loading Pi
 ([budget](../../../../../../../docs/infrastructure.md#background-connection-budget)).
+The Pass reports how its Run is scheduled on every work call. Outside a work
+window, a routine Run's alarm moves to the next window's start without opening
+the database; a member's Run and a pending member prompt or abort wake at once.
 
 Memoized claims publish host-owned progress, heartbeat and work samples.
 Progress publication is best-effort: a telemetry failure never turns a

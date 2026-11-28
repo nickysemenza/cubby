@@ -1,14 +1,31 @@
+import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
+import { mailReclassifyRunInput } from "@cubby/schemas/run-fields";
 import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 
+import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers";
+import { readRun } from "~/server/domains/run/repo/ai-work-state";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
-import { cancelWork } from "~/server/kernel/api";
+import {
+  readRunPass,
+  RUN_EXECUTE_PASS,
+} from "~/server/domains/run/repo/run-execution";
+import {
+  awaitRunAsks,
+  cancelWork,
+  createKernel,
+  defineAsk,
+  defineModule,
+  queueAsk,
+} from "~/server/kernel/api";
+import { PASS_WAITER } from "~/server/kernel/vocab";
 import { WorkSupersededError } from "~/server/kernel/work-errors";
 
 import { assertWorkflowEffect, isWorkflowInterrupted } from "./execution";
-import { runPassFixture } from "./pass.fixtures";
+import { advanceRunPass, runPassFixture } from "./pass.fixtures";
 import { startRunPass } from "./run-pass";
 
 describe("Workflow effect admission", () => {
@@ -61,5 +78,112 @@ describe("Workflow effect admission", () => {
       await expect(publish()).rejects.toThrow(/obsolete/);
     });
     await expect(publish()).resolves.toBeUndefined();
+  });
+
+  // A page settles its own Email; waiting between pages left a Run idle for
+  // a quarter of an hour per Email.
+  it("makes an AI-work Run's next page due as soon as a page settles", async () => {
+    const party = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic reclassification member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    // Removed Emails settle without a provider or a model.
+    const emails = [];
+    for (const messageId of ["synthetic-one", "synthetic-two"])
+      emails.push(
+        await insertWithShortcode(ctx.db, "email", {
+          ledgerPartyId: party.id,
+          mailboxId: "synthetic-mailbox",
+          messageId,
+          checksum: "synthetic-checksum",
+          classification: "unrelated",
+          classificationStage: "rule",
+          executionPolicy: "classification_only",
+          status: "completed",
+          deletedAt: new Date(),
+        }),
+      );
+    const runId = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "mail_reclassify",
+      trigger: "manual",
+      status: "running",
+      input: mailReclassifyRunInput.parse({
+        kind: "mail_reclassify",
+        mode: "relevance",
+        mailboxId: "synthetic-mailbox",
+        emails: emails.map((email) => ({
+          emailId: email.id,
+          checksum: email.checksum,
+        })),
+      }),
+    });
+    await startRunPass(ctx.db, {
+      runId,
+      purpose: "mail_reclassify",
+      generation: 1,
+      restart: false,
+    });
+    expect(await advanceRunPass(ctx.db)).toBe(true);
+    expect(await readRunPass(ctx.db, runId)).toMatchObject({
+      state: "due",
+      waitCause: null,
+    });
+    expect(await advanceRunPass(ctx.db)).toBe(true);
+    expect(await readRunPass(ctx.db, runId)).toMatchObject({ state: "done" });
+    expect((await readRun(ctx.db, runId))?.status).toBe("completed");
+  });
+
+  it("brings a Pass waiting on its Run's Asks forward on an Answer, no sooner than its page floor", async () => {
+    const runId = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "maintenance",
+      trigger: "manual",
+      status: "running",
+    });
+    await startRunPass(ctx.db, {
+      runId,
+      purpose: "maintenance",
+      generation: 1,
+      restart: false,
+    });
+    const waitSince = (pageAge: string) =>
+      getDb(ctx.db).execute(
+        sql`UPDATE "Pass" SET "availableAt" = now() + interval '15 minutes', "waitCause" = ${kernelWaitCause.enum.in_flight},
+          "updatedAt" = now() - ${pageAge}::interval WHERE key = ${runId}`,
+      );
+    const ask = defineAsk({
+      feature: "synthetic.run-answer-wake",
+      producer: "model",
+      promptVersion: "1",
+      input: z.string(),
+      output: z.literal("ok"),
+      produce: async () => ({ output: "ok" as const }),
+    });
+    const kernel = createKernel([
+      defineModule({ name: "synthetic.run-answer-wake", asks: [ask] }),
+    ]);
+    const pass = { name: RUN_EXECUTE_PASS, key: runId };
+    for (const input of ["first", "second"])
+      await queueAsk(ctx.db, ask, input, { runId });
+    await awaitRunAsks(ctx.db, runId, pass);
+    await awaitRunAsks(ctx.db, runId, pass);
+    const links = await getDb(ctx.db).execute<{ links: number }>(
+      sql`SELECT count(*)::int AS links FROM "AskScope" WHERE "scopeKind" = ${PASS_WAITER} AND "runId" = ${runId}`,
+    );
+    expect(links.rows[0]?.links).toBe(2);
+
+    // An Answer just after a page shares the next page with later ones.
+    await waitSince("0 seconds");
+    await kernel.withAsk(ctx.db, ask, "first", { runId });
+    const floored = await readRunPass(ctx.db, runId);
+    expect(floored).toMatchObject({ state: "waiting", waitCause: "in_flight" });
+    expect(floored!.availableAt!.getTime() - Date.now()).toBeLessThan(6_000);
+
+    await waitSince("10 seconds");
+    await kernel.withAsk(ctx.db, ask, "second", { runId });
+    expect(await readRunPass(ctx.db, runId)).toMatchObject({
+      state: "due",
+      waitCause: null,
+    });
   });
 });

@@ -13,7 +13,7 @@ import {
 import { openPiSessionStore } from "agents/harness/pi";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { readStoredAgentConversation } from "../service/agent-transcript";
 
@@ -205,4 +205,57 @@ describe("purchase agent host observation", () => {
       });
     },
   );
+});
+
+describe("purchase agent host alarm", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // Noon Pacific, between the 7 a.m. and 7 p.m. work windows.
+  const betweenWindows = new Date("2030-01-15T20:00:00.000Z");
+  const nextWindow = Date.parse("2030-01-16T03:00:00.000Z");
+  const alarmAfter = async (entries: Record<string, string | boolean>) => {
+    vi.useFakeTimers({ toFake: ["Date"], now: betweenWindows });
+    const stub = env.PURCHASE_IMPORT_RUN.getByName(
+      importRunAgentIdentity(crypto.randomUUID(), "photo_inventory"),
+    );
+    return runInDurableObject(stub, async (instance, state) => {
+      await state.storage.put(entries);
+      // An alarm that is not deferred goes on to the Run's database.
+      const settled = await instance.alarm().then(
+        () => "resolved" as const,
+        () => "reached the database" as const,
+      );
+      const alarm = await state.storage.getAlarm();
+      await state.storage.deleteAlarm();
+      return { settled, alarm };
+    });
+  };
+
+  it("moves a routine Run's alarm to the next work window without a database", async () => {
+    expect(await alarmAfter({ cubby_work_class: "routine" })).toEqual({
+      settled: "resolved",
+      alarm: nextWindow,
+    });
+  });
+
+  it.each([
+    ["a member's Run", { cubby_work_class: "immediate" }],
+    ["a Run no Pass has classified", {}],
+    [
+      "a pending member prompt",
+      {
+        cubby_work_class: "routine",
+        "cubby_pending_prompt:prompt:synthetic": "Synthetic prompt",
+      },
+    ],
+    [
+      "a pending abort",
+      { cubby_work_class: "routine", cubby_abort_pending: true },
+    ],
+  ])("keeps the immediate wake for %s", async (_case, entries) => {
+    const outcome = await alarmAfter(entries);
+    expect(outcome.alarm).toBeNull();
+  });
 });

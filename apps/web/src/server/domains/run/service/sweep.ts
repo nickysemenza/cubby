@@ -12,7 +12,9 @@ import {
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
+import { RUN_EXECUTE_PASS } from "~/server/domains/run/repo/run-execution";
 import { buildCrudServices } from "~/server/http/request-context";
+import { PASS_ANSWER_WAKE_FLOOR_MS } from "~/server/kernel/pass-timing";
 import { launchWorkflowRun } from "~/server/workflows/runs/lifecycle";
 
 import { ensureRun } from "../repo/ensure-run";
@@ -184,16 +186,8 @@ const fieldRoster: StepDriversFor<"sweep">["field_roster"] = {
   },
 };
 
-/** Answers settling together share one page. */
-const ANSWER_PAGE_FLOOR_SECONDS = 5;
-/**
- * An Ask's Answer or member decision wakes the step. This recovers what
- * raises no wake: an Ask that spent its attempts or whose outcome became
- * unknown, and Asks filed after the step last read them.
- */
-const ANSWER_WAIT_RECOVERY_SECONDS = 15 * 60;
-
 const fieldEvaluate: StepDriversFor<"sweep">["field_evaluate"] = {
+  awaitsAnswers: true,
   count: async ({ db, run }) => ({
     total: (await (await import("~/server/kernel/api")).runWork(db, run.id))
       .asks.length,
@@ -231,8 +225,7 @@ const fieldEvaluate: StepDriversFor<"sweep">["field_evaluate"] = {
       ...(pending
         ? {
             action: `Waiting for ${pending} answers`,
-            waitSeconds: ANSWER_PAGE_FLOOR_SECONDS,
-            eventWaitSeconds: ANSWER_WAIT_RECOVERY_SECONDS,
+            waitSeconds: PASS_ANSWER_WAKE_FLOOR_MS / 1000,
           }
         : {}),
       done: pending === 0,
