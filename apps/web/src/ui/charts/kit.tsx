@@ -161,10 +161,13 @@ export function RankedBarBreakdown<T extends BarDatum>({
 
   if (layout === "compact") {
     const maximum = Math.max(1, Math.abs(Number(rows.at(-1)?.[valueKey] ?? 0)));
-    const displayRows = rows.toReversed().map((row) => ({
-      row,
-      display: formatValue(Number(row[valueKey])),
-    }));
+    const displayRows = rows
+      .slice()
+      .reverse()
+      .map((row) => ({
+        row,
+        display: formatValue(Number(row[valueKey])),
+      }));
     const valueWidth = Math.max(
       ...displayRows.map(({ display }) => display.length),
     );
