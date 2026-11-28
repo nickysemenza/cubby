@@ -41,6 +41,7 @@ describe("processTelemetryQueueBatch", () => {
         messages: [
           {
             body: event,
+            attempts: 1,
             ack: () => {
               acknowledged = true;
             },

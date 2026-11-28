@@ -111,7 +111,11 @@ A Mail import coordinator turn, and each escalated question
 `entity` (`email`), so cost per Email, and through the Email's accepted
 sources per Purchase, Vendor or outcome, reads from `entityKind`/`entityId`.
 
-`AiUsage.runId` names the member or agent session that spent the call. Automatic
+`AiUsage.runId` names the member or agent session that spent the call. A Run
+opened inside the transaction that spends AI on it is invisible until that
+commits, so the telemetry consumer redelivers usage naming an unseen Run twice,
+ten minutes apart, then files it without a Run (a rolled-back or deleted Run).
+Automatic
 work and a member's one-off AI action (a suggestion, preview, recipe flow) have no
 Run: read those by `feature`,
 `operation` and `entity`. Budget totals read every row, whatever its Run. A call

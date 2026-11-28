@@ -11,28 +11,24 @@ import type { Database } from "~/server/db";
 import { withTransaction } from "~/server/db/helpers";
 import { aiUsage, run as runTable, mcpToolCall } from "~/server/db/schema";
 
-/** Persist a validated telemetry batch atomically and idempotently. */
+/**
+ * Persist a validated telemetry batch atomically and idempotently. An event
+ * naming a Run this transaction cannot see is skipped when `holdForRun`
+ * accepts it; the caller redelivers it later.
+ */
 export async function persistTelemetryMessages(
   db: Database,
   messages: readonly TelemetryMessageV1[],
+  holdForRun?: (event: TelemetryMessageV1) => boolean,
 ): Promise<void> {
   if (messages.length === 0) return;
 
-  const mcp: McpToolCallTelemetry[] = [];
-  const ai: AiUsageTelemetry[] = [];
-  for (const message of messages) {
-    match(message)
-      .with({ type: "mcp_tool_call" }, (event) => mcp.push(event))
-      .with({ type: "ai_usage" }, (event) => ai.push(event))
-      .exhaustive();
-  }
-
   await withTransaction(db, async (tx) => {
     // One AI row naming a missing run must not fail the batch (and retry the
-    // MCP rows beside it into the DLQ), so unknown runs file under the
-    // system's run for the hour.
+    // MCP rows beside it into the DLQ), so an unknown run that is not held
+    // files the row without one.
     const requestedRuns = [
-      ...new Set([...ai, ...mcp].flatMap((event) => event.runId ?? [])),
+      ...new Set(messages.flatMap((event) => event.runId ?? [])),
     ].map((id) => runEntityId.parse(id));
     const knownRuns = new Set(
       requestedRuns.length === 0
@@ -44,6 +40,20 @@ export async function persistTelemetryMessages(
               .where(inArray(runTable.id, requestedRuns))
           ).map((row): string => row.id),
     );
+    const mcp: McpToolCallTelemetry[] = [];
+    const ai: AiUsageTelemetry[] = [];
+    for (const message of messages) {
+      if (
+        message.runId &&
+        !knownRuns.has(message.runId) &&
+        holdForRun?.(message)
+      )
+        continue;
+      match(message)
+        .with({ type: "mcp_tool_call" }, (event) => mcp.push(event))
+        .with({ type: "ai_usage" }, (event) => ai.push(event))
+        .exhaustive();
+    }
     if (mcp.length > 0) {
       await tx
         .insert(mcpToolCall)

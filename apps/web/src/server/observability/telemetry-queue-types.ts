@@ -6,8 +6,10 @@ export interface TelemetryQueueProducer {
 
 interface TelemetryQueueDeliveredMessage {
   readonly body: unknown;
+  /** Deliveries so far, starting at 1. */
+  readonly attempts?: number;
   ack(): void;
-  retry(): void;
+  retry(options?: { delaySeconds: number }): void;
 }
 
 export interface TelemetryQueueBatch {

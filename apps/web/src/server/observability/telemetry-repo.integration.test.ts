@@ -27,13 +27,19 @@ describe("McpToolCall run attribution", () => {
     ...(runId ? { runId } : {}),
   });
 
-  it("files agent calls under their Run and drops a Run deleted before ingest", async () => {
+  it("files agent calls under their Run, holds an unseen Run for redelivery and drops a Run deleted before ingest", async () => {
     const runId = await ensureRun(ctx.db, ctx.actor, { purpose: "ai_suggest" });
     const agent = call(runId);
     const vanished = call(crypto.randomUUID());
     const external = call();
+    const pending = call(crypto.randomUUID());
 
-    await persistTelemetryMessages(ctx.db, [agent, vanished, external]);
+    // A consumer holding an unseen Run's event skips it for redelivery.
+    await persistTelemetryMessages(
+      ctx.db,
+      [agent, vanished, external, pending],
+      (event) => event.eventId === pending.eventId,
+    );
 
     const rows = await getDb(ctx.db)
       .select({
@@ -49,6 +55,7 @@ describe("McpToolCall run attribution", () => {
       surface: "in_app_agent",
     });
     expect(byId.get(vanished.eventId)?.runId).toBeNull();
+    expect(byId.has(pending.eventId)).toBe(false);
     expect(byId.get(external.eventId)).toMatchObject({
       runId: null,
       surface: "external_mcp",

@@ -154,16 +154,13 @@ const operationArgs = (input: {
 });
 
 /**
- * The Run an import call writes under: Pi names its own Run by private id, a
- * member names the Run its preparation returned, and a member's preparation
- * without either opens one (keyed by its operation id, so a retried
- * preparation finds the same Run).
+ * The Run an import call writes under: Pi names its own Run by private id and
+ * a member names the Run its preparation returned.
  */
 async function importRunScope(
   db: Database,
   actor: ActorContext,
   execution: PurchaseImportRunExecution,
-  open: boolean,
 ): Promise<ImportScope> {
   if (execution.runId)
     return loadImportScope(db, runEntityId.parse(execution.runId), actor);
@@ -173,17 +170,9 @@ async function importRunScope(
       await resolveOrThrow(db, "run", execution.run),
       actor,
     );
-  if (!open)
-    throw new Error(
-      "Name the import Run (`run`) that this import's preparation returned.",
-    );
-  const runId = await ensureRun(db, actor, {
-    purpose: "file_import",
-    trigger: "manual",
-    status: "running",
-    clientKey: `purchase-import:${actor.userId}:${execution.operationId}`,
-  });
-  return loadImportScope(db, runId, actor);
+  throw new Error(
+    "Name the import Run (`run`) that this import's preparation returned.",
+  );
 }
 
 /**
@@ -658,7 +647,44 @@ export async function preparePurchaseImport(
   decisionPort?: DecisionPort,
 ) {
   const parsed = preparePurchaseImportInput.parse(rawInput);
-  const scope = await importRunScope(db, actor, parsed._runExecution, true);
+  const execution = parsed._runExecution;
+  if (execution.runId || execution.run)
+    return prepareInRun(
+      db,
+      parsed,
+      await importRunScope(db, actor, execution),
+      actor,
+      decisionPort,
+    );
+  // A member's preparation without a Run opens its file_import Run in the
+  // preparation's own transaction, so a refused preparation leaves no Run.
+  // The Run is keyed by the operation id: a retry finds the committed Run and
+  // replays its recorded result. Usage queued before the Run commits waits
+  // for it in the telemetry consumer, and files without a Run on a refusal.
+  return householdWrite(db, async (transactionDb) => {
+    const runId = await ensureRun(transactionDb, actor, {
+      purpose: "file_import",
+      trigger: "manual",
+      status: "running",
+      clientKey: `purchase-import:${actor.userId}:${execution.operationId}`,
+    });
+    return prepareInRun(
+      transactionDb,
+      parsed,
+      await loadImportScope(transactionDb, runId, actor),
+      actor,
+      decisionPort,
+    );
+  });
+}
+
+async function prepareInRun(
+  db: Database,
+  parsed: z.output<typeof preparePurchaseImportInput>,
+  scope: ImportScope,
+  actor: ActorContext,
+  decisionPort?: DecisionPort,
+) {
   assertRunCapability(scope.purpose, "prepare");
   // Before the operation ledger: a nested attachment key and its stored form
   // are one source, so retries and the writer see a single identity.
@@ -1110,7 +1136,7 @@ export async function commitPurchaseImport(
   },
 ) {
   const input = commitPurchaseImportInput.parse(rawInput);
-  const scope = await importRunScope(db, actor, input._runExecution, false);
+  const scope = await importRunScope(db, actor, input._runExecution);
   assertRunCapability(scope.purpose, "commit_purchase_import");
   const transactionResult = await executeAtomicOperation<CommittedImport>(
     db,
@@ -2209,7 +2235,7 @@ export async function purchaseImportOperationStatus(
   actor: ActorContext,
 ) {
   const input = importOperationStatusInput.parse(rawInput);
-  const scope = await importRunScope(db, actor, input._runExecution, false);
+  const scope = await importRunScope(db, actor, input._runExecution);
   const operation = await readOperation(getDb(db), {
     runId: scope.runId,
     operationId: input._runExecution.operationId,

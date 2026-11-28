@@ -689,8 +689,11 @@ data; profile/provenance contracts belong in
 
 A member (or their Claude/Codex session) calls the same
 `purchase_import.prepare` without a Run: it opens a `file_import` Run keyed by
-the operation id and returns its `RUN-` code, which `commit` names in
-`_runExecution.run`. Each order names its Vendor (`vendorId`, or `vendor.name`
+the operation id and returns its `RUN-` code, which `commit` and
+`purchase_import_read.operation_status` name in `_runExecution.run`. The Run
+opens in the preparation's own transaction: a refused preparation returns its
+refusal and leaves no Run, so there is no operation to look up and a corrected
+retry opens a fresh one. Each order names its Vendor (`vendorId`, or `vendor.name`
 to reuse an exact-name Vendor). Replay is by operation id (`RunOperation`), and
 the `ImportSourceClaim` fence keeps a source from importing twice. A receipt
 photo becomes a Purchase through ordinary booking and attachment; its attached
