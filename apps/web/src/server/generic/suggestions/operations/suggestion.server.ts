@@ -1,6 +1,7 @@
 import { suggestionContract } from "~/contracts/suggestion.contract";
 import { applyFieldAuthorityAction } from "~/server/ai/fields/repo/field-actions";
 import { readFieldGuess } from "~/server/ai/fields/repo/field-origin";
+import { recordFieldResearch } from "~/server/ai/fields/research-record";
 import { withAfterCommitScope } from "~/server/db/helpers/core";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import {
@@ -21,6 +22,8 @@ export const suggestionHandlers = implementOperationDomain(suggestionContract, {
   }),
   fieldAuthority: (context, input) =>
     applyFieldAuthorityAction(context.db, context.actorContext, input),
+  research: (context, input) =>
+    recordFieldResearch(context.db, context.actorContext, input),
   reviewBatch: (context, input) =>
     withAfterCommitScope(() =>
       reviewSuggestionBatch(context.db, context, input),

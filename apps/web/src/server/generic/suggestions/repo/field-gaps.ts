@@ -9,7 +9,10 @@ import { getTableColumns, sql, type SQL } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
 import { z } from "zod";
 
-import { fieldAnswer } from "~/server/ai/fields/repo/field-answer";
+import {
+  FIELD_ANSWER_FEATURES,
+  fieldAnswer,
+} from "~/server/ai/fields/repo/field-answer";
 import { fieldReviewPlan } from "~/server/ai/fields/repo/plan";
 import type { Database } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
@@ -142,7 +145,7 @@ function pendingFieldCandidates(scope: FieldScope, withCurrent: boolean) {
     JOIN "Entity" e ON e.id = ${entityIdPart(sql`s."scopeKey"`)}
     CROSS JOIN LATERAL jsonb_array_elements(s.gap->'actions') action
     ${askJoin}
-    WHERE a.feature='field-suggestion'
+    WHERE a.feature = ANY(${textArrayParam(FIELD_ANSWER_FEATURES)})
       AND jsonb_typeof(${proposal})='object'
       AND action.value->>${"field"}=${field}
       AND action.value->'value'=${proposal}->'value'

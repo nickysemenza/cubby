@@ -5,7 +5,11 @@ import { runShortcode } from "@cubby/schemas/identifiers";
 import { backgroundWork } from "@cubby/schemas/kernel/background-work";
 import { machinery } from "@cubby/schemas/kernel/machinery";
 import { decisionChannel, decisionKind } from "@cubby/schemas/kernel/stage";
-import { needsYouPage, runWork } from "@cubby/schemas/kernel/work";
+import {
+  needsYouPage,
+  recordGapsPage,
+  runWork,
+} from "@cubby/schemas/kernel/work";
 import {
   editWorkScheduleSchema,
   workScheduleSchema,
@@ -14,6 +18,8 @@ import { z } from "zod";
 
 import { ENTITY_ROOT_TAGS } from "~/contracts/cache-policy";
 import { defineContract, mutation, query } from "~/contracts/define";
+
+const shortcodeEntity = z.enum(shortcodeEntities);
 
 const machineryRecord = z.strictObject({
   entity: entitySchema,
@@ -107,6 +113,19 @@ export const machineryContract = defineContract(
         offset: z.number().int().nonnegative().optional(),
       }),
       output: needsYouPage,
+      cache: { tags: ENTITY_ROOT_TAGS, profile: "live-status" },
+    }),
+    gaps: query({
+      exposure: "capability",
+      description:
+        "Agent work across every entity, for a Member session to research: each record's failing checks, the field each names, and whether Cubby's own Ask for that field is queued or unknown. Most valuable then oldest first, or oldest first. Member-only work stays in needs_you.",
+      input: z.strictObject({
+        entity: z.array(shortcodeEntity).min(1).optional(),
+        order: z.enum(["valuable", "oldest"]).default("valuable"),
+        pageIndex: z.number().int().min(0).default(0),
+        pageSize: z.number().int().min(1).max(100).default(25),
+      }),
+      output: recordGapsPage,
       cache: { tags: ENTITY_ROOT_TAGS, profile: "live-status" },
     }),
     runWork: query({

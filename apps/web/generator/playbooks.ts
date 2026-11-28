@@ -15,6 +15,7 @@ const PLAYBOOK_SKILLS = [
   "purchase-import",
   "financial-evidence-import",
   "product-enrichment",
+  "member-session-drain",
   "cubby-meal-logging",
   "log-household-maintenance",
   "photo-inventory-import",

@@ -13,7 +13,8 @@ the repository.
 - [Durable Jobs](jobs.md) owns background execution: lanes, waiting-on,
   fairness, retries, image processing leases, and retention.
 - [Terminology](guide/terminology.md) defines household and classification
-  terms.
+  terms; the root [glossary](../GLOSSARY.md) fixes the words for background
+  work (Ask, Producer, Pi, Member session).
 - [Inventory audit](inventory-audit.md), [Garden](garden.md), and [Photos library
   deduplication](photo-library-dedup.md) explain household workflows.
 - [CI](ci.md), [Infrastructure](infrastructure.md), and the operational

@@ -3,6 +3,8 @@ import {
   fieldAuthorityActionOut,
   fieldGuessInput,
   fieldGuessOut,
+  fieldResearchInput,
+  fieldResearchOut,
 } from "@cubby/schemas/field-authority";
 import {
   suggestionReviewInput,
@@ -56,6 +58,31 @@ export const suggestionContract = defineContract(
         "Keep a value Cubby set (it becomes yours), clear a wrong value Cubby set so it can try again, or release your value so Cubby may decide this field.",
       input: fieldAuthorityActionInput,
       output: fieldAuthorityActionOut,
+      invalidates: [
+        "product",
+        "expense",
+        "purchase",
+        "vendor",
+        "task",
+        "project",
+        "inventory",
+        "location",
+        "meal",
+        "planting",
+        "gardenEntry",
+        "productCategory",
+        "spendingCategory",
+        "cookbook",
+        "financialAccount",
+        "financialTransaction",
+        "suggestions",
+      ],
+    }),
+    research: mutation({
+      description:
+        "A Member session records its researched value for a field Cubby fills, with the sources it read. Cubby applies it under the same rule as its own answers (saved on its own at confidence 0.85 or above, otherwise a suggestion to review); it is never a member's decision, so a person's value, veto or inheritance still wins. Write sourced notes first: the answer belongs to the record's basis as stored. Gives up Cubby's own queued or unknown Asks for the field.",
+      input: fieldResearchInput,
+      output: fieldResearchOut,
       invalidates: [
         "product",
         "expense",

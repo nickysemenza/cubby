@@ -1,0 +1,40 @@
+# ADR 0031: Member sessions answer record gaps
+
+Status: Accepted.
+
+A member can run Claude or Codex sessions on their own subscription to work
+Cubby's background work in place of the Pi and the Worker. These Member
+sessions cost the household nothing, and they can research beyond what Cubby
+captured: read related records, browse, and inspect retained media. Cubby needs
+nothing from them: when no session runs, the Worker and the Pi keep their
+current behaviour.
+
+A Member session pulls its work over MCP from records with gaps, the same way
+`product-enrichment` works the Research queue. It records each result as a
+Cubby suggestion with its sources, under the same auto-apply policy as the
+Worker's suggestions. It never counts as a member decision. Research adds
+evidence, and Cubby derives the field's question again from that evidence. The
+suggestion settles the gap, and any queued Ask for that gap is retired. Answers
+need not match the Worker's prompt: better answers come before comparability.
+
+## Considered options
+
+- **Sessions claim queued Asks.** Rejected. Asks with an inline producer are
+  claimable by the runner, so the Worker and a session could both answer one,
+  and an expired external claim turns the Ask unknown instead of returning it to
+  the Worker. A researched answer stored under the original prompt's identity
+  would be replayed as that prompt's answer.
+- **Tunnel the Worker's model calls to a local proxy on the subscription.**
+  Rejected. Backend API traffic served by a consumer subscription is likely
+  outside its terms, and Cubby would stall whenever the member's computer slept.
+- **No lane; existing tools plus one-off repairs.** Rejected. Model spend was
+  only a few dollars a day, so cost alone did not justify a lane. Researched
+  answers at no cost did.
+
+## Consequences
+
+Decision-tier choice Asks (Jev and Clef) stay on Workers AI, since their
+calibrated probabilities are the answer. Settling purchases or mail is a money
+write, so a Member session does it only when the member authorizes it. It
+partitions work by Email, and every commit carries a stable operation id so a
+retry does not duplicate it.

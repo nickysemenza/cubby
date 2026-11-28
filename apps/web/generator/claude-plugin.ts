@@ -17,7 +17,7 @@ export async function renderClaudePlugin(root: string) {
   const { skills } = await collectPlaybooks(root);
   const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
   const description =
-    "Cubby household playbooks (purchase import, product enrichment, meal and maintenance logging, photo inventory, garden plans), served by the Cubby MCP connector.";
+    "Cubby household playbooks (purchase import, product enrichment, Member session drains, meal and maintenance logging, photo inventory, garden plans), served by the Cubby MCP connector.";
   return [
     {
       path: ".claude-plugin/marketplace.json",

@@ -70,3 +70,33 @@ export const fieldOrigin = z.object({
   guess: fieldGuess.nullable(),
 });
 export type FieldOrigin = z.infer<typeof fieldOrigin>;
+
+/** Where a Member session's researched fact came from. */
+export const fieldResearchSource = z.strictObject({
+  url: z.url().optional().describe("The page or document the fact came from."),
+  note: z
+    .string()
+    .min(1)
+    .max(1000)
+    .describe("What the source says, quoted or paraphrased."),
+});
+
+/** A Member session's researched value for one field Cubby fills (ADR 0031). */
+export const fieldResearchInput = z.strictObject({
+  entity: fieldSuggestionsInput.shape.entity,
+  id: suggestableRecordId,
+  field: z.string().min(1),
+  /** The value as the entity's own update takes it: a reference's shortcode. */
+  value: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]),
+  /** At 0.85 or above Cubby saves it on its own; below, it waits for review. */
+  confidence: z.number().min(0).max(1),
+  sources: z.array(fieldResearchSource).min(1).max(10),
+  /** The model the session runs on. */
+  model: z.string().min(1).max(100),
+});
+export const fieldResearchOut = z.object({
+  /** False when another session already answered this exact question. */
+  recorded: z.boolean(),
+  /** Cubby's own queued or unknown Asks for the field that were given up. */
+  retiredAsks: z.number().int().nonnegative(),
+});

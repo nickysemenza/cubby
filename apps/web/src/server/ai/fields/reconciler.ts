@@ -69,6 +69,7 @@ import {
   personHoldsSql,
   type Precedent,
 } from "./repo/precedents";
+import { fieldResearchAsk, fieldResearchQuestion } from "./research";
 
 /** The version of the rules below; a change is swept, never re-asked (ADR 0029 section 11). */
 const FIELDS_VERSION = 2;
@@ -582,6 +583,7 @@ export function fieldsReconciler(
     asks: [
       ask,
       fieldBaselineAsk,
+      fieldResearchAsk,
       queryEmbeddingAsk,
       analysisAsk("location"),
       analysisAsk("run"),
@@ -657,14 +659,27 @@ export function fieldsReconciler(
             request: field.apply !== "offer",
             fill: currentUndecided && !prune,
           };
-          const answer = fieldDependenciesReady(
-            c,
-            input.preparations?.get(field.key),
-            held,
-            options,
-          )
-            ? c.answer(ask, askInput, options)
-            : null;
+          // A Member session's research over this basis comes before the
+          // decision model, which is then not asked (ADR 0031).
+          const research =
+            field.mode === "fill"
+              ? c.answer(
+                  fieldResearchAsk,
+                  fieldResearchQuestion(input.entity, input.id, field, row),
+                  { request: false },
+                )
+              : null;
+          const answer =
+            research?.status === "answered"
+              ? research
+              : fieldDependenciesReady(
+                    c,
+                    input.preparations?.get(field.key),
+                    held,
+                    options,
+                  )
+                ? c.answer(ask, askInput, options)
+                : null;
           if (answer?.status === "answered") proposal = answer.output.proposal;
         }
         // A person's decision on a column this scope owns is applied here;

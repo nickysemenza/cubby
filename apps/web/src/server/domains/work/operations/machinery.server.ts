@@ -16,6 +16,7 @@ import { runBackgroundWorkNow } from "~/server/domains/work/repo/background-work
  * offers it or when it addresses a field of the record itself.
  */
 import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
+import { readRecordGaps } from "~/server/domains/work/service/record-gaps";
 import { readMemberWorkRecords } from "~/server/domains/work/service/work-queue-read";
 import { createAppError } from "~/server/errors/app-error";
 import { authoredFieldWriter } from "~/server/generic/machinery/repo/field-decisions";
@@ -185,6 +186,12 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
       })),
     });
   },
+  gaps: async (context, input) =>
+    readRecordGaps(
+      context.db,
+      (await context.currentParty())?.id ?? null,
+      input,
+    ),
   runWork: async (context, input) => {
     const record = await recordOf(context.db, "run", input.runId);
     return (await import("~/server/kernel/api")).runWork(context.db, record.id);

@@ -9,10 +9,11 @@ import { defineModule } from "~/server/kernel/api";
 import { fieldAsk, fieldBaselineAsk } from "./ask";
 import { fieldsCapabilities, fieldsReconciler } from "./reconciler";
 import { photoInventoryObservation } from "./repo/photo-evidence-kind";
+import { fieldResearchAsk } from "./research";
 
 export const fieldsKernelModule = defineModule({
   name: "fields",
-  asks: [fieldAsk, fieldBaselineAsk, ...modelAsks],
+  asks: [fieldAsk, fieldBaselineAsk, fieldResearchAsk, ...modelAsks],
   evidence: [photoInventoryObservation],
   reconcilers: [fieldsReconciler()],
   machinery: fieldsCapabilities(),

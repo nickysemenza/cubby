@@ -60,7 +60,19 @@ continued only while a branch reports a `nextOffset`.
 scope is selected with `field`. `machinery.decide` records the actions offered
 by a gap or an assignment, veto or release on the record's own field.
 `suggestions_read.list` presents undecided field and connection gaps;
-`suggestions.review` records their Decisions. A decided field or connection is
+`suggestions.review` records their Decisions.
+A Member session ([ADR 0031](../adr/0031-member-sessions-answer-record-gaps.md))
+pages `machinery_read.gaps`: the Work queue's agent rows over every entity, each
+failing check with the field it names and Cubby's own field Ask when it is
+queued or unknown. `suggestions.research` records the session's sourced value
+for a field the `fields` scope fills as a `field-research` Answer keyed by the
+field's stored basis without the field itself: model named by the session, no
+cost, executor `member-session:<client>`. The reconciler reads it before the
+decision model and applies it under ADR 0028's rules, so it is Cubby's value and
+never an assignment; recording it abandons that field's queued or unknown
+`field-suggestion` Asks through the ask-outcome decision. A basis change
+(sourced notes) is a new question. Only a member's OAuth session calls it; Run
+tokens cannot. A decided field or connection is
 read from Decisions, and a paid model result is read from Answer. A field Sweep
 is a Run, and its AskScope requester links carry that Run even when an Answer
 is replayed. Funding refusal leaves an Ask queued with cause `funding`.

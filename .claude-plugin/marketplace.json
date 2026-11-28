@@ -7,7 +7,7 @@
     {
       "name": "cubby",
       "source": "./plugins/cubby",
-      "description": "Cubby household playbooks (purchase import, product enrichment, meal and maintenance logging, photo inventory, garden plans), served by the Cubby MCP connector."
+      "description": "Cubby household playbooks (purchase import, product enrichment, Member session drains, meal and maintenance logging, photo inventory, garden plans), served by the Cubby MCP connector."
     }
   ]
 }

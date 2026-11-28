@@ -183,9 +183,12 @@ stock, contradicting what a person recorded, and anything needing the member's
 own sign-in, a physical errand or a file only they hold. Every work reason
 declares which of these it needs, or none; work with none is agent work, and
 only work that names one is Needs you. The browser's Agent view shows agent work newest first. MCP exposes member
-gaps through `machinery_read.needs_you` and the complete record machinery through
+gaps through `machinery_read.needs_you`, agent work over every entity through
+`machinery_read.gaps`, and the complete record machinery through
 `machinery_read.read`; research comes from the entity's `research-queue` saved
-view. A Claude or ChatGPT session acts with the connected member's authority
+view. A Member session drains agent work on the member's own subscription and
+records researched field values as Cubby's suggestions with sources
+([`member-session-drain`](../../.agents/skills/member-session-drain/SKILL.md)). A Claude or ChatGPT session acts with the connected member's authority
 and settles what the evidence allows. When it cannot decide, it calls
 `resolve_run_finding` with `action: "ask_member"` and one specific `question`:
 that closes its finding and files a member question on the same record, routed
