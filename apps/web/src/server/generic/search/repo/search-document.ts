@@ -312,6 +312,21 @@ async function getSearchDocumentSources(
   });
 }
 
+/** Live membership from the same canonical sources that publish documents. */
+async function getSearchDocumentSourceRefs(
+  db: Database | DrizzleTransaction,
+  entityKinds: SearchableEntity[],
+  entityIds: readonly string[],
+): Promise<SearchableEntityRef[]> {
+  const query = await searchDocumentSourceSql(entityKinds, entityIds);
+  if (!query) return [];
+  const result = await unwrapDb(db).execute<SearchableEntityRef>(sql`
+    ${query.sourcePrefix}
+    SELECT source."entityKind", source."entityId" FROM (${query.union}) source
+  `);
+  return result.rows;
+}
+
 async function getSearchDocumentPage(
   db: Database | DrizzleTransaction,
   options: SearchSourcePage = {},
@@ -661,7 +676,34 @@ async function upsertSearchDocumentBatch(
 
 export async function prepareSearchDocuments(
   db: Database | DrizzleTransaction,
-  refs: ReadonlyArray<{ entityKind: SearchableEntity; entityId: string }>,
+  refs: readonly SearchableEntityRef[],
+): Promise<{
+  entries: Array<{ source: SearchDocumentSource; body: string }>;
+  missing: SearchableEntityRef[];
+}> {
+  return prepareSearchDocumentContent(db, refs, getSearchDocumentSources);
+}
+
+export async function prepareSearchDocumentBodies(
+  db: Database | DrizzleTransaction,
+  refs: readonly SearchableEntityRef[],
+): Promise<Array<{ source: SearchableEntityRef; body: string }>> {
+  const prepared = await prepareSearchDocumentContent(
+    db,
+    refs,
+    getSearchDocumentSourceRefs,
+  );
+  return prepared.entries;
+}
+
+async function prepareSearchDocumentContent<Source extends SearchableEntityRef>(
+  db: Database | DrizzleTransaction,
+  refs: readonly SearchableEntityRef[],
+  getSources: (
+    db: Database | DrizzleTransaction,
+    entityKinds: SearchableEntity[],
+    entityIds: readonly string[],
+  ) => Promise<Source[]>,
 ) {
   const uniqueRefs = new Map<string, SearchableEntityRef>();
   const idsByType = new Map<SearchableEntity, string[]>();
@@ -674,13 +716,10 @@ export async function prepareSearchDocuments(
     else idsByType.set(ref.entityKind, [ref.entityId]);
   }
 
-  // Two queries for the whole wave, not two per ref. The id set is passed
-  // whole rather than per type: each UNION arm is already gated on its own
-  // entity type, and ids are uuids, so an id belonging to another type simply
-  // matches nothing in the arms it was not meant for.
+  // Batch the wave. Each UNION arm gates the shared ID set to its entity kind.
   const wanted = [...uniqueRefs.values()];
   const [sources, texts, imageTexts] = await Promise.all([
-    getSearchDocumentSources(
+    getSources(
       db,
       [...idsByType.keys()],
       wanted.map((ref) => ref.entityId),
@@ -700,7 +739,7 @@ export async function prepareSearchDocuments(
   );
 
   const missing: SearchableEntityRef[] = [];
-  const entries: Array<{ source: SearchDocumentSource; body: string }> = [];
+  const entries: Array<{ source: Source; body: string }> = [];
   for (const [key, ref] of uniqueRefs) {
     const source = sourceByRef.get(key);
     const text = textByRef.get(key);
