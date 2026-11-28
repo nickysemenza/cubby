@@ -1,6 +1,7 @@
 /**
  * The kernel's declarations (ADR 0029 section 3). Everything here is pure:
- * a domain module calls these at import time, and the runtime reads the
+ * a domain module calls these at import type { WorkClass } from "@cubby/schemas/kernel/work-windows";
+import time, and the runtime reads the
  * resulting values. Nothing registers itself; `workflows/kernel-modules.ts`
  * lists every module explicitly.
  */
@@ -585,6 +586,8 @@ export function defineReconciler<In>(spec: {
 /** A claim lent to a pass run; its writes publish only while it is live. */
 export type Claim = {
   readonly token: string;
+  /** The admission class of this claim, including any member promotion. */
+  readonly workClass: WorkClass;
   readonly deadline: Date;
   readonly signal: AbortSignal;
   /** Extends the deadline; false once the claim lapsed or was cancelled. */

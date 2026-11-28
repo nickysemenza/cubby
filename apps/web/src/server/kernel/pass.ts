@@ -270,6 +270,7 @@ function passClaim(db: Database, claimed: ClaimedPass): Claim {
   const controller = new AbortController();
   return {
     token: claimed.token,
+    workClass: claimed.routine ? "routine" : "immediate",
     deadline: claimed.deadline,
     signal: controller.signal,
     async renew() {
@@ -309,8 +310,9 @@ export async function runOnePass(
       let wait: { at: string | null; wait: boolean } | undefined;
       try {
         // SAFETY: the cursor column holds the JSON the pass last returned.
-        const result = await withScopeWorkClass(claimed.routine, () =>
-          pass.run(db, claimed.cursor as Json | null, claim),
+        const result = await withScopeWorkClass(
+          claim.workClass === "routine",
+          () => pass.run(db, claimed.cursor as Json | null, claim),
         );
         span.setAttribute("kernel.pass.result_done", result.done);
         const itemError = result.itemError ? rawError(result.itemError) : null;

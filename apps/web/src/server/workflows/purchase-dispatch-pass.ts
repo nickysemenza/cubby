@@ -8,7 +8,6 @@ import { deliverPurchaseDispatch } from "~/server/domains/purchase-agent/service
 import { purchaseDispatchEnvironment } from "~/server/domains/purchase-import/operations/agent-services";
 import { readRun } from "~/server/domains/run/repo/ai-work-state";
 import { pendingFundingResumeAt } from "~/server/domains/run/repo/execution-context";
-import { runPassMemberRequested } from "~/server/domains/run/repo/run-execution";
 import { definePass } from "~/server/kernel/api";
 import { ClaimLapsedError } from "~/server/kernel/claim";
 
@@ -35,14 +34,13 @@ export const purchaseDispatchPass = definePass({
           pending.push(work);
         },
       },
-      claim.token,
+      { token: claim.token, workClass: claim.workClass },
     );
     const runId = runEntityId.parse(cursor.runId);
     const scope = await host.run(cursor.runId).loadScope();
     const coordinator = host.coordinator(
       importRunAgentIdentity(cursor.runId, scope.purpose),
     );
-    const token = claim.token;
     const heartbeat = setInterval(() => {
       void claim.renew().catch(() => {
         // SILENT: the next fence reports lost ownership.
@@ -53,15 +51,6 @@ export const purchaseDispatchPass = definePass({
         await claim.fence(db);
         await deliverPurchaseDispatch(event, host);
       }
-      // The class this Pass was claimed under, which the coordinator keeps
-      // for the alarms it handles without a database.
-      const workClass = (await runPassMemberRequested(
-        db,
-        runId,
-        "purchase.dispatch",
-      ))
-        ? "immediate"
-        : "routine";
       for (;;) {
         if (!(await claim.renew())) throw new ClaimLapsedError();
         const current = await readRun(db, runId);
@@ -83,7 +72,7 @@ export const purchaseDispatchPass = definePass({
             waitCause: "funding",
           };
         }
-        const working = await coordinator.work(token, workClass);
+        const working = await coordinator.work(host.claim);
         await Promise.all(pending.splice(0));
         if (!working) {
           const stopped = await readRun(db, runId);

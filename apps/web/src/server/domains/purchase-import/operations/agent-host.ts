@@ -40,6 +40,7 @@ import {
 import type {
   DispatchInput,
   PurchaseAgentEnvironment,
+  PurchaseCoordinatorClaim,
   PurchaseImportRunAgentRpc,
 } from "~/server/domains/purchase-agent/service/environment";
 import {
@@ -47,6 +48,7 @@ import {
   isMaintenanceMode,
   maintenanceResponse,
 } from "~/server/http/maintenance";
+import { withScopeWorkClass } from "~/server/kernel/context";
 import { markTransmitted } from "~/server/kernel/produce-ledger";
 import { withInvocationTrace } from "~/server/observability/tracing";
 import { workerSentryOptions } from "~/server/observability/worker-sentry";
@@ -458,63 +460,83 @@ class PurchaseImportRunAgentHost
     return prompts.size ? null : eligible;
   }
 
-  async work(token: string, workClass: WorkClass): Promise<boolean> {
+  private runUnderClaim<T>(
+    claim: PurchaseCoordinatorClaim,
+    work: () => Promise<T>,
+    refused: T,
+  ): Promise<T> {
+    return this.admit(
+      () =>
+        withScopeWorkClass(claim.workClass === "routine", async () => {
+          if (await this.fenced()) return refused;
+          await fenceDispatch(this.env, this.ctx, this.runId(), claim.token);
+          this.claimToken = claim.token;
+          if (this.workClass !== claim.workClass) {
+            await this.ctx.storage.put(WORK_CLASS, claim.workClass);
+            this.workClass = claim.workClass;
+          }
+          return work();
+        }),
+      refused,
+    );
+  }
+
+  async work(claim: PurchaseCoordinatorClaim): Promise<boolean> {
     assertNotInMaintenance(this.env);
-    return this.admit(async () => {
-      if (await this.fenced()) return false;
-      this.claimToken = token;
-      if (this.workClass !== workClass) {
-        await this.ctx.storage.put(WORK_CLASS, workClass);
-        this.workClass = workClass;
-      }
-      await this.executionFence();
-      const agent = await this.loaded();
-      await agent.__unsafe_ensureInitialized();
-      if (await this.ctx.storage.get(ABORT_PENDING)) {
-        await agent.fetch(
-          new Request("https://cubby.internal/abort", { method: "POST" }),
-        );
-        await this.ctx.storage.delete(ABORT_PENDING);
-      }
-      const prompts = await this.ctx.storage.list<string>({
-        prefix: PROMPT_PREFIX,
-      });
-      for (const [key, body] of prompts) {
-        await this.executionFence();
-        const response = await agent.fetch(
-          new Request("https://cubby.internal/", {
-            method: "POST",
-            headers: {
-              "content-type": "application/json",
-              "x-cubby-operation": key.slice(PROMPT_PREFIX.length),
-            },
-            body: JSON.stringify({ body }),
-          }),
-        );
-        if (!response.ok)
-          throw new Error(
-            `Coordinator refused durable prompt (${response.status}): ${await response.text()}`,
+    return this.runUnderClaim(
+      claim,
+      async () => {
+        const agent = await this.loaded();
+        await agent.__unsafe_ensureInitialized();
+        if (await this.ctx.storage.get(ABORT_PENDING)) {
+          await withScopeWorkClass(false, () =>
+            agent.fetch(
+              new Request("https://cubby.internal/abort", { method: "POST" }),
+            ),
           );
-        await this.ctx.storage.delete(key);
-      }
-      await agent.alarm();
-      return agent.working();
-    }, false);
+          await this.ctx.storage.delete(ABORT_PENDING);
+        }
+        const prompts = await this.ctx.storage.list<string>({
+          prefix: PROMPT_PREFIX,
+        });
+        for (const [key, body] of prompts) {
+          await this.executionFence();
+          const response = await withScopeWorkClass(false, () =>
+            agent.fetch(
+              new Request("https://cubby.internal/", {
+                method: "POST",
+                headers: {
+                  "content-type": "application/json",
+                  "x-cubby-operation": key.slice(PROMPT_PREFIX.length),
+                },
+                body: JSON.stringify({ body }),
+              }),
+            ),
+          );
+          if (!response.ok)
+            throw new Error(
+              `Coordinator refused durable prompt (${response.status}): ${await response.text()}`,
+            );
+          await this.ctx.storage.delete(key);
+        }
+        await agent.alarm();
+        return agent.working();
+      },
+      false,
+    );
   }
 
   async dispatch(
     input: DispatchInput,
-    token: string,
+    claim: PurchaseCoordinatorClaim,
   ): ReturnType<PurchaseImportRunAgentRpc["dispatch"]> {
     assertNotInMaintenance(this.env);
     return withInvocationTrace(
       "purchase-agent.dispatch",
       () =>
-        this.admit(
+        this.runUnderClaim(
+          claim,
           async () => {
-            if (await this.fenced()) return { accepted: false };
-            this.claimToken = token;
-            await this.executionFence();
             const agent = await this.loaded();
             await agent.__unsafe_ensureInitialized();
             return agent.dispatch(input);

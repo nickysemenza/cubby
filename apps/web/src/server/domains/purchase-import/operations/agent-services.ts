@@ -27,6 +27,7 @@ import { z } from "zod";
 
 import { runWithExecutionCtx, withCfEnv } from "~/server/cf-env";
 import type {
+  PurchaseCoordinatorClaim,
   PurchaseDispatchEnvironment,
   RunServices,
 } from "~/server/domains/purchase-agent/service/environment";
@@ -204,10 +205,10 @@ export function authorizeLegacyRetirement(
 export function purchaseDispatchEnvironment(
   env: Env,
   ctx: HostContext,
-  claimToken: string,
+  claim: PurchaseCoordinatorClaim,
 ): PurchaseDispatchEnvironment {
   return {
-    claimToken,
+    claim,
     run: (runId) => runServicesFor(env, ctx, runId),
     coordinator: (agentId) => env.PURCHASE_IMPORT_RUN.getByName(agentId),
   };

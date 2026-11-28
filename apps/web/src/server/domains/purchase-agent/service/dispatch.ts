@@ -26,7 +26,7 @@ export async function deliverPurchaseDispatch(
     .coordinator(scope.agentId)
     .dispatch(
       dispatchInputForEvent(event, scope.purpose, scope.coordinatorModel),
-      env.claimToken,
+      env.claim,
     );
   if (accepted && event.type === "start_or_resume")
     await services.updateAgentProgress({

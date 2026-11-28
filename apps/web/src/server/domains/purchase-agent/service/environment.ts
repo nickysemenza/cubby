@@ -50,18 +50,24 @@ export type DispatchInput = {
   signal: AgentSignal;
 };
 
+/** The dispatch Pass lease and the class under which the kernel admitted it. */
+export type PurchaseCoordinatorClaim = {
+  token: string;
+  workClass: WorkClass;
+};
+
 /** The coordinator Durable Object's RPC surface. */
 export interface PurchaseImportRunAgentRpc {
   dispatch(
     input: DispatchInput,
-    claimToken: string,
+    claim: PurchaseCoordinatorClaim,
   ): Promise<{ accepted: boolean }>;
   /**
    * Resume durable lifecycle work under the Run's live Pass; true until idle.
    * `workClass` is how the Run is scheduled, which the coordinator keeps for
    * the alarms it handles without a database.
    */
-  work(claimToken: string, workClass: WorkClass): Promise<boolean>;
+  work(claim: PurchaseCoordinatorClaim): Promise<boolean>;
   /** Destroy a settled Run's transcript; never enters a model turn. */
   retire(): Promise<{ disposed: boolean }>;
 }
@@ -191,7 +197,7 @@ export interface PurchaseAgentEnvironment {
 /** The narrowed environment of the dispatch handler, which serves every Run. */
 export interface PurchaseDispatchEnvironment {
   /** The live dispatch Pass claim authorizing this delivery. */
-  claimToken: string;
+  claim: PurchaseCoordinatorClaim;
   /** The services of the Run an event names. */
   run(runId: string): RunServices;
   /** The coordinator Durable Object for an agent identity. */
