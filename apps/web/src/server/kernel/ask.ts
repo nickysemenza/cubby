@@ -253,11 +253,17 @@ async function retireHostedWaiters(
   asks: readonly { id: string; token: string | null }[],
 ): Promise<void> {
   if (!asks.length) return;
+  // Lock each Ask as claims do, so a retry's claim either precedes this
+  // check or its waiter restoration follows it.
   await q.execute(sql`
+    WITH idle AS (
+      SELECT a.id FROM "Ask" a
+      JOIN jsonb_to_recordset(${JSON.stringify(asks)}::jsonb) AS r(id uuid, token uuid) ON a.id = r.id
+      WHERE a.state = ${ASK.queued}
+        AND (a."claimToken" IS NULL OR a."claimToken" = r.token OR a."claimDeadline" <= now())
+      FOR UPDATE OF a)
     UPDATE "AskScope" s SET "cancelledAt" = now()
-    FROM "Ask" a JOIN jsonb_to_recordset(${JSON.stringify(asks)}::jsonb) AS r(id uuid, token uuid) ON a.id = r.id
-    WHERE s."askId" = a.id AND s."cancelledAt" IS NULL AND a.state = ${ASK.queued}
-      AND (a."claimToken" IS NULL OR a."claimToken" = r.token OR a."claimDeadline" <= now())`);
+    FROM idle WHERE s."askId" = idle.id AND s."cancelledAt" IS NULL`);
 }
 
 /**

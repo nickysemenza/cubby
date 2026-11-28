@@ -51,8 +51,8 @@ export const purchaseImportHandlers = implementOperationDomain(
       preparePurchaseImport(context.db, input, context.actorContext),
     commit: (context, input) =>
       commitPurchaseImport(context.db, input, context.actorContext, undefined, {
-        onProductsCreated: (productIds) =>
-          sweepImportedProductCategories(context, productIds),
+        onProductsCreated: (productIds, runId) =>
+          sweepImportedProductCategories(context, productIds, runId),
       }),
     operationStatus: (context, input) =>
       purchaseImportOperationStatus(context.db, input, context.actorContext),

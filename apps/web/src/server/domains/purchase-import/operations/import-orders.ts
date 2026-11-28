@@ -1104,7 +1104,10 @@ export async function commitPurchaseImport(
   rawInput: CommitPurchaseImportInput,
   actor: ActorContext,
   _decisionPort?: DecisionPort,
-  hooks?: { onProductsCreated?: (ids: ProductId[]) => Promise<void> },
+  hooks?: {
+    /** `runId` is the import Run that committed, which owns their follow-up. */
+    onProductsCreated?: (ids: ProductId[], runId: RunId) => Promise<void>;
+  },
 ) {
   const input = commitPurchaseImportInput.parse(rawInput);
   const scope = await importRunScope(db, actor, input._runExecution, false);
@@ -2191,7 +2194,7 @@ export async function commitPurchaseImport(
     await finalizeReviewRun(db, scope.runId, input._runExecution.operationId);
   if (transactionResult.createdProductIds.length && hooks?.onProductsCreated)
     await hooks
-      .onProductsCreated(transactionResult.createdProductIds)
+      .onProductsCreated(transactionResult.createdProductIds, scope.runId)
       .catch((error) =>
         log.warn("Post-commit Product follow-up failed", {
           runId: scope.runId,

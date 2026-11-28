@@ -374,7 +374,8 @@ const runPass = (r: string, p: string) =>
  * Scheduled Sweeps run one at a time, oldest first: true while an older
  * scheduled Sweep still owes work or another scheduled Sweep holds its page
  * claim right now (an older Sweep resumed after a newer one started). A
- * member's Sweep, or one a member promoted, never waits.
+ * member's Sweep never waits; one a member promoted skips its place in line
+ * but still never runs a page beside another.
  */
 export async function scheduledSweepAhead(db: Database, runId: RunId) {
   const result = await getDb(db).execute<{ ahead: boolean }>(sql`
@@ -384,9 +385,9 @@ export async function scheduledSweepAhead(db: Database, runId: RunId) {
       JOIN "Run" other ON other.id <> own.id AND ${notDeleted("other")}
       JOIN ${runPass("other", "p")}
       WHERE own.id = ${runId}::uuid AND own.trigger = ${SCHEDULED} AND ${notDeleted("own")}
-        AND ${passUnpromotedSql(sql`op`)}
         AND ${liveScheduledSweep("other", "p")}
-        AND ((other."createdAt", other.id) < (own."createdAt", own.id)
+        AND (((other."createdAt", other.id) < (own."createdAt", own.id)
+            AND ${passUnpromotedSql(sql`op`)})
           OR p."claimDeadline" > now())
     ) AS ahead`);
   return result.rows[0]?.ahead ?? false;

@@ -1,5 +1,9 @@
 import { entityRefKey } from "@cubby/schemas/entity";
-import { parseEntityRef, type ProductId } from "@cubby/schemas/identifiers";
+import {
+  parseEntityRef,
+  type ProductId,
+  type RunId,
+} from "@cubby/schemas/identifiers";
 import type {
   sweepRunInput,
   SweepFamilyScope,
@@ -64,6 +68,7 @@ function withProducts(
 export async function sweepImportedProductCategories(
   context: EntityKernelContext,
   productIds: readonly ProductId[],
+  importRunId: RunId,
 ): Promise<void> {
   if (productIds.length === 0) return;
   if (await readAutomaticAiStop(context.db)) return;
@@ -77,10 +82,8 @@ export async function sweepImportedProductCategories(
   });
   if (ids.length === 0) return;
   if (
-    await widenQueuedScheduledSweep(
-      context.db,
-      context.actorContext.runId ?? null,
-      (input) => withProducts(input, ids),
+    await widenQueuedScheduledSweep(context.db, importRunId, (input) =>
+      withProducts(input, ids),
     )
   )
     return;
@@ -90,9 +93,7 @@ export async function sweepImportedProductCategories(
     {
       trigger: "scheduled",
       cause: "import_completed",
-      ...(context.actorContext.runId
-        ? { parentRunId: context.actorContext.runId }
-        : {}),
+      parentRunId: importRunId,
       families: categoryScope(ids),
     },
   );
