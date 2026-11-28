@@ -1,4 +1,5 @@
 import { entitySchema } from "../entity";
+import { workQueueOutSchema } from "../work-queue";
 import { z } from "zod";
 
 import { passWork, kernelWaitCause } from "./machinery";
@@ -18,6 +19,46 @@ export const needsYouPage = z.object({
   count: z.number().int().nonnegative(),
 });
 export type NeedsYouPage = z.infer<typeof needsYouPage>;
+
+/**
+ * Agent work over every entity: each record's failing checks and unanswered
+ * fields, and whether Cubby's own Ask for that field is queued or its outcome
+ * unknown.
+ */
+export const recordGapsPage = z.object({
+  items: z.array(
+    z.object({
+      entity: entitySchema,
+      shortcode: z.string(),
+      name: z.string(),
+      reason: z.string(),
+      gaps: z.array(
+        z.object({
+          /** The failing data check; null for a field only Cubby's Ask names. */
+          check: z.string().nullable(),
+          /** The record field the gap is about, when it names one. */
+          field: z.string().nullable(),
+          label: z.string(),
+          ask: z.enum(["queued", "unknown"]).nullable(),
+        }),
+      ),
+      date: z.string().nullable(),
+      amount: z.number().nullable(),
+    }),
+  ),
+  totalCount: z.number().int().nonnegative(),
+  /**
+   * Work sources whose inputs were incomplete for this read: the page and
+   * total cover known work only, so the worklist is not exhausted while any
+   * is present.
+   */
+  coverage: workQueueOutSchema.shape.meta.pick({
+    incompleteProjectIds: true,
+    incompleteDiagnosticSources: true,
+    incompleteSources: true,
+  }),
+});
+export type RecordGapsPage = z.infer<typeof recordGapsPage>;
 
 export const runWork = z.object({
   scopes: z.array(

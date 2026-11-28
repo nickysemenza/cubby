@@ -78,7 +78,7 @@ stop settles the partial page successfully and the next claim resumes at the
 saved mailbox, admission stage and sources. The next clean page clears the
 Pass error.
 
-The kernel also registers its version sweep. The window opening starts it when scopes sit on older rules; queue deliveries do not check. Model, embedding and image calls are Asks. External image/device producers use `queueAsk`, `claimExternalAsk`, `renewExternalAsk`, `releaseExternalAsk`, `cancelExternalAsk` and `settleExternalAsk`; accepted results become retained Answers. Inline model calls use `withAsk` with their Run and Pass requester. Hosted agent Asks retain each turn's answer while the coordinator owns its transcript and tools.
+The kernel also registers its version sweep. The window opening starts it when scopes sit on older rules; queue deliveries do not check. Model, embedding and image calls are Asks. External image/device producers and a Member session's `field-research` Answers use `queueAsk`, `claimExternalAsk`, `renewExternalAsk`, `releaseExternalAsk`, `cancelExternalAsk` and `settleExternalAsk`; accepted results become retained Answers. Inline model calls use `withAsk` with their Run and Pass requester. Hosted agent Asks retain each turn's answer while the coordinator owns its transcript and tools.
 
 ## Waits and limits
 

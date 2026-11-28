@@ -70,3 +70,52 @@ export const fieldOrigin = z.object({
   guess: fieldGuess.nullable(),
 });
 export type FieldOrigin = z.infer<typeof fieldOrigin>;
+
+/** Where a Member session's researched fact came from. */
+export const fieldResearchSource = z.strictObject({
+  url: z.url().optional().describe("The page or document the fact came from."),
+  note: z
+    .string()
+    .min(1)
+    .max(1000)
+    .describe("What the source says, quoted or paraphrased."),
+});
+
+/** One field of one record a Member session researches (ADR 0031). */
+export const fieldResearchBasisInput = z.strictObject({
+  entity: fieldSuggestionsInput.shape.entity,
+  id: suggestableRecordId,
+  field: z.string().min(1),
+});
+export const fieldResearchBasisOut = z.object({
+  /** The field's question as stored now; `suggestions.research` refuses another. */
+  basis: z.string(),
+  /** The stored value, null when blank. */
+  value: z.json(),
+  /** Another record's value decides this field; research would override it. */
+  inherited: z.boolean(),
+});
+
+/** A Member session's researched value for one field Cubby fills. */
+export const fieldResearchInput = fieldResearchBasisInput.extend({
+  /** `suggestions_read.research_basis` as read before researching. */
+  basis: z.string().min(1),
+  /** The value as the entity's own update takes it: a reference's shortcode. */
+  value: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]),
+  /** At 0.85 or above Cubby saves it on its own; below, it waits for review. */
+  confidence: z.number().min(0).max(1),
+  sources: z.array(fieldResearchSource).min(1).max(10),
+  /** The sourced finding, appended to the record's notes in the same write. */
+  notes: z.string().min(1).max(4000).optional(),
+  /** The model the session runs on. */
+  model: z.string().min(1).max(100),
+});
+export const fieldResearchOut = z.object({
+  /**
+   * `recorded`; `already_answered` when a session answered this exact
+   * question first; `in_progress` while another session's write holds it.
+   */
+  status: z.enum(["recorded", "already_answered", "in_progress"]),
+  /** Cubby's own queued or unknown Asks for the same question, given up. */
+  retiredAsks: z.number().int().nonnegative(),
+});

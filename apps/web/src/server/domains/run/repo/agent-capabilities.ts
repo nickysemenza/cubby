@@ -44,6 +44,8 @@ const actionCapability = {
   "image.confirm_description": "member_decision",
   "suggestions.review": "member_decision",
   "suggestions.field_authority": "member_decision",
+  // A Member session's own research; a Run coordinator never records it.
+  "suggestions.research": "member_decision",
   "finance.apply": "member_decision",
   "finance.commit_booking": "member_decision",
   "finance.commit_booking_correction": "member_decision",

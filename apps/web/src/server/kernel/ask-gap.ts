@@ -12,7 +12,7 @@ export const askOutcomes = ["retry", "abandoned"] as const;
 export type AskOutcome = (typeof askOutcomes)[number];
 
 /** The decision subject of an owed answer. */
-const askSubject = (inputHash: string) => `ask:${inputHash}`;
+export const askSubject = (inputHash: string) => `ask:${inputHash}`;
 export const askOfSubject = (subject: string) =>
   subject.startsWith("ask:") ? subject.slice("ask:".length) : null;
 

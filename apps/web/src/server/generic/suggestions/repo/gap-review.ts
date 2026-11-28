@@ -1,10 +1,14 @@
 import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { fieldAnswer } from "~/server/ai/fields/repo/field-answer";
+import {
+  FIELD_ANSWER_FEATURES,
+  fieldAnswer,
+} from "~/server/ai/fields/repo/field-answer";
 import { fieldReviewPlan } from "~/server/ai/fields/repo/plan";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { ask, answer, decision } from "~/server/db/kernel-schema";
 import { decideConnection } from "~/server/domains/connection/repo/entity-connections";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
@@ -60,7 +64,7 @@ export async function reviewGap(
     .from(ask)
     .innerJoin(answer, eq(answer.askId, ask.id))
     .where(
-      sql`${ask.id}=${input.suggestionId}::uuid AND ${ask.feature}=${"field-suggestion"}`,
+      sql`${ask.id}=${input.suggestionId}::uuid AND ${ask.feature} = ANY(${textArrayParam(FIELD_ANSWER_FEATURES)})`,
     )
     .limit(1);
   if (stored) {

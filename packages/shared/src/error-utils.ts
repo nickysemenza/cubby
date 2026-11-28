@@ -60,6 +60,8 @@ export const AppErrors = {
   OPERATION_KIND_UNSUPPORTED: "BAD_REQUEST",
   // A machinery decision the record's read does not offer, or an entity without machinery.
   MACHINERY_DECISION_NOT_OFFERED: "BAD_REQUEST",
+  // Research for a field Cubby does not fill, from outside a member session, or with an invalid value.
+  FIELD_RESEARCH_REFUSED: "BAD_REQUEST",
   OPERATION_METHOD_NOT_ALLOWED: "METHOD_NOT_ALLOWED",
 
   // Entity not found — one `<ENTITY>_NOT_FOUND` per shortcode entity, derived
