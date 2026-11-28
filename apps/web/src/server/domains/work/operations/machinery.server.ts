@@ -14,6 +14,7 @@ import type { Database } from "~/server/db/database";
  * state badge; a decision is accepted only when the record's current read
  * offers it or when it addresses a field of the record itself.
  */
+import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
 import { readMemberWorkRecords } from "~/server/domains/work/service/work-queue-read";
 import { createAppError } from "~/server/errors/app-error";
 import { authoredFieldWriter } from "~/server/generic/machinery/repo/field-decisions";
@@ -154,6 +155,8 @@ async function approveForRecord(
 }
 
 export const machineryHandlers = implementOperationDomain(machineryContract, {
+  backgroundWork: (context, input) =>
+    readBackgroundWork(context.db, context.actorContext, input),
   needsYou: async (context, input) => {
     const kernel = await import("~/server/kernel/api");
     const memberPartyId = (await context.currentParty())?.id ?? null;

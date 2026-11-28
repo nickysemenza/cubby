@@ -168,7 +168,6 @@ export const repositoryOwners = [
   "src/server/domains/product-category/repo/category-feature.ts",
   "src/server/generic/entity-links/repo/entity-links.ts",
   "src/server/generic/list/repo/label-canonical.ts",
-  "src/server/generic/work-queue/repo/catch-up-claim.ts",
   "src/server/domains/image/repo/image-description-read.ts",
   "src/server/generic/suggestions/repo/suggestion-state.ts",
   "src/server/generic/suggestions/repo/suggestion.ts",
