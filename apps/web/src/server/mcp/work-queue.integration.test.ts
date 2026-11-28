@@ -871,6 +871,9 @@ describe("machinery.backgroundWork MCP read", () => {
       makeProductInput({ name: "Synthetic immediate scope target" }),
       ctx.actor,
     );
+    // Fixture creation dirties scopes on the wall clock. Make those scopes due
+    // at the same synthetic observation time as the work seeded below.
+    await getDb(ctx.db).update(scopeDirty).set({ availableAt: due });
     await getDb(ctx.db)
       .insert(scopeDirty)
       .values([
