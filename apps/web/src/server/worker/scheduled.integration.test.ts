@@ -116,7 +116,7 @@ it("recovers a failed opening through a later queue delivery", async () => {
   const window = upcoming.find((entry) => entry.start.getTime() === EVENING)!;
   const bodies: BackgroundTaskMessageInput[] = [];
   const queue = fromPartial<Env["BACKGROUND_QUEUE"]>({
-    async sendBatch(messages) {
+    async sendBatch(messages: Iterable<{ body: unknown }>) {
       for (const message of messages)
         bodies.push(backgroundTaskMessageSchema.parse(message.body));
     },
