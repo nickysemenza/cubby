@@ -1,4 +1,8 @@
 import { upcomingWorkWindows } from "@cubby/schemas/kernel/work-windows";
+import {
+  backgroundTaskMessageSchema,
+  type BackgroundTaskMessageInput,
+} from "@cubby/schemas/queue-messages";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { sql } from "drizzle-orm";
 import { buildKernelContext } from "tooling/scenarios/context";
@@ -14,6 +18,7 @@ import { productionKernel } from "~/server/kernel/kernel";
 import { openWorkWindowOnce } from "~/server/kernel/pass";
 import { readPasses, seedPass } from "~/server/kernel/pass.fixtures";
 import { CRON_SCHEDULES } from "~/server/worker-identity";
+import { handleBackgroundQueueBatch } from "~/server/workflows/background-tasks/consume";
 import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publish";
 
 import { handleScheduledInvocation } from "./scheduled";
@@ -37,7 +42,11 @@ const MORNING = upcoming
 /** Deliver the hourly cron for `scheduledTime`, `lateMs` after it fires. */
 const tick = (
   scheduledTime: number,
-  options: { lateMs?: number; connectionString?: string } = {},
+  options: {
+    lateMs?: number;
+    connectionString?: string;
+    queue?: Env["BACKGROUND_QUEUE"];
+  } = {},
 ) => {
   // Only the Worker's clock moves; database time stays real.
   vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
@@ -48,6 +57,7 @@ const tick = (
       HYPERDRIVE_BACKGROUND: {
         connectionString: options.connectionString ?? ctx.databaseUrl,
       },
+      BACKGROUND_QUEUE: options.queue,
       CF_VERSION_METADATA: { id: "synthetic-version" },
     }),
   );
@@ -100,6 +110,42 @@ it("rejects daily completion with both independent database failures", async () 
       )
       .toEqual([]);
   }
+});
+
+it("recovers a failed opening through a later queue delivery", async () => {
+  const window = upcoming.find((entry) => entry.start.getTime() === EVENING)!;
+  const bodies: BackgroundTaskMessageInput[] = [];
+  const queue = fromPartial<Env["BACKGROUND_QUEUE"]>({
+    async sendBatch(messages) {
+      for (const message of messages)
+        bodies.push(backgroundTaskMessageSchema.parse(message.body));
+    },
+  });
+  const broken = new URL(ctx.databaseUrl);
+  broken.searchParams.set("options", "-c search_path=pg_catalog");
+  await expect(
+    tick(EVENING, { queue, connectionString: broken.toString() }),
+  ).rejects.toThrow("Work window opening failed");
+  const retry = bodies.find((body) => body.opening === window.occurrence);
+  expect(retry).toMatchObject({ routine: true });
+  vi.stubGlobal(Symbol.for("cubby.kernel.work-window"), () => window);
+  const ack = vi.fn();
+  await handleBackgroundQueueBatch(
+    ctx.db,
+    {
+      queue: "cubby-background",
+      messages: [{ body: retry, ack, retry: vi.fn() }],
+    },
+    {
+      captureException(error) {
+        throw error;
+      },
+    },
+  );
+  expect(ack).toHaveBeenCalledOnce();
+  expect(await readPasses(ctx.db, { name: "work.window" })).toMatchObject([
+    { key: window.occurrence },
+  ]);
 });
 
 // Outside a window, and once a late invocation's window stops admitting

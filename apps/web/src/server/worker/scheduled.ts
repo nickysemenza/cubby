@@ -37,21 +37,15 @@ async function openWorkWindow(
       async () => {
         const [
           { wakeKernel },
-          { mailboxDiscoveryPass, purchaseDiscoveryPass },
           { ringDueDeviceWork },
-          { retentionPass },
-          { runsReconcilePass },
-          { openWorkWindowOnce, runProductionKernel, startPass },
-          { requestDerivedRebuild },
+          { runProductionKernel },
+          { startWindowPasses },
           { classifyWorkFailure },
         ] = await Promise.all([
           import("~/server/workflows/background-tasks/publish"),
-          import("~/server/workflows/purchase-discovery-pass"),
           import("~/server/domains/image-processing/repo/image-processing-ring"),
-          import("~/server/workflows/retention-pass"),
-          import("~/server/workflows/runs/reconcile-pass"),
           import("~/server/kernel/api"),
-          import("~/server/generic/derived/repo/rebuild"),
+          import("./window-opening"),
           import("~/server/kernel/failure"),
         ]);
         await withTrace(
@@ -61,22 +55,7 @@ async function openWorkWindow(
             // The opening is atomic, so a transient failure retries whole;
             // the cron itself is never redelivered.
             const opened = await retryWithBackoff(
-              () =>
-                openWorkWindowOnce(db, window.occurrence, async (tx) => {
-                  for (const pass of [runsReconcilePass, retentionPass])
-                    await startPass(tx, pass, { revive: true });
-                  // New mail: the census, Email suggestions and Gmail mailbox
-                  // planning. Spent discovery Passes resume through a member
-                  // retry in Work.
-                  if (window.opens.includes("mail.new"))
-                    for (const pass of [
-                      purchaseDiscoveryPass,
-                      "email.purchase-discovery",
-                      mailboxDiscoveryPass,
-                    ])
-                      await startPass(tx, pass);
-                  await requestDerivedRebuild(tx, { force: false });
-                }),
+              () => startWindowPasses(db, window),
               {
                 delayFor: (outcome, attempt) =>
                   outcome.ok ||
@@ -100,7 +79,7 @@ async function openWorkWindow(
             )
               .dispatchBackgroundAlerts(db)
               .catch((error: unknown) => errors.push(error));
-            await wakeKernel({ source: "cron.window" }).catch(
+            await wakeKernel({ source: "cron.window", routine: true }).catch(
               (error: unknown) => errors.push(error),
             );
             if (errors.length)
@@ -116,6 +95,13 @@ async function openWorkWindow(
     return { failed: false };
   } catch (error) {
     Sentry.captureException(error);
+    const { wakeKernel } =
+      await import("~/server/workflows/background-tasks/publish");
+    await wakeKernel({
+      source: "cron.window.retry",
+      routine: true,
+      opening: window.occurrence,
+    });
     return { failed: true, error };
   }
 }

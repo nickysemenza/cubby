@@ -19,6 +19,8 @@ export const backgroundTaskMessageSchema = z.strictObject({
    * work window admits routine claims ends without opening Postgres.
    */
   routine: z.literal(true).optional(),
+  /** Retry the atomic starts for this Pacific window occurrence. */
+  opening: z.string().optional(),
   /** An opaque urgent lost-wake recovery token; only immediate permits carry one. */
   recovery: z.string().min(1).max(128).optional(),
 });

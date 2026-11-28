@@ -115,6 +115,7 @@ export async function wakeKernel(
   options: PublishOptions & {
     queue?: BackgroundQueueProducer;
     routine?: boolean;
+    opening?: string;
   },
 ) {
   if (withinDelivery()) return;
@@ -134,6 +135,7 @@ export async function wakeKernel(
             version: BACKGROUND_TASK_MESSAGE_VERSION,
             queueType: "background",
             ...tag,
+            ...(options.opening ? { opening: options.opening } : {}),
           },
         }),
         {

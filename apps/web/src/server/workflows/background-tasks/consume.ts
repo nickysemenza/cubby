@@ -57,6 +57,19 @@ export async function handleBackgroundQueueBatch(
     const bodies = batch.messages.map(
       (message) => backgroundTaskMessageSchema.safeParse(message.body).data,
     );
+    if (bodies.some((body) => body?.opening)) {
+      const { admittingWorkWindow } =
+        await import("~/server/kernel/work-window");
+      const window = admittingWorkWindow();
+      if (
+        window &&
+        bodies.some((body) => body?.opening === window.occurrence)
+      ) {
+        const { startWindowPasses } =
+          await import("~/server/worker/window-opening");
+        await startWindowPasses(db, window);
+      }
+    }
     await clearDeliveredWakes(
       db,
       bodies.flatMap((body) => (body?.at && !body.routine ? [body.at] : [])),
