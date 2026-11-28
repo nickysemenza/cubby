@@ -10,6 +10,7 @@
  */
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import { fieldResearchSource } from "@cubby/schemas/field-authority";
+import { getTableColumns, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
@@ -17,9 +18,16 @@ import {
   fieldAnswer,
 } from "~/server/ai/fields/repo/field-answer";
 import { fieldJson } from "~/server/ai/policy/field-rules";
+import {
+  effectiveSourceSql,
+  inheritedFieldOfColumn,
+} from "~/server/db/computed/effective-field";
+import type { Database } from "~/server/db/database";
+import { uuidArrayParam } from "~/server/db/helpers/query";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { defineAsk } from "~/server/kernel/api";
 
-import type { FieldPlan, FieldsRow } from "./repo/plan";
+import type { EntityFieldsPlan, FieldPlan, FieldsRow } from "./repo/plan";
 
 const fieldResearchInput = z.object({
   entity: z.string(),
@@ -42,8 +50,6 @@ export const fieldResearchAsk = defineAsk({
   promptVersion: "1",
   input: fieldResearchInput,
   output: fieldResearchAnswer,
-  // Each lapsed claim an interrupted session leaves spends one; no call is paid.
-  maxAttempts: 5,
   label: "A member session's research",
 });
 
@@ -63,3 +69,44 @@ export const fieldResearchQuestion = (
       .map((key) => [key, fieldJson(row[key])]),
   ),
 });
+
+/**
+ * Per record, the fill fields whose value another record decides through the
+ * field's `resolution.inherit` chain (`effectiveSourceSql`): research never
+ * overrides an inherited value, when recorded or when applied.
+ */
+export async function loadInheritedFields(
+  db: Database,
+  plan: EntityFieldsPlan,
+  ids: readonly string[],
+): Promise<Map<string, Set<string>>> {
+  const inherited = new Map<string, Set<string>>();
+  const columns = getTableColumns(plan.table);
+  const fields = plan.fields.filter((field) => {
+    const column = columns[field.key];
+    return (
+      field.mode === "fill" &&
+      column &&
+      inheritedFieldOfColumn(plan.entity, column.name)
+    );
+  });
+  if (!fields.length || !ids.length) return inherited;
+  const rows = await repositoryQueries(db).execute<{
+    id: string;
+    field: string;
+  }>(
+    sql.join(
+      fields.map(
+        (
+          field,
+        ) => sql`SELECT ${plan.table.id}::text AS id, ${field.key}::text AS field
+        FROM ${plan.table} WHERE ${plan.table.id} = ANY(${uuidArrayParam(ids)})
+          AND coalesce((${effectiveSourceSql(plan.entity, field.key)}->>'position')::int, 0) > 0`,
+      ),
+      sql` UNION ALL `,
+    ),
+  );
+  for (const row of rows.rows)
+    inherited.set(row.id, (inherited.get(row.id) ?? new Set()).add(row.field));
+  return inherited;
+}

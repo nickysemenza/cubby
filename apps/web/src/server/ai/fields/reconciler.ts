@@ -69,7 +69,11 @@ import {
   personHoldsSql,
   type Precedent,
 } from "./repo/precedents";
-import { fieldResearchAsk, fieldResearchQuestion } from "./research";
+import {
+  fieldResearchAsk,
+  fieldResearchQuestion,
+  loadInheritedFields,
+} from "./research";
 
 /** The version of the rules below; a change is swept, never re-asked (ADR 0029 section 11). */
 const FIELDS_VERSION = 2;
@@ -86,6 +90,8 @@ type FieldsInput = {
   precedents: ReadonlyMap<string, readonly Precedent[]>;
   /** Values a person ruled out on another record of the entity since this record's last assignment. */
   ruledOutSince: ReadonlyMap<string, readonly string[]>;
+  /** Fill fields whose value another record decides; research never overrides them. */
+  inherited: ReadonlySet<string>;
   preparations?: ReadonlyMap<string, PreparedFieldQuestions>;
 };
 
@@ -413,7 +419,10 @@ async function load(
       const live: Row[] = rows.flatMap((row) =>
         row && !(plan.hasDeletedAt && row.deletedAt) ? [row] : [],
       );
-      const precedentsByField = await loadPrecedents(reads, plan, live);
+      const [precedentsByField, inheritedByRecord] = await Promise.all([
+        loadPrecedents(reads, plan, live),
+        reads.prepare([plan.table], (db) => loadInheritedFields(db, plan, ids)),
+      ]);
       for (const [index, item] of items.entries()) {
         const row = rows[index] ?? null;
         inputs.set(item.key, {
@@ -422,6 +431,7 @@ async function load(
           row: row && live.includes(row) ? row : null,
           replaced: replaced.get(item.id) ?? new Map(),
           ruledOutSince: ruledOutSince.get(item.id) ?? new Map(),
+          inherited: inheritedByRecord.get(item.id) ?? new Set(),
           analysis: row
             ? await loadAnalysis(
                 reads.for(item.key),
@@ -544,6 +554,25 @@ function fieldDependenciesReady(
   return ready;
 }
 
+/**
+ * A Member session's research over this basis comes before the decision
+ * model, which is then not asked (ADR 0031); it never overrides a value
+ * another record decides.
+ */
+function researchAnswer(
+  c: Pure,
+  input: FieldsInput,
+  field: FieldPlan,
+  row: Row,
+) {
+  if (field.mode !== "fill" || input.inherited.has(field.key)) return null;
+  return c.answer(
+    fieldResearchAsk,
+    fieldResearchQuestion(input.entity, input.id, field, row),
+    { request: false },
+  );
+}
+
 export function fieldsReconciler(
   ask: AskKind<FieldAskInput, FieldAnswer> = fieldAsk,
 ): Reconciler<FieldsInput> {
@@ -659,16 +688,7 @@ export function fieldsReconciler(
             request: field.apply !== "offer",
             fill: currentUndecided && !prune,
           };
-          // A Member session's research over this basis comes before the
-          // decision model, which is then not asked (ADR 0031).
-          const research =
-            field.mode === "fill"
-              ? c.answer(
-                  fieldResearchAsk,
-                  fieldResearchQuestion(input.entity, input.id, field, row),
-                  { request: false },
-                )
-              : null;
+          const research = researchAnswer(c, input, field, row);
           const answer =
             research?.status === "answered"
               ? research

@@ -65,20 +65,21 @@ A Member session ([ADR 0031](../adr/0031-member-sessions-answer-record-gaps.md))
 pages `machinery_read.gaps`: the Work queue's agent rows over every entity, each
 failing check with the field it names and Cubby's own field Ask when it is
 queued or unknown, plus the queue's `coverage` (incomplete sources mean the
-list is not exhaustive). `suggestions_read.research_basis` returns a field's
-question token (the hash of its stored basis without the field itself) and
-whether another record's value decides it (`effectiveSourceSql`); research on
-an inherited value is refused. `suggestions.research` takes that token and, in
-one household transaction, refuses a changed basis, appends the session's
-sourced `notes`, and records a `field-research` Answer for the resulting
-question: model named by the session, no cost, executor
-`member-session:<client>`; a lapsed claim is reclaimed. The reconciler reads it
-before the decision model and applies it under ADR 0028's rules, so it is
-Cubby's value and never an assignment. The same transaction abandons the
-field's queued or unknown `field-suggestion` Asks whose basis matches the
-question the session read or answered, through the ask-outcome decision; a
-replay completes that set. Only a member's OAuth session calls it; Run tokens
-cannot. A decided field or connection is
+list is not exhaustive). `suggestions_read.research_basis` returns a field's research token (the hash
+of its stored basis without the field itself, and the exact `field-suggestion`
+Asks Cubby owes for it) and whether another record's value decides it
+(`effectiveSourceSql`). `suggestions.research` takes that token and, in one
+household transaction, refuses an inherited value or a changed basis, appends
+the session's sourced `notes` once (a retry finds them appended), and records a
+`field-research` Answer for the resulting question: model named by the session,
+no cost, executor `member-session:<client>`. A lapsed research claim is
+released without spending an attempt; `in_progress` means a live lease. The
+reconciler reads the Answer before the decision model, skips it when the
+field's effective source is another record at apply time, and applies it under
+ADR 0028's rules, so it is Cubby's value and never an assignment. The same
+transaction abandons exactly the Asks the token names that are still owed,
+through the ask-outcome decision; a replay completes that set. Only a member's
+OAuth session calls it; Run tokens cannot. A decided field or connection is
 read from Decisions, and a paid model result is read from Answer. A field Sweep
 is a Run, and its AskScope requester links carry that Run even when an Answer
 is replayed. Funding refusal leaves an Ask queued with cause `funding`.

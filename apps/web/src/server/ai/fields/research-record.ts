@@ -1,11 +1,11 @@
 /**
  * Records a Member session's research as the field's research Answer
  * (ADR 0031). The session reads the field's question (`readResearchBasis`)
- * before researching; the write refuses a record whose question changed since,
- * appends the session's sourced notes, answers the resulting question and
- * gives up Cubby's own Asks for the question it saw or answered, all in one
- * household transaction. A field whose value another record decides is never
- * overridden.
+ * before researching: a token holding its basis and the exact field Asks
+ * Cubby owed then. The write refuses a record whose basis changed since,
+ * appends the session's sourced notes once, answers the resulting question and
+ * gives up only those Asks, all in one household transaction. A field whose
+ * value another record decides is never overridden.
  */
 import type { ActorContext } from "@cubby/schemas/context";
 import type {
@@ -16,15 +16,12 @@ import type {
 } from "@cubby/schemas/field-authority";
 import { FIELDS_SCOPE, recordScopeKey } from "@cubby/schemas/kernel/capability";
 import { askState } from "@cubby/schemas/kernel/machinery";
+import { decodeBase64UrlText, encodeBase64Url } from "@cubby/shared/base64";
 import { eq, getTableColumns, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
 import { fieldJson, valueKey } from "~/server/ai/policy/field-rules";
-import {
-  effectiveSourceSql,
-  inheritedFieldOfColumn,
-} from "~/server/db/computed/effective-field";
 import type { Database } from "~/server/db/database";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
@@ -41,6 +38,7 @@ import {
 import {
   fieldResearchAsk,
   fieldResearchQuestion,
+  loadInheritedFields,
   type FieldResearchAnswer,
 } from "./research";
 
@@ -81,24 +79,52 @@ async function researchTarget(db: Database, target: FieldTarget) {
   return { plan, field, recordId };
 }
 
-/** Whether another record's value decides the field (resolution.inherit). */
-async function inheritsValue(
+const inheritsValue = async (
   db: Database,
   plan: EntityFieldsPlan,
   field: FieldPlan,
   recordId: string,
-): Promise<boolean> {
-  const column = getTableColumns(plan.table)[field.key];
-  if (!column || !inheritedFieldOfColumn(plan.entity, column.name))
-    return false;
-  const result = await repositoryQueries(db).execute<{
-    position: number | null;
-  }>(
-    sql`SELECT (${effectiveSourceSql(plan.entity, field.key, {
-      id: sql`${recordId}::uuid`,
-    })}->>'position')::int AS position`,
-  );
-  return (result.rows[0]?.position ?? 0) > 0;
+) =>
+  (await loadInheritedFields(db, plan, [recordId]))
+    .get(recordId)
+    ?.has(field.key) ?? false;
+
+const researchToken = z.object({
+  /** The field's research question hash. */
+  b: z.string(),
+  /** Cubby's field Asks owed when the basis was read. */
+  a: z.array(z.string()),
+});
+
+const encodeToken = (token: z.output<typeof researchToken>) =>
+  encodeBase64Url(JSON.stringify(token));
+
+function decodeToken(basis: string) {
+  try {
+    return researchToken.parse(JSON.parse(decodeBase64UrlText(basis)));
+  } catch {
+    throw refused(
+      "That is not a research basis; read suggestions_read.research_basis.",
+    );
+  }
+}
+
+/** Cubby's field-suggestion Asks for the field still queued or unknown. */
+async function owedAsks(
+  db: Database,
+  plan: EntityFieldsPlan,
+  field: FieldPlan,
+  recordId: string,
+) {
+  const result = await repositoryQueries(db).execute<{ inputHash: string }>(sql`
+    SELECT DISTINCT k."inputHash" FROM "AskScope" s JOIN "Ask" k ON k.id = s."askId"
+    WHERE s."scopeKind" = ${FIELDS_SCOPE}
+      AND s."scopeKey" = ${recordScopeKey(plan.entity, recordId)}
+      AND k.feature = ${FIELD_SUGGESTION_FEATURE.feature}
+      AND k.input->${"input"}->>${"field"} = ${field.key}
+      AND k."cancelledAt" IS NULL AND k.state IN ${OWED}
+    ORDER BY k."inputHash"`);
+  return result.rows.map((row) => row.inputHash);
 }
 
 const basisOf = async (
@@ -119,7 +145,10 @@ export async function readResearchBasis(
   const row = await readRow(db, plan, recordId);
   if (!row) throw refused(`${target.id} was not found.`);
   return {
-    basis: await basisOf(plan, field, recordId, row),
+    basis: encodeToken({
+      b: await basisOf(plan, field, recordId, row),
+      a: await owedAsks(db, plan, field, recordId),
+    }),
     value: fieldJson(row[field.key]),
     inherited: await inheritsValue(db, plan, field, recordId),
   };
@@ -154,17 +183,13 @@ async function storedValue(
   return { value: id, label: code };
 }
 
-const owedAsk = z.object({
-  inputHash: z.string(),
-  row: z.record(z.string(), z.json()).nullable(),
-});
-
-type BasisRow = NonNullable<z.output<typeof owedAsk>["row"]>;
-
-const matchesBasis = (questionRow: BasisRow, askRow: BasisRow) =>
-  Object.entries(questionRow).every(
-    ([key, value]) => valueKey(askRow[key] ?? null) === valueKey(value),
-  );
+/** The notes before this write appended `notes`, when it already did. */
+function notesBefore(current: string, notes: string): string | null {
+  if (current === notes) return "";
+  return current.endsWith(`\n\n${notes}`)
+    ? current.slice(0, -(notes.length + 2))
+    : null;
+}
 
 export async function recordFieldResearch(
   db: Database,
@@ -174,37 +199,50 @@ export async function recordFieldResearch(
 ): Promise<ResearchOutcome> {
   if (!actor.oauthClientId || actor.runId)
     throw refused("Only a member's own MCP session records research.");
+  const token = decodeToken(research.basis);
   const { plan, field, recordId } = await researchTarget(db, research);
-  if (await inheritsValue(db, plan, field, recordId))
-    throw refused(
-      `${research.id}'s ${field.key} is inherited from another record; research would override it.`,
-    );
   if (research.notes && !getTableColumns(plan.table).notes)
     throw refused(`${plan.entity} records have no notes to append to.`);
   const proposal = await storedValue(db, plan, field, research);
   const kernel = await import("~/server/kernel/api");
   const { productionKernel } = await import("~/server/kernel/kernel");
   const registry = (await productionKernel()).registry;
-  const scope = {
-    kind: FIELDS_SCOPE,
-    key: recordScopeKey(plan.entity, recordId),
-  };
+  const executor = `member-session:${actor.oauthClientId}`;
   return kernel.householdWrite(db, async (tx) => {
-    const seenRow = await readRow(tx, plan, recordId);
-    if (!seenRow) throw refused(`${research.id} was not found.`);
-    if ((await basisOf(plan, field, recordId, seenRow)) !== research.basis)
+    if (await inheritsValue(tx, plan, field, recordId))
+      throw refused(
+        `${research.id}'s ${field.key} is inherited from another record; research would override it.`,
+      );
+    const current = await readRow(tx, plan, recordId);
+    if (!current) throw refused(`${research.id} was not found.`);
+    // A retry of this write finds its own notes already appended.
+    const currentNotes = typeof current.notes === "string" ? current.notes : "";
+    const before = research.notes
+      ? notesBefore(currentNotes, research.notes)
+      : null;
+    const seenRow =
+      before !== null && research.notes
+        ? { ...current, notes: before || null }
+        : current;
+    const appended =
+      before !== null &&
+      (await basisOf(plan, field, recordId, seenRow)) === token.b;
+    if (
+      !appended &&
+      (await basisOf(plan, field, recordId, current)) !== token.b
+    )
       throw refused(
         `${research.id} changed since its research basis was read; read suggestions_read.research_basis again, check the research still holds, and retry.`,
       );
-    const seen = fieldResearchQuestion(plan.entity, recordId, field, seenRow);
-    let row = seenRow;
-    if (research.notes) {
-      const current = typeof seenRow.notes === "string" ? seenRow.notes : "";
+    let row = current;
+    if (research.notes && !appended) {
       await writeNotes(
         tx,
-        current.trim() ? `${current}\n\n${research.notes}` : research.notes,
+        currentNotes.trim()
+          ? `${currentNotes}\n\n${research.notes}`
+          : research.notes,
       );
-      row = (await readRow(tx, plan, recordId)) ?? seenRow;
+      row = (await readRow(tx, plan, recordId)) ?? current;
     }
     const question = fieldResearchQuestion(plan.entity, recordId, field, row);
     const output: FieldResearchAnswer = {
@@ -217,16 +255,27 @@ export async function recordFieldResearch(
       sources: research.sources,
     };
     const askId = await kernel.queueAsk(tx, fieldResearchAsk, question, {
-      scopes: [scope],
+      scopes: [
+        { kind: FIELDS_SCOPE, key: recordScopeKey(plan.entity, recordId) },
+      ],
       record: { entity: plan.entity, id: recordId },
     });
-    // A lapsed claim from an interrupted session is replay-safe to take over.
-    const claim = await kernel.claimExternalAsk(tx, fieldResearchAsk, {
-      id: askId,
-      executor: `member-session:${actor.oauthClientId}`,
-      leaseMs: 60_000,
-      reclaimExpired: true,
-    });
+    const held = await researchClaim(tx, askId);
+    // An interrupted session's lapsed claim is released without spending an
+    // attempt: research places no paid call, so taking it over is safe.
+    if (held.lapsed && held.token && held.executor)
+      await kernel.releaseExternalAsk(tx, {
+        id: askId,
+        token: held.token,
+        executor: held.executor,
+      });
+    const claim = held.answered
+      ? null
+      : await kernel.claimExternalAsk(tx, fieldResearchAsk, {
+          id: askId,
+          executor,
+          leaseMs: 60_000,
+        });
     let status: ResearchOutcome["status"];
     if (claim) {
       const settled = await kernel.settleExternalAsk(
@@ -237,11 +286,11 @@ export async function recordFieldResearch(
         { output, model: research.model, costMicros: 0 },
         {
           validate: async (inner) => {
-            const current = await readRow(inner, plan, recordId);
+            const latest = await readRow(inner, plan, recordId);
             return (
-              current !== null &&
+              latest !== null &&
               valueKey(
-                fieldResearchQuestion(plan.entity, recordId, field, current),
+                fieldResearchQuestion(plan.entity, recordId, field, latest),
               ) === valueKey(question)
             );
           },
@@ -254,44 +303,57 @@ export async function recordFieldResearch(
         );
       status = settled.status === "replayed" ? "already_answered" : "recorded";
     } else {
-      const answered = await repositoryQueries(tx).execute<{ one: number }>(sql`
-        SELECT 1 AS one FROM "Answer" a JOIN "Ask" k ON k."inputHash" = a."inputHash"
-        WHERE k.id = ${askId}::uuid`);
-      status = answered.rows.length ? "already_answered" : "in_progress";
+      const after = await researchClaim(tx, askId);
+      if (after.answered) status = "already_answered";
+      else if (after.live) status = "in_progress";
+      else
+        throw refused(
+          `The research question for ${research.id} cannot be answered (${after.state}${after.cancelled ? ", given up" : ""}).`,
+        );
     }
     if (status === "in_progress") return { status, retiredAsks: 0 };
-    // Only Cubby's Asks for the question the session saw or answered; a
-    // newer question stays the Worker's. A replay completes the same set.
-    const owed = await repositoryQueries(tx).execute<
-      z.input<typeof owedAsk>
-    >(sql`
-      SELECT DISTINCT k."inputHash", k.input->${"input"}->${"row"} AS row
-      FROM "AskScope" s JOIN "Ask" k ON k.id = s."askId"
-      WHERE s."scopeKind" = ${scope.kind} AND s."scopeKey" = ${scope.key}
-        AND k.feature = ${FIELD_SUGGESTION_FEATURE.feature}
-        AND k.input->${"input"}->>${"field"} = ${field.key}
-        AND k."cancelledAt" IS NULL AND k.state IN ${OWED}`);
-    const retired = z
-      .array(owedAsk)
-      .parse(owed.rows)
-      .filter(
-        (ask) =>
-          ask.row &&
-          (matchesBasis(seen.row, ask.row) ||
-            matchesBasis(question.row, ask.row)),
-      );
+    // Exactly the Asks Cubby owed when the session read its basis; any newer
+    // question stays the Worker's. A replay completes the same set.
+    const seenAsks = new Set(token.a);
+    const retired = (await owedAsks(tx, plan, field, recordId)).filter((hash) =>
+      seenAsks.has(hash),
+    );
     if (retired.length)
       await kernel.decide(
         tx,
         actor,
-        retired.map((ask) => ({
+        retired.map((hash) => ({
           channel: "assignment" as const,
           kind: "set" as const,
-          subject: kernel.askSubject(ask.inputHash),
+          subject: kernel.askSubject(hash),
           field: kernel.ASK_OUTCOME_FIELD,
           value: "abandoned",
         })),
       );
     return { status, retiredAsks: retired.length };
   });
+}
+
+const claimState = z.object({
+  state: z.string(),
+  token: z.string().nullable(),
+  executor: z.string().nullable(),
+  cancelled: z.boolean(),
+  answered: z.boolean(),
+  live: z.boolean(),
+  lapsed: z.boolean(),
+});
+
+/** The research Ask's claim: answered, held under a live lease, or lapsed. */
+async function researchClaim(db: Database, askId: string) {
+  const result = await repositoryQueries(db).execute<
+    z.input<typeof claimState>
+  >(sql`
+    SELECT k.state, k."claimToken"::text AS token, k.executor,
+      k."cancelledAt" IS NOT NULL AS cancelled,
+      EXISTS (SELECT 1 FROM "Answer" a WHERE a."inputHash" = k."inputHash") AS answered,
+      coalesce(k."claimDeadline" > clock_timestamp(), false) AS live,
+      k."claimToken" IS NOT NULL AND NOT coalesce(k."claimDeadline" > clock_timestamp(), false) AS lapsed
+    FROM "Ask" k WHERE k.id = ${askId}::uuid`);
+  return claimState.parse(result.rows[0]);
 }
