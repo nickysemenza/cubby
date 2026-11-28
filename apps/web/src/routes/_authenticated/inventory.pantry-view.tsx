@@ -12,6 +12,8 @@ export const Route = createFileRoute("/_authenticated/inventory/pantry-view")({
 function PantryViewPage() {
   return (
     <Page variant="bare" layout="viewport">
+      {/* The bare shell has no header; the hub row shows "Inventory". */}
+      <h1 className="sr-only">Pantry view</h1>
       <IsometricPantry />
     </Page>
   );

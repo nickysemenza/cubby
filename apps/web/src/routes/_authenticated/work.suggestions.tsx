@@ -15,7 +15,7 @@ export const Route = createFileRoute("/_authenticated/work/suggestions")({
       throw redirect({
         to: "/work/suggestions",
         search: { ...search, status: "automatic" },
-        hash: location.hash.replace(/^#/u, "") || undefined,
+        hash: location.hash || undefined,
         replace: true,
       });
   },

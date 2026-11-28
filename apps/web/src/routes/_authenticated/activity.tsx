@@ -28,13 +28,14 @@ export const Route = createFileRoute("/_authenticated/activity")({
   validateSearch: retiredSearch,
   beforeLoad: ({ search, location }) => {
     // Every destination keeps the link's fragment except Maintenance's own anchor.
-    const hash = location.hash.replace(/^#/u, "") || undefined;
+    const hash = location.hash || undefined;
     // An exact Work locator named one value: its record's page explains it.
     // An old filter on one Run: its page shows that Run's kernel work.
     if (search.runId)
       throw redirect({
         to: "/runs/$shortcode",
         params: { shortcode: search.runId },
+        hash,
         replace: true,
       });
     if (search.refresh)

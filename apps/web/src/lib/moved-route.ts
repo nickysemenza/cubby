@@ -8,9 +8,9 @@ export const redirectMoved = (
   to: `/${string}`,
   location: Pick<ParsedLocation, "searchStr" | "hash">,
 ): never => {
-  const hash = location.hash.replace(/^#/u, "");
+  // The router already strips the delimiter; the rest is the fragment verbatim.
   throw redirect({
-    href: `${to}${location.searchStr}${hash ? `#${hash}` : ""}`,
+    href: `${to}${location.searchStr}${location.hash ? `#${location.hash}` : ""}`,
     replace: true,
   });
 };

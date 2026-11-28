@@ -76,8 +76,7 @@ export const workQueueHref = (
   const params = new URLSearchParams(location.searchStr);
   if (preset) params.delete(WORK_QUEUE_PRESETS[preset].key);
   const query = params.toString();
-  const hash = location.hash.replace(/^#/u, "");
-  return `${preset ? WORK_QUEUE_PRESETS[preset].to : "/work/queue"}${query ? `?${query}` : ""}${hash ? `#${hash}` : ""}`;
+  return `${preset ? WORK_QUEUE_PRESETS[preset].to : "/work/queue"}${query ? `?${query}` : ""}${location.hash ? `#${location.hash}` : ""}`;
 };
 
 /** Whether a queue search must move to a preset tab. */

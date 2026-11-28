@@ -17,7 +17,7 @@ export const Route = createFileRoute("/_authenticated/automatic-decisions")({
         auditFamily: search.family,
         record: record ? `${record.type}:${record.shortcode}` : undefined,
       },
-      hash: location.hash.replace(/^#/u, "") || undefined,
+      hash: location.hash || undefined,
       replace: true,
     });
   },

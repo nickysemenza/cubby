@@ -139,6 +139,12 @@ const FILTER_SPECS: readonly FilterSpecCore[] = [
   ...workQueueList.specs,
 ];
 const HIDDEN_COLUMNS = { family: false, date: false };
+const EXECUTOR_VIEWS = new Set<string>([
+  "human",
+  "agent",
+  "automatic",
+  "external",
+]);
 const COPY_ACTIONS: BulkActionsConfig<QueueTableRow> = {
   actions: [
     verbBulkAction<QueueTableRow>("copyCodes", {
@@ -538,13 +544,13 @@ function WorkQueue({
   const openingSort = workQueueList.defaultSortOf(routeView);
   // A preset tab owns its column's predicates, include and exclude alike: the
   // URL cannot reach them (`?familyExclude=research` on Missing facts).
-  const filterSpecs = useMemo(
-    () =>
-      preset
-        ? FILTER_SPECS.filter((spec) => !Object.hasOwn(preset, spec.columnId))
-        : FILTER_SPECS,
-    [preset],
-  );
+  const filterSpecs = useMemo(() => {
+    if (!preset) return FILTER_SPECS;
+    // An executor view (Agent backlog) owns the Executor column as well.
+    const owned = new Set<string>(Object.keys(preset));
+    if (preset.view && EXECUTOR_VIEWS.has(preset.view)) owned.add("executor");
+    return FILTER_SPECS.filter((spec) => !owned.has(spec.columnId));
+  }, [preset]);
   const tableState = useTableState({
     initialSort: openingSort.orderBy,
     initialSortDesc: openingSort.direction === "desc",
@@ -588,10 +594,7 @@ function WorkQueue({
               column.id === "family") ||
               (owned.reason !== undefined && column.id === "reason") ||
               ((owned.executor !== undefined ||
-                (owned.view !== undefined &&
-                  ["human", "agent", "automatic", "external"].includes(
-                    owned.view,
-                  ))) &&
+                (owned.view !== undefined && EXECUTOR_VIEWS.has(owned.view))) &&
                 column.id === "executor"))
               ? false
               : column.enableColumnFilter,

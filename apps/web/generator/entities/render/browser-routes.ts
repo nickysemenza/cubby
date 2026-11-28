@@ -118,7 +118,7 @@ const renderNewRoute = (entity: RoutedEntity): string => {
     'import { createFileRoute, redirect } from "@tanstack/react-router";\n\n' +
     `export const Route = createFileRoute(${JSON.stringify(`/_authenticated/${basePath}/new`)})({\n` +
     "  beforeLoad: ({ location }) => {\n" +
-    `    throw redirect({ to: ${JSON.stringify(`/${basePath}`)}, search: { ...location.search, create: true }, hash: location.hash.replace(/^#/u, "") || undefined, replace: true });\n` +
+    `    throw redirect({ to: ${JSON.stringify(`/${basePath}`)}, search: { ...location.search, create: true }, hash: location.hash || undefined, replace: true });\n` +
     "  },\n" +
     "});\n"
   );

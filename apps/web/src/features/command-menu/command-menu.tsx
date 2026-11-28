@@ -264,6 +264,7 @@ export function GlobalCommandMenu({
 
   // Determine what to show based on search state
   const hasSearch = search.length > 0;
+  const pages = searchScope ? [] : matchingPages(search);
   const hasResults = (results?.length ?? 0) > 0;
   const scopeLabel = searchScope ? entities[searchScope].pluralLabel : null;
 
@@ -357,13 +358,16 @@ export function GlobalCommandMenu({
               )}
 
               {/* Empty state */}
-              {isEmpty && !isLoading && !parsedShortcode && (
-                <output className="block py-6 text-center text-xs/relaxed text-muted-foreground">
-                  {scopeLabel
-                    ? `No ${scopeLabel.toLocaleLowerCase()} matched “${search}”.`
-                    : "Nothing matched — try another word."}
-                </output>
-              )}
+              {isEmpty &&
+                pages.length === 0 &&
+                !isLoading &&
+                !parsedShortcode && (
+                  <output className="block py-6 text-center text-xs/relaxed text-muted-foreground">
+                    {scopeLabel
+                      ? `No ${scopeLabel.toLocaleLowerCase()} matched “${search}”.`
+                      : "Nothing matched — try another word."}
+                  </output>
+                )}
 
               {searchScope && !hasSearch && (
                 <output className="block py-6 text-center text-xs/relaxed text-muted-foreground">
@@ -403,9 +407,7 @@ export function GlobalCommandMenu({
                 onGoToPage={goToPage}
               />
 
-              {!searchScope && (
-                <MatchingPages search={search} onGoToPage={goToPage} />
-              )}
+              <MatchingPages pages={pages} onGoToPage={goToPage} />
 
               <DefaultCommandMenu
                 recentPages={recentPages}
@@ -571,20 +573,23 @@ function MatchingQuickActions({
 }
 
 /** Pages by name while typing, so hub tabs the sidebar folds stay one search away. */
-function MatchingPages({
-  search,
-  onGoToPage,
-}: {
-  search: string;
-  onGoToPage: GoToPage;
-}) {
+function matchingPages(search: string): RoutedNavItem[] {
   const needle = search.trim().toLocaleLowerCase();
-  if (!needle) return null;
-  const pages = goToLeaves.filter((leaf) =>
+  if (!needle) return [];
+  return goToLeaves.filter((leaf) =>
     [leaf.label, ...(leaf.aliases ?? [])].some((name) =>
       name.toLocaleLowerCase().includes(needle),
     ),
   );
+}
+
+function MatchingPages({
+  pages,
+  onGoToPage,
+}: {
+  pages: readonly RoutedNavItem[];
+  onGoToPage: GoToPage;
+}) {
   if (pages.length === 0) return null;
   return (
     <>
