@@ -1,8 +1,5 @@
 import { systemActor } from "@cubby/schemas/context";
-import {
-  windowOpenedAt,
-  type WorkWindow,
-} from "@cubby/schemas/kernel/work-windows";
+import type { WorkWindow } from "@cubby/schemas/kernel/work-windows";
 import { retryWithBackoff } from "@cubby/shared/retry";
 import { createLogger } from "@cubby/worker-tracing";
 import * as Sentry from "@sentry/cloudflare";
@@ -11,6 +8,7 @@ import { TELEMETRY_SCHEMA_VERSION } from "~/lib/http-cache";
 import { withCfEnv } from "~/server/cf-env";
 import { db, withInvocationDb } from "~/server/db";
 import { isMaintenanceMode } from "~/server/http/maintenance";
+import { setWorkScheduleSnapshot } from "~/server/kernel/work-schedule-context";
 import { withInvocationTrace, withTrace } from "~/server/observability/tracing";
 import { CRON_SCHEDULES } from "~/server/worker-identity";
 
@@ -137,13 +135,17 @@ async function runScheduledInvocation(
           cronLog.warn("skipped: maintenance mode");
           return;
         }
-        if (controller.cron !== CRON_SCHEDULES.hourly)
+        if (controller.cron !== CRON_SCHEDULES.workWindows)
           throw new Error(`Unexpected cron trigger: ${controller.cron}`);
-        // The hourly cron opens work windows (ADR 0030). Every other hour,
-        // and an invocation arriving after its window stopped admitting
-        // routine work, ends here without touching Postgres.
-        const window = windowOpenedAt(new Date(controller.scheduledTime));
-        if (!window || Date.now() >= window.admitUntil.getTime()) return;
+        // Closed windows and already-acknowledged openings end at the DO.
+        // A missed tick or partial opening can retry while the window admits.
+        const owner = env.DB_FRESHNESS.getByName("household", {
+          locationHint: "wnam",
+        });
+        const opening = await owner.scheduledOpening(controller.scheduledTime);
+        if (!opening) return;
+        const { window, schedule } = opening;
+        setWorkScheduleSnapshot(schedule);
         if (
           !placed &&
           (await forwardToPlaced(env, {
@@ -156,66 +158,61 @@ async function runScheduledInvocation(
         const backstop = await openWorkWindow(env, window);
         if (!window.opens.includes("maintenance.daily")) {
           if (backstop.failed) throw backstop.error;
+          await owner.acknowledgeOpening(window.occurrence, schedule.version);
           return;
         }
-        await Sentry.withMonitor(
-          "daily-maintenance",
-          async () => {
-            // The cron only launches the pass; its steps drain each backlog
-            // page by page through the run.execute Pass, one active pass at a time.
-            await withInvocationDb(
-              env.HYPERDRIVE_BACKGROUND.connectionString,
-              async () => {
-                const [{ launchMaintenanceRun }, { recoverMissedWork }] =
-                  await Promise.all([
-                    import("~/server/domains/maintenance/service/maintenance.service"),
-                    import("~/server/workflows/catch-up"),
-                  ]);
-                const jobs = await Promise.allSettled([
-                  withTrace(
-                    "cf.scheduled.job",
-                    async (span) => {
-                      const launched = await launchMaintenanceRun(
-                        db,
-                        systemActor(),
-                        { householdDate: window.householdDate },
-                      );
-                      span.setAttributes({
-                        "cubby.maintenance.run": launched.runId,
-                        "cubby.maintenance.existing": launched.existing,
-                      });
-                    },
-                    { "cubby.scheduled.job": "maintenance-run" },
-                  ),
-                  withTrace("cf.scheduled.job", () => recoverMissedWork(db), {
-                    "cubby.scheduled.job": "recover-missed-work",
-                  }),
+        const daily = async () => {
+          // The cron only launches the pass; its steps drain each backlog
+          // page by page through the run.execute Pass, one active pass at a time.
+          await withInvocationDb(
+            env.HYPERDRIVE_BACKGROUND.connectionString,
+            async () => {
+              const [{ launchMaintenanceRun }, { recoverMissedWork }] =
+                await Promise.all([
+                  import("~/server/domains/maintenance/service/maintenance.service"),
+                  import("~/server/workflows/catch-up"),
                 ]);
-                const failures = jobs.filter(
-                  (job) => job.status === "rejected",
+              const jobs = await Promise.allSettled([
+                withTrace(
+                  "cf.scheduled.job",
+                  async (span) => {
+                    const launched = await launchMaintenanceRun(
+                      db,
+                      systemActor(),
+                      { householdDate: window.householdDate },
+                    );
+                    span.setAttributes({
+                      "cubby.maintenance.run": launched.runId,
+                      "cubby.maintenance.existing": launched.existing,
+                    });
+                  },
+                  { "cubby.scheduled.job": "maintenance-run" },
+                ),
+                withTrace("cf.scheduled.job", () => recoverMissedWork(db), {
+                  "cubby.scheduled.job": "recover-missed-work",
+                }),
+              ]);
+              const failures = jobs.filter((job) => job.status === "rejected");
+              for (const job of failures) Sentry.captureException(job.reason);
+              if (failures.length)
+                throw new AggregateError(
+                  failures.map((job) => job.reason),
+                  "Daily maintenance failed",
                 );
-                for (const job of failures) Sentry.captureException(job.reason);
-                if (failures.length)
-                  throw new AggregateError(
-                    failures.map((job) => job.reason),
-                    "Daily maintenance failed",
-                  );
-              },
-            );
-          },
-          {
-            schedule: {
-              type: "crontab",
-              value: "0 7 * * *",
             },
-            checkinMargin: 10,
-            maxRuntime: 30,
-            timezone: "America/Los_Angeles",
-            failureIssueThreshold: 1,
-            recoveryThreshold: 1,
-          },
-        );
+          );
+        };
+        // A member can move maintenance from early morning to late evening.
+        // Monitor elapsed time across that transition and either DST change.
+        await Sentry.withMonitor("daily-maintenance", daily, {
+          schedule: { type: "interval", value: 1, unit: "day" },
+          checkinMargin: 25 * 60,
+          maxRuntime: 30,
+          failureIssueThreshold: 1,
+          recoveryThreshold: 1,
+        });
         if (backstop.failed) throw backstop.error;
+        await owner.acknowledgeOpening(window.occurrence, schedule.version);
       },
       {
         "cubby.workload": placed ? "scheduled.placed" : "scheduled",

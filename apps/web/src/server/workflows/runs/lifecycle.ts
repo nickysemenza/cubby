@@ -50,6 +50,7 @@ import { classifyWorkFailure, stopsPage } from "~/server/kernel/failure";
 import type { PassPageTransaction } from "~/server/kernel/pass";
 import { wakeAfterCommit } from "~/server/kernel/wake";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
+import { readWorkSchedule } from "~/server/kernel/work-schedule-context";
 import {
   assertWorkflowEffect,
   currentRunExecution,
@@ -77,7 +78,13 @@ const mailAdmissionRecoveryAt = async (
 ): Promise<Date> =>
   recovery || (await runPassMemberRequested(tx, runId))
     ? new Date(now.getTime() + MAIL_ADMISSION_RECOVERY_MS)
-    : resolveWorkWindows(now).next.start;
+    : await readWorkSchedule().then(
+        (schedule) => resolveWorkWindows(now, schedule.windows).next.start,
+        (error: unknown) => {
+          log.warn("mail admission schedule unavailable", { error });
+          return new Date(now.getTime() + MAIL_ADMISSION_RECOVERY_MS);
+        },
+      );
 
 /**
  * Bring forward the admission waiters a vacancy on this mailbox admits.

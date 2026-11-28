@@ -3,7 +3,73 @@ import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
 
+import type { DatabaseFreshnessRpc } from "./rpc";
+
 describe("database notification Durable Object", () => {
+  it("retains one concurrent schedule edit and opens a newly active window on the next minute", async () => {
+    const stub = env.DB_FRESHNESS.getByName(crypto.randomUUID());
+    const owner: DatabaseFreshnessRpc = stub;
+    const initial = await owner.readWorkSchedule();
+    expect(initial.windows.map((w) => [w.startHour, w.startMinute])).toEqual([
+      [7, 0],
+      [19, 0],
+    ]);
+    vi.useFakeTimers({
+      toFake: ["Date"],
+      now: new Date("2030-01-15T20:11:15Z"),
+    });
+    try {
+      const missed = new Date("2030-01-16T15:09:00Z").getTime();
+      vi.setSystemTime(missed);
+      expect((await owner.scheduledOpening(missed))?.window.occurrence).toBe(
+        "2030-01-16T07",
+      );
+      vi.setSystemTime(new Date("2030-01-15T20:11:15Z"));
+      const windows = [
+        {
+          ...initial.windows[0]!,
+          startHour: 12,
+          startMinute: 6,
+          durationMinutes: 30,
+        },
+      ];
+      const edit = { expectedVersion: initial.version, windows };
+      const saves = await Promise.all([
+        owner.editWorkSchedule(edit),
+        owner.editWorkSchedule(edit),
+      ]);
+      expect(saves.map((s) => s.kind).sort()).toEqual(["conflict", "saved"]);
+      await evictDurableObject(stub);
+      expect(await owner.readWorkSchedule()).toEqual({ version: 2, windows });
+      const tick = (Math.floor(Date.now() / 60_000) + 1) * 60_000;
+      const opened = await owner.scheduledOpening(tick);
+      expect(opened?.schedule.version).toBe(2);
+      expect((await owner.scheduledOpening(tick))?.window.occurrence).toBe(
+        opened?.window.occurrence,
+      );
+      // A missed tick or a failed partial opening has no receipt.
+      expect(
+        (await owner.scheduledOpening(tick + 60_000))?.window.occurrence,
+      ).toBe(opened!.window.occurrence);
+      await owner.acknowledgeOpening(opened!.window.occurrence, 2);
+      await evictDurableObject(stub);
+      expect(await owner.scheduledOpening(tick + 120_000)).toBeNull();
+      await owner.editWorkSchedule({
+        expectedVersion: 2,
+        windows: windows.map((w) => ({ ...w, durationMinutes: 2 })),
+      });
+      expect(await owner.scheduledOpening(tick)).toBeNull();
+      await owner.editWorkSchedule({ expectedVersion: 3, windows });
+      // A delayed receipt from the old opening cannot suppress this drain.
+      await owner.acknowledgeOpening(opened!.window.occurrence, 2);
+      expect((await owner.scheduledOpening(tick))?.schedule.version).toBe(4);
+      await owner.acknowledgeOpening(opened!.window.occurrence, 4);
+      expect(await owner.scheduledOpening(tick)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("rings household.changed over a hibernating socket without a household freshness gate", async () => {
     const stub = env.DB_FRESHNESS.getByName(crypto.randomUUID());
     const response = await stub.fetch(

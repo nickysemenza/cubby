@@ -60,7 +60,7 @@ export async function handleBackgroundQueueBatch(
     if (bodies.some((body) => body?.opening)) {
       const { admittingWorkWindow } =
         await import("~/server/kernel/work-window");
-      const window = admittingWorkWindow();
+      const window = await admittingWorkWindow();
       if (
         window &&
         bodies.some((body) => body?.opening === window.occurrence)
@@ -106,8 +106,8 @@ export async function handleBackgroundQueueBatch(
       immediate: string | null;
       routine: string | null;
     }>(
-      sql`SELECT ${iso(kernelNextSql(registry, { only: "immediate" }))} AS immediate,
-        ${iso(kernelNextSql(registry, { only: "routine" }))} AS routine`,
+      sql`SELECT ${iso(await kernelNextSql(registry, { only: "immediate" }))} AS immediate,
+        ${iso(await kernelNextSql(registry, { only: "routine" }))} AS routine`,
     );
     const immediate = earliestOf([
       fromIso(kernel.rows[0]?.immediate),

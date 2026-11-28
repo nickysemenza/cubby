@@ -180,7 +180,8 @@ function runSlot(
       ...(await blocks(execution)),
       status,
       live:
-        status === "running" && (immediate || Boolean(admittingWorkWindow())),
+        status === "running" &&
+        (immediate || Boolean(await admittingWorkWindow())),
     };
   });
 }

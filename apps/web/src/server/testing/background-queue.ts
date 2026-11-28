@@ -265,7 +265,7 @@ export async function hasClaimableWork(db: Database): Promise<boolean> {
   const { rows } = await repositoryQueries(db).execute<{
     claimable: boolean;
   }>(
-    sql`SELECT (${kernelNextSql((await productionKernel()).registry)}) IS NOT NULL AS claimable`,
+    sql`SELECT (${await kernelNextSql((await productionKernel()).registry)}) IS NOT NULL AS claimable`,
   );
   return rows[0]?.claimable ?? false;
 }

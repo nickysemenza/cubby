@@ -6,7 +6,6 @@ import {
 import {
   eligibleAt,
   resolveWorkWindows,
-  WORK_WINDOW_SCHEDULE,
   WORK_WINDOW_TIME_ZONE,
 } from "@cubby/schemas/kernel/work-windows";
 import { getTableColumns, getTableName, sql } from "drizzle-orm";
@@ -14,7 +13,12 @@ import { getTableColumns, getTableName, sql } from "drizzle-orm";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { loadRunController } from "~/server/domains/run/repo/control-scope";
 import { workRunVisibleTo } from "~/server/domains/run/repo/work-owners";
+import {
+  passCanRunNow,
+  scopeCanRunNow,
+} from "~/server/domains/work/repo/background-work-admission";
 import {
   freeAt,
   MAX_SCOPE_ATTEMPTS,
@@ -27,15 +31,21 @@ import { evidenceVisibleTo } from "~/server/kernel/define";
 import { productionKernel } from "~/server/kernel/kernel";
 import { passFreeAt } from "~/server/kernel/pass-timing";
 import { isoText } from "~/server/kernel/sql-time";
+import { readWorkSchedule } from "~/server/kernel/work-schedule-context";
 
 /** Metadata only. Frozen provider inputs, cursors and raw failures stay in their owning reads. */
 export async function readBackgroundWork(
   db: Database,
   viewer: ActorContext,
-  input: { limit?: number; offset?: number },
+  input: { limit?: number; offset?: number; itemId?: string; groupId?: string },
   now: Date = new Date(),
 ): Promise<BackgroundWork> {
-  const kernel = await productionKernel();
+  const [kernel, schedule, controller] = await Promise.all([
+    productionKernel(),
+    readWorkSchedule(),
+    viewer.runId ? undefined : loadRunController(db, viewer),
+  ]);
+  const viewerCanRunNow = Boolean(controller);
   const observedAt = now.toISOString();
   const observed = sql`${observedAt}::timestamp`;
   const kinds = [...kernel.registry.reconcilers.keys()];
@@ -47,9 +57,10 @@ export async function readBackgroundWork(
   const runnerFeatures = runnerAskKinds(kernel.registry).map(
     (kind) => kind.feature,
   );
-  const windows = resolveWorkWindows(now);
+  const windows = resolveWorkWindows(now, schedule.windows);
   const routineAdmissionOpen =
-    eligibleAt(now, "routine").getTime() === now.getTime();
+    eligibleAt(now, "routine", schedule.windows).getTime() === now.getTime();
+  const routineAdmitUntil = windows.current?.admitUntil.toISOString() ?? null;
   const passRoutine = passRoutineSql(sql`p`, kernel.registry.passes.values());
   const protectedFacts = [...kernel.registry.evidence.values()]
     .filter((evidence) => evidence.ownership)
@@ -96,8 +107,21 @@ export async function readBackgroundWork(
       }),
     ),
   ];
+  // A targeted control lookup resolves the same visibility rules for just its candidate.
+  const itemId = input.itemId;
+  const scopeItem = itemId
+    ? sql`AND md5('scope:' || d."scopeKind" || ':' || d."scopeKey")=${itemId}`
+    : sql``;
+  const askItem = itemId
+    ? sql`AND md5('ask:' || feature || ':' || id::text)=${itemId}`
+    : sql``;
+  const passItem = itemId
+    ? sql`AND md5('pass:' || p.name || ':' || p.key)=${itemId}`
+    : sql``;
+  const groupId = sql`md5(jsonb_build_array(kind, name, label, routine, state, reason)::text)`;
   const read = await repositoryQueries(db).execute<{
     items: unknown;
+    groups: unknown;
     count: number;
     nextAt: string | null;
     nextRoutineAt: string | null;
@@ -105,15 +129,21 @@ export async function readBackgroundWork(
     WITH consumers AS (SELECT * FROM jsonb_to_recordset(${JSON.stringify(consumerScopes)}::jsonb) c(kind text, entity text)),
     open_asks AS MATERIALIZED (
       SELECT id, feature, state, hosted, executor, "cancelledAt", "availableAt", "claimDeadline",
-        "claimToken", "waitCause", attempts, "maxAttempts", "createdAt"
+        "claimToken", "waitCause", attempts, "maxAttempts", "createdAt", "lastError" IS NOT NULL AS retrying
       FROM "Ask"
-      WHERE state IN (${"queued"}::text, ${"sent"}::text, ${"unknown"}::text) AND "cancelledAt" IS NULL
+      WHERE state IN (${"queued"}::text, ${"sent"}::text, ${"unknown"}::text) AND "cancelledAt" IS NULL ${askItem}
     ), candidate_ask_links AS MATERIALIZED (
       SELECT s."askId", s."scopeKind", s."scopeKey", s."runId", s."createdAt"
       FROM open_asks a JOIN "AskScope" s ON s."askId"=a.id AND s."cancelledAt" IS NULL
+    ), field_pass_targets AS (
+      SELECT p.name, p.key, p.cursor->>'key' AS "scopeKey"
+      FROM "Pass" p
+      WHERE p.name = 'fields.reconcile' AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL ${passItem}
+        AND p.cursor->>'key' ~ '^[A-Za-z][A-Za-z0-9_-]*:[0-9a-f-]{36}$'
     ), candidate_scopes AS MATERIALIZED (
-      SELECT "scopeKind", "scopeKey" FROM "ScopeDirty"
+      SELECT d."scopeKind", d."scopeKey" FROM "ScopeDirty" d WHERE true ${scopeItem}
       UNION SELECT "scopeKind", "scopeKey" FROM candidate_ask_links
+      UNION SELECT ${"fields"}::text, "scopeKey" FROM field_pass_targets
     ), candidate_evidence AS MATERIALIZED (
       SELECT DISTINCT input->${"fact"}::text->>${"kind"}::text AS kind, input->${"fact"}::text->>${"id"}::text AS id
       FROM candidate_scopes c JOIN "ScopeState" s USING ("scopeKind", "scopeKey")
@@ -134,7 +164,7 @@ export async function readBackgroundWork(
         CASE WHEN pg_input_is_valid(c."scopeKey", ${"uuid"}::text) THEN c."scopeKey"::uuid END
       FROM candidate_scopes c WHERE c."scopeKind"=${"run"}::text
     ), candidate_runs AS MATERIALIZED (
-      SELECT p."runId" AS id FROM "Pass" p WHERE p."doneAt" IS NULL AND p."cancelledAt" IS NULL AND p."runId" IS NOT NULL
+      SELECT p."runId" AS id FROM "Pass" p WHERE p."doneAt" IS NULL AND p."cancelledAt" IS NULL AND p."runId" IS NOT NULL ${passItem}
       UNION SELECT "runId" FROM candidate_ask_links WHERE "runId" IS NOT NULL
       UNION SELECT target.id FROM candidate_records target WHERE target.entity=${"run"}::text AND target.id IS NOT NULL
     ), visible_runs AS MATERIALIZED (
@@ -188,18 +218,28 @@ export async function readBackgroundWork(
       SELECT ${"scope"}::text AS kind, d."scopeKind" AS name, d."scopeKey" AS key,
         ${"Record reconciliation"}::text AS label, nullif(${freeAt(sql`d`)}, 'infinity'::timestamp) AS "availableAt", d."claimDeadline", d."claimToken", d."waitCause", d.attempts,
         ${MAX_SCOPE_ATTEMPTS}::int AS maximum, false AS uncertain, NULL::uuid AS "runId",
-        d."scopeKind", d."scopeKey", d."createdAt", d.routine AS routine, true AS runnable, false AS settling
-      FROM "ScopeDirty" d JOIN kinds ON kinds.kind=d."scopeKind"
+        d."scopeKind", d."scopeKey", d."createdAt", d.routine AS routine, true AS runnable, false AS settling,
+        d."lastError" IS NOT NULL AS retrying, (${viewerCanRunNow} AND ${scopeCanRunNow(sql`d`, observed)}) AS "actionable"
+      FROM "ScopeDirty" d JOIN kinds ON kinds.kind=d."scopeKind" WHERE true ${scopeItem}
       UNION ALL
-      SELECT ${"pass"}::text, p.name, p.key, replace(replace(p.name, '.', ' '), ${"_"}::text, ' '), ${passFreeAt(sql`p`)}, p."claimDeadline", p."claimToken", p."waitCause", p.attempts,
-        p."maxAttempts", false, p."runId", NULL, NULL, p."createdAt", ${passRoutine}, true, false
+      SELECT ${"pass"}::text::text, p.name, p.key,
+        CASE WHEN p.name='fields.reconcile' AND target."scopeKey" LIKE 'run:%' THEN 'Run summary'
+          WHEN p.name='fields.reconcile' AND target."scopeKey" LIKE 'location:%' THEN 'Location description'
+          WHEN p.name='fields.reconcile' THEN 'Field refresh'
+          ELSE replace(replace(p.name, '.', ' '), '_', ' ') END,
+        ${passFreeAt(sql`p`)}, p."claimDeadline", p."claimToken", p."waitCause", p.attempts,
+        p."maxAttempts", false, p."runId",
+        CASE WHEN target."scopeKey" IS NOT NULL THEN ${"fields"}::text END, target."scopeKey",
+        p."createdAt", ${passRoutine}, true, false, p."lastError" IS NOT NULL,
+        (${viewerCanRunNow} AND ${passCanRunNow(sql`p`, observed, viewer.userId)})
       FROM "Pass" p JOIN passes ON passes.name=p.name
-      WHERE p."doneAt" IS NULL AND p."cancelledAt" IS NULL
+      LEFT JOIN field_pass_targets target ON target.name=p.name AND target.key=p.key
+      WHERE p."doneAt" IS NULL AND p."cancelledAt" IS NULL ${passItem}
       UNION ALL
       SELECT ${"ask"}::text, a.feature, a.id::text, asks.label, CASE WHEN a.state=${"sent"}::text THEN a."claimDeadline" ELSE nullif(${freeAt(sql`a`)}, 'infinity'::timestamp) END, a."claimDeadline", a."claimToken", a."waitCause", a.attempts,
         a."maxAttempts", a.state=${"unknown"}::text, a."runId", a."scopeKind", a."scopeKey", a."createdAt",
         a.runnable AND NOT a.immediate,
-        a.runnable, a.state=${"sent"}::text
+        a.runnable, a.state=${"sent"}::text, a.retrying, false
       FROM visible_asks a JOIN asks ON asks.feature=a.feature
     ), visible AS MATERIALIZED (
       SELECT w.*, r.shortcode AS "runCode", entity.kind AS "recordKind", entity.shortcode AS "recordCode"
@@ -216,11 +256,61 @@ export async function readBackgroundWork(
       SELECT *, CASE WHEN NOT uncertain AND "claimToken" IS NOT NULL AND "claimDeadline">${observed} THEN ${"active"}::text
         WHEN runnable AND (NOT routine OR ${routineAdmissionOpen}) AND attempts<maximum AND NOT uncertain AND "availableAt"<=${observed} THEN ${"eligible"}::text
         ELSE ${"waiting"}::text END AS state FROM visible
+    ), explained AS MATERIALIZED (
+      SELECT *,
+        md5(kind || ':' || name || ':' || key) AS "itemId",
+        CASE WHEN state=${"active"}::text THEN 'In progress'
+          WHEN uncertain THEN 'Waiting for a member to settle an unknown outcome'
+          WHEN settling THEN 'Waiting for an answer or claim recovery'
+          WHEN attempts>=maximum THEN 'Attempt limit reached'
+          WHEN "waitCause" IS NOT NULL THEN 'Waiting for ' || replace("waitCause", '_', ' ')
+          WHEN NOT runnable THEN 'Waiting for its producer'
+          WHEN "availableAt" IS NULL THEN 'Waiting for a dependency'
+          WHEN "availableAt">${observed} AND (attempts>0 OR retrying) THEN 'Retry backoff'
+          WHEN routine AND state=${"waiting"}::text AND (
+            NOT ${routineAdmissionOpen} OR "availableAt">=${routineAdmitUntil}::timestamp
+          ) THEN 'Waiting for a routine work window'
+          WHEN state=${"eligible"}::text THEN 'Ready to start' ELSE 'Waiting until eligible' END AS reason,
+        coalesce("actionable" AND
+          ((kind=${"scope"}::text AND "recordCode" IS NOT NULL AND "recordKind"<>${"run"}::text)
+            OR (kind=${"pass"}::text AND "runCode" IS NOT NULL)), false) AS "canRunNow"
+      FROM classified
+    ), selected AS NOT MATERIALIZED (
+      SELECT * FROM explained WHERE true
+        ${input.groupId ? sql`AND ${groupId}=${input.groupId}` : sql``}
+    ), for_group AS MATERIALIZED (
+      SELECT kind, label, routine, state, reason, "recordKind", "recordCode", "runCode", "availableAt",
+        runnable, uncertain, attempts, maximum, "itemId", "canRunNow",
+        ${groupId} AS "groupId"
+      FROM selected ${input.itemId ? sql`WHERE false` : sql``}
+    ), group_rollups AS (
+      SELECT "groupId", kind, label, routine, state, reason, count(*)::int AS count,
+        count(*) FILTER (WHERE "recordCode" IS NULL AND "runCode" IS NULL)::int AS unknown,
+        count(*) FILTER (WHERE "canRunNow")::int AS actionable,
+        min("availableAt") FILTER (WHERE runnable AND NOT uncertain AND attempts<maximum AND state<>${"active"}::text) AS "nextEligibleAt"
+      FROM for_group GROUP BY "groupId", kind, label, routine, state, reason
+    ), distinct_group_targets AS (
+      SELECT DISTINCT ON ("groupId", "recordKind", "recordCode", "runCode")
+        "groupId", "recordKind", "recordCode", "runCode", "availableAt", "itemId", "canRunNow"
+      FROM for_group WHERE "recordCode" IS NOT NULL OR "runCode" IS NOT NULL
+      ORDER BY "groupId", "recordKind", "recordCode", "runCode", "canRunNow" DESC, "availableAt", "itemId"
+    ), ranked_group_targets AS (
+      SELECT *, row_number() OVER (PARTITION BY "groupId"
+        ORDER BY "canRunNow" DESC, "availableAt", "recordKind", "recordCode", "runCode") AS rank FROM distinct_group_targets
+    ), group_samples AS (
+      SELECT "groupId", jsonb_agg(jsonb_build_object(
+        ${"record"}::text, CASE WHEN "recordCode" IS NOT NULL THEN jsonb_build_object(${"entity"}::text, "recordKind", ${"id"}::text, "recordCode") END,
+        ${"run"}::text, CASE WHEN "runCode" IS NOT NULL THEN jsonb_build_object(${"entity"}::text, ${"run"}::text, ${"id"}::text, "runCode") END,
+        ${"itemId"}::text, "itemId", ${"canRunNow"}::text, "canRunNow"
+      ) ORDER BY rank) AS samples
+      FROM ranked_group_targets WHERE rank<=3 GROUP BY "groupId"
     ), page AS (
-      SELECT * FROM classified ORDER BY CASE state WHEN ${"active"}::text THEN 0 WHEN ${"eligible"}::text THEN 1 ELSE 2 END,
+      SELECT * FROM selected
+      ${input.itemId ? sql`WHERE "itemId"=${input.itemId}` : sql``}
+      ORDER BY CASE state WHEN ${"active"}::text THEN 0 WHEN ${"eligible"}::text THEN 1 ELSE 2 END,
         "availableAt", "createdAt", kind, name, key LIMIT ${input.limit ?? 50} OFFSET ${input.offset ?? 0}
     )
-    SELECT (SELECT count(*)::int FROM visible) AS count,
+    SELECT (SELECT count(*)::int FROM selected) AS count,
       (SELECT ${isoText(sql`min(at)`)} FROM (
         SELECT CASE WHEN settling THEN greatest("availableAt", ${observed}) ELSE "availableAt" END AS at
         FROM classified WHERE state=${"waiting"}::text AND NOT routine AND NOT uncertain
@@ -230,16 +320,16 @@ export async function readBackgroundWork(
       (SELECT ${isoText(sql`min("availableAt")`)} FROM classified
         WHERE state=${"waiting"}::text AND routine AND runnable AND attempts<maximum AND NOT uncertain) AS "nextRoutineAt",
       coalesce((SELECT jsonb_agg(jsonb_build_object(
-        ${"id"}::text, md5(kind || ':' || name || ':' || key), ${"kind"}::text, kind, ${"label"}::text, label,
+        ${"id"}::text, g."groupId", ${"kind"}::text, g.kind, ${"label"}::text, g.label, ${"workClass"}::text, CASE WHEN g.routine THEN ${"routine"}::text ELSE ${"immediate"}::text END,
+        ${"state"}::text, g.state, ${"reason"}::text, g.reason, ${"count"}::text, g.count, ${"unknownTargetCount"}::text, g.unknown,
+        ${"canRunNowCount"}::text, g.actionable, ${"nextEligibleAt"}::text, ${isoText(sql`g."nextEligibleAt"`)}, ${"samples"}::text, coalesce(s.samples, '[]'::jsonb)
+      ) ORDER BY CASE g.state WHEN ${"active"}::text THEN 0 WHEN ${"eligible"}::text THEN 1 ELSE 2 END,
+        g."nextEligibleAt", g.label, g.reason, g."groupId")
+      FROM group_rollups g LEFT JOIN group_samples s USING ("groupId")), '[]'::jsonb) AS groups,
+      coalesce((SELECT jsonb_agg(jsonb_build_object(
+        ${"id"}::text, "itemId", ${"kind"}::text, kind, ${"label"}::text, label,
         ${"workClass"}::text, CASE WHEN routine THEN ${"routine"}::text ELSE ${"immediate"}::text END,
-        ${"state"}::text, state, ${"reason"}::text, CASE WHEN state=${"active"}::text THEN ${"In progress"}::text
-          WHEN uncertain THEN ${"Waiting for a member to settle an unknown outcome"}::text
-          WHEN settling THEN ${"Waiting for an answer or claim recovery"}::text
-          WHEN attempts>=maximum THEN ${"Waiting for retry"}::text
-          WHEN "waitCause" IS NOT NULL THEN ${"Waiting for "}::text || replace("waitCause", ${"_"}::text, ' ')
-          WHEN NOT runnable THEN ${"Waiting for its producer"}::text
-          WHEN routine AND state=${"waiting"}::text THEN ${"Waiting for a routine work window"}::text
-          WHEN state=${"eligible"}::text THEN ${"Ready to start"}::text ELSE ${"Waiting until eligible"}::text END,
+        ${"state"}::text, state, ${"reason"}::text, reason, ${"canRunNow"}::text, "canRunNow",
         ${"eligibleAt"}::text, CASE WHEN NOT runnable OR uncertain OR attempts>=maximum THEN NULL ELSE ${isoText(sql`"availableAt"`)} END,
         ${"record"}::text, CASE WHEN "recordCode" IS NULL THEN NULL ELSE jsonb_build_object(${"entity"}::text, "recordKind", ${"id"}::text, "recordCode") END,
         ${"run"}::text, CASE WHEN "runCode" IS NULL THEN NULL ELSE jsonb_build_object(${"entity"}::text, ${"run"}::text, ${"id"}::text, "runCode") END
@@ -259,9 +349,11 @@ export async function readBackgroundWork(
         start: windows.next.start.toISOString(),
         end: windows.next.end.toISOString(),
       },
-      windows: WORK_WINDOW_SCHEDULE,
+      version: schedule.version,
+      windows: schedule.windows,
     },
     items: read.rows[0]?.items ?? [],
+    groups: read.rows[0]?.groups ?? [],
     count: read.rows[0]?.count ?? 0,
     nextRelevantAt:
       [
@@ -273,26 +365,43 @@ export async function readBackgroundWork(
                 Math.max(Date.parse(read.rows[0].nextRoutineAt), now.getTime()),
               ),
               "routine",
+              schedule.windows,
             ).toISOString()
           : null,
       ]
         .filter((value): value is string => Boolean(value))
         .sort()[0] ?? null,
   });
+  const resolveEligibility = (
+    at: string | null,
+    workClass: "routine" | "immediate",
+  ) =>
+    at
+      ? eligibleAt(
+          new Date(
+            workClass === "routine"
+              ? Math.max(Date.parse(at), now.getTime())
+              : Date.parse(at),
+          ),
+          workClass,
+          schedule.windows,
+        ).toISOString()
+      : null;
   return {
     ...snapshot,
     items: snapshot.items.map((item) => ({
       ...item,
-      eligibleAt: item.eligibleAt
-        ? eligibleAt(
-            new Date(
-              item.workClass === "routine"
-                ? Math.max(Date.parse(item.eligibleAt), now.getTime())
-                : Date.parse(item.eligibleAt),
-            ),
-            item.workClass,
-          ).toISOString()
-        : null,
+      eligibleAt: resolveEligibility(item.eligibleAt, item.workClass),
+    })),
+    groups: snapshot.groups.map((group) => ({
+      ...group,
+      nextEligibleAt: resolveEligibility(
+        group.nextEligibleAt &&
+          new Date(
+            Math.max(Date.parse(group.nextEligibleAt), now.getTime()),
+          ).toISOString(),
+        group.workClass,
+      ),
     })),
   };
 }

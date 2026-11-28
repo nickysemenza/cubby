@@ -15,6 +15,8 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { DatabaseFreshnessRpc } from "~/server/db/freshness/rpc";
+
 import { readStoredAgentConversation } from "../service/agent-transcript";
 
 describe("purchase agent host observation", () => {
@@ -214,7 +216,7 @@ describe("purchase agent host alarm", () => {
 
   // Noon Pacific, between the 7 a.m. and 7 p.m. work windows.
   const betweenWindows = new Date("2030-01-15T20:00:00.000Z");
-  const nextWindow = Date.parse("2030-01-16T03:00:00.000Z");
+  const nextWindow = Date.parse("2030-01-16T02:27:00.000Z");
   const alarmAfter = async (entries: Record<string, string | boolean>) => {
     vi.useFakeTimers({ toFake: ["Date"], now: betweenWindows });
     const stub = env.PURCHASE_IMPORT_RUN.getByName(
@@ -233,7 +235,20 @@ describe("purchase agent host alarm", () => {
     });
   };
 
-  it("moves a routine Run's alarm to the next work window without a database", async () => {
+  it("moves a routine Run's alarm to the edited minute without a database", async () => {
+    const owner: DatabaseFreshnessRpc = env.DB_FRESHNESS.getByName(
+      "household",
+      {
+        locationHint: "wnam",
+      },
+    );
+    const initial = await owner.readWorkSchedule();
+    await owner.editWorkSchedule({
+      expectedVersion: initial.version,
+      windows: initial.windows.map((w) =>
+        w.startHour === 19 ? { ...w, startHour: 18, startMinute: 27 } : w,
+      ),
+    });
     expect(await alarmAfter({ cubby_work_class: "routine" })).toEqual({
       settled: "resolved",
       alarm: nextWindow,

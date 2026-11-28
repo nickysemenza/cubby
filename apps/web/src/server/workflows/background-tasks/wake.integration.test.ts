@@ -174,7 +174,7 @@ describe("single pending future wake", () => {
     const next = async () =>
       (
         await q.execute<{ at: string | null }>(
-          sql`SELECT (${kernelNextSql((await productionKernel()).registry)})::text AS at`,
+          sql`SELECT (${await kernelNextSql((await productionKernel()).registry)})::text AS at`,
         )
       ).rows[0]?.at ?? null;
     const before = await next();

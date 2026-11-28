@@ -135,6 +135,11 @@ describe("machinery.backgroundWork MCP read", () => {
       .from(run)
       .where(eq(run.id, runId));
     if (!owner) throw new Error("Synthetic Run missing");
+    const product = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic field refresh target" }),
+      ctx.actor,
+    );
     await getDb(ctx.db)
       .insert(kernelPass)
       .values([
@@ -149,7 +154,56 @@ describe("machinery.backgroundWork MCP read", () => {
           key: "synthetic-routine",
           availableAt: new Date("2099-01-01T00:00:00.000Z"),
         },
+        ...[
+          "synthetic-field-a",
+          "synthetic-field-b",
+          "synthetic-field-unknown",
+        ].map((key) => ({
+          name: "fields.reconcile",
+          key,
+          cursor: key.endsWith("-unknown")
+            ? { key: "invalid-target-key", runId: null }
+            : { key: `product:${product.entityId}`, runId: null },
+          attempts: 5,
+        })),
+        {
+          name: "fields.reconcile",
+          key: "synthetic-run-summary",
+          cursor: { key: `run:${runId}`, runId: null },
+          attempts: 5,
+        },
+        {
+          name: "fields.reconcile",
+          key: "synthetic-field-backoff",
+          cursor: { key: `product:${product.entityId}`, runId: null },
+          attempts: 1,
+          availableAt: new Date("2099-03-01T00:00:00Z"),
+        },
+        {
+          name: "fields.reconcile",
+          key: "synthetic-field-dependency",
+          cursor: { key: `product:${product.entityId}`, runId: null },
+          availableAt: sql`'infinity'::timestamp`,
+        },
       ]);
+    await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic work controller",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    await getDb(ctx.db)
+      .insert(scopeDirty)
+      .values({
+        scopeKind: "fields",
+        scopeKey: `product:${product.entityId}`,
+        lane: "catalog",
+        reason: "synthetic-routine-reconcile",
+        routine: true,
+      })
+      .onConflictDoUpdate({
+        target: [scopeDirty.scopeKind, scopeDirty.scopeKey],
+        set: { routine: true },
+      });
     const before = await getDb(ctx.db).select().from(kernelPass);
     const response = await callMcpTool(
       createMcpServer(),
@@ -172,7 +226,74 @@ describe("machinery.backgroundWork MCP read", () => {
     });
     const first = pageSchema.parse(response.structuredContent);
     expect(first.items).toHaveLength(1);
+    expect(first.groups.reduce((count, group) => count + group.count, 0)).toBe(
+      first.count,
+    );
+    const exhaustedGroup = first.groups.find(
+      (group) =>
+        group.label === "Field refresh" &&
+        group.reason === "Attempt limit reached",
+    );
+    if (!exhaustedGroup) throw new Error("Exhausted field group missing");
+    expect(exhaustedGroup).toMatchObject({
+      count: 3,
+      unknownTargetCount: 1,
+      nextEligibleAt: null,
+      samples: [{ record: { entity: "product", id: product.id }, run: null }],
+    });
+    const detail = await readBackgroundWork(ctx.db, ctx.actor, {
+      groupId: exhaustedGroup.id,
+      limit: 1,
+      offset: 2,
+    });
+    expect(detail.count).toBe(3);
+    expect(detail.groups.map((group) => group.id)).toEqual([exhaustedGroup.id]);
+    expect(detail.items).toMatchObject([
+      { label: "Field refresh", reason: "Attempt limit reached" },
+    ]);
+    expect(first.groups).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          label: "Field refresh",
+          reason: "Retry backoff",
+        }),
+        expect.objectContaining({
+          label: "Field refresh",
+          reason: "Waiting for a dependency",
+        }),
+        expect.objectContaining({
+          label: "Run summary",
+          reason: "Attempt limit reached",
+          samples: [
+            expect.objectContaining({
+              record: { entity: "run", id: owner.shortcode },
+              run: null,
+              canRunNow: false,
+            }),
+          ],
+        }),
+      ]),
+    );
     expect(first.count).toBeGreaterThanOrEqual(2);
+    const sample = first.groups
+      .flatMap((group) => group.samples)
+      .find((entry) => entry.record?.id === product.id && entry.canRunNow);
+    if (!sample) throw new Error("Actionable work sample missing");
+    expect(first.items[0]?.id).not.toBe(sample.itemId);
+    expect(
+      await readBackgroundWork(ctx.db, ctx.actor, {
+        itemId: sample.itemId,
+        limit: 2,
+      }),
+    ).toMatchObject({
+      items: [
+        {
+          id: sample.itemId,
+          record: { entity: "product", id: product.id },
+          canRunNow: true,
+        },
+      ],
+    });
     expect(first.nextCursor).toEqual(expect.any(String));
     const next = await callMcpTool(
       createMcpServer(),
@@ -193,6 +314,11 @@ describe("machinery.backgroundWork MCP read", () => {
     const second = pageSchema.parse(next.structuredContent);
     expect(second.items[0]?.id).not.toBe(first.items[0]?.id);
     expect(second.count).toBe(first.count);
+    expect(
+      second.groups.map(({ nextEligibleAt: _clock, ...group }) => group),
+    ).toEqual(
+      first.groups.map(({ nextEligibleAt: _clock, ...group }) => group),
+    );
     expect(JSON.stringify(first)).not.toContain("synthetic-private-cursor");
     expect(JSON.stringify(first)).not.toContain("synthetic-owned");
     const other = await readBackgroundWork(
@@ -200,7 +326,11 @@ describe("machinery.backgroundWork MCP read", () => {
       buildActorContext(testUserId("synthetic-other-member"), "mcp"),
       {},
     );
-    expect(other.count).toBe(first.count - 1);
+    expect(other.count).toBe(first.count - 2);
+    expect(other.groups.some((group) => group.canRunNowCount > 0)).toBe(false);
+    expect(other.groups.some((group) => group.label === "Run summary")).toBe(
+      false,
+    );
     expect(other.items.some((item) => item.run?.id === owner.shortcode)).toBe(
       false,
     );

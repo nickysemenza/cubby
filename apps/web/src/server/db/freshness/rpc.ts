@@ -1,3 +1,9 @@
+import type {
+  WorkSchedule,
+  EditWorkSchedule,
+  WorkWindow,
+} from "@cubby/schemas/kernel/work-windows";
+
 import type { DatabaseChanges } from "~/lib/doorbell";
 // Types only, with the shared doorbell payload: the global
 // worker-environment.d.ts reaches this file through worker-bindings.ts, and
@@ -5,7 +11,17 @@ import type { DatabaseChanges } from "~/lib/doorbell";
 // (`git show 18f8bd430:docs/reports/local-check-performance.md`).
 
 /** What callers reach through the `DB_FRESHNESS` stub; the Durable Object implements it. */
+export type ScheduleEditResult =
+  | { kind: "saved"; schedule: WorkSchedule }
+  | { kind: "conflict" };
+
 export interface DatabaseFreshnessRpc {
+  readWorkSchedule(): Promise<WorkSchedule>;
+  acknowledgeOpening(occurrence: string, version: number): Promise<void>;
+  scheduledOpening(
+    tick: number,
+  ): Promise<{ schedule: WorkSchedule; window: WorkWindow } | null>;
+  editWorkSchedule(input: EditWorkSchedule): Promise<ScheduleEditResult>;
   publishChanges(changes: DatabaseChanges): Promise<void>;
   armWakeRecovery(input: {
     token: string;

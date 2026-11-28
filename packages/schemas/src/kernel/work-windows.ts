@@ -1,36 +1,63 @@
-/**
- * The work-window schedule (ADR 0030): the one owner of when routine
- * background work may run. Windows start on whole household-zone hours
- * because the hourly cron opens them. Every function is pure over absolute
- * instants, so the scheduler, the kernel claim, the next-wake offer and the
- * Background Work status read resolve the same windows.
- */
+import { z } from "zod";
 
 /** The household's zone; window starts are wall-clock hours in it. */
 export const WORK_WINDOW_TIME_ZONE = "America/Los_Angeles";
 
-/** What a window's opening starts besides draining routine work. */
-type WorkWindowOpening = "mail.new" | "maintenance.daily";
+export const workWindowSpecSchema = z.object({
+  startHour: z.int().min(0).max(23),
+  startMinute: z.int().min(0).max(59),
+  durationMinutes: z.int().min(2).max(1440),
+  opens: z.array(z.enum(["mail.new", "maintenance.daily"])),
+});
+export type WorkWindowSpec = z.infer<typeof workWindowSpecSchema>;
+type WorkWindowOpening = WorkWindowSpec["opens"][number];
 
-export type WorkWindowSpec = {
-  /** Household-zone hour, 0–23; the hourly cron opens the window then. */
-  readonly startHour: number;
-  readonly durationMinutes: number;
-  readonly opens: readonly WorkWindowOpening[];
-};
+const windowsSchema = z.array(workWindowSpecSchema).min(1).max(720);
+const editedWindows = windowsSchema.superRefine((windows, ctx) => {
+  if (!windows.some((window) => window.opens.includes("maintenance.daily")))
+    ctx.addIssue({
+      code: "custom",
+      message: "Keep daily maintenance in at least one window.",
+    });
+  // Check ordinary days and both Pacific clock transitions, including midnight.
+  for (const day of ["2026-03-08", "2026-11-01", "2026-01-12"]) {
+    const occurrences = windowsAround(new Date(day + "T12:00:00Z"), windows, 1);
+    if (
+      occurrences.some((w, i) => i > 0 && occurrences[i - 1]!.end > w.start)
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        message:
+          "Work windows overlap, including across midnight or a daylight-saving change.",
+      });
+      return;
+    }
+  }
+});
+export const workScheduleSchema = z.object({
+  version: z.int().positive(),
+  windows: windowsSchema,
+});
+export const editWorkScheduleSchema = z.object({
+  expectedVersion: z.int().positive(),
+  windows: editedWindows,
+});
+export type WorkSchedule = z.infer<typeof workScheduleSchema>;
+export type EditWorkSchedule = z.infer<typeof editWorkScheduleSchema>;
 
 /**
  * Routine work runs only here. New mail is discovered at both openings and
  * daily maintenance starts in the morning one. Add bounded backfill windows
  * as further entries.
  */
-export const WORK_WINDOW_SCHEDULE: readonly WorkWindowSpec[] = [
+export const WORK_WINDOW_SCHEDULE: WorkWindowSpec[] = [
   {
     startHour: 7,
+    startMinute: 0,
     durationMinutes: 40,
     opens: ["mail.new", "maintenance.daily"],
   },
-  { startHour: 19, durationMinutes: 40, opens: ["mail.new"] },
+  { startHour: 19, startMinute: 0, durationMinutes: 40, opens: ["mail.new"] },
 ];
 
 /**
@@ -96,20 +123,34 @@ function zoneOffsetMs(at: Date): number {
 }
 
 /**
- * The instant the zone's clock reads `hour`:00 on a civil date. A skipped
+ * The instant the zone's clock reads the configured hour and minute on a civil date. A skipped
  * hour resolves past the gap and a repeated one to its first occurrence.
  */
-function zonedHour(year: number, month: number, day: number, hour: number) {
-  const wall = Date.UTC(year, month - 1, day, hour);
-  let guess = wall - zoneOffsetMs(new Date(wall));
-  guess = wall - zoneOffsetMs(new Date(guess));
-  const earlier = guess - 3_600_000;
-  if (wall - zoneOffsetMs(new Date(earlier)) === earlier)
-    return new Date(earlier);
-  return new Date(guess);
+function zonedStart(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+) {
+  const wall = Date.UTC(year, month - 1, day, hour, minute);
+  const before = wall - zoneOffsetMs(new Date(wall - 86_400_000));
+  const after = wall - zoneOffsetMs(new Date(wall + 86_400_000));
+  // The pre-transition offset selects the first repeated time and shifts
+  // skipped times forward by the size of the gap.
+  if (
+    before === after ||
+    zoneOffsetMs(new Date(before)) === wall - before ||
+    zoneOffsetMs(new Date(after)) !== wall - after
+  )
+    return new Date(before);
+  return new Date(after);
 }
 
 const pad = (n: number) => String(n).padStart(2, "0");
+
+const workWindowOccurrence = (householdDate: string, spec: WorkWindowSpec) =>
+  `${householdDate}T${pad(spec.startHour)}${spec.startMinute ? ":" + pad(spec.startMinute) : ""}`;
 
 function windowOn(
   year: number,
@@ -117,7 +158,7 @@ function windowOn(
   day: number,
   spec: WorkWindowSpec,
 ): WorkWindow {
-  const start = zonedHour(year, month, day, spec.startHour);
+  const start = zonedStart(year, month, day, spec.startHour, spec.startMinute);
   const end = new Date(start.getTime() + spec.durationMinutes * 60_000);
   const householdDate = `${year}-${pad(month)}-${pad(day)}`;
   return {
@@ -125,7 +166,7 @@ function windowOn(
     end,
     admitUntil: new Date(end.getTime() - ROUTINE_ADMISSION_MARGIN_MS),
     householdDate,
-    occurrence: `${householdDate}T${pad(spec.startHour)}`,
+    occurrence: workWindowOccurrence(householdDate, spec),
     opens: spec.opens,
   };
 }
@@ -204,23 +245,3 @@ export const eligibleAt = (
   workClass: WorkClass,
   schedule: readonly WorkWindowSpec[] = WORK_WINDOW_SCHEDULE,
 ): Date => (workClass === "routine" ? routineEligibleAt(free, schedule) : free);
-
-/**
- * The window a scheduled invocation for `scheduledTime` opens: the one whose
- * start falls in the same household-zone hour. Null for every other hour.
- * A retried or duplicate invocation of the occurrence resolves the same
- * window, so its `occurrence` keys idempotent openings.
- */
-export function windowOpenedAt(
-  scheduledTime: Date,
-  schedule: readonly WorkWindowSpec[] = WORK_WINDOW_SCHEDULE,
-): WorkWindow | null {
-  const hourStart = new Date(
-    Math.floor(scheduledTime.getTime() / 3_600_000) * 3_600_000,
-  );
-  return (
-    windowsAround(scheduledTime, schedule, 1).find(
-      (window) => window.start.getTime() === hourStart.getTime(),
-    ) ?? null
-  );
-}

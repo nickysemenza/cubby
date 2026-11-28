@@ -13,7 +13,7 @@ type PollingRun =
   | undefined;
 
 /** Only schedule another read when it can land within the saved work window. */
-export function routinePollInterval(
+function routinePollInterval(
   interval: number,
   windows?: readonly WorkWindowSpec[],
 ): number | false {
