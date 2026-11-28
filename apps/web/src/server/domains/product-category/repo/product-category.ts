@@ -26,6 +26,7 @@ import {
   rawProductCategorySummary,
 } from "@cubby/schemas/product-category-fields";
 import type { categoryMappingSchema } from "@cubby/schemas/spending-classification";
+import { parseShortcode } from "@cubby/shared";
 import {
   and,
   asc,
@@ -55,7 +56,7 @@ import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/db/generated/declared-ed
 import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/db/generated/declared-edges.gen";
 import { buildPartialUpdateValues } from "~/server/db/helpers";
 import { notDeleted, unwrapDb, withTransaction } from "~/server/db/helpers";
-import { uuidArrayParam } from "~/server/db/helpers/query";
+import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
 import { product, productCategory } from "~/server/db/schema";
 import { resolveStockTrackingField } from "~/server/domains/inventory/repo/stock-tracking";
 import { categoryMappingSql } from "~/server/domains/product-category/repo/category-connections";
@@ -689,6 +690,38 @@ export async function getCategoryFeature(
     sql`SELECT ${effectiveFieldSql("productCategory", "feature", { id: sql`${categoryId}::uuid` })} AS feature`,
   );
   return parseFeature(rows.rows[0]?.feature ?? null);
+}
+
+/** Resolve live codes and their effective features in one database snapshot. */
+export async function getCategoryFeaturesByShortcode(
+  db: Database | DrizzleTransaction,
+  codes: readonly string[],
+): Promise<Map<string, ProductCategoryFeature | null>> {
+  const canonicalByInput = new Map<string, ProductCategoryShortcode>();
+  for (const code of codes) {
+    const parsed = parseShortcode(code);
+    if (parsed?.type === "productCategory")
+      canonicalByInput.set(code, parsed.shortcode);
+  }
+  if (canonicalByInput.size === 0) return new Map();
+  const rows = await unwrapDb(db)
+    .select({ shortcode: productCategory.shortcode, feature: effectiveFeature })
+    .from(productCategory)
+    .where(
+      and(
+        sql`${productCategory.shortcode} = ANY(${textArrayParam([...new Set(canonicalByInput.values())])})`,
+        notDeleted(productCategory),
+      ),
+    );
+  const features = new Map(
+    rows.map(({ shortcode, feature }) => [shortcode, parseFeature(feature)]),
+  );
+  const resolved = new Map<string, ProductCategoryFeature | null>();
+  for (const [input, canonical] of canonicalByInput) {
+    const feature = features.get(canonical);
+    if (feature !== undefined) resolved.set(input, feature);
+  }
+  return resolved;
 }
 
 /** SQL predicate: true only when the closest feature binding equals `feature`. */

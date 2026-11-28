@@ -78,7 +78,10 @@ import { type AiSelectionUsage, runAiSelection } from "~/server/ai/selection";
 import type { Database } from "~/server/db";
 import { loadFinanceSuggestionContext } from "~/server/domains/financial-transaction/repo/finance-suggestion-context";
 import { classificationAllowsField } from "~/server/domains/spending-category/repo/classification-field-policy";
-import { classificationAdmitsSuggestion } from "~/server/domains/spending-category/repo/classification-field-policy";
+import {
+  prepareSuggestionClassification,
+  type SuggestionClassification,
+} from "~/server/domains/spending-category/repo/classification-field-policy";
 import { loadVendorSuggestionContext } from "~/server/domains/vendor/repo/vendor-suggestion-context";
 import { createAppError } from "~/server/errors/app-error";
 import { buildFieldEnvelopeRow } from "~/server/generic/derived/repo/envelope";
@@ -129,6 +132,8 @@ export interface SuggestFieldsPorts {
   usageFor?: (operation: string) => AiSelectionUsage;
   decisionPort?: DecisionPort;
   resolveLabels?: LabelResolverPort;
+  /** Classification reads shared by one saved-field planning batch. */
+  classification?: SuggestionClassification;
   force?: boolean;
   /** A kernel Ask already owns the response-cache claim. */
   applicationCache?: boolean;
@@ -1191,6 +1196,8 @@ export async function suggestFields(
   }
 
   const resolveLabels = ports?.resolveLabels ?? resolveFieldReferenceLabels;
+  const admits =
+    ports?.classification ?? (await prepareSuggestionClassification(db));
   const resolvedRawByTarget = new Map<string, string | null>();
   const suggestions: Record<string, FieldSuggestion | null> = {};
 
@@ -1243,9 +1250,10 @@ export async function suggestFields(
       // classification refuses (an ingredient for a Product filed under
       // Tools), nor one an unclassified record would be refused by default.
       if (
-        !(await classificationAdmitsSuggestion(db, input.entity, target, {
-          ...Object.fromEntries(clientBasis),
-          ...rawBasis,
+        !(await admits({
+          entity: input.entity,
+          field: target,
+          basis: { ...Object.fromEntries(clientBasis), ...rawBasis },
         }))
       ) {
         suggestions[target] = null;

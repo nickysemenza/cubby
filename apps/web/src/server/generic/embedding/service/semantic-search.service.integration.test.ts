@@ -1,7 +1,7 @@
 import { entityRefKey } from "@cubby/schemas/entity";
 import type { SearchableEntityRef } from "@cubby/schemas/search";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test-setup";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { withAiInputs } from "~/server/ai/evaluation-inputs";
 import { setCfEnv } from "~/server/cf-env";
 import type { Database } from "~/server/db";
+import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { getDb } from "~/server/db/helpers";
 import { entityEmbedding } from "~/server/db/schema";
 import { countUnembeddedEntities } from "~/server/domains/maintenance/service/maintenance.service";
@@ -32,6 +33,10 @@ import {
   refreshSearchDocument,
   selectUnembeddedSearchDocumentRefs,
 } from "~/server/generic/search/repo/search-document";
+import {
+  hydrateSearchHitRefs,
+  readSearchHitRefs,
+} from "~/server/generic/search/service/search.service";
 import { reviewSuggestion } from "~/server/generic/suggestions/repo/review";
 import { listSuggestionPage } from "~/server/generic/suggestions/repo/suggestion-list";
 import { readAskAnswer } from "~/server/kernel/api";
@@ -138,6 +143,48 @@ describe("semantic search background tasks", () => {
   afterEach(() => {
     setCfEnv(undefined);
     vi.unstubAllGlobals();
+  });
+
+  it("keeps roster text and live-reference ordering while skipping visual hydration", async () => {
+    const first = await createProduct(
+      ctx.db,
+      makeProductInput({ name: "Synthetic roster kettle" }),
+      ctx.actor,
+    );
+    const second = await createProduct(
+      ctx.db,
+      makeProductInput({ name: "Synthetic roster cup" }),
+      ctx.actor,
+    );
+    await refreshSearchDocument(ctx.db, "product", first.entityId);
+    await refreshSearchDocument(ctx.db, "product", second.entityId);
+    const refs: SearchableEntityRef[] = [
+      { entityKind: "product", entityId: second.entityId },
+      { entityKind: "product", entityId: crypto.randomUUID() },
+      { entityKind: "product", entityId: first.entityId },
+    ];
+    const measure = <T>(read: () => Promise<T>) =>
+      withDatabaseOperationMetrics(async (metrics) => {
+        const result = await read();
+        return { result, statements: metrics.queryCount };
+      });
+    const visual = await measure(() => hydrateSearchHitRefs(ctx.db, refs));
+    const text = await measure(() => readSearchHitRefs(ctx.db, refs));
+    const project = (rows: Awaited<ReturnType<typeof readSearchHitRefs>>) =>
+      rows.map(({ id, title, subtitle }) => ({ id, title, subtitle }));
+    expect(project(text.result)).toEqual(project(visual.result));
+    expect(text.result.map(({ id }) => id)).toEqual([second.id, first.id]);
+    expect(text.statements).toBe(1);
+    expect(visual.statements).toBeGreaterThan(text.statements);
+    await getDb(ctx.db).execute(
+      sql`UPDATE "SearchDocument" SET "deletedAt" = now() WHERE "entityId" = ${second.entityId}::uuid`,
+    );
+    expect((await readSearchHitRefs(ctx.db, refs)).map(({ id }) => id)).toEqual(
+      [first.id],
+    );
+    expect(
+      (await hydrateSearchHitRefs(ctx.db, refs)).map(({ id }) => id),
+    ).toEqual([first.id]);
   });
 
   it("keeps unavailable similarity results public and skips candidate work", async () => {
