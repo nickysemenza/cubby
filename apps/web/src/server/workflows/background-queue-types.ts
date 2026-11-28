@@ -16,6 +16,8 @@ interface BackgroundQueueDeliveredMessage {
    * it forces the consumer through `safeParse`.
    */
   readonly body: unknown;
+  /** Deliveries so far, starting at 1; a placed forward does not carry it. */
+  readonly attempts?: number;
   ack(): void;
   retry(options?: { delaySeconds: number }): void;
 }

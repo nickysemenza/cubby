@@ -55,8 +55,10 @@ export type EnsureRunInput = {
 /**
  * The run this actor's work belongs to. An inherited run always wins (the agent's
  * token-scoped run, an import's own run), so nothing nests. Otherwise a new
- * feature caller creates its Run before inference and business publication:
- * queued AI usage must never reference an uncommitted Run. A durable scheduler
+ * feature caller creates its Run before inference and business publication.
+ * A caller that opens its Run in the transaction spending AI on it relies on
+ * the telemetry consumer holding that usage until the Run commits, and on the
+ * usage filing without a Run if it rolls back. A durable scheduler
  * may create the Run and its work in one transaction, then launch/infer only
  * after that transaction commits.
  */

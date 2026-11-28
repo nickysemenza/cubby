@@ -659,8 +659,8 @@ export async function preparePurchaseImport(
   // A member's preparation without a Run opens its file_import Run in the
   // preparation's own transaction, so a refused preparation leaves no Run.
   // The Run is keyed by the operation id: a retry finds the committed Run and
-  // replays its recorded result. Usage queued for a rolled-back Run is kept
-  // without one.
+  // replays its recorded result. Usage queued before the Run commits waits
+  // for it in the telemetry consumer, and files without a Run on a refusal.
   return householdWrite(db, async (transactionDb) => {
     const runId = await ensureRun(transactionDb, actor, {
       purpose: "file_import",
