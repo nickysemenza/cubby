@@ -242,30 +242,7 @@ export async function mailDiscoveryAdmission(
   db: Database,
   input: AdmissionRequest & { ledgerPartyId: string; mailboxId: string },
 ): Promise<AdmissionDecision> {
-  return (await mailDiscoveryAdmissionRecovery(db, input)).decision;
-}
-
-/** A queued owner's Pass can end without a Run status transition. */
-export async function mailDiscoveryAdmissionRecovery(
-  db: Database,
-  input: AdmissionRequest & { ledgerPartyId: string; mailboxId: string },
-): Promise<{ decision: AdmissionDecision; unsignalledQueueOwner: boolean }> {
-  const owners = await readMailDiscoveryOwners(db, input);
-  return {
-    decision: admissionDecision(owners, input),
-    unsignalledQueueOwner: owners.some(
-      (owner) =>
-        owner.id !== input.runId &&
-        owner.status === "paused" &&
-        owner.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT &&
-        !owners.some((parked) =>
-          parkedAskOwnsScope(
-            parked,
-            owner.progress?.discoveryScope ?? { kind: "mailbox" },
-          ),
-        ),
-    ),
-  };
+  return admissionDecision(await readMailDiscoveryOwners(db, input), input);
 }
 
 function admissionDecision(
