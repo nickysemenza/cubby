@@ -19,6 +19,7 @@ import { resolveEntityDisplayImages } from "~/server/entity-kernel/repo/entity-d
 import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
 import {
   executeSearchDocumentSql,
+  searchEntitySql,
   searchRequestedRows,
 } from "~/server/generic/search/repo/search-document";
 import {
@@ -85,29 +86,29 @@ async function loadCandidateRelations(
       WITH refs AS (SELECT * FROM ${refs.from})
       SELECT refs."entityKind", refs."entityId"::text AS "entityId", refs.ordinal,
         CASE refs."entityKind"
-          WHEN 'product' THEN (
+          WHEN ${searchEntitySql("product")} THEN (
             SELECT p.id FROM "Product" p
             WHERE p.id = refs."entityId" AND ${liveAliasSql("p")}
           )
-          WHEN 'inventory' THEN (
+          WHEN ${searchEntitySql("inventory")} THEN (
             SELECT ie."productId"
             FROM "InventoryEntry" ie
             JOIN "Product" p ON p.id = ie."productId" AND ${liveAliasSql("p")}
             WHERE ie.id = refs."entityId" AND ${liveAliasSql("ie")}
           )
-          WHEN 'expense' THEN (
+          WHEN ${searchEntitySql("expense")} THEN (
             SELECT e."productId"
             FROM "Expense" e
             JOIN "Product" p ON p.id = e."productId" AND ${liveAliasSql("p")}
             WHERE e.id = refs."entityId" AND ${liveAliasSql("e")}
           )
-          WHEN 'task' THEN (
+          WHEN ${searchEntitySql("task")} THEN (
             SELECT t."subjectProductId"
             FROM "Task" t
             JOIN "Product" p ON p.id = t."subjectProductId" AND ${liveAliasSql("p")}
             WHERE t.id = refs."entityId" AND ${liveAliasSql("t")}
           )
-          WHEN 'purchase' THEN (
+          WHEN ${searchEntitySql("purchase")} THEN (
             SELECT CASE
               WHEN count(pp.id) = 1 AND count(p.id) = 1
                 THEN (array_agg(pp."toEntityId"))[1]

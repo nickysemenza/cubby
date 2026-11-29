@@ -1,8 +1,10 @@
+import { ImageRenderStatus, ImageStorageStatus } from "@cubby/schemas/image";
 import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { getDb } from "~/server/db/helpers";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
   createImageFixture,
   createInventoryFixture,
@@ -11,6 +13,15 @@ import {
   makeLocationInput,
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
+
+const availableStorage = sqlEnumConstant(
+  ImageStorageStatus,
+  ImageStorageStatus.enum.available,
+);
+const verifiedRender = sqlEnumConstant(
+  ImageRenderStatus,
+  ImageRenderStatus.enum.verified,
+);
 
 /**
  * Value-set columns that used to be pgEnums are text with a CHECK built from
@@ -34,7 +45,7 @@ describe("text + CHECK value sets", () => {
       ).rejects.toMatchObject({ cause: { constraint } });
     }
     await getDb(ctx.db).execute(
-      sql`UPDATE "Image" SET "renderStatus" = 'verified', "storageStatus" = 'available' WHERE id = ${image.id}`,
+      sql`UPDATE "Image" SET "renderStatus" = ${verifiedRender}, "storageStatus" = ${availableStorage} WHERE id = ${image.id}`,
     );
   });
 

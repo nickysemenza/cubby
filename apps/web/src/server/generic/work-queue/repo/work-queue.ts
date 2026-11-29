@@ -496,7 +496,6 @@ async function queryWorkQueue(
   }
 
   const result = await getDb(db).execute(
-    // oxlint-disable-next-line cubby/no-raw-enum-literal-in-sql -- JSON property names below are the response contract, not vocabulary values.
     sql`${populationCtes},
     incomplete AS (
       SELECT * FROM routed work WHERE input_incomplete

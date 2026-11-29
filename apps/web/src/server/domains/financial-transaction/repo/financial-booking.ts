@@ -1,4 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
+import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
 import {
   financialBookingInput,
   financialBookingPreview,
@@ -6,6 +7,7 @@ import {
   type FinancialBookingPreview,
 } from "@cubby/schemas/financial-booking";
 import { purchaseSettlementKinds } from "@cubby/schemas/financial-transaction";
+import { financialTransactionStatus } from "@cubby/schemas/financial-transaction-fields";
 import { parseShortcodeFor, type VendorId } from "@cubby/schemas/identifiers";
 import {
   cents,
@@ -34,6 +36,7 @@ import {
   purchase,
   spendingCategory,
 } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { readExpenseAttributionParties } from "~/server/domains/expense/repo/expense-attribution";
 import {
   expenseSpendingCategoryResolutionSql,
@@ -60,6 +63,15 @@ import {
   resolveAllOrThrow,
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
+
+const reimbursementRole = sqlEnumConstant(
+  expenseEconomicRoleSchema,
+  expenseEconomicRoleSchema.enum.reimbursement,
+);
+const voidTransaction = sqlEnumConstant(
+  financialTransactionStatus,
+  financialTransactionStatus.enum.void,
+);
 
 type BookingProjection = Partial<
   Pick<FinancialTransactionDollars, "amount" | "status" | "postedDate">
@@ -271,7 +283,7 @@ async function bookingAction(
           sql`"FinancialTransactionAllocation" a JOIN "FinancialTransaction" f ON f.id = a."transactionId"`,
         )
         .where(
-          sql`a."purchaseId" = ${graph.target.id} AND ${notDeleted("a")} AND ${notDeleted("f")} AND f.status <> 'void' AND f."ledgerTransferId" IS NULL AND f.kind <> 'income' AND f.id <> ${row.id} AND SIGN((${minorToDollarsSql(sql`a."amountMinor"`, "numeric")})) = SIGN(${row.amount}::numeric) AND NOT EXISTS (SELECT 1 FROM "Expense" e WHERE e."bookingTransactionCode" = f.shortcode AND ${notDeleted("e")} AND e."economicRole" = 'reimbursement')`,
+          sql`a."purchaseId" = ${graph.target.id} AND ${notDeleted("a")} AND ${notDeleted("f")} AND f.status <> ${voidTransaction} AND f."ledgerTransferId" IS NULL AND f.kind <> 'income' AND f.id <> ${row.id} AND SIGN((${minorToDollarsSql(sql`a."amountMinor"`, "numeric")})) = SIGN(${row.amount}::numeric) AND NOT EXISTS (SELECT 1 FROM "Expense" e WHERE e."bookingTransactionCode" = f.shortcode AND ${notDeleted("e")} AND e."economicRole" = ${reimbursementRole})`,
         )
     : [];
   const decision = decideBookingAction({

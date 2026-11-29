@@ -1,6 +1,9 @@
 import type { FinancialTransactionStatus } from "@cubby/schemas/financial-transaction-fields";
 import type { VendorId } from "@cubby/schemas/identifiers";
-import { itemizationExpectation } from "@cubby/schemas/purchase-evidence-policy";
+import {
+  itemizationExpectation,
+  productExpectation,
+} from "@cubby/schemas/purchase-evidence-policy";
 import { moneyToMinor, nullableWholeCentToMinor } from "@cubby/shared";
 import { sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
@@ -10,6 +13,7 @@ import { describe, expect, it } from "vitest";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { unwrapDb } from "~/server/db/helpers";
 import { entityLink, expense } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { updateSeedBankTransaction } from "~/server/domains/financial-transaction/repo/bank.fixtures";
 import { seedBankTransaction } from "~/server/domains/financial-transaction/repo/bank.fixtures";
 import { financialTransactionItemizationSql } from "~/server/domains/financial-transaction/repo/financial-reconciliation";
@@ -36,6 +40,11 @@ import {
   purchaseCoverageSql,
   purchaseItemizationExpectationSql,
 } from "./purchase-evidence-policy";
+
+const notExpected = sqlEnumConstant(
+  productExpectation,
+  productExpectation.enum.not_expected,
+);
 
 // SQL regressions: policy precedence must survive correlated aliases;
 // itemization is the line shape, not a stored flag; optional documents and
@@ -491,7 +500,7 @@ describe("purchase evidence policy", () => {
       ctx.actor,
     );
     await unwrapDb(ctx.db).execute(
-      sql`UPDATE "SpendingCategory" SET "productExpectation" = 'not_expected' WHERE id = ${category.id}`,
+      sql`UPDATE "SpendingCategory" SET "productExpectation" = ${notExpected} WHERE id = ${category.id}`,
     );
     expect(await quality()).toMatchObject({
       gaps: [{ check: "financialtransaction_display_image" }],

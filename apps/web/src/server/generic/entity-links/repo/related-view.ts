@@ -1,5 +1,6 @@
 import { type Entity, entityRefKey } from "@cubby/schemas/entity";
 import { entityManifest } from "@cubby/schemas/entity-manifest";
+import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import type {
   FilterOptionsInput,
   FilterOptionsOut,
@@ -33,6 +34,7 @@ import type { Database } from "~/server/db";
 import { getDb, householdDaySqlText, ilikeContains } from "~/server/db/helpers";
 import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { expenseDerivedReadSql } from "~/server/domains/expense/repo/expense-derived-read";
 import { displayableImageSql } from "~/server/domains/image/repo/image-displayability";
 import { resolveEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
@@ -44,6 +46,14 @@ import {
 } from "~/server/generic/list/repo/declared-filters";
 import { compileTraversal } from "~/server/generic/relatedness/repo/traversal";
 import { liveAliasSqlText } from "~/server/lib/live-row";
+
+const costComponent = z.enum(["item", "shared"]);
+const itemCost = sqlEnumConstant(costComponent, costComponent.enum.item);
+const principalLine = sqlEnumConstant(
+  expenseLineKindSchema,
+  expenseLineKindSchema.enum.principal,
+);
+const sharedCost = sqlEnumConstant(costComponent, costComponent.enum.shared);
 
 interface RelatedViewSqlPresentation {
   label: string;
@@ -766,7 +776,7 @@ export async function loadRelatedSummary(
         return sql`scoped_expenses AS (
           SELECT e."id" AS "expenseId",
             (allocation."attributedCents"::bigint / 100.0) AS "cost",
-            CASE WHEN allocation.basis = 'principal' THEN 'item' ELSE 'shared' END AS "costComponent",
+            CASE WHEN allocation.basis = ${principalLine} THEN ${itemCost} ELSE ${sharedCost} END AS "costComponent",
             allocation.incomplete AS "allocationIncomplete",
             e."productQuantity", e."future", e."date" AS "expenseDate",
             e."purchaseId", allocation."projectId", e."productId",
@@ -781,7 +791,7 @@ export async function loadRelatedSummary(
       }
       return sql`scoped_expenses AS (
         SELECT e."id" AS "expenseId", (e."costMinor" / 100.0) AS "cost",
-          CASE WHEN e."lineKind" = 'principal' THEN 'item' ELSE 'shared' END AS "costComponent",
+          CASE WHEN e."lineKind" = ${principalLine} THEN ${itemCost} ELSE ${sharedCost} END AS "costComponent",
           false AS "allocationIncomplete", e."productQuantity", e."future",
           e."date" AS "expenseDate", e."purchaseId", e."projectId", e."productId",
           p."date" AS "purchaseDate", p."vendorId"
@@ -796,7 +806,7 @@ export async function loadRelatedSummary(
         return sql`scoped_expenses AS (
           SELECT e."id" AS "expenseId",
             (allocation."attributedCents"::bigint / 100.0) AS "cost",
-            CASE WHEN allocation.basis = 'principal' THEN 'item' ELSE 'shared' END AS "costComponent",
+            CASE WHEN allocation.basis = ${principalLine} THEN ${itemCost} ELSE ${sharedCost} END AS "costComponent",
             allocation.incomplete AS "allocationIncomplete",
             e."productQuantity", e."future", e."date" AS "expenseDate",
             e."purchaseId", allocation."projectId", e."productId",
@@ -810,7 +820,7 @@ export async function loadRelatedSummary(
       }
       return sql`scoped_expenses AS (
         SELECT e."id" AS "expenseId", (e."costMinor" / 100.0) AS "cost",
-          CASE WHEN e."lineKind" = 'principal' THEN 'item' ELSE 'shared' END AS "costComponent",
+          CASE WHEN e."lineKind" = ${principalLine} THEN ${itemCost} ELSE ${sharedCost} END AS "costComponent",
           false AS "allocationIncomplete", e."productQuantity", e."future",
           e."date" AS "expenseDate", e."purchaseId", e."projectId", e."productId",
           p."date" AS "purchaseDate", p."vendorId"
@@ -822,7 +832,7 @@ export async function loadRelatedSummary(
     if (input.relationKey.startsWith("product.")) {
       return sql`scoped_expenses AS (
         SELECT e."id" AS "expenseId", (e."costMinor" / 100.0) AS "cost",
-          CASE WHEN e."lineKind" = 'principal' THEN 'item' ELSE 'shared' END AS "costComponent",
+          CASE WHEN e."lineKind" = ${principalLine} THEN ${itemCost} ELSE ${sharedCost} END AS "costComponent",
           false AS "allocationIncomplete", e."productQuantity", e."future",
           e."date" AS "expenseDate", e."purchaseId", e."projectId", e."productId",
           p."date" AS "purchaseDate", p."vendorId"
@@ -844,7 +854,7 @@ export async function loadRelatedSummary(
       ), scoped_expenses AS (
         SELECT e."id" AS "expenseId",
           (allocation."attributedCents"::bigint / 100.0) AS "cost",
-          CASE WHEN allocation.basis = 'principal' THEN 'item' ELSE 'shared' END AS "costComponent",
+          CASE WHEN allocation.basis = ${principalLine} THEN ${itemCost} ELSE ${sharedCost} END AS "costComponent",
           allocation.incomplete AS "allocationIncomplete",
           e."productQuantity", e."future",
           e."date" AS "expenseDate", e."purchaseId", allocation."projectId", e."productId",
@@ -860,7 +870,7 @@ export async function loadRelatedSummary(
     return sql`scoped_expenses AS (
       SELECT e."id" AS "expenseId",
         (allocation."attributedCents"::bigint / 100.0) AS "cost",
-        CASE WHEN allocation.basis = 'principal' THEN 'item' ELSE 'shared' END AS "costComponent",
+        CASE WHEN allocation.basis = ${principalLine} THEN ${itemCost} ELSE ${sharedCost} END AS "costComponent",
         allocation.incomplete AS "allocationIncomplete",
         e."productQuantity", e."future",
         e."date" AS "expenseDate", e."purchaseId", allocation."projectId", e."productId",
@@ -923,8 +933,8 @@ export async function loadRelatedSummary(
         count(DISTINCT "expenseId")::int AS "expenseCount",
         count(DISTINCT "purchaseId")::int AS "purchaseCount",
         count(DISTINCT "expenseId") FILTER (WHERE "cost" IS NULL)::int AS "unpricedExpenseCount",
-        COALESCE(sum("cost") FILTER (WHERE "costComponent" = 'item'), 0)::float8 AS "itemSpend",
-        COALESCE(sum("cost") FILTER (WHERE "costComponent" = 'shared'), 0)::float8 AS "sharedChargeSpend",
+        COALESCE(sum("cost") FILTER (WHERE "costComponent" = ${itemCost}), 0)::float8 AS "itemSpend",
+        COALESCE(sum("cost") FILTER (WHERE "costComponent" = ${sharedCost}), 0)::float8 AS "sharedChargeSpend",
         COALESCE(sum("cost"), 0)::float8 AS "netSpend",
         COALESCE(bool_or("allocationIncomplete"), false) AS "incomplete",
         max(COALESCE("purchaseDate", "expenseDate"))::text AS "latestActivity",
@@ -937,8 +947,8 @@ export async function loadRelatedSummary(
         count(DISTINCT "expenseId")::int AS "totalExpenseCount",
         count(DISTINCT "purchaseId")::int AS "totalPurchaseCount",
         count(DISTINCT "expenseId") FILTER (WHERE "cost" IS NULL)::int AS "totalUnpricedExpenseCount",
-        COALESCE(sum("cost") FILTER (WHERE "costComponent" = 'item'), 0)::float8 AS "totalItemSpend",
-        COALESCE(sum("cost") FILTER (WHERE "costComponent" = 'shared'), 0)::float8 AS "totalSharedChargeSpend",
+        COALESCE(sum("cost") FILTER (WHERE "costComponent" = ${itemCost}), 0)::float8 AS "totalItemSpend",
+        COALESCE(sum("cost") FILTER (WHERE "costComponent" = ${sharedCost}), 0)::float8 AS "totalSharedChargeSpend",
         COALESCE(sum("cost"), 0)::float8 AS "totalNetSpend",
         COALESCE(bool_or("allocationIncomplete"), false) AS "totalIncomplete",
         COALESCE(sum("productQuantity") FILTER (WHERE "cost" > 0 AND ${sql.raw(actualExpenseSql("targeted"))} AND "productQuantity" IS NOT NULL), 0)::double precision AS "totalKnownAcquiredUnits",

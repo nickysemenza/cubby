@@ -500,7 +500,6 @@ export async function loadCarrierHistory(
   const bound = sql<boolean>`EXISTS (SELECT 1 FROM ${shipmentSourcePackage} p WHERE p."sourceKey" = ${shipmentSourceCapture}."sourceKey" AND p."shipmentId" = ${shipmentId}::uuid)`;
   // Must match ShipmentSourceCapture_text_gin_idx. Separate UNION branches let
   // each use its index: an OR with the package EXISTS scans every email body.
-  // oxlint-disable-next-line cubby/no-raw-enum-literal-in-sql -- content is a retained source JSON key.
   const captureText = sql`upper(regexp_replace(coalesce(${shipmentSourceCapture.originalContent}->>'bodyText', '') || ' ' || coalesce(${shipmentSourceCapture.originalContent}->>'bodyHtml', '') || ' ' || coalesce(${shipmentSourceCapture.source}->>'content', '') || ' ' || coalesce(${shipmentSourceCapture.source}->>'url', ''), '[[:space:]]', '', 'g'))`;
   // Real tracking numbers are at least eight characters and never one repeated
   // character. A shorter or degenerate reference matches nearly every body, which
@@ -531,9 +530,7 @@ export async function loadCarrierHistory(
     ? await database
         .select({
           id: shipmentSourceCapture.id,
-          // oxlint-disable-next-line cubby/no-raw-enum-literal-in-sql -- kind is a retained source JSON key.
           kind: sql<string>`${shipmentSourceCapture.source}->>'kind'`,
-          // oxlint-disable-next-line cubby/no-raw-enum-literal-in-sql -- content is a retained source JSON key.
           content: sql<
             string | null
           >`${shipmentSourceCapture.source}->>'content'`,
@@ -555,7 +552,6 @@ export async function loadCarrierHistory(
   // A capture can contain an admitted package and another held package. Only
   // current events naming this reference can date its claims; otherwise keep them conservatively.
   const windows = await database.execute(
-    // oxlint-disable-next-line cubby/no-raw-enum-literal-in-sql -- reference and events are retained capture JSON keys.
     sql`SELECT p->>'id' AS id, p->>'reference' AS reference,
     CASE WHEN count(event) = 0 OR count(*) FILTER (WHERE shipment_event_day(event) IS NULL) > 0 THEN NULL ELSE min(shipment_event_day(event))::text END AS first,
     CASE WHEN count(event) = 0 OR count(*) FILTER (WHERE shipment_event_day(event) IS NULL) > 0 THEN NULL ELSE max(shipment_event_day(event))::text END AS last

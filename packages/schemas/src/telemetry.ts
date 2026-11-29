@@ -15,7 +15,10 @@ const telemetryEnvelope = {
 export const mcpToolCallOutcomeSchema = z.enum(["success", "error"]);
 export type McpToolCallOutcome = z.infer<typeof mcpToolCallOutcomeSchema>;
 
-const mcpToolCallSurfaceSchema = z.enum(["external_mcp", "in_app_agent"]);
+export const mcpToolCallSurfaceSchema = z.enum([
+  "external_mcp",
+  "in_app_agent",
+]);
 export type McpToolCallSurface = z.infer<typeof mcpToolCallSurfaceSchema>;
 
 /**

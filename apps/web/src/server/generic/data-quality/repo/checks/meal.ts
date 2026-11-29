@@ -1,11 +1,20 @@
 import { and, sql } from "drizzle-orm";
+import { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { notDeleted, unwrapDb, uuidArrayParam } from "~/server/db/helpers";
 import { meal } from "~/server/db/retained-tables";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
 import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
+
+const costStatus = z.enum(["partial", "unavailable"]);
+const partialCost = sqlEnumConstant(costStatus, costStatus.enum.partial);
+const unavailableCost = sqlEnumConstant(
+  costStatus,
+  costStatus.enum.unavailable,
+);
 
 const MEAL_QUALITY_RULES_VERSION = 1;
 
@@ -64,9 +73,9 @@ async function loadMealQualityRecords(
           AND ${notDeleted("dq_meal_cost")}
           AND ${notDeleted("dq_recipe_cost")}
           AND (
-            dq_recipe_cost."totals" -> 'cost' ->> 'status' = 'partial'
+            dq_recipe_cost."totals" -> 'cost' ->> 'status' = ${partialCost}
             OR (
-              dq_recipe_cost."totals" -> 'cost' ->> 'status' = 'unavailable'
+              dq_recipe_cost."totals" -> 'cost' ->> 'status' = ${unavailableCost}
               AND COALESCE((dq_recipe_cost."totals" #>> '{cost,coverage,total}')::int, 0) > 0
             )
           )

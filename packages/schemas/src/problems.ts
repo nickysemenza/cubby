@@ -485,6 +485,8 @@ const purchaseFinancialSettlementMismatchSchema = withFieldEnvelopes(
   purchasePublicReadFields,
 );
 
+export const duplicateSpendMatch = z.enum(["expense_total", "stated_total"]);
+
 const rawDuplicateSpendCandidateSchema = z.object({
   id: expenseShortcode,
   expenseName: z.string(),
@@ -500,7 +502,7 @@ const rawDuplicateSpendCandidateSchema = z.object({
   /** What the paperwork claimed. Never spend. Null if none recorded. */
   purchaseStatedTotal: moneyNullable,
   purchaseExpenseCount: z.number().int(),
-  matchedOn: z.enum(["expense_total", "stated_total"]),
+  matchedOn: duplicateSpendMatch,
   dayDelta: z.number().int(),
   nameSimilarity: z.number(),
   alternateMatchCount: z.number().int(),

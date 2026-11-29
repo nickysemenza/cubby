@@ -172,7 +172,6 @@ const purchaseMemberSql = (purchase: SQL) =>
  * order's member. Multiple balances at one provider remain distinct: only a
  * single matching account resolves, otherwise explicit payment-account evidence is needed.
  */
-// oxlint-disable-next-line cubby/no-raw-enum-literal-in-sql -- 'kind' is the account identity's JSON discriminator property, not a vocabulary value.
 const evidenceAccountSql = (evidence: SQL, purchase: SQL, member: SQL) => sql`(
   SELECT CASE WHEN count(*) = 1 THEN (array_agg(fa.id))[1] END
   FROM "FinancialAccount" fa

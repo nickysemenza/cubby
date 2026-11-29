@@ -1,6 +1,6 @@
 export { requestedRows as searchRequestedRows } from "~/server/db/helpers/requested";
 import { embeddingArtifactState } from "@cubby/schemas/derived-refresh";
-import { entityRefKey } from "@cubby/schemas/entity";
+import { entityRefKey, entitySchema } from "@cubby/schemas/entity";
 import { entityMembership } from "@cubby/schemas/entity-manifest";
 import {
   embeddableEntities,
@@ -8,6 +8,10 @@ import {
   type SearchableEntityRef,
   searchableEntities,
   searchableEntitySchema,
+  searchMatchKindSchema,
+  searchMatchFieldSchema,
+  type SearchMatchKind,
+  type SearchMatchField,
 } from "@cubby/schemas/search";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { isNull, type SQL, sql } from "drizzle-orm";
@@ -26,12 +30,22 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { columnArrayParam } from "~/server/db/helpers/query";
 import { requested as requestedRecords } from "~/server/db/helpers/requested";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { loadSelectedDescriptions } from "~/server/domains/image/repo/image-description-selection";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { getEmbeddingTextsForRefs } from "~/server/generic/embedding/repo/entity-embedding-refresh";
 import type { SemanticEmbeddingConfig } from "~/server/generic/embedding/service/semantic/config";
 import type { SearchableEntityText } from "~/server/generic/search/repo/search-read-port";
 import { liveAliasSql } from "~/server/lib/live-row";
+
+/** Schema constants for search SQL; services reach them here, not in db/. */
+export const searchEntitySql = (kind: SearchableEntity) =>
+  sqlEnumConstant(searchableEntitySchema, kind);
+export const searchMatchKindSql = (kind: SearchMatchKind) =>
+  sqlEnumConstant(searchMatchKindSchema, kind);
+export const searchMatchFieldSql = (field: SearchMatchField) =>
+  sqlEnumConstant(searchMatchFieldSchema, field);
+const imageEntity = sqlEnumConstant(entitySchema, entitySchema.enum.image);
 
 interface SearchDocumentSource {
   entityKind: SearchableEntity;
@@ -70,8 +84,8 @@ async function loadDirectImageSearchText(
   const branches = [
     ...(searchable.has("image")
       ? [
-          sql`SELECT 'image'::text AS "entityKind", i.id::text AS "entityId", i.id AS "imageId"
-          FROM "Image" i JOIN refs ON refs."entityKind" = 'image' AND refs."entityId" = i.id
+          sql`SELECT ${imageEntity}::text AS "entityKind", i.id::text AS "entityId", i.id AS "imageId"
+          FROM "Image" i JOIN refs ON refs."entityKind" = ${imageEntity} AND refs."entityId" = i.id
           WHERE ${notDeleted("i")}`,
         ]
       : []),

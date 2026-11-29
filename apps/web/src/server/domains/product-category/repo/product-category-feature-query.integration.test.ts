@@ -1,13 +1,24 @@
+import { productCategoryFeature } from "@cubby/schemas/product-category-fields";
 import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { categorySummarySql } from "~/server/db/computed/product-category-sql";
 import { getDb } from "~/server/db/helpers";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
   categoryFeatureInSql,
   categoryFeatureSql,
 } from "~/server/domains/product-category/repo/category-feature";
+
+const foodFeature = sqlEnumConstant(
+  productCategoryFeature,
+  productCategoryFeature.enum.food,
+);
+const toolsFeature = sqlEnumConstant(
+  productCategoryFeature,
+  productCategoryFeature.enum.tools,
+);
 
 const ctx = withTestDb();
 
@@ -83,9 +94,9 @@ describe("batched category feature lookup", () => {
         empty: boolean;
       }>(sql`SELECT
         ${categoryFeatureSql(sql`candidate."id"`, "food")} AS matches,
-        coalesce((${categorySummarySql(sql`candidate."id"`)})->>'feature' = 'food', false) AS expected,
+        coalesce((${categorySummarySql(sql`candidate."id"`)})->>'feature' = ${foodFeature}, false) AS expected,
         ${categoryFeatureInSql(sql`candidate."id"`, ["food", "tools"])} AS multiple,
-        coalesce((${categorySummarySql(sql`candidate."id"`)})->>'feature' IN ('food', 'tools'), false) AS "expectedMultiple",
+        coalesce((${categorySummarySql(sql`candidate."id"`)})->>'feature' IN (${foodFeature}, ${toolsFeature}), false) AS "expectedMultiple",
         ${categoryFeatureInSql(sql`candidate."id"`, [])} AS empty
         FROM (
           SELECT "id" FROM "ProductCategory"

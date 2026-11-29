@@ -37,6 +37,8 @@ import {
 import {
   executeSearchDocumentSql,
   searchDocumentKindsSql,
+  searchMatchFieldSql,
+  searchMatchKindSql,
 } from "~/server/generic/search/repo/search-document";
 import {
   buildPrefixTsQuery,
@@ -268,21 +270,21 @@ export async function findLexicalSearchCandidates(
     SELECT sd."entityId"::text AS "entityId", e."shortcode" AS id, sd."entityKind", sd.title, sd.subtitle, sd."typeHint",
       CASE
         WHEN ${exactCodeMatch(normalized)} OR lower(sd.title) = ${normalized}
-          OR ${textArrayMatchSql({ values: sql`sd.aliases || sd.keywords`, query: normalized, match: "exact" })} THEN 'exact'
-        WHEN lower(sd.title) LIKE ${`${normalized}%`} OR ${textArrayMatchSql({ values: sql`sd.aliases || sd.keywords`, query: normalized, match: "prefix" })} THEN 'prefix'
-        WHEN sd."searchVector" @@ q.query THEN 'text'
-        ELSE 'fuzzy'
+          OR ${textArrayMatchSql({ values: sql`sd.aliases || sd.keywords`, query: normalized, match: "exact" })} THEN ${searchMatchKindSql("exact")}
+        WHEN lower(sd.title) LIKE ${`${normalized}%`} OR ${textArrayMatchSql({ values: sql`sd.aliases || sd.keywords`, query: normalized, match: "prefix" })} THEN ${searchMatchKindSql("prefix")}
+        WHEN sd."searchVector" @@ q.query THEN ${searchMatchKindSql("text")}
+        ELSE ${searchMatchKindSql("fuzzy")}
       END AS "matchKind",
       CASE
-        WHEN ${exactCodeMatch(normalized)} THEN 'shortcode'
-        WHEN lower(sd.title) = ${normalized} OR lower(sd.title) LIKE ${`${normalized}%`} THEN 'title'
-        WHEN ${textArrayMatchSql({ values: sql`sd.aliases`, query: normalized, match: "exact-or-prefix" })} THEN 'alias'
-        WHEN ${textArrayMatchSql({ values: sql`sd.keywords`, query: normalized, match: "exact-or-prefix" })} THEN 'keyword'
-        WHEN to_tsvector('simple', sd.title) @@ q.query THEN 'title'
-        WHEN to_tsvector('simple', array_to_string(sd.aliases, ' ')) @@ q.query THEN 'alias'
-        WHEN to_tsvector('simple', array_to_string(sd.keywords, ' ')) @@ q.query THEN 'keyword'
-        WHEN sd."searchVector" @@ q.query THEN 'body'
-        ELSE 'title'
+        WHEN ${exactCodeMatch(normalized)} THEN ${searchMatchFieldSql("shortcode")}
+        WHEN lower(sd.title) = ${normalized} OR lower(sd.title) LIKE ${`${normalized}%`} THEN ${searchMatchFieldSql("title")}
+        WHEN ${textArrayMatchSql({ values: sql`sd.aliases`, query: normalized, match: "exact-or-prefix" })} THEN ${searchMatchFieldSql("alias")}
+        WHEN ${textArrayMatchSql({ values: sql`sd.keywords`, query: normalized, match: "exact-or-prefix" })} THEN ${searchMatchFieldSql("keyword")}
+        WHEN to_tsvector('simple', sd.title) @@ q.query THEN ${searchMatchFieldSql("title")}
+        WHEN to_tsvector('simple', array_to_string(sd.aliases, ' ')) @@ q.query THEN ${searchMatchFieldSql("alias")}
+        WHEN to_tsvector('simple', array_to_string(sd.keywords, ' ')) @@ q.query THEN ${searchMatchFieldSql("keyword")}
+        WHEN sd."searchVector" @@ q.query THEN ${searchMatchFieldSql("body")}
+        ELSE ${searchMatchFieldSql("title")}
       END AS "matchField",
       CASE
         WHEN ${exactCodeMatch(normalized)} THEN 'Exact shortcode match'
@@ -443,7 +445,7 @@ export async function readSearchHitRefs(
       WITH refs("entityKind", "entityId", ordinal) AS (VALUES ${values})
       SELECT sd."entityId"::text AS "entityId", e."shortcode" AS id,
         sd."entityKind", sd.title, sd.subtitle, sd."typeHint",
-        'semantic' AS "matchKind", 'embedding' AS "matchField",
+        ${searchMatchKindSql("semantic")} AS "matchKind", ${searchMatchFieldSql("embedding")} AS "matchField",
         'Related meaning match' AS "matchReason", ARRAY[]::text[] AS "matchTerms"
       FROM refs
       JOIN "SearchDocument" sd

@@ -1,3 +1,4 @@
+import { entitySchema } from "@cubby/schemas/entity";
 import { imageId } from "@cubby/schemas/identifiers";
 import { generateShortcode, parseShortcodeFor } from "@cubby/shared";
 import { eq, sql } from "drizzle-orm";
@@ -12,6 +13,7 @@ import {
   product as productTable,
   run,
 } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { upsertDeviceFromHello } from "~/server/domains/device/repo/device-participation";
 import {
   createUploadedImageRecord,
@@ -31,6 +33,11 @@ import {
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";
+
+const locationEntity = sqlEnumConstant(
+  entitySchema,
+  entitySchema.enum.location,
+);
 
 // Failure modes without payload identity triggers: removes lose their
 // tombstones, hard-deleted codes are reissued, and merges violate the deleted
@@ -200,7 +207,7 @@ describe("durable entity identity", () => {
     await expect(
       getDb(ctx.db).execute(
         sql`INSERT INTO "EntityAttachment" ("entityId", "entityKind", "imageId")
-            VALUES (${productEntityId}, 'location', ${image.id})`,
+            VALUES (${productEntityId}, ${locationEntity}, ${image.id})`,
       ),
     ).rejects.toMatchObject({
       cause: { constraint: "EntityAttachment_entity_fk" },

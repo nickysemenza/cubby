@@ -13,6 +13,7 @@ import {
   type RecipeShortcode,
 } from "@cubby/schemas/identifiers";
 import { PDF_CONTENT_TYPE } from "@cubby/schemas/image";
+import { recipeSourceValues } from "@cubby/schemas/recipe";
 import { rawRecipeList, rawRecipeOutput } from "@cubby/schemas/recipe-raw-read";
 import type {
   RawRecipeGraph as RecipeGraphOut,
@@ -31,6 +32,7 @@ import {
 import type { PgTable } from "drizzle-orm/pg-core";
 import { alias, QueryBuilder } from "drizzle-orm/pg-core";
 import { match, P } from "ts-pattern";
+import { z } from "zod";
 
 import { recipeRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.recipe.gen";
 import {
@@ -65,6 +67,7 @@ import {
   recipeSection,
   recipeSectionIngredient,
 } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { recipeHasImages } from "~/server/domains/image/repo/image";
 import {
   mapRecipeSections,
@@ -123,6 +126,12 @@ import {
   updateRecipeBasicProperties,
   updateRecipeImages,
 } from "./update-helpers";
+
+const recipeSourceType = z.enum(recipeSourceValues);
+const bookSource = sqlEnumConstant(
+  recipeSourceType,
+  recipeSourceType.enum.Book,
+);
 
 export const getRecipesByIDs = async (
   db: Database,
@@ -836,7 +845,7 @@ export const upsertRecipe = (
     and(
       eq(recipe.name, input.name),
       notDeleted(recipe),
-      sql`${recipe.sourceType} IS DISTINCT FROM 'Book'`,
+      sql`${recipe.sourceType} IS DISTINCT FROM ${bookSource}`,
     ),
     webProvenance(input.meta?.url ?? null),
     "Recipe_name_key",

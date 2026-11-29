@@ -5,11 +5,13 @@ import type {
   RawExpenseMatchOut as ExpenseMatchOut,
 } from "@cubby/schemas/project";
 import { sql } from "drizzle-orm";
+import { z } from "zod";
 
 import type { Database } from "~/server/db";
 import { minorToDollarsSql } from "~/server/db/computed/money";
 import { getDb } from "~/server/db/helpers";
 import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 /**
  * The reconciliation matcher — link vendor-export lines to `Expense` rows.
  *
@@ -73,6 +75,13 @@ import {
   emptyPurchaseFinancialAggregate,
   loadPurchaseFinancialAggregates,
 } from "~/server/domains/purchase/repo/purchase-financial-aggregates";
+
+const matchBasis = z.enum(["order_id", "amount_date"]);
+const amountDateMatch = sqlEnumConstant(
+  matchBasis,
+  matchBasis.enum.amount_date,
+);
+const orderIdMatch = sqlEnumConstant(matchBasis, matchBasis.enum.order_id);
 
 /**
  * Raw shape of one candidate row off the wire.
@@ -348,7 +357,7 @@ export const matchExpenses = async (
       "purchaseUnpricedExpenseCount",
       "purchaseSettleableExpenseTotal",
       "purchaseSettleableUnpricedExpenseCount",
-      CASE WHEN "arm" = 0 THEN 'order_id' ELSE 'amount_date' END AS "matchedOn",
+      CASE WHEN "arm" = 0 THEN ${orderIdMatch} ELSE ${amountDateMatch} END AS "matchedOn",
       "vendorMatchRaw"                      AS "vendorMatch",
       "dayDeltaRaw"::int                    AS "dayDelta",
       "amountDeltaRaw"::double precision    AS "amountDelta",

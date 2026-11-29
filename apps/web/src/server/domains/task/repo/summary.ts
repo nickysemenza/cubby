@@ -10,15 +10,31 @@
  * actionable.ts's doc comment), match that convention.
  */
 import type { TaskSummaryOut } from "@cubby/schemas/project";
+import { taskStatusSchema } from "@cubby/schemas/task-fields";
 import { sql } from "drizzle-orm";
 
 import { householdDaysFromNow, householdLocalDate } from "~/lib/household-date";
 import { type Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { effectiveTaskDueDateSql } from "~/server/domains/task/repo/helpers";
 
 import { openTaskBlockingCtes } from "./blocking-sql";
+
+const doneTask = sqlEnumConstant(taskStatusSchema, taskStatusSchema.enum.done);
+const inProgressTask = sqlEnumConstant(
+  taskStatusSchema,
+  taskStatusSchema.enum.in_progress,
+);
+const laterTask = sqlEnumConstant(
+  taskStatusSchema,
+  taskStatusSchema.enum.later,
+);
+const notStartedTask = sqlEnumConstant(
+  taskStatusSchema,
+  taskStatusSchema.enum.not_started,
+);
 
 export async function getTaskSummary(db: Database): Promise<TaskSummaryOut> {
   const today = householdLocalDate();
@@ -35,10 +51,10 @@ export async function getTaskSummary(db: Database): Promise<TaskSummaryOut> {
     SELECT
       COUNT(*)::int AS "totalOpen",
       COUNT(*) FILTER (
-        WHERE bt."id" IS NULL AND t."status" IN ('not_started', 'in_progress')
+        WHERE bt."id" IS NULL AND t."status" IN (${notStartedTask}, ${inProgressTask})
       )::int AS "next",
       COUNT(*) FILTER (
-        WHERE bt."id" IS NULL AND t."status" = 'later'
+        WHERE bt."id" IS NULL AND t."status" = ${laterTask}
       )::int AS "later",
       COUNT(*) FILTER (WHERE t."projectId" IS NULL)::int AS "inbox",
       COUNT(*) FILTER (
@@ -52,7 +68,7 @@ export async function getTaskSummary(db: Database): Promise<TaskSummaryOut> {
     FROM "Task" t
     LEFT JOIN blocked_tasks bt ON bt."id" = t."id"
     WHERE ${notDeleted("t")}
-      AND t."status" <> 'done'
+      AND t."status" <> ${doneTask}
       AND t."parentTaskId" IS NULL
   `);
   const row = result.rows[0];

@@ -6,6 +6,7 @@ import {
   merchantVendorInference,
   purchaseSettlementKinds,
 } from "@cubby/schemas/financial-transaction";
+import { financialTransactionStatus } from "@cubby/schemas/financial-transaction-fields";
 import {
   parseEntityId,
   parseShortcodeFor,
@@ -19,7 +20,13 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
 import { type RepositoryQueryTransaction as DrizzleTransaction } from "~/server/db/repository-access.boundary";
 import { repositoryQueries as unwrapDb } from "~/server/db/repository-access.boundary";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { possibleVendorLabel } from "~/server/entity-kernel/repo/detail-display-labels";
+
+const voidTransaction = sqlEnumConstant(
+  financialTransactionStatus,
+  financialTransactionStatus.enum.void,
+);
 
 /** The statement merchant key; its SQL twin is `btrim(regexp_replace(lower(...)))` below. */
 export const normalizeMerchant = statementMerchantKey;
@@ -80,7 +87,7 @@ function merchantVendorCandidatesSql(keys?: SQL): SQL {
       JOIN "Vendor" v
         ON v.id = p."vendorId" AND ${notDeleted("v")}
       WHERE ${notDeleted("ft")}
-        AND ft.status <> 'void'
+        AND ft.status <> ${voidTransaction}
         AND ft."ledgerTransferId" IS NULL
         AND ft.kind IN (${settlementKinds})
         AND ft.merchant IS NOT NULL

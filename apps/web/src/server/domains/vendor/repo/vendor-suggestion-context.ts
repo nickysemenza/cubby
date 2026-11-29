@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 
+import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { categoryMappingSchema } from "@cubby/schemas/spending-classification";
 import { and, asc, eq, ne, sql } from "drizzle-orm";
@@ -20,8 +21,14 @@ import {
   spendingCategory,
   vendor,
 } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { categoryMappingSql } from "~/server/domains/product-category/repo/category-connections";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+
+const principalLine = sqlEnumConstant(
+  expenseLineKindSchema,
+  expenseLineKindSchema.enum.principal,
+);
 
 /** `Parent > Child` for a SpendingCategory id, or null when it is not live. */
 function spendingCategoryPath(
@@ -234,7 +241,7 @@ export async function loadVendorCategoryEvidence(
     FROM "Expense" e JOIN "Purchase" p ON p.id=e."purchaseId" AND ${notDeleted("p")}
     LEFT JOIN "Product" g ON g.id=e."productId" AND ${notDeleted("g")}
     LEFT JOIN "ProductCategory" pc ON pc.id=g."categoryId" AND ${notDeleted("pc")}
-    WHERE p."vendorId"=ANY(${uuidArrayParam(ids)}) AND ${notDeleted("e")} AND e."lineKind"='principal'
+    WHERE p."vendorId"=ANY(${uuidArrayParam(ids)}) AND ${notDeleted("e")} AND e."lineKind"=${principalLine}
     GROUP BY p."vendorId",pc.id,pc.shortcode,pc.emoji ORDER BY pc.shortcode NULLS LAST`,
     "objects",
   );

@@ -12,10 +12,19 @@ import {
   product,
   productConversionCoverage,
 } from "~/server/db/retained-tables";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { recordChange } from "~/server/generic/changes/repo/change";
 
 const PRODUCT_CONVERSION_COVERAGE_ENGINE_VERSION = "conversion-coverage-v1";
 const productConversionCoverageStatusSchema = z.enum(["ready", "unavailable"]);
+const readyCoverage = sqlEnumConstant(
+  productConversionCoverageStatusSchema,
+  productConversionCoverageStatusSchema.enum.ready,
+);
+const unavailableCoverage = sqlEnumConstant(
+  productConversionCoverageStatusSchema,
+  productConversionCoverageStatusSchema.enum.unavailable,
+);
 
 // USDA is an external input to the shared conversion graph. We do not get an
 // upstream change feed, so a bounded refresh window is the durable invalidation
@@ -66,9 +75,9 @@ export const getProductConversionCoverageFreshness = async (
         sql<Date | null>`max(${productConversionCoverage.computedAt})`.mapWith(
           productConversionCoverage.computedAt,
         ),
-      readyCount: sql<number>`count(*) filter (where ${productConversionCoverage.status} = 'ready' and ${productConversionCoverage.engineVersion} = ${PRODUCT_CONVERSION_COVERAGE_ENGINE_VERSION} and ${productConversionCoverage.computedAt} >= ${freshAfter})::int`,
-      staleCount: sql<number>`count(*) filter (where ${productConversionCoverage.status} is not null and ${productConversionCoverage.status} <> 'unavailable' and (${productConversionCoverage.status} <> 'ready' or ${productConversionCoverage.engineVersion} <> ${PRODUCT_CONVERSION_COVERAGE_ENGINE_VERSION} or ${productConversionCoverage.computedAt} is null or ${productConversionCoverage.computedAt} < ${freshAfter}))::int`,
-      unavailableCount: sql<number>`count(*) filter (where ${productConversionCoverage.status} = 'unavailable')::int`,
+      readyCount: sql<number>`count(*) filter (where ${productConversionCoverage.status} = ${readyCoverage} and ${productConversionCoverage.engineVersion} = ${PRODUCT_CONVERSION_COVERAGE_ENGINE_VERSION} and ${productConversionCoverage.computedAt} >= ${freshAfter})::int`,
+      staleCount: sql<number>`count(*) filter (where ${productConversionCoverage.status} is not null and ${productConversionCoverage.status} <> ${unavailableCoverage} and (${productConversionCoverage.status} <> ${readyCoverage} or ${productConversionCoverage.engineVersion} <> ${PRODUCT_CONVERSION_COVERAGE_ENGINE_VERSION} or ${productConversionCoverage.computedAt} is null or ${productConversionCoverage.computedAt} < ${freshAfter}))::int`,
+      unavailableCount: sql<number>`count(*) filter (where ${productConversionCoverage.status} = ${unavailableCoverage})::int`,
       missingCount: sql<number>`count(*) filter (where ${productConversionCoverage.status} is null)::int`,
     })
     .from(product)

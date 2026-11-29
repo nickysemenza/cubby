@@ -1,6 +1,7 @@
 import type { RelationMutationOut } from "@cubby/schemas/common";
 import type { ActorContext } from "@cubby/schemas/context";
 import type { ImpactItem } from "@cubby/schemas/entity-integrity";
+import { costTypeSchema } from "@cubby/schemas/expense-fields";
 import type { ProductId, ProjectId } from "@cubby/schemas/identifiers";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import {
@@ -12,6 +13,7 @@ import {
   projectResourceOut,
   projectToolSuggestionOut,
   productProjectUsesOut,
+  reusableResourceCategory,
 } from "@cubby/schemas/project";
 import type {
   ProductProjectUsesOut,
@@ -75,6 +77,7 @@ import {
   project,
   task,
 } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
   effectiveExpenseProjectSql,
   effectiveExpenseTradeSql,
@@ -109,6 +112,16 @@ import { foldAssociation } from "~/server/generic/merge/repo/collisions";
 import { maxPlainDate } from "./helpers";
 import { collectDescendantIds, loadProjectDateWindows } from "./subtree";
 
+const toolsCost = sqlEnumConstant(costTypeSchema, costTypeSchema.enum.tools);
+const softwareCategory = sqlEnumConstant(
+  reusableResourceCategory,
+  reusableResourceCategory.enum.software,
+);
+const toolsCategory = sqlEnumConstant(
+  reusableResourceCategory,
+  reusableResourceCategory.enum.tools,
+);
+
 export const EXPENSIVE_TOOL_THRESHOLD = 100;
 export const REUSED_CHEAP_TOOL_PROJECTS = 2;
 export const MAX_TRADE_SUGGESTIONS = 20;
@@ -127,8 +140,8 @@ const TOOL_BUCKET_FEATURES = projectResourceFeatures.filter(
 
 const reusableCategorySql = () =>
   sql<ReusableResourceCategory | null>`CASE
-    WHEN ${categoryFeatureInSql(sql`${product.categoryId}`, TOOL_BUCKET_FEATURES)} THEN 'tools'
-    WHEN ${categoryFeatureSql(sql`${product.categoryId}`, "software")} THEN 'software'
+    WHEN ${categoryFeatureInSql(sql`${product.categoryId}`, TOOL_BUCKET_FEATURES)} THEN ${toolsCategory}
+    WHEN ${categoryFeatureSql(sql`${product.categoryId}`, "software")} THEN ${softwareCategory}
     ELSE NULL
   END`;
 
@@ -186,7 +199,7 @@ export async function loadResourceMetrics(
             Number,
           ),
         grossLifetimeAcquisitionCost:
-          sql<number>`(coalesce(sum(CASE WHEN ${expense.costType} = 'tools' AND ${expense.cost} > 0 THEN ${expense.cost} ELSE 0 END), 0) / 100.0)`.mapWith(
+          sql<number>`(coalesce(sum(CASE WHEN ${expense.costType} = ${toolsCost} AND ${expense.cost} > 0 THEN ${expense.cost} ELSE 0 END), 0) / 100.0)`.mapWith(
             Number,
           ),
       })

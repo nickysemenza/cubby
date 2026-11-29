@@ -1,12 +1,30 @@
-import { PDF_CONTENT_TYPE } from "@cubby/schemas/image";
+import {
+  PDF_CONTENT_TYPE,
+  ImageRenderStatus,
+  ImageStorageStatus,
+} from "@cubby/schemas/image";
 import { and, sql } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { notDeleted, unwrapDb, uuidArrayParam } from "~/server/db/helpers";
 import { image } from "~/server/db/retained-tables";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
 import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
+
+const failedRender = sqlEnumConstant(
+  ImageRenderStatus,
+  ImageRenderStatus.enum.failed,
+);
+const mismatchedStorage = sqlEnumConstant(
+  ImageStorageStatus,
+  ImageStorageStatus.enum.metadata_mismatch,
+);
+const missingStorage = sqlEnumConstant(
+  ImageStorageStatus,
+  ImageStorageStatus.enum.missing,
+);
 
 const IMAGE_QUALITY_RULES_VERSION = 1;
 
@@ -71,10 +89,10 @@ async function loadImageQualityRecords(
       renderStatus: image.renderStatus,
       storageStatus: image.storageStatus,
       assetUnusable: sql<boolean>`(
-        ${image.storageStatus} IN ('missing', 'metadata_mismatch')
+        ${image.storageStatus} IN (${missingStorage}, ${mismatchedStorage})
         OR (
           ${image.contentType} <> ${PDF_CONTENT_TYPE}
-          AND ${image.renderStatus} = 'failed'
+          AND ${image.renderStatus} = ${failedRender}
         )
       )`,
       hasLiveSighting: sql<boolean>`EXISTS (

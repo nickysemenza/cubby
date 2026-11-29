@@ -1,3 +1,4 @@
+import { externalIdKind } from "@cubby/schemas/external-id";
 import { type InventoryPlacement } from "@cubby/shared";
 import { and, sql } from "drizzle-orm";
 
@@ -8,6 +9,7 @@ import { hasTextSql } from "~/server/db/computed/text-whitespace";
 import { notDeleted, unwrapDb, uuidArrayParam } from "~/server/db/helpers";
 import { actualExpenseSql } from "~/server/db/helpers/predicates";
 import { product } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { productHasDisplayableImageSql } from "~/server/domains/image/repo/image-displayability";
 import { orphanedProductCondition } from "~/server/domains/product/repo/orphan-condition";
 import { loadProductPricing } from "~/server/domains/product/repo/pricing";
@@ -15,6 +17,8 @@ import { serviceCategorySql } from "~/server/domains/product/repo/service-catego
 import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
 import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
+
+const asinKind = sqlEnumConstant(externalIdKind, externalIdKind.enum.asin);
 
 type Product = typeof product;
 
@@ -57,7 +61,7 @@ const hasAmazonId = (t: Product) => sql`EXISTS (
   WHERE dq_asin."entityId" = ${t.id}
     AND ${notDeleted("dq_asin")}
     AND dq_asin."source" = ${AMAZON_SOURCE}
-    AND dq_asin."kind" = 'asin'
+    AND dq_asin."kind" = ${asinKind}
 )`;
 
 // Only a line that brought the Product in counts as purchase evidence: an

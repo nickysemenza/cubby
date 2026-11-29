@@ -30,7 +30,10 @@ import type {
   VendorId,
 } from "@cubby/schemas/identifiers";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { preferredImageUrl } from "@cubby/schemas/image-summary";
+import {
+  preferredImageUrl,
+  productImagePurpose,
+} from "@cubby/schemas/image-summary";
 import {
   type PaginationParams,
   type SortParams,
@@ -129,6 +132,7 @@ import {
   productUnitMappings,
   task,
 } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { loadImageAnalysisSummaries } from "~/server/domains/image/repo/image-analysis-summary";
 import { productHasDisplayableImageSql } from "~/server/domains/image/repo/image-displayability";
 import { hydrateImageReadProjection } from "~/server/domains/image/repo/image-read-projection";
@@ -236,6 +240,11 @@ import {
   syncProductUnitMappings,
 } from "./update-helpers";
 import { productWorkFactsSql } from "./work-facts-sql";
+
+const labelPurpose = sqlEnumConstant(
+  productImagePurpose,
+  productImagePurpose.enum.label,
+);
 
 const qb = new QueryBuilder();
 
@@ -1134,7 +1143,7 @@ export const getProductImagesByProductIds = async (
       and(
         inArray(entityAttachment.entityId, uniqueIds),
         notDeleted(entityAttachment),
-        sql`${entityAttachment.purpose} IS DISTINCT FROM 'label'`,
+        sql`${entityAttachment.purpose} IS DISTINCT FROM ${labelPurpose}`,
         notDeleted(image),
       ),
     )

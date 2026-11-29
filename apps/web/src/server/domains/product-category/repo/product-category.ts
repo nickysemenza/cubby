@@ -25,7 +25,7 @@ import {
   productCategoryFeature,
   rawProductCategorySummary,
 } from "@cubby/schemas/product-category-fields";
-import type { categoryMappingSchema } from "@cubby/schemas/spending-classification";
+import { categoryMappingSchema } from "@cubby/schemas/spending-classification";
 import { parseShortcode } from "@cubby/shared";
 import {
   and,
@@ -58,6 +58,7 @@ import { buildPartialUpdateValues } from "~/server/db/helpers";
 import { notDeleted, unwrapDb, withTransaction } from "~/server/db/helpers";
 import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
 import { product, productCategory } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { resolveStockTrackingField } from "~/server/domains/inventory/repo/stock-tracking";
 import { categoryMappingSql } from "~/server/domains/product-category/repo/category-connections";
 import { loadCategoryConnections } from "~/server/domains/product-category/repo/category-connections";
@@ -79,6 +80,11 @@ import { listScaffold } from "~/server/generic/list/repo/list";
 import { type ListReadOptions } from "~/server/generic/list/repo/list-projection";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+
+const unmappedState = sqlEnumConstant(
+  categoryMappingSchema.shape.state,
+  categoryMappingSchema.shape.state.enum.unmapped,
+);
 
 type CategoryRow = typeof productCategory.$inferSelect;
 
@@ -380,7 +386,7 @@ export const productCategoryScaffold = listScaffold(
   {
     readSchema: productCategoryRepositoryReadSchema,
     derived: {
-      needsClassification: sql`(${categoryMapping()}->>'state' = 'unmapped')`,
+      needsClassification: sql`(${categoryMapping()}->>'state' = ${unmappedState})`,
     },
     read: { ...categoryRead },
   },

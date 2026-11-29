@@ -193,7 +193,7 @@ test("raw enum values in Drizzle SQL are rejected", () => {
   );
   assert.deepEqual(
     diagnostics.map((diagnostic) => diagnostic.labels[0]?.span.line),
-    [2],
+    [2, 6],
   );
 });
 

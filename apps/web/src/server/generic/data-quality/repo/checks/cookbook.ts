@@ -1,13 +1,20 @@
+import { imageAssociationRole } from "@cubby/schemas/image-processing";
 import { and, sql } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { notDeleted, unwrapDb, uuidArrayParam } from "~/server/db/helpers";
 import { cookbook } from "~/server/db/retained-tables";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { cookbookSourceRecipeCountSql } from "~/server/domains/cookbook/repo/cookbook-source-count";
 import { displayableImageSql } from "~/server/domains/image/repo/image-displayability";
 import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
 import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
+
+const coverRole = sqlEnumConstant(
+  imageAssociationRole,
+  imageAssociationRole.enum.cover,
+);
 
 const COOKBOOK_QUALITY_RULES_VERSION = 1;
 
@@ -52,7 +59,7 @@ async function loadCookbookQualityRecords(
         JOIN "Image" dq_cookbook_image
           ON dq_cookbook_image."id" = dq_cookbook_attachment."imageId"
         WHERE dq_cookbook_attachment."entityId" = ${cookbookColumn("id")}
-          AND dq_cookbook_attachment."role" = 'cover'
+          AND dq_cookbook_attachment."role" = ${coverRole}
           AND ${notDeleted("dq_cookbook_attachment")}
           AND ${notDeleted("dq_cookbook_image")}
           AND ${displayableImageSql("dq_cookbook_image")}
