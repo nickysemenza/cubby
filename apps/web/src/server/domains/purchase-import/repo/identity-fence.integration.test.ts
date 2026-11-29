@@ -6,6 +6,7 @@ import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { getDb, notDeleted, withTransaction } from "~/server/db/helpers";
 import {
   auditLog,
@@ -503,6 +504,19 @@ describe("member prepare and commit identity fences", () => {
         alpha.id,
       );
       expect((await senderProofVendor(ctx.db, second))?.vendor.id).toBe(betaId);
+      // Existing accepted proof can bootstrap a sender from the current page.
+      await getDb(ctx.db)
+        .update(vendorTable)
+        .set({ orderEmailSenders: [], orderEmailSenderPolicies: {} })
+        .where(eq(vendorTable.id, betaId));
+      const page = await readSenderAttributions(ctx.db, [second]);
+      expect(page).toMatchObject([{ state: "unmapped", evidenceCount: 1 }]);
+      expect(
+        await withTransaction(ctx.db, (tx) =>
+          learnAcceptedSenders(tx, ctx.actor, page),
+        ),
+      ).toEqual({ more: false });
+      expect((await senderProofVendor(ctx.db, second))?.vendor.id).toBe(betaId);
       await importReceipt("contradictory-seller", first, beta.id);
       expect(await senderProofVendor(ctx.db, first)).toBeNull();
       expect((await readSenderAttributions(ctx.db, [first]))[0]).toMatchObject({
@@ -526,6 +540,20 @@ describe("member prepare and commit identity fences", () => {
           ctx.actor,
         ),
       );
+      const conflicted = await readSenderAttributions(ctx.db, [first, second]);
+      expect(conflicted.map(({ state }) => state)).toEqual([
+        "disputed",
+        "excluded",
+      ]);
+      await withDatabaseOperationMetrics(async (metrics) => {
+        expect(await learnAcceptedSenders(ctx.db, ctx.actor, [])).toEqual({
+          more: false,
+        });
+        expect(
+          await learnAcceptedSenders(ctx.db, ctx.actor, conflicted),
+        ).toEqual({ more: false });
+        expect(metrics.queryCount).toBe(0);
+      });
       await withTransaction(ctx.db, (tx) =>
         learnAcceptedSenders(tx, ctx.actor),
       );

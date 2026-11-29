@@ -9,6 +9,7 @@ import { z } from "zod";
 import { broadcastSender, senderAddress } from "~/lib/vendor/domains";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { notDeleted, unwrapDb } from "~/server/db/helpers";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { vendor } from "~/server/db/retained-tables";
 import { readSenderAttributions } from "~/server/domains/purchase-import/repo/sender-attribution-read";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
@@ -199,41 +200,47 @@ export async function learnAcceptedSenders(
   knownAttributions?: Awaited<ReturnType<typeof readSenderAttributions>>,
 ): Promise<{ more: boolean }> {
   const proofs = knownAttributions ?? (await readSenderAttributions(db));
+  const candidates = proofs.flatMap((proof) => {
+    const code = proof.evidence[0]?.vendorId;
+    return proof.state === "unmapped" && code ? [{ proof, code }] : [];
+  });
+  if (!candidates.length) return { more: false };
+
   const client = unwrapDb(db);
   const vendors = await client
     .select({
       id: vendor.id,
       code: vendor.shortcode,
-      senders: vendor.orderEmailSenders,
+      senderCount: sql<number>`cardinality(${vendor.orderEmailSenders})`,
     })
     .from(vendor)
-    .where(notDeleted(vendor));
+    .where(
+      and(
+        notDeleted(vendor),
+        sql`${vendor.shortcode} = ANY(${textArrayParam(candidates.map(({ code }) => code))})`,
+      ),
+    );
   const capacity = new Map(
-    vendors.map((row) => [row.code, 50 - row.senders.length]),
+    vendors.map(({ code, id, senderCount }) => [
+      code,
+      { id, remaining: 50 - senderCount },
+    ]),
   );
-  const eligible = proofs
-    .filter((row) => {
-      const seller = row.evidence[0]?.vendorId;
-      if (
-        row.state !== "unmapped" ||
-        !seller ||
-        (capacity.get(seller) ?? 0) <= 0
-      )
-        return false;
-      capacity.set(seller, (capacity.get(seller) ?? 0) - 1);
-      return true;
+  // Allocate Vendor slots in proof order, then acquire address locks in order.
+  const eligible = candidates
+    .flatMap(({ proof, code }) => {
+      const seller = capacity.get(code);
+      if (!seller || seller.remaining <= 0) return [];
+      seller.remaining--;
+      return [{ proof, vendorId: seller.id }];
     })
-    .sort((a, b) => a.sender.localeCompare(b.sender))
+    .sort((a, b) => a.proof.sender.localeCompare(b.proof.sender))
     .slice(0, LEARN_PAGE);
-  for (const proof of eligible)
+  for (const { proof } of eligible)
     await lockSenderAttributionAddress(db, proof.sender);
   let learned = 0;
-  for (const proof of eligible) {
-    const seller = vendors.find(
-      (row) => row.code === proof.evidence[0]?.vendorId,
-    );
-    if (seller && (await learnFromProof(db, proof, seller.id, actor)))
-      learned++;
+  for (const { proof, vendorId } of eligible) {
+    if (await learnFromProof(db, proof, vendorId, actor)) learned++;
   }
   return { more: learned === LEARN_PAGE };
 }
