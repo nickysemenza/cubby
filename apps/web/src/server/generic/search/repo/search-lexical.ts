@@ -51,6 +51,17 @@ export function indexedSearchArrayMatch(values: SQL, normalized: string): SQL {
 }
 
 /**
+ * Trigram typo matching, for names only. A lone token holding a digit is a
+ * code (tracking number, order or reference), where a near-match is a
+ * different record, so it matches only exactly, by prefix or by full text.
+ */
+export const typoMatch = (normalized: string): SQL =>
+  [...normalized].length >= 3 &&
+  (normalized.includes(" ") || !/\p{N}/u.test(normalized))
+    ? sql`sd."normalizedText" % ${normalized}`
+    : sql`false`;
+
+/**
  * The deliberately uncapped lexical eligibility used by an entity list.
  *
  * Global command search applies a small fuzzy-candidate cap after using this
@@ -78,7 +89,7 @@ export const lexicalEligibility = (
         OR lower(sd.title) LIKE ${`${normalized}%`}
         OR ${textArrayMatchSql({ values: sql`sd.aliases || sd.keywords`, query: normalized, match: "prefix" })}
         OR sd."searchVector" @@ to_tsquery('simple', ${tsQuery})
-        OR (char_length(${normalized}) >= 3 AND sd."normalizedText" % ${normalized})
+        OR ${typoMatch(normalized)}
       )
   )`;
 };

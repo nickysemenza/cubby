@@ -1911,6 +1911,8 @@ the shared name matcher without rewriting stored names; exact SQL keeps the inde
 expression; Brand claims keep their trimmed-stored comparison. Candidate retrieval may add
 punctuation, token, prefix or substring rules but never establishes identity from similarity alone.
 Search eligibility, ranking and match captions share one array-element predicate owner.
+Trigram typo matching applies to queries of three or more characters, except a single token holding
+a digit: an identifier matches exactly, by prefix or by full text, never by similarity.
 
 Command search admits alias and identifier candidates through an indexed case-insensitive prefix
 projection before the shared array matcher, which still decides membership and ranking. Array
