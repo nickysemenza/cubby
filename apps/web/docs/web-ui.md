@@ -76,7 +76,7 @@ A genuinely dense sub-scale padding or margin is marked `/* tight */`; prefer a
 component that encapsulates the density over scattering the marker. `gap-*` is
 for flex and grid siblings; `space-y-*` is for plain block stacks.
 
-Pages compose `Row`, `Stack`, `Grid` and `Section` from `~/ui/layout` when the
+Pages compose `Row`, `Stack`, `Grid` and `Section` from their `~/ui/layout/*` modules when the
 layout repeats or encodes a real decision. Their variants live in
 `src/ui/layout/layouts.ts` and share one named scale read from the design-token
 spacing steps: `tight` 2px, `xs` 4px, `snug` 6px, `sm` 8px, `md` 12px (default

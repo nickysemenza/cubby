@@ -15,8 +15,8 @@ import type { ESTree } from "@oxlint/plugins";
  * `db`), in any domain; `ai/repo/` and `ai/<x>/repo/` rank as `repo`. `repo`
  * never imports `ai/` except those and `ai/policy/`, and never value-imports
  * `http/`: a repo that runs kernel commands takes a db-bound services factory
- * from its caller. `ai/policy/` value-imports
- * only itself and packages, so a repo never reaches model code. A `service`
+ * from its caller. `ai/policy/` imports only itself and packages, types
+ * included, so a repo never reaches model code. A `service`
  * value-imports nothing from `db/` but `db/freshness/` and never imports a
  * schema or `db/helpers`; other platform code and `generic/*` never import a
  * domain's `service` or `operations`.
@@ -152,7 +152,7 @@ export const domainLayersRule = defineRule({
       repoHttp:
         'A repo module may not import "{{source}}": the request layer composes repos. Take a db-bound services factory (`KernelServicesFor`) from the caller instead. See docs/adr/0019-domain-first-server-layout.md.',
       policyImpure:
-        'ai/policy/ may not import "{{source}}": AI policy declarations import only ai/policy/ and packages, types included,, so repos can read them without model code. See docs/adr/0019-domain-first-server-layout.md.',
+        'ai/policy/ may not import "{{source}}": AI policy declarations import only ai/policy/ and packages, types included, so repos can read them without model code. See docs/adr/0019-domain-first-server-layout.md.',
       serviceDb:
         'A service may not import "{{source}}": reach the database through a repo function. See docs/adr/0019-domain-first-server-layout.md.',
       platformUpward:

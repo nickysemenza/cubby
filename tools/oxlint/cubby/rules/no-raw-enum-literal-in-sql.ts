@@ -68,7 +68,9 @@ function sqlValueLiterals(quasis: readonly string[]): string[] {
         jsonObject: jsonObjectFunction.test(previous),
         argument: 0,
       });
-    else if (token === ")") calls.pop();
+    // An `ARRAY[...]` argument's commas are not the object's key/value commas.
+    else if (token === "[") calls.push({ jsonObject: false, argument: 0 });
+    else if (token === ")" || token === "]") calls.pop();
     else if (token === "," && call) call.argument++;
     else if (
       literal !== undefined &&

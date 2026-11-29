@@ -1,11 +1,11 @@
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
-import type {
-  RawExpenseMatchCandidate as ExpenseMatchCandidate,
-  ExpenseMatchOptions,
-  RawExpenseMatchOut as ExpenseMatchOut,
+import {
+  expenseMatchedOn,
+  type RawExpenseMatchCandidate as ExpenseMatchCandidate,
+  type ExpenseMatchOptions,
+  type RawExpenseMatchOut as ExpenseMatchOut,
 } from "@cubby/schemas/project";
 import { sql } from "drizzle-orm";
-import { z } from "zod";
 
 import type { Database } from "~/server/db";
 import { minorToDollarsSql } from "~/server/db/computed/money";
@@ -76,12 +76,14 @@ import {
   loadPurchaseFinancialAggregates,
 } from "~/server/domains/purchase/repo/purchase-financial-aggregates";
 
-const matchBasis = z.enum(["order_id", "amount_date"]);
 const amountDateMatch = sqlEnumConstant(
-  matchBasis,
-  matchBasis.enum.amount_date,
+  expenseMatchedOn,
+  expenseMatchedOn.enum.amount_date,
 );
-const orderIdMatch = sqlEnumConstant(matchBasis, matchBasis.enum.order_id);
+const orderIdMatch = sqlEnumConstant(
+  expenseMatchedOn,
+  expenseMatchedOn.enum.order_id,
+);
 
 /**
  * Raw shape of one candidate row off the wire.

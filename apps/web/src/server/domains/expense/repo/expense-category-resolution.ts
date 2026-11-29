@@ -16,6 +16,7 @@ import type {
   VendorId,
 } from "@cubby/schemas/identifiers";
 import { productCategoryFeature } from "@cubby/schemas/product-category-fields";
+import { purchaseSpendingCategoryOrigin } from "@cubby/schemas/purchase-fields";
 import {
   spendingCategoryMappingMode,
   type SpendingCategoryMappingMode,
@@ -32,7 +33,6 @@ import { requestedRows } from "~/server/db/helpers/requested";
 import { repositoryQueries as unwrapDb } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 
-const purchaseCategoryOrigin = z.enum(["legacy", "source"]);
 const blockedMode = sqlEnumConstant(
   spendingCategoryMappingMode,
   spendingCategoryMappingMode.enum.blocked,
@@ -62,8 +62,8 @@ const inheritMode = sqlEnumConstant(
   spendingCategoryMappingMode.enum.inherit,
 );
 const legacyOrigin = sqlEnumConstant(
-  purchaseCategoryOrigin,
-  purchaseCategoryOrigin.enum.legacy,
+  purchaseSpendingCategoryOrigin,
+  purchaseSpendingCategoryOrigin.enum.legacy,
 );
 const mappedMode = sqlEnumConstant(
   spendingCategoryMappingMode,
@@ -94,8 +94,8 @@ const restaurantProfile = sqlEnumConstant(
   vendorSpendingProfile.enum.restaurant,
 );
 const sourceOrigin = sqlEnumConstant(
-  purchaseCategoryOrigin,
-  purchaseCategoryOrigin.enum.source,
+  purchaseSpendingCategoryOrigin,
+  purchaseSpendingCategoryOrigin.enum.source,
 );
 const spendingCategoryEntity = sqlEnumConstant(
   entitySchema,
