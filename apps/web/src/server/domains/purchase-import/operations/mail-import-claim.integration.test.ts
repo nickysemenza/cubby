@@ -45,6 +45,7 @@ import {
   vendor,
 } from "~/server/db/schema";
 import { updateEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
+import { loadEmailImportOutcomes } from "~/server/domains/email/repo/import-outcome";
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import type { RetainedMail } from "~/server/domains/mail/repo/retained-mail";
 import {
@@ -60,6 +61,7 @@ import {
 import { settleOrderEvidence } from "~/server/domains/purchase-import/repo/settle-order-evidence";
 import { insertOperation } from "~/server/domains/run/repo/run-operation";
 import { updateShipmentWhere } from "~/server/domains/shipment/repo/shipment-mutations";
+import { readWorkQueue } from "~/server/domains/work/service/work-queue-read";
 import { decide } from "~/server/kernel/api";
 import { describeToolError } from "~/server/mcp/tools/tool-error";
 import { activeEmailPurchaseDecision } from "~/server/testing/email-link.fixtures";
@@ -72,7 +74,7 @@ import { recordMailAttempt } from "../repo/mail-attempts";
 import { MAIL_IMPORT_RULE_REVISION } from "../service/mail-import-rule";
 import { preparePurchaseImport } from "./import-orders";
 import { claimMailImportWork } from "./mail-import-claim";
-import { resolveMail } from "./mail-tool";
+import { resolveMail, settleMail } from "./mail-tool";
 import { retainedMailFixture } from "./order-import.fixtures";
 
 const mailboxId = "synthetic-rule-mailbox";
@@ -1182,6 +1184,85 @@ describe("Mail import claim", () => {
       }),
     ).toEqual({ kind: "exhausted" });
   });
+  it("retains and releases standalone evidence holds for the reviewed checksum", async () => {
+    const { party } = await world();
+    const source = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      mailboxId,
+      messageId: "synthetic-old-member-hold",
+      receivedAt: new Date("2020-01-01T00:00:00Z"),
+      checksum: "a".repeat(64),
+    });
+    const row = await emailOf(source);
+    const { owner } = await admit(party, [source]);
+    const disposition = {
+      kind: "unresolved" as const,
+      category: "member_decision" as const,
+      reason: "Confirm whether this reward was a charged purchase.",
+    };
+    const request = {
+      mailboxId,
+      messageId: source.messageId,
+      checksum: source.rawChecksum,
+      disposition,
+    };
+    await decide(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "set",
+        subject: `email:${row.id}`,
+        field: `outcome:${"b".repeat(64)}`,
+        value: disposition,
+        scopes: [{ kind: "emailState", key: row.id }],
+      },
+    ]);
+    await resolveMail(ctx.db, request, ctx.actor);
+    expect(
+      (await loadEmailImportOutcomes(ctx.db, [row])).get(row.id),
+    ).toMatchObject({ outcome: "importing" });
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "failed" })
+      .where(eq(run.id, owner.id));
+    await resolveMail(ctx.db, request, ctx.actor);
+    expect(
+      (await loadEmailImportOutcomes(ctx.db, [row])).get(row.id),
+    ).toMatchObject({
+      outcome: "needs_member",
+      category: disposition.category,
+      reason: disposition.reason,
+    });
+    const memberWork = () =>
+      readWorkQueue(ctx.db, {
+        input: { view: "human", entity: ["email"] },
+        memberPartyId: party.id,
+        memberOnly: true,
+      });
+    expect((await memberWork()).items.map((item) => item.id)).toContain(
+      row.shortcode,
+    );
+    expect((await emailOf(source)).orderMailId).toBe(source.id);
+    expect(await getDb(ctx.db).select().from(purchase)).toHaveLength(0);
+    expect(await getDb(ctx.db).select().from(expense)).toHaveLength(0);
+
+    await settleMail(
+      ctx.db,
+      {
+        mail: source,
+        importRunId: null,
+        status: "unsettled",
+        detail: "The reviewed hold was withdrawn.",
+      },
+      ctx.actor,
+    );
+    expect(
+      (await loadEmailImportOutcomes(ctx.db, [row])).get(row.id),
+    ).toMatchObject({ outcome: "failed", category: null, reason: null });
+    expect((await memberWork()).items.map((item) => item.id)).not.toContain(
+      row.shortcode,
+    );
+  });
+
   it("does not resolve a completed source unresolved on exhaustion", async () => {
     const { party, retain } = await world();
     const source = await retain(

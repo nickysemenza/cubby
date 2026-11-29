@@ -194,17 +194,19 @@ and settles what the evidence allows. When it cannot decide, it calls
 that closes its finding and files a member question on the same record, routed
 to Needs you; the member answers by acting and then dismisses it. For a Mail
 import Email, resolving it unresolved with the `member_decision` or
-`identity_ambiguity` category is the handoff. An agent inside a Run (the in-app
-purchase agent) cannot take member-decision actions. Queue membership never
+`identity_ambiguity` category is the handoff. A standalone resolution retains
+its reason and category for the reviewed Email checksum, and an explicit
+member handoff stays in Needs you regardless of the Email's age. An agent
+inside a Run (the in-app purchase agent) cannot take member-decision actions. Queue membership never
 launches a session.
 
 Email relevance decided by a rule, the decision model or the relevance model is
 final, and an import outcome settles it. Email whose relevance stays uncertain,
 unpublished inputs and a missing original go to an agent, because a correction
 re-reads the original; import and preview gaps wait on Mail import. An Email a
-Mail import left unresolved is its own item, routed by its gap: a Needs you
-Email received within 365 days goes to the member, older mail and every Needs
-research Email go to an agent, and a Waiting Email (a held source or a
+Mail import left unresolved is its own item, routed by its gap. Without an
+explicit standalone handoff, a Needs you Email received within 365 days goes
+to the member, older mail and every Needs research Email go to an agent, and a Waiting Email (a held source or a
 transient failure) is no item because Cubby re-runs it by itself.
 
 Each open Run finding is one item named by its routing kind (reason key

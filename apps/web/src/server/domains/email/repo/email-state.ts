@@ -250,7 +250,8 @@ function outcomeFor(
         ? [{ operation, value: parsed.data.mailOutcome.judgment }]
         : [];
     })[0];
-  const chosenOutcome = choices.get("outcome");
+  const chosenOutcome =
+    choices.get(`outcome:${row.checksum}`) ?? choices.get("outcome");
   const selectedOutcome =
     chosenOutcome?.kind === "set"
       ? mailImportOutcome.safeParse(chosenOutcome.value)
@@ -274,7 +275,7 @@ function outcomeFor(
         ? "importing"
         : linked
           ? "linked"
-          : held
+          : held && !selectedOutcome?.success
             ? "failed"
             : judgment?.kind === "unresolved"
               ? MAIL_IMPORT_GAP_OUTCOME[
