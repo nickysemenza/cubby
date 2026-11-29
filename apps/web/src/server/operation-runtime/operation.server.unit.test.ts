@@ -3,6 +3,7 @@ import { fromAny } from "@total-typescript/shoehorn";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
+import type { OperationIdOfKind } from "~/lib/generated/operation-registry.gen";
 import { createDatabase } from "~/server/db/database-runtime";
 import { createAppError } from "~/server/errors/app-error";
 import { type Principal, systemPrincipal } from "~/server/http/authenticate";
@@ -188,30 +189,67 @@ describe("executeOperation", () => {
     );
   });
 
-  it("makes the whole mutation workflow authoritative", async () => {
-    const run = vi.fn(async () => ({ ok: true }));
+  it.each([
+    "entity.mutate",
+    "imageProcessing.complete",
+    "imageProcessing.pull",
+    "calendar.clearUncertainWrite",
+  ] satisfies OperationIdOfKind<"mutation">[])(
+    "keeps %s authoritative and refreshes calendar state",
+    async (operation) => {
+      const run = vi.fn(async () => ({ ok: true }));
 
-    await executeOperation({
-      operation: "entity.mutate",
-      type: "mutation",
-      input: {},
-      inputSchema: z.object({}),
-      outputSchema: z.object({ ok: z.boolean() }),
-      request: request(),
-      run,
-    });
+      await executeOperation({
+        operation,
+        type: "mutation",
+        input: {},
+        inputSchema: z.object({}),
+        outputSchema: z.object({ ok: z.boolean() }),
+        request: request(),
+        run,
+      });
 
-    expect(run).toHaveBeenCalledWith(
-      expect.objectContaining({ db: database }),
-      {},
-      expect.any(AbortSignal),
-    );
-    expect(markCalendarDirty).toHaveBeenCalledWith(
-      "browser.entity.mutate",
-      expect.any(Headers),
-    );
-    expect(recordDatabaseWrite).toHaveBeenCalledWith("entity.mutate");
-  });
+      expect(run).toHaveBeenCalledWith(
+        expect.objectContaining({ db: database }),
+        {},
+        expect.any(AbortSignal),
+      );
+      expect(markCalendarDirty).toHaveBeenCalledWith(
+        `browser.${operation}`,
+        expect.any(Headers),
+      );
+      expect(recordDatabaseWrite).toHaveBeenCalledWith(operation);
+    },
+  );
+
+  it.each([
+    "imageProcessing.renew",
+    "imageProcessing.release",
+    "devicePush.end",
+  ] satisfies OperationIdOfKind<"mutation">[])(
+    "keeps %s authoritative without rebuilding calendar state",
+    async (operation) => {
+      const run = vi.fn(async () => ({ ok: true }));
+      await expect(
+        executeOperation({
+          operation,
+          type: "mutation",
+          input: {},
+          inputSchema: z.object({}),
+          outputSchema: z.object({ ok: z.boolean() }),
+          request: request(undefined, browserPrincipal({ channel: "native" })),
+          run,
+        }),
+      ).resolves.toMatchObject({ ok: true });
+      expect(run).toHaveBeenCalledWith(
+        expect.objectContaining({ db: database }),
+        {},
+        expect.any(AbortSignal),
+      );
+      expect(recordDatabaseWrite).toHaveBeenCalledWith(operation);
+      expect(markCalendarDirty).not.toHaveBeenCalled();
+    },
+  );
 
   it("records freshness when a mutation handler fails after partial work", async () => {
     await expect(

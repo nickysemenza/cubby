@@ -32,6 +32,7 @@ import {
   calendarFeedOrigin,
   scheduleCalendarFeedDirty,
 } from "~/server/domains/calendar/repo/client";
+import { mutationAffectsCalendarProjection } from "~/server/domains/calendar/repo/mutation-effects";
 import {
   AppError,
   appErrorFromUnknown,
@@ -718,7 +719,10 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
           : options.outputSchema;
         const data = outputSchema.parse(rawOutput);
         throwIfOperationAborted(options.request.signal);
-        if (state.mutationStarted) {
+        if (
+          state.mutationStarted &&
+          mutationAffectsCalendarProjection(definition.id)
+        ) {
           // Inside a delegated transaction the mark waits for the outer
           // commit; marked earlier, the calendar alarm could publish and clear
           // a snapshot that lacks this write.
