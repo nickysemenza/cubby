@@ -4,7 +4,7 @@ import { recordScopeKey } from "@cubby/schemas/kernel/capability";
  * answered`, or to `unknown`. Funding admission comes first; a refusal, or a
  * failure proven to have sent nothing, leaves the ask `queued` with a wait
  * cause, and a definite provider rejection leaves it `queued` with a spent
- * attempt. A batch is marked `sent` in one statement before any request
+ * attempt, or every attempt when it rejects the request's content. A batch is marked `sent` in one statement before any request
  * leaves, under the response cache's in-flight claim for each `inputHash`.
  * The `Answer` is committed before a result is returned or applied. A `sent`
  * ask whose claim lapses with no Answer becomes `unknown`, and an `unknown`
@@ -58,7 +58,11 @@ import { markDirty } from "./dirty";
 import { askEnvelope, inputHashOf, type AskEnvelope } from "./envelope";
 import { enterHouseholdGate } from "./gate";
 import { answerKey } from "./keys";
-import { runProduce } from "./produce-ledger";
+import {
+  rejectsContent,
+  runProduce,
+  storedContentRejection,
+} from "./produce-ledger";
 import { KernelContractError } from "./reads";
 import type { KernelRegistry } from "./registry";
 import { ASK, PASS_WAITER, RECORD_WAITER, RUN_WAITER } from "./vocab";
@@ -84,6 +88,36 @@ export class AskAbandonedError extends Error {
 export class AskExhaustedError extends Error {
   override name = "AskExhaustedError";
 }
+/**
+ * The provider rejected the request's content, such as an unreadable
+ * attachment; the same input meets the same rejection, so it is not sent
+ * again. A caller that can finish without this answer settles without it.
+ */
+export class AskRejectedError extends AskExhaustedError {
+  override name = "AskRejectedError";
+}
+
+/** The provider's message when an Ask's stored last error rejected its content. */
+const rejectedContent = (raw: string | null): string | null => {
+  if (!raw) return null;
+  try {
+    const parsed = z
+      .object({
+        causes: z.array(
+          z.object({
+            name: z.string().optional(),
+            status: z.number().optional(),
+            message: z.string().optional(),
+          }),
+        ),
+      })
+      .safeParse(JSON.parse(raw));
+    return parsed.success ? storedContentRejection(parsed.data.causes) : null;
+  } catch {
+    // SILENT: an unparseable stored error is no proven rejection.
+    return null;
+  }
+};
 
 const IN_FLIGHT_WAIT_MS = 15_000;
 const RENEW_EVERY_MS = 20_000;
@@ -150,6 +184,7 @@ type AskRow = {
   cancelled: boolean;
   availableAt: string;
   waitCause: string | null;
+  lastError: string | null;
 };
 
 export type AskWaiters = {
@@ -186,7 +221,7 @@ async function ensureAsk(
     VALUES (coalesce(${preferredId ?? null}::uuid,gen_random_uuid()),${inputHash}, ${kind.feature}, ${kind.producer}, ${kind.promptVersion},
       ${JSON.stringify(envelope)}::jsonb, ${kind.maxAttempts},${kind.produce ? null : "external"}, ${kind.hosted ?? false}, ${waiters.initialOutcome === "unknown" ? ASK.unknown : ASK.queued})
     ON CONFLICT ("inputHash") DO UPDATE SET "inputHash" = excluded."inputHash"
-    RETURNING id, state, attempts, "maxAttempts", "waitCause", ${isoText(sql`"availableAt"`)} AS "availableAt",
+    RETURNING id, state, attempts, "maxAttempts", "waitCause", "lastError", ${isoText(sql`"availableAt"`)} AS "availableAt",
       (state = ${ASK.sent} AND "claimDeadline" <= now()) AS lapsed,
       "cancelledAt" IS NOT NULL AS cancelled`);
   const row = result.rows[0]!;
@@ -524,7 +559,9 @@ async function publishAnswer(
  * none either: its waiting scopes re-derive and drop it, or ask it again
  * after a backoff when their inputs return to it. A definite provider
  * rejection (a 4xx that proves no billable completion) is queued again as a
- * failed attempt with its error. Anything else, including a malformed
+ * failed attempt with its error; a rejection of the request's content
+ * spends every attempt, since the same input meets it again, and wakes its
+ * waiters to report it. Anything else, including a malformed
  * response, a timeout or a provider error that may have been billed, cannot
  * prove that the provider did no paid work and becomes `unknown`.
  */
@@ -555,13 +592,18 @@ async function settleSent(
           : (rejected ?? unsent),
         ask.wakeVersion,
       );
+      const final = !stale && rejectsContent(rejected);
+      if (final)
+        await q.execute(sql`
+          UPDATE "Ask" SET attempts = GREATEST(attempts, "maxAttempts")
+          WHERE id = ${ask.id}::uuid AND state = ${ASK.queued}`);
       if (
-        stale &&
+        (stale || final) &&
         (
           await markDirty(q, registry, {
             keys: [],
             discovers: await waitingScopes(q, ask.id),
-            reason: "ask-stale-input",
+            reason: stale ? "ask-stale-input" : "ask-rejected",
             routine: false,
           })
         ).count
@@ -774,7 +816,20 @@ async function executeClaimedCalls(
             ? outcome
             : { unsent: null, rejected: null },
         );
-        results[index] = { status: "failed", error };
+        const rejected =
+          outcome.status === "failed" && rejectsContent(outcome.rejected)
+            ? outcome.rejected
+            : null;
+        results[index] = {
+          status: "failed",
+          error:
+            rejected instanceof Error
+              ? new AskRejectedError(
+                  `The ${kind.feature} request is not sent again: ${rejected.message}`,
+                  { cause: error },
+                )
+              : error,
+        };
         return;
       }
       // Store the completed response before attempting database publication. A
@@ -858,9 +913,15 @@ export async function withAsk<I, O>(
       throw inFlight(
         "Another worker is placing this call; no duplicate call was placed.",
       );
+    const rejection =
+      row.attempts >= row.maxAttempts ? rejectedContent(row.lastError) : null;
+    if (rejection)
+      throw new AskRejectedError(
+        `The ${kind.feature} request is not sent again: ${rejection}`,
+      );
     if (row.attempts >= row.maxAttempts)
       throw new AskExhaustedError(
-        `The ${kind.feature} call for ${inputHash} spent its ${row.maxAttempts} attempts.`,
+        `The ${kind.feature} call for ${inputHash} spent its ${row.maxAttempts} attempts.${row.lastError ? ` Last error: ${row.lastError}` : ""}`,
       );
     if (row.waitCause === "funding" && new Date(row.availableAt) > new Date())
       throw new WorkDeferredError(

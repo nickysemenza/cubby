@@ -27,11 +27,17 @@ answered with a classified funding or configuration stop. That Ask returns to
 `queued` with its wait cause and no spent attempt, and a funding reset releases
 it. A producer that finds its input stale also returns the Ask to `queued`
 without spending an attempt and reruns its waiting scopes, which drop it when
-their inputs moved on. A provider's definite rejection (a 4xx other than 408,
-409 and 429, when no request of the call got any other response) returns the
-Ask to `queued` as a failed attempt with its error; the produce ledger owns
-that classification, and timeouts, aborts, 408, 409, 429, 5xx and malformed
-2xx responses stay `unknown`. A sent Ask whose claim lapses is `unknown`
+their inputs moved on. A provider's definite rejection (400, 401, 403, 404,
+405, 413, 415 or 422, from the gateway or the connected ChatGPT plan, when no
+request of the call got any other response) returns the Ask to `queued` as a
+failed attempt with its error. A rejection of the request's content (400, 413,
+415 or 422, such as a password-protected attachment) spends every attempt and
+wakes its waiters; the call and every later one for that input raise a
+rejection carrying the provider's message, and a caller that can finish
+without the answer settles without it (mail relevance keeps the Email
+uncertain with that reason). The produce
+ledger owns that classification; timeouts, aborts, other 4xx, 5xx and
+malformed 2xx responses stay `unknown`. A sent Ask whose claim lapses is `unknown`
 with a lapse error that replaces any earlier attempt's error. Only its in-line host produces a hosted Ask, so a
 hosted Ask left `queued` after a failed try retires its waiters and no longer
 reads as owed work; the same request filed again restores them, and a retry

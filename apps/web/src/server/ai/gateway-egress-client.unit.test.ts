@@ -4,10 +4,13 @@ import type {
 } from "@cubby/shared/ai/gateway-request";
 import { afterEach, expect, it, vi } from "vitest";
 
+import { rejectsContent, runProduce } from "~/server/kernel/produce-ledger";
+
 import { AiWorkDeferredError, withCooperativeAiWork } from "./cooperative-work";
 import {
   coordinatedGatewayRequest,
   GatewayAdmissionWaitError,
+  recordedPlanInference,
 } from "./gateway-egress-client";
 
 afterEach(() => vi.useRealTimers());
@@ -96,4 +99,23 @@ it("reports a typed deferral when the cooldown exceeds the admission deadline", 
       controls,
     ),
   ).rejects.toBeInstanceOf(GatewayAdmissionWaitError);
+});
+
+// A plan's 400 for an unreadable attachment is proven unbilled and final,
+// not an unknown outcome a member must settle.
+it("records a ChatGPT plan's content rejection as a final rejection", async () => {
+  const outcome = await runProduce(async () => {
+    const response = await recordedPlanInference(async (options) => {
+      options.onSelected?.();
+      return Response.json(
+        { error: { message: "The PDF is password protected" } },
+        { status: 400 },
+      );
+    });
+    throw new Error(`HTTP ${response?.status}`);
+  });
+  expect(outcome.status).toBe("failed");
+  expect(outcome.status === "failed" && rejectsContent(outcome.rejected)).toBe(
+    true,
+  );
 });

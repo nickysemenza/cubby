@@ -14,6 +14,7 @@ import {
   type MailboxClassificationDecision,
 } from "@cubby/schemas/mailbox-research";
 
+import { findErrorCause } from "~/lib/error-diagnostics";
 import {
   preparingAiInputs,
   preparingWithoutProviders,
@@ -40,7 +41,7 @@ import {
 } from "~/server/domains/purchase-import/repo/gmail/types";
 import { readEmailMailKeys } from "~/server/domains/purchase-import/repo/mail-rule-evidence";
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/server/domains/purchase-import/repo/mail-source-identity";
-import { AskAbandonedError } from "~/server/kernel/api";
+import { AskAbandonedError, AskRejectedError } from "~/server/kernel/api";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
 
 import {
@@ -237,8 +238,17 @@ async function classifyMessage(
   if (decision.classification !== "uncertain" || !relevance) return decision;
   const settled = await relevance().catch((error: unknown) => {
     if (error instanceof AskAbandonedError) return null;
+    // The provider cannot read this message, such as a password-protected
+    // attachment: it stays uncertain, saying why, and the page moves on.
+    const rejected = findErrorCause(
+      error,
+      (cause): cause is AskRejectedError => cause instanceof AskRejectedError,
+    );
+    if (rejected) return rejected;
     throw error;
   });
+  if (settled instanceof AskRejectedError)
+    return { ...decision, reason: settled.message.slice(0, 600) };
   if (!settled) return decision;
   return {
     classification: settled.classification,
