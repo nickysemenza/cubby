@@ -42,6 +42,8 @@ export type CloudImageDispatchOptions = {
   describe?: Parameters<typeof completeCloudImageDescription>[2];
   /** Reclaim only this lapsed attempt (a lease recovery). */
   attemptId?: string;
+  /** A Pass may dispatch only the Ask generation it owns. */
+  expectedAskId?: string;
   /** Runs once the row's lease is held, before any provider work. */
   onClaimed?: (claim: {
     id: ImageJobId;
@@ -87,6 +89,7 @@ export async function dispatchImageProcessingWakeup(
     jobId,
     kinds: ["identify_image", "describe_image"],
     leaseMs: CLOUD_IMAGE_LEASE_MS,
+    expectedAskId: options.expectedAskId,
     ...(options.attemptId && { attemptId: options.attemptId }),
   });
   if (!claimed) return "skipped";

@@ -1,13 +1,14 @@
 import { type ImageJobId, parseEntityId } from "@cubby/schemas/identifiers";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { TEST_ACTOR, withTestDb } from "tooling/test-setup";
 import { describe, expect, it, vi } from "vitest";
 
 import { AiBudgetExhaustedError } from "~/server/ai/budget";
 import * as storage from "~/server/clients/s3";
 import { getDb } from "~/server/db/helpers";
+import { ask, kernelPass } from "~/server/db/kernel-schema";
 import {
   aiAnalysis,
   image,
@@ -42,6 +43,7 @@ import {
   retainImageAnalysisInput,
 } from "~/server/generic/activity/repo/activity-input";
 
+import { cloudAskPassState } from "./image-asks";
 import {
   claimImageProcessingJob,
   completeImageProcessingJob,
@@ -53,6 +55,7 @@ import {
   assignImageProcessingExecutor,
   createImageProcessingSubmission,
   findImageProcessingDeviceAssignment,
+  wakeFundingWaitingImageJobs,
 } from "./image-processing-history";
 
 describe("image execution history conservation", () => {
@@ -647,6 +650,126 @@ describe("image execution history conservation", () => {
       state: "pending",
       lastError: "Synthetic AI budget reached",
     });
+    if (!saved?.askId) throw new Error("Missing funding Ask");
+    expect(await cloudAskPassState(ctx.db, jobId, saved.askId)).toEqual({
+      kind: "waiting",
+      until: new Date(resumeAt),
+    });
+    const q = getDb(ctx.db);
+    const passKey = and(
+      eq(kernelPass.name, "image.cloud"),
+      eq(kernelPass.key, saved.askId),
+    );
+    const token = crypto.randomUUID();
+    await q
+      .update(kernelPass)
+      .set({
+        claimToken: token,
+        claimDeadline: new Date(resumeAt),
+        availableAt: new Date(resumeAt),
+        wakeVersion: 7,
+      })
+      .where(passKey);
+    const askKey = eq(ask.id, saved.askId);
+    const sentDeadline = new Date(Date.now() + 16 * 60_000);
+    await q
+      .update(ask)
+      .set({ state: "sent", claimDeadline: sentDeadline })
+      .where(askKey);
+    expect(await cloudAskPassState(ctx.db, jobId, saved.askId)).toEqual({
+      kind: "waiting",
+      until: sentDeadline,
+    });
+    expect(await wakeFundingWaitingImageJobs(ctx.db)).toBe(0);
+    await q.update(ask).set({ state: "unknown" }).where(askKey);
+    expect(await wakeFundingWaitingImageJobs(ctx.db)).toBe(0);
+    await q
+      .update(ask)
+      .set({ state: "queued", claimDeadline: null })
+      .where(askKey);
+
+    expect(await wakeFundingWaitingImageJobs(ctx.db)).toBe(1);
+    expect(await cloudAskPassState(ctx.db, jobId, saved.askId)).toEqual({
+      kind: "due",
+    });
+    const [pass] = await q.select().from(kernelPass).where(passKey);
+    expect(pass).toMatchObject({ claimToken: token, wakeVersion: 8 });
+    expect(pass?.availableAt.getTime()).toBeLessThanOrEqual(Date.now());
+  });
+
+  it("preserves the retry deadline and fences a late cloud Pass to its original Ask", async () => {
+    const { jobId } = await setup();
+    const lease = await claim(jobId);
+    const result = {
+      jobId,
+      attemptId: lease.attemptId,
+      completedAt: new Date().toISOString(),
+      outcome: {
+        kind: "describe_image" as const,
+        status: "failed" as const,
+        retryable: true,
+        reason: "Synthetic retryable failure",
+      },
+    };
+    expect((await completeImageProcessingJob(ctx.db, { result })).adopted).toBe(
+      true,
+    );
+    const q = getDb(ctx.db);
+    const [retry] = await q
+      .select()
+      .from(imageProcessingJob)
+      .where(eq(imageProcessingJob.id, jobId));
+    if (!retry?.askId) throw new Error("Missing retry Ask");
+    expect(retry.askId).not.toBe(jobId);
+    const [pass] = await q
+      .select()
+      .from(kernelPass)
+      .where(
+        and(
+          eq(kernelPass.name, "image.cloud"),
+          eq(kernelPass.key, retry.askId),
+        ),
+      );
+    expect(pass?.availableAt).toEqual(retry.runAt);
+    expect(await cloudAskPassState(ctx.db, jobId, retry.askId)).toEqual({
+      kind: "waiting",
+      until: retry.runAt,
+    });
+
+    // Model a retained failure where settlement committed before the retry link.
+    await q
+      .update(imageProcessingJob)
+      .set({ askId: jobId })
+      .where(eq(imageProcessingJob.id, jobId));
+    expect((await completeImageProcessingJob(ctx.db, { result })).adopted).toBe(
+      false,
+    );
+    const [recovered] = await q
+      .select({ askId: imageProcessingJob.askId })
+      .from(imageProcessingJob)
+      .where(eq(imageProcessingJob.id, jobId));
+    expect(recovered?.askId).toBe(retry.askId);
+
+    await q
+      .update(imageProcessingJob)
+      .set({ runAt: new Date(0) })
+      .where(eq(imageProcessingJob.id, jobId));
+    await q
+      .update(ask)
+      .set({ availableAt: new Date(0) })
+      .where(eq(ask.id, retry.askId));
+    expect(
+      await claimImageProcessingJob(ctx.db, {
+        jobId,
+        expectedAskId: jobId,
+        kinds: ["describe_image"],
+        leaseMs: 60_000,
+      }),
+    ).toBeNull();
+    await claim(jobId);
+    expect((await completeImageProcessingJob(ctx.db, { result })).adopted).toBe(
+      false,
+    );
   });
 
   it("does not retry skips or work for an obsolete source", async () => {

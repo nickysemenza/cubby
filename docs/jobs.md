@@ -175,6 +175,15 @@ refreshes on open or demand and derives its observation age and countdown locall
 
 The derived snapshot Pass walks views and typed snapshots in one scheduled bulk cycle. Reads use the last published page while the next snapshot waits for a work window. The cursor lives in Pass; current snapshot state is the derived progress read.
 
+Cloud image Passes claim only their linked Ask generation. Ask settlement wakes
+the Pass and creates any retry generation in the same transaction. Pending
+attempts wait for the later of the image job and Ask deadlines. Sent paid
+attempts wait for the lease deadline without being reclaimed by a cloud Pass.
+Rendition arrival and funding reset can advance eligible queued attempts
+before their deadlines. A due dispatch that loses its claim race rechecks in
+one minute. Unknown outcomes recheck hourly for terminal changes without a
+settlement wake.
+
 Retention repairs incomplete image execution and prunes completed Passes after eight days and cancelled Passes after fourteen. It pages through image events older than 30 days in timestamp and ID order. Each page rechecks eligibility under the publication fence and commits the deletion with the cursor. The cursor advances past protected events and wraps at the cutoff, then waits an hour. Unfinished work, Answers, the latest receipt for each image attempt, bound evidence, source evidence, decisions, Run and RunStep stay. Calendar invalidation keeps its post-commit Durable Object fast path; only a failed mark starts the origin-keyed fallback Pass.
 
 See [background derived data](entities.md#background-derived-data) for snapshot families and [database capacity](infrastructure.md#postgresql-and-hyperdrive) for connection limits.

@@ -17,16 +17,24 @@ const cloudImagePass = definePass({
     const { parseEntityId } = await import("@cubby/schemas/identifiers");
     const { cloudAskPassState } =
       await import("~/server/domains/image-processing/repo/image-asks");
-    if ((await cloudAskPassState(db, askId))?.done)
-      return { cursor, done: true };
+    const before = await cloudAskPassState(db, jobId, askId);
+    if (before?.kind === "done") return { cursor, done: true };
+    if (before?.kind === "waiting")
+      return { cursor, done: false, availableAt: before.until };
     await (
       await import("~/server/domains/image-processing/service/dispatch")
-    ).dispatchImageProcessingWakeup(db, parseEntityId("imageJob", jobId));
-    const state = await cloudAskPassState(db, askId);
+    ).dispatchImageProcessingWakeup(db, parseEntityId("imageJob", jobId), {
+      expectedAskId: askId,
+    });
+    const after = await cloudAskPassState(db, jobId, askId);
+    if (!after || after.kind === "done") return { cursor, done: true };
     return {
       cursor,
-      done: state?.done ?? true,
-      availableAt: new Date(Date.now() + (state?.unknown ? 3600000 : 60000)),
+      done: false,
+      // A due claim can lose a row-lock race. Bound the retry without
+      // turning an ordinary durable wait into another minute-by-minute poll.
+      availableAt:
+        after.kind === "waiting" ? after.until : new Date(Date.now() + 60_000),
     };
   },
 });

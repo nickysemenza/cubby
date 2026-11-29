@@ -5,7 +5,8 @@ import {
 } from "@cubby/schemas/execution";
 import type { ImageId, ImageJobId, DeviceId } from "@cubby/schemas/identifiers";
 import { imageProcessingJobState } from "@cubby/schemas/image-processing";
-import { and, count, eq, inArray, or, sql } from "drizzle-orm";
+import { askState } from "@cubby/schemas/kernel/machinery";
+import { and, count, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -18,7 +19,10 @@ import {
   withTransactionOn,
   isTransaction,
 } from "~/server/db/helpers";
-import { textArrayParam } from "~/server/db/helpers/array-param";
+import {
+  textArrayParam,
+  columnArrayParam,
+} from "~/server/db/helpers/array-param";
 import {
   imageProcessingJob,
   imageProcessingSubmission,
@@ -29,6 +33,7 @@ import { getDeviceParticipation } from "~/server/domains/device/repo/device-part
 import { appendExecutionReceipt } from "~/server/domains/image-processing/repo/execution-receipt-write";
 import { imageExecutionReceipts } from "~/server/domains/image-processing/repo/execution-receipts";
 
+import { bringCloudImagePassesForward } from "./image-asks";
 import { ringDeviceWorkAt } from "./image-processing-ring";
 
 export async function recordImageProcessingEvent(
@@ -453,10 +458,44 @@ export async function countFundingWaitingImageJobs(db: Database) {
 }
 
 export async function wakeFundingWaitingImageJobs(db: Database) {
-  const woken = await getDb(db)
-    .update(imageProcessingJob)
-    .set({ runAt: sql`now()` })
-    .where(fundingWaitingImageJobs())
-    .returning({ id: imageProcessingJob.id });
-  return woken.length;
+  return withTransaction(db, async (tx) => {
+    const queued = sql`state = ${askState.enum.queued} AND "claimToken" IS NULL AND "cancelledAt" IS NULL`;
+    const woken = await tx
+      .update(imageProcessingJob)
+      .set({ runAt: sql`now()` })
+      .where(
+        and(
+          fundingWaitingImageJobs(),
+          or(
+            eq(imageProcessingJob.lane, "device"),
+            and(
+              isNull(imageProcessingJob.leaseUntil),
+              or(
+                isNull(imageProcessingJob.askId),
+                sql`EXISTS (SELECT 1 FROM "Ask" WHERE id = ${imageProcessingJob.askId} AND ${queued})`,
+              ),
+            ),
+          ),
+        ),
+      )
+      .returning({
+        askId: imageProcessingJob.askId,
+        lane: imageProcessingJob.lane,
+      });
+    const cloudIds = woken.flatMap(({ askId, lane }) =>
+      lane === "cloud" && askId ? [askId] : [],
+    );
+    if (cloudIds.length) {
+      const { rows } = await tx.execute<{ id: string }>(sql`
+        UPDATE "Ask" SET "availableAt" = least("availableAt", now()), "waitCause" = NULL
+        WHERE id = ANY(${columnArrayParam(cloudIds)}) AND ${queued}
+        RETURNING id`);
+      await bringCloudImagePassesForward(
+        databaseForTransaction(tx),
+        rows.map(({ id }) => id),
+        true,
+      );
+    }
+    return woken.length;
+  });
 }

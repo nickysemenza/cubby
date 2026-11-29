@@ -28,7 +28,6 @@ import type {
   ImageProcessingTerminalResult as ImageProcessingResult,
 } from "@cubby/schemas/image-processing";
 import type { ImageRepresentations } from "@cubby/schemas/image-summary";
-import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import { runStatus, VISIBLE_RUN_PURPOSES } from "@cubby/schemas/run-fields";
 import {
   and,
@@ -67,7 +66,6 @@ import {
   withTransactionDatabase,
   databaseForTransaction,
 } from "~/server/db/helpers";
-import { textArrayParam } from "~/server/db/helpers/array-param";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { requestedRows } from "~/server/db/helpers/requested";
@@ -103,7 +101,7 @@ import { enterHouseholdGate } from "~/server/kernel/gate";
 import { wakeAfterCommit } from "~/server/kernel/wake";
 import { WorkSupersededError } from "~/server/kernel/work-errors";
 
-import { queueImageAsk } from "./image-asks";
+import { bringCloudImagePassesForward, queueImageAsk } from "./image-asks";
 import {
   imageJobClaimable,
   imageJobDisplayStateSql,
@@ -486,7 +484,7 @@ export async function createTransparentDerivativeAndJob(
  */
 export async function retireObsoleteImageProcessingJobs(
   db: Database,
-  input: { jobId: ImageJobId } | { limit: number },
+  input: { jobId: ImageJobId; expectedAskId?: string } | { limit: number },
 ): Promise<number> {
   const dbc = getDb(db);
   const scoped = "jobId" in input;
@@ -497,6 +495,9 @@ export async function retireObsoleteImageProcessingJobs(
           eq(imageProcessingJob.id, input.jobId),
           eq(imageProcessingJob.askId, input.jobId),
         )
+      : undefined,
+    scoped && input.expectedAskId
+      ? eq(imageProcessingJob.askId, input.expectedAskId)
       : undefined,
     // includes-deleted: retire work whose source image was removed.
     sql`EXISTS (SELECT 1 FROM ${image} WHERE ${image.id}=${imageProcessingJob.imageId} AND (${obsoleteImageProcessingSource()} OR NOT ${currentImageProcessingProcessor()}))`,
@@ -646,6 +647,7 @@ export async function claimImageProcessingJob(
     leaseMs: number;
     /** The cloud drain claims the one row it selected. */
     jobId?: ImageJobId;
+    expectedAskId?: string;
     /**
      * A lease recovery reclaims only this lapsed attempt: once any executor
      * reclaimed or settled the row, its attempt changed and nothing is claimed.
@@ -669,6 +671,7 @@ export async function claimImageProcessingJob(
       if (input.jobId)
         await retireObsoleteImageProcessingJobs(databaseForTransaction(tx), {
           jobId: input.jobId,
+          expectedAskId: input.expectedAskId,
         });
       // An active Run's work leads a device pull. A retry prefers a different
       // device than the one its last attempt ran on; a lone device still takes
@@ -713,6 +716,9 @@ export async function claimImageProcessingJob(
           )
           .where(
             and(
+              input.expectedAskId
+                ? eq(imageProcessingJob.askId, input.expectedAskId)
+                : undefined,
               input.jobId
                 ? or(
                     eq(imageProcessingJob.id, input.jobId),
@@ -1401,15 +1407,7 @@ export async function bringImageProcessingForward(
     await wakeAfterCommit(tx);
     const { bringExternalAsksForward } = await import("~/server/kernel/api");
     await bringExternalAsksForward(tx, keys);
-    // A held Pass's funding marker may predate its claim; its publication
-    // re-pauses it if funding is still short.
-    await getDb(tx).execute(sql`
-      UPDATE "Pass" SET "availableAt" = least("availableAt", now()), "waitCause" = NULL,
-        "wakeVersion" = "wakeVersion" + 1, "updatedAt" = now()
-      WHERE name = ${"image.cloud"} AND key = ANY(${textArrayParam(keys)})
-        AND "doneAt" IS NULL AND "cancelledAt" IS NULL
-        AND ("claimToken" IS NOT NULL OR ("availableAt" > now()
-          AND "waitCause" IS DISTINCT FROM ${kernelWaitCause.enum.funding}))`);
+    await bringCloudImagePassesForward(tx, keys);
   });
 }
 
@@ -2355,113 +2353,120 @@ export async function completeImageProcessingJob(
   db: Database,
   reported: CompletionInput,
 ): Promise<{ adopted: boolean; orphanKey: string | null }> {
-  const q = getDb(db);
-  const rows = await q.execute<{
-    executor: string;
-    feature: string;
-    receiptId: string;
-    inputHash: string;
-    sourceImageId: string;
-  }>(
-    sql`SELECT executor,feature,"inputHash",input->${"input"}->>${"imageId"} AS "sourceImageId",input->${"input"}->>${"receiptId"} AS "receiptId" FROM "Ask" WHERE id=${reported.result.jobId}::uuid`,
-  );
-  const row = rows.rows[0];
-  if (!row?.executor) return { adopted: false, orphanKey: null };
-  const {
-    deviceImageAsk,
-    cloudImageAsk,
-    imageExecutionEvidence,
-    imageObservationEvidence,
-  } = await import("~/server/domains/image-processing/module");
-  const { settleExternalAsk } = await import("~/server/kernel/api");
-  const { productionKernel } = await import("~/server/kernel/kernel");
-  const { evidenceRow } = await import("~/server/kernel/api");
-  const usage = await q.execute<{
-    cost: number | null;
-    standard: number | null;
-  }>(
-    sql`SELECT round(coalesce(sum("chargedCost"),0)::numeric*1000000)::bigint AS cost,round(coalesce(sum("standardCost"),0)::numeric*1000000)::bigint AS standard FROM "AiUsage" WHERE "jobId"=${reported.result.attemptId} AND "jobKind"='image_processing_attempt'`,
-  );
-  const model = z.string().safeParse(reported.runtime?.model);
-  const settled = await settleExternalAsk(
-    db,
-    (await productionKernel()).registry,
-    row.feature === deviceImageAsk.feature ? deviceImageAsk : cloudImageAsk,
-    {
-      id: reported.result.jobId,
-      token: reported.result.attemptId,
-      executor: row.executor,
-    },
-    {
-      output: reported.result,
-      costMicros: Number(usage.rows[0]?.cost ?? 0),
-      raw: JSON.stringify({
-        standardCostMicros: Number(usage.rows[0]?.standard ?? 0),
-      }),
-      model: model.success ? model.data : null,
-    },
-    {
-      validate: async (tx, input) => {
-        const current = await getDb(tx).execute<{ id: string }>(
-          sql`SELECT j.id FROM "ImageProcessingJob" j JOIN "Image" i ON i.id=j."imageId" WHERE j.id=${row.receiptId}::uuid AND i.sha256=${input.sourceContentHash} AND j."sourceContentHash"=i.sha256 AND i.status=${ImageStatus.enum.UPLOADED} AND j."processorRevision"=${input.processorRevision} AND j.state=${"pending"} AND j."attemptId"=${reported.result.attemptId}::uuid AND j."leaseUntil" IS NOT NULL AND ${notDeleted("i")} FOR UPDATE OF j,i`,
-        );
-        return current.rows.length > 0;
+  return withTransactionDatabase(db, async (tx) => {
+    const q = getDb(tx);
+    const rows = await q.execute<{
+      executor: string;
+      feature: string;
+      receiptId: string;
+      inputHash: string;
+      sourceImageId: string;
+    }>(
+      sql`SELECT executor,feature,"inputHash",input->${"input"}->>${"imageId"} AS "sourceImageId",input->${"input"}->>${"receiptId"} AS "receiptId" FROM "Ask" WHERE id=${reported.result.jobId}::uuid`,
+    );
+    const row = rows.rows[0];
+    if (!row?.executor) return { adopted: false, orphanKey: null };
+    const {
+      deviceImageAsk,
+      cloudImageAsk,
+      imageExecutionEvidence,
+      imageObservationEvidence,
+    } = await import("~/server/domains/image-processing/module");
+    const { settleExternalAsk } = await import("~/server/kernel/api");
+    const { productionKernel } = await import("~/server/kernel/kernel");
+    const { evidenceRow } = await import("~/server/kernel/api");
+    const usage = await q.execute<{
+      cost: number | null;
+      standard: number | null;
+    }>(
+      sql`SELECT round(coalesce(sum("chargedCost"),0)::numeric*1000000)::bigint AS cost,round(coalesce(sum("standardCost"),0)::numeric*1000000)::bigint AS standard FROM "AiUsage" WHERE "jobId"=${reported.result.attemptId} AND "jobKind"='image_processing_attempt'`,
+    );
+    const model = z.string().safeParse(reported.runtime?.model);
+    const settled = await settleExternalAsk(
+      tx,
+      (await productionKernel()).registry,
+      row.feature === deviceImageAsk.feature ? deviceImageAsk : cloudImageAsk,
+      {
+        id: reported.result.jobId,
+        token: reported.result.attemptId,
+        executor: row.executor,
       },
-      evidence: async (tx, output) => {
-        const applied = await applyImageCompletion(tx, {
-          ...reported,
-          result: {
-            ...reported.result,
-            jobId: parseEntityId("imageJob", row.receiptId),
-          },
-        });
-        if (!applied.adopted) throw new WorkSupersededError();
-        return [
-          evidenceRow(imageObservationEvidence, {
-            entityKind: "image",
-            entityId: row.sourceImageId,
-            inputHash: row.inputHash,
-            kind: "processed-image",
-            value: output,
-          }),
-          evidenceRow(imageExecutionEvidence, {
-            jobId: parseEntityId("imageJob", row.receiptId),
-            eventKey: `${output.attemptId}:answer`,
-            event: "image.answer",
-            details: output,
-          }),
-        ];
+      {
+        output: reported.result,
+        costMicros: Number(usage.rows[0]?.cost ?? 0),
+        raw: JSON.stringify({
+          standardCostMicros: Number(usage.rows[0]?.standard ?? 0),
+        }),
+        model: model.success ? model.data : null,
       },
-    },
-  );
-  if (settled.status === "refused")
-    await recordImageProcessingEvent(db, {
-      jobId: parseEntityId("imageJob", row.receiptId),
-      eventKey: `${reported.result.attemptId}:rejected`,
-      event: "completion.rejected",
-      level: reported.result.outcome.status === "failed" ? "error" : "debug",
-      details: {
-        reason: "Claim or source revision no longer current",
-        result: reported.result.outcome,
+      {
+        validate: async (tx, input) => {
+          const current = await getDb(tx).execute<{ id: string }>(
+            sql`SELECT j.id FROM "ImageProcessingJob" j JOIN "Image" i ON i.id=j."imageId" WHERE j.id=${row.receiptId}::uuid AND i.sha256=${input.sourceContentHash} AND j."sourceContentHash"=i.sha256 AND i.status=${ImageStatus.enum.UPLOADED} AND j."processorRevision"=${input.processorRevision} AND j.state=${"pending"} AND j."attemptId"=${reported.result.attemptId}::uuid AND j."leaseUntil" IS NOT NULL AND ${notDeleted("i")} FOR UPDATE OF j,i`,
+          );
+          return current.rows.length > 0;
+        },
+        evidence: async (tx, output) => {
+          const applied = await applyImageCompletion(tx, {
+            ...reported,
+            result: {
+              ...reported.result,
+              jobId: parseEntityId("imageJob", row.receiptId),
+            },
+          });
+          if (!applied.adopted) throw new WorkSupersededError();
+          return [
+            evidenceRow(imageObservationEvidence, {
+              entityKind: "image",
+              entityId: row.sourceImageId,
+              inputHash: row.inputHash,
+              kind: "processed-image",
+              value: output,
+            }),
+            evidenceRow(imageExecutionEvidence, {
+              jobId: parseEntityId("imageJob", row.receiptId),
+              eventKey: `${output.attemptId}:answer`,
+              event: "image.answer",
+              details: output,
+            }),
+          ];
+        },
       },
-    });
-  if (settled.status === "settled") {
-    const [job] = await q
-      .select()
-      .from(imageProcessingJob)
-      .where(
-        eq(imageProcessingJob.id, parseEntityId("imageJob", row.receiptId)),
-      );
+    );
+    if (settled.status === "refused")
+      await recordImageProcessingEvent(tx, {
+        jobId: parseEntityId("imageJob", row.receiptId),
+        eventKey: `${reported.result.attemptId}:rejected`,
+        event: "completion.rejected",
+        level: reported.result.outcome.status === "failed" ? "error" : "debug",
+        details: {
+          reason: "Claim or source revision no longer current",
+          result: reported.result.outcome,
+        },
+      });
     if (
-      job?.state === "pending" &&
-      reported.result.outcome.status === "failed"
+      settled.status !== "refused" &&
+      settled.output.outcome.status === "failed"
     ) {
-      await q
-        .update(imageProcessingJob)
-        .set({ askId: null })
-        .where(eq(imageProcessingJob.id, job.id));
-      await queueImageAsk(db, { ...job, askId: null });
+      // A replay may be the first call to reach a retry left between settlement
+      // and successor creation. Never clear the Ask of a newer attempt.
+      const [job] = await q
+        .select()
+        .from(imageProcessingJob)
+        .where(
+          and(
+            eq(imageProcessingJob.id, parseEntityId("imageJob", row.receiptId)),
+            eq(imageProcessingJob.state, "pending"),
+            eq(imageProcessingJob.attemptId, settled.output.attemptId),
+            or(
+              eq(imageProcessingJob.askId, reported.result.jobId),
+              isNull(imageProcessingJob.askId),
+            ),
+          ),
+        )
+        .for("update");
+      if (job) await queueImageAsk(tx, { ...job, askId: null });
     }
-  }
-  return { adopted: settled.status === "settled", orphanKey: null };
+    return { adopted: settled.status === "settled", orphanKey: null };
+  });
 }
