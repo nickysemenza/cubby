@@ -14,6 +14,7 @@ import {
   StaticTable,
   type StaticTableColumn,
 } from "~/ui/data-table/static-table";
+import { CellBar } from "~/ui/data-table/visuals/cell-visual";
 import { EmptyState } from "~/ui/feedback/empty-state";
 import { showErrorToast } from "~/ui/feedback/error-details";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
@@ -366,9 +367,13 @@ function StuckLine({
               {" · "}
               {digest}
             </span>
+            {/* A no-break space keeps the count on the digest's last line. */}
+            {"\u00a0"}
+            <span className="font-mono text-xs font-normal whitespace-nowrap text-muted-foreground tabular-nums">
+              {formatCount(line.stuck)}
+            </span>
           </>
         }
-        meta={formatCount(line.stuck)}
       >
         <Stack gap="sm" className="pb-1">
           {line.failures.length < line.stuck ? (
@@ -433,7 +438,9 @@ function StuckWork({ read, now }: { read: DiagnosticsRead; now: number }) {
 
 const NUMBER_CELL = "text-right font-mono tabular-nums";
 
-const QUEUE_COLUMNS: readonly StaticTableColumn<DiagnosticsGroup>[] = [
+const queueColumns = (
+  mostWaiting: number,
+): readonly StaticTableColumn<DiagnosticsGroup>[] => [
   {
     id: "kind",
     header: "Work",
@@ -450,8 +457,17 @@ const QUEUE_COLUMNS: readonly StaticTableColumn<DiagnosticsGroup>[] = [
     id: "waiting",
     header: "Waiting",
     headClassName: "text-right",
-    cellClassName: NUMBER_CELL,
-    cell: (group) => formatCount(group.waiting),
+    // Room for the bar to compare kinds.
+    cellClassName: `${NUMBER_CELL} md:min-w-28 [--table-row-height:var(--table-cell-leading)]`,
+    cell: (group) => (
+      <CellBar
+        value={group.waiting}
+        maximum={mostWaiting}
+        label="Bar compares waiting work across kinds"
+      >
+        {formatCount(group.waiting)}
+      </CellBar>
+    ),
   },
   {
     id: "due",
@@ -492,7 +508,7 @@ function QueueByKind({ read }: { read: DiagnosticsRead }) {
       ) : (
         <StaticTable
           rows={rows}
-          columns={QUEUE_COLUMNS}
+          columns={queueColumns(Math.max(...rows.map((row) => row.waiting)))}
           rowKey={(group) => `${group.type}:${group.kind}`}
           className="table-auto md:w-auto"
           headClassName="whitespace-nowrap"

@@ -612,11 +612,23 @@ function WorkQueue({
   );
   const columnVisibility = useMemo(() => {
     if (!fixed || !drillRows) return undefined;
-    const owners = new Set(drillRows.map((row) => ownerLabel(row)));
+    // A column empty on every loaded row, or the same across several, says
+    // nothing in a drill; the reason heading already names what rows share.
+    const constant = (
+      value: (row: QueueTableRow) => string | number | null | undefined,
+    ) => {
+      const values = new Set(
+        drillRows.map((row) => JSON.stringify(value(row) ?? null)),
+      );
+      return values.size <= 1 && (drillRows.length > 1 || values.has("null"));
+    };
     return {
       ...HIDDEN_COLUMNS,
       ...Object.fromEntries([...fixed].map((id) => [id, false])),
-      ...(owners.size === 1 ? { owner: false } : {}),
+      ...(constant(ownerLabel) ? { owner: false } : {}),
+      ...(constant((row) => row.entity) ? { entity: false } : {}),
+      ...(constant((row) => row.executor) ? { executor: false } : {}),
+      ...(constant((row) => row.amount) ? { amount: false } : {}),
     };
   }, [fixed, drillRows]);
   const selection = useBulkActions({ config: COPY_ACTIONS });

@@ -160,6 +160,7 @@ export function WorkQueueSummary({
       title: row.label,
       icon: TrayIcon,
       count: row.count,
+      share: row.count / (total || 1),
       digest: [
         `${formatPercent(row.count / (total || 1))} of work`,
         since ? `oldest ${formatCalendarDay(since, "dateShort")}` : null,

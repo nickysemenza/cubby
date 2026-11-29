@@ -39,17 +39,10 @@ function HistoryPage() {
     <Page variant="list" title="History" layout="full" bodyGutter="standard">
       <Stack gap="lg">
         <Section headingAs="h2" title="Run history">
-          {/* `columns` picks among the entity's own columns; the identity,
-              stage and quality columns are standard, so visibility hides the
-              two that read constant here. */}
           <EmbeddedEntityList
             entity="run"
             pageSize={15}
             columns={["status", "startedAt"]}
-            initialColumnVisibility={{
-              dataQuality: false,
-              machineryStage: false,
-            }}
             allLink
           />
         </Section>

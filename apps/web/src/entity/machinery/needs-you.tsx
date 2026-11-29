@@ -158,8 +158,8 @@ function GapLines({ groups }: { groups: readonly GapGroup[] }) {
 
 /**
  * The kernel's member gaps, one line per gap and record kind; a line opens in
- * place to its records. Stage subheadings appear only when the page spans
- * more than one stage.
+ * place to its records. Needs-you-stage lines lead without a subheading, since
+ * the section title already names them; other stages follow under their own.
  */
 export function NeedsYou() {
   const [offset, setOffset] = useState(0);
@@ -169,9 +169,11 @@ export function NeedsYou() {
     ),
   );
   const groups = read.data ? groupByGap(read.data.items) : [];
-  const stages = kernelStage.options.filter((stage) =>
-    groups.some((group) => group.stage === stage),
+  const otherStages = kernelStage.options.filter(
+    (stage) =>
+      stage !== "needs_you" && groups.some((group) => group.stage === stage),
   );
+  const ownGroups = groups.filter((group) => group.stage === "needs_you");
   return (
     <Section
       headingAs="h2"
@@ -194,22 +196,19 @@ export function NeedsYou() {
         <EmptyState size="inline">Nothing needs you.</EmptyState>
       ) : (
         <Stack gap="sm">
-          {stages.length > 1 ? (
-            stages.map((stage) => (
-              <Section
-                key={stage}
-                headingAs="h3"
-                compact
-                title={kernelStageLabel(stage)}
-              >
-                <GapLines
-                  groups={groups.filter((group) => group.stage === stage)}
-                />
-              </Section>
-            ))
-          ) : (
-            <GapLines groups={groups} />
-          )}
+          {ownGroups.length ? <GapLines groups={ownGroups} /> : null}
+          {otherStages.map((stage) => (
+            <Section
+              key={stage}
+              headingAs="h3"
+              compact
+              title={kernelStageLabel(stage)}
+            >
+              <GapLines
+                groups={groups.filter((group) => group.stage === stage)}
+              />
+            </Section>
+          ))}
           {read.data.count > read.data.items.length || offset > 0 ? (
             <Row wrap align="center" gap="sm">
               <p className="text-xs text-muted-foreground tabular-nums">

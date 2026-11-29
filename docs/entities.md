@@ -1299,7 +1299,9 @@ excluded from keyboard focus and the accessibility tree.
 
 `EmbeddedEntityList` in `entity/entity-list/generic-entity-list.tsx` embeds an entity's ordinary
 columns, list read, progressive enrichment and ListWorkbench. Callers supply an entity, fixed
-filters or a saved view id, a page size, optional columns/sort and an All N link. Each embed owns
+filters or a saved view id, a page size, optional columns/sort and an All N link. Named columns
+select among the entity's columns and the standard stage and quality columns; image and identity
+always show. Each embed owns
 local table state and never reads or writes its host's URL filters/sort (the host may derive fixed
 filters from its URL). Saved-view filters and fixed scope compose through the manifest; links encode
 the same effective filter. Embeds stop at their bounded first page, use the shared table's inline

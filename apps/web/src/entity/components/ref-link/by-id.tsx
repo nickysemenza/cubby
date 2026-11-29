@@ -15,7 +15,7 @@ import {
 import { readRecordField } from "~/entity/entity-references";
 import type { DetailEntity } from "~/entity/model/detail-contracts";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
-import { Spinner } from "~/ui/primitives/spinner";
+import { Skeleton } from "~/ui/primitives/skeleton";
 
 import { recordFact, recordQualifier } from "../record-pill-identity";
 import { InlineRefLink } from "./inline";
@@ -143,8 +143,9 @@ export function ByIdRefLink({
   const active = titled && !untitled ? titleQuery : query;
   if (isNamedEntity(entityKind) && (!hydrated || active.isPending)) {
     return (
-      <output className="inline-flex items-center gap-1 text-muted-foreground">
-        <Spinner aria-hidden className="size-3" /> Loading…
+      <output aria-busy="true" className="inline-flex items-center">
+        <Skeleton className="h-3.5 w-24" />
+        <span className="sr-only">Loading…</span>
       </output>
     );
   }
