@@ -441,7 +441,7 @@ export function reconcileOrderPurchase(
     );
     return keep(c);
   }
-  const oldLump = input.expenses.find(
+  const recordedLump = input.expenses.find(
     (row) =>
       !row.deletedAt &&
       row.purchaseId === purchaseIdentity.id &&
@@ -451,18 +451,48 @@ export function reconcileOrderPurchase(
   // Itemization cannot add priced spending while another event still owns
   // the bank aggregate. A reviewed ownership change must retire it first.
   if (
-    oldLump &&
+    recordedLump &&
     !accepted.policy.unpriced &&
-    !ownKeyFor(c, expenseRecords, oldLump.id)
+    !ownKeyFor(c, expenseRecords, recordedLump.id)
   ) {
     c.gap.decision(
       "how recorded aggregate spending transfers to the priced order lines",
     );
     return keep(c);
   }
-  const lumpChoices = oldLump
-    ? c.assignments(recordSubject("expense", oldLump.id))
+  const lumpDecisions = recordedLump
+    ? c.assignments(recordSubject("expense", recordedLump.id))
     : new Map();
+  const basis = lumpDecisions.get("lineBasis");
+  const cost = lumpDecisions.get("cost");
+  const reviewedItemization =
+    recordedLump &&
+    basis?.kind === "set" &&
+    basis.value === "item_line" &&
+    cost?.kind === "set" &&
+    accepted.lines.every((line) => {
+      const mapping = scopeChoices.get(
+        `line-record:${line.binding?.stableLineId ?? line.lineIndex}`,
+      );
+      return (
+        (mapping?.kind === "set" || mapping?.kind === "none") &&
+        mapping.at >= accepted.observation.createdAt
+      );
+    }) &&
+    accepted.lines.some((line) => {
+      const mapping = scopeChoices.get(
+        `line-record:${line.binding?.stableLineId ?? line.lineIndex}`,
+      );
+      return (
+        mapping?.kind === "set" &&
+        mapping.value === recordedLump.id &&
+        cost.value === line.amountMinor?.toString()
+      );
+    });
+  // Only the reviewed source's complete line mapping can turn the stored
+  // aggregate into an item in this pass. An ordinary basis edit is insufficient.
+  const oldLump = reviewedItemization ? undefined : recordedLump;
+  const lumpChoices = oldLump ? lumpDecisions : new Map();
   const acceptedLump = oldLump
     ? {
         ...oldLump,
@@ -475,8 +505,10 @@ export function reconcileOrderPurchase(
       }
     : null;
   if (oldLump) {
-    const held = c.assignments(recordSubject("expense", oldLump.id));
-    if (held.has("cost") || (principal.length > 1 && held.has("productId"))) {
+    if (
+      lumpChoices.has("cost") ||
+      (principal.length > 1 && lumpChoices.has("productId"))
+    ) {
       c.gap.decision(
         "how the recorded lump cost or Product maps to the order lines",
       );
