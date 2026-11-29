@@ -40,6 +40,7 @@ import { auditLog } from "~/server/db/retained-tables";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
 import { queryEmbeddingAsk } from "~/server/generic/embedding/module";
 import {
+  defineReadIndex,
   defineReconciler,
   recordSubject,
   source,
@@ -47,6 +48,7 @@ import {
   type AskKind,
   type ColumnRef,
   type Reads,
+  type ScopeReads,
   type Pure,
   type Reconciler,
 } from "~/server/kernel/api";
@@ -147,11 +149,6 @@ function fieldSources(plan: EntityFieldsPlan, field: FieldPlan) {
   const sources: SourceColumns[] = [];
   if (field.reference)
     sources.push(questionColumns(SHORTCODE_TABLE[field.reference]));
-  if (field.parents.length)
-    sources.push({
-      table: plan.table,
-      columns: precedentColumns(plan, [field]),
-    });
   if (plan.entity === "productCategory" && field.key === "feature")
     sources.push(questionColumns(plan.table));
   for (const basis of field.basis) {
@@ -215,7 +212,7 @@ const auditChanges = z.record(
 
 /** One statement per entity: the values each field held before a write replaced them. */
 async function loadReplaced(
-  reads: Reads,
+  reads: ScopeReads,
   plan: EntityFieldsPlan,
   ids: readonly string[],
 ): Promise<Map<string, Map<string, string[]>>> {
@@ -251,7 +248,7 @@ async function loadReplaced(
  * is the newer member evidence that releases the cutover's hold on them.
  */
 async function loadRuledOutSince(
-  reads: Reads,
+  reads: ScopeReads,
   plan: EntityFieldsPlan,
   ids: readonly string[],
 ): Promise<Map<string, Map<string, string[]>>> {
@@ -297,15 +294,42 @@ async function loadRuledOutSince(
   return byRecord;
 }
 
-/** One entity query retains each field's corrected and ordinary candidate sets. */
+/**
+ * Person assignments by `entity.field`. Setting or releasing a person's value
+ * raises its key, so the records that show that field's precedents rerun.
+ */
+const fieldAssignments = defineReadIndex(decision, {
+  name: "decision.fieldAssignment",
+  values: (row) =>
+    row.channel === "assignment"
+      ? [`${row.subject.slice(0, row.subject.indexOf(":"))}.${row.slot}`]
+      : [],
+  where: (values) =>
+    sql`${decision.channel} = ${"assignment"} AND split_part(${decision.subject}, ':', 1) || '.' || ${decision.slot} = ANY(${textArrayParam(values)})`,
+});
+
+const candidateRow = z.object({
+  subject: z.string(),
+  field: z.string(),
+  corrected: z.boolean(),
+  id: z.string(),
+  heldAt: z.coerce.date(),
+});
+
+/**
+ * Each subject's corrected and ordinary precedent candidates. A subject's
+ * scope depends on its field's person assignments and on the rows it shows,
+ * never on the entity's columns: a write to another record changes its
+ * question only when that record is one of its precedents.
+ */
 export async function loadFieldPrecedents(
   reads: Reads,
   plan: EntityFieldsPlan,
-  subjects: readonly Row[],
+  subjects: readonly { key: string; row: Row }[],
 ): Promise<Map<string, Map<string, Precedent[]>>> {
   const fields = plan.fields.filter((field) => field.parents.length);
   if (!fields.length || !subjects.length) return new Map();
-  const ids = subjects.map((row) => String(row.id));
+  const ids = subjects.map((subject) => String(subject.row.id));
   const live = plan.hasDeletedAt
     ? sql`AND c.${columnOf(plan, "deletedAt")} IS NULL`
     : sql``;
@@ -320,7 +344,7 @@ export async function loadFieldPrecedents(
       const target = columnOf(plan, field.key);
       return [true, false].map(
         (corrected) => sql`
-        SELECT DISTINCT ${field.key}::text AS field, ${corrected}::boolean AS corrected, p.id, p."heldAt"
+        SELECT s.id::text AS subject, ${field.key}::text AS field, ${corrected}::boolean AS corrected, p.id::text AS id, p."heldAt"
         FROM ${plan.table} s
         CROSS JOIN LATERAL (
           SELECT c.id, h."heldAt" FROM ${plan.table} c
@@ -337,112 +361,93 @@ export async function loadFieldPrecedents(
     }),
     sql` UNION ALL `,
   );
-  const columns = getTableColumns(plan.table);
-  const sourceColumns = precedentColumns(plan, fields);
-  const projection = Object.fromEntries(
-    sourceColumns
-      .filter((key) => key !== "deletedAt")
-      .map((key) => {
-        const column = columns[key];
-        if (!column)
-          throw new Error(`${plan.tableName} has no precedent column ${key}`);
-        return [key, column];
-      }),
+  const found = z.array(candidateRow).parse(
+    await reads.for(subjects.map((subject) => subject.key)).prepare(
+      [
+        {
+          index: fieldAssignments,
+          values: fields.map((field) => `${plan.entity}.${field.key}`),
+        },
+      ],
+      async (db) =>
+        (
+          await repositoryQueries(db).execute<z.input<typeof candidateRow>>(
+            candidates,
+          )
+        ).rows,
+    ),
   );
-  // Keep the deletion predicate in the revision fence and decode only the
-  // row values used to select and render the precedent.
-  const selected = await reads.prepare(
-    [{ table: plan.table, columns: sourceColumns }],
-    (db) =>
-      repositoryQueries(db)
-        .select({
-          field: sql<string>`candidates.field`,
-          corrected: sql<boolean>`candidates.corrected`,
-          heldAt: sql<string>`candidates."heldAt"`,
-          row: projection,
-        })
-        .from(plan.table)
-        .innerJoin(
-          sql`(${candidates}) AS candidates`,
-          sql`${plan.table.id} = candidates.id`,
-        ),
+  const byField = new Map(
+    fields.map((field) => [field.key, new Map<string, Precedent[]>()]),
   );
-  return new Map(
-    fields.map((field) => {
-      const rows = selected.filter((entry) => entry.field === field.key);
-      return [
-        field.key,
-        precedentsBySubject(
-          plan,
-          field,
-          subjects,
-          rows.filter((entry) => entry.corrected),
-          rows.filter((entry) => !entry.corrected),
-        ),
-      ] as const;
+  await Promise.all(
+    subjects.map(async ({ key, row: subject }) => {
+      const own = found.filter((entry) => entry.subject === String(subject.id));
+      // Rows read by identity: only a write to a shown precedent dirties this scope.
+      const shown = await reads
+        .for(key)
+        .rows(plan.table, [...new Set(own.map((entry) => entry.id))]);
+      for (const field of fields)
+        byField.get(field.key)!.set(
+          String(subject.id),
+          precedentsOf(
+            plan,
+            field,
+            subject,
+            own.filter((entry) => entry.field === field.key),
+            shown,
+          ),
+        );
     }),
   );
+  return byField;
 }
 
-/** The columns of a record's own table its precedents read. */
-const precedentColumns = (
-  plan: EntityFieldsPlan,
-  fields: readonly FieldPlan[],
-): string[] => [
-  ...new Set([
-    "id",
-    ...fields.flatMap((field) => [field.key, ...field.parents]),
-    ...(plan.label ? [plan.label] : []),
-    ...(plan.hasDeletedAt ? ["deletedAt"] : []),
-  ]),
-];
-
-type PrecedentRow = { heldAt: string; row: Row };
-
-function precedentsBySubject(
+function precedentsOf(
   plan: EntityFieldsPlan,
   field: FieldPlan,
-  subjects: readonly Row[],
-  corrected: readonly PrecedentRow[],
-  all: readonly PrecedentRow[],
-): Map<string, Precedent[]> {
-  const correctedIds = new Set(corrected.map((entry) => String(entry.row.id)));
-  const heldAt = (entry: PrecedentRow) => new Date(entry.heldAt).getTime();
-  // Match SQL's millisecond precision and identity tie-break across batch sizes.
-  const newestFirst = (rows: readonly PrecedentRow[]) =>
-    [...rows].sort(
+  subject: Row,
+  candidates: readonly z.infer<typeof candidateRow>[],
+  shown: ReadonlyMap<string, Row>,
+): Precedent[] {
+  const correctedIds = new Set(
+    candidates.filter((entry) => entry.corrected).map((entry) => entry.id),
+  );
+  // Match SQL's millisecond precision and identity tie-break.
+  const newestFirst = (entries: readonly z.infer<typeof candidateRow>[]) =>
+    [...entries].sort(
       (a, b) =>
-        heldAt(b) - heldAt(a) ||
-        String(a.row.id).localeCompare(String(b.row.id)),
+        b.heldAt.getTime() - a.heldAt.getTime() || a.id.localeCompare(b.id),
     );
   const ordered = [
-    ...newestFirst(corrected),
+    ...newestFirst(candidates.filter((entry) => entry.corrected)),
     ...newestFirst(
-      all.filter((entry) => !correctedIds.has(String(entry.row.id))),
+      candidates.filter(
+        (entry) => !entry.corrected && !correctedIds.has(entry.id),
+      ),
     ),
-  ].map((entry) => entry.row);
-  return new Map(
-    subjects.map((subject) => [
-      String(subject.id),
-      ordered
-        .filter(
-          (row) =>
-            row.id !== subject.id &&
-            field.parents.some(
-              (key) =>
-                subject[key] !== null &&
-                subject[key] !== undefined &&
-                valueKey(row[key]) === valueKey(subject[key]),
-            ),
+  ];
+  return ordered
+    .flatMap((entry) => {
+      const row = shown.get(entry.id);
+      return row &&
+        !(plan.hasDeletedAt && row.deletedAt) &&
+        !blank(row[field.key]) &&
+        field.parents.some(
+          (key) =>
+            subject[key] !== null &&
+            subject[key] !== undefined &&
+            valueKey(row[key]) === valueKey(subject[key]),
         )
-        .slice(0, PRECEDENT_LIMIT)
-        .map((row) => ({
-          label: plan.label ? labelOf(row[plan.label]) : null,
-          value: fieldJson(row[field.key]),
-          corrected: correctedIds.has(String(row.id)),
-        })),
-    ]),
-  );
+        ? [row]
+        : [];
+    })
+    .slice(0, PRECEDENT_LIMIT)
+    .map((row) => ({
+      label: plan.label ? labelOf(row[plan.label]) : null,
+      value: fieldJson(row[field.key]),
+      corrected: correctedIds.has(String(row.id)),
+    }));
 }
 
 async function load(
@@ -464,8 +469,12 @@ async function load(
     [...groups].map(async ([entity, items]) => {
       const plan = fieldsPlans().get(entity)!;
       const ids = items.map((item) => item.id);
+      // Reads about this entity's records record only for this entity's
+      // scopes: a batch mixes entities, and another entity's scope never
+      // shows these rows.
+      const group = reads.for(items.map((item) => item.key));
       const held = prepare
-        ? await reads.select(
+        ? await group.select(
             decision,
             [],
             sql`${decision.channel}=${"assignment"} AND ${decision.subject}=ANY(${textArrayParam(items.map((item) => `${entity}:${item.id}`))})`,
@@ -487,17 +496,24 @@ async function load(
               ) ?? null,
           ),
         ),
-        loadReplaced(reads, plan, ids),
-        loadRuledOutSince(reads, plan, ids),
+        loadReplaced(group, plan, ids),
+        loadRuledOutSince(group, plan, ids),
       ]);
       const live: Row[] = rows.flatMap((row) =>
         row && !(plan.hasDeletedAt && row.deletedAt) ? [row] : [],
       );
       const [precedentsByField, inheritedByRecord] = await Promise.all([
-        loadFieldPrecedents(reads, plan, live),
+        loadFieldPrecedents(
+          reads,
+          plan,
+          items.flatMap((item, index) => {
+            const row = rows[index];
+            return row && live.includes(row) ? [{ key: item.key, row }] : [];
+          }),
+        ),
         // An entity without inherited fill fields reads no other record here.
         inheritedFillFields(plan).length
-          ? reads.prepare([plan.table], (db) =>
+          ? group.prepare([plan.table], (db) =>
               loadInheritedFields(db, plan, ids),
             )
           : new Map<string, Set<string>>(),
@@ -682,7 +698,11 @@ export function fieldsReconciler(
         ),
       ),
       source.table(auditLog, ["changes"]),
-      source.table(decision, ["subject", "field", "channel", "kind", "at"]),
+      source.table(
+        decision,
+        ["subject", "slot", "field", "channel", "kind", "at"],
+        [fieldAssignments],
+      ),
       ...analysisSources,
     ],
     writes: [...writeRefs.values()],

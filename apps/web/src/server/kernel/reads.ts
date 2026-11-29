@@ -180,12 +180,14 @@ export interface ScopeReads {
    * Prepare a source-derived question under tracked roster revisions. The
    * callback is read-only and makes no producer call. A bare table depends on
    * every declared column; `{ table, columns }` on only the declared columns
-   * the question reads, so writes to the others do not dirty the scope.
+   * the question reads, so writes to the others do not dirty the scope;
+   * `{ index, values }` on a declared index's memberships of those values.
    */
   prepare<T>(
     sources: readonly (
       | PgTable
       | { table: PgTable; columns: readonly string[] }
+      | { index: ReadIndex; values: readonly string[] }
     )[],
     load: (db: Database) => Promise<T>,
   ): Promise<T>;
@@ -224,10 +226,11 @@ export type AnswerLoader = (
 
 /**
  * The batch's reads. Its own methods record keys for every scope of the
- * batch (a shared hub record); `for(scopeKey)` records for that scope only.
+ * batch (a shared hub record); `for(scopeKey)` records for that scope only,
+ * and `for(scopeKeys)` for those scopes only.
  */
 export interface Reads extends ScopeReads {
-  for(scopeKey: string): ScopeReads;
+  for(scopeKey: string | readonly string[]): ScopeReads;
   /**
    * One predicate statement for the batch; each scope records only its own
    * keys, so a batchmate's input never wakes it.
@@ -278,6 +281,18 @@ export function createReads(
         `Reconciler ${reconciler.scope} reads undeclared table ${name}`,
       );
     return name;
+  };
+  const declaredIndex = (index: ReadIndex) => {
+    const name = requireTable(index.table);
+    if (
+      !reconciler.reads.some(
+        (ref) =>
+          ref.type === "table" &&
+          ref.name === name &&
+          ref.indexes?.includes(index),
+      )
+    )
+      throw new KernelContractError(`Undeclared index ${index.name}`);
   };
   const observedRevisions = new Map<Key, number>();
   /** A key keeps the revision it was first read at for the whole batch. */
@@ -522,16 +537,7 @@ export function createReads(
       index: ReadIndex,
       values: readonly string[],
     ) {
-      const name = requireTable(table);
-      if (
-        !reconciler.reads.some(
-          (ref) =>
-            ref.type === "table" &&
-            ref.name === name &&
-            ref.indexes?.includes(index),
-        )
-      )
-        throw new KernelContractError(`Undeclared index ${index.name}`);
+      declaredIndex(index);
       // SAFETY: the index selects and partitions rows of this exact table.
       return (await tableReader(table)(
         scopes,
@@ -544,6 +550,12 @@ export function createReads(
           "Prepared sources require the computation database",
         );
       const keys = sources.flatMap((source) => {
+        if (!is(source, PgTable) && "index" in source) {
+          declaredIndex(source.index);
+          return source.values.map((value) =>
+            indexKey(source.index.name, value),
+          );
+        }
         const { table, columns } = is(source, PgTable)
           ? { table: source, columns: null }
           : source;
@@ -715,7 +727,7 @@ export function createReads(
 
   return {
     ...scopeReads(batch),
-    for: (scopeKey) => scopeReads([scopeKey]),
+    for: (scope) => scopeReads(typeof scope === "string" ? [scope] : scope),
     async selectEach<T extends PgTable>(
       table: T,
       keys: ReadonlyMap<string, readonly Key[]>,

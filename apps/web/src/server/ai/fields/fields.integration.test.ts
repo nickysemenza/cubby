@@ -4,9 +4,13 @@
  * never asks about or overwrites a person's value, and never reapplies a
  * value a person ruled out.
  */
-import type { ProjectId } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  type ProjectId,
+} from "@cubby/schemas/identifiers";
 import { FIELDS_SCOPE } from "@cubby/schemas/kernel/capability";
-import { fromPartial } from "@total-typescript/shoehorn";
+import { fromAny, fromPartial } from "@total-typescript/shoehorn";
 import { and, asc, eq, getTableName, inArray } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { seedFieldSuggestion } from "tooling/shared-suggestion-fixtures";
@@ -19,7 +23,7 @@ import { setCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers";
 import { decision, scopeDirty } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { product, productCategory, project } from "~/server/db/schema";
+import { product, productCategory, project, vendor } from "~/server/db/schema";
 import { kernelCtx } from "~/server/domains/run/service/suggestion-sweep.fixtures";
 import { executeEntity } from "~/server/entity-kernel";
 import {
@@ -38,12 +42,13 @@ import {
   decide,
   defineAsk,
   defineModule,
+  emitWrites,
   startPass,
   withAsk,
 } from "~/server/kernel/api";
 import { computeBatch } from "~/server/kernel/compute";
 import { readPasses } from "~/server/kernel/pass.fixtures";
-import type { Reads } from "~/server/kernel/reads";
+import type { Reads, ScopeReads } from "~/server/kernel/reads";
 import { gatewayEgressEnv } from "~/server/testing/ai-gateway-egress";
 import {
   createIngredientFixture,
@@ -116,19 +121,45 @@ describe("fields scope", () => {
         .where(eq(project.id, id))
     )[0]!;
 
-  it("keeps precedent authority, corrected priority and stable ordering with narrow rows", async () => {
-    const sources: { table: string; columns?: readonly string[] }[] = [];
-    const prepare: Reads["prepare"] = async (tables, read) => {
-      sources.push(
-        ...tables.map((source) =>
-          "table" in source
-            ? { table: getTableName(source.table), columns: source.columns }
-            : { table: getTableName(source) },
-        ),
-      );
-      return read(ctx.db);
-    };
-    const reads = fromPartial<Reads>({ prepare });
+  it("keeps precedent authority, corrected priority and stable ordering with tracked rows", async () => {
+    const sources: {
+      index?: string;
+      values?: readonly string[];
+      table?: string;
+    }[] = [];
+    const shown: string[] = [];
+    const scoped = fromAny<ScopeReads, object>({
+      prepare: (async (tables, read) => {
+        sources.push(
+          ...tables.map((source) =>
+            "index" in source
+              ? { index: source.index.name, values: source.values }
+              : {
+                  table: getTableName(
+                    "table" in source ? source.table : source,
+                  ),
+                },
+          ),
+        );
+        return read(ctx.db);
+      }) satisfies ScopeReads["prepare"],
+      rows: async (_table: unknown, ids: readonly string[]) => {
+        shown.push(...ids);
+        const found = ids.length
+          ? await getDb(ctx.db)
+              .select()
+              .from(product)
+              .where(
+                inArray(
+                  product.id,
+                  ids.map((id) => parseEntityId("product", id)),
+                ),
+              )
+          : [];
+        return new Map(found.map((row) => [row.id, row]));
+      },
+    });
+    const reads = fromPartial<Reads>({ for: () => scoped });
     const brand = await insertFieldsFixture(ctx.db, "vendor", {
       name: "Synthetic precedent brand",
     });
@@ -179,7 +210,9 @@ describe("fields scope", () => {
       throw new Error("Synthetic precedents missing");
     const plan = fieldsPlans().get("product");
     if (!plan) throw new Error("Product field plan missing");
-    const result = await loadFieldPrecedents(reads, plan, [subject]);
+    const result = await loadFieldPrecedents(reads, plan, [
+      { key: "subject", row: subject },
+    ]);
     const assignments = await getDb(ctx.db)
       .select({ subject: decision.subject, at: decision.at })
       .from(decision)
@@ -210,13 +243,17 @@ describe("fields scope", () => {
         corrected: false,
       })),
     ]);
+    // Precedents depend on the field's person assignments and the rows they
+    // show, never on the entity's columns.
     expect(sources).toEqual([
       {
-        table: "Product",
-        columns: expect.arrayContaining(["id", "tags", "brandId", "deletedAt"]),
+        index: "decision.fieldAssignment",
+        values: expect.arrayContaining(["product.tags"]),
       },
     ]);
-    expect(sources[0]?.columns).not.toContain("notes");
+    expect(new Set(shown)).toEqual(
+      new Set([ordinary.id, corrected.id, other.id]),
+    );
     await decide(ctx.db, ctx.actor, [
       {
         channel: "assignment",
@@ -230,7 +267,11 @@ describe("fields scope", () => {
       .set({ deletedAt: new Date() })
       .where(eq(product.id, ordinary.id));
     expect(
-      (await loadFieldPrecedents(reads, plan, [subject]))
+      (
+        await loadFieldPrecedents(reads, plan, [
+          { key: "subject", row: subject },
+        ])
+      )
         .get("tags")
         ?.get(subject.id),
     ).toEqual([
@@ -238,7 +279,7 @@ describe("fields scope", () => {
     ]);
     for (const actualPlan of fieldsPlans().values()) {
       const empty = await loadFieldPrecedents(reads, actualPlan, [
-        { id: crypto.randomUUID() },
+        { key: "subject", row: { id: crypto.randomUUID() } },
       ]);
       expect(
         [...empty.values()].flatMap((bySubject) =>
@@ -459,7 +500,7 @@ describe("fields scope", () => {
     ]);
     expect(transport).not.toHaveBeenCalled();
   });
-  it("keeps another record's notes write out of a record's field questions", async () => {
+  it("dirties only the field scopes whose question shows a written column", async () => {
     setCfEnv(
       fromPartial<Env>({
         ...gatewayEgressEnv("synthetic-gateway-token"),
@@ -475,6 +516,15 @@ describe("fields scope", () => {
     const brand = await createRepoEntity(ctx, "vendor", {
       name: "Synthetic Orchard Tools",
     });
+    const sellers = await Promise.all(
+      ["Synthetic Seed Depot", "Synthetic Hardware Barn"].map((name) =>
+        createRepoEntity(ctx, "vendor", { name }),
+      ),
+    );
+    const task = await createRepoEntity(ctx, "task", {
+      name: "Synthetic sharpen the pruners",
+      trade: "other",
+    });
     const items = await Promise.all(
       Array.from({ length: 12 }, (_, index) =>
         createProductIdentityFixture(
@@ -484,10 +534,11 @@ describe("fields scope", () => {
         ),
       ),
     );
-    const scopes = items.map((item) => ({
-      kind: FIELDS_SCOPE,
-      key: `product:${item.entityId}`,
-    }));
+    const scopes = [
+      ...items.map((item) => `product:${item.entityId}`),
+      ...[brand, ...sellers].map((vendor) => `vendor:${vendor.entityId}`),
+      `task:${task.entityId}`,
+    ].map((key) => ({ kind: FIELDS_SCOPE, key }));
     const q = repositoryQueries(ctx.db);
     const kernel = createKernel([fieldsKernelModule, embeddingKernelModule]);
     const questions = async () =>
@@ -499,35 +550,110 @@ describe("fields scope", () => {
           scopes,
           { db: ctx.db, locked: false, hideBaseline: true },
         )
-      ).flatMap((computed) =>
-        computed.missing.map((entry) => entry.envelope.input),
-      );
+      )
+        .flatMap((computed) =>
+          computed.missing.map((entry) => entry.envelope.input),
+        )
+        .filter(
+          (input) =>
+            z.object({ recordId: z.string() }).safeParse(input).data
+              ?.recordId !== brand.entityId,
+        );
     await kernel.reconcileNow(ctx.db, scopes);
     const before = await questions();
-    await q.delete(scopeDirty);
-    await executeEntity(kernelCtx(ctx), {
-      action: "update",
-      entity: "vendor",
-      id: brand.output.id,
-      data: { notes: "Synthetic research note" },
-    });
-    const dirtied = await q
-      .select({ key: scopeDirty.scopeKey })
-      .from(scopeDirty)
-      .where(eq(scopeDirty.scopeKind, FIELDS_SCOPE));
-    expect(dirtied.filter(({ key }) => key.startsWith("product:"))).toEqual([]);
+    const dirtiedBy = async (write: () => Promise<object | number>) => {
+      await q.delete(scopeDirty);
+      await write();
+      return (
+        await q
+          .select({ key: scopeDirty.scopeKey })
+          .from(scopeDirty)
+          .where(eq(scopeDirty.scopeKind, FIELDS_SCOPE))
+      )
+        .map(({ key }) => key)
+        .sort();
+    };
+    // The keys a research answer's kernel-applied column write raises.
+    const researched = await dirtiedBy(() =>
+      emitWrites(ctx.db, {
+        table: vendor,
+        entity: "vendor",
+        ids: [brand.entityId],
+        columns: ["itemizationExpectation", "updatedAt"],
+      }),
+    );
+    const noted = await dirtiedBy(() =>
+      executeEntity(kernelCtx(ctx), {
+        action: "update",
+        entity: "vendor",
+        id: brand.output.id,
+        data: { notes: "Synthetic research note" },
+      }),
+    );
+    // Another record's write leaves every other record's question unchanged.
     expect(await questions()).toEqual(before);
-    await executeEntity(kernelCtx(ctx), {
-      action: "update",
-      entity: "product",
-      id: items[0]!.id,
-      data: { notes: "Synthetic research note" },
+    const productNoted = await dirtiedBy(() =>
+      executeEntity(kernelCtx(ctx), {
+        action: "update",
+        entity: "product",
+        id: items[0]!.id,
+        data: { notes: "Synthetic research note" },
+      }),
+    );
+    const branded = await dirtiedBy(() =>
+      emitWrites(ctx.db, {
+        table: product,
+        entity: "product",
+        ids: [items[1]!.entityId],
+        columns: ["brandId", "updatedAt"],
+      }),
+    );
+    expect(researched).toEqual([`vendor:${brand.entityId}`]);
+    expect(noted).toEqual([`vendor:${brand.entityId}`]);
+    expect(productNoted).toEqual([`product:${items[0]!.entityId}`]);
+    expect(branded).toEqual([`product:${items[1]!.entityId}`]);
+
+    // A person's value on a sibling sharing a parent is a precedent: setting
+    // it reruns the siblings, whose questions then show it.
+    const [held, sibling] = [items[2]!, items[3]!];
+    for (const item of [held, sibling])
+      await executeEntity(kernelCtx(ctx), {
+        action: "update",
+        entity: "product",
+        id: item.id,
+        data: { brandId: brand.output.id },
+      });
+    await kernel.reconcileNow(ctx.db, scopes);
+    const [category] = await q
+      .select({ shortcode: productCategory.shortcode })
+      .from(productCategory)
+      .where(eq(productCategory.feature, "food"));
+    const assigned = await dirtiedBy(() =>
+      executeEntity(kernelCtx(ctx), {
+        action: "update",
+        entity: "product",
+        id: held.id,
+        data: {
+          categoryId: parseShortcodeFor("productCategory", category!.shortcode),
+        },
+      }),
+    );
+    expect(assigned).toContain(`product:${sibling.entityId}`);
+    await kernel.reconcileNow(ctx.db, scopes);
+    const precedents = (await questions()).flatMap((input) => {
+      const parsed = fieldAskInput.safeParse(input);
+      return parsed.success &&
+        parsed.data.recordId === sibling.entityId &&
+        parsed.data.field === "categoryId"
+        ? parsed.data.precedents
+        : [];
     });
-    const siblings = await q
-      .select({ key: scopeDirty.scopeKey })
-      .from(scopeDirty)
-      .where(eq(scopeDirty.scopeKind, FIELDS_SCOPE));
-    expect(siblings).toEqual([{ key: scopes[0]!.key }]);
+    expect(precedents).toEqual([
+      expect.objectContaining({
+        label: "Synthetic Orchard Tools pruner 2",
+        corrected: false,
+      }),
+    ]);
   });
   it("prepares a member-held Product tag prune without making a producer call", async () => {
     const record = await insertFieldsFixture(ctx.db, "product", {
