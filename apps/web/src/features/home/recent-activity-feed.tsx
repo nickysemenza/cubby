@@ -6,15 +6,13 @@ import { uniqBy } from "es-toolkit";
 import { Fragment, useMemo } from "react";
 
 import {
-  AuditActor,
+  AuditOrigin,
   auditChangeFieldLabel,
-  auditVia,
   summarizeChanges,
 } from "~/entity/audit-log/audit-log-entry";
 import { foldAuditEntries } from "~/entity/audit-log/audit-log-fold";
 import type { AuditLogListOperations } from "~/entity/audit-log/audit-log-list";
 import { EntityAuditLink } from "~/entity/components/entity-ref-link";
-import { EntityIcon } from "~/entity/entities";
 import { EntityDisplayImagesProvider } from "~/entity/entity-media/entity-display-images";
 import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
 import { auditLog } from "~/integrations/tanstack-query/generated/domains/auditLog.gen";
@@ -230,7 +228,7 @@ function ChangeLine({ group }: { group: AuditEntry[] }) {
               ? ` · ${fields.join(", ").toLocaleLowerCase()}${summary && summary.omitted > 0 ? ` +${summary.omitted}` : ""}`
               : ""}
           </span>
-          <ChangeOrigin entry={entry} />
+          <AuditOrigin entry={entry} />
         </span>
       </span>
       <span className="shrink-0 text-xs text-muted-foreground">
@@ -241,23 +239,3 @@ function ChangeLine({ group }: { group: AuditEntry[] }) {
 }
 
 /** Who wrote the change, through which client or channel, and its Run as an icon link. */
-function ChangeOrigin({ entry }: { entry: AuditEntry }) {
-  const via = auditVia(entry);
-  return (
-    <span className="flex min-w-0 shrink-0 items-center gap-1.5 text-xs text-muted-foreground sm:shrink">
-      <AuditActor entry={entry} />
-      {via ? <span className="min-w-0 truncate">{via}</span> : null}
-      {entry.runId ? (
-        <Link
-          to="/runs/$shortcode"
-          params={{ shortcode: entry.runId }}
-          title={entry.runId}
-          aria-label={`Run ${entry.runId}`}
-          className="shrink-0 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          <EntityIcon entity="run" className="size-3.5" aria-hidden />
-        </Link>
-      ) : null}
-    </span>
-  );
-}

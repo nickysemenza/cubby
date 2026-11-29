@@ -100,13 +100,15 @@ export function RecordPill({
 }) {
   // A pill that carries a type or a fact is a row of slots: it holds one line
   // and its title truncates, or the fact would stretch beside wrapped text.
+  // The title is the only slot that gives way; squeezed past that, the pill
+  // clips its own slots rather than painting the fact over a neighbour.
   const dense = useDenseCell() || Boolean(oneLine || type || fact);
   return (
     <span
       data-entity-pill=""
       data-state={state}
       className={cn(
-        "inline-flex min-h-(--record-pill-height) max-w-full min-w-0 items-center gap-1 rounded-(--brand-web-radius-chip) border border-border bg-transparent py-px pr-1.5 pl-0.5 align-middle text-xs leading-none font-normal text-foreground transition-colors duration-(--brand-motion-fast)",
+        "inline-flex min-h-(--record-pill-height) max-w-full min-w-0 items-center gap-1 overflow-hidden rounded-(--brand-web-radius-chip) border border-border bg-transparent py-px pr-1.5 pl-0.5 align-middle text-xs leading-none font-normal text-foreground transition-colors duration-(--brand-motion-fast)",
         state === "deleted" && "border-dashed text-muted-foreground",
         state === "current" ? "bg-muted" : "hover:bg-muted",
       )}

@@ -1,19 +1,9 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { RoutePending } from "~/entity/navigation/route-pending";
-import { WorkQueuePage } from "~/features/work-queue/work-queue-page";
-import { agentBacklogSearch } from "~/features/work-queue/work-queue-search";
-import { pageTitle } from "~/lib/page-title";
-import { RouteErrorComponent } from "~/ui/feedback/route-error";
+import { withQueueView } from "~/features/work-queue/work-queue-search";
+import { redirectMoved } from "~/lib/moved-route";
 
 export const Route = createFileRoute("/_authenticated/work/agent-backlog")({
-  validateSearch: agentBacklogSearch,
-  component: AgentBacklogRoute,
-  pendingComponent: RoutePending,
-  errorComponent: RouteErrorComponent,
-  head: () => ({ meta: [{ title: pageTitle("Agent backlog") }] }),
+  beforeLoad: ({ location }) =>
+    redirectMoved("/work/queue", withQueueView(location, "agent")),
 });
-
-function AgentBacklogRoute() {
-  return <WorkQueuePage search={Route.useSearch()} preset="agent" />;
-}

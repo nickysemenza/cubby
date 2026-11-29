@@ -52,7 +52,7 @@ test("Changes by Cubby lists a reconciled field and its provenance", async ({
   });
   await expect(feed.getByRole("link", { name: productName })).toBeVisible();
   await feed
-    .getByText("How Cubby changed this", { exact: true })
+    .getByRole("button", { name: "How Cubby changed this", exact: true })
     .first()
     .click();
   await expect(feed).toContainText("fields");

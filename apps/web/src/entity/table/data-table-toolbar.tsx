@@ -431,7 +431,9 @@ function QueryTierFieldset<TData extends RowData>({
       >
         {isPage && problemStatus}
         {additionalContent}
-        <div className="min-w-0 flex-1">
+        {/* A 12rem basis wraps the filters onto their own row on a narrow
+            pane instead of squeezing their chips under the controls. */}
+        <div className="min-w-0 flex-[1_1_12rem]">
           <LedgerFilters
             table={table}
             entity={entity}

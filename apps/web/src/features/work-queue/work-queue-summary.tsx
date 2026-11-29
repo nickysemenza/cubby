@@ -18,11 +18,14 @@ import {
   RecordSectionControlsContext,
   useSectionOpenState,
 } from "~/ui/data-table/indexed-sections";
+import { ListLoadingSkeleton } from "~/ui/feedback/loading-skeletons";
 import { Button } from "~/ui/primitives/button";
 import {
   Visualization,
   visualizationState,
 } from "~/ui/visualizations/visualization";
+
+import "./work-queue-summary.css";
 
 const NO_FOLDED: IndexedSection[] = [];
 const closedByDefault = () => false;
@@ -157,9 +160,10 @@ export function WorkQueueSummary({
       title: row.label,
       icon: TrayIcon,
       count: row.count,
+      share: row.count / (total || 1),
       digest: [
         `${formatPercent(row.count / (total || 1))} of work`,
-        since ? `oldest from ${formatCalendarDay(since, "dateShort")}` : null,
+        since ? `oldest ${formatCalendarDay(since, "dateShort")}` : null,
       ]
         .filter(Boolean)
         .join(" · "),
@@ -171,40 +175,45 @@ export function WorkQueueSummary({
       content: renderRecords(reason),
     };
   });
+  const state = visualizationState({
+    data: model,
+    isLoading: isLoading || isTransitioning,
+    error,
+    empty: rows.length === 0,
+    onRetry,
+  });
   return (
-    <div className="record-cards @container/record p-3.5 md:p-4">
-      <Visualization
-        state={visualizationState({
-          data: model,
-          isLoading: isLoading || isTransitioning,
-          error,
-          empty: rows.length === 0,
-          onRetry,
-        })}
-        message="No known work matches these filters."
-      >
-        <RecordSectionControlsContext.Provider value={controls}>
-          <LedgerCard
-            title="Work by reason"
-            caption={
-              <>
-                <span className="font-mono font-semibold text-foreground-strong tabular-nums">
-                  {formatCount(total)}
-                </span>{" "}
-                work {total === 1 ? "item" : "items"}. One record may have
-                several.{" "}
-                {model?.groups.some((group) => group.overlapping) &&
-                  "An item can appear under several reasons; the total counts it once."}{" "}
-                Open a reason to see its records.
-              </>
-            }
-            sections={sections}
-            folded={NO_FOLDED}
-            pending={0}
-            onUnfold={ignoreUnfold}
-          />
-        </RecordSectionControlsContext.Provider>
-      </Visualization>
+    <div className="work-queue-ledger record-cards @container/record p-3.5 md:p-4">
+      {state.status === "loading" ? (
+        <ListLoadingSkeleton label="Counting work by reason…" />
+      ) : (
+        <Visualization
+          state={state}
+          message="No known work matches these filters."
+        >
+          <RecordSectionControlsContext.Provider value={controls}>
+            <LedgerCard
+              title="Work by reason"
+              caption={
+                <>
+                  <span className="font-mono font-semibold text-foreground-strong tabular-nums">
+                    {formatCount(total)}
+                  </span>{" "}
+                  work {total === 1 ? "item" : "items"}. One record may have
+                  several.{" "}
+                  {model?.groups.some((group) => group.overlapping) &&
+                    "An item can appear under several reasons; the total counts it once."}{" "}
+                  Open a reason to see its records.
+                </>
+              }
+              sections={sections}
+              folded={NO_FOLDED}
+              pending={0}
+              onUnfold={ignoreUnfold}
+            />
+          </RecordSectionControlsContext.Provider>
+        </Visualization>
+      )}
     </div>
   );
 }

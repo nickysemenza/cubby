@@ -3,6 +3,7 @@ import { useState } from "react";
 
 import { formatCount } from "~/lib/number-format";
 import { RankedBarBreakdown } from "~/ui/charts/kit";
+import { Section } from "~/ui/layout";
 import { Button } from "~/ui/primitives/button";
 
 const DIMENSIONS = ["reason", "work"] as const;
@@ -28,10 +29,13 @@ export function workGroupMatchesFilter(
 
 export function BackgroundWorkSummary({
   groups,
+  total,
   filter,
   onFilterChange,
 }: {
   groups: readonly WorkGroup[];
+  /** Every pending item in the snapshot, whatever the filter matches. */
+  total: number;
   filter: BackgroundWorkFilter | null;
   onFilterChange: (filter: BackgroundWorkFilter | null) => void;
 }) {
@@ -47,10 +51,27 @@ export function BackgroundWorkSummary({
   if (data.length === 0 && !filter) return null;
 
   return (
-    <section aria-label="Work breakdown">
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
-        <div className="flex flex-wrap items-center gap-1">
-          <h2 className="mr-2 text-base font-semibold">Work breakdown</h2>
+    <Section
+      headingAs="h2"
+      title="Work breakdown"
+      count={formatCount(total)}
+      actions={
+        <>
+          {filter ? (
+            <>
+              <span className="min-w-0 text-sm text-muted-foreground">
+                {DIMENSION_LABELS[filter.dimension]} · {filter.value}
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => onFilterChange(null)}
+              >
+                Clear filter
+              </Button>
+            </>
+          ) : null}
           <fieldset className="flex items-center gap-1">
             <legend className="sr-only">Breakdown by</legend>
             {DIMENSIONS.map((option) => (
@@ -66,24 +87,11 @@ export function BackgroundWorkSummary({
               </Button>
             ))}
           </fieldset>
-        </div>
-        {filter ? (
-          <div className="flex min-w-0 items-center gap-1">
-            <span className="min-w-0 text-xs text-muted-foreground">
-              {DIMENSION_LABELS[filter.dimension]} · {filter.value}
-            </span>
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              onClick={() => onFilterChange(null)}
-            >
-              Clear filter
-            </Button>
-          </div>
-        ) : null}
-      </div>
-      <div className="max-h-64 overflow-y-auto py-0.5">
+        </>
+      }
+    >
+      {/* Bounded so each bar stays beside its label on a wide pane. */}
+      <div className="max-h-64 max-w-2xl overflow-y-auto py-0.5">
         <RankedBarBreakdown
           layout="compact"
           data={data}
@@ -104,6 +112,6 @@ export function BackgroundWorkSummary({
           }
         />
       </div>
-    </section>
+    </Section>
   );
 }

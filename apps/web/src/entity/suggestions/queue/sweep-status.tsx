@@ -9,7 +9,6 @@ import { compileEntityListInput, entityListFor } from "~/entity/entity-list";
 import { useEntityMetadata } from "~/entity/metadata";
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Panel } from "~/ui/layout";
 
 const POLL_MS = 3000;
 
@@ -37,7 +36,7 @@ export function useRunningSweep(enabled: boolean): string | null {
 }
 
 /**
- * One line for a Sweep: its Run link, "step N of M", and the current step's
+ * One status line for a Sweep, read in the workbench band: its Run link, "step N of M", and the current step's
  * own count line, polled from the Run's Steps report while it moves.
  * `onSettled` fires once when the Run reaches a stopped state.
  */
@@ -79,9 +78,8 @@ export function SweepStatusLine({
   const current = currentIndex >= 0 ? steps[currentIndex] : undefined;
   const failed = steps.filter((step) => step.state?.kind === "failed").length;
   return (
-    <Panel
-      tone="default"
-      className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 py-1.5 text-xs"
+    <output
+      className="flex min-w-0 items-center gap-x-1.5 text-xs"
       aria-live="polite"
       aria-label="Sweep status"
     >
@@ -112,6 +110,6 @@ export function SweepStatusLine({
           {failed ? ` · ${failed} failed` : ""}
         </span>
       )}
-    </Panel>
+    </output>
   );
 }
