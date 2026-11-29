@@ -178,6 +178,62 @@ function cfZodLocalesStub(): Plugin {
 }
 
 /**
+ * Library paths the Worker never executes but that pull large dependencies:
+ * agents' `replyToEmail` imports mimetext (with mime-db and core-js), and
+ * better-auth's init imports its Kysely migration and direct-database adapter
+ * paths (Kysely plus every dialect introspector). Cubby sends no agent email,
+ * passes better-auth a Drizzle adapter function, and migrates with Drizzle.
+ * A stub throws if one of these paths is ever reached.
+ */
+const UNUSED_DEPENDENCY_STUBS = [
+  {
+    importer: /\/agents\/dist\//,
+    source: "mimetext",
+    code: `export function createMimeMessage() { throw new Error("agents email replies are not bundled in the Worker"); }`,
+  },
+  {
+    importer: /\/better-auth\/dist\/context\/init\.mjs$/,
+    source: "../db/get-migration.mjs",
+    code: `export async function getMigrations() { throw new Error("better-auth migrations are not bundled; Cubby migrates with Drizzle"); }`,
+  },
+  {
+    importer: /\/better-auth\/dist\/context\/init\.mjs$/,
+    source: "@better-auth/kysely-adapter",
+    // Only consulted for a direct database instance, never for an adapter function.
+    code: `export const getKyselyDatabaseType = () => null;`,
+  },
+  {
+    importer: /\/better-auth\/dist\/db\/adapter-kysely\.mjs$/,
+    source: "../adapters/kysely-adapter/index.mjs",
+    code: `const unavailable = () => { throw new Error("better-auth's Kysely adapter is not bundled; Cubby passes a Drizzle adapter"); };
+export { unavailable as createKyselyAdapter, unavailable as kyselyAdapter };`,
+  },
+] as const;
+
+function cfUnusedDependencyStubs(): Plugin {
+  const prefix = "\0cf-unused-dependency-stub:";
+  return {
+    name: "cf-unused-dependency-stubs",
+    enforce: "pre",
+    applyToEnvironment(env) {
+      return env.name === "ssr";
+    },
+    resolveId(source, importer) {
+      if (!importer) return;
+      const normalized = importer.replaceAll("\\", "/");
+      const index = UNUSED_DEPENDENCY_STUBS.findIndex(
+        (stub) => stub.source === source && stub.importer.test(normalized),
+      );
+      if (index >= 0) return `${prefix}${index}`;
+    },
+    load(id) {
+      if (id.startsWith(prefix))
+        return UNUSED_DEPENDENCY_STUBS[Number(id.slice(prefix.length))]?.code;
+    },
+  };
+}
+
+/**
  * Each Phosphor icon module defines all six weights, but the app renders only
  * these. Dropping the rest removes ~half of every icon's paths from both
  * bundles. Using another weight renders an empty icon — add it here first.
@@ -414,6 +470,7 @@ export default defineConfig(async ({ command }) => {
       cfPgNativeStub(),
       cfSentryShim(),
       cfZodLocalesStub(),
+      cfUnusedDependencyStubs(),
       phosphorWeights(),
       wasm(),
       devtools({
