@@ -73,6 +73,7 @@ import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { requestedRows } from "~/server/db/helpers/requested";
 import {
   imageDerivative,
+  imageProcessingEvent,
   imageProcessingOrphan,
   imageProcessingJob,
   imageProcessingSubmissionJob,
@@ -675,9 +676,15 @@ export async function claimImageProcessingJob(
       // its own retries.
       const devicePull = input.processorRevisions !== undefined;
       const ranOnThisDevice = input.deviceId
-        ? sql<boolean>`EXISTS (SELECT 1 FROM ${imageExecutionReceipts}
-          WHERE ${imageExecutionReceipts.id} = ${imageProcessingJob.attemptId}
-            AND ${imageExecutionReceipts.executor}->>'deviceId' = ${input.deviceId})`
+        ? sql<boolean>`coalesce((
+            SELECT ${imageProcessingEvent.details}->'executor'->>'deviceId'
+            FROM ${imageProcessingEvent}
+            WHERE ${imageProcessingEvent.jobId} = ${imageProcessingJob.id}
+              AND ${imageProcessingEvent.event} = ${"execution.receipt"}
+              AND ${imageProcessingEvent.details}->>'id' = ${imageProcessingJob.attemptId}::text
+            ORDER BY ${imageProcessingEvent.occurredAt} DESC, ${imageProcessingEvent.id} DESC
+            LIMIT 1
+          ) = ${input.deviceId}, false)`
         : undefined;
       const candidates = (limit = 1, candidateIds?: readonly ImageJobId[]) =>
         tx

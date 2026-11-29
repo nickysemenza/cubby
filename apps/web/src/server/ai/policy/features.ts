@@ -28,6 +28,7 @@ import {
 } from "@cubby/schemas/ai";
 import { IMAGE_IDENTIFICATION_MODEL } from "@cubby/schemas/image-identification";
 import {
+  imageDescriptionClaim,
   type ImageDescriptionResult,
   imageDescriptionResult,
 } from "@cubby/schemas/image-processing";
@@ -589,7 +590,9 @@ export const IMAGE_DESCRIPTION_FEATURE = defineFeature({
   effort: "low",
   cache: true,
   promptVersion: "2",
-  schema: imageDescriptionResult,
+  schema: imageDescriptionResult.extend({
+    claims: imageDescriptionClaim.omit({ imageId: true }).array().max(40),
+  }),
   analysisSchema: imageDescriptionResult,
 }) satisfies AiStructuredFeature<ImageDescriptionResult> &
   AiAnalysisFeature<ImageDescriptionResult>;
