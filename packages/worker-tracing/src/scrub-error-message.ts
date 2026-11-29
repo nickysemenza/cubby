@@ -1,5 +1,108 @@
 const VALUE = String.raw`[^\s,;}&"'<>]`;
 const PAGINATION_TOKEN = String.raw`[\w-]*(?:page|next|prev|previous|continuation|pagination|sync|cursor)[_-]?token`;
+const SECRET_QUERY_PARAMETER = String.raw`(?:key|sig|(?:[\w.-]*[_-])?(?:api_?key|token|secret|password|signature|credential))`;
+const API_KEY_LABEL = String.raw`(?:[\w-]*[_-])?api[_-]?key`;
+const CLIENT_SECRET_LABEL = String.raw`client[_-]?secret`;
+/** Header, property, and `label: value` names; camelCase matches case-insensitively. */
+const CREDENTIAL_LABEL = String.raw`(?:password|passwd|secret|${CLIENT_SECRET_LABEL}|${API_KEY_LABEL}|token|access_?token|refresh_?token|authorization|(?:set-)?cookie)`;
+const CREDENTIAL_PROPERTY = new RegExp(String.raw`^${CREDENTIAL_LABEL}$`, "iu");
+/** Labels whose `label: value` is a credential whatever the value looks like. */
+const ANY_VALUE_LABEL = new RegExp(
+  String.raw`^(?:pass(?:word|wd)|${API_KEY_LABEL}|${CLIENT_SECRET_LABEL})$`,
+  "iu",
+);
+/** SQL literals in `SET client_secret = NULL` diagnostics. */
+const SQL_LITERAL = /^(?:null|default|true|false)$/iu;
+const LIKELY_TOKEN_VALUE = /^(?=.*[\d_.+/=-]).{6,}$/u;
+const LABELLED_VALUE = new RegExp(
+  String.raw`(?<![\w-])(${CREDENTIAL_LABEL})(["']?[^\S\r\n]*([:=])[^\S\r\n]*)(?:(["'])((?:\\[^\r\n]|(?!\4)[^\\\r\n])*)\4|(${VALUE}+))`,
+  "giu",
+);
+const CREDENTIAL_QUERY_NAME = new RegExp(
+  String.raw`^(?!${PAGINATION_TOKEN}$)${SECRET_QUERY_PARAMETER}$`,
+  "iu",
+);
+
+/** Whether a decoded query parameter name carries a credential value. */
+export function isCredentialQueryParameter(name: string): boolean {
+  return CREDENTIAL_QUERY_NAME.test(name) || CREDENTIAL_PROPERTY.test(name);
+}
+
+/** Whether a structured field or JSON property name labels a credential value. */
+export function isCredentialProperty(name: string): boolean {
+  return CREDENTIAL_PROPERTY.test(name);
+}
+
+/** `SET client_secret = excluded.client_secret` (quoted or bare) names the upsert source column. */
+function isExcludedColumn(label: string, value: string): boolean {
+  const column = (part: string) =>
+    part.replace(/^"(.*)"$/u, "$1").toLowerCase();
+  const [table, name, ...rest] = value.split(".");
+  return (
+    rest.length === 0 &&
+    table !== undefined &&
+    name !== undefined &&
+    column(table) === "excluded" &&
+    column(name) === label.replace(/^"|"$/gu, "").toLowerCase()
+  );
+}
+
+/**
+ * Scan labelled values forward with no variable-length lookbehind, so whitespace
+ * runs cannot backtrack quadratically. A declined match resumes at its value, so
+ * the value can still be the next label (`Secret: password: hunter`).
+ */
+function scrubLabelledValues(message: string): string {
+  const pattern = new RegExp(LABELLED_VALUE.source, LABELLED_VALUE.flags);
+  let output = "";
+  let copied = 0;
+  for (
+    let match = pattern.exec(message);
+    match;
+    match = pattern.exec(message)
+  ) {
+    const [whole, label = "", separator = "", delimiter, quote, quoted, bare] =
+      match;
+    const valueStart = match.index + label.length + separator.length;
+    const redacted = (q = "") => `${label}${separator}${q}[REDACTED]${q}`;
+    let replacement: string | undefined;
+    if (quote !== undefined) {
+      const rest = message.slice(match.index + whole.length);
+      const identifier =
+        delimiter === "=" &&
+        rest.startsWith(".") &&
+        isExcludedColumn(
+          label,
+          `${quote}${quoted}${quote}${rest.match(/^\.(?:"[^"]*"|\w+)/u)?.[0] ?? ""}`,
+        );
+      if (!identifier && !/^\$\d+$/u.test(quoted ?? ""))
+        replacement = redacted(quote);
+    } else {
+      const value = bare ?? "";
+      const sql =
+        /^\$\d+\b/u.test(value) ||
+        (delimiter === "=" &&
+          (SQL_LITERAL.test(value) || isExcludedColumn(label, value)));
+      // A `label: value` must be token-shaped (prose such as "Secret: order" is
+      // not), except labels that only ever carry credentials; `label=value` and
+      // quoted values are assignments.
+      if (
+        !sql &&
+        (delimiter === "=" ||
+          ANY_VALUE_LABEL.test(label) ||
+          LIKELY_TOKEN_VALUE.test(value))
+      )
+        replacement = redacted();
+    }
+    if (replacement === undefined) {
+      pattern.lastIndex = Math.max(valueStart, match.index + 1);
+      continue;
+    }
+    output += message.slice(copied, match.index) + replacement;
+    copied = match.index + whole.length;
+  }
+  return output + message.slice(copied);
+}
 
 /**
  * Preserve SQL text, parameters, and upstream bodies; redact only credential-shaped
@@ -18,7 +121,7 @@ function isBasicCredential(value: string): boolean {
 }
 
 export function scrubCredentialValues(message: string): string {
-  return (
+  return scrubLabelledValues(
     message
       .replace(
         new RegExp(
@@ -44,7 +147,7 @@ export function scrubCredentialValues(message: string): string {
       )
       .replace(
         new RegExp(
-          String.raw`([?&](?!${PAGINATION_TOKEN}=)(?:key|sig|(?:[\w.-]*[_-])?(?:api_?key|token|secret|password|signature|credential))=)[^\s&#"'<>]*`,
+          String.raw`([?&](?!${PAGINATION_TOKEN}=)${SECRET_QUERY_PARAMETER}=)[^\s&#"'<>]*`,
           "giu",
         ),
         "$1[REDACTED]",
@@ -52,18 +155,7 @@ export function scrubCredentialValues(message: string): string {
       .replace(
         /\b(?:sk-(?:[A-Za-z\d]{20,}|(?:ant|proj)-[\w-]{20,})|[sr]k_(?:live|test)_[A-Za-z\d]{16,}|gh[pousr]_[A-Za-z\d]{30,}|github_pat_\w{30,}|AKIA[\dA-Z]{16}(?![\w-])|AIza[\w-]{35}(?![\w-])|xox[abprs]-[A-Za-z\d-]{10,}|eyJ[\w-]{8,}\.eyJ[\w-]{8,}\.[\w-]+)/gu,
         "[REDACTED]",
-      )
-      // A `label: value` must be token-shaped (prose such as "Secret: order" is
-      // not), except passwords, which are often plain words; `label=value` and
-      // quoted values are assignments. SQL placeholders stay.
-      .replace(
-        new RegExp(
-          String.raw`(?<![\w-])((?:password|passwd|secret|api_?key|token|access_token|refresh_token|authorization|cookie|set-cookie)["']?\s*[:=]\s*)(?!\$\d+\b)(?:(["'])(?:\\[^\r\n]|(?!\2)[^\\\r\n])*\2|(?<==\s*)${VALUE}+|(?<=pass(?:word|wd)["']?\s*:\s*)${VALUE}+|(?=${VALUE}*[\d_.+/=-])${VALUE}{6,})`,
-          "giu",
-        ),
-        (_match, label: string, quote = "") =>
-          `${label}${quote}[REDACTED]${quote}`,
-      )
+      ),
   );
 }
 
@@ -90,9 +182,7 @@ export function scrubErrorMessage(message: string): string {
         parsed,
         (key, value: unknown) =>
           typeof value === "string" &&
-          /^(?:password|passwd|secret|api_?key|token|access_token|refresh_token|authorization|cookie|set-cookie)$/iu.test(
-            key,
-          ) &&
+          CREDENTIAL_PROPERTY.test(key) &&
           !/^\$\d+$/u.test(value)
             ? "[REDACTED]"
             : value,
