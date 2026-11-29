@@ -3784,6 +3784,10 @@ table is retrieved by relevance to the record's basis, never ordered by activity
 choices are the Vendors its basis names by name or alias, plus Generic / Unbranded. Model Asks own
 the response-cache claim; their transports disable the application cache. Page views schedule nothing.
 
+Automatic Product brand inference respects the live name-and-brand identity key. A collision
+stays visible as an unsupported field gap while unrelated fields publish. Renaming, deleting or
+changing the brand of an identity peer rechecks the gap against the retained Answer.
+
 A prompt or policy version change alone never dirties a scope or places a producer call.
 `version.sweep` computes from retained Answers and records exact Drift proposals when approval
 is needed. Member-started Sweeps remain Runs. Interactive form predictions use unsaved basis and
