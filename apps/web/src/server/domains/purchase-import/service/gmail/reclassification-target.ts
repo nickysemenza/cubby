@@ -55,9 +55,6 @@ export async function executeReclassificationTarget(
   );
   await ingestGmailMessages(db, provider, {
     ...ports,
-    triage:
-      ports.triage ??
-      (await import("./triage-model")).productionMailTriage(db, owner.id),
     ledgerPartyId: current.ledgerPartyId,
     mailboxId: input.mailboxId,
     messageIds: [current.messageId],

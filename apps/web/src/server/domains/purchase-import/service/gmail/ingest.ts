@@ -20,7 +20,10 @@ import {
   withAiInputs,
 } from "~/server/ai/evaluation-inputs";
 import type { Database } from "~/server/db";
-import { hasAcceptedEmailAssociation } from "~/server/domains/email/repo/email";
+import {
+  hasAcceptedEmailAssociation,
+  isEmailLinked,
+} from "~/server/domains/email/repo/email";
 import { discardMailAttachmentUpload } from "~/server/domains/mail/repo/mail-attachment-uploads";
 import {
   readRetainedMail,
@@ -112,9 +115,11 @@ type MessageIdentity = Pick<IngestInput, "ledgerPartyId" | "mailboxId"> & {
   messageId: string;
 };
 
+/** `emailId` attributes model usage to the Email; a message with no row yet has none. */
 const routingPorts = (
   db: Database,
   input: IngestInput,
+  emailId: string | null,
   onCall: (call: GmailClassificationCall) => void,
 ) =>
   ({
@@ -124,7 +129,13 @@ const routingPorts = (
         if (!input.runId)
           throw new Error("Gmail triage requires its discovery or search Run");
         const { productionMailTriage } = await import("./triage-model");
-        return productionMailTriage(db, input.runId, onCall)(content);
+        return productionMailTriage(
+          db,
+          input.runId,
+          onCall,
+          undefined,
+          emailId,
+        )(content);
       }),
     relevance:
       input.relevance ??
@@ -134,7 +145,12 @@ const routingPorts = (
             "Gmail relevance interpretation requires its discovery or search Run",
           );
         const { productionMailRelevance } = await import("./triage-model");
-        return productionMailRelevance(db, input.runId, onCall)(request);
+        return productionMailRelevance(
+          db,
+          input.runId,
+          onCall,
+          emailId,
+        )(request);
       }),
   }) satisfies { triage: MailTriage; relevance: MailRelevance };
 
@@ -344,8 +360,9 @@ async function hasRetainedContent(
 }
 
 /**
- * Reclassify replaces Relevance only when the member keeps what they have: a
- * resolution stands, and an imported Email waits for member acceptance.
+ * Reclassify replaces Relevance only when the member keeps what they have: an
+ * independent review stands (a resolution is kept before any model call in
+ * `acquireEligible`), and an imported Email waits for member acceptance.
  * Unaccepted retained negatives settle automatically through the protected
  * original-disposal writer. A confirming rerun of an
  * Email whose content is gone publishes normally so the refetched original is
@@ -358,8 +375,6 @@ async function reclassifyPublication(
   decision: MailboxClassificationDecision,
   retain: boolean,
 ): Promise<GmailAcquisitionOutcome | null> {
-  if (current.classificationStage === "resolution")
-    return { kind: "kept", reason: "resolution_kept" };
   if (
     current.checksum === checksum &&
     current.classification !== decision.classification
@@ -672,7 +687,35 @@ async function acquireEligible(
     );
   let triageCall: GmailClassificationCall | null = null;
   let relevanceCall: GmailClassificationCall | null = null;
-  const ports = routingPorts(db, input, (call) => {
+  // Reclassify cannot change the Relevance of a held Email, so it is kept
+  // without asking either model: a member's resolution discards any answer
+  // (`reclassifyPublication`), and an unchanged related import with retained
+  // content and an accepted Purchase source or link waits for member
+  // acceptance whatever the answer.
+  const held =
+    input.reclassify && !input.searchActor && prior
+      ? prior.classificationStage === "resolution"
+        ? "resolution_kept"
+        : prior.classification === "related" &&
+            (prior.status === "completed" || prior.status === "researching") &&
+            prior.checksum === checksum &&
+            (await hasRetainedContent(db, prior)) &&
+            (await isEmailLinked(db, prior.id))
+          ? "awaiting_acceptance"
+          : null
+      : null;
+  if (held)
+    return (
+      (await publishGmailEvidence<GmailAcquisitionOutcome>(
+        db,
+        publication,
+        async (tx) => {
+          await saveMailboxMetadata(tx, metadata);
+          return { kind: "kept", reason: held };
+        },
+      )) ?? { kind: "skipped" }
+    );
+  const ports = routingPorts(db, input, prior?.id ?? null, (call) => {
     if (call.operation === "mailbox-triage") triageCall = call;
     else if (call.operation === "mailbox-relevance") relevanceCall = call;
   });
@@ -699,10 +742,10 @@ async function acquireEligible(
                   normalized,
                   ports.triage,
                   undefined,
-                  (address) =>
+                  (sender) =>
                     readSenderHistory(db, {
                       ledgerPartyId: input.ledgerPartyId,
-                      address,
+                      ...sender,
                     }),
                 )
               ).decision,

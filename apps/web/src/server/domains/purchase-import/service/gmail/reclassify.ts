@@ -190,6 +190,7 @@ export async function previewMailTriage(
           model = supportedDecisionModelSchema.parse(call.model);
         },
         input.decisionModel,
+        email.id,
       );
     const normalized = normalizeMessage(email.mailboxId, message);
     const { decision, view } = await routeGmailMessage(
@@ -197,10 +198,10 @@ export async function previewMailTriage(
       normalized,
       triage,
       undefined,
-      (address) =>
+      (sender) =>
         readSenderHistory(db, {
           ledgerPartyId: email.ledgerPartyId,
-          address,
+          ...sender,
         }),
     );
     let relevance: MailTriagePreviewOut["relevance"] = null;
@@ -216,6 +217,7 @@ export async function previewMailTriage(
             relevanceCalls++;
             relevanceModel = call.model;
           },
+          email.id,
         );
       relevance = await interpretMailRelevance(
         provider,

@@ -37,6 +37,7 @@ import {
   type EnumSuggestDecision,
   type EnumSuggestKey,
   FIELD_SUGGEST_DECISIONS,
+  FREQUENT_VENDOR_COUNT,
   INGREDIENT_ROSTER_CAP,
   type RawBasis,
   REFERENCE_ROSTER_CAP,
@@ -63,7 +64,7 @@ import {
 import { projectNameOptions } from "~/server/domains/project/repo/lookup";
 import { spendingCategoryScaffold } from "~/server/domains/spending-category/repo/spending-category";
 import {
-  vendorOptions,
+  sellerVendorOptions,
   vendorsNamedIn,
 } from "~/server/domains/vendor/repo/vendor";
 import { semanticEntityCandidates } from "~/server/generic/embedding/service/semantic-search.service";
@@ -158,7 +159,7 @@ const locationAncestorPath = (
     : null;
 
 const renderProjectOption = (candidate: ProjectOptionsOut): string =>
-  `${candidate.id} | ${candidate.name}`;
+  candidate.name;
 
 /** A project option plus its per-trade expense history. */
 interface ExpenseProjectOption extends ProjectOptionsOut {
@@ -203,13 +204,8 @@ const renderExpenseProjectOption = (candidate: ExpenseProjectOption): string =>
         .map(({ trade, count }) => `${TRADE_LABELS[trade]} ${count}`)
         .join(", ")}`;
 
-/**
- * DEVIATION from the plan's literal `"<id> | <name> (<kind>, <status>)"`
- * line: `projectNameOptions` (the roster this spec reuses) returns only
- * `{id, name, icon, effectiveStart, effectiveEnd}` — no `kind`/`status` — so
- * the detail line shows the effective date window instead, when there is
- * one.
- */
+/** The project's effective date window, when it has one: `projectNameOptions`
+ * carries no kind or status. */
 const projectOptionDetail = (candidate: ProjectOptionsOut): string | null =>
   candidate.effectiveStart
     ? `${candidate.effectiveStart} – ${candidate.effectiveEnd ?? "ongoing"}`
@@ -285,9 +281,7 @@ async function linkedCandidatesForProduct(
 }
 
 const renderProductCandidate = (candidate: InternalSearchCandidate): string =>
-  `${candidate.id} | ${candidate.title}${
-    candidate.subtitle ? ` — ${candidate.subtitle}` : ""
-  }`;
+  `${candidate.title}${candidate.subtitle ? ` — ${candidate.subtitle}` : ""}`;
 
 type ProductCategorySuggestionOption = Awaited<
   ReturnType<typeof listProductCategoryTreeOptions>
@@ -307,7 +301,7 @@ const renderProductCategoryOption = (
 ): string => {
   const aliases = candidate.aliases?.filter(Boolean).join(", ");
   return [
-    `${candidate.id} | ${productCategoryPath(candidate)}`,
+    productCategoryPath(candidate),
     aliases ? `aliases: ${aliases}` : null,
     candidate.description ? `description: ${candidate.description}` : null,
   ]
@@ -377,9 +371,20 @@ const spendingCategoryRuntime = {
   idOf: (c: SpendingCategoryCandidate) => c.id,
   labelOf: (c: SpendingCategoryCandidate) => c.name,
   detailOf: (c: SpendingCategoryCandidate) => c.path,
-  renderLine: (c: SpendingCategoryCandidate) => `${c.id} | ${c.path}`,
+  renderLine: (c: SpendingCategoryCandidate) => c.path,
   parentIdOf: (c: SpendingCategoryCandidate) => c.parentId,
 };
+
+/** Every basis value as one text, for name matching against a roster. */
+const basisText = (basis: ResolvedBasis): string =>
+  Object.values(basis).filter(Boolean).join("\n");
+
+/** The Vendors a record names first, so a rarely used seller stays choosable. */
+const sellerVendors = (db: Database, basis: ResolvedBasis) =>
+  sellerVendorOptions(db, basisText(basis), {
+    frequent: FREQUENT_VENDOR_COUNT,
+    limit: VENDOR_ROSTER_CAP,
+  });
 
 const FIELD_SUGGEST_OVERRIDES = {
   "financialAccount.primaryCardholderId": {
@@ -388,7 +393,7 @@ const FIELD_SUGGEST_OVERRIDES = {
       hasCreditCardIdentity(basis) ? await cardholderSuggestionMembers(db) : [],
     idOf: (candidate) => candidate.id,
     labelOf: (candidate) => candidate.name,
-    renderLine: (candidate) => `${candidate.id} | ${candidate.name}`,
+    renderLine: (candidate) => candidate.name,
   } satisfies ReferenceSuggestSpec<
     Awaited<ReturnType<typeof cardholderSuggestionMembers>>[number]
   >,
@@ -397,7 +402,7 @@ const FIELD_SUGGEST_OVERRIDES = {
     roster: async (db) => await accountProviderVendors(db),
     idOf: (candidate) => candidate.id,
     labelOf: (candidate) => candidate.name,
-    renderLine: (candidate) => `${candidate.id} | ${candidate.name}`,
+    renderLine: (candidate) => candidate.name,
   } satisfies ReferenceSuggestSpec<{ id: string; name: string }>,
   "vendor.defaultSpendingCategoryId": {
     ...FIELD_SUGGEST_DECISIONS["vendor.defaultSpendingCategoryId"],
@@ -432,8 +437,7 @@ const FIELD_SUGGEST_OVERRIDES = {
     idOf: (c) => c.id,
     labelOf: (c) => c.title,
     detailOf: (c) => c.subtitle,
-    renderLine: (c) =>
-      `${c.id} | ${c.title}${c.subtitle ? ` — ${c.subtitle}` : ""}`,
+    renderLine: (c) => `${c.title}${c.subtitle ? ` — ${c.subtitle}` : ""}`,
   } satisfies ReferenceSuggestSpec<LinkedEntityCandidate>,
   "product.growsPlantId": {
     ...FIELD_SUGGEST_DECISIONS["product.growsPlantId"],
@@ -442,8 +446,7 @@ const FIELD_SUGGEST_OVERRIDES = {
     idOf: (c) => c.id,
     labelOf: (c) => c.title,
     detailOf: (c) => c.subtitle,
-    renderLine: (c) =>
-      `${c.id} | ${c.title}${c.subtitle ? ` — ${c.subtitle}` : ""}`,
+    renderLine: (c) => `${c.title}${c.subtitle ? ` — ${c.subtitle}` : ""}`,
   } satisfies ReferenceSuggestSpec<LinkedEntityCandidate>,
   "product.tags": {
     ...FIELD_SUGGEST_DECISIONS["product.tags"],
@@ -528,31 +531,27 @@ const FIELD_SUGGEST_OVERRIDES = {
   } satisfies ReferenceSuggestSpec<InternalSearchCandidate>,
   "expense.vendor": {
     ...FIELD_SUGGEST_DECISIONS["expense.vendor"],
-    roster: async (db) => {
-      const vendors = await vendorOptions(db, VENDOR_ROSTER_CAP);
-      return vendors.map((v) => v.name);
-    },
+    roster: async (db, basis) =>
+      (await sellerVendors(db, basis)).map((v) => v.name),
   } satisfies TextRosterSuggestSpec,
   "product.brandId": {
     ...FIELD_SUGGEST_DECISIONS["product.brandId"],
     // Brands the product names, never a household-wide roster: another
     // record's write must not change every Product's question.
     roster: (db, basis) =>
-      vendorsNamedIn(
-        db,
-        Object.values(basis).filter(Boolean).join("\n"),
-        VENDOR_ROSTER_CAP,
-      ),
+      vendorsNamedIn(db, basisText(basis), VENDOR_ROSTER_CAP, {
+        systemVendors: true,
+      }),
     idOf: (c) => c.id,
     labelOf: (c) => c.name,
-    renderLine: (c) => `${c.id} | ${c.name}`,
+    renderLine: (c) => c.name,
   } satisfies ReferenceSuggestSpec<{ id: string; name: string }>,
   "purchase.vendorId": {
     ...FIELD_SUGGEST_DECISIONS["purchase.vendorId"],
-    roster: (db) => vendorOptions(db, VENDOR_ROSTER_CAP),
+    roster: sellerVendors,
     idOf: (c) => c.id,
     labelOf: (c) => c.name,
-    renderLine: (c) => `${c.id} | ${c.name}`,
+    renderLine: (c) => c.name,
   } satisfies ReferenceSuggestSpec<{ id: string; name: string }>,
   "purchase.defaultProjectId": {
     ...FIELD_SUGGEST_DECISIONS["purchase.defaultProjectId"],

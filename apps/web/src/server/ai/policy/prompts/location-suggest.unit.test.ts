@@ -47,9 +47,7 @@ describe("locationSuggestionSpec", () => {
       }),
     );
 
-    expect(line).toBe(
-      `${testShortcode("location", "LOC-1111")} | Garage > Shelving Unit > Shelf 3 (shelf) - 12 items`,
-    );
+    expect(line).toBe("Garage > Shelving Unit > Shelf 3 (shelf) - 12 items");
   });
 
   it("prints only the hints that carry evidence", () => {
@@ -65,14 +63,14 @@ describe("locationSuggestionSpec", () => {
     );
 
     expect(line).toBe(
-      "LOC-2222 | PACKOUT Wall (shelf) - 9 items; already stocked here, 3 share tags, 7 same category",
+      "PACKOUT Wall (shelf) - 9 items; already stocked here, 3 share tags, 7 same category",
     );
     // No zero-valued hints, and an unstocked location still gets offered.
     expect(
       locationSuggestionSpec.renderLine(
         candidate({ id: "LOC-3333", name: "Empty Bin" }),
       ),
-    ).toBe("LOC-3333 | Empty Bin (shelf) - 0 items");
+    ).toBe("Empty Bin (shelf) - 0 items");
   });
 
   it("omits the type when a location has none", () => {
@@ -80,6 +78,6 @@ describe("locationSuggestionSpec", () => {
       candidate({ id: "LOC-4444", name: "Red Crate", type: null }),
     );
 
-    expect(line).toBe("LOC-4444 | Red Crate - 0 items");
+    expect(line).toBe("Red Crate - 0 items");
   });
 });

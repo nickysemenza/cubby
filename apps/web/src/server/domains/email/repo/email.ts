@@ -183,6 +183,23 @@ export async function readEmailAssociations(
   };
 }
 
+/** An accepted Purchase source or accepted link names this Email. */
+export async function isEmailLinked(
+  db: Database | DrizzleTransaction,
+  emailId: string,
+): Promise<boolean> {
+  const [record] = await unwrapDb(db)
+    .select({ linked: emailLinkedSql() })
+    .from(emailTable)
+    .where(
+      and(
+        eq(emailTable.id, parseEntityId("email", emailId)),
+        notDeleted(emailTable),
+      ),
+    );
+  return record?.linked ?? false;
+}
+
 /** Accepted order, lifecycle, financial or shipment evidence protects its original. */
 export async function hasAcceptedEmailAssociation(
   db: Database | DrizzleTransaction,

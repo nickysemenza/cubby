@@ -936,7 +936,7 @@ The ordered steps an Email can pass through: retrieval, rule, decision model, re
 _Avoid_: processing trail, stage ledger, triage
 
 **Reclassify**:
-Rerunning an Email's Relevance stages from its original, retrieving it again when its content was not retained. The new result is history; it replaces the Email's Relevance only when that keeps retained content, and never overrides a member's resolution.
+Rerunning an Email's Relevance stages from its original, retrieving it again when its content was not retained. The new result is history; it replaces the Email's Relevance only when that keeps retained content, and never overrides a member's resolution. A held Email is kept without asking either model, and the rerun is recorded as kept: one a member's resolution holds, or an unchanged imported related Email whose retained content is an accepted Purchase source or link.
 _Avoid_: rerun triage, retriage
 
 **Vendor alias**:

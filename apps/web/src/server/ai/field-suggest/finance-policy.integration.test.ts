@@ -76,7 +76,7 @@ describe("reviewed finance suggestions", () => {
         productExpectation: "unknown",
       });
       const before = await getDb(ctx.db).select().from(spendingCategory);
-      const decisionPort = modelPicking(child.shortcode);
+      const decisionPort = modelPicking("Fixture food > Fixture dining");
       const result = await suggest(
         {
           entity,
@@ -103,13 +103,7 @@ describe("reviewed finance suggestions", () => {
       const roster = Object.values(request.questions.selection.criteria).join(
         "\n",
       );
-      expect(roster).toContain("Fixture food");
-      expect(roster).toContain("Fixture dining");
-      expect(
-        Object.values(request.questions.selection.criteria).find((label) =>
-          label.includes(child.shortcode),
-        ),
-      ).toContain("Fixture food > Fixture dining");
+      expect(roster).toContain("Fixture food > Fixture dining");
       expect(roster).not.toContain("Retired fixture dining");
       expect(await getDb(ctx.db).select().from(spendingCategory)).toEqual(
         before,

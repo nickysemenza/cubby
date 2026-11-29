@@ -610,7 +610,7 @@ describe("suggestFields", () => {
         feature: "apparel",
       }),
     ).toBe(
-      "CAT-3ABC | Apparel > Outerwear > Rain shell — aliases: waterproof jacket — description: Outer layer for wet weather.",
+      "Apparel > Outerwear > Rain shell — aliases: waterproof jacket — description: Outer layer for wet weather.",
     );
     expect(spec.maxCandidates).toBe(Number.MAX_SAFE_INTEGER);
   });
@@ -636,10 +636,10 @@ describe("suggestFields", () => {
         ],
       }),
     ).toBe(
-      "PRJ-4K7M | Bath refresh — expenses by trade: Plumbing 7, Electrical & Lighting 2",
+      "Bath refresh — expenses by trade: Plumbing 7, Electrical & Lighting 2",
     );
     expect(spec.renderLine({ ...base, tradeAffinity: [] })).toBe(
-      "PRJ-4K7M | Bath refresh",
+      "Bath refresh",
     );
   });
 

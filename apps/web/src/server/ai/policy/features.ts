@@ -191,7 +191,7 @@ export const SETTLEMENT_CANDIDATE_RANK_FEATURE = defineFeature({
 export const MAILBOX_TRIAGE_FEATURE = defineFeature({
   prompt: mailTriagePrompt,
   feature: "mailbox-triage",
-  promptVersion: "2026-11-11.1",
+  promptVersion: "2026-11-29.1",
   cache: true,
   tier: "decision",
   collectPayload: false,
@@ -416,10 +416,12 @@ export const SELECTION_OVERFLOW_FEATURE = defineFeature({
   request: selectionOverflowRequest,
   feature: "selection-overflow",
   tier: "fast",
-  maxTokens: 500,
+  // A forced `respond` call must finish: one-sentence reasoning keeps it far
+  // under this ceiling, which leaves room for a long copied id.
+  maxTokens: 1000,
   effort: "none",
   cache: true,
-  promptVersion: "2026-09-11.1",
+  promptVersion: "2026-11-29.1",
   schema: aiSelectionResultSchema,
 }) satisfies AiStructuredFeature<AiSelectionResult>;
 

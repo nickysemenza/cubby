@@ -110,6 +110,12 @@ A Mail import coordinator turn, and each escalated question
 (`agent.escalation`), records the Email its latest claim returned as the row's
 `entity` (`email`), so cost per Email, and through the Email's accepted
 sources per Purchase, Vendor or outcome, reads from `entityKind`/`entityId`.
+Mail triage and the relevance model record the Email they classify, once its
+row exists; a message classified before its first publication has no Email
+yet and records none. A model Ask's usage row names the entity of the call
+that paid: an inline call's own `entity`, or, for an Ask the runner produces,
+the single record or `fields` scope waiting on it (none when several wait).
+A caller handed an Answer the kernel already holds adds no usage row.
 
 `AiUsage.runId` names the member or agent session that spent the call. A Run
 opened inside the transaction that spends AI on it is invisible until that

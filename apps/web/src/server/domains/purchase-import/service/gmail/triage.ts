@@ -9,7 +9,10 @@ import { senderAddress } from "~/lib/vendor/domains";
 import { decisionChoiceFitsContext } from "~/server/ai/decision-model";
 import { MAILBOX_TRIAGE_FEATURE } from "~/server/ai/policy/features";
 import { droppedBodyParts } from "~/server/domains/purchase-import/repo/gmail/normalize";
-import type { SenderHistory } from "~/server/domains/purchase-import/repo/gmail/sender-history";
+import type {
+  SenderHistory,
+  SenderHistoryLookup,
+} from "~/server/domains/purchase-import/repo/gmail/sender-history";
 import type {
   GmailMessage,
   GmailMessagePart,
@@ -104,10 +107,9 @@ const clippedCue = <T extends { cue: boolean }>(
  */
 function purchaseCueCheck(
   html: WCompactEmail | null,
-  plain: string,
+  plainCues: ReturnType<typeof wasm.purchase_cues>,
   preheader: string | null,
 ) {
-  const plainCues = wasm.purchase_cues(plain);
   const cuesOmitted = (html?.cues_omitted ?? 0) + plainCues.omitted > 0;
   const preheaderClipped =
     (html?.preheader ?? null) !== null && preheader !== html?.preheader;
@@ -125,6 +127,64 @@ function purchaseCueCheck(
   return { cues, missing };
 }
 
+/** Some cue in `cues` is absent from `text`. */
+const cuesAbsent = (cues: readonly string[], text: string) => {
+  const lower = text.toLowerCase();
+  return cues.some((cue) => !lower.includes(cue.toLowerCase()));
+};
+
+/**
+ * One body rendering: the HTML text, unless the plain part carries purchase
+ * cues the HTML text lacks or the HTML is image-only or a stub beside a more
+ * readable plain part. Both are sent when each holds cues the other lacks, or
+ * when either cue scan overflowed and so cannot prove the other redundant.
+ */
+function bodyRendering(
+  html: WCompactEmail | null,
+  plain: string,
+  plainCues: { cues: readonly string[]; omitted: number },
+) {
+  const htmlText = html?.text ?? "";
+  if (!html || !htmlText.trim()) return plain;
+  if (!plain.trim() || plain.trim() === htmlText.trim()) return htmlText;
+  if (plainCues.omitted > 0 || html.cues_omitted > 0)
+    return `${plain}\n\n${htmlText}`;
+  const htmlLacks = cuesAbsent(plainCues.cues, htmlText);
+  const plainLacks = cuesAbsent(html.cues, `${html.preheader ?? ""}\n${plain}`);
+  if (htmlLacks && plainLacks) return `${plain}\n\n${htmlText}`;
+  if (htmlLacks) return plain;
+  if (plainLacks) return htmlText;
+  const plainReadable = wasm.readable_chars(plain);
+  const preferPlain = unreadableMailImages(html, plain)
+    ? plainReadable >= html.readable_chars
+    : plainReadable > 2 * html.readable_chars;
+  return preferPlain ? plain : htmlText;
+}
+
+/** Footer boilerplate: letters or digits outside URLs, none readable, no purchase cue. */
+const footerLine = (line: string) =>
+  wasm.readable_chars(line) === 0 &&
+  /[\p{L}\p{N}]/u.test(line.replace(/https?:\/\/\S+/giu, "")) &&
+  wasm.purchase_cues(line).cues.length === 0;
+
+const urlHost = (href: string) => {
+  try {
+    return new URL(href).host || null;
+  } catch {
+    return null;
+  }
+};
+
+/** A URL is shown only when it carries purchase tokens or is a cue item's only evidence. */
+const showsUrl = (
+  item: { cue: boolean; url_cues: readonly string[] },
+  label: string,
+) => item.url_cues.length > 0 || (item.cue && !label.trim());
+
+/** Every purchase token of a URL survives into the shown, possibly clipped, URL. */
+const urlCuesShown = (urlCues: readonly string[], shown: string) =>
+  urlCues.every((cue) => shown.toLowerCase().includes(cue.toLowerCase()));
+
 function triageView(
   raw: GmailMessage,
   normalized: GmailNormalizedMessage,
@@ -134,11 +194,8 @@ function triageView(
   const bodyHtml = normalized.mail.bodyHtml;
   const html = bodyHtml ? wasm.compact_email_html(bodyHtml) : null;
   const plain = normalized.mail.bodyText ?? "";
-  const htmlText = html?.text ?? "";
-  const body =
-    plain.trim() && htmlText.trim() && plain.trim() !== htmlText.trim()
-      ? `${plain}\n\n${htmlText}`
-      : plain || htmlText;
+  const plainCues = wasm.purchase_cues(plain);
+  const body = bodyRendering(html, plain, plainCues);
   const from = normalized.mail.headers.from ?? "";
   const subject = normalized.mail.headers.subject ?? "";
   const headers = {
@@ -157,17 +214,25 @@ function triageView(
     }));
   const preheader = html?.preheader ? boundedField(html.preheader, 512) : null;
   // These strings remain untrusted evidence, including clipped structured data.
-  const links = (html?.links ?? [])
+  const links: { text: string; host?: string; href?: string }[] = (
+    html?.links ?? []
+  )
     .slice(0, LINKS_SHOWN)
-    .map(({ href, text }) => ({
-      href: boundedField(href, 256),
-      text: boundedField(text, 96),
-    }));
-  const images = (html?.images ?? [])
+    .map((link) => {
+      const text = boundedField(link.text, 96);
+      const host = urlHost(link.href);
+      // A hostless URL (mailto:, tel:) is its whole address, never tracking.
+      if (showsUrl(link, link.text) || !host)
+        return { text, href: boundedField(link.href, 256) };
+      return { text, host: boundedField(host, 128) };
+    });
+  const images: { alt: string; src?: string }[] = (html?.images ?? [])
     .slice(0, IMAGES_SHOWN)
-    .map(({ src, alt }) => ({
-      src: boundedField(src, 256),
-      alt: boundedField(alt, 128),
+    .map((image) => ({
+      alt: boundedField(image.alt, 128),
+      ...(showsUrl(image, image.alt)
+        ? { src: boundedField(image.src, 256) }
+        : {}),
     }));
   const trackingImageLabels = (html?.tracking_image_labels ?? [])
     .slice(0, IMAGES_SHOWN)
@@ -190,14 +255,13 @@ function triageView(
       html.cue_links_omitted ||
       clippedCue(html.links, links, (link, index) => {
         const shown = links[index];
+        const href = shown?.href;
         return (
           shown !== undefined &&
           shown.text === link.text &&
-          (shown.href === link.href ||
-            (Boolean(link.text.trim()) &&
-              link.url_cues.every((cue) =>
-                shown.href.toLowerCase().includes(cue.toLowerCase()),
-              )))
+          (href === undefined ||
+            href === link.href ||
+            (Boolean(link.text.trim()) && urlCuesShown(link.url_cues, href)))
         );
       })
     )
@@ -210,14 +274,13 @@ function triageView(
       html.cue_images_omitted ||
       clippedCue(html.images, images, (image, index) => {
         const shown = images[index];
+        const src = shown?.src;
         return (
           shown !== undefined &&
           shown.alt === image.alt &&
-          (shown.src === image.src ||
-            (Boolean(image.alt.trim()) &&
-              image.url_cues.every((cue) =>
-                shown.src.toLowerCase().includes(cue.toLowerCase()),
-              )))
+          (src === undefined ||
+            src === image.src ||
+            (Boolean(image.alt.trim()) && urlCuesShown(image.url_cues, src)))
         );
       })
     )
@@ -236,22 +299,23 @@ function triageView(
   }
   const { cues, missing: cueMissing } = purchaseCueCheck(
     html,
-    plain,
+    plainCues,
     preheader,
   );
 
-  const encode = (length: number) => {
-    const full = length === body.length;
-    const headLength = full ? length : Math.ceil(length * 0.75);
+  const encode = (source: string, length: number) => {
+    const whole = length === source.length;
+    const full = whole && source === body;
+    const headLength = whole ? length : Math.ceil(length * 0.75);
     const view = {
       headers,
       senderDomain,
       senderHistory,
       preheader,
-      body: excerpt(body, 0, headLength),
-      bodyEnd: full
+      body: excerpt(source, 0, headLength),
+      bodyEnd: whole
         ? ""
-        : excerpt(body, body.length - (length - headLength), body.length),
+        : excerpt(source, source.length - (length - headLength), source.length),
       bodyComplete: full && !html?.truncated,
       attachments,
       attachmentsComplete: attachments.length === normalized.attachments.length,
@@ -276,16 +340,23 @@ function triageView(
     };
   };
   // The real gate: the decision model's serialized request, rules and escaping included.
-  const fits = (length: number) =>
-    decisionChoiceFitsContext(prompt(encode(length).content));
+  const fits = (source: string, length: number) =>
+    decisionChoiceFitsContext(prompt(encode(source, length).content));
+  // A clipped body drops footer lines first, so its kept tail is content.
+  const source = fits(body, body.length)
+    ? body
+    : body
+        .split("\n")
+        .filter((line) => !footerLine(line))
+        .join("\n");
   let low = 0;
-  let high = body.length;
+  let high = source.length;
   while (low < high) {
     const middle = Math.ceil((low + high) / 2);
-    if (fits(middle)) low = middle;
+    if (fits(source, middle)) low = middle;
     else high = middle - 1;
   }
-  const { content, missing } = encode(low);
+  const { content, missing } = encode(source, low);
   if (missing) reasons.add("purchase_cue_clipped");
   return {
     content,
@@ -330,7 +401,7 @@ export async function routeGmailMessage(
   normalized: GmailNormalizedMessage,
   choose: MailTriage,
   prompt = MAILBOX_TRIAGE_FEATURE.prompt,
-  readSenderHistory?: (address: string) => Promise<SenderHistory>,
+  readSenderHistory?: (lookup: SenderHistoryLookup) => Promise<SenderHistory>,
 ): Promise<{
   decision: MailboxClassificationDecision;
   view: MailTriageView | null;
@@ -356,7 +427,13 @@ export async function routeGmailMessage(
     raw,
     normalized,
     prompt,
-    address && readSenderHistory ? await readSenderHistory(address) : null,
+    address && readSenderHistory
+      ? await readSenderHistory({
+          address,
+          mailboxId: normalized.mail.mailboxId,
+          messageId: normalized.mail.messageId,
+        })
+      : null,
   );
   const view = {
     bytes,

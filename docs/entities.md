@@ -3514,7 +3514,10 @@ partial rows never authorize a write or replace live publication fences.
 Shared AI selection sends the entire shown roster to the decision model only when it fits both the
 254-choice limit and the 32,000-byte serialized UTF-8 envelope (subject, rules, labels and the none
 option included); otherwise the fast chat tier selects from the same roster with explicit candidate
-ids, and an unshown id resolves to null.
+ids, and an unshown id resolves to null. Choice lines carry names, paths and evidence, never ids:
+the decision model answers by position, and only lines that would read the same name their record.
+Saved finance evidence omits identifiers and empty fields and names categories by path; the
+classification revision fences apply but never enters the prompt.
 
 A field's `suggest.apply` says who decides a confident answer. `review` is limited to concrete
 consequential exceptions: FinancialAccount provider/network and sole purchaser (financial identity and
@@ -3783,7 +3786,9 @@ sibling is one of its precedents, and a person setting or releasing the field re
 showing that field's precedents. Reads about one entity's records record only for that entity's
 scopes in a mixed batch. A roster drawn from a large
 table is retrieved by relevance to the record's basis, never ordered by activity: a Product's brand
-choices are the Vendors its basis names by name or alias, plus Generic / Unbranded. Model Asks own
+choices are the Vendors its basis names by name or alias, plus Generic / Unbranded. A seller roster
+(Purchase Vendor, Expense vendor) lists the Vendors its basis names, then the 50 most-purchased
+other Vendors in name order, without system Vendors. Model Asks own
 the response-cache claim; their transports disable the application cache. Page views schedule nothing.
 
 Automatic Product brand inference respects the live name-and-brand identity key. A collision

@@ -19,6 +19,7 @@ import { unwrapDb } from "~/server/db/helpers";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   expenseSpendingCategoryResolutionSql,
+  parseExpenseCategoryResolution,
   spendingClassificationRevision,
 } from "~/server/domains/expense/repo/expense-category-resolution";
 import { loadExpenseSpendingAllocations } from "~/server/domains/expense/repo/expense-spending-allocation";
@@ -116,6 +117,73 @@ function savedFinanceBasis(
   return basis;
 }
 
+/** Identifiers in the saved evidence: the fingerprint fences on them, but
+ * the prompt names records by name, path and amounts. Purchase codes stay
+ * so lines and allocations remain grouped by their Purchase. */
+const evidenceIds = {
+  root: [
+    "shortcode",
+    "purchaseId",
+    "vendorId",
+    "productId",
+    "spendingCategoryId",
+  ],
+  purchase: ["vendorId", "storedSpendingCategoryId", "spendingCategoryId"],
+  line: [
+    "shortcode",
+    "product",
+    "productCategoryId",
+    "storedSpendingCategoryId",
+    "spendingCategoryId",
+    "classification",
+  ],
+  allocation: [],
+  categoryAllocation: ["spendingCategoryId", "spendingCategoryShortcode"],
+} as const;
+
+/** A row without its identifiers and empty fields, which tell the model nothing. */
+function promptRow(
+  row: z.infer<typeof evidenceRow>,
+  omit: readonly string[],
+): z.infer<typeof evidenceRow> {
+  return Object.fromEntries(
+    Object.entries(row).filter(
+      ([key, value]) =>
+        !omit.includes(key) &&
+        value !== null &&
+        value !== undefined &&
+        !(Array.isArray(value) && value.length === 0),
+    ),
+  );
+}
+
+/** `Parent > Child` for each live SpendingCategory shortcode. */
+function spendingCategoryPaths(
+  categories: z.infer<typeof rowsSchema>,
+): Map<string, string> {
+  const row = z.object({
+    id: z.string(),
+    shortcode: z.string(),
+    name: z.string(),
+    parentId: z.string().nullable(),
+  });
+  const rows = categories.map((category) => row.parse(category));
+  const byId = new Map(rows.map((category) => [category.id, category]));
+  return new Map(
+    rows.map((category) => {
+      const names = [category.name];
+      const seen = new Set([category.id]);
+      let parent = category.parentId ? byId.get(category.parentId) : undefined;
+      while (parent && !seen.has(parent.id)) {
+        seen.add(parent.id);
+        names.unshift(parent.name);
+        parent = parent.parentId ? byId.get(parent.parentId) : undefined;
+      }
+      return [category.shortcode, names.join(" > ")] as const;
+    }),
+  );
+}
+
 /** Saved evidence only: no client edits or unrelated household records enter a reviewed proposal. */
 export async function loadFinanceSuggestionContext(
   db: Database,
@@ -199,7 +267,7 @@ export async function loadFinanceSuggestionContext(
   const categories = rowsSchema.parse(
     await database.execute(
       sql`
-    SELECT shortcode, name, "parentId" FROM "SpendingCategory" WHERE ${notDeleted("SpendingCategory")} ORDER BY shortcode
+    SELECT id, shortcode, name, "parentId" FROM "SpendingCategory" WHERE ${notDeleted("SpendingCategory")} ORDER BY shortcode
   `,
       "objects",
     ),
@@ -215,18 +283,59 @@ export async function loadFinanceSuggestionContext(
       : [];
   const truncated =
     purchases.length > 100 || lines.length > 200 || allocations.length > 100;
-  const subject = JSON.stringify({
+  const evidence = {
     savedRecord: root,
-    classificationRevision,
     categoryAllocations,
     purchases: purchases.slice(0, 100),
     allocations: allocations.slice(0, 100),
     lines: lines.slice(0, 200),
     truncated,
+  };
+  const categoryPath = spendingCategoryPaths(categories);
+  // The revision fences apply on household classification policy; the
+  // prompt shows its effect on these lines, never the hash itself.
+  const subject = JSON.stringify({
+    savedRecord: promptRow(root, evidenceIds.root),
+    categoryAllocations: rowsSchema
+      .parse(categoryAllocations)
+      .map((allocation) =>
+        promptRow(allocation, evidenceIds.categoryAllocation),
+      ),
+    purchases: evidence.purchases.map((row) =>
+      promptRow(row, evidenceIds.purchase),
+    ),
+    allocations: evidence.allocations.map((row) =>
+      promptRow(row, evidenceIds.allocation),
+    ),
+    lines: evidence.lines.map((line) => {
+      const resolution = parseExpenseCategoryResolution(line.classification);
+      const value =
+        typeof resolution.value === "string"
+          ? (categoryPath.get(resolution.value) ?? null)
+          : null;
+      return {
+        ...promptRow(line, evidenceIds.line),
+        classification: promptRow(
+          {
+            category: value,
+            source: resolution.source,
+            via: resolution.sourceEntity?.name ?? null,
+          },
+          [],
+        ),
+      };
+    }),
+    truncated,
   });
   const fingerprint = createHash("sha256")
     .update(
-      JSON.stringify({ entity, entityId: shortcode, subject, categories }),
+      JSON.stringify({
+        entity,
+        entityId: shortcode,
+        evidence,
+        classificationRevision,
+        categories,
+      }),
     )
     .digest("hex");
   const basis = savedFinanceBasis(entity, root, purchases, lines);
