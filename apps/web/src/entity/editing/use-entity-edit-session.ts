@@ -2,8 +2,14 @@ import { getErrorMessage } from "@cubby/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { isEqual } from "es-toolkit";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { FieldValues, Path, UseFormReturn } from "react-hook-form";
-import { useForm } from "react-hook-form";
+import type {
+  Control,
+  Field,
+  FieldValues,
+  Path,
+  UseFormReturn,
+} from "react-hook-form";
+import { get, useForm } from "react-hook-form";
 import { z } from "zod";
 
 import type { EntityEditValue } from "~/entity/editing/value-schema";
@@ -52,6 +58,34 @@ function isDraftField<T extends object>(
   field: string,
 ): field is Path<T> {
   return (field.split(".")[0] ?? field) in values;
+}
+
+/** Whether a mounted control shows the form error at `field`. */
+function hasMountedControl(
+  control: Control<RuntimeEntityEditDraft>,
+  field: string,
+) {
+  // RHF's `get` defaults to `unknown`; name the registered-field result.
+  const mounted = (path: string) =>
+    get<typeof control._fields, Field | undefined>(control._fields, path)?._f
+      ?.mount === true;
+  // The collection editor registers its rows and shows errors at its own root.
+  return mounted(field) || mounted(`${field}.collectionEdit.rows`);
+}
+
+/**
+ * The lines a form's banner carries. A field issue belongs beside its control;
+ * one whose path no mounted control shows would otherwise refuse the save
+ * silently, so it joins the lifecycle lines under its path.
+ */
+export function entityEditBannerIssues(
+  control: Control<RuntimeEntityEditDraft>,
+  issues: readonly EntityEditIssue[],
+): string[] {
+  return issues.flatMap(({ field, message }) => {
+    if (!field) return [message];
+    return hasMountedControl(control, field) ? [] : [`${field}: ${message}`];
+  });
 }
 
 const NO_ISSUES: readonly EntityEditIssue[] = [];

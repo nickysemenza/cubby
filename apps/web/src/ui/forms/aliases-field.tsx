@@ -29,8 +29,12 @@ export function AliasesField<TFieldValues extends FieldValues>({
       // SAFETY: the path is a caller-supplied `name`, so React Hook Form
       // cannot verify it against TFieldValues here.
       name={name as Parameters<typeof Controller<TFieldValues>>[0]["name"]}
-      render={({ field }) => (
-        <FormFieldGroup label={title}>
+      render={({ field, fieldState }) => (
+        <FormFieldGroup
+          label={title}
+          invalid={fieldState.invalid}
+          error={fieldState.error}
+        >
           <ChipsInput
             // SAFETY: `Array.isArray` above confirms the runtime shape; the
             // `name` field is a caller-declared `string[]` path, but RHF's

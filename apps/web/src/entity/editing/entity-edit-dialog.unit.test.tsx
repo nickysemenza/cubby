@@ -1,11 +1,12 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, renderHook, screen } from "@testing-library/react";
+import { type FieldValues, useForm } from "react-hook-form";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { installFeatures } from "~/features/registry";
 
 import { EntityEditDialog } from "./entity-edit-dialog";
-import { entityEditBannerIssues } from "./entity-edit-dialog-content";
+import { entityEditBannerIssues } from "./use-entity-edit-session";
 
 installFeatures();
 
@@ -69,19 +70,28 @@ describe("EntityEditDialog", () => {
     expect(screen.queryByLabelText("Choose image")).not.toBeInTheDocument();
   });
 
-  it("keeps field refusals beside their control while retaining every banner issue", () => {
+  it("banners every issue that no mounted control can show", () => {
+    const { result } = renderHook(() => {
+      const form = useForm<FieldValues>({
+        defaultValues: { name: "", externalIds: [] },
+      });
+      form.register("name");
+      return form;
+    });
+
     expect(
-      entityEditBannerIssues([
-        { message: "Meal cannot be saved", source: "server" },
+      entityEditBannerIssues(result.current.control, [
+        { message: "Product cannot be saved", source: "server" },
         { field: "name", message: "Required", source: "server" },
         {
-          message: "Recipes: 2 recipes still reference this meal.",
+          field: "externalIds.0.isPrimary",
+          message: "One primary per kind",
           source: "server",
         },
       ]),
     ).toEqual([
-      "Meal cannot be saved",
-      "Recipes: 2 recipes still reference this meal.",
+      "Product cannot be saved",
+      "externalIds.0.isPrimary: One primary per kind",
     ]);
   });
 });

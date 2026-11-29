@@ -9,7 +9,10 @@ import { EntityQualityFact } from "~/entity/display/data-quality-value";
 import { fieldEnumOptions } from "~/entity/display/enum-field-display";
 import { fieldClearing } from "~/entity/editing/field-clearing";
 import type { EntityMutationPort } from "~/entity/editing/types";
-import { useEntityEditSession } from "~/entity/editing/use-entity-edit-session";
+import {
+  entityEditBannerIssues,
+  useEntityEditSession,
+} from "~/entity/editing/use-entity-edit-session";
 import { entityDetailLink } from "~/entity/entities";
 import { WhyValue } from "~/entity/fields/explanation/why-value";
 import { InheritedMarker } from "~/entity/fields/field-resolution";
@@ -218,7 +221,7 @@ function EditableCalendarItem({
   const formId = useId();
   const [submitting, setSubmitting] = useState(false);
   const busy = submitting || session.isPending;
-  const error = session.issues.find((issue) => !issue.field)?.message;
+  const error = entityEditBannerIssues(session.form.control, session.issues);
 
   const content = (
     <FormWrapper
