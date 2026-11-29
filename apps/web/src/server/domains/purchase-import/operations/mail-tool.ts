@@ -923,11 +923,17 @@ export async function settleMail(
     // or status written here must reach it now, not at the hourly pass.
     const { decide, emitWrites, reconcileNow, recordSubject } =
       await import("~/server/kernel/api");
+    const standaloneJudgment =
+      !input.importRunId &&
+      input.status === "unsettled" &&
+      input.judgment?.kind === "unresolved"
+        ? await withAwaitedOrder(tx, originalEmail, input.judgment)
+        : null;
     if (!input.importRunId && actor)
       for (const { id } of settledEmails) {
         const subject = recordSubject("email", id);
         const field = `outcome:${input.mail.rawChecksum}`;
-        const [prior] = input.judgment
+        const [prior] = standaloneJudgment
           ? []
           : await tx
               .select({ kind: decision.kind })
@@ -941,16 +947,14 @@ export async function settleMail(
               )
               .orderBy(desc(decision.at), desc(decision.id))
               .limit(1);
-        if (!input.judgment && prior?.kind !== "set") continue;
+        if (!standaloneJudgment && prior?.kind !== "set") continue;
         await decide(databaseForTransaction(tx), actor, [
           {
             channel: "assignment",
-            kind: input.judgment ? "set" : "release",
+            kind: standaloneJudgment ? "set" : "release",
             subject,
             field,
-            value: input.judgment
-              ? mailImportOutcome.parse(input.judgment)
-              : null,
+            value: standaloneJudgment,
             scopes: [{ kind: "emailState", key: id }],
           },
         ]);

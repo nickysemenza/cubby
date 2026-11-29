@@ -36,6 +36,7 @@ import {
   externalSource,
   emailClassificationObservation,
   email as emailTable,
+  decision,
   expense,
   orderMail,
   orderMailEvent,
@@ -1292,5 +1293,108 @@ describe("Mail import claim", () => {
       ),
     ).rejects.toThrow("researching");
     expect(await emailOf(source)).toMatchObject({ status: "completed" });
+  });
+
+  it("links standalone lifecycle evidence without persisting an outcome hold", async () => {
+    const { retain, order } = await world();
+    const target = await order("SYNTHETIC-STANDALONE-LINK");
+    const source = await retain(
+      "synthetic-standalone-link",
+      "Synthetic order follow-up",
+      "A follow-up for SYNTHETIC-STANDALONE-LINK.",
+    );
+    const row = await emailOf(source);
+    await resolveMail(
+      ctx.db,
+      {
+        mailboxId,
+        messageId: source.messageId,
+        checksum: source.rawChecksum,
+        disposition: {
+          kind: "linked",
+          event: "other",
+          purchaseIds: [target.shortcode],
+        },
+      },
+      ctx.actor,
+      undefined,
+      recipient,
+    );
+    expect(
+      (await loadEmailImportOutcomes(ctx.db, [row])).get(row.id),
+    ).toMatchObject({ outcome: "linked", category: null });
+    expect(await linkRows(source)).toMatchObject({
+      email: { status: "completed" },
+      links: [{ decision: "linked" }],
+    });
+    expect(
+      await getDb(ctx.db)
+        .select()
+        .from(decision)
+        .where(
+          and(
+            eq(decision.subject, `email:${row.id}`),
+            eq(decision.slot, `outcome:${source.rawChecksum}`),
+          ),
+        ),
+    ).toHaveLength(0);
+  });
+
+  it("uses a newer Run outcome and its routing after a standalone member hold", async () => {
+    const { party } = await world();
+    for (const category of [
+      "missing_evidence",
+      "identity_ambiguity",
+    ] as const) {
+      const source = await retainedMailFixture(ctx.db, {
+        ledgerPartyId: party.id,
+        mailboxId,
+        messageId: `synthetic-newer-outcome-${category}`,
+        receivedAt: new Date("2020-01-01T00:00:00Z"),
+        checksum: await sha256Hex(category),
+      });
+      const row = await emailOf(source);
+      await resolveMail(
+        ctx.db,
+        {
+          mailboxId,
+          messageId: source.messageId,
+          checksum: source.rawChecksum,
+          disposition: {
+            kind: "unresolved",
+            category: "member_decision",
+            reason: "Synthetic standalone review hold.",
+          },
+        },
+        ctx.actor,
+      );
+      const { pi } = await admit(party, [source]);
+      const reason = `Synthetic newer Run outcome: ${category}.`;
+      await resolveMail(
+        ctx.db,
+        {
+          mailboxId,
+          messageId: source.messageId,
+          checksum: source.rawChecksum,
+          disposition: { kind: "unresolved", category, reason },
+        },
+        pi,
+      );
+      expect(
+        (await loadEmailImportOutcomes(ctx.db, [row])).get(row.id),
+      ).toMatchObject({ category, reason });
+      const work = (view: "human" | "agent") =>
+        readWorkQueue(ctx.db, {
+          input: { view, entity: ["email"] },
+          memberPartyId: party.id,
+          memberOnly: true,
+        });
+      expect((await work("human")).items.map((item) => item.id)).not.toContain(
+        row.shortcode,
+      );
+      expect((await work("agent")).items.map((item) => item.id)).toContain(
+        row.shortcode,
+      );
+    }
   });
 });

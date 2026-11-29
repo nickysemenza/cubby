@@ -55,11 +55,18 @@ const importGap: WorkSource = {
           "Email"."receivedAt" >= (now() AT TIME ZONE 'UTC') - make_interval(days => ${MAIL_IMPORT_MEMBER_WINDOW_DAYS})
           OR EXISTS (
             SELECT 1 FROM (
-              SELECT d.kind FROM "Decision" d
+              SELECT d.kind, d.at FROM "Decision" d
               WHERE d.subject = 'email:' || "Email".id::text AND d.channel = ${decisionChannel.enum.assignment}
                 AND d.slot = 'outcome:' || "Email".checksum
               ORDER BY d.at DESC, d.id DESC LIMIT 1
             ) explicit WHERE explicit.kind = ${decisionKind.enum.set}
+              AND NOT EXISTS (
+                SELECT 1 FROM "RunOperation" op
+                WHERE op.kind = 'target_outcome' AND op.result->'mailOutcome' IS NOT NULL
+                  AND op.result #>> '{target,entityId}' = "Email".id::text
+                  AND op.result #>> '{mailOutcome,checksum}' = "Email".checksum
+                  AND op."completedAt" > explicit.at
+              )
           )
         ) THEN ${human} ELSE ${agent} END`,
         reason: importGap.reasons[0]!.label,

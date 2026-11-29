@@ -196,7 +196,8 @@ to Needs you; the member answers by acting and then dismisses it. For a Mail
 import Email, resolving it unresolved with the `member_decision` or
 `identity_ambiguity` category is the handoff. A standalone resolution retains
 its reason and category for the reviewed Email checksum, and an explicit
-member handoff stays in Needs you regardless of the Email's age. An agent
+member handoff stays in Needs you regardless of the Email's age. A newer Run
+outcome for that checksum supplies the current judgment and routing. An agent
 inside a Run (the in-app purchase agent) cannot take member-decision actions. Queue membership never
 launches a session.
 

@@ -250,10 +250,13 @@ function outcomeFor(
         ? [{ operation, value: parsed.data.mailOutcome.judgment }]
         : [];
     })[0];
-  const chosenOutcome =
-    choices.get(`outcome:${row.checksum}`) ?? choices.get("outcome");
+  const checksumOutcome = choices.get(`outcome:${row.checksum}`);
+  const chosenOutcome = checksumOutcome ?? choices.get("outcome");
   const selectedOutcome =
-    chosenOutcome?.kind === "set"
+    chosenOutcome?.kind === "set" &&
+    (!checksumOutcome ||
+      !operation?.operation.completedAt ||
+      chosenOutcome.at >= operation.operation.completedAt)
       ? mailImportOutcome.safeParse(chosenOutcome.value)
       : null;
   const judgment = selectedOutcome?.success
