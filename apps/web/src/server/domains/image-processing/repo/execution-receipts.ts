@@ -1,5 +1,5 @@
 import { activityExecutor } from "@cubby/schemas/activity";
-import { desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, sql, type SQLWrapper } from "drizzle-orm";
 import { QueryBuilder } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
@@ -26,34 +26,36 @@ const data = imageProcessingEvent.details;
 const text = (key: keyof ImageExecutionReceipt) =>
   sql<string>`${data}->>${sql.raw("'" + key + "'")}`;
 const nullableText = (key: string) => sql<string | null>`${data}->>${key}`;
+const receiptColumns = {
+  id: sql<string>`(${text("id")})::uuid`.as("id"),
+  jobId: imageProcessingEvent.jobId,
+  number: sql<number>`(${text("number")})::integer`.as("number"),
+  submissionId: nullableText("submissionId").as("submissionId"),
+  inputKey: nullableText("inputKey").as("inputKey"),
+  state: text("state").as("state"),
+  executor: sql<z.infer<
+    typeof activityExecutor
+  > | null>`${data}->'executor'`.as("executor"),
+  assignedUserId: nullableText("assignedUserId").as("assignedUserId"),
+  assignedConnectionId: nullableText("assignedConnectionId").as(
+    "assignedConnectionId",
+  ),
+  diagnostics: sql<unknown>`${data}->'diagnostics'`.as("diagnostics"),
+  result: sql<unknown>`${data}->'result'`.as("result"),
+  error: nullableText("error").as("error"),
+  startedAt: sql`(${text("startedAt")})::timestamp`
+    .mapWith((value: unknown) => z.coerce.date().parse(value))
+    .as("startedAt"),
+  completedAt: sql`(${text("completedAt")})::timestamp`
+    .mapWith((value: unknown) =>
+      value === null ? null : z.coerce.date().parse(value),
+    )
+    .as("completedAt"),
+};
+
 /** Member/device history projected from append-only execution receipts, not a work queue. */
 export const imageExecutionReceipts = new QueryBuilder()
-  .selectDistinctOn([text("id")], {
-    id: sql<string>`(${text("id")})::uuid`.as("id"),
-    jobId: imageProcessingEvent.jobId,
-    number: sql<number>`(${text("number")})::integer`.as("number"),
-    submissionId: nullableText("submissionId").as("submissionId"),
-    inputKey: nullableText("inputKey").as("inputKey"),
-    state: text("state").as("state"),
-    executor: sql<z.infer<
-      typeof activityExecutor
-    > | null>`${data}->'executor'`.as("executor"),
-    assignedUserId: nullableText("assignedUserId").as("assignedUserId"),
-    assignedConnectionId: nullableText("assignedConnectionId").as(
-      "assignedConnectionId",
-    ),
-    diagnostics: sql<unknown>`${data}->'diagnostics'`.as("diagnostics"),
-    result: sql<unknown>`${data}->'result'`.as("result"),
-    error: nullableText("error").as("error"),
-    startedAt: sql`(${text("startedAt")})::timestamp`
-      .mapWith((value: unknown) => z.coerce.date().parse(value))
-      .as("startedAt"),
-    completedAt: sql`(${text("completedAt")})::timestamp`
-      .mapWith((value: unknown) =>
-        value === null ? null : z.coerce.date().parse(value),
-      )
-      .as("completedAt"),
-  })
+  .selectDistinctOn([text("id")], receiptColumns)
   .from(imageProcessingEvent)
   .where(eq(imageProcessingEvent.event, "execution.receipt"))
   .orderBy(
@@ -62,3 +64,26 @@ export const imageExecutionReceipts = new QueryBuilder()
     desc(imageProcessingEvent.id),
   )
   .as("imageExecutionReceipts");
+
+/** Read one attempt through the owning job's event index. */
+export function latestImageExecutionReceipt(
+  jobId: SQLWrapper | string,
+  attemptId: string,
+) {
+  return new QueryBuilder()
+    .select(receiptColumns)
+    .from(imageProcessingEvent)
+    .where(
+      and(
+        sql`${imageProcessingEvent.jobId} = ${jobId}`,
+        eq(imageProcessingEvent.event, "execution.receipt"),
+        eq(text("id"), attemptId),
+      ),
+    )
+    .orderBy(
+      desc(imageProcessingEvent.occurredAt),
+      desc(imageProcessingEvent.id),
+    )
+    .limit(1)
+    .as("latestImageExecutionReceipt");
+}
