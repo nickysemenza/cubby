@@ -21,8 +21,14 @@ import { describe, expect, it, vi } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { user } from "~/server/db/auth.schema";
+import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { getDb } from "~/server/db/helpers";
+import { ask } from "~/server/db/kernel-schema";
 import { project, financialAccount } from "~/server/db/schema";
+import {
+  readKernelDiagnostics,
+  readKernelHealth,
+} from "~/server/domains/work/repo/kernel-diagnostics";
 import { loadWorkDiagnosticFacts } from "~/server/domains/work/repo/work-diagnostic-facts";
 import {
   diagnosticWorkSources,
@@ -46,6 +52,75 @@ import {
   readWorkQueueWith,
 } from "./work-queue";
 import { selectWorkCandidates, type WorkSource } from "./work-source";
+
+describe("Work health", () => {
+  const ctx = withTestDb();
+
+  it("preserves the diagnostics verdict without loading failure records", async () => {
+    const now = new Date();
+    const old = new Date(now.getTime() - 6 * 60_000);
+    await getDb(ctx.db)
+      .insert(ask)
+      .values([
+        ...Array.from({ length: 100 }, (_, i) => ({
+          inputHash: `synthetic-health-failure-${i}`,
+          feature: "synthetic-health",
+          promptVersion: "1",
+          producer: "model" as const,
+          input: {},
+          state: "unknown" as const,
+          lastError: "Synthetic private failure detail",
+        })),
+        {
+          inputHash: "synthetic-health-waiting",
+          feature: "synthetic-health",
+          promptVersion: "1",
+          producer: "model",
+          input: {},
+          createdAt: old,
+        },
+        {
+          inputHash: "synthetic-health-answered",
+          feature: "synthetic-health",
+          promptVersion: "1",
+          producer: "model",
+          input: {},
+          state: "answered",
+          answeredAt: old,
+        },
+      ]);
+    const baseline = await withDatabaseOperationMetrics(async (metrics) => {
+      const diagnostics = await readKernelDiagnostics(ctx.db, ctx.actor);
+      return { diagnostics, queries: metrics.queryCount };
+    });
+    const actual = await withDatabaseOperationMetrics(async (metrics) => {
+      const health = await readKernelHealth(ctx.db, now);
+      return { health, queries: metrics.queryCount };
+    });
+    expect(actual).toEqual({
+      health: {
+        readAt: now.toISOString(),
+        lastFinishedAt: baseline.diagnostics.lastFinishedAt,
+        stuckCount: 100,
+        behind: true,
+      },
+      queries: 1,
+    });
+    expect(
+      baseline.diagnostics.groups.reduce(
+        (total, group) => total + group.stuck,
+        0,
+      ),
+    ).toBe(100);
+    expect(baseline.diagnostics.failures).toHaveLength(100);
+    expect(baseline.queries).toBeGreaterThan(actual.queries);
+    const cutoff = new Date(old.getTime() + 5 * 60_000);
+    expect((await readKernelHealth(ctx.db, cutoff)).behind).toBe(false);
+    expect(
+      (await readKernelHealth(ctx.db, new Date(cutoff.getTime() + 1))).behind,
+    ).toBe(true);
+  });
+});
 
 type Row = {
   key: string;

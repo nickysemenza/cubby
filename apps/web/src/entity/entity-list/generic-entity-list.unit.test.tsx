@@ -20,6 +20,7 @@ import {
 import { entities } from "~/entity/entities";
 import { EmbeddedEntityList } from "~/entity/entity-list/generic-entity-list";
 import { identityListConfig } from "~/entity/entity-list/identity-list-config";
+import { specialistListReadProjection } from "~/entity/entity-list/list-read-demand";
 import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
 import { listOverrides } from "~/entity/list-columns/list-overrides.fixtures";
 import { parseEntityListInput } from "~/entity/model/list-contracts";
@@ -27,6 +28,7 @@ import { categoryText } from "~/entity/presentation/category-text";
 import { listPage } from "~/entity/routing/list-page";
 import { mealNameUpdate } from "~/features/meal/list-columns";
 import { installFeatures } from "~/features/registry";
+import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { mock } from "~/lib/test/mock-schema";
 import { getEntityListItemSchema } from "~/server/entity-reads/list-contracts";
 const ledgerPartyListItem = getEntityListItemSchema("ledgerParty");
@@ -506,4 +508,73 @@ it("embeds a fixed saved view without inheriting its host URL and links the whol
       pagination: { pageIndex: 0, pageSize: 10 },
     }),
   );
+});
+
+it("loads the named Run history columns and keeps record and list navigation", async () => {
+  const id = testShortcode("run", "RUN-4K7M");
+  const reads: string[][] = [];
+  harness = createBrowserTestHarness({ initialPath: "/" });
+  const restoreDispatch = overrideOperationDispatch(
+    async (operation, input) => {
+      if (operation !== "entity.list") throw new Error("Unexpected operation");
+      const { fields } = parseEntityListInput("run", input);
+      if (!fields) throw new Error("History requested a complete Run row");
+      reads.push(fields);
+      return {
+        ok: true,
+        data: {
+          selectedFields: fields,
+          items: [
+            {
+              id,
+              displayName: "Synthetic completed batch",
+              status: "completed",
+              displayStatus: "completed",
+              startedAt: "2026-11-29T15:00:00.000Z",
+              fields: {},
+              actions: [],
+            },
+          ],
+          meta: {
+            pageIndex: 0,
+            pageSize: 15,
+            totalCount: 1,
+            hasNextPage: false,
+          },
+        },
+      };
+    },
+  );
+  try {
+    render(
+      <EmbeddedEntityList
+        entity="run"
+        pageSize={15}
+        columns={["status", "startedAt"]}
+        readProjection={specialistListReadProjection({
+          always: ["actionReasons"],
+        })}
+        allLink
+      />,
+      { wrapper: harness.wrapper },
+    );
+    expect(
+      await screen.findByRole("link", { name: "Synthetic completed batch" }),
+    ).toHaveAttribute("href", `/runs/${id}`);
+    expect(await screen.findByRole("link", { name: "All 1" })).toHaveAttribute(
+      "href",
+      expect.stringContaining("/runs"),
+    );
+    expect(reads).toEqual([
+      expect.arrayContaining([
+        "displayName",
+        "displayStatus",
+        "startedAt",
+        "actionReasons",
+      ]),
+    ]);
+    expect(reads[0]).not.toContain("aiSummary");
+  } finally {
+    restoreDispatch();
+  }
 });

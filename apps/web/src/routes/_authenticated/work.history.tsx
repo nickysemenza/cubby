@@ -4,12 +4,18 @@ import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 
 import { EmbeddedEntityList } from "~/entity/entity-list/generic-entity-list";
+import { specialistListReadProjection } from "~/entity/entity-list/list-read-demand";
 import { Page } from "~/entity/page/page";
 import { ActivityChanges } from "~/features/activity/activity-changes";
 import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
 import { auditLog } from "~/integrations/tanstack-query/generated/domains/auditLog.gen";
 import { pageTitle } from "~/lib/page-title";
 import { Section, Stack } from "~/ui/layout";
+
+const runHistoryColumns = ["status", "startedAt"];
+const runHistoryReads = specialistListReadProjection({
+  always: ["actionReasons"],
+});
 
 const searchSchema = z.object({
   entityKind: auditEntitySchema.optional().catch(undefined),
@@ -42,7 +48,8 @@ function HistoryPage() {
           <EmbeddedEntityList
             entity="run"
             pageSize={15}
-            columns={["status", "startedAt"]}
+            columns={runHistoryColumns}
+            readProjection={runHistoryReads}
             allLink
           />
         </Section>

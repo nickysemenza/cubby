@@ -261,6 +261,7 @@ export function EmbeddedEntityList<E extends ListEntity & BrowserRoutedEntity>({
   actions,
   operations,
   refreshIntervalMs,
+  readProjection,
 }: {
   entity: E;
   filters?: object;
@@ -278,6 +279,7 @@ export function EmbeddedEntityList<E extends ListEntity & BrowserRoutedEntity>({
   actions?: (list: UseEntityListReturn<BaseListRow>) => ReactNode;
   operations?: GenericEntityListProps["operations"];
   refreshIntervalMs?: number;
+  readProjection?: ListReadProjection;
 }) {
   const queryClient = useQueryClient();
   useEntityMetadata(entity);
@@ -354,10 +356,18 @@ export function EmbeddedEntityList<E extends ListEntity & BrowserRoutedEntity>({
                 visibleColumns.includes(id),
               ]),
             ),
+            ...(readProjection
+              ? Object.fromEntries(
+                  declared.visit(({ id }) => [
+                    id,
+                    visibleColumns.includes(String(id)) || isImageColumnId(id),
+                  ]),
+                )
+              : {}),
             ...initialColumnVisibility,
           }
         : initialColumnVisibility,
-    [visibleColumns, initialColumnVisibility],
+    [visibleColumns, initialColumnVisibility, readProjection, declared],
   );
   const tableStateOptions = useMemo(
     () => ({
@@ -375,6 +385,11 @@ export function EmbeddedEntityList<E extends ListEntity & BrowserRoutedEntity>({
   const list = useEntityList<BaseListRow, object>({
     entity,
     queryOptions: operations?.list ?? entityListFor(entity).listQueryPlan,
+    selectedQueryOptions:
+      readProjection && !operations?.list
+        ? entityListFor(entity).selectedListQueryPlan
+        : undefined,
+    readProjection,
     columns,
     scopeFilters: filters,
     initialColumnVisibility: namedColumnVisibility,

@@ -156,6 +156,8 @@ recovery, as does daily maintenance.
 
 `machinery` reads a record's scopes, gaps, inputs and Passes. `runWork` reads a Run's scopes, requesting Asks and Passes with stages and costs; Run waiting summaries read those claims. A Pass that reports a page duration keeps the latest twelve samples for pace and ETA. Recording a sample requires only the Pass claim fence. `needsYou` reports records requiring member input and serves the Work page, Home, navigation and MCP. The browser combines kernel gaps with distinct records from the member's human Work queue. Kernel rows come first, with their actions and ordering preserved. One kernel statement returns the requested page and exact combined count. The browser's filtered `/work/queue` list evaluates its sources live.
 
+Work health and navigation read aggregate kernel status. Technical details resolves individual failures with the existing record visibility checks.
+
 `machinery.backgroundWork` supplies the Background Work page and the read-only
 MCP action with one bounded observation of active, eligible and waiting work.
 The overview groups the full visible backlog by work, state and reason, with

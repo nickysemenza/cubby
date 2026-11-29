@@ -6,6 +6,8 @@ import { createRepoIdentity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it, vi } from "vitest";
 
+import { runRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.run.gen";
+import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { getDb } from "~/server/db/helpers";
 import { kernelPass } from "~/server/db/kernel-schema";
 import {
@@ -13,10 +15,15 @@ import {
   runControlEvent,
   run as runTable,
 } from "~/server/db/schema";
+import {
+  memberImportWorld,
+  retainedMailFixture,
+} from "~/server/domains/purchase-import/operations/order-import.fixtures";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { readRunPass } from "~/server/domains/run/repo/run-execution";
 import { readRunRollups } from "~/server/domains/run/repo/run-rollup";
 import { readRecordWorkQueue } from "~/server/domains/work/service/work-queue-read";
+import { selectedListProjection } from "~/server/generic/list/repo/list-projection";
 import type { ShortcodeGeneratorPort } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { seedPass, readPasses } from "~/server/kernel/pass.fixtures";
 import { controlWorkflowRun } from "~/server/workflows/runs/control";
@@ -140,6 +147,64 @@ describe("listRuns", () => {
     expect(all.count).toBe(0);
     expect(ephemeral.data).toHaveLength(1);
     expect(manual.data).toHaveLength(0);
+  });
+
+  it("reads a narrow Run history page with the same visible rows and states", async () => {
+    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    for (let index = 0; index < 15; index++) {
+      const source = await retainedMailFixture(ctx.db, {
+        ledgerPartyId: party.id,
+        messageId: `synthetic-history-${index}`,
+        checksum: "a".repeat(64),
+      });
+      await ensureRun(ctx.db, ctx.actor, {
+        purpose: "mail_import",
+        trigger: "manual",
+        execution: false,
+        status: "completed",
+        input: {
+          kind: "mail_research",
+          sources: [{ orderMailId: source.id, checksum: source.rawChecksum }],
+        },
+      });
+    }
+    const input = {
+      filters: { purpose: ["mail_import"] },
+      sorts: [],
+      pagination: { pageIndex: 0, pageSize: 15 },
+      readIntent: "page" as const,
+    };
+    const fields = [
+      "id",
+      "displayName",
+      "displayStatus",
+      "stateReason",
+      "waitingOn",
+      "stalled",
+      "progressMeter",
+      "startedAt",
+      "actionReasons",
+    ];
+    const full = await withDatabaseOperationMetrics(async (metrics) => {
+      const page = await runScaffold.read(ctx.db, input);
+      return { page, queries: metrics.queryCount };
+    });
+    const projected = await withDatabaseOperationMetrics(async (metrics) => {
+      const page = await runScaffold.read(ctx.db, {
+        ...input,
+        projection: selectedListProjection(runRepositoryReadSchema, fields),
+      });
+      return { page, queries: metrics.queryCount };
+    });
+    expect(projected.page.count).toBe(15);
+    expect(projected.page.data).toEqual(
+      full.page.data.map((row) =>
+        Object.fromEntries(
+          Object.entries(row).filter(([key]) => fields.includes(key)),
+        ),
+      ),
+    );
+    expect(projected.queries).toBeLessThan(full.queries);
   });
 });
 

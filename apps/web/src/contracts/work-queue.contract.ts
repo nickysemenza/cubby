@@ -32,7 +32,7 @@ export const workQueueContract = defineContract(
     status: query({
       exposure: "capability",
       description:
-        "Kernel work that is stuck, catching up, or finished. Inspect a record with machinery.read for its scopes, asks, passes and raw failures.",
+        "Household kernel health: stuck count, backlog lag, and last completion. Use Work diagnostics or machinery.read for individual failures.",
       input: z.strictObject({}),
       output: workStatus,
       // Not entity roots: a status mounted in the shell must not refetch on every write.
