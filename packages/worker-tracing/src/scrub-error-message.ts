@@ -1,5 +1,18 @@
 const VALUE = String.raw`[^\s,;}&"'<>]`;
 const PAGINATION_TOKEN = String.raw`[\w-]*(?:page|next|prev|previous|continuation|pagination|sync|cursor)[_-]?token`;
+const SECRET_QUERY_PARAMETER = String.raw`(?:key|sig|(?:[\w.-]*[_-])?(?:api_?key|token|secret|password|signature|credential))`;
+/** Header, property, and `label: value` names; camelCase matches case-insensitively. */
+const CREDENTIAL_LABEL = String.raw`(?:password|passwd|secret|client_?secret|(?:[\w-]*[_-])?api[_-]?key|token|access_?token|refresh_?token|authorization|(?:set-)?cookie)`;
+const CREDENTIAL_PROPERTY = new RegExp(String.raw`^${CREDENTIAL_LABEL}$`, "iu");
+const CREDENTIAL_QUERY_NAME = new RegExp(
+  String.raw`^(?!${PAGINATION_TOKEN}$)${SECRET_QUERY_PARAMETER}$`,
+  "iu",
+);
+
+/** Whether a decoded query parameter name carries a credential value. */
+export function isCredentialQueryParameter(name: string): boolean {
+  return CREDENTIAL_QUERY_NAME.test(name);
+}
 
 /**
  * Preserve SQL text, parameters, and upstream bodies; redact only credential-shaped
@@ -44,7 +57,7 @@ export function scrubCredentialValues(message: string): string {
       )
       .replace(
         new RegExp(
-          String.raw`([?&](?!${PAGINATION_TOKEN}=)(?:key|sig|(?:[\w.-]*[_-])?(?:api_?key|token|secret|password|signature|credential))=)[^\s&#"'<>]*`,
+          String.raw`([?&](?!${PAGINATION_TOKEN}=)${SECRET_QUERY_PARAMETER}=)[^\s&#"'<>]*`,
           "giu",
         ),
         "$1[REDACTED]",
@@ -58,7 +71,7 @@ export function scrubCredentialValues(message: string): string {
       // quoted values are assignments. SQL placeholders stay.
       .replace(
         new RegExp(
-          String.raw`(?<![\w-])((?:password|passwd|secret|api_?key|token|access_token|refresh_token|authorization|cookie|set-cookie)["']?\s*[:=]\s*)(?!\$\d+\b)(?:(["'])(?:\\[^\r\n]|(?!\2)[^\\\r\n])*\2|(?<==\s*)${VALUE}+|(?<=pass(?:word|wd)["']?\s*:\s*)${VALUE}+|(?=${VALUE}*[\d_.+/=-])${VALUE}{6,})`,
+          String.raw`(?<![\w-])(${CREDENTIAL_LABEL}["']?\s*[:=]\s*)(?!\$\d+\b)(?:(["'])(?:\\[^\r\n]|(?!\2)[^\\\r\n])*\2|(?<==\s*)${VALUE}+|(?<=pass(?:word|wd)["']?\s*:\s*)${VALUE}+|(?=${VALUE}*[\d_.+/=-])${VALUE}{6,})`,
           "giu",
         ),
         (_match, label: string, quote = "") =>
@@ -90,9 +103,7 @@ export function scrubErrorMessage(message: string): string {
         parsed,
         (key, value: unknown) =>
           typeof value === "string" &&
-          /^(?:password|passwd|secret|api_?key|token|access_token|refresh_token|authorization|cookie|set-cookie)$/iu.test(
-            key,
-          ) &&
+          CREDENTIAL_PROPERTY.test(key) &&
           !/^\$\d+$/u.test(value)
             ? "[REDACTED]"
             : value,

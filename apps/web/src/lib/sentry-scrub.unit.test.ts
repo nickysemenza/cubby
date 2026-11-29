@@ -53,14 +53,17 @@ describe("scrubSentryEvent", () => {
     const event = scrubSentryEvent({
       request: {
         url: "/api/calendar/private-token/private-feed?token=secret&view=month",
-        query_string: "token=secret&view=month",
+        query_string:
+          "token=secret&view=month&client_secret=synthetic&access_token=synthetic&page_token=p2",
       },
     });
 
     expect(event.request.url).toBe(
       "/api/calendar/:token/:feed?token=[REDACTED]&view=month",
     );
-    expect(event.request.query_string).toBe("token=[REDACTED]&view=month");
+    expect(event.request.query_string).toBe(
+      "token=[REDACTED]&view=month&client_secret=[REDACTED]&access_token=[REDACTED]&page_token=p2",
+    );
   });
 
   it("fails unknown paths closed", () => {

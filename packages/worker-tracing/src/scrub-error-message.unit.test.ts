@@ -117,6 +117,38 @@ describe("scrubCredentialValues", () => {
     );
   });
 
+  it("redacts api-key headers, client secrets, and camelCase token labels", () => {
+    expect(scrub("x-api-key: synthetic-api-key-0000")).toBe(
+      "x-api-key: [REDACTED]",
+    );
+    expect(scrub("Api-Key: synthetic-api-key-0000")).toBe(
+      "Api-Key: [REDACTED]",
+    );
+    expect(scrub("client_secret: synthetic-client-secret-0000")).toBe(
+      "client_secret: [REDACTED]",
+    );
+    expect(scrub('{"client_secret":"synthetic"}')).toBe(
+      '{"client_secret":"[REDACTED]"}',
+    );
+    expect(
+      JSON.parse(
+        scrubErrorMessage(
+          JSON.stringify({
+            accessToken: "synthetic-access",
+            refreshToken: "synthetic-refresh",
+            clientSecret: "synthetic-secret",
+            status: "invalid_grant",
+          }),
+        ),
+      ),
+    ).toEqual({
+      accessToken: "[REDACTED]",
+      refreshToken: "[REDACTED]",
+      clientSecret: "[REDACTED]",
+      status: "invalid_grant",
+    });
+  });
+
   it("keeps SQL placeholders but redacts labelled literals", () => {
     const sql = "select * from session where token = $1 and secret=$2";
     expect(scrub(sql)).toBe(sql);
