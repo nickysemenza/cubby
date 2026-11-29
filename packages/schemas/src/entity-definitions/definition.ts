@@ -879,6 +879,9 @@ const buildMetadataSchemas = () => {
               "transactionEvidence",
               "expenseCategory",
               "expenseInheritance",
+              "inventoryOwnership",
+              "productPrice",
+              "recipeYield",
             ])
             .optional(),
           /**

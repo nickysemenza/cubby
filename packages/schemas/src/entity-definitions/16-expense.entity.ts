@@ -961,6 +961,7 @@ Rules:
         },
         resolution: {
           reset: { trade: null },
+          resetSource: "expenseInheritance",
           redundancy: "eligible",
         },
         explanation: {

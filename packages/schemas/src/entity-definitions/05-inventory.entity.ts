@@ -424,6 +424,7 @@ export const { definition, readSchemas } = defineEntityModel(
           },
           resolution: {
             reset: { ownershipMode: "inherit", ownerLedgerPartyId: null },
+            resetSource: "inventoryOwnership",
             none: { ownershipMode: "explicit", ownerLedgerPartyId: null },
             confirm: { ownershipMode: "explicit" },
             // Confirming the inherited owner is the point, not a redundancy.

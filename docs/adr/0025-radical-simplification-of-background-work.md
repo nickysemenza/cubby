@@ -73,7 +73,8 @@ evidence and photo-group decisions.
    The entity explorer, schema inspector, graph explorer and path search stay.
    Related records and reset previews stay as generic declarations: any entity
    that declares relatedness signals gets the related-records rail, and every
-   resettable field previews its reset through the inheritance declarations. The
+   resettable field previews its reset through its declared inheritance chain
+   or reset source. The
    native app keeps its other features; its wire follows the Suggestion rename
    (`assessmentId` becomes `suggestionId`) under a raised minimum write version,
    and unused generated Swift goes.

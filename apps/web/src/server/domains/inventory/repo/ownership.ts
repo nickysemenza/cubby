@@ -1051,6 +1051,30 @@ export async function loadEffectiveInventoryOwnershipById(
   return (await loadEffectiveInventoryOwnership(db, [row])).get(id) ?? null;
 }
 
+/** The Owner resolution an entry reads with `patch` (its declared reset) applied. */
+export async function inventoryOwnerResetResolution(
+  db: Database | DrizzleTransaction,
+  id: InventoryId,
+  patch: Pick<OwnershipEntry, "ownershipMode" | "ownerLedgerPartyId">,
+): Promise<FieldResolution> {
+  const row = await unwrapDb(db).query.inventoryEntry.findFirst({
+    where: {
+      RAW: (table: PgTable) =>
+        relationalSql(
+          table,
+          and(eq(inventoryEntry.id, id), notDeleted(inventoryEntry)),
+        ),
+    },
+    columns: { id: true, productId: true },
+  });
+  if (!row) throw new Error("Reset preview record was not found");
+  const trace = (
+    await loadInventoryOwnershipTraces(db, [{ ...row, ...patch }])
+  ).get(id);
+  if (!trace) throw new Error("Inventory ownership trace was not found");
+  return inventoryOwnerResolution(trace.ownership, trace.steps);
+}
+
 export async function assertIndividualOwner(
   db: DrizzleClient | DrizzleTransaction,
   ownerId: LedgerPartyId,

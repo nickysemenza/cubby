@@ -4,7 +4,8 @@ import { entityManifest } from "@cubby/schemas/entity-manifest";
 import type { GeneratedEntityFieldModel } from "@cubby/schemas/entity-projection-types";
 import { fieldResult, fieldSource } from "@cubby/schemas/field-envelope";
 import { fieldResolutionSchema } from "@cubby/schemas/field-resolution";
-import { expenseId } from "@cubby/schemas/identifiers";
+import { expenseId, parseEntityId } from "@cubby/schemas/identifiers";
+import { inventoryOwnershipMode } from "@cubby/schemas/inventory-ownership";
 import { rawExpenseOut } from "@cubby/schemas/work-raw-read";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
@@ -15,24 +16,41 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { readExpenseById } from "~/server/domains/expense/repo/crud";
 import { expenseSpendingCategoryResolutionSql } from "~/server/domains/expense/repo/expense-category-resolution";
 import { resolveDraftExpenseFields } from "~/server/domains/expense/repo/expense-inheritance";
+import { inventoryOwnerResetResolution } from "~/server/domains/inventory/repo/ownership";
+import { effectiveProductPriceSql } from "~/server/domains/product/repo/pricing";
 import {
   financialTransactionEvidenceFieldResolutionsSql,
   purchaseEvidenceFieldResolutionsSql,
   vendorEvidenceFieldResolutionsSql,
 } from "~/server/domains/purchase/repo/purchase-evidence-policy";
+import { effectiveRecipeServingsSql } from "~/server/domains/recipe/repo/servings";
 import { explanationReferenceValues } from "~/server/generic/field-explanation/repo/explanation-reference-values";
 
 const resultSchema = fieldResult(z.json());
 type Resolution = NonNullable<
   GeneratedEntityFieldModel["fields"][number]["resolution"]
 >;
-
-async function expenseInheritanceReset(
+type ResetPatch = NonNullable<Resolution["reset"]>;
+/** The resolution facts a preview presents. */
+const previewFacts = fieldResolutionSchema.pick({
+  value: true,
+  emptyReason: true,
+  sourceEntity: true,
+});
+type PreviewFacts = z.output<typeof previewFacts>;
+type ResetResolver = (
   db: Database,
   field: string,
   internalId: string,
-  patch: NonNullable<Resolution["reset"]>,
-) {
+  patch: ResetPatch,
+) => Promise<PreviewFacts>;
+
+const expenseInheritanceReset: ResetResolver = async (
+  db,
+  field,
+  internalId,
+  patch,
+) => {
   const row = await readExpenseById(db, expenseId.parse(internalId));
   const draft = rawExpenseOut
     .pick({
@@ -53,7 +71,24 @@ async function expenseInheritanceReset(
   const resolution = (await resolveDraftExpenseFields(db, draft))[field];
   if (!resolution) throw new Error("Expense reset resolution was not found");
   return resolution;
-}
+};
+
+const inventoryOwnershipReset: ResetResolver = (
+  db,
+  _field,
+  internalId,
+  patch,
+) =>
+  inventoryOwnerResetResolution(
+    db,
+    parseEntityId("inventory", internalId),
+    z
+      .object({
+        ownershipMode: inventoryOwnershipMode,
+        ownerLedgerPartyId: z.null(),
+      })
+      .parse(patch),
+  );
 
 /** These ports reuse ordinary resolution; declarations choose the source. */
 const sources = {
@@ -81,13 +116,38 @@ const sources = {
       expenseSpendingCategoryResolutionSql(alias),
     mechanism: "default",
   },
+  inventoryOwnership: {
+    resolve: inventoryOwnershipReset,
+    mechanism: "default",
+  },
+  // Live Expense and kit history; services have no reset to preview.
+  productPrice: {
+    value: (alias: string) => sql.raw(effectiveProductPriceSql(alias)),
+    mechanism: "computed",
+  },
+  recipeYield: {
+    value: (alias: string) => effectiveRecipeServingsSql(alias),
+    mechanism: "computed",
+  },
 } as const satisfies Record<
   NonNullable<Resolution["resetSource"]>,
   { mechanism: "computed" | "default" } & (
     | { resolution: (alias: string, field: string) => SQL }
-    | { resolve: typeof expenseInheritanceReset }
+    | { value: (alias: string) => SQL }
+    | { resolve: ResetResolver }
   )
 >;
+
+/** A SQL port's resolution facts over the reset row. */
+function sqlPreviewFacts(
+  source: (typeof sources)[keyof typeof sources],
+  field: string,
+): SQL {
+  if ("resolution" in source) return source.resolution("reset_row", field);
+  if ("value" in source)
+    return sql`jsonb_build_object('value', to_jsonb(${source.value("reset_row")}), 'sourceEntity', NULL)`;
+  throw new Error("Reset source has no SQL resolution");
+}
 
 /** Apply the ordinary reset patch to a typed row without writing any data. */
 export async function declaredResetPreview(
@@ -110,7 +170,7 @@ export async function declaredResetPreview(
       : await (async () => {
           const rows = await repositoryQueries(db).execute(
             sql`SELECT
-    ${source.resolution("reset_row", field)} AS resolution
+    ${sqlPreviewFacts(source, field)} AS resolution
     FROM ${table} AS reset_original
     CROSS JOIN LATERAL jsonb_populate_record(NULL::${table},
       to_jsonb(reset_original) || ${JSON.stringify(declaration.reset)}::jsonb) AS reset_row
@@ -119,7 +179,7 @@ export async function declaredResetPreview(
             "objects",
           );
           if (!rows[0]) throw new Error("Reset preview record was not found");
-          return fieldResolutionSchema.parse(rows[0].resolution);
+          return previewFacts.parse(rows[0].resolution);
         })();
   const [publicValue] = await explanationReferenceValues(db, [
     { value: resolution.value, source: resolution.sourceEntity },
