@@ -1481,6 +1481,7 @@ export const { definition, readSchemas } = defineEntityModel(
             ],
             sort: [{ id: "dataQuality", desc: false }],
             layout: { columnVisibility: { dataGaps: true } },
+            pin: { surface: "home", order: 7 },
           },
           {
             id: "shelf-disagrees",
