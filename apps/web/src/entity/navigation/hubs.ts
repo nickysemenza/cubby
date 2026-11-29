@@ -11,8 +11,6 @@ import { LightbulbIcon } from "@phosphor-icons/react/dist/csr/Lightbulb";
 import { ListChecksIcon } from "@phosphor-icons/react/dist/csr/ListChecks";
 import { PlantIcon } from "@phosphor-icons/react/dist/csr/Plant";
 import { PulseIcon } from "@phosphor-icons/react/dist/csr/Pulse";
-import { QuestionIcon } from "@phosphor-icons/react/dist/csr/Question";
-import { RobotIcon } from "@phosphor-icons/react/dist/csr/Robot";
 import { ShoppingCartIcon } from "@phosphor-icons/react/dist/csr/ShoppingCart";
 import { SparkleIcon } from "@phosphor-icons/react/dist/csr/Sparkle";
 import { UsersThreeIcon } from "@phosphor-icons/react/dist/csr/UsersThree";
@@ -83,18 +81,6 @@ export const HUBS: readonly Hub[] = [
         label: "Queue",
         name: "Work queue",
         icon: ListChecksIcon,
-      },
-      {
-        to: "/work/agent-backlog",
-        label: "Agent backlog",
-        name: "Agent backlog",
-        icon: RobotIcon,
-      },
-      {
-        to: "/work/missing-facts",
-        label: "Missing facts",
-        name: "Missing facts",
-        icon: QuestionIcon,
       },
       {
         to: "/work/suggestions",

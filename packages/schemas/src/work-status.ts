@@ -19,10 +19,9 @@ const workStuckItem = z.object({
     }),
     z.object({ type: z.literal("none") }),
   ]),
-  /** The stored failure verbatim, for Technical details and for pasting to an agent. */
+  /** The stored failure verbatim, for pasting to an agent. */
   diagnostic: z.string().nullable(),
 });
-export type WorkStuckItem = z.infer<typeof workStuckItem>;
 
 /**
  * The one background verdict: whether work is moving and what stopped. The

@@ -51,6 +51,8 @@ const contextualRoutes = new Set([
   "/plants",
   "/suggestions",
   "/work-queue",
+  "/work/agent-backlog",
+  "/work/missing-facts",
 ]);
 const hubRoutes = HUBS.flatMap((hub) => hub.tabs.map((tab) => String(tab.to)));
 

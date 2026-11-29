@@ -178,7 +178,8 @@ const workQueueRowSchema = z
 
 /**
  * The household queue: filters, sorts, Group by choices and saved views over
- * the work sources' union. Problems is the `problem` family's view.
+ * the work sources' union. Missing facts and Problems are the `research` and
+ * `problem` families' views.
  */
 export const workQueueList = defineRelationList({
   filters: [
@@ -287,6 +288,11 @@ export const workQueueList = defineRelationList({
       label: "Agent",
       filters: { executor: "agent" },
       sort: { orderBy: "date", direction: "desc" },
+    },
+    {
+      key: "research",
+      label: "Missing facts",
+      filters: { family: "research" },
     },
     { key: "human", label: "Review", filters: { executor: "human" } },
     { key: "external", label: "Waiting", filters: { executor: "external" } },

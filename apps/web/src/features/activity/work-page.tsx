@@ -1,8 +1,6 @@
 import { MACHINERY_UNKNOWN_CALL_NOTE } from "@cubby/schemas/field-envelope-presentation";
-import type { WorkStatus, WorkStuckItem } from "@cubby/schemas/work-status";
-import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
+import type { WorkStatus } from "@cubby/schemas/work-status";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -12,191 +10,64 @@ import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQ
 import { copyTextWithToast } from "~/lib/clipboard";
 import { formatRelative } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
-import { showErrorToast } from "~/ui/feedback/error-details";
-import { useDisplayNow } from "~/ui/hooks/use-display-now";
-import { Section, Stack } from "~/ui/layout";
-import { Disclosure } from "~/ui/layout";
-import { Button } from "~/ui/primitives/button";
 import {
-  Table,
-  TableHeader,
-  TableBody,
-  TableRow,
-  TableHead,
-  TableCell,
-} from "~/ui/primitives/table";
+  StaticTable,
+  type StaticTableColumn,
+} from "~/ui/data-table/static-table";
+import { EmptyState } from "~/ui/feedback/empty-state";
+import { showErrorToast } from "~/ui/feedback/error-details";
+import { ErrorDisplay } from "~/ui/feedback/error-display";
+import { useDisplayNow } from "~/ui/hooks/use-display-now";
+import { Disclosure, Panel, Row, Section, Stack } from "~/ui/layout";
+import { Button } from "~/ui/primitives/button";
+import { Skeleton } from "~/ui/primitives/skeleton";
 import { RecordPillHost } from "~/ui/records/record-pill";
+import { DateDisplay } from "~/ui/values/date-display";
 
-/** Past this the list only counts the rest; a page of warnings stops being read. */
-const STUCK_ROW_CAP = 8;
+const useDiagnostics = () => useQuery(workQueue.diagnostics.queryOptions({}));
+type DiagnosticsRead = ReturnType<typeof useDiagnostics>;
+type Diagnostics = NonNullable<DiagnosticsRead["data"]>;
+type DiagnosticsGroup = Diagnostics["groups"][number];
+type Failure = Diagnostics["failures"][number];
+
 const STATUS_INPUT = {};
+/** An opened error group lists this many items before Show all. */
+const ITEM_CAP = 10;
+
+const TYPE_LABEL = {
+  scope: "Record reconciliation",
+  ask: "Answer",
+  pass: "Pass",
+} as const satisfies Record<DiagnosticsGroup["type"], string>;
+
+const sentenceCase = (text: string) =>
+  text.charAt(0).toUpperCase() + text.slice(1);
+
+/** Kinds are registry slugs with no member label; spaces and case make them readable. */
+const kindLabel = (kind: string) =>
+  sentenceCase(kind.replaceAll(/[-_.:]+/gu, " ").trim());
+
+function ago(at: string, now: number) {
+  const relative = formatRelative(at, now);
+  return relative === "now" ? "just now" : relative;
+}
 
 /** "2 background processes are stuck." and its peers: the page's always-on verdict. */
 function healthSentence(status: WorkStatus, now: number) {
   const stuck = status.stuckCount;
-  if (stuck)
-    return stuck === 1
+  const verdict = stuck
+    ? stuck === 1
       ? "1 background process is stuck."
-      : `${formatCount(stuck)} background processes are stuck.`;
-  if (status.behind)
-    return "Catching up. Some totals and search results may lag behind for a while. Nothing to do.";
-  if (!status.lastFinishedAt) return "No records report stuck kernel work.";
-  const finished = formatRelative(status.lastFinishedAt, now);
-  return `No records report stuck kernel work. Last finished ${finished === "now" ? "just now" : finished}.`;
+      : `${formatCount(stuck)} background processes are stuck.`
+    : status.behind
+      ? "Catching up. Some totals and search results may lag for a while."
+      : "No background work is stuck.";
+  return status.lastFinishedAt
+    ? `${verdict} Work last finished ${ago(status.lastFinishedAt, now)}.`
+    : verdict;
 }
 
-function TechnicalDetails({ text }: { text: string }) {
-  return (
-    <div className="col-start-2 -col-end-1">
-      <Disclosure
-        summary="Technical details"
-        aside={
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => void copyTextWithToast(text, "Details copied")}
-          >
-            Copy
-          </Button>
-        }
-      >
-        <pre className="mt-1 max-h-[30vh] overflow-auto rounded-lg bg-destructive-surface px-2 py-1.5 font-mono text-xs/4 break-words whitespace-pre-wrap text-destructive">
-          {text}
-        </pre>
-      </Disclosure>
-    </div>
-  );
-}
-
-function StuckAction({ action }: { action: WorkStuckItem["action"] }) {
-  if (action.type === "link") {
-    const url = new URL(action.href, "https://cubby.invalid");
-    return (
-      <Link
-        to={url.pathname}
-        search={Object.fromEntries(url.searchParams)}
-        className="inline-flex items-center text-link hover:underline max-md:min-h-11"
-      >
-        {action.label}
-      </Link>
-    );
-  }
-  return null;
-}
-
-/** A warning glyph, what stopped in outcome words, and at most one action. */
-function StuckRow({ item }: { item: WorkStuckItem }) {
-  return (
-    <li className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-0.5 border-b border-border/60 py-2 md:grid-cols-[auto_minmax(0,1fr)_auto]">
-      <WarningIcon
-        aria-hidden
-        className="mt-0.5 size-3.5 shrink-0 text-warning-ink"
-      />
-      <p className="font-medium text-foreground-strong">
-        {item.title}
-        {item.record ? (
-          <>
-            {" "}
-            <RecordPillHost host="prose">
-              <EntityRefLink entity={item.record.entity} id={item.record.id} />
-            </RecordPillHost>
-          </>
-        ) : null}
-      </p>
-      <div className="col-start-2 max-md:row-start-3 md:col-start-3 md:row-span-2 md:row-start-1">
-        <StuckAction action={item.action} />
-      </div>
-      <p className="col-start-2 max-w-prose text-muted-foreground">
-        {item.body}
-      </p>
-      {item.diagnostic ? <TechnicalDetails text={item.diagnostic} /> : null}
-    </li>
-  );
-}
-
-/**
- * The one list of background work that stopped or keeps failing, each row with
- * record link, under the page's health verdict. Stuck kernel scopes and
- * Runs read from `workQueue.status`.
- */
-function BackgroundWork({
-  sentence,
-  items,
-}: {
-  sentence: string;
-  items: readonly WorkStuckItem[];
-}) {
-  const [expanded, setExpanded] = useState(false);
-  return (
-    <Section
-      headingAs="h2"
-      title="Kernel work"
-      count={items.length ? formatCount(items.length) : undefined}
-      ruled
-    >
-      {/* oxlint-disable jsx-a11y/prefer-tag-over-role -- The persistent health sentence is a paragraph. */}
-      <p
-        role="status"
-        className="min-h-5.5 text-muted-foreground"
-        data-testid="work-health"
-      >
-        {sentence}
-      </p>
-      {/* oxlint-enable jsx-a11y/prefer-tag-over-role */}
-      <ul>
-        {(expanded ? items : items.slice(0, STUCK_ROW_CAP)).map((item) => (
-          <StuckRow key={item.key} item={item} />
-        ))}
-      </ul>
-      {items.length > STUCK_ROW_CAP ? (
-        <Button
-          variant="ghost"
-          size="sm"
-          aria-expanded={expanded}
-          onClick={() => setExpanded(!expanded)}
-        >
-          {expanded
-            ? "Show fewer"
-            : `Show ${items.length - STUCK_ROW_CAP} more`}
-        </Button>
-      ) : null}
-    </Section>
-  );
-}
-
-/** Never claims all clear: this page cannot tell whether work stopped. */
-function UnknownStatus({
-  error,
-  onRetry,
-}: {
-  error: unknown;
-  onRetry: () => void;
-}) {
-  return (
-    <Section headingAs="h2" title="Background status" ruled>
-      <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-0.5 py-2 md:grid-cols-[auto_minmax(0,1fr)_auto]">
-        <WarningIcon
-          aria-hidden
-          className="mt-0.5 size-3.5 shrink-0 text-warning-ink"
-        />
-        <p className="font-medium text-foreground-strong">Status read failed</p>
-        <div className="col-start-2 max-md:row-start-3 md:col-start-3 md:row-span-2 md:row-start-1">
-          <Button variant="outline" size="sm" onClick={onRetry}>
-            Try again
-          </Button>
-        </div>
-        <p className="col-start-2 max-w-prose text-muted-foreground">
-          This doesn&apos;t mean work has stopped.
-        </p>
-        <TechnicalDetails
-          text={error instanceof Error ? error.message : String(error)}
-        />
-      </div>
-    </Section>
-  );
-}
-
-/** Automatic AI work has no Run to stop, so its Stop lives here. */
+/** Automatic AI work has no Run to stop, so its Stop lives on the health line. */
 function useAutomaticWork() {
   const state = useQuery(ai.automaticWork.queryOptions({}));
   const options = {
@@ -211,155 +82,441 @@ function useAutomaticWork() {
   };
 }
 
-/** Nothing else on the page would show that this work is stopped, so it says so plainly. */
-function AutomaticWorkStopped({
-  stoppedAt,
-  now,
-  resume,
-}: {
-  stoppedAt: string;
-  now: number;
-  resume: ReturnType<typeof useAutomaticWork>["resume"];
-}) {
-  return (
-    <div
-      className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1"
-      data-testid="automatic-work-stopped"
-    >
-      <p className="max-w-prose text-foreground-strong">
-        Automatic AI work stopped {formatRelative(stoppedAt, now)}. Refresh
-        waits until you resume.
-      </p>
-      <Button
-        variant="outline"
-        size="sm"
-        disabled={resume.isPending}
-        onClick={() => resume.mutate({})}
-      >
-        {resume.isPending ? "Resuming…" : "Resume"}
-      </Button>
-    </div>
-  );
-}
-
-/** Kernel health and member gaps; the Work tabs reach the queue, research and history. */
-export function WorkPage({ fromRetiredJobs }: { fromRetiredJobs: boolean }) {
+/**
+ * One line: whether work is stuck or catching up, when it last finished, and
+ * whether automatic AI refresh runs, with its Stop or Resume beside the words.
+ * A failed read never claims all clear.
+ */
+function HealthLine({ now }: { now: number }) {
   const status = useQuery({
     ...workQueue.status.queryOptions(STATUS_INPUT),
     refetchInterval: false,
   });
-  const now = useDisplayNow() ?? Date.now();
-  const data = status.data;
   const automatic = useAutomaticWork();
+  const data = status.data;
   return (
-    <Stack gap="lg">
-      <BackgroundWork
-        sentence={
-          data
+    <Stack gap="xs">
+      <Row wrap align="center" gap="sm" className="gap-y-1">
+        {/* oxlint-disable jsx-a11y/prefer-tag-over-role -- The persistent health sentence is a paragraph. */}
+        <p
+          role="status"
+          className="min-h-5.5 text-muted-foreground"
+          data-testid="work-health"
+        >
+          {data
             ? healthSentence(data, now)
             : status.isError
               ? "Couldn't read background status, so this page can't say whether anything is stuck."
-              : "Checking…"
-        }
-        items={data?.stuck ?? []}
-      />
-      {fromRetiredJobs ? (
-        <p className="max-w-prose text-muted-foreground">
-          Open a record's machinery to inspect its scopes, Asks and Passes.
+              : "Checking…"}
         </p>
-      ) : null}
-      {status.isError && !data ? (
-        <UnknownStatus
-          error={status.error}
-          onRetry={() => void status.refetch()}
-        />
-      ) : null}
-      {automatic.stoppedAt ? (
-        <AutomaticWorkStopped
-          stoppedAt={automatic.stoppedAt}
-          now={now}
-          resume={automatic.resume}
-        />
-      ) : null}
-      <KernelDiagnostics />
-      <NeedsYou />
-      {automatic.stoppedAt === null ? (
-        <div className="flex justify-end border-t border-border pt-2">
+        {/* oxlint-enable jsx-a11y/prefer-tag-over-role */}
+        {automatic.stoppedAt ? (
+          <span
+            className="inline-flex flex-wrap items-center gap-x-2 gap-y-1"
+            data-testid="automatic-work-stopped"
+          >
+            <span className="text-foreground-strong">
+              Automatic AI work stopped {ago(automatic.stoppedAt, now)}. Refresh
+              waits until you resume.
+            </span>
+            <Button
+              variant="outline"
+              size="xs"
+              disabled={automatic.resume.isPending}
+              onClick={() => automatic.resume.mutate({})}
+            >
+              {automatic.resume.isPending ? "Resuming…" : "Resume"}
+            </Button>
+          </span>
+        ) : automatic.stoppedAt === null ? (
           <Button
             variant="ghost"
-            size="sm"
+            size="xs"
             disabled={automatic.stop.isPending}
             onClick={() => automatic.stop.mutate({})}
           >
             {automatic.stop.isPending ? "Stopping…" : "Stop automatic AI work"}
           </Button>
-        </div>
+        ) : null}
+      </Row>
+      {status.isError && !data ? (
+        <ErrorDisplay
+          error={status.error}
+          title="background status"
+          onRetry={() => void status.refetch()}
+        />
       ) : null}
     </Stack>
   );
 }
 
-/** Counts and failures come from durable kernel rows rather than record-gap sampling. */
-function KernelDiagnostics() {
-  const read = useQuery(workQueue.diagnostics.queryOptions({}));
+/** One ledger line of stuck work: a kind, its full stuck count and its loaded items. */
+interface StuckKind {
+  key: string;
+  title: string;
+  type: DiagnosticsGroup["type"];
+  stuck: number;
+  failures: Failure[];
+}
+
+/**
+ * Counts come from the per-kind groups; items from the 100 oldest failures.
+ * An Ask failure names no kind, so several stuck Ask kinds share one line.
+ */
+function stuckKinds(data: Diagnostics): StuckKind[] {
+  const stuck = data.groups.filter((group) => group.stuck > 0);
+  const asks = stuck.filter((group) => group.type === "ask");
+  const askKey = asks.length === 1 && asks[0] ? `ask:${asks[0].kind}` : "ask:*";
+  const kinds = new Map<string, StuckKind>();
+  const lineFor = (key: string, type: StuckKind["type"], title: string) => {
+    const existing = kinds.get(key);
+    if (existing) return existing;
+    const line: StuckKind = { key, title, type, stuck: 0, failures: [] };
+    kinds.set(key, line);
+    return line;
+  };
+  for (const group of stuck) {
+    const key = group.type === "ask" ? askKey : `${group.type}:${group.kind}`;
+    const title = key === "ask:*" ? "Answers" : kindLabel(group.kind);
+    lineFor(key, group.type, title).stuck += group.stuck;
+  }
+  for (const failure of data.failures) {
+    const target = failure.target;
+    const key =
+      target.type === "ask" ? askKey : `${target.type}:${target.kind}`;
+    const line = lineFor(
+      key,
+      target.type,
+      target.type === "ask" ? failure.label : kindLabel(target.kind),
+    );
+    line.failures.push(failure);
+  }
+  for (const line of kinds.values())
+    line.stuck = Math.max(line.stuck, line.failures.length);
+  return [...kinds.values()].sort(
+    (a, b) => b.stuck - a.stuck || a.title.localeCompare(b.title),
+  );
+}
+
+const failureKey = (failure: Failure) => JSON.stringify(failure.target);
+
+function retryTargetText(failure: Failure) {
+  const target = failure.target;
+  return target.type === "ask" ? target.id : `${target.kind} ${target.key}`;
+}
+
+/** One stuck item: its record, when it stopped, and its own retry. */
+function StuckItem({
+  failure,
+  onRetried,
+}: {
+  failure: Failure;
+  onRetried: () => void;
+}) {
   const retry = useMutation(
-    workQueue.retry.mutationOptions({ onSuccess: () => void read.refetch() }),
+    workQueue.retry.mutationOptions({
+      onSuccess: onRetried,
+      onError: (error: Error) => showErrorToast(error, "Retry didn't start"),
+    }),
   );
   return (
-    <Section headingAs="h2" title="Queue and evaluations">
-      {read.isError ? <p role="alert">{read.error.message}</p> : null}
-      <Table>
-        <TableHeader>
-          <TableRow>
-            {[
-              "Work",
-              "Kind",
-              "Due",
-              "Claimed",
-              "Waiting",
-              "Stuck",
-              "Oldest waiting",
-            ].map((label) => (
-              <TableHead key={label}>{label}</TableHead>
-            ))}
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {read.data?.groups.map((group) => (
-            <TableRow key={`${group.type}:${group.kind}`}>
-              <TableCell>{group.type}</TableCell>
-              <TableCell>{group.kind}</TableCell>
-              <TableCell>{group.due}</TableCell>
-              <TableCell>{group.claimed}</TableCell>
-              <TableCell>{group.waiting}</TableCell>
-              <TableCell>{group.stuck}</TableCell>
-              <TableCell>{group.oldestWaiting ?? "—"}</TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-      {read.data?.failures.map((failure) => (
-        <div
-          key={JSON.stringify(failure.target)}
-          className="grid gap-1 border-b border-border py-2"
-        >
-          <span className="text-xs">{failure.label}</span>
-          <pre className="text-xs break-words whitespace-pre-wrap">
-            {failure.error}
-          </pre>
-          {failure.unknown ? <p>{MACHINERY_UNKNOWN_CALL_NOTE}</p> : null}
+    <li className="py-0.5">
+      <Row wrap align="center" gap="sm" className="min-h-8 gap-y-1">
+        {failure.record ? (
+          <EntityRefLink
+            entity={failure.record.entity}
+            id={failure.record.id}
+          />
+        ) : (
+          <span className="font-mono text-xs break-all text-muted-foreground">
+            {retryTargetText(failure)}
+          </span>
+        )}
+        <span className="text-xs text-muted-foreground">
+          <DateDisplay timestamp={failure.at} clock="day" />
+        </span>
+        {retry.data ? (
+          <output className="text-xs text-muted-foreground">
+            {retry.data.retried
+              ? "Queued again."
+              : "Not retried: it is already running or finished."}
+          </output>
+        ) : (
           <Button
             size="xs"
             variant="outline"
-            className="justify-self-start"
             disabled={retry.isPending}
             onClick={() => retry.mutate(failure.target)}
           >
             {failure.unknown ? "Ask again (may charge again)" : "Retry"}
           </Button>
-        </div>
-      ))}
-      {retry.error ? <p role="alert">{retry.error.message}</p> : null}
+        )}
+      </Row>
+    </li>
+  );
+}
+
+/** Items that failed the same way share one raw diagnostic. */
+function ErrorGroup({
+  error,
+  failures,
+  onRetried,
+}: {
+  error: string;
+  failures: readonly Failure[];
+  onRetried: () => void;
+}) {
+  const [all, setAll] = useState(false);
+  const shown = all ? failures : failures.slice(0, ITEM_CAP);
+  return (
+    <Stack gap="xs">
+      <Panel
+        tone="muted"
+        className="max-w-3xl"
+        caption={
+          failures.length === 1
+            ? "Diagnostic"
+            : `Diagnostic shared by ${formatCount(failures.length)} items`
+        }
+        actions={
+          error ? (
+            <Button
+              variant="ghost"
+              size="xs"
+              onClick={() => void copyTextWithToast(error, "Details copied")}
+            >
+              Copy
+            </Button>
+          ) : null
+        }
+      >
+        {error ? (
+          <pre className="max-h-[30vh] overflow-auto font-mono text-xs/4 break-words whitespace-pre-wrap text-foreground">
+            {error}
+          </pre>
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            No diagnostic was recorded.
+          </p>
+        )}
+      </Panel>
+      {failures.some((failure) => failure.unknown) ? (
+        <p className="max-w-prose text-xs text-muted-foreground">
+          {MACHINERY_UNKNOWN_CALL_NOTE}
+        </p>
+      ) : null}
+      <RecordPillHost host="prose">
+        <ul>
+          {shown.map((failure) => (
+            <StuckItem
+              key={failureKey(failure)}
+              failure={failure}
+              onRetried={onRetried}
+            />
+          ))}
+        </ul>
+      </RecordPillHost>
+      {failures.length > ITEM_CAP ? (
+        <Button
+          variant="ghost"
+          size="xs"
+          className="self-start"
+          aria-expanded={all}
+          onClick={() => setAll(!all)}
+        >
+          {all ? "Show fewer" : `Show all ${formatCount(failures.length)}`}
+        </Button>
+      ) : null}
+    </Stack>
+  );
+}
+
+function StuckLine({
+  line,
+  now,
+  onRetried,
+}: {
+  line: StuckKind;
+  now: number;
+  onRetried: () => void;
+}) {
+  const byError = new Map<string, Failure[]>();
+  for (const failure of line.failures)
+    byError.set(failure.error, [
+      ...(byError.get(failure.error) ?? []),
+      failure,
+    ]);
+  // Failures arrive oldest first, so the first loaded one is the kind's oldest.
+  const oldest = line.failures[0]?.at;
+  const digest = [
+    line.type === "ask" && line.key !== "ask:*"
+      ? (line.failures[0]?.label ?? TYPE_LABEL.ask)
+      : TYPE_LABEL[line.type],
+    oldest ? `oldest ${ago(oldest, now)}` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <li className="border-b border-hairline-soft py-1.5 last:border-b-0">
+      <Disclosure
+        summary={
+          <>
+            {line.title}
+            <span className="font-normal text-muted-foreground">
+              {" · "}
+              {digest}
+            </span>
+          </>
+        }
+        meta={formatCount(line.stuck)}
+      >
+        <Stack gap="sm" className="pb-1">
+          {line.failures.length < line.stuck ? (
+            <p className="text-xs text-muted-foreground">
+              {line.failures.length
+                ? `Showing the ${formatCount(line.failures.length)} oldest of ${formatCount(line.stuck)}.`
+                : "None of these are among the 100 oldest stuck items, so none are listed. Retry them from a record's machinery."}
+            </p>
+          ) : null}
+          {[...byError].map(([error, failures]) => (
+            <ErrorGroup
+              key={error}
+              error={error}
+              failures={failures}
+              onRetried={onRetried}
+            />
+          ))}
+        </Stack>
+      </Disclosure>
+    </li>
+  );
+}
+
+/** Stuck work by kind; each line opens to its items, their diagnostics and per-item retry. */
+function StuckWork({ read, now }: { read: DiagnosticsRead; now: number }) {
+  const lines = read.data ? stuckKinds(read.data) : [];
+  const total = lines.reduce((sum, line) => sum + line.stuck, 0);
+  return (
+    <Section
+      headingAs="h2"
+      title="Stuck work"
+      count={read.data ? formatCount(total) : undefined}
+    >
+      {read.isPending ? (
+        <Stack gap="xs" aria-busy="true" aria-label="Loading stuck work">
+          <Skeleton className="h-7 w-full" />
+          <Skeleton className="h-7 w-2/3" />
+        </Stack>
+      ) : read.isError || !read.data ? (
+        <ErrorDisplay
+          error={read.error}
+          title="stuck work"
+          onRetry={() => void read.refetch()}
+        />
+      ) : lines.length === 0 ? (
+        <EmptyState size="inline">Nothing is stuck.</EmptyState>
+      ) : (
+        <ul>
+          {lines.map((line) => (
+            <StuckLine
+              key={line.key}
+              line={line}
+              now={now}
+              onRetried={() => void read.refetch()}
+            />
+          ))}
+        </ul>
+      )}
     </Section>
+  );
+}
+
+const NUMBER_CELL = "text-right font-mono tabular-nums";
+
+const QUEUE_COLUMNS: readonly StaticTableColumn<DiagnosticsGroup>[] = [
+  {
+    id: "kind",
+    header: "Work",
+    rowHeader: true,
+    cellClassName: "text-left font-normal whitespace-normal",
+    cell: (group) => (
+      <>
+        <span className="text-foreground">{kindLabel(group.kind)}</span>{" "}
+        <span className="text-muted-foreground">{TYPE_LABEL[group.type]}</span>
+      </>
+    ),
+  },
+  {
+    id: "waiting",
+    header: "Waiting",
+    headClassName: "text-right",
+    cellClassName: NUMBER_CELL,
+    cell: (group) => formatCount(group.waiting),
+  },
+  {
+    id: "due",
+    header: "Due now",
+    headClassName: "text-right",
+    cellClassName: NUMBER_CELL,
+    cell: (group) => formatCount(group.due),
+  },
+  {
+    id: "claimed",
+    header: "Running",
+    headClassName: "text-right",
+    cellClassName: NUMBER_CELL,
+    cell: (group) => formatCount(group.claimed),
+  },
+  {
+    id: "oldest",
+    header: "Oldest waiting",
+    cell: (group) =>
+      group.oldestWaiting ? (
+        <DateDisplay timestamp={group.oldestWaiting} stacked />
+      ) : (
+        <span className="text-muted-foreground">—</span>
+      ),
+  },
+];
+
+/** Waiting and running work by kind; stuck counts live in Stuck work. */
+function QueueByKind({ read }: { read: DiagnosticsRead }) {
+  if (!read.data) return null;
+  const rows = read.data.groups
+    .filter((group) => group.waiting > 0 || group.claimed > 0)
+    .sort((a, b) => b.waiting + b.claimed - (a.waiting + a.claimed));
+  return (
+    <Section headingAs="h2" title="Queue by kind">
+      {rows.length === 0 ? (
+        <EmptyState size="inline">Nothing is waiting or running.</EmptyState>
+      ) : (
+        <StaticTable
+          rows={rows}
+          columns={QUEUE_COLUMNS}
+          rowKey={(group) => `${group.type}:${group.kind}`}
+          className="table-auto md:w-auto"
+          headClassName="whitespace-nowrap"
+        />
+      )}
+    </Section>
+  );
+}
+
+/** Kernel health, member gaps and stuck work; the Work tabs reach the queue, research and history. */
+export function WorkPage({ fromRetiredJobs }: { fromRetiredJobs: boolean }) {
+  const now = useDisplayNow() ?? Date.now();
+  const diagnostics = useDiagnostics();
+  return (
+    <Stack gap="lg">
+      <HealthLine now={now} />
+      {fromRetiredJobs ? (
+        <p className="max-w-prose text-muted-foreground">
+          Open a record's machinery to inspect its scopes, Asks and Passes.
+        </p>
+      ) : null}
+      <NeedsYou />
+      <StuckWork read={diagnostics} now={now} />
+      <QueueByKind read={diagnostics} />
+    </Stack>
   );
 }

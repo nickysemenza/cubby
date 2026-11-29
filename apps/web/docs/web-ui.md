@@ -576,8 +576,8 @@ destinations.
 
 - Every hub page has its own path under the hub's prefix (`/work/queue`,
   `/garden/plantings`, `/finance/cash-flow`), so a tab is a URL with its own
-  search state, history entry and deep link. A preset view is its own path
-  (`/work/agent-backlog`), never a search-param tab.
+  search state, history entry and deep link. A filtered view of a hub page is
+  that page's saved view (`/work/queue?view=agent`), not a hub tab of its own.
 - The shell renders `HubRow` above the route outlet only when the pathname is
   exactly a tab, so it stays mounted across tab switches; record and create
   pages under a hub show their own header, and a record whose list is a later
@@ -601,24 +601,33 @@ surfaces keep their own engines.
 
 ## Work page
 
-`/work` is the Work hub's Overview: a kernel health line, stuck records when
-present, then the Needs you list. Its tabs are Overview, Background, Queue,
-Agent backlog, Missing facts, Suggestions and History; Changes by Cubby is the
-Suggestions tab's own status tab. Run and record machinery disclose execution
+`/work` is the Work hub's Overview: one health line, Needs you, Stuck work by
+kind, then Queue by kind. Its tabs are Overview, Background, Queue, Suggestions
+and History; `/work/agent-backlog` and `/work/missing-facts` redirect to Queue's
+Agent and Missing facts views. Changes by Cubby is the Suggestions tab's own
+status view. Run and record machinery disclose execution
 details beside the affected evidence.
 
-- The health line states whether kernel work is stuck or catching up and when
-  work last finished. A failed read says the page cannot tell, with raw
-  diagnostics and Try again, and never claims all clear.
-- Stuck rows show an outcome title, one sentence on consequence or remedy, at
-  most one record link, and a closed Technical details disclosure with the raw
-  failure and Copy. Eight rows show first; Show more reveals the rest in place.
-- Needs you reads `machinery.needsYou`, the kernel’s gaps whose actor is a member, grouped by the six stage words. Each row links its record and offers an inline decision when the gap has exactly one action. Page controls retain the full count; empty reads say `Nothing needs you.` Loading uses skeletons and failures show raw diagnostics and Retry. Home and sidebar use the same member-gap population. The health verdict remains independent.
+- The health line states whether kernel work is stuck or catching up, when
+  work last finished, and whether automatic AI work is stopped, with Stop or
+  Resume beside those words. A failed read says the page cannot tell, with raw
+  diagnostics and Retry, and never claims all clear.
+- Stuck work has one line per kind with its full stuck count from the kind
+  groups and its oldest item. Opening a line lists the loaded items; items with
+  the same failure share one muted diagnostic with Copy, and each item has its
+  record link and its own Retry, or "Ask again (may charge again)" for an
+  unknown paid call. There is no bulk retry.
+- Queue by kind is a content-sized static table of waiting, due and running
+  work with the oldest waiting date.
+- Needs you reads `machinery.needsYou`, the kernel’s gaps whose actor is a member. The loaded page groups into one line per gap and record kind with its count; a line opens in place to named record links, each with an inline decision when the gap has exactly one action. Stage subheadings appear only when the page spans more than one stage. Page controls retain the full count; empty reads say `Nothing needs you.` Loading uses skeletons and failures show raw diagnostics and Retry. Home and sidebar use the same member-gap population. The health verdict remains independent.
 - The sidebar Work row shows the needs-you count and, only when something is
   stuck or the count is behind, a static warning glyph; the collapsed rail shows
   one dot with the same label. On the hub row, Overview carries the count and
   Background the stuck glyph. Healthy work shows nothing at any backlog size, a
   failed read stays silent, and the read never polls.
+- Suggestions keeps Pending and Changes by Cubby as a segmented control in the
+  page band; the Sweep line reads in the table toolbar's status slot, and
+  family segments lead the same toolbar row that ends with strength and sort.
 - Settings → Maintenance keeps the daily pass and repair tools behind a closed
   disclosure, so opening Settings reads no maintenance status. Recipe re-parsing
   and alias pruning require a successful preview before Apply; each

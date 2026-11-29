@@ -91,11 +91,7 @@ import { EmptyState } from "~/ui/feedback/empty-state";
 import { useHydratedLoading } from "~/ui/hooks/use-hydrated";
 import { Button } from "~/ui/primitives/button";
 
-import {
-  WORK_QUEUE_PRESETS,
-  type WorkQueuePreset,
-  type WorkQueueSearch,
-} from "./work-queue-search";
+import type { WorkQueueSearch } from "./work-queue-search";
 import { WorkQueueSummary } from "./work-queue-summary";
 import {
   suggestionsSearch,
@@ -139,12 +135,19 @@ const FILTER_SPECS: readonly FilterSpecCore[] = [
   ...workQueueList.specs,
 ];
 const HIDDEN_COLUMNS = { family: false, date: false };
-const EXECUTOR_VIEWS = new Set<string>([
-  "human",
-  "agent",
-  "automatic",
-  "external",
-]);
+/** Columns a single-valued filter, or the view's own filters, hold constant. */
+const SCOPED_COLUMNS = ["entity", "family", "executor", "reason"] as const;
+const fixedColumns = (scope: Partial<QueueFilters>): readonly string[] => {
+  const viewFilters = Object.keys(
+    workQueueList.views.find((view) => view.key === scope.view)?.filters ?? {},
+  );
+  return SCOPED_COLUMNS.filter((id) => {
+    const value = scope[id];
+    return value === undefined
+      ? viewFilters.includes(id)
+      : !Array.isArray(value) || value.length === 1;
+  });
+};
 const COPY_ACTIONS: BulkActionsConfig<QueueTableRow> = {
   actions: [
     verbBulkAction<QueueTableRow>("copyCodes", {
@@ -242,6 +245,27 @@ const rowSource = (row: QueueTableRow): WorkQueueRow => ({
   ...row,
   id: row.recordId,
 });
+/**
+ * The row actions' painted width: each xs button's label (11px text, about
+ * 6px a character) plus its 12px padding, 4px gaps and the cell's padding.
+ */
+const actionsWidth = (rows: readonly QueueTableRow[]) =>
+  Math.max(
+    48,
+    ...rows.map((row) => {
+      const labels = [
+        ...row.actions.map((action) => action.label),
+        suggestionsSearch(rowSource(row))
+          ? "Review"
+          : workRowHref(rowSource(row))
+            ? "Open"
+            : "",
+      ].filter(Boolean);
+      return (
+        labels.reduce((width, label) => width + label.length * 6 + 16, 0) + 16
+      );
+    }),
+  );
 
 const TYPE_OPTIONS = [
   ...nullableSentinelOptions().map((option) => ({
@@ -323,6 +347,7 @@ function queueColumns(
   ownerRoster: RuntimeFilterOptionSource | undefined,
   /** A reason's records in place carry no batch selection. */
   selectable: boolean,
+  actionsSize: number,
 ) {
   const ownerOptions = deferredFilterOptionSource(ownerRoster);
   return createCubbyColumnCollection<QueueTableRow>((add) => {
@@ -456,7 +481,7 @@ function queueColumns(
         enableSorting: false,
         enableHiding: false,
         enableCellSelection: false,
-        size: 160,
+        size: actionsSize,
         cell: (info) => <WorkRowActions work={info.row.original} />,
         meta: {
           entityColumnRole: "action",
@@ -470,29 +495,16 @@ function queueColumns(
 /** The queue projects canonical work; filters never write assignment or source state. */
 export function WorkQueuePage({
   search,
-  preset,
 }: {
   search: Partial<Pick<WorkQueueSearch, "layout" | "view" | "group">>;
-  /** A Work tab's fixed view or family, whose queue views stay hidden. */
-  preset?: WorkQueuePreset;
 }) {
-  const presetFilters: Partial<QueueFilters> | undefined = preset
-    ? WORK_QUEUE_PRESETS[preset].filters
-    : undefined;
-  const view = presetFilters?.view ?? search.view;
   return (
-    <Page
-      title={preset ? WORK_QUEUE_PRESETS[preset].title : "Work queue"}
-      listChrome="workbench"
-      layout="full"
-      canvas
-    >
+    <Page title="Work queue" listChrome="workbench" layout="full" canvas>
       <WorkQueue
-        preset={presetFilters}
         layout={search.layout}
-        view={workQueueInput.shape.view.safeParse(view).data}
+        view={workQueueInput.shape.view.safeParse(search.view).data}
         groupBy={
-          search.group ?? (view === PROBLEMS_VIEW ? "reason" : undefined)
+          search.group ?? (search.view === PROBLEMS_VIEW ? "reason" : undefined)
         }
       />
     </Page>
@@ -508,14 +520,11 @@ const PROBLEMS_VIEW = "problems";
  */
 function WorkQueue({
   scope: fixedScope,
-  preset,
   groupBy,
   layout: routeLayout,
   view: routeView,
 }: {
   scope?: QueueFilters;
-  /** Filters a preset tab fixes beneath the URL's own. */
-  preset?: Partial<QueueFilters>;
   groupBy?: string;
   layout?: z.infer<typeof workQueueLayout>;
   /** The route's view, whose declared order the table opens with. */
@@ -542,46 +551,24 @@ function WorkQueue({
     embedded ? undefined : PREVIEW_OPTIONS,
   );
   const openingSort = workQueueList.defaultSortOf(routeView);
-  // A preset tab owns its column's predicates, include and exclude alike: the
-  // URL cannot reach them (`?familyExclude=research` on Missing facts).
-  // A preset tab owns its columns: the URL cannot filter them and the tab
-  // offers no grouping by them. An executor view (Agent backlog) owns the
-  // Executor column as well.
-  const ownedColumns = useMemo(() => {
-    const owned = new Set<string>(preset ? Object.keys(preset) : []);
-    if (preset?.view && EXECUTOR_VIEWS.has(preset.view)) owned.add("executor");
-    return owned;
-  }, [preset]);
-  const filterSpecs = useMemo(
-    () => FILTER_SPECS.filter((spec) => !ownedColumns.has(spec.columnId)),
-    [ownedColumns],
-  );
-  const groupMenu = useMemo(
-    () => GROUP_MENU.filter((choice) => !ownedColumns.has(choice.columnId)),
-    [ownedColumns],
-  );
   const tableState = useTableState({
     initialSort: openingSort.orderBy,
     initialSortDesc: openingSort.direction === "desc",
-    filterSpecs,
+    filterSpecs: FILTER_SPECS,
     urlSync: !embedded,
     readUrlState: !embedded,
     syncPaginationToUrl: false,
   });
   const activeGroup = workQueueList.grouping.find(
-    (choice) =>
-      choice.key === group &&
-      !choice.reason &&
-      groupMenu.some((offered) => offered.key === choice.key),
+    (choice) => choice.key === group && !choice.reason,
   );
   const queueFilters = useCallback(
     (state: TableStateReturn) => ({
-      ...buildQueueFilters(state, filterSpecs),
-      ...preset,
+      ...buildQueueFilters(state, FILTER_SPECS),
       ...fixedScope,
       group: workQueueInput.shape.group.safeParse(activeGroup?.key).data,
     }),
-    [activeGroup, preset, fixedScope, filterSpecs],
+    [activeGroup, fixedScope],
   );
   const list = useInfiniteTableList({
     queryOptions: queueQueryPlan,
@@ -592,28 +579,46 @@ function WorkQueue({
   const firstPage = list.pages?.[0];
   const reasons = firstPage?.meta.reasons ?? NO_REASONS;
   const ownerRoster = useDeferredEntityRosters(OWNER_ROSTER).owner;
-  const columns = useMemo(() => {
-    const owned = embedded || preset ? { ...preset, ...fixedScope } : undefined;
-    return createCubbyColumnCollection<QueueTableRow>((add) => {
-      queueColumns(reasons, ownerRoster, !embedded).visit((column) =>
-        add({
-          ...column,
-          // The section or preset tab owns these predicates; never offer a
-          // filter it would ignore.
-          enableColumnFilter:
-            owned &&
-            (((owned.family !== undefined || owned.view === "problems") &&
-              column.id === "family") ||
-              (owned.reason !== undefined && column.id === "reason") ||
-              ((owned.executor !== undefined ||
-                (owned.view !== undefined && EXECUTOR_VIEWS.has(owned.view))) &&
-                column.id === "executor"))
-              ? false
-              : column.enableColumnFilter,
-        }),
-      );
-    });
-  }, [reasons, ownerRoster, embedded, preset, fixedScope]);
+  // A reason opened in place states its scope once, in its row: the columns
+  // that scope holds constant leave its table, as does an Owner every loaded
+  // row shares, and the actions take their content's width.
+  // Keyed by its column ids: the scope object is rebuilt on every render.
+  const fixedKey = fixedScope && fixedColumns(fixedScope).join(" ");
+  const fixed = useMemo(
+    () =>
+      fixedKey === undefined
+        ? undefined
+        : new Set(fixedKey.split(" ").filter(Boolean)),
+    [fixedKey],
+  );
+  const drillRows = embedded ? list.data : undefined;
+  const actionsSize = drillRows ? actionsWidth(drillRows) : 160;
+  const columns = useMemo(
+    () =>
+      createCubbyColumnCollection<QueueTableRow>((add) => {
+        queueColumns(reasons, ownerRoster, !embedded, actionsSize).visit(
+          (column) =>
+            add({
+              ...column,
+              // Never offer a filter the scope would override.
+              enableColumnFilter:
+                column.id && fixed?.has(column.id)
+                  ? false
+                  : column.enableColumnFilter,
+            }),
+        );
+      }),
+    [reasons, ownerRoster, embedded, actionsSize, fixed],
+  );
+  const columnVisibility = useMemo(() => {
+    if (!fixed || !drillRows) return undefined;
+    const owners = new Set(drillRows.map((row) => ownerLabel(row)));
+    return {
+      ...HIDDEN_COLUMNS,
+      ...Object.fromEntries([...fixed].map((id) => [id, false])),
+      ...(owners.size === 1 ? { owner: false } : {}),
+    };
+  }, [fixed, drillRows]);
   const selection = useBulkActions({ config: COPY_ACTIONS });
   const { clearSelection, onRowSelectionChange } = selection;
   const scope = JSON.stringify(queueFilters(tableState));
@@ -666,12 +671,13 @@ function WorkQueue({
     rowSelection: selection.rowSelection,
     onRowSelectionChange: selection.onRowSelectionChange,
     initialColumnVisibility: HIDDEN_COLUMNS,
-    filterFields: embedded || preset ? [] : FILTER_FIELDS,
+    columnVisibility,
+    filterFields: embedded ? [] : FILTER_FIELDS,
     scrollRestorationId: embedded
       ? `${label}:${JSON.stringify(fixedScope)}`
       : label,
     grouping: {
-      choices: groupMenu,
+      choices: GROUP_MENU,
       active: activeGroup?.key ?? null,
       onChange: setGroup,
     },
@@ -807,7 +813,7 @@ function WorkQueue({
   const hasFilters = tableState.columnFilters.length > 0;
   const meta = firstPage?.meta;
   const viewCounts = firstPage?.meta.viewCounts;
-  const view = buildQueueFilters(tableState, filterSpecs).view;
+  const view = buildQueueFilters(tableState, FILTER_SPECS).view;
   const setView = (next: WorkQueueView | undefined) => {
     const sort = workQueueList.defaultSortOf(next);
     tableState.setSorting([
@@ -818,7 +824,7 @@ function WorkQueue({
       ...(next ? [{ id: "view", value: next }] : []),
     ]);
   };
-  const tabsTarget = usePageWorkbenchTarget("tabs", !embedded && !preset);
+  const tabsTarget = usePageWorkbenchTarget("tabs", !embedded);
   const PreviewSheet = inspection.PreviewSheet;
   const layoutPicker = (
     <Picker
@@ -942,8 +948,7 @@ function WorkQueue({
             renderRecords={(reason) => (
               <WorkQueue
                 scope={{
-                  ...buildQueueFilters(tableState, filterSpecs),
-                  ...preset,
+                  ...buildQueueFilters(tableState, FILTER_SPECS),
                   reason: [reason],
                 }}
               />

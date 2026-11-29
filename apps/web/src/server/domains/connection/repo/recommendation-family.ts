@@ -2,6 +2,8 @@ import { recommendationSuggestionRow } from "@cubby/schemas/suggestion-list";
 import { suggestionReviewFamilies } from "@cubby/schemas/suggestion-review-family";
 import { sql } from "drizzle-orm";
 
+import { getDb, uuidArrayParam } from "~/server/db/helpers";
+import { connectionCandidateEvidence } from "~/server/db/retained-tables";
 import type { SuggestionFamilyDeclaration } from "~/server/generic/suggestions/repo/suggestion-family-declaration";
 import {
   connectionActions,
@@ -25,24 +27,43 @@ export const recommendationFamily: SuggestionFamilyDeclaration<"recommendation">
         records: query.records,
         labels: false,
       });
-      return rows.map((row) => ({
-        family: "recommendation",
-        suggestionId: row.review.suggestionId,
-        status: "pending",
-        fingerprint: row.fingerprint,
-        strength: connectionStrength(row.evidence),
-        clean: false,
-        impact: connectionImpact[row.relation],
-        createdAt: new Date(0),
-        matchedRules: [],
-        automaticRule: null,
-        columns: {
-          relation: row.relation,
-          source: row.source.entityId,
-          target: row.target.entityId,
-          entityKind: [row.source.entityKind, row.target.entityKind],
-        },
-      }));
+      if (!rows.length) return [];
+      const evidence = connectionCandidateEvidence;
+      const recorded = new Map(
+        (
+          await getDb(db)
+            .select({ id: evidence.id, createdAt: evidence.createdAt })
+            .from(evidence)
+            .where(
+              sql`${evidence.id} = ANY(${uuidArrayParam(rows.map((row) => row.review.suggestionId))})`,
+            )
+        ).map((row) => [row.id, row.createdAt]),
+      );
+      return rows.flatMap((row) => {
+        const createdAt = recorded.get(row.review.suggestionId);
+        return createdAt
+          ? [
+              {
+                family: "recommendation",
+                suggestionId: row.review.suggestionId,
+                status: "pending",
+                fingerprint: row.fingerprint,
+                strength: connectionStrength(row.evidence),
+                clean: false,
+                impact: connectionImpact[row.relation],
+                createdAt,
+                matchedRules: [],
+                automaticRule: null,
+                columns: {
+                  relation: row.relation,
+                  source: row.source.entityId,
+                  target: row.target.entityId,
+                  entityKind: [row.source.entityKind, row.target.entityKind],
+                },
+              },
+            ]
+          : [];
+      });
     },
     rows: async (db, keys) => {
       const rows = await readStoredConnectionProposals(db, {
