@@ -9,7 +9,10 @@ import {
 } from "~/server/db/image-processing-schema";
 import { image } from "~/server/db/schema";
 import { appendExecutionReceipt } from "~/server/domains/image-processing/repo/execution-receipt-write";
-import { imageExecutionReceipts } from "~/server/domains/image-processing/repo/execution-receipts";
+import {
+  imageExecutionReceipts,
+  latestImageExecutionReceipt,
+} from "~/server/domains/image-processing/repo/execution-receipts";
 
 export async function recordImageDescriptionInput(
   db: Database,
@@ -70,17 +73,17 @@ export async function reserveImageAnalysisInput(
   expectedInputKey?: string,
 ) {
   return withTransaction(db, async (tx) => {
+    const receipt = latestImageExecutionReceipt(
+      imageProcessingJob.id,
+      attemptId,
+    );
     const [attempt] = await tx
-      .select({ id: imageExecutionReceipts.id, jobId: imageProcessingJob.id })
-      .from(imageExecutionReceipts)
-      .innerJoin(
-        imageProcessingJob,
-        eq(imageProcessingJob.id, imageExecutionReceipts.jobId),
-      )
+      .select({ jobId: imageProcessingJob.id })
+      .from(imageProcessingJob)
+      .innerJoinLateral(receipt, sql`true`)
       .innerJoin(image, eq(image.id, imageProcessingJob.imageId))
       .where(
         and(
-          eq(imageExecutionReceipts.id, attemptId),
           eq(imageProcessingJob.attemptId, attemptId),
           eq(imageProcessingJob.state, "pending"),
           // The unchanged attempt is the authority: an expired lease no newer
@@ -94,10 +97,11 @@ export async function reserveImageAnalysisInput(
       .for("update", { of: [imageProcessingJob, image] });
     if (!attempt) return false;
     // Receipts are append-only: read the current one after the owner lock, in a fresh statement.
-    const [current] = await tx
-      .select()
-      .from(imageExecutionReceipts)
-      .where(eq(imageExecutionReceipts.id, attemptId));
+    const currentReceipt = latestImageExecutionReceipt(
+      attempt.jobId,
+      attemptId,
+    );
+    const [current] = await tx.select().from(currentReceipt);
     if (
       !current ||
       (expectedInputKey !== undefined && current.inputKey !== expectedInputKey)
@@ -127,17 +131,17 @@ export async function retainImageAnalysisInput(
   key: string,
 ) {
   return withTransaction(db, async (tx) => {
+    const receipt = latestImageExecutionReceipt(
+      imageProcessingJob.id,
+      attemptId,
+    );
     const [attempt] = await tx
-      .select({ id: imageExecutionReceipts.id })
-      .from(imageExecutionReceipts)
-      .innerJoin(
-        imageProcessingJob,
-        eq(imageProcessingJob.id, imageExecutionReceipts.jobId),
-      )
+      .select({ jobId: imageProcessingJob.id })
+      .from(imageProcessingJob)
+      .innerJoinLateral(receipt, sql`true`)
       .innerJoin(image, eq(image.id, imageProcessingJob.imageId))
       .where(
         and(
-          eq(imageExecutionReceipts.id, attemptId),
           eq(imageProcessingJob.attemptId, attemptId),
           eq(imageProcessingJob.state, "pending"),
           // The unchanged attempt is the authority: an expired lease no newer
@@ -150,10 +154,13 @@ export async function retainImageAnalysisInput(
       )
       .for("update", { of: [imageProcessingJob, image] });
     if (!attempt) return false;
+    const currentReceipt = latestImageExecutionReceipt(
+      attempt.jobId,
+      attemptId,
+    );
     const [current] = await tx
-      .select({ inputKey: imageExecutionReceipts.inputKey })
-      .from(imageExecutionReceipts)
-      .where(eq(imageExecutionReceipts.id, attemptId));
+      .select({ inputKey: currentReceipt.inputKey })
+      .from(currentReceipt);
     if (current?.inputKey !== key) return false;
     await tx
       .delete(imageProcessingOrphan)
