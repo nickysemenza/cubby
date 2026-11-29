@@ -172,27 +172,10 @@ export class DatabaseFreshnessDurableObject
     });
   }
 
-  async deferLegacyWakeRecovery(token: string): Promise<boolean> {
-    const now = Date.now();
-    return this.ctx.storage.transaction(async (storage) => {
-      const tokenKey = RECOVERY_TOKEN_PREFIX + token;
-      const at = await storage.get<number>(tokenKey);
-      if (at === undefined) return true;
-      const dueKey = recoveryDueKey(at, token);
-      const wake = await storage.get<RecoveryWake>(dueKey);
-      if (!wake?.attempts) return false;
-      // Older alarms sent one message per token. Give a pending older replay
-      // to the next grouped alarm now, including originally delayed permits.
-      if (!wake.replay && at > now) {
-        await storage.delete(dueKey);
-        await storage.put({
-          [tokenKey]: now,
-          [recoveryDueKey(now, token)]: { ...wake, nextAttemptAt: now },
-        });
-        await this.setRecoveryAlarm(storage);
-      }
-      return true;
-    });
+  async hasPendingWakeRecovery(token: string): Promise<boolean> {
+    return (
+      (await this.ctx.storage.get(RECOVERY_TOKEN_PREFIX + token)) !== undefined
+    );
   }
 
   async claimWakeRecoveryBatch(
@@ -211,7 +194,8 @@ export class DatabaseFreshnessDurableObject
       if (due.size !== keys.length)
         throw new Error("Urgent recovery index has no pending record");
       const claimed = [...due].filter(
-        ([, wake]) => wake.replay?.id === id && !wake.replay.claimed,
+        // A delayed batch can claim a live, unclaimed retry after a newer alarm.
+        ([, wake]) => wake.replay !== undefined && !wake.replay.claimed,
       );
       if (claimed.length)
         await storage.put(

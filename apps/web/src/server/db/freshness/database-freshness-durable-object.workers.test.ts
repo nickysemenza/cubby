@@ -144,10 +144,10 @@ describe("database notification Durable Object", () => {
           ]),
         );
         expect(batch.wakes).toHaveLength(2);
-        expect(await instance.deferLegacyWakeRecovery(first)).toBe(true);
+        expect(await instance.hasPendingWakeRecovery(first)).toBe(false);
         // An original permit can acknowledge after publication but before admission.
         await instance.ackWakeRecovery([third]);
-        expect(await instance.deferLegacyWakeRecovery(second)).toBe(true);
+        expect(await instance.hasPendingWakeRecovery(second)).toBe(true);
         const claims = await Promise.all([
           instance.claimWakeRecoveryBatch(batch.id, [second, third]),
           instance.claimWakeRecoveryBatch(batch.id, [second, third]),
@@ -179,17 +179,14 @@ describe("database notification Durable Object", () => {
       const now = Date.parse(at) + 60_001;
       const clock = vi.spyOn(Date, "now").mockReturnValue(now);
       try {
-        // Seed the pre-cutover index and records, including queued replay
-        // whose next attempt was reserved by the old alarm.
-        const nextAttemptAt = now + 60_000;
+        // Retries can outlive the invocation that reserved them.
+        const nextAttemptAt = now;
         for (const token of tokens) {
           await state.storage.put({
             [`wake-recovery:token:${token}`]: nextAttemptAt,
             [`wake-recovery:due:${String(nextAttemptAt).padStart(16, "0")}:${token}`]:
               { token, at, nextAttemptAt, attempts: 1 },
           });
-          expect(await instance.deferLegacyWakeRecovery(token)).toBe(true);
-          expect(await instance.deferLegacyWakeRecovery(token)).toBe(true);
         }
         const orphan = crypto.randomUUID();
         await state.storage.put(
@@ -227,10 +224,18 @@ describe("database notification Durable Object", () => {
           throw new Error("Recovery did not retry a failed publication");
         expect(replay.wakes).toHaveLength(50);
         const replayTokens = replay.wakes.map(({ token }) => token);
-        await instance.ackWakeRecovery(replayTokens, batches[0]?.id);
+        const delayed = batches[0];
+        if (!delayed) throw new Error("Missing first recovery batch");
+        const delayedTokens = delayed.wakes.map(({ token }) => token);
+        expect(
+          await instance.claimWakeRecoveryBatch(delayed.id, delayedTokens),
+        ).toHaveLength(delayedTokens.length);
+        await instance.ackWakeRecovery(delayedTokens, delayed.id);
         expect(
           await instance.claimWakeRecoveryBatch(replay.id, replayTokens),
-        ).toHaveLength(50);
+        ).toHaveLength(
+          replayTokens.filter((token) => !delayedTokens.includes(token)).length,
+        );
         await instance.ackWakeRecovery(tokens);
         expect(await state.storage.getAlarm()).toBeNull();
       } finally {

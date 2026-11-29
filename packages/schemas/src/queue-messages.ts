@@ -26,8 +26,6 @@ export const backgroundTaskMessageSchema = z.strictObject({
   opening: z.string().optional(),
   /** An opaque urgent lost-wake recovery token; only immediate permits carry one. */
   recovery: recoveryToken.optional(),
-  /** An original permit can bypass replay admission even if its alarm fired first. */
-  recoveryOriginal: z.literal(true).optional(),
   /** Grouped urgent replay; marker and ring intent also survive an admission RPC outage. */
   recoveryBatch: z
     .strictObject({

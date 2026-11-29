@@ -29,7 +29,7 @@ export interface DatabaseFreshnessRpc {
     ring?: true;
   }): Promise<void>;
   /** True when an existing replay owns the legacy message or its token is settled. */
-  deferLegacyWakeRecovery(token: string): Promise<boolean>;
+  hasPendingWakeRecovery(token: string): Promise<boolean>;
   claimWakeRecoveryBatch(
     id: string,
     tokens: readonly string[],

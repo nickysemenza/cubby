@@ -53,7 +53,7 @@ export async function armWakeRecovery(input: {
 }
 
 /**
- * Settle proven stale legacy copies and fence batched replay before PG. Keep the
+ * Settle acknowledged copies and fence batched replay before PG. Keep the
  * full wire intent on storage/RPC failure so urgent delivery still works.
  */
 export async function admitRecoveryMessages(
@@ -65,8 +65,7 @@ export async function admitRecoveryMessages(
     messages.map(async (message) => {
       const body = backgroundTaskMessageSchema.safeParse(message.body).data;
       if (!body) return message;
-      const legacyToken = body.recoveryOriginal ? undefined : body.recovery;
-      if (!body.recoveryBatch && !legacyToken) return message;
+      if (!body.recoveryBatch && !body.recovery) return message;
       try {
         const stub = namespace.getByName("household", { locationHint: "wnam" });
         if (body.recoveryBatch) {
@@ -89,8 +88,8 @@ export async function admitRecoveryMessages(
                 : { attempts: message.attempts }),
             };
         } else if (
-          legacyToken &&
-          !(await stub.deferLegacyWakeRecovery(legacyToken))
+          body.recovery &&
+          (await stub.hasPendingWakeRecovery(body.recovery))
         ) {
           return message;
         }

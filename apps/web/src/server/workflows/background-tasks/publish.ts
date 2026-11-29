@@ -91,7 +91,7 @@ async function armRecovery(
   source: string,
   at: Date | null,
   ring?: true,
-): Promise<{ recovery?: string; recoveryOriginal?: true }> {
+): Promise<{ recovery?: string }> {
   try {
     const { armWakeRecovery } = await import("./wake-recovery");
     const recovery = await armWakeRecovery({
@@ -99,7 +99,7 @@ async function armRecovery(
       at,
       ...(ring ? { ring } : {}),
     });
-    return recovery ? { recovery, recoveryOriginal: true } : {};
+    return recovery ? { recovery } : {};
   } catch (error) {
     logger.error("wake recovery arm failed", { source, error });
     return {};

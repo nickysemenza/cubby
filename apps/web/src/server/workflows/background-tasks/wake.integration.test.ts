@@ -74,7 +74,6 @@ describe("single pending future wake", () => {
       throw new Error("Urgent permit lost its recovery token");
     expect(permit).toMatchObject({
       at: at.toISOString(),
-      recoveryOriginal: true,
     });
     expect(retained.get(permit.recovery)?.at).toBe(at.toISOString());
     const acknowledged = vi.fn();
@@ -329,13 +328,13 @@ describe("routine permits", () => {
   });
 
   it("acknowledges a routine-only batch outside a window without opening the database", async () => {
-    const checkLegacy = vi.fn(async () => true);
+    const checkPending = vi.fn(async () => false);
     const checkReplay = vi.fn(async () => []);
     const env = fromPartial<Env>({
       DB_FRESHNESS: {
         getByName: () =>
           fromPartial({
-            deferLegacyWakeRecovery: checkLegacy,
+            hasPendingWakeRecovery: checkPending,
             claimWakeRecoveryBatch: checkReplay,
           }),
       },
@@ -368,18 +367,16 @@ describe("routine permits", () => {
     ]);
     await handleQueueInvocation(staleRecovery.batch, env, waitUntil);
     expect(staleRecovery.outcomes).toEqual(["ack", "ack", "ack"]);
-    expect(checkLegacy).toHaveBeenCalledExactlyOnceWith(token);
+    expect(checkPending).toHaveBeenCalledExactlyOnceWith(token);
     expect(checkReplay).toHaveBeenCalledTimes(1);
 
     // An original permit in the batch reaches the kernel, which
     // here cannot connect, so the batch is retried rather than dropped.
-    const mixed = delivery([
-      routinePermit,
-      { ...immediate, recovery: token, recoveryOriginal: true },
-    ]);
+    checkPending.mockResolvedValueOnce(true);
+    const mixed = delivery([routinePermit, { ...immediate, recovery: token }]);
     await handleQueueInvocation(mixed.batch, env, waitUntil);
     expect(mixed.outcomes).toEqual(["retry", "retry"]);
-    expect(checkLegacy).toHaveBeenCalledTimes(1);
+    expect(checkPending).toHaveBeenCalledTimes(2);
   });
 
   it("offers routine work in the admitting window through the routine slot", async () => {

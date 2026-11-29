@@ -218,8 +218,7 @@ Local dev and the workerd harness have no binding and run events in place.
 
 Urgent wake recovery replays up to 50 pending tokens in one queue permit.
 Before opening Postgres, the consumer admits that replay round once, drops
-settled copies, and hands older queued replays back to the durable recovery
-alarm. A successful drain acknowledges only the tokens in its replay round.
+settled copies, and lets a delayed batch claim outstanding tokens. A successful drain acknowledges only the tokens in its replay round.
 Original permits carry their own intent and can still drain when the recovery
 owner is unavailable. Recovery preserves pending deadline markers and rings
 device work once per delivered group.
