@@ -508,7 +508,7 @@ export function AuditRecordRow({
         ) : null
       }
       trailing={
-        <span className="inline-flex items-center gap-2">
+        <span data-ledger-wrap className="inline-flex items-center gap-2">
           <AuditOrigin entry={entry} />
           <DateDisplay timestamp={entry.createdAt} />
         </span>

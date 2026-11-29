@@ -576,13 +576,16 @@
   font-weight: 500;
 }
 
-/* Narrow panes: who and when move under the record so the record pill keeps
-   the line instead of shrinking to its mark. */
+/* Narrow panes: trailing context that opts in (`data-ledger-wrap`, an
+   Activity row's who and when) moves under the record so the record pill
+   keeps the line; amounts and other trailing values stay beside it. */
 @container ledger (max-width: 32rem) {
-  .ledger[data-ledger="records"] > .ledger-row > [data-ledger-slot="trailing"],
+  .ledger[data-ledger="records"]
+    > .ledger-row
+    > [data-ledger-slot="trailing"]:has(> [data-ledger-wrap]),
   .ledger[data-ledger="records"]
     > .ledger-row:not(:has(> [data-ledger-slot="actions"]))
-    > [data-ledger-slot="trailing"] {
+    > [data-ledger-slot="trailing"]:has(> [data-ledger-wrap]) {
     grid-column: 2 / -1;
     grid-row: auto;
     justify-self: start;
