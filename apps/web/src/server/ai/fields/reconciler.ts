@@ -251,7 +251,7 @@ async function loadRuledOutSince(
 }
 
 /** One entity query retains each field's corrected and ordinary candidate sets. */
-async function loadPrecedents(
+export async function loadFieldPrecedents(
   reads: Reads,
   plan: EntityFieldsPlan,
   subjects: readonly Row[],
@@ -292,14 +292,29 @@ async function loadPrecedents(
     }),
     sql` UNION ALL `,
   );
-  // The same declared column revisions precede this shared read. Selecting
-  // table columns through Drizzle retains its date and value decoders.
+  const columns = getTableColumns(plan.table);
+  const needed = new Set([
+    "id",
+    ...(plan.hasUpdatedAt ? ["updatedAt"] : []),
+    ...(plan.label ? [plan.label] : []),
+    ...fields.flatMap((field) => [field.key, ...field.parents]),
+  ]);
+  const projection = Object.fromEntries(
+    [...needed].map((key) => {
+      const column = columns[key];
+      if (!column)
+        throw new Error(`${plan.tableName} has no precedent column ${key}`);
+      return [key, column];
+    }),
+  );
+  // Revision capture still covers the declared table. Original Drizzle columns
+  // retain decoders for the values and ordering inputs precedents consume.
   const selected = await reads.prepare([plan.table], (db) =>
     repositoryQueries(db)
       .select({
         field: sql<string>`candidates.field`,
         corrected: sql<boolean>`candidates.corrected`,
-        row: getTableColumns(plan.table),
+        row: projection,
       })
       .from(plan.table)
       .innerJoin(
@@ -420,7 +435,7 @@ async function load(
         row && !(plan.hasDeletedAt && row.deletedAt) ? [row] : [],
       );
       const [precedentsByField, inheritedByRecord] = await Promise.all([
-        loadPrecedents(reads, plan, live),
+        loadFieldPrecedents(reads, plan, live),
         reads.prepare([plan.table], (db) => loadInheritedFields(db, plan, ids)),
       ]);
       for (const [index, item] of items.entries()) {

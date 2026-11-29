@@ -7,7 +7,7 @@
 import type { ProjectId } from "@cubby/schemas/identifiers";
 import { FIELDS_SCOPE } from "@cubby/schemas/kernel/capability";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { eq } from "drizzle-orm";
+import { eq, getTableName } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { seedFieldSuggestion } from "tooling/shared-suggestion-fixtures";
 import { withTestDb } from "tooling/test-setup";
@@ -39,8 +39,10 @@ import {
   startPass,
   withAsk,
 } from "~/server/kernel/api";
+import { decide } from "~/server/kernel/api";
 import { computeBatch } from "~/server/kernel/compute";
 import { readPasses } from "~/server/kernel/pass.fixtures";
+import type { Reads } from "~/server/kernel/reads";
 import { gatewayEgressEnv } from "~/server/testing/ai-gateway-egress";
 import {
   createIngredientFixture,
@@ -52,9 +54,14 @@ import { fieldsReconcilePass } from "~/server/workflows/fields-reconcile-pass";
 import { fieldAsk, fieldAskInput, type FieldAskInput } from "./ask";
 import { insertFieldsFixture } from "./fields.fixtures";
 import { fieldsKernelModule } from "./module";
-import { fieldsCapabilities, fieldsReconciler } from "./reconciler";
+import {
+  fieldsCapabilities,
+  fieldsReconciler,
+  loadFieldPrecedents,
+} from "./reconciler";
 import { applyFieldAuthorityAction } from "./repo/field-actions";
 import { fieldAnswer, type FieldAnswer } from "./repo/field-answer";
+import { fieldsPlans } from "./repo/plan";
 
 const RUN = { budgetMs: 20_000 };
 
@@ -107,6 +114,108 @@ describe("fields scope", () => {
         .from(project)
         .where(eq(project.id, id))
     )[0]!;
+
+  it("keeps precedent authority, corrected priority and stable ordering with narrow rows", async () => {
+    const sources: string[][] = [];
+    const reads = fromPartial<Reads>({
+      prepare: async (tables, read) => {
+        sources.push(tables.map((table) => getTableName(table)));
+        return read(ctx.db);
+      },
+    });
+    const brand = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic precedent brand",
+    });
+    const subject = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic subject",
+      brandId: brand.id,
+    });
+    const items = [];
+    for (let i = 0; i < 4; i++) {
+      const row = await insertFieldsFixture(ctx.db, "product", {
+        name: `Synthetic precedent ${i}`,
+        brandId: brand.id,
+        tags: [`tag-${i}`],
+        notes: "Synthetic unused wide evidence. ".repeat(1000),
+        updatedAt: new Date("2026-01-02T00:00:00.123Z"),
+      });
+      items.push(row);
+      if (i < 3)
+        await decide(ctx.db, ctx.actor, [
+          {
+            channel: "assignment",
+            kind: "set",
+            subject: `product:${row.id}`,
+            field: "tags",
+            value: row.tags,
+          },
+        ]);
+      if (i === 3)
+        await decide(ctx.db, ctx.actor, [
+          {
+            channel: "assignment",
+            kind: "release",
+            subject: `product:${row.id}`,
+            field: "tags",
+          },
+        ]);
+      if (i === 1)
+        await decide(ctx.db, ctx.actor, [
+          {
+            channel: "veto",
+            kind: "veto",
+            subject: `product:${row.id}`,
+            field: "tags",
+            value: ["wrong"],
+          },
+        ]);
+    }
+    const [ordinary, corrected, other] = items;
+    if (!ordinary || !corrected || !other)
+      throw new Error("Synthetic precedents missing");
+    const plan = fieldsPlans().get("product");
+    if (!plan) throw new Error("Product field plan missing");
+    const result = await loadFieldPrecedents(reads, plan, [subject]);
+    const tied = [ordinary, other].sort((a, b) => a.id.localeCompare(b.id));
+    expect(result.get("tags")?.get(subject.id)).toEqual([
+      { label: corrected.name, value: corrected.tags, corrected: true },
+      ...tied.map((row) => ({
+        label: row.name,
+        value: row.tags,
+        corrected: false,
+      })),
+    ]);
+    expect(sources).toEqual([["Product"]]);
+    await decide(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "release",
+        subject: `product:${other.id}`,
+        field: "tags",
+      },
+    ]);
+    await getDb(ctx.db)
+      .update(product)
+      .set({ deletedAt: new Date() })
+      .where(eq(product.id, ordinary.id));
+    expect(
+      (await loadFieldPrecedents(reads, plan, [subject]))
+        .get("tags")
+        ?.get(subject.id),
+    ).toEqual([
+      { label: corrected.name, value: corrected.tags, corrected: true },
+    ]);
+    for (const actualPlan of fieldsPlans().values()) {
+      const empty = await loadFieldPrecedents(reads, actualPlan, [
+        { id: crypto.randomUUID() },
+      ]);
+      expect(
+        [...empty.values()].flatMap((bySubject) =>
+          [...bySubject.values()].flat(),
+        ),
+      ).toEqual([]);
+    }
+  });
 
   it("fills an open field, keeps a person's value, and never reapplies a ruled-out value", async () => {
     const created = await createRepoEntity(ctx, "project", {
