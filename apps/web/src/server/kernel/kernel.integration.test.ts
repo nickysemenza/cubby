@@ -20,6 +20,7 @@ import {
   manualEntry,
   evidenceBinding,
   drift,
+  keyRev,
   recordKey,
 } from "~/server/db/kernel-schema";
 import { registerOwnedColumns } from "~/server/db/owned-columns";
@@ -106,12 +107,14 @@ import { computeBatch } from "./compute";
 import { withScopeWorkClass, isRoutineScopeWork } from "./context";
 import type { Reconciler } from "./define";
 import { markDirty } from "./dirty";
+import { askEnvelope, inputHashOf } from "./envelope";
 import { enterWriteTransaction, householdWrite } from "./gate";
-import { scopeOwnerKey } from "./keys";
+import { answerKey, scopeOwnerKey } from "./keys";
 import { runOnePass } from "./pass";
 import { claimPassFixture, seedPass } from "./pass.fixtures";
 import { machineryActorSql, machineryStageSql } from "./projection";
 import { publishTransaction } from "./publication";
+import { LockedReadChangedError } from "./reads";
 import { ownedColumns } from "./registry";
 import { dependentScope } from "./testing/dependent-scope.fixtures";
 import {
@@ -2001,6 +2004,119 @@ describe("evidence-facts kernel", () => {
     expect(raced).toBe(true);
     expect(stored?.category).toBe("Pantry");
     expect(await dirtyCount(ctx.db)).toBe(0);
+  });
+
+  it("reuses scoped Answer reads and fences every consumer at the first read", async () => {
+    const produce = vi.fn(async () => ({ output: "unused" }));
+    const question = defineAsk({
+      feature: "fixture.scopedAnswer",
+      producer: "model",
+      promptVersion: "1",
+      input: z.string(),
+      output: z.string(),
+      produce,
+    });
+    const hash = (input: string) => inputHashOf(askEnvelope(question, input));
+    const sharedHash = await hash("shared");
+    const pendingHash = await hash("pending");
+    const otherHash = await hash("other");
+    const q = repositoryQueries(ctx.db);
+    const seed = (inputHash: string, output: string) =>
+      q.insert(answer).values({
+        inputHash,
+        output,
+        feature: question.feature,
+        producer: question.producer,
+        promptVersion: question.promptVersion,
+      });
+    await seed(sharedHash, "synthetic shared answer");
+    await seed(otherHash, "synthetic distinct answer");
+    await q.insert(keyRev).values([
+      { key: answerKey(sharedHash), rev: 7 },
+      { key: answerKey(otherHash), rev: 3 },
+    ]);
+
+    const reconciler = defineReconciler<readonly unknown[]>({
+      scope: "fixture.scopedAnswer",
+      lane: "catalog",
+      version: 1,
+      reads: [],
+      writes: [],
+      asks: [question],
+      async load(reads, [first, second, third]) {
+        if (!first || !second || !third)
+          throw new Error("Missing fixture scope");
+        const read = (scope: string, inputs: readonly string[]) =>
+          reads
+            .for(scope)
+            .answers(inputs.map((input) => ({ kind: question, input })));
+        const waiting = read(first, ["shared", "pending"]);
+        await Promise.resolve();
+        const overlapping = read(second, ["shared", "other"]);
+        const [firstResult, secondResult] = await Promise.all([
+          waiting,
+          overlapping,
+        ]);
+        return new Map([
+          [first, firstResult],
+          [second, secondResult],
+          [third, await read(third, ["shared", "pending"])],
+        ]);
+      },
+      reconcile(_input, c) {
+        return c.done();
+      },
+    });
+    const kernel = createKernel([
+      defineModule({
+        name: "scoped-answer-fixture",
+        asks: [question],
+        reconcilers: [reconciler],
+      }),
+    ]);
+    const scopes = ["first", "second", "third"].map((key) => ({
+      kind: reconciler.scope,
+      key,
+    }));
+    const compute = () =>
+      computeBatch(q, kernel.registry, reconciler, scopes, {
+        locked: false,
+        hideBaseline: false,
+      });
+    await withDatabaseOperationMetrics(async (metrics) => {
+      const outcomes = await compute();
+      expect(outcomes.map((outcome) => outcome.error)).toEqual([
+        null,
+        null,
+        null,
+      ]);
+      expect(
+        outcomes.map((outcome) => Object.fromEntries(outcome.keys)),
+      ).toEqual([
+        { [answerKey(sharedHash)]: 7, [answerKey(pendingHash)]: 0 },
+        { [answerKey(sharedHash)]: 7, [answerKey(otherHash)]: 3 },
+        { [answerKey(sharedHash)]: 7, [answerKey(pendingHash)]: 0 },
+      ]);
+      // Two Answer flushes (a distinct input arrives mid-flight) and stored bindings.
+      expect(metrics.queryCount).toBe(3);
+    });
+
+    const refused = await computeBatch(q, kernel.registry, reconciler, scopes, {
+      locked: true,
+      hideBaseline: false,
+      lockedRevisions: new Map(),
+    });
+    expect(
+      refused.every(({ error }) => error instanceof LockedReadChangedError),
+    ).toBe(true);
+
+    await seed(pendingHash, "synthetic settled answer");
+    await q.insert(keyRev).values({ key: answerKey(pendingHash), rev: 1 });
+    const fresh = await compute();
+    expect(
+      fresh.map((outcome) => outcome.keys.get(answerKey(pendingHash))),
+    ).toEqual([1, undefined, 1]);
+    expect(produce).not.toHaveBeenCalled();
   });
 
   it("fences a key read with no revision row and never stores a zero revision", async () => {

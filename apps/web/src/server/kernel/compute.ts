@@ -175,7 +175,8 @@ async function computeBatchInPhase(
   };
   /** Answers by envelope text: the row's output, or null once known missing. */
   const answers = new Map<string, { inputHash: string; output: Json | null }>();
-  // Load-time answer reads of one tick share a statement.
+  // Load-time callers share queued, in-flight and completed reads for this phase.
+  const pendingAnswerReads = new Map<string, Promise<void>>();
   let queuedAnswers = new Map<
     string,
     { kind: AskKind; envelope: AskEnvelope; scopes: Set<string> }
@@ -185,23 +186,34 @@ async function computeBatchInPhase(
     const texts = requested.map(({ kind, input }) => {
       const envelope = askEnvelope(kind, input);
       const text = envelopeText(envelope);
-      const entry = queuedAnswers.get(text) ?? {
-        kind,
-        envelope,
-        scopes: new Set<string>(),
-      };
-      for (const scope of asking) entry.scopes.add(scope);
-      queuedAnswers.set(text, entry);
+      if (answers.has(text) || pendingAnswerReads.has(text)) return text;
+
+      queuedAnswers.set(text, { kind, envelope, scopes: new Set() });
+      answerFlush ??= Promise.resolve().then(async () => {
+        const wanted = queuedAnswers;
+        queuedAnswers = new Map();
+        answerFlush = null;
+        try {
+          await loadAnswers(q, wanted, answers, ledger, revisions);
+        } finally {
+          for (const key of wanted.keys()) pendingAnswerReads.delete(key);
+        }
+      });
+      pendingAnswerReads.set(text, answerFlush);
       return text;
     });
-    answerFlush ??= Promise.resolve().then(() => {
-      const wanted = queuedAnswers;
-      queuedAnswers = new Map();
-      answerFlush = null;
-      return loadAnswers(q, wanted, answers, ledger, revisions);
+    await Promise.all(
+      new Set(texts.map((text) => pendingAnswerReads.get(text))),
+    );
+    return texts.map((text) => {
+      const known = answers.get(text);
+      if (!known)
+        throw new KernelContractError("Answer read completed without a result");
+      const key = answerKey(known.inputHash);
+      // The first read captured the revision with the output, even for a miss.
+      for (const scope of asking) ledger.record(scope, loadedRevisions, [key]);
+      return known.output;
     });
-    await answerFlush;
-    return texts.map((text) => answers.get(text)?.output ?? null);
   };
   const reads = createReads(
     q,
