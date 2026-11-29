@@ -835,7 +835,9 @@ Product editions, kit cycles, classification). Keeping a loser's value is the me
 candidate holds, checked before the merge; the kernel applies them to the survivor after the merge
 in the same transaction, so a refused merge leaves the survivor unchanged and a merged-away value
 cannot collide with its own live unique key. The kernel `merge` verb is in `entity-kernel.json`
-wherever merge is kernel-owned, so native dispatches the same `entity.mutate` merge as web.
+wherever merge is kernel-owned, so native dispatches the same `entity.mutate` merge as web. The MCP
+`entity` merge action takes the same `survivorValues`; an agent reads candidate values with
+`entity_read` gets.
 
 Web record-level slot actions render once in the detail header through `DetailActionTarget`
 (`entity/entity-detail/detail-action-bar.tsx`). `reportDetailActions` identifies record-level report
@@ -1911,6 +1913,9 @@ the shared name matcher without rewriting stored names; exact SQL keeps the inde
 expression; Brand claims keep their trimmed-stored comparison. Candidate retrieval may add
 punctuation, token, prefix or substring rules but never establishes identity from similarity alone.
 Search eligibility, ranking and match captions share one array-element predicate owner.
+Command search and list search apply trigram typo matching to queries of three or more characters,
+except a single token holding a digit: an identifier matches exactly, by prefix or by full text,
+never by similarity. Name resolution still offers near-miss candidates for a missed name.
 
 Command search admits alias and identifier candidates through an indexed case-insensitive prefix
 projection before the shared array matcher, which still decides membership and ranking. Array

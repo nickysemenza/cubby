@@ -381,7 +381,7 @@ export const MCP_TOOLS = defineMcpTools({
         op: kernelAction("merge", "mutation"),
         destructive: true,
         description:
-          'Merge duplicates into one survivor; `data` is that kind\'s merge input, e.g. {action:"merge", entity:"product", data:{keepId:"PRD-2ABC", mergeIds:["PRD-3DEF"]}}.',
+          'Merge duplicates into one survivor; `data` is that kind\'s merge input, e.g. {action:"merge", entity:"product", data:{keepId:"PRD-2ABC", mergeIds:["PRD-3DEF"]}}. Where the records disagree, the survivor keeps its own value unless `survivorValues` names another\'s, e.g. {name:"Synthetic name"}.',
       }),
       bulkUpdate: mcpAction({
         op: kernelAction("bulkUpdate", "mutation"),

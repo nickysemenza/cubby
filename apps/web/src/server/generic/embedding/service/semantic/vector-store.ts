@@ -61,7 +61,9 @@ export interface VectorStorePort {
   ): Promise<PhysicalVectorMatch[]>;
 }
 
-const MUTATION_BATCH = 1000;
+const UPSERT_BATCH = 1000;
+/** Vectorize rejects `deleteByIds` with more than 100 ids. */
+const VECTOR_DELETE_BATCH = 100;
 /** Vectorize rejects `getByIds` with more than 20 ids (VECTOR_GET_ERROR 40007). */
 const VECTOR_GET_BATCH = 20;
 const queryOptions = (options: VectorQueryOptions): VectorizeQueryOptions => ({
@@ -104,7 +106,7 @@ export const productionVectorStore: VectorStorePort = {
   configured: () => getVectorIndex() !== undefined,
   async upsert(vectors) {
     const receipts = new Map<string, string>();
-    for (const batch of chunk(vectors, MUTATION_BATCH)) {
+    for (const batch of chunk(vectors, UPSERT_BATCH)) {
       const receipt = await vectorizeRequest(() =>
         requireIndex().upsert(
           batch.map(({ id, values, entityKind }) => ({
@@ -120,7 +122,7 @@ export const productionVectorStore: VectorStorePort = {
   },
   async deleteByIds(ids) {
     const receipts = new Map<string, string>();
-    for (const batch of chunk(ids, MUTATION_BATCH)) {
+    for (const batch of chunk(ids, VECTOR_DELETE_BATCH)) {
       const receipt = await vectorizeRequest(() =>
         requireIndex().deleteByIds(batch),
       );
@@ -236,6 +238,10 @@ export function createInMemoryVectorizeIndex(): VectorizeIndexBinding & {
       return { mutationId: crypto.randomUUID() };
     },
     async deleteByIds(ids) {
+      if (ids.length > VECTOR_DELETE_BATCH)
+        throw new Error(
+          `too many ids in payload; max id count is ${VECTOR_DELETE_BATCH}, got ${ids.length}`,
+        );
       for (const id of ids) vectors.delete(id);
       return { mutationId: crypto.randomUUID() };
     },

@@ -43,6 +43,7 @@ import {
   exactCodeMatch,
   indexedSearchArrayMatch,
   searchTerms,
+  typoMatch,
 } from "~/server/generic/search/repo/search-lexical";
 import { liveAliasSql } from "~/server/lib/live-row";
 import { textArrayMatchSql } from "~/server/lib/name-alias-match";
@@ -234,9 +235,8 @@ export async function findLexicalSearchCandidates(
       SELECT sd.id
       FROM "SearchDocument" sd
       WHERE ${liveAliasSql("sd")}
-        AND char_length(${normalized}) >= 3
         AND ${searchDocumentKindsSql("sd", entityKinds)}
-        AND sd."normalizedText" % ${normalized}
+        AND ${typoMatch(normalized)}
       ORDER BY sd."normalizedText" <-> ${normalized}
       ${
         // Paged discovery must rank the complete fuzzy population on every

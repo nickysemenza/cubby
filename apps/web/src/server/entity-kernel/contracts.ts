@@ -215,6 +215,13 @@ export const entityResolveCommandSchema = z.object({
   create: z.boolean().default(false),
 });
 
+/**
+ * Per field `entity.mergePreview` reports as a conflict, the candidate value
+ * the survivor keeps. Applied in the merge's transaction, so a refused merge
+ * leaves the survivor unchanged.
+ */
+const mergeSurvivorValues = z.record(z.string(), z.json()).optional();
+
 /** Strictly serializable commands exposed by the generic browser transport. */
 export const entityBrowserMutationCommandSchema = z.union([
   generatedEntityCreateCommandSchema,
@@ -223,14 +230,11 @@ export const entityBrowserMutationCommandSchema = z.union([
   entityBulkUpdateCommandSchema,
   generatedBrowserEntityRelationCommandSchema,
   // `data` is the entity's own merge input, parsed by its merge port.
-  // `survivorValues` names, per field `entity.mergePreview` reports as a
-  // conflict, the candidate value the survivor keeps; it is applied in the
-  // merge's transaction, so a refused merge leaves the survivor unchanged.
   z.object({
     action: z.literal("merge"),
     entity: mergeableEntitySchema,
     data: z.record(z.string(), z.unknown()),
-    survivorValues: z.record(z.string(), z.json()).optional(),
+    survivorValues: mergeSurvivorValues,
   }),
 ]);
 
@@ -274,6 +278,9 @@ export const entityMcpMergeCommandSchema = z.object({
   action: z.literal("merge"),
   entity: z.enum(generatedMcpEntityActionEntities.merge),
   data: z.record(z.string(), z.unknown()),
+  survivorValues: mergeSurvivorValues.describe(
+    "Fields the records disagree on, each set to the value one of them holds, for the survivor to keep; any other field or value is refused and nothing merges.",
+  ),
   resultDetail,
 });
 

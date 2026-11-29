@@ -55,7 +55,11 @@ function parseJsonObject<T>(value: T): JsonObject {
 function jsonHasMock(value: JSONType): boolean {
   if (Array.isArray(value)) return value.some(jsonHasMock);
   if (!isJsonObject(value)) return false;
-  return "mock" in value || Object.values(value).some(jsonHasMock);
+  return (
+    "mock" in value ||
+    "mockValue" in value ||
+    Object.values(value).some(jsonHasMock)
+  );
 }
 
 function schemaHasMock<T>(value: T): boolean {

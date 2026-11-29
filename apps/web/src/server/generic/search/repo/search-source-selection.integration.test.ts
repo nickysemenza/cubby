@@ -137,6 +137,32 @@ describe("search source selection", () => {
     );
   });
 
+  it("typo-matches names but never identifier-like queries", async () => {
+    // Short documents, so one wrong character stays above the trigram threshold.
+    const indexed = async (name: string) => {
+      const product = await createProductIdentityFixture(
+        ctx.db,
+        makeProductInput({ name }),
+        ctx.actor,
+      );
+      await refreshSearchDocument(ctx.db, "product", product.entityId);
+      return product.entityId;
+    };
+    const coded = await indexed("SYN4400118822");
+    const named = await indexed("Calibrated wrench");
+    const found = async (query: string) =>
+      (
+        await findLexicalSearchCandidates(ctx.db, {
+          query,
+          entityKinds: ["product"],
+          limit: 5,
+        })
+      ).map((hit) => hit.entityId);
+    expect(await found("syn44001188")).toEqual([coded]);
+    expect(await found("syn4400118823")).toEqual([]);
+    expect(await found("calibratd wrench")).toEqual([named]);
+  });
+
   it("normalizes document text and query input with the same recipe", async () => {
     for (const text of [
       "",

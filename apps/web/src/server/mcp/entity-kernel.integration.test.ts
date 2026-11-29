@@ -606,6 +606,34 @@ describe("MCP entity kernel boundary", () => {
       id: "VND-ABC123",
     });
     expect(wrongPrefix.isError).toBe(true);
+
+    const merge = (name: string) =>
+      callEntity({
+        action: "merge",
+        entity: "vendor",
+        data: { keepId: createdVendor.id, mergeIds: [otherVendor.id] },
+        survivorValues: { name },
+      });
+    const refused = await merge("Neither merge candidate");
+    expect(refused.isError).toBe(true);
+    const unchanged = await callEntity({
+      action: "get",
+      entity: "vendor",
+      id: createdVendor.id,
+    });
+    expect(
+      vendorSummaryResultSchema.parse(unchanged.structuredContent).item.name,
+    ).toBe("MCP kernel boundary vendor");
+    const merged = await merge("MCP list filter vendor");
+    expect(merged.isError).not.toBe(true);
+    const survivor = await callEntity({
+      action: "get",
+      entity: "vendor",
+      id: createdVendor.id,
+    });
+    expect(
+      vendorSummaryResultSchema.parse(survivor.structuredContent).item.name,
+    ).toBe("MCP list filter vendor");
   });
 
   it("answers a summary list with the full list's projection without loading enrichment", async () => {
