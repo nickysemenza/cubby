@@ -1,25 +1,24 @@
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import type { BackgroundWork } from "@cubby/schemas/kernel/background-work";
 import { editWorkScheduleSchema } from "@cubby/schemas/kernel/work-windows";
+import { countLabel } from "@cubby/shared/pluralize";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Fragment, useState } from "react";
+import { useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { Page } from "~/entity/page/page";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
+import { formatInstant } from "~/lib/date-format";
+import {
+  StaticTable,
+  type StaticTableColumn,
+} from "~/ui/data-table/static-table";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { useDisplayNow } from "~/ui/hooks/use-display-now";
+import { Section } from "~/ui/layout";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "~/ui/primitives/table";
 
 import {
   BackgroundWorkSummary,
@@ -34,14 +33,33 @@ const STATE_LABELS = {
   eligible: "Eligible",
   waiting: "Waiting",
 };
-const time = new Intl.DateTimeFormat(undefined, {
-  dateStyle: "medium",
-  timeStyle: "short",
-  timeZone: "America/Los_Angeles",
-});
-const at = (value: string) => time.format(new Date(value));
+// The household zone is Pacific, the schedule's declared zone.
+const at = (value: string) => formatInstant(value, "dateShortTime");
+
+/** Phone rows stack their cells; the header names them only on wider screens. */
+const STACKED_TABLE =
+  "table-auto text-sm max-md:block max-md:[&>tbody]:block max-md:[&>thead]:sr-only";
+const STACKED_ROW =
+  "max-md:grid max-md:grid-cols-[minmax(0,1fr)_auto] max-md:gap-x-3 max-md:gap-y-1 max-md:py-2";
+const CELL = "whitespace-normal align-top max-md:block max-md:p-0";
 
 type WorkRecord = NonNullable<BackgroundWork["items"][number]["record"]>;
+type WorkGroup = BackgroundWork["groups"][number];
+
+/**
+ * A target's distinct records: work about a Run names that Run as both its
+ * record and its Run, which reads once.
+ */
+function targetRecords(target: {
+  record: WorkRecord | null;
+  run: WorkRecord | null;
+}): WorkRecord[] {
+  const { record, run } = target;
+  if (!record) return run ? [run] : [];
+  return run && (run.entity !== record.entity || run.id !== record.id)
+    ? [record, run]
+    : [record];
+}
 function Target({
   record,
   className,
@@ -63,7 +81,7 @@ function GroupItems({
   onRun,
   running,
 }: {
-  group: BackgroundWork["groups"][number];
+  group: WorkGroup;
   onRun: (id: string) => void;
   running: boolean;
 }) {
@@ -102,105 +120,119 @@ function GroupItems({
   );
   const showActions = items.some((item) => item.canRunNow);
   const hasAnotherPage = offset > 0 || offset + items.length < query.data.count;
+  const columns: StaticTableColumn<(typeof items)[number]>[] = [
+    {
+      id: "target",
+      header: "Target",
+      cellClassName: `${CELL} max-md:flex max-md:items-center`,
+      cell: (item) => {
+        const records = targetRecords(item);
+        return records.length ? (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            {records.map((record) => (
+              <Target
+                key={`${record.entity}:${record.id}`}
+                record={record}
+                className="max-md:min-h-11"
+              />
+            ))}
+          </div>
+        ) : (
+          <span className="text-muted-foreground">
+            Target selected when work starts
+          </span>
+        );
+      },
+    },
+    {
+      id: "details",
+      header: "Different details",
+      hidden: !showDetails,
+      cellClassName: `${CELL} max-md:col-span-2`,
+      cellProps: (item) =>
+        item.label === baseline.label &&
+        item.state === baseline.state &&
+        item.reason === baseline.reason
+          ? { className: "max-md:hidden" }
+          : {},
+      cell: (item) => (
+        <>
+          {item.label !== baseline.label ? (
+            <span className="mr-2 font-medium">{item.label}</span>
+          ) : null}
+          {item.state !== baseline.state ? (
+            <span className="mr-2">{STATE_LABELS[item.state]}</span>
+          ) : null}
+          {item.reason !== baseline.reason ? item.reason : null}
+        </>
+      ),
+    },
+    {
+      id: "timing",
+      header: "Different opportunity",
+      hidden: !showTiming,
+      cellClassName: `${CELL} text-muted-foreground tabular-nums max-md:col-span-2`,
+      cellProps: (item) =>
+        item.eligibleAt === baseline.nextEligibleAt
+          ? { className: "max-md:hidden" }
+          : {},
+      cell: (item) =>
+        item.eligibleAt !== baseline.nextEligibleAt ? (
+          item.eligibleAt ? (
+            <>
+              <span className="md:hidden">Earliest opportunity </span>
+              {at(item.eligibleAt)}
+            </>
+          ) : (
+            "No scheduled opportunity"
+          )
+        ) : null,
+    },
+    {
+      id: "action",
+      header: <span className="sr-only">Action</span>,
+      hidden: !showActions,
+      headClassName: "w-24",
+      cellClassName:
+        "text-right align-top max-md:col-start-2 max-md:row-start-1 max-md:block max-md:p-0",
+      cell: (item) =>
+        item.canRunNow ? (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={running}
+            aria-label={`Run ${item.label} ${item.record?.id ?? item.run?.id ?? "with target selection"} now`}
+            onClick={() => onRun(item.id)}
+          >
+            Run now
+          </Button>
+        ) : null,
+    },
+  ];
   return (
     <div className="mt-2">
       {baseline.nextEligibleAt !== group.nextEligibleAt ? (
-        <p className="mb-1 text-xs text-muted-foreground">
+        <p className="mb-1 text-sm text-muted-foreground">
           {baseline.nextEligibleAt
-            ? `Earliest opportunity ${at(baseline.nextEligibleAt)} Pacific`
+            ? `Earliest opportunity ${at(baseline.nextEligibleAt)}`
             : "No scheduled opportunity"}
         </p>
       ) : null}
-      {items.length === 0 ? <p>No remaining items</p> : null}
-      <Table
+      <StaticTable
         aria-label={`${baseline.label} targets`}
+        rows={items}
+        rowKey={(item) => item.id}
+        columns={columns}
         containerClassName="overflow-visible"
-        className="max-md:block max-md:text-sm"
-      >
-        <TableHeader className="max-md:sr-only">
-          <TableRow>
-            <TableHead>Target</TableHead>
-            {showDetails ? <TableHead>Different details</TableHead> : null}
-            {showTiming ? <TableHead>Different opportunity</TableHead> : null}
-            {showActions ? (
-              <TableHead className="w-24">
-                <span className="sr-only">Action</span>
-              </TableHead>
-            ) : null}
-          </TableRow>
-        </TableHeader>
-        <TableBody className="max-md:block">
-          {items.map((item) => (
-            <TableRow
-              key={item.id}
-              className="max-md:grid max-md:grid-cols-[minmax(0,1fr)_auto] max-md:gap-x-2"
-            >
-              <TableCell className="py-0.5 whitespace-normal max-md:flex max-md:items-center">
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                  {item.record ? (
-                    <Target record={item.record} className="max-md:min-h-11" />
-                  ) : null}
-                  {item.run ? (
-                    <Target record={item.run} className="max-md:min-h-11" />
-                  ) : null}
-                  {!item.record && !item.run ? (
-                    <span className="text-muted-foreground">
-                      Target selected when work starts
-                    </span>
-                  ) : null}
-                </div>
-              </TableCell>
-              {showDetails ? (
-                <TableCell
-                  className={`py-0.5 whitespace-normal max-md:col-span-2 max-md:block ${item.label === baseline.label && item.state === baseline.state && item.reason === baseline.reason ? "max-md:hidden" : ""}`}
-                >
-                  {item.label !== baseline.label ? (
-                    <span className="mr-2 font-medium">{item.label}</span>
-                  ) : null}
-                  {item.state !== baseline.state ? (
-                    <span className="mr-2">{STATE_LABELS[item.state]}</span>
-                  ) : null}
-                  {item.reason !== baseline.reason ? item.reason : null}
-                </TableCell>
-              ) : null}
-              {showTiming ? (
-                <TableCell
-                  className={`py-0.5 whitespace-normal text-muted-foreground max-md:col-span-2 max-md:block ${item.eligibleAt === baseline.nextEligibleAt ? "max-md:hidden" : ""}`}
-                >
-                  {item.eligibleAt !== baseline.nextEligibleAt ? (
-                    item.eligibleAt ? (
-                      <>
-                        <span className="md:hidden">Earliest opportunity </span>
-                        {at(item.eligibleAt)} Pacific
-                      </>
-                    ) : (
-                      "No scheduled opportunity"
-                    )
-                  ) : null}
-                </TableCell>
-              ) : null}
-              {showActions ? (
-                <TableCell className="py-0.5 text-right max-md:col-start-2 max-md:row-start-1 max-md:block">
-                  {item.canRunNow ? (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={running}
-                      aria-label={`Run ${item.label} ${item.record?.id ?? item.run?.id ?? "with target selection"} now`}
-                      onClick={() => onRun(item.id)}
-                    >
-                      Run now
-                    </Button>
-                  ) : null}
-                </TableCell>
-              ) : null}
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
+        className={STACKED_TABLE}
+        rowClassName={() =>
+          "max-md:grid max-md:grid-cols-[minmax(0,1fr)_auto] max-md:gap-x-2"
+        }
+        emptyMessage="No remaining items"
+      />
       {hasAnotherPage ? (
         <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-          <span className="text-xs text-muted-foreground">
+          <span className="text-sm text-muted-foreground tabular-nums">
             {query.data.count
               ? `${offset + 1}–${offset + query.data.items.length} of ${query.data.count}`
               : "No remaining items"}
@@ -272,7 +304,7 @@ function ScheduleEditor({
         if (parsed.success && !staleDraft) save.mutate(parsed.data);
       }}
     >
-      <p className="text-xs text-muted-foreground">
+      <p className="text-sm text-muted-foreground">
         Daily windows use Pacific time, including daylight saving time. Daily
         maintenance includes scheduled upkeep and backfill.
       </p>
@@ -457,6 +489,66 @@ function ScheduleEditor({
   );
 }
 
+/** A group's targets: distinct sampled records, then what the samples leave out. */
+function GroupTargets({
+  group,
+  running,
+  onRun,
+}: {
+  group: WorkGroup;
+  running: boolean;
+  onRun: (itemId: string) => void;
+}) {
+  const seen = new Set<string>();
+  const samples = group.samples.flatMap((sample) => {
+    const records = targetRecords(sample).filter((record) => {
+      const key = `${record.entity}:${record.id}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    return records.length || sample.canRunNow ? [{ sample, records }] : [];
+  });
+  const more = group.count - group.samples.length - group.unknownTargetCount;
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      {samples.map(({ sample, records }) => (
+        <span key={sample.itemId} className="flex flex-wrap items-center gap-2">
+          {records.map((record) => (
+            <Target key={`${record.entity}:${record.id}`} record={record} />
+          ))}
+          {sample.canRunNow ? (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={running}
+              onClick={() => onRun(sample.itemId)}
+            >
+              Run now
+            </Button>
+          ) : null}
+        </span>
+      ))}
+      {more > 0 ? (
+        <span className="font-mono text-xs text-muted-foreground tabular-nums">
+          +{more.toLocaleString()}
+        </span>
+      ) : null}
+      {group.unknownTargetCount ? (
+        <span className="text-muted-foreground">
+          {countLabel(group.unknownTargetCount, "target", { formatted: true })}{" "}
+          selected when work starts
+        </span>
+      ) : null}
+      {group.canRunNowCount ? (
+        <span className="text-muted-foreground">
+          {group.canRunNowCount.toLocaleString()} can run now
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
 export function BackgroundWorkPage() {
   const [filter, setFilter] = useState<BackgroundWorkFilter | null>(null);
   const [expandedGroups, setExpandedGroups] = useState<string[]>([]);
@@ -495,17 +587,87 @@ export function BackgroundWorkPage() {
     data && now
       ? Math.max(0, Math.floor((now - Date.parse(data.observedAt)) / 60_000))
       : 0;
+  const toggleGroup = (id: string) =>
+    setExpandedGroups(
+      expandedGroups.includes(id)
+        ? expandedGroups.filter((expanded) => expanded !== id)
+        : [...expandedGroups, id],
+    );
+  const groupColumns: StaticTableColumn<WorkGroup>[] = [
+    {
+      id: "work",
+      header: "Work",
+      rowHeader: true,
+      cellClassName: `${CELL} h-auto py-1.5 text-sm text-foreground`,
+      cell: (group) => group.label,
+    },
+    {
+      id: "items",
+      header: "Items",
+      headClassName: "text-right",
+      cellClassName: `${CELL} text-right font-mono tabular-nums`,
+      cell: (group) => group.count.toLocaleString(),
+    },
+    {
+      id: "reason",
+      header: "Reason",
+      cellClassName: `${CELL} max-md:col-span-2`,
+      cell: (group) => group.reason,
+    },
+    {
+      id: "next",
+      header: "Next opportunity",
+      cellClassName: `${CELL} text-muted-foreground tabular-nums md:whitespace-nowrap max-md:col-span-2`,
+      cellProps: (group) =>
+        group.nextEligibleAt ? {} : { className: "max-md:hidden" },
+      cell: (group) =>
+        group.nextEligibleAt ? (
+          <>
+            <span className="md:hidden">Next opportunity </span>
+            {at(group.nextEligibleAt)}
+          </>
+        ) : (
+          "—"
+        ),
+    },
+    {
+      id: "targets",
+      header: "Targets",
+      cellClassName: `${CELL} max-md:col-span-2`,
+      cell: (group) => (
+        <GroupTargets
+          group={group}
+          running={run.isPending}
+          onRun={(itemId) => run.mutate({ itemId })}
+        />
+      ),
+    },
+    {
+      id: "actions",
+      header: <span className="sr-only">Actions</span>,
+      cellClassName: `${CELL} text-right max-md:col-span-2`,
+      cell: (group) => (
+        <Button
+          variant="ghost"
+          size="sm"
+          aria-expanded={expandedGroups.includes(group.id)}
+          onClick={() => toggleGroup(group.id)}
+        >
+          {expandedGroups.includes(group.id) ? "Hide items" : "View items"}
+        </Button>
+      ),
+    },
+  ];
   return (
     <Page
       variant="list"
       title="Background Work"
       layout="full"
       bodyGutter="standard"
-    >
-      <div className="flex flex-col gap-5">
-        <div className="flex items-center justify-end gap-3">
+      actions={
+        <>
           {data ? (
-            <span className="text-xs text-muted-foreground">
+            <span className="text-sm text-muted-foreground">
               Observed {age === 0 ? "just now" : `${age} min ago`}
             </span>
           ) : null}
@@ -517,7 +679,10 @@ export function BackgroundWorkPage() {
           >
             {query.isFetching ? "Refreshing…" : "Refresh"}
           </Button>
-        </div>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-6">
         {query.isError ? (
           <ErrorDisplay
             title="background work"
@@ -530,14 +695,24 @@ export function BackgroundWorkPage() {
         ) : null}
         {data ? (
           <>
-            <section
-              aria-labelledby="background-schedule"
-              className="border-b border-border pb-4"
-            >
-              <div className="flex items-center justify-between gap-3">
-                <h2 id="background-schedule" className="text-lg font-semibold">
-                  Schedule
-                </h2>
+            <Section headingAs="h2" title="Schedule">
+              <div className="flex flex-wrap items-center gap-x-6 gap-y-1">
+                <ul className="flex flex-wrap gap-x-6 gap-y-1">
+                  {data.schedule.windows.map((window) => (
+                    <li
+                      key={`${window.startHour}:${window.startMinute}`}
+                      className="tabular-nums"
+                    >
+                      {window.startHour % 12 || 12}:
+                      {String(window.startMinute).padStart(2, "0")}{" "}
+                      {window.startHour < 12 ? "a.m." : "p.m."} Pacific ·{" "}
+                      {window.durationMinutes} minutes
+                      {window.opens.includes("maintenance.daily")
+                        ? " · Daily maintenance"
+                        : ""}
+                    </li>
+                  ))}
+                </ul>
                 <Button
                   variant="outline"
                   size="sm"
@@ -556,37 +731,24 @@ export function BackgroundWorkPage() {
                   }}
                 />
               ) : null}
-              <ul className="mt-1 flex flex-wrap gap-x-6 gap-y-1">
-                {data.schedule.windows.map((window) => (
-                  <li key={`${window.startHour}:${window.startMinute}`}>
-                    {window.startHour % 12 || 12}:
-                    {String(window.startMinute).padStart(2, "0")}{" "}
-                    {window.startHour < 12 ? "a.m." : "p.m."} Pacific ·{" "}
-                    {window.durationMinutes} minutes
-                    {window.opens.includes("maintenance.daily")
-                      ? " · Daily maintenance"
-                      : ""}
-                  </li>
-                ))}
-              </ul>
-              <p className="mt-2 font-medium">
+              <p className="font-medium">
                 {data.schedule.current
                   ? `Window open until ${at(data.schedule.current.end)} Pacific`
                   : `Next window ${at(data.schedule.next.start)} Pacific`}
+                {nextMinutes !== null ? (
+                  <span className="font-normal text-muted-foreground">
+                    {" · "}Next eligibility change{" "}
+                    {nextMinutes === 0
+                      ? "now"
+                      : `in ${Math.floor(nextMinutes / 60) ? `${Math.floor(nextMinutes / 60)} hr ` : ""}${nextMinutes % 60} min`}
+                  </span>
+                ) : null}
               </p>
-              {nextMinutes !== null ? (
-                <p className="mt-1 text-xs text-muted-foreground">
-                  Next eligibility change{" "}
-                  {nextMinutes === 0
-                    ? "now"
-                    : `in ${Math.floor(nextMinutes / 60) ? `${Math.floor(nextMinutes / 60)} hr ` : ""}${nextMinutes % 60} min`}
-                </p>
-              ) : null}
-              <p className="mt-1 text-xs text-muted-foreground">
+              <p className="text-muted-foreground">
                 Manual work and time-sensitive deliveries run when needed.
                 Eligibility gives the earliest opportunity to start.
               </p>
-            </section>
+            </Section>
             {runResult ? <output>{runResult}</output> : null}
             {run.isError ? (
               <ErrorDisplay
@@ -599,19 +761,16 @@ export function BackgroundWorkPage() {
               <p>No background work is pending.</p>
             ) : (
               <>
-                <p className="text-muted-foreground">
-                  {data.count.toLocaleString()} pending items in snapshot
-                </p>
                 <BackgroundWorkSummary
                   groups={data.groups}
+                  total={data.count}
                   filter={filter}
                   onFilterChange={setFilter}
                 />
                 {filter ? (
                   <p className="text-muted-foreground">
                     {matchingCount.toLocaleString()} matching items in{" "}
-                    {groups.length.toLocaleString()}{" "}
-                    {groups.length === 1 ? "group" : "groups"}
+                    {countLabel(groups.length, "group", { formatted: true })}
                   </p>
                 ) : null}
                 {STATES.map((state) => {
@@ -623,163 +782,39 @@ export function BackgroundWorkPage() {
                     0,
                   );
                   return stateGroups.length ? (
-                    <section
+                    <Section
                       key={state}
-                      aria-labelledby={`background-${state}`}
+                      headingAs="h2"
+                      title={STATE_LABELS[state]}
+                      count={count.toLocaleString()}
                     >
-                      <h2
-                        id={`background-${state}`}
-                        className="mb-2 text-lg font-semibold"
-                      >
-                        {STATE_LABELS[state]}{" "}
-                        <span className="text-sm font-normal text-muted-foreground tabular-nums">
-                          {count.toLocaleString()}
-                        </span>
-                      </h2>
-                      <Table
+                      <StaticTable
+                        rows={stateGroups}
+                        rowKey={(group) => group.id}
+                        columns={groupColumns}
                         containerClassName="overflow-visible"
-                        className="max-md:block max-md:text-sm"
-                      >
-                        <TableHeader className="max-md:sr-only">
-                          <TableRow>
-                            <TableHead className="w-[18%]">Work</TableHead>
-                            <TableHead className="w-20 text-right">
-                              Items
-                            </TableHead>
-                            <TableHead className="w-[25%]">Reason</TableHead>
-                            <TableHead className="w-44">
-                              Next opportunity
-                            </TableHead>
-                            <TableHead>Targets</TableHead>
-                            <TableHead className="w-24">
-                              <span className="sr-only">Actions</span>
-                            </TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody className="max-md:block">
-                          {stateGroups.map((group) => (
-                            <Fragment key={group.id}>
-                              <TableRow className="max-md:grid max-md:grid-cols-[minmax(0,1fr)_auto] max-md:gap-x-3 max-md:gap-y-1 max-md:py-2">
-                                <TableCell className="whitespace-normal max-md:block max-md:p-0">
-                                  <span className="font-medium">
-                                    {group.label}
-                                  </span>
-                                </TableCell>
-                                <TableCell className="text-right max-md:block max-md:p-0">
-                                  {group.count.toLocaleString()}
-                                </TableCell>
-                                <TableCell className="whitespace-normal max-md:col-span-2 max-md:block max-md:p-0">
-                                  {group.reason}
-                                </TableCell>
-                                <TableCell
-                                  className={`whitespace-normal text-muted-foreground max-md:col-span-2 max-md:block max-md:p-0 ${group.nextEligibleAt ? "" : "max-md:hidden"}`}
-                                >
-                                  {group.nextEligibleAt ? (
-                                    <>
-                                      <span className="md:hidden">
-                                        Next opportunity{" "}
-                                      </span>
-                                      {at(group.nextEligibleAt)}
-                                      <span className="sr-only"> Pacific</span>
-                                    </>
-                                  ) : (
-                                    "—"
-                                  )}
-                                </TableCell>
-                                <TableCell className="whitespace-normal max-md:col-span-2 max-md:block max-md:p-0">
-                                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                                    {group.samples.map((sample) => (
-                                      <div
-                                        key={sample.itemId}
-                                        className="flex flex-wrap items-center gap-2"
-                                      >
-                                        {sample.record ? (
-                                          <Target record={sample.record} />
-                                        ) : null}
-                                        {sample.run ? (
-                                          <Target record={sample.run} />
-                                        ) : null}
-                                        {sample.canRunNow ? (
-                                          <Button
-                                            variant="outline"
-                                            size="sm"
-                                            disabled={run.isPending}
-                                            onClick={() =>
-                                              run.mutate({
-                                                itemId: sample.itemId,
-                                              })
-                                            }
-                                          >
-                                            Run now
-                                          </Button>
-                                        ) : null}
-                                      </div>
-                                    ))}
-                                    {group.unknownTargetCount ? (
-                                      <span className="text-muted-foreground">
-                                        {group.unknownTargetCount.toLocaleString()}{" "}
-                                        targets selected when work starts
-                                      </span>
-                                    ) : null}
-                                    {group.canRunNowCount ? (
-                                      <span className="text-muted-foreground">
-                                        {group.canRunNowCount.toLocaleString()}{" "}
-                                        can run now
-                                      </span>
-                                    ) : null}
-                                  </div>
-                                </TableCell>
-                                <TableCell className="text-right max-md:col-span-2 max-md:block max-md:p-0">
-                                  <Button
-                                    variant="ghost"
-                                    size="sm"
-                                    aria-expanded={expandedGroups.includes(
-                                      group.id,
-                                    )}
-                                    onClick={() =>
-                                      setExpandedGroups(
-                                        expandedGroups.includes(group.id)
-                                          ? expandedGroups.filter(
-                                              (id) => id !== group.id,
-                                            )
-                                          : [...expandedGroups, group.id],
-                                      )
-                                    }
-                                  >
-                                    {expandedGroups.includes(group.id)
-                                      ? "Hide items"
-                                      : "View items"}
-                                  </Button>
-                                </TableCell>
-                              </TableRow>
-                              {expandedGroups.includes(group.id) ? (
-                                <TableRow className="hover:bg-transparent max-md:block">
-                                  <TableCell
-                                    colSpan={6}
-                                    className="whitespace-normal max-md:block max-md:p-0"
-                                  >
-                                    <GroupItems
-                                      key={data.observedAt}
-                                      group={group}
-                                      running={run.isPending}
-                                      onRun={(itemId) => run.mutate({ itemId })}
-                                    />
-                                  </TableCell>
-                                </TableRow>
-                              ) : null}
-                            </Fragment>
-                          ))}
-                        </TableBody>
-                      </Table>
-                      <p className="mt-2 text-xs text-muted-foreground">
-                        Times are Pacific.{" "}
-                        <Link to="/work" className="text-link hover:underline">
-                          Open Work diagnostics
-                        </Link>
-                      </p>
-                    </section>
+                        className={STACKED_TABLE}
+                        rowClassName={() => STACKED_ROW}
+                        rowDetail={(group) =>
+                          expandedGroups.includes(group.id) ? (
+                            <GroupItems
+                              key={data.observedAt}
+                              group={group}
+                              running={run.isPending}
+                              onRun={(itemId) => run.mutate({ itemId })}
+                            />
+                          ) : null
+                        }
+                      />
+                    </Section>
                   ) : null;
                 })}
+                <p className="text-muted-foreground">
+                  Times are Pacific.{" "}
+                  <Link to="/work" className="text-link hover:underline">
+                    Open Work diagnostics
+                  </Link>
+                </p>
               </>
             )}
           </>

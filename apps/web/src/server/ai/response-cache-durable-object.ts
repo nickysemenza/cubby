@@ -6,6 +6,8 @@ import {
   type DrizzleSqliteDODatabase,
 } from "drizzle-orm/durable-sqlite";
 
+import { readDurableStorageStats } from "~/server/durable-storage-stats";
+
 import { initializeResponseCache } from "./repo/response-cache-initialization";
 import { responseChunks, responses } from "./repo/response-cache-sql-schema";
 import {
@@ -30,6 +32,11 @@ export class AiResponseCacheDurableObject
   extends DurableObject<Env>
   implements AiResponseCacheRpc
 {
+  /** Read-only storage census for the storage page; never starts work. */
+  storageStats() {
+    return readDurableStorageStats(this.ctx.storage);
+  }
+
   private readonly db;
 
   constructor(ctx: DurableObjectState, env: Env) {

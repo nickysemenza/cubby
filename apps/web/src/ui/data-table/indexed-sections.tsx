@@ -18,6 +18,7 @@ import {
 import { z } from "zod";
 
 import { formatCount } from "~/lib/number-format";
+import { CellBar } from "~/ui/data-table/visuals/cell-visual";
 import { EmptyState } from "~/ui/feedback/empty-state";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
 import { useLocalStorage } from "~/ui/hooks/use-local-storage";
@@ -33,6 +34,7 @@ import {
   DropdownMenuTrigger,
 } from "~/ui/primitives/dropdown-menu";
 
+import "./record-workspace.css";
 import {
   ContinuousDetailContext,
   SectionCountContext,
@@ -41,8 +43,6 @@ import {
   SectionIndexRegistryContext,
   type SectionIndexState,
 } from "./detail-section-state";
-
-import "./record-workspace.css";
 
 /** One titled, anchored section in an indexed page. */
 export interface IndexedSection {
@@ -88,6 +88,8 @@ export interface IndexedSection {
    * the mounted body reports its own through `useSectionDigest`.
    */
   digest?: string;
+  /** Ledger rows: this line's share (0–1) of a whole, drawn under the digest. */
+  share?: number;
 }
 
 /**
@@ -395,8 +397,22 @@ function LedgerSectionRow({
               >
                 {section.title}
               </span>
-              <span data-section-digest className="record-ledger-digest">
-                {report.digest}
+              <span
+                data-section-digest
+                // Outside a table row the bar sits at the digest's foot.
+                className="record-ledger-digest [--table-row-height:var(--table-cell-leading)]"
+              >
+                {section.share === undefined ? (
+                  report.digest
+                ) : (
+                  <CellBar
+                    value={section.share}
+                    maximum={1}
+                    label="Bar shows this line's share of the whole"
+                  >
+                    {report.digest}
+                  </CellBar>
+                )}
               </span>
               <span className="record-ledger-figure">
                 <SectionIndexMarker

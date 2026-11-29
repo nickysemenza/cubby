@@ -38,15 +38,11 @@ function HistoryPage() {
   return (
     <Page variant="list" title="History" layout="full" bodyGutter="standard">
       <Stack gap="lg">
-        <Section
-          headingAs="h2"
-          title="Run history"
-          caption="Recorded executions, including routine work. Open a Run for its actual outcomes."
-        >
+        <Section headingAs="h2" title="Run history">
           <EmbeddedEntityList
             entity="run"
             pageSize={15}
-            columns={["id", "purpose", "status", "startedAt", "endedAt"]}
+            columns={["status", "startedAt"]}
             allLink
           />
         </Section>

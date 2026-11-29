@@ -245,6 +245,8 @@ export interface GenericEntityListProps {
   readProjection?: ListReadProjection;
 }
 
+const STANDARD_OPTIONAL_COLUMNS = ["machineryStage", "dataQuality"] as const;
+
 /** A scoped roster uses the same columns, reads, selection and workbench as a page. */
 export function EmbeddedEntityList<E extends ListEntity & BrowserRoutedEntity>({
   entity,
@@ -340,6 +342,23 @@ export function EmbeddedEntityList<E extends ListEntity & BrowserRoutedEntity>({
       }),
     [declared, detail, helper, openIds, visibleColumns],
   );
+  // Named columns also govern the standard stage and quality columns, which
+  // the list adds after the entity's own; image and identity always show.
+  const namedColumnVisibility = useMemo(
+    () =>
+      visibleColumns
+        ? {
+            ...Object.fromEntries(
+              STANDARD_OPTIONAL_COLUMNS.map((id) => [
+                id,
+                visibleColumns.includes(id),
+              ]),
+            ),
+            ...initialColumnVisibility,
+          }
+        : initialColumnVisibility,
+    [visibleColumns, initialColumnVisibility],
+  );
   const tableStateOptions = useMemo(
     () => ({
       readUrlState: false,
@@ -358,7 +377,7 @@ export function EmbeddedEntityList<E extends ListEntity & BrowserRoutedEntity>({
     queryOptions: operations?.list ?? entityListFor(entity).listQueryPlan,
     columns,
     scopeFilters: filters,
-    initialColumnVisibility,
+    initialColumnVisibility: namedColumnVisibility,
     tableStateOptions,
     preview: {},
     selectable: Boolean(actions),

@@ -67,14 +67,11 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
   );
   await expect(page.getByRole("tab")).toHaveCount(0);
   await expect(
-    page.getByRole("heading", { name: "Queue and evaluations" }),
+    page.getByRole("heading", { name: "Queue by kind" }),
   ).toBeVisible();
   const workPages = page.getByRole("navigation", { name: "Work pages" });
   await expect(
     workPages.getByRole("link", { name: "Suggestions" }),
-  ).toBeVisible();
-  await expect(
-    workPages.getByRole("link", { name: "Missing facts" }),
   ).toBeVisible();
   await expect(workPages.getByRole("link", { name: "Queue" })).toBeVisible();
   await page.screenshot({
@@ -99,15 +96,8 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
       "",
     ),
   );
-  // A reason opens in place; its records link carries the same population.
-  await summary
-    .getByRole("heading")
-    .first()
-    .getByRole("button", { expanded: false })
-    .click();
-  const count = summary.getByRole("button", { name: "Open in Records" });
-  // A drill applies its layout and its filters as separate updates, so the
-  // page can request (and the URL can show) the table before its filters.
+  // A reason opens in place and reads its full population; Open in Records
+  // shows the same read as a table.
   const drilled = page.waitForResponse((response) =>
     dispatchesOperation(
       response.request(),
@@ -115,7 +105,11 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
       ({ input }) => drilledPage.safeParse(input).success,
     ),
   );
-  await count.click();
+  await summary
+    .getByRole("heading")
+    .first()
+    .getByRole("button", { expanded: false })
+    .click();
   expect(
     (
       await operationResult(
@@ -125,6 +119,7 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
       )
     ).meta.totalCount,
   ).toBe(expectedCount);
+  await summary.getByRole("button", { name: "Open in Records" }).click();
   await expect(page).toHaveURL(/layout=table/);
   await expect
     .poll(() => new URL(page.url()).searchParams.get("reason"))

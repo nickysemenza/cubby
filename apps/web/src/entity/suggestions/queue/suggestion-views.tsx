@@ -41,6 +41,7 @@ import { DateDisplay } from "~/ui/values/date-display";
 import { SuggestionActionsCell, ExpandCell } from "./suggestion-actions";
 import {
   CleanBadge,
+  evidenceName,
   FAMILY_LABEL,
   FieldValue,
   ImpactLabels,
@@ -160,10 +161,11 @@ function actionsColumn(
     helper.display({
       id: "actions",
       header: "Actions",
-      size: 220,
+      size: 176,
       enableSorting: false,
       enableHiding: false,
       meta: attachCubbyColumnMeta<Row>({
+        entityColumnRole: "action",
         mobile: { slot: "trailing" },
       }),
       cell: SuggestionActionsCell,
@@ -186,7 +188,7 @@ const recordColumn = helper.accessor((row) => row.record.id, {
 const strengthColumn = helper.accessor((row) => row.strength, {
   id: "strength",
   header: "Strength",
-  size: 112,
+  size: 96,
   meta: attachCubbyColumnMeta<Row>({
     mobile: { slot: "meta", priority: 1, label: "Strength" },
     filterConfig: multiFilter("Filter strength", STRENGTH_OPTIONS),
@@ -205,8 +207,9 @@ const strengthColumn = helper.accessor((row) => row.strength, {
 const impactColumn = helper.accessor((row) => row.impact.length, {
   id: "impact",
   header: "Impact",
-  size: 180,
+  size: 160,
   meta: attachCubbyColumnMeta<Row>({
+    priority: "default",
     mobile: { slot: "meta", priority: 4, label: "Impact" },
   }),
   cell: ({ row }) => <ImpactLabels impact={row.original.impact} />,
@@ -215,8 +218,9 @@ const impactColumn = helper.accessor((row) => row.impact.length, {
 const ageColumn = helper.accessor((row) => row.createdAt, {
   id: "createdAt",
   header: "Age",
-  size: 96,
+  size: 56,
   meta: attachCubbyColumnMeta<Row>({
+    widthKind: "activity",
     mobile: { slot: "meta", priority: 5, label: "Age" },
   }),
   cell: ({ row }) => <DateDisplay timestamp={row.original.createdAt} />,
@@ -227,6 +231,7 @@ const cleanColumn = helper.accessor((row) => row.clean, {
   header: "Clean",
   size: 104,
   meta: attachCubbyColumnMeta<Row>({
+    priority: "default",
     mobile: { slot: "meta", priority: 2, label: "Clean" },
     filterConfig: multiFilter("Filter clean", CLEAN_OPTIONS),
   }),
@@ -250,7 +255,8 @@ function allColumns() {
       helper.display({
         id: "whatChanges",
         header: "What changes",
-        size: 320,
+        size: 280,
+        maxSize: 360,
         meta: attachCubbyColumnMeta<Row>({
           prose: true,
           mobile: { slot: "subtitle", priority: 0, label: "What changes" },
@@ -263,8 +269,9 @@ function allColumns() {
       helper.accessor((row) => row.family, {
         id: "family",
         header: "Family",
-        size: 104,
+        size: 120,
         meta: attachCubbyColumnMeta<Row>({
+          priority: "default",
           mobile: { slot: "meta", priority: 0, label: "Family" },
         }),
         cell: ({ row }) => (
@@ -314,7 +321,8 @@ function transferPairColumns(rosters: RuntimeFilterOptions) {
       helper.display({
         id: "whatChanges",
         header: "What changes",
-        size: 320,
+        size: 280,
+        maxSize: 360,
         meta: attachCubbyColumnMeta<Row>({ prose: true }),
         cell: ({ row }) => <WhatChanges row={row.original} />,
       }),
@@ -323,7 +331,8 @@ function transferPairColumns(rosters: RuntimeFilterOptions) {
       helper.accessor((row) => columnText(row, "date"), {
         id: "date",
         header: "Date",
-        size: 108,
+        size: 88,
+        meta: attachCubbyColumnMeta<Row>({ widthKind: "date" }),
         cell: ({ row }) => (
           <DateDisplay start={columnText(row.original, "date")} />
         ),
@@ -414,7 +423,8 @@ function transferPairColumns(rosters: RuntimeFilterOptions) {
       helper.accessor((row) => column(row, "amount"), {
         id: "amount",
         header: "Amount",
-        size: 112,
+        size: 88,
+        meta: attachCubbyColumnMeta<Row>({ widthKind: "money" }),
         cell: ({ row }) => {
           const amount = column(row.original, "amount");
           return typeof amount === "number" ? (
@@ -429,7 +439,11 @@ function transferPairColumns(rosters: RuntimeFilterOptions) {
       helper.accessor((row) => column(row, "dateGapDays"), {
         id: "dateGapDays",
         header: "Days apart",
-        size: 100,
+        size: 88,
+        meta: attachCubbyColumnMeta<Row>({
+          numeric: true,
+          priority: "default",
+        }),
         cell: ({ row }) => column(row.original, "dateGapDays"),
       }),
     );
@@ -508,7 +522,7 @@ function fieldColumns() {
       helper.display({
         id: "current",
         header: "Current",
-        size: 180,
+        size: 160,
         meta: attachCubbyColumnMeta<Row>({
           mobile: { slot: "meta", priority: 3, label: "Current" },
         }),
@@ -519,7 +533,7 @@ function fieldColumns() {
       helper.display({
         id: "suggested",
         header: "Cubby would pick",
-        size: 200,
+        size: 160,
         meta: attachCubbyColumnMeta<Row>({
           mobile: { slot: "subtitle", priority: 0, label: "Cubby would pick" },
         }),
@@ -530,8 +544,9 @@ function fieldColumns() {
       helper.display({
         id: "runnerUp",
         header: "Runner-up",
-        size: 200,
+        size: 160,
         meta: attachCubbyColumnMeta<Row>({
+          priority: "default",
           mobile: { slot: "meta", priority: 4, label: "Runner-up" },
         }),
         cell: valueCell("runnerUpValue"),
@@ -541,7 +556,7 @@ function fieldColumns() {
       helper.accessor((row) => column(row, "confidence"), {
         id: "confidence",
         header: "Confidence",
-        size: 112,
+        size: 88,
         meta: attachCubbyColumnMeta<Row>({
           numeric: true,
           mobile: { slot: "meta", priority: 1, label: "Confidence" },
@@ -593,8 +608,9 @@ function fieldColumns() {
       helper.accessor((row) => row.createdAt, {
         id: "createdAt",
         header: "Decision · Run",
-        size: 200,
+        size: 160,
         meta: attachCubbyColumnMeta<Row>({
+          priority: "default",
           mobile: { slot: "meta", priority: 6, label: "Decision" },
         }),
         cell: ({ row }) => {
@@ -646,7 +662,7 @@ function recommendationColumns() {
       helper.accessor((row) => columnText(row, "relation"), {
         id: "relation",
         header: "Relation",
-        size: 200,
+        size: 160,
         meta: attachCubbyColumnMeta<Row>({
           mobile: { slot: "subtitle", priority: 0, label: "Relation" },
           filterConfig: multiFilter("Filter relation", RELATION_OPTIONS),
@@ -658,14 +674,17 @@ function recommendationColumns() {
       helper.accessor((row) => columnText(row, "target"), {
         id: "target",
         header: "Other record",
-        size: 240,
+        size: 160,
         enableSorting: true,
         meta: attachCubbyColumnMeta<Row>({
           mobile: { slot: "meta", priority: 0, label: "Other record" },
         }),
         cell: ({ row }) =>
           row.original.other ? (
-            <RecordLink record={row.original.other} />
+            <RecordLink
+              record={row.original.other}
+              name={evidenceName(row.original, "other")}
+            />
           ) : null,
       }),
     );
@@ -688,8 +707,9 @@ function recommendationColumns() {
       helper.display({
         id: "basis",
         header: "Basis",
-        size: 280,
+        size: 160,
         meta: attachCubbyColumnMeta<Row>({
+          priority: "default",
           mobile: { slot: "meta", priority: 1, label: "Basis" },
         }),
         cell: ({ row }) => {

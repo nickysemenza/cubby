@@ -27,6 +27,7 @@ import {
   gatewayEgressInput,
   type GatewayAdmission,
 } from "~/server/ai/gateway-egress-contract";
+import { readDurableStorageStats } from "~/server/durable-storage-stats";
 import { reportServerError } from "~/server/errors/report-error";
 
 import { initializeGatewayEgress } from "./repo/gateway-egress-initialization";
@@ -119,6 +120,11 @@ function terminalStreamError(tail: string): string | null | undefined {
 
 /** One identity per gateway; subscription requests never enter this object. */
 export class AiGatewayEgressDurableObject extends DurableObject<Env> {
+  /** Read-only storage census for the storage page; never starts work. */
+  storageStats() {
+    return readDurableStorageStats(this.ctx.storage);
+  }
+
   private readonly db;
 
   constructor(ctx: DurableObjectState, env: Env) {

@@ -31,7 +31,7 @@ import {
 import { image } from "~/server/db/schema";
 import { getDeviceParticipation } from "~/server/domains/device/repo/device-participation";
 import { appendExecutionReceipt } from "~/server/domains/image-processing/repo/execution-receipt-write";
-import { imageExecutionReceipts } from "~/server/domains/image-processing/repo/execution-receipts";
+import { latestImageExecutionReceipt } from "~/server/domains/image-processing/repo/execution-receipts";
 
 import { bringCloudImagePassesForward } from "./image-asks";
 import { ringDeviceWorkAt } from "./image-processing-ring";
@@ -145,10 +145,11 @@ export async function appendInitialImageReceipt(
   },
 ): Promise<number | null> {
   const dbc = unwrapDb(db);
-  const [previous] = await dbc
-    .select({ id: imageExecutionReceipts.id })
-    .from(imageExecutionReceipts)
-    .where(eq(imageExecutionReceipts.id, input.attemptId));
+  const receipt = latestImageExecutionReceipt(
+    sql`(SELECT id FROM "ImageProcessingJob" WHERE id = ${input.jobId}::uuid OR "askId" = ${input.jobId}::uuid LIMIT 1)`,
+    input.attemptId,
+  );
+  const [previous] = await dbc.select({ id: receipt.id }).from(receipt);
   if (previous) return null;
   const [job] = await dbc
     .update(imageProcessingJob)
@@ -277,18 +278,13 @@ export async function findImageProcessingDeviceAssignment(
     userId: string;
   },
 ): Promise<boolean> {
+  const receipt = latestImageExecutionReceipt(
+    sql`(SELECT (input->${"input"}->>${"receiptId"})::uuid FROM "Ask" WHERE id = ${input.jobId}::uuid)`,
+    input.attemptId,
+  );
   const [attempt] = await getDb(db)
-    .select({
-      executor: imageExecutionReceipts.executor,
-      userId: imageExecutionReceipts.assignedUserId,
-    })
-    .from(imageExecutionReceipts)
-    .where(
-      and(
-        eq(imageExecutionReceipts.id, input.attemptId),
-        sql`EXISTS (SELECT 1 FROM "Ask" owed WHERE owed.id=${input.jobId}::uuid AND owed.input->${"input"}->>${"receiptId"}=${imageExecutionReceipts.jobId}::text)`,
-      ),
-    );
+    .select({ executor: receipt.executor, userId: receipt.assignedUserId })
+    .from(receipt);
   return (
     attempt?.executor?.kind === "device" &&
     attempt.executor.deviceId === input.deviceId &&
@@ -390,7 +386,7 @@ export async function deferImageProcessingJob(
           sql`${imageProcessingJob.leaseUntil} > clock_timestamp()`,
         ),
       )
-      .returning({ lane: imageProcessingJob.lane });
+      .returning({ id: imageProcessingJob.id, lane: imageProcessingJob.lane });
     const [row] = rows;
     if (!row) return false;
     const { releaseExternalAsk } = await import("~/server/kernel/api");
@@ -409,10 +405,10 @@ export async function deferImageProcessingJob(
       return false;
     // Parked device work waits out the deferral; the ring covers its end.
     if (row.lane === "device") await ringDeviceWorkAt(tx, input.until);
+    const currentReceipt = latestImageExecutionReceipt(row.id, input.attemptId);
     const [receipt] = await tx
-      .select({ id: imageExecutionReceipts.id })
-      .from(imageExecutionReceipts)
-      .where(eq(imageExecutionReceipts.id, input.attemptId));
+      .select({ id: currentReceipt.id })
+      .from(currentReceipt);
     if (receipt)
       await appendExecutionReceipt(tx, {
         id: input.attemptId,

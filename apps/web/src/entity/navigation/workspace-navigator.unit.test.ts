@@ -12,7 +12,7 @@ describe("workspace navigator", () => {
   it("finds every hub page by name, including a hub row's first page", () => {
     const found = (query: string) =>
       filterWorkspaceDestinations(query).map(({ item }) => item.to);
-    expect(found("agent backlog")).toContain("/work/agent-backlog");
+    expect(found("work queue")).toContain("/work/queue");
     expect(found("expenses")).toContain("/finance/expenses");
   });
 

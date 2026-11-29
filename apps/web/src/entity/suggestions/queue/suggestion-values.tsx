@@ -241,7 +241,9 @@ export function WhatChanges({ row }: { row: SuggestionListRow }) {
         >
           {"kind" in evidence ? evidence.description : evidence.label}
         </span>
-        {row.other ? <RecordLink record={row.other} /> : null}
+        {row.other ? (
+          <RecordLink record={row.other} name={evidenceName(row, "other")} />
+        ) : null}
       </span>
     ))
     .with({ family: "transfer_pair" }, ({ evidence }) => (
@@ -256,6 +258,20 @@ export function WhatChanges({ row }: { row: SuggestionListRow }) {
     .otherwise(({ evidence }) => <span>{evidence.description}</span>);
 }
 
+/**
+ * The name a row's evidence already carries for its own record or the other
+ * side, so the cell renders without a per-row title read.
+ */
+export const evidenceName = (
+  row: SuggestionListRow,
+  side: "record" | "other",
+) =>
+  row.family === "recommendation" && !("kind" in row.evidence)
+    ? side === "record"
+      ? row.evidence.sourceName
+      : row.evidence.targetName
+    : undefined;
+
 /** Statement rows name the charge; other families name their record. */
 export function SuggestionRecord({ row }: { row: SuggestionListRow }) {
   if (row.family === "transfer_pair")
@@ -268,5 +284,5 @@ export function SuggestionRecord({ row }: { row: SuggestionListRow }) {
       />
     );
 
-  return <RecordLink record={row.record} />;
+  return <RecordLink record={row.record} name={evidenceName(row, "record")} />;
 }

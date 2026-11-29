@@ -70,6 +70,7 @@ export const AppErrors = {
   MEAL_RECIPE_NOT_FOUND: "NOT_FOUND",
   BACKGROUND_BATCH_NOT_FOUND: "NOT_FOUND",
   PLAYBOOK_NOT_FOUND: "NOT_FOUND",
+  STORAGE_TABLE_NOT_FOUND: "NOT_FOUND",
   // A Job id names no execution row (finished rows are pruned after retention).
   JOB_NOT_FOUND: "NOT_FOUND",
   // `job.explain` takes a Run, image job or Email code, or a Job id.

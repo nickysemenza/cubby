@@ -10,11 +10,11 @@ Waiting never implies failure. A Run's scopes, asks and passes appear on that
 Run; record machinery holds the complete execution and evidence details.
 
 The hub's other tabs are Background (`/work/background`), Queue (`/work/queue`
-with its executor, family, owner and reason facets), Agent backlog
-(`/work/agent-backlog`, the `executor: agent` view, newest first), Missing facts
-(`/work/missing-facts`, the research view), Suggestions (`/work/suggestions`)
-and History (`/work/history`: Run outcomes and recorded changes). The Agent
-backlog never counts toward the sidebar badge or Home, and members keep every
+with its executor, family, owner and reason facets, its Agent view of
+`executor: agent` work, newest first, and its Missing facts view of research
+work), Suggestions (`/work/suggestions`) and History (`/work/history`: Run
+outcomes and recorded changes). `/work/agent-backlog` and `/work/missing-facts`
+redirect to those views. Agent work never counts toward the sidebar badge or Home, and members keep every
 action on its items. Maintenance lives at Settings → Maintenance.
 Old `/activity?tab=…` links redirect to those owners; a `refresh=` locator opens the
 value's record and a `runId=` filter opens that Run. Old `/jobs` links and `JOB-` codes
@@ -37,7 +37,7 @@ The Work queue derives work from records, gaps, findings, execution, review
 state and Problems detectors. Each domain declares its Work sources (reasons,
 Work family, Executor, link, actions and a candidate query); the queue composes
 them explicitly and owns filtering, search, sorting, Group by, saved views,
-counts and paging. Its All, Automatic, Agent, Review, Waiting and Problems views
+counts and paging. Its All, Automatic, Agent, Missing facts, Review, Waiting and Problems views
 share that one server read with record work sections, including Runs. GitHub
 Issues owns delivery and remaining domain coverage.
 
@@ -194,17 +194,20 @@ and settles what the evidence allows. When it cannot decide, it calls
 that closes its finding and files a member question on the same record, routed
 to Needs you; the member answers by acting and then dismisses it. For a Mail
 import Email, resolving it unresolved with the `member_decision` or
-`identity_ambiguity` category is the handoff. An agent inside a Run (the in-app
-purchase agent) cannot take member-decision actions. Queue membership never
+`identity_ambiguity` category is the handoff. A standalone resolution retains
+its reason and category for the reviewed Email checksum, and an explicit
+member handoff stays in Needs you regardless of the Email's age. A newer Run
+outcome for that checksum supplies the current judgment and routing. An agent
+inside a Run (the in-app purchase agent) cannot take member-decision actions. Queue membership never
 launches a session.
 
 Email relevance decided by a rule, the decision model or the relevance model is
 final, and an import outcome settles it. Email whose relevance stays uncertain,
 unpublished inputs and a missing original go to an agent, because a correction
 re-reads the original; import and preview gaps wait on Mail import. An Email a
-Mail import left unresolved is its own item, routed by its gap: a Needs you
-Email received within 365 days goes to the member, older mail and every Needs
-research Email go to an agent, and a Waiting Email (a held source or a
+Mail import left unresolved is its own item, routed by its gap. Without an
+explicit standalone handoff, a Needs you Email received within 365 days goes
+to the member, older mail and every Needs research Email go to an agent, and a Waiting Email (a held source or a
 transient failure) is no item because Cubby re-runs it by itself.
 
 Each open Run finding is one item named by its routing kind (reason key

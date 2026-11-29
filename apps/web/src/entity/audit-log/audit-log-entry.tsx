@@ -3,28 +3,26 @@ import { storedDateRangeSchema } from "@cubby/schemas/date-range";
 import { identifierEffects } from "@cubby/schemas/external-id";
 import { parseShortcode } from "@cubby/shared";
 import { countLabel } from "@cubby/shared/pluralize";
+import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
+import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
 import { RobotIcon } from "@phosphor-icons/react/dist/csr/Robot";
+import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { sortBy } from "es-toolkit";
+import { useState } from "react";
 
-import {
-  EntityRefLink,
-  EntityAuditLink,
-} from "~/entity/components/entity-ref-link";
+import { EntityAuditLink } from "~/entity/components/entity-ref-link";
+import { EntityIcon } from "~/entity/entities";
 import { categoryReference } from "~/entity/presentation/category-reference";
+import { formatCalendarDay, formatInstant } from "~/lib/date-format";
 import { dateSpanParts } from "~/lib/date-span";
 import { formatCount } from "~/lib/number-format";
 import { wasm } from "~/lib/wasm";
 import { Row, Stack } from "~/ui/layout";
 import { Panel } from "~/ui/layout";
 import { Avatar, AvatarFallback, AvatarImage } from "~/ui/primitives/avatar";
-import type { Fact } from "~/ui/records/facts";
-import {
-  type RecordColumn,
-  RecordDetail,
-  RecordDot,
-  RecordRow,
-} from "~/ui/records/record-list";
+import { Button } from "~/ui/primitives/button";
+import { RecordDot, RecordRow } from "~/ui/records/record-list";
 import { InlineTextDiff } from "~/ui/text/inline-text-diff";
 import { DateDisplay } from "~/ui/values/date-display";
 import { getStatusBadgeProps } from "~/ui/values/status-colors";
@@ -64,8 +62,29 @@ function dateRangeChangeLabel(
   return start === null ? `Through ${label}` : label;
 }
 
+const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/u;
+const PLAIN_DATE = /^\d{4}-\d{2}-\d{2}$/u;
+
+/** A stored timestamp or calendar day in the household's display shape; null for other text. */
+function dateChangeLabel(value: string, short: boolean): string | null {
+  if (ISO_INSTANT.test(value)) {
+    const label = formatInstant(
+      value,
+      short ? "monthDayTime" : "dateShortTime",
+    );
+    return label === "Invalid Date" ? null : label;
+  }
+  return PLAIN_DATE.test(value)
+    ? formatCalendarDay(value, short ? "monthDay" : "dateShort")
+    : null;
+}
+
 function formatChangeValue(value: AuditJsonValue | undefined): string {
   if (value === null || value === undefined || value === "") return "(empty)";
+  if (isAuditString(value)) {
+    const date = dateChangeLabel(value, false);
+    if (date !== null) return date;
+  }
   const range = dateRangeChangeLabel(value);
   if (range !== null) return range;
   const str =
@@ -140,6 +159,8 @@ function formatLedgerValue(
     return { text: formatCount(value, 2), mono: true };
   }
   if (isAuditString(value)) {
+    const date = dateChangeLabel(value, true);
+    if (date !== null) return { text: date, mono: false };
     return {
       text:
         value.length > LEDGER_VALUE_CHARS
@@ -300,7 +321,9 @@ function ChangesList({ changes }: { changes: AuditChanges }) {
               ))}
             </div>
           ) : (typeof from === "string" || from == null) &&
-            (typeof to === "string" || to == null) ? (
+            (typeof to === "string" || to == null) &&
+            !(from && dateChangeLabel(from, false)) &&
+            !(to && dateChangeLabel(to, false)) ? (
             <InlineTextDiff
               before={from ?? ""}
               after={to ?? ""}
@@ -321,57 +344,11 @@ function ChangesList({ changes }: { changes: AuditChanges }) {
   );
 }
 
-/** "Claude · Kitchen iPad": the client and device behind a write; the run links separately. */
-export const AUDIT_COLUMNS = [
-  { id: "client", label: "Client" },
-  { id: "device", label: "Device" },
-  { id: "run", label: "Run" },
-] as const satisfies readonly RecordColumn[];
-
-/** Which client, device and Run carried the change, keyed by `AUDIT_COLUMNS`. */
-export const auditFacts = (entry: AuditLogEntry): Fact[] => [
-  ...(entry.oauthClient
-    ? [
-        {
-          id: "client",
-          label: "Client",
-          value: entry.oauthClient.name ?? "OAuth client",
-        },
-      ]
-    : []),
-  ...(entry.device
-    ? [
-        {
-          id: "device",
-          label: "Device",
-          value: entry.device.name ?? entry.device.id,
-        },
-      ]
-    : []),
-  ...(entry.runId
-    ? [
-        {
-          id: "run",
-          label: "Run",
-          value: (
-            <EntityRefLink
-              entity="run"
-              id={entry.runId}
-              name={entry.runId}
-
-              emoji={null}
-            />
-          ),
-        },
-      ]
-    : []),
-];
-
 /**
  * How a write arrived: its OAuth client, else its device, else its channel.
  * Plain web edits are the default route and read as null.
  */
-export const auditVia = (entry: AuditLogEntry): string | null =>
+const auditVia = (entry: AuditLogEntry): string | null =>
   entry.oauthClient
     ? (entry.oauthClient.name ?? "OAuth client")
     : entry.device
@@ -394,7 +371,7 @@ const auditUserInitials = (user: AuditLogEntry["user"]): string => {
 };
 
 /** The writer as an initial badge; the full "by …" reads in its title and to assistive tech. */
-export function AuditActor({ entry }: { entry: AuditLogEntry }) {
+function AuditActor({ entry }: { entry: AuditLogEntry }) {
   const name = actorName(entry);
   return (
     <Avatar className="size-4 shrink-0" title={`by ${name}`}>
@@ -416,13 +393,43 @@ export function AuditActor({ entry }: { entry: AuditLogEntry }) {
   );
 }
 
+/** Who wrote a change, through which client, device or channel, and its Run as an icon link. */
+export function AuditOrigin({ entry }: { entry: AuditLogEntry }) {
+  const via = auditVia(entry);
+  return (
+    <span className="flex min-w-0 shrink-0 items-center gap-1.5 text-xs text-muted-foreground sm:shrink">
+      <AuditActor entry={entry} />
+      {via ? (
+        <span className="max-w-40 min-w-0 truncate" title={via}>
+          {via}
+        </span>
+      ) : null}
+      {entry.runId ? (
+        <Link
+          to="/runs/$shortcode"
+          params={{ shortcode: entry.runId }}
+          title={entry.runId}
+          aria-label={`Run ${entry.runId}`}
+          className="shrink-0 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <EntityIcon entity="run" className="size-3.5" aria-hidden />
+        </Link>
+      ) : null}
+    </span>
+  );
+}
+
 const ACTION_TONE = {
   create: "positive",
   update: undefined,
   delete: "destructive",
 } as const;
 
-/** One audit event, or a folded burst of updates, as a timeline row. */
+/**
+ * One audit event, or a folded burst of updates, as one timeline line: the
+ * record, what happened and which fields, who wrote it and how, then its time.
+ * The full diff and provenance open beneath the line on request.
+ */
 export function AuditRecordRow({
   group,
   showEntityLink,
@@ -430,6 +437,7 @@ export function AuditRecordRow({
   group: readonly AuditLogEntry[];
   showEntityLink: boolean;
 }) {
+  const [open, setOpen] = useState(false);
   const [entry] = group;
   if (!entry) return null;
   const action = getStatusBadgeProps("audit", entry.action);
@@ -448,72 +456,92 @@ export function AuditRecordRow({
     : entry.references;
   const changedCount = Object.keys(changes ?? {}).length;
   const shownCount = summary?.shown.length ?? 0;
+  const hasDetail = Boolean(
+    entry.provenance || (changes && changedCount > shownCount),
+  );
+  const identity = showEntityLink && entry.entityId;
+  const actionLabel =
+    folded && fields
+      ? `${countLabel(group.length, "update")} · ${countLabel(fields.size, "field")}`
+      : action.label;
+  const detailLabel = entry.provenance
+    ? "How Cubby changed this"
+    : "All changed fields";
   return (
     <RecordRow
       leading={
-        <RecordDot tone={ACTION_TONE[entry.action]} label={action.label} />
+        <RecordDot
+          tone={ACTION_TONE[entry.action]}
+          label={action.label}
+          spoken={!identity}
+        />
       }
       primary={
-        <>
-          {showEntityLink && entry.entityId ? (
-            <EntityAuditLink
-              entityKind={entry.entityKind}
-              entityId={entry.entityId}
-              name={entry.entityName}
-              displayImage={entry.displayImage}
-              compact
-            />
-          ) : null}
-          <span
-            className={cn(
-              "shrink-0",
-              showEntityLink && entry.entityId
-                ? "text-xs text-muted-foreground"
-                : "font-medium",
-            )}
-          >
-            {folded && fields
-              ? `${countLabel(group.length, "update")} · ${countLabel(fields.size, "field")}`
-              : action.label}
-          </span>
-        </>
+        identity ? (
+          <EntityAuditLink
+            entityKind={entry.entityKind}
+            entityId={identity}
+            name={entry.entityName}
+            displayImage={entry.displayImage}
+            compact
+          />
+        ) : (
+          <span className="shrink-0 font-medium">{actionLabel}</span>
+        )
       }
       secondary={
-        summary ? (
-          <LedgerChangeSummary
-            shown={summary.shown}
-            omitted={0}
-            references={references}
-          />
+        identity || summary ? (
+          <Row align="baseline" gap="sm" className="min-w-0">
+            {identity ? (
+              <span className="shrink-0">
+                {actionLabel.toLocaleLowerCase()}
+              </span>
+            ) : null}
+            {summary ? (
+              <LedgerChangeSummary
+                shown={summary.shown}
+                omitted={summary.omitted}
+                references={references}
+              />
+            ) : null}
+          </Row>
         ) : null
       }
-      facts={auditFacts(entry)}
       trailing={
-        <span className="inline-flex items-center gap-1.5">
-          <AuditActor entry={entry} />
+        <span data-ledger-wrap className="inline-flex items-center gap-2">
+          <AuditOrigin entry={entry} />
           <DateDisplay timestamp={entry.createdAt} />
         </span>
       }
-      detail={
-        entry.provenance || (changes && changedCount > shownCount) ? (
-          <RecordDetail
-            summary={
-              entry.provenance
-                ? "How Cubby changed this"
-                : shownCount > 0
-                  ? `${countLabel(changedCount - shownCount, "more field")}`
-                  : `${countLabel(changedCount, "field")} changed`
-            }
+      actions={
+        hasDetail ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-expanded={open}
+            aria-label={detailLabel}
+            title={detailLabel}
+            onClick={() => setOpen(!open)}
           >
-            <Panel tone="muted">
-              {changes ? <ChangesList changes={changes} /> : null}
-              {entry.provenance ? (
-                <pre className="min-w-0 text-xs break-all whitespace-pre-wrap">
-                  {JSON.stringify(entry.provenance, null, 2)}
-                </pre>
-              ) : null}
-            </Panel>
-          </RecordDetail>
+            {open ? (
+              <CaretDownIcon aria-hidden />
+            ) : (
+              <CaretRightIcon aria-hidden />
+            )}
+          </Button>
+        ) : null
+      }
+      detail={
+        open && hasDetail ? (
+          <Panel tone="muted">
+            {changes ? <ChangesList changes={changes} /> : null}
+            {entry.provenance ? (
+              <pre className="min-w-0 text-xs break-all whitespace-pre-wrap">
+                {JSON.stringify(entry.provenance, null, 2)}
+              </pre>
+            ) : null}
+          </Panel>
         ) : null
       }
     />

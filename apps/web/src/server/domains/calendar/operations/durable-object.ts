@@ -6,6 +6,7 @@ import { DurableObject } from "cloudflare:workers";
 import { httpRouteTemplate } from "~/lib/http-route-template";
 import { runWithExecutionCtx, withCfEnv } from "~/server/cf-env";
 import { recordDatabaseWrite } from "~/server/db/freshness/client";
+import { readDurableStorageStats } from "~/server/durable-storage-stats";
 import { withInvocationTrace } from "~/server/observability/tracing";
 import { withTrace } from "~/server/observability/tracing";
 
@@ -34,6 +35,11 @@ export class CalendarFeedDurableObject
   extends DurableObject<Env>
   implements CalendarFeedDurableObjectRpc
 {
+  /** Read-only storage census for the storage page; never starts work. */
+  storageStats() {
+    return readDurableStorageStats(this.ctx.storage);
+  }
+
   private readonly store: CalendarSqlStore;
   private publicationTail: Promise<void> = Promise.resolve();
   constructor(ctx: DurableObjectState, env: Env) {

@@ -4,6 +4,7 @@ import {
   MAIL_IMPORT_GAP_OUTCOME,
   MAIL_IMPORT_MEMBER_WINDOW_DAYS,
 } from "@cubby/schemas/email-fields";
+import { decisionChannel, decisionKind } from "@cubby/schemas/kernel/stage";
 import { workExecutor } from "@cubby/schemas/work-queue";
 import { and, eq, sql } from "drizzle-orm";
 
@@ -29,8 +30,8 @@ const OUTCOME = emailImportOutcome.enum;
 
 /**
  * Each Email a Mail import left unresolved is its own item, routed by who
- * settles its gap: an agent researches it, or the member decides recent mail.
- * Older mail is history an agent works. Gaps Cubby settles by itself (a held
+ * settles its gap: an agent researches it, or the member decides recent mail
+ * and explicit handoffs. Other older mail is history an agent works. Gaps Cubby settles by itself (a held
  * source, a transient failure) are no item.
  */
 const importGap: WorkSource = {
@@ -50,7 +51,24 @@ const importGap: WorkSource = {
         owners: sql`ARRAY["Email"."ledgerPartyId"]`,
         exclusiveOwner: sql`"Email"."ledgerPartyId"`,
         date: householdDaySql(sql`"Email"."receivedAt"`),
-        executor: sql`CASE WHEN ${outcome} = ${MAIL_IMPORT_GAP_OUTCOME.human} AND "Email"."receivedAt" >= (now() AT TIME ZONE 'UTC') - make_interval(days => ${MAIL_IMPORT_MEMBER_WINDOW_DAYS}) THEN ${human} ELSE ${agent} END`,
+        executor: sql`CASE WHEN ${outcome} = ${MAIL_IMPORT_GAP_OUTCOME.human} AND (
+          "Email"."receivedAt" >= (now() AT TIME ZONE 'UTC') - make_interval(days => ${MAIL_IMPORT_MEMBER_WINDOW_DAYS})
+          OR EXISTS (
+            SELECT 1 FROM (
+              SELECT d.kind, d.at FROM "Decision" d
+              WHERE d.subject = 'email:' || "Email".id::text AND d.channel = ${decisionChannel.enum.assignment}
+                AND d.slot = 'outcome:' || "Email".checksum
+              ORDER BY d.at DESC, d.id DESC LIMIT 1
+            ) explicit WHERE explicit.kind = ${decisionKind.enum.set}
+              AND NOT EXISTS (
+                SELECT 1 FROM "RunOperation" op
+                WHERE op.kind = 'target_outcome' AND op.result->'mailOutcome' IS NOT NULL
+                  AND op.result #>> '{target,entityId}' = "Email".id::text
+                  AND op.result #>> '{mailOutcome,checksum}' = "Email".checksum
+                  AND op."completedAt" > explicit.at
+              )
+          )
+        ) THEN ${human} ELSE ${agent} END`,
         reason: importGap.reasons[0]!.label,
         reasonKeys: [importGap.id],
       })

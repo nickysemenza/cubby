@@ -50,9 +50,8 @@ import type { CubbyTable, CubbyRow } from "~/ui/data-table/table-features";
 import type { FilterConfig } from "~/ui/data-table/table-meta";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { RemoveButton } from "~/ui/forms/remove-button";
-import { Panel } from "~/ui/layout";
+import { Panel, Toolbar } from "~/ui/layout";
 import { Button } from "~/ui/primitives/button";
-import { Tabs, TabsList, TabsTrigger } from "~/ui/primitives/tabs";
 import { Alert, AlertAction } from "~/ui/reui/alert";
 
 import { useAcceptClean, type CleanTarget } from "./accept-clean";
@@ -112,8 +111,13 @@ const countHint = (count: number | undefined, incomplete: boolean) =>
         : "?"
       : formatCount(count);
 
+const STATUS_OPTIONS: PickerOption[] = [
+  { value: "pending", label: "Pending" },
+  { value: "automatic", label: "Changes by Cubby" },
+];
+
 /** Pending work and the changes Cubby made on its own share one workspace. */
-function StatusTabs({
+function StatusPicker({
   search,
   onSearch,
 }: {
@@ -121,19 +125,15 @@ function StatusTabs({
   onSearch: (patch: Partial<SuggestionsSearch>) => void;
 }) {
   return (
-    <Tabs
+    <Picker
+      mode="segmented"
+      label="Suggestion status"
+      options={STATUS_OPTIONS}
       value={search.status ?? "pending"}
       onValueChange={(value) =>
-        onSearch({
-          status: value === "automatic" ? value : undefined,
-        })
+        onSearch({ status: value === "automatic" ? value : undefined })
       }
-    >
-      <TabsList variant="line" aria-label="Suggestion status">
-        <TabsTrigger value="pending">Pending</TabsTrigger>
-        <TabsTrigger value="automatic">Changes by Cubby</TabsTrigger>
-      </TabsList>
-    </Tabs>
+    />
   );
 }
 
@@ -221,6 +221,14 @@ export function SuggestionsPage({
   );
   const runningSweep = useRunningSweep(!search.sweep);
   const sweep = search.sweep ?? runningSweep;
+  const sweepStatus = sweep ? (
+    <SweepStatusLine
+      key={sweep}
+      runId={sweep}
+      // A finished Sweep published new Suggestions: refresh rows and counts.
+      onSettled={refreshSuggestions}
+    />
+  ) : null;
   return (
     <Page
       variant="list"
@@ -228,6 +236,7 @@ export function SuggestionsPage({
       title="Suggestions"
       layout="full"
       bodyGutter="none"
+      workbenchControls={<StatusPicker search={search} onSearch={onSearch} />}
       actions={
         <Button onClick={() => setFinding(true)}>Find suggestions…</Button>
       }
@@ -240,32 +249,13 @@ export function SuggestionsPage({
         }
         onStarted={(runId) => onSearch({ sweep: runId })}
       />
-      <div className="flex flex-col gap-2 px-2 pt-2 md:px-4">
-        {sweep ? (
-          <SweepStatusLine
-            key={sweep}
-            runId={sweep}
-            // A finished Sweep published new Suggestions: refresh rows and counts.
-            onSettled={refreshSuggestions}
-          />
-        ) : null}
-        <StatusTabs search={search} onSearch={onSearch} />
-        {!search.status ? (
-          <FamilyChips search={search} onSearch={onSearch} />
-        ) : null}
-        {
+      {search.status === "automatic" ? (
+        <div className="flex flex-col gap-2 px-2 py-2 md:px-4">
+          {sweepStatus}
           <ScopeChips
             onSearch={onSearch}
-            search={
-              search.status === "automatic"
-                ? { ...search, runId: undefined }
-                : search
-            }
+            search={{ ...search, runId: undefined }}
           />
-        }
-      </div>
-      {search.status === "automatic" ? (
-        <div className="px-2 py-2 md:px-4">
           <AutomaticChanges
             key={search.auditFamily ?? "all"}
             auditFamily={search.auditFamily}
@@ -277,6 +267,8 @@ export function SuggestionsPage({
           // Each view owns its own columns, filter URL keys and selection.
           key={viewOf(search)}
           search={search}
+          onSearch={onSearch}
+          status={sweepStatus}
         />
       )}
     </Page>
@@ -460,7 +452,16 @@ function QuickFilters({
   );
 }
 
-function SuggestionsTable({ search }: { search: SuggestionsSearch }) {
+function SuggestionsTable({
+  search,
+  onSearch,
+  status,
+}: {
+  search: SuggestionsSearch;
+  onSearch: (patch: Partial<SuggestionsSearch>) => void;
+  /** The Sweep line, read in the workbench band's status slot. */
+  status: ReactNode;
+}) {
   const view = viewOf(search);
   const tableState = useTableState({
     initialSort: "ready",
@@ -493,6 +494,9 @@ function SuggestionsTable({ search }: { search: SuggestionsSearch }) {
         view={view}
         filters={filters}
         tableState={tableState}
+        status={status}
+        chips={<FamilyChips search={search} onSearch={onSearch} />}
+        scope={<ScopeChips search={search} onSearch={onSearch} />}
         cleanFilters={{
           ...filters.scope,
           ...filters.values,
@@ -507,11 +511,17 @@ function SuggestionsTableBody({
   filters,
   tableState,
   cleanFilters,
+  status,
+  chips,
+  scope,
 }: {
   view: SuggestionView;
   filters: QueryFilters;
   tableState: TableStateReturn;
   cleanFilters: NonNullable<CleanTarget["filters"]>;
+  status: ReactNode;
+  chips: ReactNode;
+  scope: ReactNode;
 }) {
   const review = useSuggestionReview();
   const rosters = useDeferredEntityRosters(REFERENCE_ROSTERS);
@@ -657,25 +667,35 @@ function SuggestionsTableBody({
   return (
     <div className="flex min-w-0 flex-col" onKeyDownCapture={onKeyDownCapture}>
       <div className="flex flex-col gap-2 px-2 py-2 md:px-4">
-        <div className="flex flex-wrap items-center gap-2">
-          <QuickFilters table={table} view={view} tableState={tableState} />
-          <Picker
-            mode="choose"
-            compact
-            label="Sort"
-            className="w-full md:w-60"
-            options={
-              order
-                ? ORDER_OPTIONS
-                : [...ORDER_OPTIONS, { value: "custom", label: "Column sort" }]
-            }
-            value={order ?? "custom"}
-            onValueChange={(value) => {
-              if (value === "ready" || value === "impact")
-                tableState.setSorting([{ id: value, desc: true }]);
-            }}
-          />
-        </div>
+        <Toolbar
+          label="Suggestion view"
+          start={chips}
+          end={
+            <>
+              <QuickFilters table={table} view={view} tableState={tableState} />
+              <Picker
+                mode="choose"
+                compact
+                label="Sort"
+                className="w-full md:w-44"
+                options={
+                  order
+                    ? ORDER_OPTIONS
+                    : [
+                        ...ORDER_OPTIONS,
+                        { value: "custom", label: "Column sort" },
+                      ]
+                }
+                value={order ?? "custom"}
+                onValueChange={(value) => {
+                  if (value === "ready" || value === "impact")
+                    tableState.setSorting([{ id: value, desc: true }]);
+                }}
+              />
+            </>
+          }
+          below={scope}
+        />
         {cleanCount > 0 ? (
           <Panel
             tone="default"
@@ -752,6 +772,7 @@ function SuggestionsTableBody({
       <ListWorkbench
         model={list.model}
         ariaLabel="Suggestions"
+        contextualStatus={status}
         rowDetail={{ openIds: review.openIds, render: renderDetail }}
         currentRowId={current}
         onRowClick={(row) => setCurrent(row.id)}
