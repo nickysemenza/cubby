@@ -101,14 +101,18 @@ export const emailPurchaseDiscoveryPass = definePass({
       cursor: { after: checkpoint },
       done: false,
       availableAt: checkpoint ? new Date() : nextUtcHour(),
-      async publish(tx) {
-        for (const group of prepared)
-          try {
-            await publishPreparedEntityConnections(tx, group);
-          } catch (error) {
-            discoveryError(error);
+      ...(prepared.length
+        ? {
+            async publish(tx: Database) {
+              for (const group of prepared)
+                try {
+                  await publishPreparedEntityConnections(tx, group);
+                } catch (error) {
+                  discoveryError(error);
+                }
+            },
           }
-      },
+        : {}),
     };
   },
 });

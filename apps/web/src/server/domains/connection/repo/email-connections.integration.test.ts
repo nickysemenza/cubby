@@ -2,13 +2,14 @@ import type { ConnectionCandidate } from "@cubby/schemas/entity-connections";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { importExtractionOutcome } from "@cubby/schemas/purchase-import";
 import { moneyToMinor } from "@cubby/shared";
+import { fromPartial } from "@total-typescript/shoehorn";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it, vi } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers";
 import { evidenceBinding, recordKey } from "~/server/db/schema";
 import { purchase as purchaseTable, vendorAccount } from "~/server/db/schema";
 import { email, orderMail, orderMailEvent } from "~/server/db/schema";
@@ -29,7 +30,9 @@ import {
   append,
   createKernel,
   defineModule,
+  enterHouseholdGate,
   evidenceRow,
+  type Claim,
 } from "~/server/kernel/api";
 import { runOnePass } from "~/server/kernel/pass";
 import { readPasses } from "~/server/kernel/pass.fixtures";
@@ -83,7 +86,7 @@ const publishEntityConnection = async (
 
 describe("fresh retained Email connection recommendations", () => {
   const ctx = withTestDb();
-  async function fixture() {
+  async function discoverySubjects() {
     const party = await insertWithShortcode(ctx.db, "ledgerParty", {
       name: "Synthetic connection member",
       kind: "member",
@@ -98,6 +101,11 @@ describe("fresh retained Email connection recommendations", () => {
       date: "2026-10-01",
       statedTotal: moneyToMinor(24),
     });
+    return { party, vendor, purchase };
+  }
+
+  async function fixture() {
+    const { party, vendor, purchase } = await discoverySubjects();
     const original = await syntheticRetainedMail(ctx.db, {
       ledgerPartyId: party.id,
       mailboxId: "synthetic-connection-mailbox",
@@ -196,6 +204,99 @@ describe("fresh retained Email connection recommendations", () => {
         (p) => p.review.suggestionId,
       ),
     ).toContain(proposal.review.suggestionId);
+  });
+
+  it("advances empty Email ranges and resumes dense ranges without dropping deferred candidates", async () => {
+    const { party, vendor } = await discoverySubjects();
+    const emailId = (index: number) =>
+      `00000000-1111-4444-8aaa-${index.toString(16).padStart(12, "0")}`;
+    await getDb(ctx.db).execute(sql`
+      WITH seed AS (
+        SELECT n,
+          ('00000000-1111-4444-8aaa-' || lpad(to_hex(n),12,'0'))::uuid AS id,
+          ('00000000-1111-4444-9aaa-' || lpad(to_hex(n),12,'0'))::uuid AS original,
+          'EML-' || lpad(upper(to_hex(n)),6,'0') AS code
+        FROM generate_series(1,401) n
+      ), identities AS (
+        INSERT INTO "Entity" (id, kind, shortcode, "deletedAt")
+        SELECT id, ${"email"}, code, CASE WHEN n=225 THEN now() END FROM seed
+        RETURNING id
+      ), originals AS (
+        INSERT INTO "OrderMail" (id, "ledgerPartyId", "vendorId", "rawChecksum")
+        SELECT original, ${party.id}::uuid, ${vendor.id}::uuid, repeat('a',64)
+        FROM seed WHERE n BETWEEN 201 AND 252
+        RETURNING id
+      ), events AS (
+        INSERT INTO "OrderMailEvent" ("orderMailId", event, amount, "sourceKey")
+        SELECT id, ${"placed"}, 24, 'synthetic-census' FROM originals
+      )
+      INSERT INTO "Email" (id, shortcode, "ledgerPartyId", "mailboxId", "messageId", checksum,
+        status, "orderMailId", "receivedAt", "deletedAt")
+      SELECT seed.id, code, ${party.id}::uuid, 'synthetic-census', code, repeat('a',64),
+        ${"pending"}, originals.id, timestamp '2026-10-01 12:00:00',
+        CASE WHEN n=225 THEN now() END
+      FROM seed JOIN identities USING (id)
+      LEFT JOIN originals ON originals.id=seed.original
+    `);
+
+    const kernel = createKernel([
+      defineModule({ name: "discovery", passes: [emailPurchaseDiscoveryPass] }),
+    ]);
+    await kernel.startPass(ctx.db, emailPurchaseDiscoveryPass, {
+      cursor: { after: emailId(0) },
+    });
+    await withTransactionDatabase(ctx.db, async (tx) => {
+      await enterHouseholdGate(tx);
+      expect(await runOnePass(ctx.db, kernel.registry)).toBe(true);
+      expect(
+        (
+          await readPasses(ctx.db, { name: emailPurchaseDiscoveryPass.name })
+        )[0],
+      ).toMatchObject({ cursor: { after: emailId(200) }, attempts: 0 });
+    });
+
+    const dense = await readEmailPurchaseDiscoveryPage(ctx.db, emailId(200));
+    expect(dense.emails.map(({ id }) => id)).toEqual(
+      Array.from({ length: 51 }, (_, index) => index + 201)
+        .filter((index) => index !== 225)
+        .map(emailId),
+    );
+    expect(dense.after).toBe(emailId(251));
+    const tail = await readEmailPurchaseDiscoveryPage(ctx.db, dense.after);
+    expect(tail).toMatchObject({ emails: [{ id: emailId(252) }], after: null });
+    expect(await readEmailPurchaseDiscoveryPage(ctx.db, emailId(401))).toEqual({
+      emails: [],
+      after: null,
+    });
+
+    const deadline = new Date(Date.now() + 90_000);
+    const prepare = vi
+      .spyOn(emailConnections, "retrieveEmailConnectionCandidates")
+      .mockImplementationOnce(async () => {
+        deadline.setTime(Date.now() + 40_000);
+        return [];
+      });
+    try {
+      const stopped = await emailPurchaseDiscoveryPass.run(
+        ctx.db,
+        { after: emailId(200) },
+        fromPartial<Claim>({ deadline }),
+      );
+      expect(prepare).toHaveBeenCalledOnce();
+      expect(stopped.cursor).toEqual({ after: emailId(201) });
+      expect(stopped.publish).toBeUndefined();
+      const resumed = await readEmailPurchaseDiscoveryPage(
+        ctx.db,
+        emailId(201),
+      );
+      expect(resumed.after).toBe(emailId(401));
+      expect(resumed.emails.map(({ id }) => id)).toEqual([
+        ...dense.emails.slice(1).map(({ id }) => id),
+        emailId(252),
+      ]);
+    } finally {
+      prepare.mockRestore();
+    }
   });
 
   it("hides retained recommendations when event or checksum evidence changes", async () => {
