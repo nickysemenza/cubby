@@ -13,16 +13,19 @@ export function localWorker(production: WorkerConfig, profile: DevProfile) {
   );
   const queueIdentities = identity.queues;
   const name = `cubby-dev-${profile.id}`;
-  const suffix = (identity: Record<string, string>) => {
-    const values = Object.values(identity);
-    const value = values[0];
-    if (values.length !== 1 || value === undefined)
+  const localQueueNames = new Map<string, string>();
+  const localQueue = (identity: Record<string, string>) => {
+    const entries = Object.entries(identity);
+    const entry = entries[0];
+    if (entries.length !== 1 || !entry)
       throw new Error("Worker queue identity must contain exactly one name");
-    return value;
+    const localName = `${name}-${entry[1]}`;
+    localQueueNames.set(entry[0], localName);
+    return localName;
   };
   const queues = {
-    background: `${name}-${suffix(queueIdentities.background)}`,
-    telemetry: `${name}-${suffix(queueIdentities.telemetry)}`,
+    background: localQueue(queueIdentities.background),
+    telemetry: localQueue(queueIdentities.telemetry),
   };
   const env = { ...production.env };
   for (const key of [
@@ -49,22 +52,19 @@ export function localWorker(production: WorkerConfig, profile: DevProfile) {
     exports: {
       ...production.exports,
     },
-    triggers: [
-      triggers.queue({
-        name: queues.background,
-        maxBatchSize: 1,
-        maxBatchTimeout: 0,
-        maxConcurrency: 1,
-        maxRetries: 3,
-      }),
-      triggers.queue({
-        name: queues.telemetry,
-        maxBatchSize: 100,
-        maxBatchTimeout: 5,
-        maxConcurrency: 1,
-        maxRetries: 3,
-      }),
-    ],
+    triggers: (production.triggers ?? []).flatMap((trigger) => {
+      if (trigger.type !== "queue") return [];
+      const localName = localQueueNames.get(trigger.name);
+      return localName
+        ? [
+            triggers.queue({
+              ...trigger,
+              name: localName,
+              maxConcurrency: 1,
+            }),
+          ]
+        : [];
+    }),
     env: {
       ...env,
       ...Object.fromEntries(

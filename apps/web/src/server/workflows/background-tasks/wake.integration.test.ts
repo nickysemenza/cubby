@@ -286,10 +286,10 @@ describe("routine permits", () => {
       outcomes,
       batch: {
         queue: "cubby-background" as const,
-        messages: bodies.map((body) => ({
+        messages: bodies.map((body, index) => ({
           body,
-          ack: () => outcomes.push("ack"),
-          retry: () => outcomes.push("retry"),
+          ack: () => (outcomes[index] = "ack"),
+          retry: () => (outcomes[index] = "retry"),
         })),
       },
     };
@@ -328,7 +328,7 @@ describe("routine permits", () => {
   });
 
   it("acknowledges a routine-only batch outside a window without opening the database", async () => {
-    const checkPending = vi.fn(async () => false);
+    const checkPending = vi.fn(async (_token: string) => false);
     const checkReplay = vi.fn(async () => []);
     const env = fromPartial<Env>({
       DB_FRESHNESS: {
@@ -372,11 +372,31 @@ describe("routine permits", () => {
 
     // An original permit in the batch reaches the kernel, which
     // here cannot connect, so the batch is retried rather than dropped.
-    checkPending.mockResolvedValueOnce(true);
-    const mixed = delivery([routinePermit, { ...immediate, recovery: token }]);
+    const live = crypto.randomUUID();
+    checkPending.mockImplementation(
+      async (candidate: string) => candidate === live,
+    );
+    const mixed = delivery([
+      routinePermit,
+      ...Array.from({ length: 5 }, () => ({
+        ...immediate,
+        recovery: crypto.randomUUID(),
+      })),
+      { ...immediate, recovery: live, ring: true },
+      { ...immediate, recovery: token },
+    ]);
     await handleQueueInvocation(mixed.batch, env, waitUntil);
-    expect(mixed.outcomes).toEqual(["retry", "retry"]);
-    expect(checkPending).toHaveBeenCalledTimes(2);
+    expect(mixed.outcomes).toEqual([
+      "retry",
+      "ack",
+      "ack",
+      "ack",
+      "ack",
+      "ack",
+      "retry",
+      "ack",
+    ]);
+    expect(checkPending).toHaveBeenCalledTimes(8);
   });
 
   it("offers routine work in the admitting window through the routine slot", async () => {
