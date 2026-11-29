@@ -3771,8 +3771,13 @@ prioritizing records with a shared reference-valued basis; missing references do
 
 Authored writes, Decisions and Answers dirty keyed `fields` scopes in the transaction that makes
 them. The kernel loads stored basis columns, replaced values and up to eight person-held precedents
-on records sharing a reference-valued basis key, corrections first. Its pure reconciliation reads
-Answers and Decisions and applies the owned-column diff. Preparation records the complete model questions and their keyed roster dependencies. Model Asks own
+on records sharing a reference-valued basis key, corrections first, newest assignment first. Its pure reconciliation reads
+Answers and Decisions and applies the owned-column diff. Preparation records the complete model questions and their keyed roster dependencies:
+only the columns a question renders from another record (identity, names, aliases, descriptions,
+hierarchy, date windows, liveness, and a precedent's field, parents and label), so a write to another
+record's notes, timestamps or settings dirties no other record's scope. A roster drawn from a large
+table is retrieved by relevance to the record's basis, never ordered by activity: a Product's brand
+choices are the Vendors its basis names by name or alias, plus Generic / Unbranded. Model Asks own
 the response-cache claim; their transports disable the application cache. Page views schedule nothing.
 
 A prompt or policy version change alone never dirties a scope or places a producer call.

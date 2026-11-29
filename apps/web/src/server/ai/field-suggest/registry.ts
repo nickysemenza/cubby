@@ -62,7 +62,10 @@ import {
 } from "~/server/domains/product-category/repo/product-category";
 import { projectNameOptions } from "~/server/domains/project/repo/lookup";
 import { spendingCategoryScaffold } from "~/server/domains/spending-category/repo/spending-category";
-import { vendorOptions } from "~/server/domains/vendor/repo/vendor";
+import {
+  vendorOptions,
+  vendorsNamedIn,
+} from "~/server/domains/vendor/repo/vendor";
 import { semanticEntityCandidates } from "~/server/generic/embedding/service/semantic-search.service";
 import {
   findLexicalSearchCandidates,
@@ -532,7 +535,14 @@ const FIELD_SUGGEST_OVERRIDES = {
   } satisfies TextRosterSuggestSpec,
   "product.brandId": {
     ...FIELD_SUGGEST_DECISIONS["product.brandId"],
-    roster: (db) => vendorOptions(db, VENDOR_ROSTER_CAP),
+    // Brands the product names, never a household-wide roster: another
+    // record's write must not change every Product's question.
+    roster: (db, basis) =>
+      vendorsNamedIn(
+        db,
+        Object.values(basis).filter(Boolean).join("\n"),
+        VENDOR_ROSTER_CAP,
+      ),
     idOf: (c) => c.id,
     labelOf: (c) => c.name,
     renderLine: (c) => `${c.id} | ${c.name}`,

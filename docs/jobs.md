@@ -31,7 +31,8 @@ their inputs moved on. A provider's definite rejection (a 4xx other than 408,
 409 and 429, when no request of the call got any other response) returns the
 Ask to `queued` as a failed attempt with its error; the produce ledger owns
 that classification, and timeouts, aborts, 408, 409, 429, 5xx and malformed
-2xx responses stay `unknown`. Only its in-line host produces a hosted Ask, so a
+2xx responses stay `unknown`. A sent Ask whose claim lapses is `unknown`
+with a lapse error that replaces any earlier attempt's error. Only its in-line host produces a hosted Ask, so a
 hosted Ask left `queued` after a failed try retires its waiters and no longer
 reads as owed work; the same request filed again restores them, and a retry
 after a funding wait still finds and claims it. An Answer's `costMicros` is the charged cost of the usage rows its produce

@@ -66,12 +66,13 @@ import {
 import {
   correctedSql,
   PRECEDENT_LIMIT,
-  personHoldsSql,
+  personHeldAtSql,
   type Precedent,
 } from "./repo/precedents";
 import {
   fieldResearchAsk,
   fieldResearchQuestion,
+  inheritedFillFields,
   loadInheritedFields,
 } from "./research";
 
@@ -105,12 +106,54 @@ const moneyHistoryTables = new Set<PgTable>([
   SHORTCODE_TABLE.email,
   SHORTCODE_TABLE.shipment,
 ]);
+/**
+ * Columns of another record a field question renders: identity, names,
+ * aliases, descriptions, hierarchy, date windows and liveness. Notes,
+ * timestamps, rollups and integration settings never reach a roster or a
+ * label, so writing them leaves every other record's question unchanged. A
+ * question that reads a column missing here is still caught: the producer
+ * re-derives it before sending and refuses a changed one.
+ */
+const QUESTION_COLUMNS = new Set([
+  "id",
+  "shortcode",
+  "name",
+  "title",
+  "aliases",
+  "description",
+  "emoji",
+  "kind",
+  "systemKey",
+  "feature",
+  "sortOrder",
+  "parentId",
+  "parentProjectId",
+  "startDate",
+  "endDate",
+  "deletedAt",
+]);
+
+const questionColumns = (table: PgTable): SourceColumns => ({
+  table,
+  columns: Object.keys(getTableColumns(table)).filter((column) =>
+    QUESTION_COLUMNS.has(column),
+  ),
+});
+
+type SourceColumns = { table: PgTable; columns: readonly string[] };
+
+/** The source columns one field's question reads, by table. */
 function fieldSources(plan: EntityFieldsPlan, field: FieldPlan) {
-  const tables = new Set<import("drizzle-orm/pg-core").PgTable>();
-  if (field.reference) tables.add(SHORTCODE_TABLE[field.reference]);
-  if (field.parents.length) tables.add(plan.table);
+  const sources: SourceColumns[] = [];
+  if (field.reference)
+    sources.push(questionColumns(SHORTCODE_TABLE[field.reference]));
+  if (field.parents.length)
+    sources.push({
+      table: plan.table,
+      columns: precedentColumns(plan, [field]),
+    });
   if (plan.entity === "productCategory" && field.key === "feature")
-    tables.add(plan.table);
+    sources.push(questionColumns(plan.table));
   for (const basis of field.basis) {
     const model = entityFieldModels[plan.entity].fields.find(
       (model) => model.key === basis,
@@ -123,10 +166,14 @@ function fieldSources(plan: EntityFieldsPlan, field: FieldPlan) {
       Object.hasOwn(SHORTCODE_TABLE, ref.entity)
     ) {
       // SAFETY: Object.hasOwn above proves this target belongs to the generated table map.
-      tables.add(SHORTCODE_TABLE[ref.entity as keyof typeof SHORTCODE_TABLE]);
+      sources.push(
+        questionColumns(
+          SHORTCODE_TABLE[ref.entity as keyof typeof SHORTCODE_TABLE],
+        ),
+      );
     }
   }
-  return [...tables];
+  return sources;
 }
 function fieldInput(input: FieldsInput, field: FieldPlan): FieldAskInput {
   return {
@@ -262,9 +309,6 @@ export async function loadFieldPrecedents(
   const live = plan.hasDeletedAt
     ? sql`AND c.${columnOf(plan, "deletedAt")} IS NULL`
     : sql``;
-  const newest = plan.hasUpdatedAt
-    ? sql`date_trunc('milliseconds', c."updatedAt") DESC NULLS LAST, c.id`
-    : sql`c.id`;
   const candidates = sql.join(
     fields.flatMap((field) => {
       const sameParent = sql.join(
@@ -276,15 +320,16 @@ export async function loadFieldPrecedents(
       const target = columnOf(plan, field.key);
       return [true, false].map(
         (corrected) => sql`
-        SELECT DISTINCT ${field.key}::text AS field, ${corrected}::boolean AS corrected, p.id
+        SELECT DISTINCT ${field.key}::text AS field, ${corrected}::boolean AS corrected, p.id, p."heldAt"
         FROM ${plan.table} s
         CROSS JOIN LATERAL (
-          SELECT c.id FROM ${plan.table} c
+          SELECT c.id, h."heldAt" FROM ${plan.table} c
+          CROSS JOIN LATERAL (SELECT ${personHeldAtSql(plan.entity, field.key, sql`c.id`)} AS "heldAt") h
           WHERE c.id <> s.id AND (${sameParent}) ${live}
             AND c.${target} IS NOT NULL
-            AND ${personHoldsSql(plan.entity, field.key, sql`c.id`)}
+            AND h."heldAt" IS NOT NULL
             ${corrected ? sql`AND ${correctedSql(plan.entity, field.key, sql`c.id`)}` : sql``}
-          ORDER BY ${newest}
+          ORDER BY h."heldAt" DESC, c.id
           LIMIT ${PRECEDENT_LIMIT}
         ) p
         WHERE s.id = ANY(${uuidArrayParam(ids)})`,
@@ -293,34 +338,34 @@ export async function loadFieldPrecedents(
     sql` UNION ALL `,
   );
   const columns = getTableColumns(plan.table);
-  const needed = new Set([
-    "id",
-    ...(plan.hasUpdatedAt ? ["updatedAt"] : []),
-    ...(plan.label ? [plan.label] : []),
-    ...fields.flatMap((field) => [field.key, ...field.parents]),
-  ]);
+  const sourceColumns = precedentColumns(plan, fields);
   const projection = Object.fromEntries(
-    [...needed].map((key) => {
-      const column = columns[key];
-      if (!column)
-        throw new Error(`${plan.tableName} has no precedent column ${key}`);
-      return [key, column];
-    }),
+    sourceColumns
+      .filter((key) => key !== "deletedAt")
+      .map((key) => {
+        const column = columns[key];
+        if (!column)
+          throw new Error(`${plan.tableName} has no precedent column ${key}`);
+        return [key, column];
+      }),
   );
-  // Revision capture still covers the declared table. Original Drizzle columns
-  // retain decoders for the values and ordering inputs precedents consume.
-  const selected = await reads.prepare([plan.table], (db) =>
-    repositoryQueries(db)
-      .select({
-        field: sql<string>`candidates.field`,
-        corrected: sql<boolean>`candidates.corrected`,
-        row: projection,
-      })
-      .from(plan.table)
-      .innerJoin(
-        sql`(${candidates}) AS candidates`,
-        sql`${plan.table.id} = candidates.id`,
-      ),
+  // Keep the deletion predicate in the revision fence and decode only the
+  // row values used to select and render the precedent.
+  const selected = await reads.prepare(
+    [{ table: plan.table, columns: sourceColumns }],
+    (db) =>
+      repositoryQueries(db)
+        .select({
+          field: sql<string>`candidates.field`,
+          corrected: sql<boolean>`candidates.corrected`,
+          heldAt: sql<string>`candidates."heldAt"`,
+          row: projection,
+        })
+        .from(plan.table)
+        .innerJoin(
+          sql`(${candidates}) AS candidates`,
+          sql`${plan.table.id} = candidates.id`,
+        ),
   );
   return new Map(
     fields.map((field) => {
@@ -331,37 +376,51 @@ export async function loadFieldPrecedents(
           plan,
           field,
           subjects,
-          rows.filter((entry) => entry.corrected).map((entry) => entry.row),
-          rows.filter((entry) => !entry.corrected).map((entry) => entry.row),
+          rows.filter((entry) => entry.corrected),
+          rows.filter((entry) => !entry.corrected),
         ),
       ] as const;
     }),
   );
 }
 
+/** The columns of a record's own table its precedents read. */
+const precedentColumns = (
+  plan: EntityFieldsPlan,
+  fields: readonly FieldPlan[],
+): string[] => [
+  ...new Set([
+    "id",
+    ...fields.flatMap((field) => [field.key, ...field.parents]),
+    ...(plan.label ? [plan.label] : []),
+    ...(plan.hasDeletedAt ? ["deletedAt"] : []),
+  ]),
+];
+
+type PrecedentRow = { heldAt: string; row: Row };
+
 function precedentsBySubject(
   plan: EntityFieldsPlan,
   field: FieldPlan,
   subjects: readonly Row[],
-  corrected: readonly Row[],
-  all: readonly Row[],
+  corrected: readonly PrecedentRow[],
+  all: readonly PrecedentRow[],
 ): Map<string, Precedent[]> {
-  const correctedIds = new Set(corrected.map((row) => String(row.id)));
-  const updatedAt = (row: Row) => {
-    const time = new Date(String(row.updatedAt)).getTime();
-    return Number.isFinite(time) ? time : -Infinity;
-  };
-  // Match SQL's timestamp precision and identity tie-break across batch sizes.
-  const newestFirst = (rows: readonly Row[]) =>
+  const correctedIds = new Set(corrected.map((entry) => String(entry.row.id)));
+  const heldAt = (entry: PrecedentRow) => new Date(entry.heldAt).getTime();
+  // Match SQL's millisecond precision and identity tie-break across batch sizes.
+  const newestFirst = (rows: readonly PrecedentRow[]) =>
     [...rows].sort(
       (a, b) =>
-        (plan.hasUpdatedAt ? updatedAt(b) - updatedAt(a) : 0) ||
-        String(a.id).localeCompare(String(b.id)),
+        heldAt(b) - heldAt(a) ||
+        String(a.row.id).localeCompare(String(b.row.id)),
     );
   const ordered = [
     ...newestFirst(corrected),
-    ...newestFirst(all.filter((row) => !correctedIds.has(String(row.id)))),
-  ];
+    ...newestFirst(
+      all.filter((entry) => !correctedIds.has(String(entry.row.id))),
+    ),
+  ].map((entry) => entry.row);
   return new Map(
     subjects.map((subject) => [
       String(subject.id),
@@ -436,7 +495,12 @@ async function load(
       );
       const [precedentsByField, inheritedByRecord] = await Promise.all([
         loadFieldPrecedents(reads, plan, live),
-        reads.prepare([plan.table], (db) => loadInheritedFields(db, plan, ids)),
+        // An entity without inherited fill fields reads no other record here.
+        inheritedFillFields(plan).length
+          ? reads.prepare([plan.table], (db) =>
+              loadInheritedFields(db, plan, ids),
+            )
+          : new Map<string, Set<string>>(),
       ]);
       for (const [index, item] of items.entries()) {
         const row = rows[index] ?? null;
@@ -486,12 +550,10 @@ async function load(
             field.basis.some((key) => !blank(loaded.row![key])),
         );
         // Capture before shared I/O; later scopes reuse already seen revisions.
-        await reads
-          .for(item.key)
-          .prepare(
-            [...new Set(fields.flatMap((field) => fieldSources(plan, field)))],
-            async () => {},
-          );
+        await reads.for(item.key).prepare(
+          fields.flatMap((field) => fieldSources(plan, field)),
+          async () => {},
+        );
         for (const field of fields)
           requests.push({
             field: field.key,
