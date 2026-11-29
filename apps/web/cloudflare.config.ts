@@ -73,7 +73,7 @@ export const productionWorker = defineWorker({
   observability: {
     enabled: true,
     headSamplingRate: 1,
-    redactQueryString: false,
+    redactQueryString: true,
     logs: {
       enabled: true,
       headSamplingRate: 1,

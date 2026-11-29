@@ -932,7 +932,12 @@ Sentry tracing and SDK debug statements through the upstream bundler options;
 error capture, raw application diagnostics and source maps remain enabled.
 
 Worker logs also reference the account-level `grafana-logs` destination for
-Grafana Cloud Loki. The calendar-test Worker is a local test harness and does
+Grafana Cloud Loki. `observability.redactQueryString` removes query strings
+from the request URLs Cloudflare records in Worker logs and traces, so OAuth
+codes and signed parameters stay out of persisted and exported telemetry; paths
+remain for request attribution. Application log arguments are scrubbed by
+`scrubCredentialValues`, and Sentry keeps raw error diagnostics with credential
+query values redacted by `scrubSentryEvent`. The calendar-test Worker is a local test harness and does
 not export test traffic. Destination credentials live in Cloudflare, not GitHub
 or this repository.
 
