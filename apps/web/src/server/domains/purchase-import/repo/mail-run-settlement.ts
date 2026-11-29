@@ -8,6 +8,8 @@ import {
 import { runPurpose } from "@cubby/schemas/purchase-import";
 import { runTargetOutcomeReceipt } from "@cubby/schemas/run-fields";
 import { mailImportOutcome } from "@cubby/schemas/suggestion";
+import { countLabel } from "@cubby/shared/pluralize";
+import { sha256Hex } from "@cubby/shared/sha256";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -30,7 +32,11 @@ import {
   readMailRunSources,
   readMailSourceTransfers,
 } from "~/server/domains/purchase-import/repo/mail-run-membership";
-import { runFindingColumns } from "~/server/domains/run/repo/run-finding";
+import {
+  publishRunFinding,
+  runFindingColumns,
+  updateRunFinding,
+} from "~/server/domains/run/repo/run-finding";
 import { recordChange } from "~/server/generic/changes/repo/change";
 
 type MailImportGapCategory = z.infer<typeof mailImportGapCategory>;
@@ -127,7 +133,8 @@ export async function readMailRunSettlement(
   // source from a live Run's settlement responsibility.
   const remaining = sources.filter(
     (source) =>
-      source.owned || transferred.get(source.orderMailId) !== source.checksum,
+      source.owned ||
+      transferred.get(source.orderMailId)?.checksum !== source.checksum,
   );
   if (
     !sources.length ||
@@ -193,6 +200,120 @@ export async function completeSettledMailRun(
   await recordChange(tx, { kind: "source", categories: ["email", "run"] });
 }
 
+/** The review summary a Mail import publishes for its unresolved Emails and open findings. */
+export function unresolvedTargetsSummary(
+  emails: readonly {
+    id: string;
+    shortcode: string;
+    subject: string | null;
+    messageId: string;
+  }[],
+  findings: readonly { id: string; kind: string; summary: string }[] = [],
+) {
+  const summary = [
+    findings.length
+      ? `${countLabel(findings.length, "open finding")}: ${findings.map((finding) => `${finding.id} (${finding.kind}): ${finding.summary}`).join("; ")}`
+      : null,
+    emails.length
+      ? `${countLabel(emails.length, "admitted Email")} unresolved; settle each with purchase_import.mail_resolve. ${emails.map((email) => `${email.shortcode} (${email.subject ?? email.messageId}): no reason recorded`).join("; ")}`
+      : null,
+  ]
+    .filter(Boolean)
+    .join(" ");
+  return summary.length > 1_000 ? `${summary.slice(0, 999)}…` : summary;
+}
+
+/**
+ * The review summaries `stopRunForReview` derives from a Run's own unresolved
+ * targets, recognised by their published shape and never by their prose. One
+ * a member already answered is theirs to close.
+ */
+async function derivedReviewSummaries(tx: DrizzleTransaction, runId: RunId) {
+  const open = await tx
+    .select({
+      id: runFinding.id,
+      entityKind: runFinding.entityKind,
+      entityId: runFinding.entityId,
+      kind: runFinding.kind,
+      summary: runFinding.summary,
+      proposedFix: runFinding.proposedFix,
+      evidenceFingerprint: runFinding.evidenceFingerprint,
+      memberResolved: sql<boolean>`EXISTS (SELECT 1 FROM jsonb_array_elements(${runFinding.resolutions}) resolved WHERE resolved->>'authority' = ${"member"})`,
+    })
+    .from(runFinding)
+    .where(
+      and(eq(runFinding.runId, runId), eq(runFindingColumns.status, "open")),
+    );
+  const derived: { id: string; summary: string }[] = [];
+  for (const finding of open)
+    if (
+      finding.entityKind === "run" &&
+      finding.entityId === runId &&
+      finding.kind === "unresolved_targets" &&
+      finding.proposedFix === null &&
+      !finding.memberResolved &&
+      finding.evidenceFingerprint ===
+        (await sha256Hex(`${finding.kind}:${finding.summary}`))
+    )
+      derived.push({ id: finding.id, summary: finding.summary });
+  return derived;
+}
+
+/**
+ * Bring a Mail import in review up to date with what it still answers for,
+ * after a source transfer or a finding's resolution. Its derived summary is
+ * recomputed from the remaining unresolved Emails (none once they settled or
+ * moved), while every other open finding stays open on its own. With neither
+ * left and every remaining Email final or with a recorded outcome, the Run
+ * completes. The caller holds the household write gate and the Run's row lock.
+ */
+export async function settleMailRunInReview(
+  tx: DrizzleTransaction,
+  runId: RunId,
+) {
+  const [row] = await tx
+    .select({
+      purpose: runTable.purpose,
+      status: runTable.status,
+      ledgerPartyId: runTable.ledgerPartyId,
+    })
+    .from(runTable)
+    .where(eq(runTable.id, runId));
+  if (
+    row?.purpose !== runPurpose.enum.mail_import ||
+    row.status !== "needs_review"
+  )
+    return;
+  const settlement = await readMailRunSettlement(tx, runId);
+  if (!settlement) return;
+  const derived = await derivedReviewSummaries(tx, runId);
+  const genuine = settlement.findings.filter(
+    (finding) => !derived.some((summary) => summary.id === finding.id),
+  );
+  const summary = settlement.unresolved.length
+    ? unresolvedTargetsSummary(settlement.unresolved)
+    : null;
+  for (const stale of derived.filter((item) => item.summary !== summary))
+    await updateRunFinding(tx, stale.id, { status: "superseded" });
+  if (
+    summary &&
+    row.ledgerPartyId &&
+    !derived.some((item) => item.summary === summary)
+  )
+    await publishRunFinding(tx, {
+      runId,
+      ledgerPartyId: row.ledgerPartyId,
+      entityKind: "run",
+      entityId: runId,
+      kind: "unresolved_targets",
+      summary,
+      proposedFix: null,
+      evidenceFingerprint: await sha256Hex(`unresolved_targets:${summary}`),
+    });
+  if (summary || genuine.length) return;
+  await completeSettledMailRun(tx, runId, settlement.outcomes);
+}
+
 /**
  * A Mail import stopped for review only over findings completes once the
  * member resolves the last one and every admitted Email still has a final
@@ -229,13 +350,6 @@ export async function settleReviewedMailRun(
       )
       .for("no key update", { of: runTable });
     if (!row) return;
-    const settlement = await readMailRunSettlement(tx, row.id);
-    if (
-      !settlement ||
-      settlement.unresolved.length ||
-      settlement.findings.length
-    )
-      return;
-    await completeSettledMailRun(tx, row.id, settlement.outcomes);
+    await settleMailRunInReview(tx, row.id);
   });
 }

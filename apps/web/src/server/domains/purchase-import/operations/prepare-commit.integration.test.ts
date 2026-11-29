@@ -86,7 +86,11 @@ import { resolveRunFinding } from "../repo/findings";
 import { prepareSourceOrderReconciliation } from "../repo/reconciliation";
 import { startImportRunFixture } from "../service/import-run.fixtures";
 import * as extraction from "./agents/extract";
-import { commitPurchaseImport, preparePurchaseImport } from "./import-orders";
+import {
+  commitPurchaseImport,
+  preparePurchaseImport,
+  purchaseImportOperationStatus,
+} from "./import-orders";
 import { resolveMail } from "./mail-tool";
 import {
   mailSource,
@@ -230,7 +234,23 @@ describe("caller-driven purchase import", () => {
       mailboxId,
     });
 
-  async function importConfirmation(unpriced = false) {
+  type ConfirmationSource = {
+    party: Awaited<ReturnType<typeof memberImportWorld>>["party"];
+    mail: Awaited<ReturnType<typeof retainedMail>>;
+  };
+
+  async function importConfirmation(
+    unpriced = false,
+    hooks: {
+      beforePrepare?: (source: ConfirmationSource) => Promise<void>;
+      beforeCommit?: (
+        source: ConfirmationSource & {
+          prepareInput: Parameters<typeof preparePurchaseImport>[1];
+          runId: Awaited<ReturnType<typeof preparePurchaseImport>>["runId"];
+        },
+      ) => Promise<void>;
+    } = {},
+  ) {
     const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor, {
       vendor: {
         name: "Synthetic garden shop",
@@ -243,6 +263,7 @@ describe("caller-driven purchase import", () => {
       "Order SYN-100 confirmed: Synthetic trowel $18.50",
       "a",
     );
+    await hooks.beforePrepare?.({ party, mail });
     const prepareInput = {
       _runExecution: {
         operationId: "prepare:syn-100",
@@ -297,6 +318,12 @@ describe("caller-driven purchase import", () => {
       prepareInput,
       ctx.actor,
     );
+    await hooks.beforeCommit?.({
+      party,
+      mail,
+      prepareInput,
+      runId: prepared.runId,
+    });
     const commitInput = {
       _runExecution: { run: prepared.runId, operationId: "commit:syn-100" },
       prepareOperationId: "prepare:syn-100",
@@ -372,6 +399,198 @@ describe("caller-driven purchase import", () => {
       .from(emailTable)
       .where(eq(emailTable.messageId, mail.messageId));
     expect(message?.status).toBe("completed");
+  });
+
+  /** Stamp the Email with a holder Run, as discovery or a Mail import would. */
+  async function holdEmail(
+    { party, mail }: ConfirmationSource,
+    holder: {
+      purpose: "mail_discovery" | "mail_import";
+      status: "running" | "needs_review" | "completed";
+      emailStatus: "pending" | "researching" | "unsettled";
+      retired?: boolean;
+    },
+  ) {
+    const owner = await insertWithShortcode(ctx.db, "run", {
+      purpose: holder.purpose,
+      status: holder.status,
+      trigger: "discovery",
+      ledgerPartyId: party.id,
+      actorUserId: ctx.actor.userId,
+      actorName: party.name,
+      actorEmail: "synthetic@example.test",
+      actorLedgerPartyShortcode: party.shortcode,
+      actorLedgerPartyName: party.name,
+      actorLedgerPartyKind: "member",
+      input:
+        holder.purpose === "mail_import"
+          ? {
+              kind: "mail_research",
+              sources: [{ orderMailId: mail.id, checksum: mail.rawChecksum }],
+            }
+          : null,
+      ...(holder.retired && {
+        endedAt: new Date(),
+        retiredAt: new Date(),
+        retirementReason: "settled" as const,
+      }),
+    });
+    await getDb(ctx.db)
+      .update(emailTable)
+      .set({
+        runId: parseEntityId("run", owner.id),
+        status: holder.emailStatus,
+      })
+      .where(eq(emailTable.orderMailId, mail.id));
+    return owner;
+  }
+
+  const emailOwnership = async (source: ConfirmationSource) =>
+    (
+      await getDb(ctx.db)
+        .select({ runId: emailTable.runId, status: emailTable.status })
+        .from(emailTable)
+        .where(eq(emailTable.orderMailId, source.mail.id))
+    )[0];
+
+  // A classification stamp or a retired holder holds nothing, exactly as
+  // admission reads it: the import proceeds and the stamp stays as provenance.
+  it.each([
+    {
+      name: "a discovery Run's stamp",
+      holder: {
+        purpose: "mail_discovery",
+        status: "completed",
+        emailStatus: "pending",
+      },
+      legacyReceipt: false,
+    },
+    {
+      name: "a retired Mail import, from a preparation recorded without observations",
+      holder: {
+        purpose: "mail_import",
+        status: "needs_review",
+        emailStatus: "unsettled",
+        retired: true,
+      },
+      legacyReceipt: true,
+    },
+  ] as const)(
+    "imports a retained Email carrying $name and keeps the stamp",
+    async ({ holder, legacyReceipt }) => {
+      let owner: Awaited<ReturnType<typeof holdEmail>> | undefined;
+      let source: ConfirmationSource | undefined;
+      const { prepared, prepareInput, committed } = await importConfirmation(
+        false,
+        {
+          beforePrepare: async (confirmation) => {
+            source = confirmation;
+            owner = await holdEmail(confirmation, holder);
+          },
+          beforeCommit: async () => {
+            const stored = await getDb(ctx.db)
+              .select({ id: runOperation.id, result: runOperation.result })
+              .from(runOperation)
+              .where(eq(runOperation.operationId, "prepare:syn-100"));
+            // The server's observation is stored for commit and never returned.
+            expect(stored[0]?.result).toMatchObject({
+              sourceOwnerObservations: [
+                { parentOrderMailId: source!.mail.id, holder: null },
+              ],
+            });
+            if (legacyReceipt)
+              await getDb(ctx.db)
+                .update(runOperation)
+                .set({
+                  result: sql`${runOperation.result} - 'sourceOwnerObservations'`,
+                })
+                .where(eq(runOperation.id, stored[0]!.id));
+          },
+        },
+      );
+      expect(committed.items[0]?.purchaseId).toBeTruthy();
+      expect(await emailOwnership(source!)).toEqual({
+        runId: owner!.id,
+        status: "completed",
+      });
+      expect(
+        await getDb(ctx.db)
+          .select({ id: runOperation.id })
+          .from(runOperation)
+          .where(eq(runOperation.kind, "mail_source_transfer")),
+      ).toEqual([]);
+      const status = await purchaseImportOperationStatus(
+        ctx.db,
+        {
+          _runExecution: {
+            run: prepared.runId,
+            operationId: "prepare:syn-100",
+          },
+        },
+        ctx.actor,
+      );
+      expect(status.result).toEqual(prepared);
+      await expect(
+        preparePurchaseImport(ctx.db, prepareInput, ctx.actor),
+      ).resolves.toEqual(prepared);
+    },
+  );
+
+  // A Mail import that claimed the Email after prepare keeps it: the commit
+  // writes nothing, and it and a fresh prepare both name the holder.
+  it("refuses a retained Email a Mail import holds, at commit and at prepare", async () => {
+    let owner: Awaited<ReturnType<typeof holdEmail>> | undefined;
+    let held:
+      | (ConfirmationSource & {
+          prepareInput: Parameters<typeof preparePurchaseImport>[1];
+          runId: Awaited<ReturnType<typeof preparePurchaseImport>>["runId"];
+        })
+      | undefined;
+    await expect(
+      importConfirmation(false, {
+        beforeCommit: async (confirmation) => {
+          held = confirmation;
+          owner = await holdEmail(confirmation, {
+            purpose: "mail_import",
+            status: "running",
+            emailStatus: "researching",
+          });
+        },
+      }),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      reason: "MAIL_SOURCE_HELD_BY_RUN",
+      message: expect.stringContaining("(running)"),
+    });
+    expect(
+      await getDb(ctx.db).select({ id: purchase.id }).from(purchase),
+    ).toEqual([]);
+    expect(await emailOwnership(held!)).toEqual({
+      runId: owner!.id,
+      status: "researching",
+    });
+    await expect(
+      preparePurchaseImport(
+        ctx.db,
+        {
+          ...held!.prepareInput,
+          _runExecution: {
+            run: held!.runId,
+            operationId: "prepare:syn-100-again",
+            itemOperationIds: ["prepare-item:syn-100-again"],
+          },
+          orders: held!.prepareInput.orders.map((order) => ({
+            ...order,
+            itemOperationId: "prepare-item:syn-100-again",
+          })),
+        },
+        ctx.actor,
+      ),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      reason: "MAIL_SOURCE_HELD_BY_RUN",
+      message: expect.stringContaining(`${owner!.shortcode} (running)`),
+    });
   });
 
   // The prepare/commit exception flow carries unpriced itemization lines too.

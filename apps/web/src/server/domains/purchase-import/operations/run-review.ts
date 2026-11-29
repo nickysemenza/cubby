@@ -18,7 +18,6 @@ import {
   EXECUTED_RUN_PURPOSES,
 } from "@cubby/schemas/run-fields";
 import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
-import { countLabel } from "@cubby/shared/pluralize";
 import { sha256Hex } from "@cubby/shared/sha256";
 import {
   and,
@@ -74,6 +73,7 @@ import { resolveRunFinding } from "../repo/findings";
 import {
   completeSettledMailRun,
   readMailRunSettlement,
+  unresolvedTargetsSummary,
 } from "../repo/mail-run-settlement";
 
 /**
@@ -309,15 +309,10 @@ async function reconcileSettledRunOnce(
       if (settlement.unresolved.length || settlement.findings.length)
         return {
           unresolved: settlement.unresolved,
-          reasons: new Map<string, string>(),
           findings: settlement.findings,
         };
       await completeSettledMailRun(tx, scope.public.runId, settlement.outcomes);
-      return {
-        unresolved: [],
-        reasons: new Map<string, string>(),
-        findings: [],
-      };
+      return { unresolved: [], findings: [] };
     });
     if (settled && !settled.unresolved.length && !settled.findings.length)
       return { reconciled: true as const, status: "completed" as const };
@@ -327,11 +322,7 @@ async function reconcileSettledRunOnce(
         operationId: input.operationId,
         kind: "unresolved_targets",
         dispatchEventId: input.generation,
-        summary: unresolvedTargetsSummary(
-          settled.unresolved,
-          settled.reasons,
-          settled.findings,
-        ),
+        summary: unresolvedTargetsSummary(settled.unresolved, settled.findings),
         staleBefore: input.staleBefore,
       });
       const status = (await loadRunScope(db, input.runId)).public.status;
@@ -649,33 +640,6 @@ export async function auditAllImportBatches(
     if (page.nextOffset === null) return { findings };
     offset = page.nextOffset;
   }
-}
-
-function unresolvedTargetsSummary(
-  emails: readonly {
-    id: string;
-    shortcode: string;
-    subject: string | null;
-    messageId: string;
-  }[],
-  reasons: ReadonlyMap<string, string>,
-  findings: readonly { id: string; kind: string; summary: string }[] = [],
-) {
-  const lines = emails.map(
-    (email) =>
-      `${email.shortcode} (${email.subject ?? email.messageId}): ${reasons.get(email.id) ?? "no reason recorded"}`,
-  );
-  const summary = [
-    findings.length
-      ? `${countLabel(findings.length, "open finding")}: ${findings.map((finding) => `${finding.id} (${finding.kind}): ${finding.summary}`).join("; ")}`
-      : null,
-    emails.length
-      ? `${countLabel(emails.length, "admitted Email")} unresolved; settle each with purchase_import.mail_resolve. ${lines.join("; ")}`
-      : null,
-  ]
-    .filter(Boolean)
-    .join(" ");
-  return summary.length > 1_000 ? `${summary.slice(0, 999)}…` : summary;
 }
 
 async function stopRunForReviewOnce(

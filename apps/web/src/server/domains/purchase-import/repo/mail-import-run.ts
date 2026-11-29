@@ -116,6 +116,7 @@ import {
 } from "~/server/domains/run/repo/ensure-run";
 import { hasLiveRunPassClaim } from "~/server/domains/run/repo/run-execution";
 import { insertOperation } from "~/server/domains/run/repo/run-operation";
+import { createAppError } from "~/server/errors/app-error";
 import { findPgError } from "~/server/errors/db-errors";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
@@ -179,6 +180,7 @@ const lockedMailSourceFields = {
   status: emailTable.status,
   runId: emailTable.runId,
   importAttempts: emailTable.importAttempts,
+  shortcode: emailTable.shortcode,
 };
 type LockedMailSource = {
   [
@@ -520,6 +522,199 @@ const unattemptedSenderMapping = (revision: SQL) => sql`NOT EXISTS (
 )`;
 
 /**
+ * The Run holding an Email, as every ownership decision reads it: a deleted
+ * Run, or one of another member, holds nothing.
+ */
+async function readMailSourceHolderRun(
+  tx: DrizzleTransaction,
+  partyId: NonNullable<typeof run.$inferSelect.ledgerPartyId>,
+  message: LockedMailSource | undefined,
+) {
+  if (!message?.runId) return undefined;
+  const [owner] = await tx
+    .select()
+    .from(run)
+    .where(
+      and(
+        eq(run.id, runEntityId.parse(message.runId)),
+        eq(run.ledgerPartyId, partyId),
+        notDeleted(run),
+      ),
+    )
+    .limit(1);
+  return owner;
+}
+
+/**
+ * Who holds an Email, for admission and a member's own import alike:
+ * `unowned` (no holder, a retired one, or a classification Run's stamp),
+ * `ended_unsettled` (an ended Mail import that left it unresolved) or `held`
+ * (any other holder, which keeps it).
+ */
+type MailSourceHolder =
+  | { class: "unowned" }
+  | { class: "ended_unsettled" | "held"; owner: typeof run.$inferSelect };
+
+async function classifyMailSourceHolder(
+  tx: DrizzleTransaction,
+  owner: typeof run.$inferSelect | undefined,
+  message: LockedMailSource | undefined,
+): Promise<MailSourceHolder> {
+  if (
+    !owner ||
+    owner.retiredAt ||
+    CLASSIFICATION_RUN_PURPOSES.includes(owner.purpose)
+  )
+    return { class: "unowned" };
+  return {
+    class: (await endedHolderLeftUnsettled(tx, owner, message))
+      ? "ended_unsettled"
+      : "held",
+    owner,
+  };
+}
+
+/** What a member's own import found holding one retained Email. */
+export type StandaloneMailSourceFence = {
+  emailId: string;
+  orderMailId: string;
+  checksum: string;
+  /** Null for the whole `unowned` class, whatever the Email's Run stamp. */
+  holder: {
+    runId: RunId;
+    ownerStatus: typeof run.$inferSelect.status;
+    sourceStatus: typeof emailTable.$inferSelect.status;
+  } | null;
+};
+
+/**
+ * A member's own import of retained Email locks each Email's holder Run, then
+ * the Email, and refuses one a Run still holds. An unchanged Email a finished
+ * Mail import settled passes without a holder. An Email an ended Mail import
+ * of the same member left unresolved is reported for takeover, unless a
+ * member decision protects it. The caller holds the household write gate and
+ * its own Run's lock; the locks taken here last for its transaction.
+ */
+export async function fenceStandaloneMailSources(
+  db: Database,
+  input: {
+    /** The importing Run, which holds nothing against itself. */
+    importRunId: RunId;
+    ledgerPartyId: LedgerPartyId;
+    actorUserId: string;
+    mails: readonly Pick<RetainedMail, "id" | "emailId" | "rawChecksum">[];
+  },
+): Promise<StandaloneMailSourceFence[]> {
+  const mails = [
+    ...new Map(input.mails.map((mail) => [mail.id, mail])).values(),
+  ];
+  if (!mails.length) return [];
+  const stale = () =>
+    createAppError(
+      "MAIL_EVIDENCE_STALE",
+      "Email ownership changed while importing; read it again and retry.",
+    );
+  return withTransaction(db, async (tx) => {
+    const ids = mails.map((mail) => emailId.parse(mail.emailId));
+    const seen = await tx
+      .select({ id: emailTable.id, runId: emailTable.runId })
+      .from(emailTable)
+      .where(inArray(emailTable.id, ids));
+    const holderIds = [
+      ...new Set(seen.flatMap((row) => (row.runId ? [row.runId] : []))),
+    ];
+    // Settlement and Gmail publication lock a holder Run before its Email.
+    if (holderIds.length)
+      await tx
+        .select({ id: run.id })
+        .from(run)
+        .where(inArray(run.id, holderIds))
+        .orderBy(asc(run.id))
+        .for("no key update");
+    const locked: LockedMailSource[] = await tx
+      .select(lockedMailSourceFields)
+      .from(emailTable)
+      .where(
+        and(
+          inArray(emailTable.id, ids),
+          eq(emailTable.ledgerPartyId, input.ledgerPartyId),
+        ),
+      )
+      .orderBy(asc(emailTable.id))
+      .for("update");
+    const fences: StandaloneMailSourceFence[] = [];
+    for (const mail of mails) {
+      const message = locked.find((row) => row.id === mail.emailId);
+      if (
+        !message ||
+        message.orderMailId !== mail.id ||
+        message.runId !==
+          (seen.find((row) => row.id === message.id)?.runId ?? null)
+      )
+        throw stale();
+      const holder = await classifyMailSourceHolder(
+        tx,
+        await readMailSourceHolderRun(tx, input.ledgerPartyId, message),
+        message,
+      );
+      // An unchanged Email a finished Mail import settled stays with that
+      // Run: the import verifies or links its proven target (a deleted one
+      // takes the reviewed re-import path) without a takeover.
+      const settled =
+        holder.class === "held" &&
+        holder.owner.purpose === "mail_import" &&
+        ENDED_MAIL_IMPORT_STATUSES.includes(holder.owner.status) &&
+        message.status === "completed" &&
+        message.checksum === mail.rawChecksum &&
+        !(await hasLiveRunPassClaim(tx, holder.owner.id));
+      if (
+        settled ||
+        holder.class === "unowned" ||
+        holder.owner.id === input.importRunId
+      ) {
+        fences.push({
+          emailId: message.id,
+          orderMailId: mail.id,
+          checksum: message.checksum,
+          holder: null,
+        });
+        continue;
+      }
+      const { owner } = holder;
+      if (
+        holder.class === "held" ||
+        owner.actorUserId !== input.actorUserId ||
+        message.checksum !== mail.rawChecksum
+      )
+        throw createAppError(
+          "MAIL_SOURCE_HELD_BY_RUN",
+          `Run ${owner.shortcode} (${owner.status}) holds ${message.shortcode}; it stays with that Run until that Run settles it or a member resumes, retries or stops it. Retrying this import does not change that.`,
+        );
+      const intent = await readEmailProtectingIntent(
+        databaseForTransaction(tx),
+        emailId.parse(message.id),
+      );
+      if (intent.status !== "captured" || intent.feedbackIds.length)
+        throw createAppError(
+          "MAIL_SOURCE_ADMISSION_REFUSED",
+          `A member decision protects Email ${message.shortcode}, which Run ${owner.shortcode} (${owner.status}) left unresolved; settle it from that Run's review instead of importing it here.`,
+        );
+      fences.push({
+        emailId: message.id,
+        orderMailId: mail.id,
+        checksum: message.checksum,
+        holder: {
+          runId: owner.id,
+          ownerStatus: owner.status,
+          sourceStatus: message.status,
+        },
+      });
+    }
+    return fences;
+  });
+}
+
+/**
  * Emails another live Mail import Run already owns stay with it; the rest
  * are fresh. An excluded, deleted or changed Email is refused.
  */
@@ -578,19 +773,7 @@ async function partitionOwnership(
         candidate.messageId === source.messageId,
     );
     if (skipsSource(message, source, controlledParentRunId)) continue;
-    const [owner] = message?.runId
-      ? await tx
-          .select()
-          .from(run)
-          .where(
-            and(
-              eq(run.id, runEntityId.parse(message.runId)),
-              eq(run.ledgerPartyId, partyId),
-              notDeleted(run),
-            ),
-          )
-          .limit(1)
-      : [];
+    const owner = await readMailSourceHolderRun(tx, partyId, message);
     // A new evidence revision readmits an unsettled Email from any ended holder,
     // failed and retired ones included; the per-revision guard below is what
     // keeps one revision from paying for more than one attempt.
@@ -633,40 +816,34 @@ async function partitionOwnership(
       }
       if (owner.retiredAt) continue;
     }
-    if (
-      owner &&
-      memberSelection &&
-      (await endedHolderLeftUnsettled(tx, owner, message))
-    ) {
+    const holder = await classifyMailSourceHolder(tx, owner, message);
+    if (holder.class === "ended_unsettled" && memberSelection) {
       fresh.push(source);
-      reopened.add(owner.id);
+      reopened.add(holder.owner.id);
       continue;
     }
     if (sourceChanged && (!owner || owner.retiredAt)) continue;
-    if (
-      owner &&
-      !owner.retiredAt &&
-      !CLASSIFICATION_RUN_PURPOSES.includes(owner.purpose)
-    ) {
+    if (holder.class !== "unowned") {
+      const held = holder.owner;
       const transferable =
         controlledParentRunId &&
-        owner.purpose === "mail_import" &&
-        owner.trigger === "discovery" &&
-        owner.status === "running" &&
-        owner.parentRunId !== controlledParentRunId &&
-        !owner.coordinatorStartedAt &&
+        held.purpose === "mail_import" &&
+        held.trigger === "discovery" &&
+        held.status === "running" &&
+        held.parentRunId !== controlledParentRunId &&
+        !held.coordinatorStartedAt &&
         message?.status === "researching";
       if (transferable) {
         // A dispatch accepted before the mailbox pause may not have written
         // coordinatorStartedAt yet. Its live Job must finish before transfer.
-        if (await hasLiveRunPassClaim(tx, owner.id))
+        if (await hasLiveRunPassClaim(tx, held.id))
           throw new WorkDeferredError(
             "Waiting for the queued Mail import's dispatch to finish before transferring its selected sources",
             new Date(Date.now() + 15_000),
             "provider_capacity",
           );
-        transfers.set(owner.id, [...(transfers.get(owner.id) ?? []), source]);
-      } else owners.set(owner.id, owner);
+        transfers.set(held.id, [...(transfers.get(held.id) ?? []), source]);
+      } else owners.set(held.id, held);
     } else if (!(bounded && message && importAttemptsExhausted(message)))
       fresh.push(source);
   }

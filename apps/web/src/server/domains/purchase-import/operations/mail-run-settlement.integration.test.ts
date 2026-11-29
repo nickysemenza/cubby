@@ -9,19 +9,26 @@ import type { ActorContext } from "@cubby/schemas/context";
 import type { LedgerPartyId, RunId } from "@cubby/schemas/identifiers";
 import { mailResearchRunInput } from "@cubby/schemas/run-fields";
 import { sha256Hex } from "@cubby/shared/sha256";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it, vi } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
-import { email as emailTable, run } from "~/server/db/schema";
+import {
+  email as emailTable,
+  purchase,
+  run,
+  runOperation,
+} from "~/server/db/schema";
 import type { RetainedMail } from "~/server/domains/mail/repo/retained-mail";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { publishRunFinding } from "~/server/domains/run/repo/run-finding";
 import { runFinding } from "~/server/testing/run-finding.fixtures";
 
+import * as intent from "../repo/email-review-intent";
 import { resolveRunFinding } from "../repo/findings";
+import * as settlement from "../repo/mail-run-settlement";
 import { settleReviewedMailRun } from "../repo/mail-run-settlement";
 import * as extraction from "./agents/extract";
 import { claimMailImportWork } from "./mail-import-claim";
@@ -242,7 +249,7 @@ describe("Mail import settlement", () => {
     >,
     openFinding = false,
   ) {
-    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor);
     const roster: RetainedMail[] = [];
     for (const messageId of Object.keys(statuses))
       roster.push(await retain(party.id, messageId));
@@ -319,7 +326,14 @@ describe("Mail import settlement", () => {
       .select({ kind: runFinding.kind, summary: runFinding.summary })
       .from(runFinding)
       .where(eq(runFinding.runId, runId));
-    return { outcome, findings, status: await runStatusOf(runId), runId };
+    return {
+      outcome,
+      findings,
+      status: await runStatusOf(runId),
+      runId,
+      vendor,
+      roster,
+    };
   }
 
   async function runStatusOf(runId: RunId) {
@@ -329,6 +343,263 @@ describe("Mail import settlement", () => {
       .where(eq(run.id, runId));
     return stored?.status;
   }
+
+  /** A member's own import of an Email its ended Mail import held. */
+  async function takeOver(
+    settled: Awaited<ReturnType<typeof settledRun>>,
+    messageId = "synthetic-left-unresolved",
+  ) {
+    const mail = settled.roster.find(
+      (source) => source.messageId === messageId,
+    )!;
+    const preparation = await prepareMemberImport(ctx.db, ctx.actor, {
+      key: "synthetic-takeover",
+      orders: [
+        {
+          stableOrderId: "synthetic-takeover",
+          vendorId: settled.vendor.shortcode,
+          source: mailSource(mail),
+          extraction: {
+            status: "ready",
+            candidate: {
+              orderId: "SYNTHETIC-TAKEOVER",
+              merchant: settled.vendor.name,
+              orderedAt: "2026-09-20T12:00:00.000Z",
+              currency: "USD",
+              printedGrandTotal: 12,
+              lines: [
+                {
+                  title: "Synthetic garden tool",
+                  amount: 12,
+                  lineKind: "principal",
+                },
+              ],
+              payments: [],
+              allShipmentsDelivered: false,
+            },
+          },
+        },
+      ],
+    });
+    const source = async () =>
+      (
+        await getDb(ctx.db)
+          .select({ runId: emailTable.runId, status: emailTable.status })
+          .from(emailTable)
+          .where(eq(emailTable.orderMailId, mail.id))
+      )[0];
+    const transfers = () =>
+      getDb(ctx.db)
+        .select({ runId: runOperation.runId, result: runOperation.result })
+        .from(runOperation)
+        .where(eq(runOperation.kind, "mail_source_transfer"));
+    const openFindings = async () =>
+      (
+        await getDb(ctx.db)
+          .select({ kind: runFinding.kind, status: runFinding.status })
+          .from(runFinding)
+          .where(eq(runFinding.runId, settled.runId))
+      )
+        .filter((finding) => finding.status === "open")
+        .map((finding) => finding.kind)
+        .sort();
+    return { mail, preparation, source, transfers, openFindings };
+  }
+
+  // The ended Run left the Email unresolved; the member's own import settles
+  // it. Only a successful commit moves it, and the old Run completes only once
+  // nothing else keeps it in review.
+  it.each([
+    {
+      name: "a genuine finding keeps the old Run in review",
+      sibling: "completed",
+      dismissGenuine: false,
+      status: "needs_review",
+      open: ["product_unresolved"],
+    },
+    {
+      name: "a stale derived summary alone completes the old Run",
+      sibling: "completed",
+      dismissGenuine: true,
+      status: "completed",
+      open: [],
+    },
+    {
+      name: "a sibling still researching keeps the old Run in review",
+      sibling: "researching",
+      dismissGenuine: true,
+      status: "needs_review",
+      open: ["other"],
+    },
+  ] as const)(
+    "moves an Email its ended Run left unresolved to the member's import: $name",
+    async ({ sibling, dismissGenuine, status, open }) => {
+      const settled = await settledRun(
+        {
+          "synthetic-left-unresolved": "unsettled",
+          "synthetic-sibling": sibling,
+        },
+        true,
+      );
+      expect(settled.status).toBe("needs_review");
+      if (dismissGenuine) {
+        const [genuine] = (
+          await getDb(ctx.db)
+            .select({ id: runFinding.id, kind: runFinding.kind })
+            .from(runFinding)
+            .where(eq(runFinding.runId, settled.runId))
+        ).filter((finding) => finding.kind === "product_unresolved");
+        await resolveRunFinding(
+          ctx.db,
+          { id: genuine!.id, action: "dismiss" },
+          ctx.actor,
+        );
+      }
+      const { mail, preparation, source, transfers, openFindings } =
+        await takeOver(settled);
+      // Prepare observes and moves nothing.
+      expect(await source()).toEqual({
+        runId: settled.runId,
+        status: "unsettled",
+      });
+      expect(await transfers()).toEqual([]);
+
+      const committed = await preparation.commit();
+      expect(committed.items[0]?.purchaseId).toBeTruthy();
+      expect(await source()).toEqual({ runId: null, status: "completed" });
+      const [importRun] = await getDb(ctx.db)
+        .select({ id: run.id })
+        .from(run)
+        .where(eq(run.shortcode, preparation.prepared.runId));
+      expect(await transfers()).toEqual([
+        {
+          runId: settled.runId,
+          result: {
+            toRunId: importRun!.id,
+            sources: [{ orderMailId: mail.id, checksum: mail.rawChecksum }],
+          },
+        },
+      ]);
+      expect(await runStatusOf(settled.runId)).toBe(status);
+      expect(await openFindings()).toEqual(open);
+      expect(await preparation.commit()).toEqual(committed);
+      expect(await transfers()).toHaveLength(1);
+      if (open[0] !== "product_unresolved") return;
+      // The derived summary went with the moved Email, so the genuine
+      // finding's later dismissal completes the old Run.
+      const [genuine] = await getDb(ctx.db)
+        .select({ id: runFinding.id })
+        .from(runFinding)
+        .where(eq(runFinding.kind, "product_unresolved"));
+      await resolveRunFinding(
+        ctx.db,
+        { id: genuine!.id, action: "dismiss" },
+        ctx.actor,
+      );
+      await settleReviewedMailRun(ctx.db, genuine!.id, ctx.actor.userId);
+      expect(await runStatusOf(settled.runId)).toBe("completed");
+    },
+  );
+
+  // A finished Mail import already settled this unchanged Email: the member's
+  // own import links its target and leaves the Email with that Run.
+  it("imports an unchanged Email a completed Mail import settled without moving it", async () => {
+    const settled = await settledRun({ "synthetic-settled": "completed" });
+    expect(settled.status).toBe("completed");
+    const { preparation, source, transfers } = await takeOver(
+      settled,
+      "synthetic-settled",
+    );
+    expect((await preparation.commit()).items[0]?.purchaseId).toBeTruthy();
+    expect(await source()).toEqual({
+      runId: settled.runId,
+      status: "completed",
+    });
+    expect(await transfers()).toEqual([]);
+    expect(await runStatusOf(settled.runId)).toBe("completed");
+  });
+
+  it("rolls the takeover back when the commit fails after releasing the old Run", async () => {
+    const settled = await settledRun(
+      {
+        "synthetic-left-unresolved": "unsettled",
+        "synthetic-sibling": "completed",
+      },
+      true,
+    );
+    const { preparation, source, transfers } = await takeOver(settled);
+    const failure = vi
+      .spyOn(settlement, "settleMailRunInReview")
+      .mockRejectedValueOnce(new Error("Synthetic failure after release"));
+    await expect(preparation.commit()).rejects.toThrow(
+      "Synthetic failure after release",
+    );
+    failure.mockRestore();
+    expect(await source()).toEqual({
+      runId: settled.runId,
+      status: "unsettled",
+    });
+    expect(await transfers()).toEqual([]);
+    expect(
+      await getDb(ctx.db).select({ id: purchase.id }).from(purchase),
+    ).toEqual([]);
+    expect(await runStatusOf(settled.runId)).toBe("needs_review");
+  });
+
+  // Commit compares the holder with what prepare stored. A preparation
+  // recorded without that observation never takes an Email over.
+  it("refuses a takeover its preparation did not observe", async () => {
+    const settled = await settledRun(
+      {
+        "synthetic-left-unresolved": "unsettled",
+        "synthetic-sibling": "completed",
+      },
+      true,
+    );
+    const { preparation, source, transfers } = await takeOver(settled);
+    await getDb(ctx.db)
+      .update(runOperation)
+      .set({ result: sql`${runOperation.result} - 'sourceOwnerObservations'` })
+      .where(eq(runOperation.operationId, "prepare:synthetic-takeover"));
+    await expect(preparation.commit()).rejects.toMatchObject({
+      code: "CONFLICT",
+      reason: "MAIL_EVIDENCE_STALE",
+      message: expect.stringContaining("prepare it again"),
+    });
+    expect(await source()).toEqual({
+      runId: settled.runId,
+      status: "unsettled",
+    });
+    expect(await transfers()).toEqual([]);
+  });
+
+  // A member decision on the Email outranks the takeover.
+  it("leaves a protected Email with its ended Run", async () => {
+    const settled = await settledRun(
+      {
+        "synthetic-left-unresolved": "unsettled",
+        "synthetic-sibling": "completed",
+      },
+      true,
+    );
+    const [held] = await getDb(ctx.db)
+      .select({ id: emailTable.id })
+      .from(emailTable)
+      .where(eq(emailTable.messageId, "synthetic-left-unresolved"));
+    const protect = vi
+      .spyOn(intent, "readEmailProtectingIntent")
+      .mockResolvedValue({
+        status: "captured",
+        emailId: held!.id,
+        feedbackIds: ["00000000-0000-4000-8000-0000000000f1"],
+      });
+    await expect(takeOver(settled)).rejects.toMatchObject({
+      code: "CONFLICT",
+      reason: "MAIL_SOURCE_ADMISSION_REFUSED",
+      message: expect.stringContaining("member decision"),
+    });
+    protect.mockRestore();
+  });
 
   it("completes a Run whose admitted Email is all imported, linked or excluded", async () => {
     const settled = await settledRun({
@@ -356,20 +627,25 @@ describe("Mail import settlement", () => {
           summary: expect.stringMatching(/product_unresolved/u),
         }),
       );
-      const open = await getDb(ctx.db)
+      // The derived summary only restates the genuine finding: resolving
+      // that finding completes the Run and closes the summary.
+      const [genuine] = await getDb(ctx.db)
         .select({ id: runFinding.id })
         .from(runFinding)
-        .where(eq(runFinding.runId, settled.runId));
-      const statuses = [];
-      for (const { id } of open) {
-        await resolveRunFinding(ctx.db, { id, action: "dismiss" }, ctx.actor);
-        await settleReviewedMailRun(ctx.db, id, ctx.actor.userId);
-        statuses.push(await runStatusOf(settled.runId));
-      }
-      expect(statuses).toEqual([
-        ...open.slice(1).map(() => "needs_review"),
-        "completed",
-      ]);
+        .where(eq(runFinding.kind, "product_unresolved"));
+      await resolveRunFinding(
+        ctx.db,
+        { id: genuine!.id, action: "dismiss" },
+        ctx.actor,
+      );
+      await settleReviewedMailRun(ctx.db, genuine!.id, ctx.actor.userId);
+      expect(await runStatusOf(settled.runId)).toBe("completed");
+      expect(
+        await getDb(ctx.db)
+          .select({ kind: runFinding.kind, status: runFinding.status })
+          .from(runFinding)
+          .where(eq(runFinding.kind, "unresolved_targets")),
+      ).not.toContainEqual({ kind: "unresolved_targets", status: "open" });
     },
   );
 

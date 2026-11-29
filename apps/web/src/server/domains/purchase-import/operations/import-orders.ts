@@ -6,6 +6,7 @@ import {
   type ProductId,
   type RunId,
   type VendorId,
+  emailId,
   runEntityId,
 } from "@cubby/schemas/identifiers";
 import { decisionChannel } from "@cubby/schemas/kernel/stage";
@@ -86,8 +87,17 @@ import {
   retainedMailSource,
   readUnchangedMailSource,
 } from "~/server/domains/purchase-import/repo/import-scope";
+import {
+  fenceStandaloneMailSources,
+  type StandaloneMailSourceFence,
+} from "~/server/domains/purchase-import/repo/mail-import-run";
 import { emitEmailRunAssignment } from "~/server/domains/purchase-import/repo/mail-run-kernel";
-import { releaseUnsettledMailRunSources } from "~/server/domains/purchase-import/repo/mail-run-membership";
+import {
+  MAIL_SOURCE_TRANSFER_OPERATION,
+  mailSourceTransferReceipt,
+  releaseUnsettledMailRunSources,
+} from "~/server/domains/purchase-import/repo/mail-run-membership";
+import { settleMailRunInReview } from "~/server/domains/purchase-import/repo/mail-run-settlement";
 import {
   MODEL_STYLE_MATCH_REASON,
   modelStyleTokens,
@@ -100,8 +110,14 @@ import {
 import { sourceOrderKey } from "~/server/domains/purchase-import/repo/source-order-key";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { executeAtomicOperation } from "~/server/domains/run/repo/operation";
-import { assertRunCapability } from "~/server/domains/run/repo/purpose-policy";
-import { readOperation } from "~/server/domains/run/repo/run-operation";
+import {
+  assertRunCapability,
+  runPurposePolicy,
+} from "~/server/domains/run/repo/purpose-policy";
+import {
+  insertOperation,
+  readOperation,
+} from "~/server/domains/run/repo/run-operation";
 import { createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -640,6 +656,47 @@ async function assertLiveImportScope(
     throw new Error("Purchase import run scope changed during preparation");
 }
 
+/**
+ * What a member's own import saw holding each retained Email it prepared: one
+ * entry per parent Email, kept only in the prepare operation's stored result
+ * for commit to compare against. Prepare, its replay and the operation status
+ * return the public result without it.
+ */
+const sourceOwnerObservation = z.object({
+  parentOrderMailId: z.uuid(),
+  checksum: z.string(),
+  holder: z
+    .object({
+      runId: runEntityId,
+      ownerStatus: z.string(),
+      sourceStatus: z.string(),
+    })
+    .nullable(),
+});
+const SOURCE_OWNER_OBSERVATIONS = "sourceOwnerObservations";
+const recordedPreparation = preparePurchaseImportOut.extend({
+  [SOURCE_OWNER_OBSERVATIONS]: z.array(sourceOwnerObservation).optional(),
+});
+
+/**
+ * Fence the retained Emails of a member's own import. A Mail import Run
+ * instead imports only the Emails it admitted.
+ */
+async function fenceOwnMailSources(
+  db: Database,
+  scope: ImportScope,
+  actor: ActorContext,
+  mails: Iterable<RetainedMailSource | null | undefined>,
+) {
+  if (runPurposePolicy(scope.purpose).mailSources !== "owner") return [];
+  return fenceStandaloneMailSources(db, {
+    importRunId: scope.runId,
+    ledgerPartyId: scope.ledgerPartyId,
+    actorUserId: actor.userId,
+    mails: [...mails].flatMap((mail) => (mail ? [mail] : [])),
+  });
+}
+
 export async function preparePurchaseImport(
   db: Database,
   rawInput: PreparePurchaseImportInput,
@@ -777,6 +834,12 @@ async function prepareInRun(
           transactionDb,
           scope,
           input.orders,
+        );
+        const sourceOwners = await fenceOwnMailSources(
+          transactionDb,
+          scope,
+          actor,
+          retainedMail.values(),
         );
         await ledger.start(database);
 
@@ -993,7 +1056,17 @@ async function prepareInRun(
           status: "running",
           orders: outputOrders,
         });
-        await ledger.complete(database, result);
+        await ledger.complete(
+          database,
+          recordedPreparation.parse({
+            ...result,
+            [SOURCE_OWNER_OBSERVATIONS]: sourceOwners.map((fence) => ({
+              parentOrderMailId: fence.orderMailId,
+              checksum: fence.checksum,
+              holder: fence.holder,
+            })),
+          }),
+        );
         return result;
       });
     },
@@ -1053,6 +1126,71 @@ async function priorPreparation(
         ", ",
       )} (${operation?.state ?? "unrecorded"}) with different orders. Commit that preparation by its prepareOperationId, or prepare changed evidence under new itemOperationIds.`,
   );
+}
+
+/**
+ * Move each Email this commit imported off the ended Run that left it
+ * unresolved, with a checksum-scoped transfer receipt on that Run naming this
+ * import. Returns the Runs released. The commit's transaction holds each Run
+ * and Email lock, and a later failure rolls the release back with it.
+ */
+async function releaseTakenOverMailSources(
+  db: Database,
+  importRunId: RunId,
+  commitOperationId: string,
+  sources: readonly (StandaloneMailSourceFence & {
+    holder: NonNullable<StandaloneMailSourceFence["holder"]>;
+  })[],
+) {
+  const byRun = new Map<RunId, typeof sources>();
+  for (const source of sources)
+    byRun.set(source.holder.runId, [
+      ...(byRun.get(source.holder.runId) ?? []),
+      source,
+    ]);
+  await withTransaction(db, async (tx) => {
+    for (const [holderRunId, held] of byRun) {
+      for (const source of held) {
+        const cleared = await tx
+          .update(emailTable)
+          .set({ runId: null })
+          .where(
+            and(
+              eq(emailTable.id, emailId.parse(source.emailId)),
+              eq(emailTable.runId, holderRunId),
+              eq(emailTable.checksum, source.checksum),
+              eq(emailTable.status, source.holder.sourceStatus),
+            ),
+          )
+          .returning({ id: emailTable.id });
+        if (cleared.length !== 1)
+          throw createAppError(
+            "MAIL_EVIDENCE_STALE",
+            "Email ownership changed while importing; read it again and retry.",
+          );
+      }
+      await emitEmailRunAssignment(
+        tx,
+        held.map((source) => source.emailId),
+      );
+      const receipt = mailSourceTransferReceipt.parse({
+        toRunId: importRunId,
+        sources: held.map((source) => ({
+          orderMailId: source.orderMailId,
+          checksum: source.checksum,
+        })),
+      });
+      await insertOperation(tx, {
+        runId: holderRunId,
+        operationId: `standalone-transfer:${importRunId}:${commitOperationId}`,
+        kind: MAIL_SOURCE_TRANSFER_OPERATION,
+        inputFingerprint: await sha256Hex(JSON.stringify(receipt)),
+        state: "completed",
+        result: receipt,
+      });
+    }
+  });
+  return [...byRun.keys()];
 }
 
 const log = createLogger("purchase-import");
@@ -1219,6 +1357,64 @@ export async function commitPurchaseImport(
         const publicPreparation = preparePurchaseImportOut.parse(
           recorded.result,
         );
+        const observedOwners = recordedPreparation.parse(recorded.result)[
+          SOURCE_OWNER_OBSERVATIONS
+        ];
+        /** Emails this commit takes over from the ended Run that held them. */
+        const takeovers = new Map<
+          string,
+          StandaloneMailSourceFence & {
+            holder: NonNullable<StandaloneMailSourceFence["holder"]>;
+          }
+        >();
+        /**
+         * Every retained Email is fenced again under this transaction's locks
+         * and must still read as prepare observed it. A preparation recorded
+         * without observations commits only an Email no Run holds.
+         */
+        async function fencePreparedMailSources() {
+          for (const { order } of stored)
+            mailSources.set(
+              order.id,
+              await retainedMailSource(
+                database,
+                scope,
+                {
+                  kind: importSourceKind.parse(order.sourceKind),
+                  externalKey: order.sourceExternalKey,
+                  checksum: order.sourceChecksum,
+                },
+                order.evidenceChecksum,
+              ),
+            );
+          for (const fence of await fenceOwnMailSources(
+            database,
+            scope,
+            actor,
+            mailSources.values(),
+          )) {
+            const observed = observedOwners?.find(
+              (row) => row.parentOrderMailId === fence.orderMailId,
+            );
+            const unchanged = observed
+              ? observed.checksum === fence.checksum &&
+                (observed.holder?.runId ?? null) ===
+                  (fence.holder?.runId ?? null) &&
+                observed.holder?.ownerStatus === fence.holder?.ownerStatus &&
+                observed.holder?.sourceStatus === fence.holder?.sourceStatus
+              : fence.holder === null;
+            if (!unchanged)
+              throw createAppError(
+                "MAIL_EVIDENCE_STALE",
+                "Email ownership changed since this import was prepared; prepare it again under a new operation id and new itemOperationIds.",
+              );
+            if (fence.holder)
+              takeovers.set(fence.orderMailId, {
+                ...fence,
+                holder: fence.holder,
+              });
+          }
+        }
         const stored = await loadPreparation(
           database,
           scope.runId,
@@ -1258,13 +1454,7 @@ export async function commitPurchaseImport(
               externalKey: order.sourceExternalKey,
               checksum: order.sourceChecksum,
             };
-            const mail = await retainedMailSource(
-              database,
-              scope,
-              source,
-              order.evidenceChecksum,
-            );
-            mailSources.set(order.id, mail);
+            const mail = mailSources.get(order.id) ?? null;
             const extraction = importExtractionOutcome.parse(order.extraction);
             if (!extraction.candidate)
               throw new Error(
@@ -1408,6 +1598,7 @@ export async function commitPurchaseImport(
             });
           }
         }
+        await fencePreparedMailSources();
         await loadPreparedEvidence();
         const resolutionIds = new Set(
           input.resolutions.map((row) =>
@@ -2113,6 +2304,21 @@ export async function commitPurchaseImport(
         >();
         const thumbnailWork: Parameters<typeof attachOrderLineThumbnails>[1][] =
           [];
+        // An Email completes, and a takeover moves it, only once every order
+        // prepared from it reached a Purchase; a conflicting sibling keeps
+        // the whole Email where it is.
+        const reached = (order: (typeof stored)[number]["order"]) => {
+          const item = items.find(
+            (item) => item.stableOrderId === order.stableOrderId,
+          );
+          return Boolean(item?.purchaseId) && item?.outcome !== "conflict";
+        };
+        const incompleteMail = new Set(
+          stored.flatMap(({ order }) => {
+            const mail = mailSources.get(order.id);
+            return mail && !reached(order) ? [mail.id] : [];
+          }),
+        );
         for (const { order } of stored) {
           const mail = mailSources.get(order.id);
           const item = items.find(
@@ -2129,6 +2335,13 @@ export async function commitPurchaseImport(
             event: extraction.candidate?.sourceEvent ?? "confirmation",
             purchaseId: saved.id,
           };
+          // Thumbnails still attach to the Purchase this order reached.
+          thumbnailWork.push({
+            purchaseId: saved.id,
+            mailContent: mail.content,
+            lines: extraction.candidate?.lines ?? [],
+          });
+          if (incompleteMail.has(mail.id)) continue;
           const current = importedMail.get(mail.id);
           if (current) current.purchases.push(target);
           else {
@@ -2143,14 +2356,21 @@ export async function commitPurchaseImport(
               attachmentDecisions,
             });
           }
-          thumbnailWork.push({
-            purchaseId: saved.id,
-            mailContent: mail.content,
-            lines: extraction.candidate?.lines ?? [],
-          });
         }
+        const released = await releaseTakenOverMailSources(
+          database,
+          scope.runId,
+          input._runExecution.operationId,
+          [...takeovers.values()].filter((fence) =>
+            importedMail.has(fence.orderMailId),
+          ),
+        );
         for (const emailImport of importedMail.values())
           await linkImportedMail(database, emailImport);
+        // After the link: the old Run's settlement reads the completed Email.
+        await withTransaction(database, async (tx) => {
+          for (const runId of released) await settleMailRunInReview(tx, runId);
+        });
         if (
           importedMail.size &&
           items.some(
@@ -2229,6 +2449,15 @@ export async function commitPurchaseImport(
       );
   return transactionResult.result;
 }
+/** A stored result without the server's own observations. */
+function publicOperationResult(result: unknown) {
+  if (!result || typeof result !== "object" || Array.isArray(result))
+    return result;
+  return Object.fromEntries(
+    Object.entries(result).filter(([key]) => key !== SOURCE_OWNER_OBSERVATIONS),
+  );
+}
+
 export async function purchaseImportOperationStatus(
   db: Database,
   rawInput: z.input<typeof importOperationStatusInput>,
@@ -2246,7 +2475,7 @@ export async function purchaseImportOperationStatus(
     operationId: input._runExecution.operationId,
     kind: operation.kind,
     state: operation.state,
-    result: operation.result,
+    result: publicOperationResult(operation.result),
     error: operation.error,
     startedAt: operation.startedAt.toISOString(),
     completedAt: operation.completedAt?.toISOString() ?? null,
