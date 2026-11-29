@@ -332,7 +332,7 @@ describe("background companion leases", () => {
     expect(pulled.command).toEqual(pulled.commands[0]);
   });
 
-  it("returns prepared commands and releases a later failed hand-off with backoff", async () => {
+  it("returns prepared commands and settles an unsupported device format", async () => {
     const ready = await job(IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION);
     const unsupported = await job(
       IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION,
@@ -341,9 +341,13 @@ describe("background companion leases", () => {
     const pulled = await batchPull(2);
     expect(pulled.commands.map((command) => command.jobId)).toEqual([ready]);
     expect(pulled.command).toEqual(pulled.commands[0]);
-    const [released] = await readImageExecutions(ctx.db, unsupported);
-    expect(released?.leaseToken).toBeNull();
-    expect(released!.availableAt.getTime()).toBeGreaterThan(Date.now());
+    const [settled] = await readImageExecutions(ctx.db, unsupported);
+    expect(settled).toMatchObject({ state: "completed", leaseToken: null });
+    const [skipped] = await getDb(ctx.db)
+      .select({ state: imageProcessingJob.state })
+      .from(imageProcessingJob)
+      .where(eq(imageProcessingJob.id, unsupported));
+    expect(skipped?.state).toBe("skipped");
     const attempts = await getDb(ctx.db).select().from(imageExecutionReceipts);
     expect(attempts).toHaveLength(1);
     expect(attempts[0]?.jobId).toBe(ready);

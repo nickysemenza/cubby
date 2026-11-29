@@ -7,6 +7,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import {
   imageProcessingHello,
+  imageProcessingSource,
   pullCompanionImageProcessingInput,
   imageProcessingTerminalResult,
   IMAGE_DESCRIPTION_PROMPT_REVISION,
@@ -32,6 +33,7 @@ import {
   finalizeCompanionImageLeases,
   lockDevicePulls,
   releaseImageProcessingLease,
+  retireObsoleteImageProcessingJobs,
   SERVER_FAILURE_RETRYABLE,
   retryImageProcessingNow,
   retryBackingOffDeviceWork,
@@ -611,6 +613,15 @@ export async function claimCompanionImageCommands(
         deviceBatch: claimBatch,
       });
       if (!claimed) break;
+      if (
+        !imageProcessingSource.shape.contentType.safeParse(
+          claimed.originalContentType,
+        ).success
+      ) {
+        await retireObsoleteImageProcessingJobs(tx, { jobId: claimed.id });
+        tries += 1;
+        continue;
+      }
       const release = (reason: string, delayMs?: number) =>
         releaseImageProcessingLease(tx, {
           jobId: claimed.id,
