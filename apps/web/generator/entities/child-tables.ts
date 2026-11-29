@@ -42,6 +42,10 @@ const validateExpressions = (
       );
   }
   for (const index of table.indexes) {
+    if (index.fastupdate !== undefined && index.using !== "gin")
+      throw new EntityDeclarationError(
+        `${table.name}.${index.name} fastupdate requires a GIN index.`,
+      );
     for (const part of index.on) {
       if ("column" in part) column(part.column);
       else validateSql(part.sql);

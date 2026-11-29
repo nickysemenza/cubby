@@ -101,6 +101,7 @@ export const shipmentChildren = [
         // this text while holding the shipment-evidence-intake lock.
         name: "ShipmentSourceCapture_text_gin_idx",
         using: "gin",
+        fastupdate: false,
         on: [
           {
             sql: "(upper(regexp_replace(coalesce({originalContent}->>'bodyText', '') || ' ' || coalesce({originalContent}->>'bodyHtml', '') || ' ' || coalesce({source}->>'content', '') || ' ' || coalesce({source}->>'url', ''), '[[:space:]]', '', 'g'))) gin_trgm_ops",
