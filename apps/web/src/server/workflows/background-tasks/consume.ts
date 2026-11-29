@@ -70,16 +70,20 @@ export async function handleBackgroundQueueBatch(
         await startWindowPasses(db, window);
       }
     }
-    await clearDeliveredWakes(
-      db,
-      bodies.flatMap((body) => (body?.at && !body.routine ? [body.at] : [])),
+    const recoveryBatches = bodies.flatMap((body) =>
+      body?.recoveryBatch ? [body.recoveryBatch] : [],
     );
+    const replayed = recoveryBatches.flatMap((batch) => batch.wakes);
+    await clearDeliveredWakes(db, [
+      ...bodies.flatMap((body) => (body?.at && !body.routine ? [body.at] : [])),
+      ...replayed.flatMap((wake) => (wake.at ? [wake.at] : [])),
+    ]);
     await clearDeliveredWakes(
       db,
       bodies.flatMap((body) => (body?.at && body.routine ? [body.at] : [])),
       { routine: true },
     );
-    if (bodies.some((body) => body?.ring))
+    if (bodies.some((body) => body?.ring) || replayed.some((wake) => wake.ring))
       await (
         await import("~/server/domains/image-processing/repo/image-processing-ring")
       ).ringDueDeviceWork(db);
@@ -141,12 +145,18 @@ export async function handleBackgroundQueueBatch(
     const recovery = bodies.flatMap((body) =>
       body?.recovery ? [body.recovery] : [],
     );
-    if (recovery.length)
-      await (
-        await import("./wake-recovery")
-      )
-        .ackWakeRecovery(recovery)
-        .catch((error: unknown) => ports.captureException(error));
+    if (recovery.length || recoveryBatches.length) {
+      const { ackWakeRecovery } = await import("./wake-recovery");
+      await Promise.all([
+        ackWakeRecovery(recovery),
+        ...recoveryBatches.map(({ id, wakes }) =>
+          ackWakeRecovery(
+            wakes.map((wake) => wake.token),
+            id,
+          ),
+        ),
+      ]).catch((error: unknown) => ports.captureException(error));
+    }
     for (const message of batch.messages) message.ack();
     if (result.ran) await ports.afterSuccess?.();
   } catch (error) {

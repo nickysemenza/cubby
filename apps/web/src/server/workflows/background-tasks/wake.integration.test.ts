@@ -72,7 +72,10 @@ describe("single pending future wake", () => {
     const permit = sent.at(-1);
     if (!permit?.recovery)
       throw new Error("Urgent permit lost its recovery token");
-    expect(permit.at).toBe(at.toISOString());
+    expect(permit).toMatchObject({
+      at: at.toISOString(),
+      recoveryOriginal: true,
+    });
     expect(retained.get(permit.recovery)?.at).toBe(at.toISOString());
     const acknowledged = vi.fn();
     const retry = vi.fn();
@@ -91,6 +94,47 @@ describe("single pending future wake", () => {
     expect(ack).toHaveBeenCalledExactlyOnceWith([permit.recovery]);
     expect(retained.has(permit.recovery)).toBe(false);
     expect(acknowledged).toHaveBeenCalledTimes(1);
+    expect(retry).not.toHaveBeenCalled();
+
+    const staleAt = new Date(at.getTime() - 1_000).toISOString();
+    const replayId = crypto.randomUUID();
+    const delayedToken = crypto.randomUUID();
+    const ringToken = crypto.randomUUID();
+    await offerWake(ctx.db, at, "synthetic.urgent-replay");
+    await handleBackgroundQueueBatch(
+      ctx.db,
+      {
+        queue: "cubby-background",
+        messages: [
+          {
+            body: {
+              version: BACKGROUND_TASK_MESSAGE_VERSION,
+              queueType: "background",
+              recoveryBatch: {
+                id: replayId,
+                wakes: [
+                  { token: crypto.randomUUID(), at: staleAt },
+                  { token: delayedToken, at: at.toISOString() },
+                  { token: ringToken, ring: true },
+                ],
+              },
+            },
+            ack: acknowledged,
+            retry,
+          },
+        ],
+      },
+      {
+        captureException: (error) => {
+          throw error;
+        },
+      },
+    );
+    expect(ack).toHaveBeenLastCalledWith(
+      expect.arrayContaining([delayedToken, ringToken]),
+      replayId,
+    );
+    expect(acknowledged).toHaveBeenCalledTimes(2);
     expect(retry).not.toHaveBeenCalled();
   });
 
@@ -285,7 +329,16 @@ describe("routine permits", () => {
   });
 
   it("acknowledges a routine-only batch outside a window without opening the database", async () => {
+    const checkLegacy = vi.fn(async () => true);
+    const checkReplay = vi.fn(async () => []);
     const env = fromPartial<Env>({
+      DB_FRESHNESS: {
+        getByName: () =>
+          fromPartial({
+            deferLegacyWakeRecovery: checkLegacy,
+            claimWakeRecoveryBatch: checkReplay,
+          }),
+      },
       HYPERDRIVE_BACKGROUND: {
         connectionString: "postgres://synthetic:synthetic@127.0.0.1:1/none",
       },
@@ -297,14 +350,36 @@ describe("routine permits", () => {
     await handleQueueInvocation(stale.batch, env, waitUntil);
     expect(stale.outcomes).toEqual(["ack", "ack"]);
 
-    // A legacy or untagged permit in the batch reaches the kernel, which
+    const token = crypto.randomUUID();
+    const immediate = {
+      version: BACKGROUND_TASK_MESSAGE_VERSION,
+      queueType: "background",
+    };
+    const staleRecovery = delivery([
+      routinePermit,
+      { ...immediate, recovery: token },
+      {
+        ...immediate,
+        recoveryBatch: {
+          id: crypto.randomUUID(),
+          wakes: [{ token, ring: true }],
+        },
+      },
+    ]);
+    await handleQueueInvocation(staleRecovery.batch, env, waitUntil);
+    expect(staleRecovery.outcomes).toEqual(["ack", "ack", "ack"]);
+    expect(checkLegacy).toHaveBeenCalledExactlyOnceWith(token);
+    expect(checkReplay).toHaveBeenCalledTimes(1);
+
+    // An original permit in the batch reaches the kernel, which
     // here cannot connect, so the batch is retried rather than dropped.
     const mixed = delivery([
       routinePermit,
-      { version: BACKGROUND_TASK_MESSAGE_VERSION, queueType: "background" },
+      { ...immediate, recovery: token, recoveryOriginal: true },
     ]);
     await handleQueueInvocation(mixed.batch, env, waitUntil);
     expect(mixed.outcomes).toEqual(["retry", "retry"]);
+    expect(checkLegacy).toHaveBeenCalledTimes(1);
   });
 
   it("offers routine work in the admitting window through the routine slot", async () => {

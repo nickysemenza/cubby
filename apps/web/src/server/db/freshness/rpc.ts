@@ -28,6 +28,12 @@ export interface DatabaseFreshnessRpc {
     at: string | null;
     ring?: true;
   }): Promise<void>;
-  ackWakeRecovery(tokens: readonly string[]): Promise<void>;
+  /** True when an existing replay owns the legacy message or its token is settled. */
+  deferLegacyWakeRecovery(token: string): Promise<boolean>;
+  claimWakeRecoveryBatch(
+    id: string,
+    tokens: readonly string[],
+  ): Promise<string[]>;
+  ackWakeRecovery(tokens: readonly string[], batchId?: string): Promise<void>;
   fetch(request: Request): Promise<Response>;
 }

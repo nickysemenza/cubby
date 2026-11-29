@@ -216,9 +216,16 @@ Both preserve an unknown execution outcome: transport failure or a thrown
 callee does not establish that no work committed, so neither resends inline.
 Local dev and the workerd harness have no binding and run events in place.
 
-Every background invocation — one queue permit, one telemetry batch, the hourly
-cron tick, or one Durable Object request — holds exactly one shared two-socket
-pool on `HYPERDRIVE_BACKGROUND` (`withInvocationDb`); both database roles
+Urgent wake recovery replays up to 50 pending tokens in one queue permit.
+Before opening Postgres, the consumer admits that replay round once, drops
+settled copies, and hands older queued replays back to the durable recovery
+alarm. A successful drain acknowledges only the tokens in its replay round.
+Original permits carry their own intent and can still drain when the recovery
+owner is unavailable. Recovery preserves pending deadline markers and rings
+device work once per delivered group.
+
+Every background invocation that accesses Postgres holds exactly one shared
+two-socket pool on `HYPERDRIVE_BACKGROUND` (`withInvocationDb`); both database roles
 resolve to it, and it closes when the invocation finishes. Code called inline
 from an invocation that already holds a scope (a purchase dispatch delivering
 to its coordinator's services, for example) reuses that pool instead of opening
