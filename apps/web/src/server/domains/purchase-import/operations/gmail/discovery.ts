@@ -45,6 +45,7 @@ import {
   mailDiscoveryAdmission,
   findQueuedAutomaticMailboxDiscovery,
 } from "~/server/domains/purchase-import/repo/gmail/discovery-admission";
+import { releaseMailDiscoveryAdmission } from "~/server/domains/purchase-import/repo/gmail/mail-admission-release";
 import {
   listGmailSyncTargets,
   type GmailSyncTarget,
@@ -69,7 +70,6 @@ import {
   claimWorkflowRun,
   launchWorkflowRun,
   mailDiscoveryBackpressure,
-  releaseMailDiscoveryAdmission,
   runFailureText,
 } from "~/server/workflows/runs/lifecycle";
 import { startRunPass } from "~/server/workflows/runs/run-pass";

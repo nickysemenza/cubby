@@ -1,13 +1,26 @@
 import { aiRefreshProgress } from "@cubby/schemas/ai-evaluation";
 import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
+import {
+  mailboxDiscoveryInput,
+  mailboxDiscoveryProgress,
+  mailboxCoverage,
+  MAIL_DISCOVERY_ADMISSION_WAIT,
+} from "@cubby/schemas/mailbox-research";
+import { RUN_ASK_OUTCOME_WAIT } from "@cubby/schemas/run-fields";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
+import { AiBudgetExhaustedError } from "~/server/ai/budget";
+import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers";
-import { run, runStep } from "~/server/db/schema";
+import { kernelPass, run, runStep } from "~/server/db/schema";
+import { mailAdmissionReleasePass } from "~/server/domains/purchase-import/repo/gmail/mail-admission-release";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
+import { pauseForFunding } from "~/server/domains/run/repo/execution-context";
 import { readRunPass } from "~/server/domains/run/repo/run-execution";
+import { createKernel, defineModule, startPass } from "~/server/kernel/api";
+import { runOnePass } from "~/server/kernel/pass";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
 
 import { controlWorkflowRun } from "./control";
@@ -16,8 +29,10 @@ import {
   recordRunProgress,
   resumeClaimedWorkflowRun,
   claimWorkflowRun,
+  announceMailDiscoveryVacancy,
 } from "./lifecycle";
 import { runPassFixture } from "./pass.fixtures";
+import { runExecutePass } from "./run-pass";
 
 describe("Run Pass admission", () => {
   const ctx = withTestDb();
@@ -34,6 +49,15 @@ describe("Run Pass admission", () => {
       purpose: "maintenance",
       automatic: true,
     });
+    await announceMailDiscoveryVacancy(ctx.db, id);
+    expect(
+      (
+        await getDb(ctx.db)
+          .select()
+          .from(kernelPass)
+          .where(eq(kernelPass.key, id))
+      ).some((row) => row.name === mailAdmissionReleasePass.name),
+    ).toBe(false);
     const execution = await readRunPass(ctx.db, id);
     if (!execution) throw new Error("Synthetic Run execution missing");
     const progress = aiRefreshProgress.parse({ selected: 7, completed: 2 });
@@ -96,6 +120,308 @@ describe("Run Pass admission", () => {
     expect(
       (await getDb(ctx.db).select().from(run).where(eq(run.id, id)))[0]?.status,
     ).toBe("failed");
+  });
+
+  it("backs off denied Mail admission without losing its cursor, priority or vacancy wake", async () => {
+    await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic admission member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const input = mailboxDiscoveryInput.parse({
+      mailboxId: "synthetic@example.test",
+      scopedQueries: [],
+    });
+    const coverage = mailboxCoverage.parse({
+      version: 1,
+      baselineHistoryId: "synthetic-history",
+      broad: { pageToken: null, completed: false },
+      scoped: [],
+      history: {
+        historyId: "synthetic-history",
+        pageToken: null,
+        targetHistoryId: null,
+      },
+    });
+    const progress = mailboxDiscoveryProgress.parse({
+      attempt: 1,
+      phase: "paused",
+      admissionClass: "recovery",
+      discoveryScope: { kind: "query", key: "synthetic-search" },
+      admissionRequestedAt: "2026-01-01T00:00:00.000Z",
+      page: {
+        messageIds: ["synthetic-message"],
+        events: [],
+        startCoverage: coverage,
+        nextCoverage: coverage,
+        scopedKey: "synthetic-search",
+      },
+    });
+    const blocker = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "mail_discovery",
+      trigger: "manual",
+      status: "running",
+      input,
+      progress,
+    });
+    const holder = await runPassFixture(ctx.db, blocker);
+    await holder.release();
+    const id = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "mail_discovery",
+      trigger: "manual",
+      status: "completed",
+      input,
+      progress,
+    });
+    await getDb(ctx.db)
+      .update(run)
+      .set({
+        status: "paused",
+        endedAt: null,
+        failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
+      })
+      .where(eq(run.id, id));
+    const claim = await runPassFixture(ctx.db, id);
+    const params = { runId: id, attempt: claim.generation };
+    const read = async () =>
+      (await getDb(ctx.db).select().from(run).where(eq(run.id, id)))[0]!;
+    const deny = async (reason: string) => {
+      await expect(
+        claim.owned(() =>
+          resumeClaimedWorkflowRun(ctx.db, params, "mail_admission"),
+        ),
+      ).rejects.toMatchObject({
+        constructor: WorkDeferredError,
+        reason: "provider_capacity",
+        until: expect.any(Date),
+      });
+      const row = await read();
+      const retained = mailboxDiscoveryProgress.parse(row.progress);
+      expect(retained).toMatchObject({
+        page: progress.page,
+        attempt: 1,
+        discoveryScope: progress.discoveryScope,
+        admissionRequestedAt: progress.admissionRequestedAt,
+        admissionRecovery: { reason },
+      });
+      expect(row.status).toBe("paused");
+    };
+    for (const [index, minutes] of [5, 15, 30, 60, 60].entries()) {
+      const at = Date.now();
+      let until: Date | undefined;
+      try {
+        await claim.owned(() =>
+          resumeClaimedWorkflowRun(ctx.db, params, "mail_admission"),
+        );
+      } catch (error) {
+        if (!(error instanceof WorkDeferredError)) throw error;
+        until = error.until;
+      }
+      expect(until?.getTime()).toBeGreaterThanOrEqual(at + minutes * 60_000);
+      expect(until?.getTime()).toBeLessThanOrEqual(
+        Date.now() + minutes * 60_000,
+      );
+      expect(
+        mailboxDiscoveryProgress.parse((await read()).progress),
+      ).toMatchObject({
+        page: progress.page,
+        attempt: 1,
+        admissionRequestedAt: progress.admissionRequestedAt,
+        admissionRecovery: {
+          reason: "scope_busy",
+          checks: Math.min(index + 1, 4),
+        },
+      });
+    }
+    await getDb(ctx.db)
+      .update(run)
+      .set({
+        status: "paused",
+        failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
+        progress: {
+          ...progress,
+          admissionRequestedAt: "2025-01-01T00:00:00.000Z",
+        },
+      })
+      .where(eq(run.id, blocker));
+    await deny("scope_busy");
+    await deny("scope_busy");
+    expect(
+      mailboxDiscoveryProgress.parse((await read()).progress).admissionRecovery
+        ?.checks,
+    ).toBe(1);
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "running", failureCode: null })
+      .where(eq(run.id, blocker));
+    await startPass(ctx.db, runExecutePass, {
+      key: id,
+      runId: id,
+      memberRequested: true,
+    });
+    await deny("scope_busy");
+    expect(
+      mailboxDiscoveryProgress.parse((await read()).progress).admissionRecovery
+        ?.checks,
+    ).toBe(1);
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "paused", failureCode: RUN_ASK_OUTCOME_WAIT })
+      .where(eq(run.id, blocker));
+    await deny("ask_outcome");
+    expect(
+      mailboxDiscoveryProgress.parse((await read()).progress).admissionRecovery
+        ?.checks,
+    ).toBe(1);
+    await claim.release();
+    await launchWorkflowRun(ctx.db, {
+      runId: id,
+      purpose: "mail_discovery",
+      memberRequested: true,
+    });
+    expect(
+      mailboxDiscoveryProgress.parse((await read()).progress).admissionRecovery,
+    ).toBeUndefined();
+    await getDb(ctx.db)
+      .update(kernelPass)
+      .set({ availableAt: new Date(Date.now() + 60 * 60_000) })
+      .where(eq(kernelPass.key, id));
+    const parked = await runPassFixture(ctx.db, id);
+    const beforeWake = (
+      await getDb(ctx.db)
+        .select()
+        .from(kernelPass)
+        .where(eq(kernelPass.key, id))
+    )[0]!;
+    await expect(
+      withTransactionDatabase(ctx.db, async (tx) => {
+        await getDb(tx)
+          .update(run)
+          .set({ status: "completed", endedAt: new Date() })
+          .where(eq(run.id, blocker));
+        await announceMailDiscoveryVacancy(tx, blocker);
+        throw new Error("Synthetic rejected release");
+      }),
+    ).rejects.toThrow("Synthetic rejected release");
+    expect(
+      (
+        await getDb(ctx.db)
+          .select()
+          .from(kernelPass)
+          .where(eq(kernelPass.key, blocker))
+      ).filter((row) => row.name === mailAdmissionReleasePass.name),
+    ).toHaveLength(0);
+    await withTransactionDatabase(ctx.db, async (tx) => {
+      await getDb(tx)
+        .update(run)
+        .set({ status: "completed", endedAt: new Date() })
+        .where(eq(run.id, blocker));
+      await announceMailDiscoveryVacancy(tx, blocker, async () => {
+        throw new Error("Synthetic failed fast notification");
+      });
+    });
+    // A failed after-commit fast path leaves its release durable, including
+    // when the waiting page still owns its claim and has not published yet.
+    const notification = (
+      await getDb(ctx.db)
+        .select()
+        .from(kernelPass)
+        .where(eq(kernelPass.key, blocker))
+    ).find((row) => row.name === mailAdmissionReleasePass.name);
+    expect(notification).toMatchObject({ doneAt: null, cancelledAt: null });
+    const registry = createKernel([
+      defineModule({
+        name: "synthetic.admission",
+        passes: [mailAdmissionReleasePass],
+      }),
+    ]).registry;
+    await runOnePass(ctx.db, registry);
+    const afterWake = (
+      await getDb(ctx.db)
+        .select()
+        .from(kernelPass)
+        .where(eq(kernelPass.key, id))
+    )[0]!;
+    expect(afterWake.claimToken).toBe(beforeWake.claimToken);
+    expect(afterWake.wakeVersion).toBeGreaterThan(beforeWake.wakeVersion);
+    expect(afterWake.availableAt.getTime()).toBeLessThanOrEqual(Date.now());
+    await parked.release();
+    const waiting = await readRunPass(ctx.db, id);
+    expect(waiting?.availableAt?.getTime()).toBeLessThanOrEqual(Date.now());
+    const resumed = await runPassFixture(ctx.db, id);
+    await resumed.owned(() =>
+      resumeClaimedWorkflowRun(
+        ctx.db,
+        { runId: id, attempt: resumed.generation },
+        "mail_admission",
+      ),
+    );
+    expect(await read()).toMatchObject({
+      status: "running",
+      failureCode: null,
+    });
+    expect(
+      mailboxDiscoveryProgress.parse((await read()).progress),
+    ).toMatchObject({ page: progress.page, attempt: 1 });
+    expect(
+      mailboxDiscoveryProgress.parse((await read()).progress).admissionRecovery,
+    ).toBeUndefined();
+    await resumed.release();
+    const budget = new AiBudgetExhaustedError(
+      {
+        windowStart: new Date().toISOString(),
+        windowEnd: new Date(Date.now() + 3_600_000).toISOString(),
+        credit: { spentUsd: 1 },
+        openaiCredit: { spentUsd: 1 },
+        plan: { limitUsd: 1, spentUsd: 1 },
+        paid: { limitUsd: 1, spentUsd: 1 },
+      },
+      "Synthetic funding pause",
+    );
+    await expect(
+      withTransactionDatabase(ctx.db, async (tx) => {
+        await pauseForFunding(tx, id, budget);
+        throw new Error("Synthetic rolled back funding");
+      }),
+    ).rejects.toThrow("Synthetic rolled back funding");
+    expect((await read()).status).toBe("running");
+    expect(
+      (
+        await getDb(ctx.db)
+          .select()
+          .from(kernelPass)
+          .where(eq(kernelPass.key, id))
+      ).some((row) => row.name === mailAdmissionReleasePass.name),
+    ).toBe(false);
+    await pauseForFunding(ctx.db, id, budget);
+    expect(await read()).toMatchObject({
+      status: "paused_auth",
+      failureCode: "execution_limit",
+    });
+    expect(
+      (
+        await getDb(ctx.db)
+          .select()
+          .from(kernelPass)
+          .where(eq(kernelPass.key, id))
+      ).find((row) => row.name === mailAdmissionReleasePass.name),
+    ).toMatchObject({
+      doneAt: null,
+      cancelledAt: null,
+      runId: null,
+      waitCause: null,
+    });
+    const release = (
+      await getDb(ctx.db)
+        .select()
+        .from(kernelPass)
+        .where(eq(kernelPass.key, id))
+    ).find((row) => row.name === mailAdmissionReleasePass.name);
+    expect(release?.availableAt.getTime()).toBeLessThanOrEqual(Date.now());
+    expect(await readRunPass(ctx.db, id)).toMatchObject({
+      waitCause: "funding",
+      availableAt: budget.until,
+    });
   });
 
   it("refuses a finished Run whose pruned Pass no longer does", async () => {
