@@ -625,7 +625,8 @@ details beside the affected evidence.
   tables with a Store filter, then unused indexes and the slowest statements.
   Neon rows are planner estimates with an exact count in the inspector; a
   Durable Object row sums its instances, which the inspector lists. Retired
-  import coordinators are counted, never opened. Each store's failure shows its
+  import coordinators are counted, never opened; only the newest 100 unretired
+  ones are opened, in batches of 16, and the rest are counted. Each store's failure shows its
   raw error in place while the others render.
 - Settings → Maintenance keeps the daily pass and repair tools behind a closed
   disclosure, so opening Settings reads no maintenance status. Recipe re-parsing

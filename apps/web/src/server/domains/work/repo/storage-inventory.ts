@@ -173,16 +173,33 @@ export async function countPostgresTable(
   });
 }
 
-/** Import Runs with a coordinator, newest first. */
-export async function readCoordinatorRuns(db: Database) {
-  return repositoryQueries(db)
-    .select({
-      shortcode: runTable.shortcode,
-      agentId: runTable.agentSessionId,
-      status: runTable.status,
-      retired: sql<boolean>`${runTable.retiredAt} IS NOT NULL`,
-    })
-    .from(runTable)
-    .where(sql`${runTable.agentSessionId} IS NOT NULL`)
-    .orderBy(sql`${runTable.startedAt} DESC`);
+/**
+ * Import Run coordinators: retired and unretired counts, plus the newest
+ * `limit` unretired ones to open. Counting stays in SQL; the Run table holds
+ * every Run the household ever started.
+ */
+export async function readCoordinatorRuns(db: Database, limit: number) {
+  const q = repositoryQueries(db);
+  const hasAgent = sql`${runTable.agentSessionId} IS NOT NULL`;
+  const [counts, live] = await Promise.all([
+    q.execute<{ retired: string; live: string }>(sql`
+      SELECT count(*) FILTER (WHERE ${runTable.retiredAt} IS NOT NULL)::text AS retired,
+        count(*) FILTER (WHERE ${runTable.retiredAt} IS NULL)::text AS live
+      FROM ${runTable} WHERE ${hasAgent}`),
+    q
+      .select({
+        shortcode: runTable.shortcode,
+        agentId: runTable.agentSessionId,
+        status: runTable.status,
+      })
+      .from(runTable)
+      .where(sql`${hasAgent} AND ${runTable.retiredAt} IS NULL`)
+      .orderBy(sql`${runTable.startedAt} DESC`)
+      .limit(limit),
+  ]);
+  return {
+    retired: Number(counts.rows[0]?.retired ?? 0),
+    live: Number(counts.rows[0]?.live ?? 0),
+    rows: live,
+  };
 }

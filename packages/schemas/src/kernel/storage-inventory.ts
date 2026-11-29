@@ -81,6 +81,8 @@ const durableObjectClassStorage = z.object({
   instances: z.array(durableObjectInstanceStorage),
   /** Retired instances hold no storage and are not opened. */
   retiredInstances: count,
+  /** Unretired instances beyond the newest the census opens. */
+  unmeasuredInstances: count,
 });
 
 export const durableObjectStorage = z.object({
