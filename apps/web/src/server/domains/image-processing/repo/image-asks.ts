@@ -1,4 +1,7 @@
-import type { ImageProcessingJobKind } from "@cubby/schemas/image-processing";
+import {
+  imageProcessingJobState,
+  type ImageProcessingJobKind,
+} from "@cubby/schemas/image-processing";
 import { askState, kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import { eq, sql } from "drizzle-orm";
 
@@ -104,7 +107,8 @@ export async function cloudAskPassState(
     deadline: string | null;
   }>(sql`
     SELECT a.state = ${askState.enum.answered} OR a."cancelledAt" IS NOT NULL
-      OR j."askId" IS DISTINCT FROM a.id AS done,
+      OR j."askId" IS DISTINCT FROM a.id
+      OR j.state IN (${imageProcessingJobState.enum.ready}, ${imageProcessingJobState.enum.skipped}, ${imageProcessingJobState.enum.failed}) AS done,
       a.state = ${askState.enum.unknown} AS unknown,
       ${sent} AS sent,
       ${isoText(sql`CASE WHEN ${sent} THEN a."claimDeadline"
@@ -119,12 +123,11 @@ export async function cloudAskPassState(
   const now = Date.now();
   // The paid attempt cannot be reclaimed while sent or unknown. Keep a
   // bounded recheck for terminal changes that omit the Pass settlement wake.
-  if (state.unknown)
-    return { kind: "waiting", until: new Date(now + 3_600_000) };
   const deadline = state.deadline ? new Date(state.deadline) : null;
+  if (state.unknown || (state.sent && (!deadline || deadline.getTime() <= now)))
+    return { kind: "waiting", until: new Date(now + 3_600_000) };
   if (deadline && deadline.getTime() > now)
     return { kind: "waiting", until: deadline };
-  if (state.sent) return { kind: "waiting", until: new Date(now + 60_000) };
   return { kind: "due" };
 }
 

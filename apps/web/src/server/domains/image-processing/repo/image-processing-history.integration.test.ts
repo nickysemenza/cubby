@@ -681,6 +681,15 @@ describe("image execution history conservation", () => {
       until: sentDeadline,
     });
     expect(await wakeFundingWaitingImageJobs(ctx.db)).toBe(0);
+    await q
+      .update(ask)
+      .set({ claimDeadline: new Date(0) })
+      .where(askKey);
+    const lapsedAt = Date.now();
+    const lapsed = await cloudAskPassState(ctx.db, jobId, saved.askId);
+    if (lapsed?.kind !== "waiting")
+      throw new Error("Lapsed paid attempt must wait");
+    expect(lapsed.until.getTime()).toBeGreaterThanOrEqual(lapsedAt + 3_600_000);
     await q.update(ask).set({ state: "unknown" }).where(askKey);
     expect(await wakeFundingWaitingImageJobs(ctx.db)).toBe(0);
     await q
@@ -695,6 +704,13 @@ describe("image execution history conservation", () => {
     const [pass] = await q.select().from(kernelPass).where(passKey);
     expect(pass).toMatchObject({ claimToken: token, wakeVersion: 8 });
     expect(pass?.availableAt.getTime()).toBeLessThanOrEqual(Date.now());
+    await q
+      .update(imageProcessingJob)
+      .set({ state: "failed" })
+      .where(eq(imageProcessingJob.id, jobId));
+    expect(await cloudAskPassState(ctx.db, jobId, saved.askId)).toEqual({
+      kind: "done",
+    });
   });
 
   it("preserves the retry deadline and fences a late cloud Pass to its original Ask", async () => {
