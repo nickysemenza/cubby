@@ -86,6 +86,7 @@ export const childTableMetadataSchema = z
             name,
             unique: z.literal(true).optional(),
             using: z.literal("gin").optional(),
+            fastupdate: z.boolean().optional(),
             on: z
               .array(
                 z.union([

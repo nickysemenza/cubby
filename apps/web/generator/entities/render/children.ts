@@ -77,7 +77,7 @@ export const renderChildTables = (
               ? `table.${part.column}${part.desc ? ".desc()" : ""}`
               : sqlTemplate(part.sql),
           );
-          return `${index.unique ? "uniqueIndex" : "index"}(${JSON.stringify(index.name)})${index.using ? `.using("gin", ${parts.join(", ")})` : `.on(${parts.join(", ")})`}${index.where ? `.where(${sqlTemplate(index.where)})` : ""}`;
+          return `${index.unique ? "uniqueIndex" : "index"}(${JSON.stringify(index.name)})${index.using ? `.using("gin", ${parts.join(", ")})` : `.on(${parts.join(", ")})`}${index.fastupdate === undefined ? "" : `.with({fastupdate:${JSON.stringify(index.fastupdate ? "on" : "off")}})`}${index.where ? `.where(${sqlTemplate(index.where)})` : ""}`;
         }),
         ...table.checks.map(
           (check) =>
