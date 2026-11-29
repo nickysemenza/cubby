@@ -7,7 +7,7 @@
 import type { ProjectId } from "@cubby/schemas/identifiers";
 import { FIELDS_SCOPE } from "@cubby/schemas/kernel/capability";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { eq, getTableName } from "drizzle-orm";
+import { eq, getTableName, inArray } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { seedFieldSuggestion } from "tooling/shared-suggestion-fixtures";
 import { withTestDb } from "tooling/test-setup";
@@ -137,7 +137,6 @@ describe("fields scope", () => {
         brandId: brand.id,
         tags: [`tag-${i}`],
         notes: "Synthetic unused wide evidence. ".repeat(1000),
-        updatedAt: new Date("2026-01-02T00:00:00.123Z"),
       });
       items.push(row);
       if (i < 3)
@@ -170,6 +169,16 @@ describe("fields scope", () => {
           },
         ]);
     }
+    // Authority writes update the rows. Set a shared timestamp afterward to exercise the ID tie-break.
+    await getDb(ctx.db)
+      .update(product)
+      .set({ updatedAt: new Date("2026-01-02T00:00:00.123Z") })
+      .where(
+        inArray(
+          product.id,
+          items.map((row) => row.id),
+        ),
+      );
     const [ordinary, corrected, other] = items;
     if (!ordinary || !corrected || !other)
       throw new Error("Synthetic precedents missing");
