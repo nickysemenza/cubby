@@ -9,10 +9,7 @@ import {
 } from "~/server/db/image-processing-schema";
 import { image } from "~/server/db/schema";
 import { appendExecutionReceipt } from "~/server/domains/image-processing/repo/execution-receipt-write";
-import {
-  imageExecutionReceipts,
-  latestImageExecutionReceipt,
-} from "~/server/domains/image-processing/repo/execution-receipts";
+import { latestImageExecutionReceipt } from "~/server/domains/image-processing/repo/execution-receipts";
 
 export async function recordImageDescriptionInput(
   db: Database,
@@ -42,10 +39,12 @@ export async function recordImageDescriptionInput(
           ),
     )
     .join("\n");
+  const receipt = latestImageExecutionReceipt(imageProcessingJob.id, attemptId);
   const [current] = await getDb(db)
-    .select()
-    .from(imageExecutionReceipts)
-    .where(eq(imageExecutionReceipts.id, attemptId));
+    .select({ jobId: imageProcessingJob.id })
+    .from(imageProcessingJob)
+    .innerJoinLateral(receipt, sql`true`)
+    .where(eq(imageProcessingJob.attemptId, attemptId));
   if (current)
     await appendExecutionReceipt(db, {
       id: attemptId,
