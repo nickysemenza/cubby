@@ -9,7 +9,7 @@ import {
   getLocalImageAnalysis,
   persistLocalImageAnalysis,
 } from "~/server/domains/photo-import/repo/photo-import";
-import type { EntityKernelContext } from "~/server/entity-kernel";
+import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { createAppError } from "~/server/errors/app-error";
 
 /** The device's local analysis for an image, or `null` if nothing is persisted. */

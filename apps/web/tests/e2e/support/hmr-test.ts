@@ -70,7 +70,7 @@ export const test = base.extend<
     // session worker fixture binds this checkout's verified profile.
     const [{ executeEntity }, { createEntity }, { fixtureKernelContext }] =
       await Promise.all([
-        import("~/server/entity-kernel"),
+        import("~/server/entity-kernel/execute"),
         import("#web/tooling/factories/create.ts"),
         import("../fixtures/core"),
       ]);

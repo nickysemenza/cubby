@@ -21,7 +21,7 @@ import {
   recordId,
 } from "~/server/domains/run/service/suggestion-sweep.fixtures";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
-import { executeEntity } from "~/server/entity-kernel";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { reviewSuggestion } from "~/server/generic/suggestions/repo/review";
 import {
   createLocationFixture,

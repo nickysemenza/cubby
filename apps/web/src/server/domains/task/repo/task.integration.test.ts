@@ -27,8 +27,8 @@ import {
 } from "~/server/domains/task/repo/actionable";
 import { readTask, updateTask } from "~/server/domains/task/repo/crud";
 import { taskScaffold } from "~/server/domains/task/repo/lookup";
-import { executeEntity } from "~/server/entity-kernel";
 import type { EntityMutationCommand } from "~/server/entity-kernel/contracts";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import {
   getSearchDocumentEmbeddingText,
   refreshSearchDocument,

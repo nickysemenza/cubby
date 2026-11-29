@@ -232,8 +232,9 @@ describe("vendor account creation persistence", () => {
       name: "Import owner vendor",
       browserDomains: ["shop.example.test"],
     });
-    const { entityKernelContextSchema, executeEntity } =
-      await import("~/server/entity-kernel");
+    const { entityKernelContextSchema } =
+      await import("~/server/entity-kernel/adapter");
+    const { executeEntity } = await import("~/server/entity-kernel/execute");
     const { requireActor } = await import("~/server/http/request-context");
     const { createTestRequestContext } =
       await import("~/server/testing/request-context");

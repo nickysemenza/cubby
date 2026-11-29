@@ -52,8 +52,8 @@ import {
   getPurchaseExpenses,
   purchaseScaffold,
 } from "~/server/domains/purchase/repo/purchase";
-import { executeEntity } from "~/server/entity-kernel";
 import type { EntityMutationCommand } from "~/server/entity-kernel/contracts";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { getAuditLog } from "~/server/generic/audit-log/repo/audit-log-read";
 import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";
 import { resolveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";

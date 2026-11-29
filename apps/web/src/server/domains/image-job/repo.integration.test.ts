@@ -16,8 +16,8 @@ import { seedImageExecutionReceipts } from "~/server/domains/image-processing/re
 import { updateImageExecution } from "~/server/domains/image-processing/repo/image-execution.fixtures";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { kernelCtx } from "~/server/domains/run/service/suggestion-sweep.fixtures";
-import { executeEntity } from "~/server/entity-kernel";
 import { entityCommandSchema } from "~/server/entity-kernel/contracts";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { getConnectedRecords } from "~/server/generic/entity-links/repo/connected-records";
 import {
   createImageFixture,

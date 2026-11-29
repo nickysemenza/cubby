@@ -15,10 +15,8 @@ import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { effectiveExpenseSpendingCategorySql } from "~/server/domains/expense/repo/expense-category-resolution";
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
-import {
-  entityKernelContextSchema,
-  executeEntity,
-} from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import {
   createProductIdentityFixture,
   makeProductInput,

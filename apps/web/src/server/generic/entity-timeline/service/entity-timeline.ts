@@ -5,8 +5,8 @@ import {
   type ParsedEntityTimelineInputByEntity,
   type TimelineEntity,
 } from "~/entity/generated/entity-timelines.gen";
-import { executeEntityAs } from "~/server/entity-kernel";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
+import { executeEntityAs } from "~/server/entity-kernel/execute";
 import { ENTITY_TIMELINE_BINDINGS } from "~/server/generated/entity-kernel-runtime.gen";
 
 import { defaultTimeline } from "../repo/default-timeline";

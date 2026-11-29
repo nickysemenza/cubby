@@ -37,10 +37,8 @@ import {
   initiateDocumentUpload,
   initiateImageUploadWithoutEntity,
 } from "~/server/domains/image/repo/image-storage";
-import {
-  type EntityKernelContext,
-  executeEntityAs,
-} from "~/server/entity-kernel";
+import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
+import { executeEntityAs } from "~/server/entity-kernel/execute";
 import { AppError, createAppError } from "~/server/errors/app-error";
 import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
 import { readPublicEntityRow } from "~/server/generic/derived/service/public-read";

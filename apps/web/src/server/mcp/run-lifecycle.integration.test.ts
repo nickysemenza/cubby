@@ -25,7 +25,7 @@ import {
   readRunPass,
   RUN_EXECUTE_PASS,
 } from "~/server/domains/run/repo/run-execution";
-import { entityKernelContextSchema } from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { requireActor } from "~/server/http/request-context";
 import { createMcpServer } from "~/server/mcp/server";
 import { createTestRequestContext } from "~/server/testing/request-context";

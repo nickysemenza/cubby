@@ -18,7 +18,7 @@ import {
   addRecipeToMeal,
   createMealWithEntityId,
 } from "~/server/domains/meal/repo/crud";
-import { entityKernelContextSchema } from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { entityBrowserMutationResultSchema } from "~/server/entity-kernel/contracts";
 import { executeEntityMutationRead } from "~/server/entity-kernel/execute";
 import {

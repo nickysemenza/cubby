@@ -27,7 +27,7 @@ import { createPurchaseEventRecord } from "~/server/domains/financial-transactio
 import { mergeProducts } from "~/server/domains/product/repo/merge";
 import { getProductMovementTimeline } from "~/server/domains/product/repo/movement-timeline";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
-import { executeEntity } from "~/server/entity-kernel";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { getEntityGraph } from "~/server/generic/entity-graph/repo/entity-graph";
 import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 import {

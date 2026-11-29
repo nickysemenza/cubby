@@ -9,15 +9,14 @@ import type { Database } from "~/server/db";
 import {
   type EntityKernelContext,
   entityKernelContextSchema,
-  executeEntity,
-  executeEntityAs,
-} from "~/server/entity-kernel";
+} from "~/server/entity-kernel/adapter";
 import {
   entityBrowserMutationCommandSchema,
   entityBulkUpdateCommandSchema,
   type EntityKernelEntity,
   type EntityBrowserMutationCommand,
 } from "~/server/entity-kernel/contracts";
+import { executeEntity, executeEntityAs } from "~/server/entity-kernel/execute";
 import {
   lookupShortcodes,
   resolveAllOrThrow,

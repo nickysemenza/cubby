@@ -9,7 +9,7 @@ import { getDb } from "~/server/db/helpers";
 import { entityLink } from "~/server/db/schema";
 import { kernelCtx } from "~/server/domains/run/service/suggestion-sweep.fixtures";
 import { readWorkQueue } from "~/server/domains/work/service/work-queue-read";
-import { executeEntity } from "~/server/entity-kernel";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { linkValues } from "~/server/generic/entity-links/repo/entity-links";
 import { runDiagnostic } from "~/server/generic/problems/service/problem-diagnostics.service";
 import { findProblemByType } from "~/server/generic/problems/service/problem-execution.service";

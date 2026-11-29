@@ -10,11 +10,8 @@ import {
 import type { z } from "zod";
 
 import type { recipeLinePatchFields } from "~/contracts/recipe.contract";
-import {
-  type EntityKernelContext,
-  executeEntity,
-  executeEntityAs,
-} from "~/server/entity-kernel";
+import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
+import { executeEntity, executeEntityAs } from "~/server/entity-kernel/execute";
 import { createAppError } from "~/server/errors/app-error";
 
 type RecipeDetail = z.infer<typeof recipeOut>;

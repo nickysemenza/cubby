@@ -24,7 +24,7 @@ import { describe, expect, it } from "vitest";
 
 import { splitExpenseWithDeltaOut } from "~/contracts/purchase.contract";
 import { readExpense } from "~/server/domains/expense/repo/crud";
-import type { EntityKernelContext } from "~/server/entity-kernel";
+import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import {
   type AuthenticatedRequestContext,
   requireActor,

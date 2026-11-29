@@ -26,7 +26,7 @@ import {
   withPhotoImportTransaction,
 } from "~/server/domains/photo-import/repo/photo-import";
 import { finalizeImportedImages } from "~/server/domains/photo-import/repo/photo-import-finalize";
-import type { EntityKernelContext } from "~/server/entity-kernel";
+import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { registerLocationImageChange } from "~/server/entity-kernel/repo/mutation-side-effects";
 import { createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";

@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { PhotoImportCommitInput } from "~/contracts/photo-import.contract";
 import type { Database } from "~/server/db";
-import { entityKernelContextSchema } from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 
 import {
   commitPhotoImport,

@@ -33,7 +33,7 @@ import { plantingRepository } from "~/server/domains/garden/repo/repository";
 import { createLocation } from "~/server/domains/location/repo/crud";
 import { createTask } from "~/server/domains/task/repo/crud";
 import { taskRepository } from "~/server/domains/task/repo/repository";
-import { entityKernelContextSchema } from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 import { getSearchDocumentEmbeddingText } from "~/server/generic/search/repo/search-document";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";

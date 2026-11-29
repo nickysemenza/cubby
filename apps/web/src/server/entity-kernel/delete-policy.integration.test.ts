@@ -125,11 +125,11 @@ import { writeOutcomeReceipts } from "~/server/domains/purchase-import/service/r
 import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
 import { recordSourceTransactionRecords } from "~/server/domains/transaction-import/repo/source-transaction-record";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
-import { executeEntity } from "~/server/entity-kernel";
 import {
   ENTITY_KERNEL_ENTITIES,
   type EntityKernelEntity,
 } from "~/server/entity-kernel/contracts";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import {
   buildKernelContext,
   collectShortcodePaths,

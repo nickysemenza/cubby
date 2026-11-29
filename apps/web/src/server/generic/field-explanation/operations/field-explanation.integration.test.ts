@@ -19,7 +19,7 @@ import { expenseSpendingCategoryResolutionSql } from "~/server/domains/expense/r
 import { updateBankTransactionsWhere } from "~/server/domains/financial-transaction/repo/bank.fixtures";
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { insertPurchaseEventRows } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
-import { entityKernelContextSchema } from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { explainField } from "~/server/generic/field-explanation/operations/field-explanation.server";
 import {
   createProductIdentityFixture,

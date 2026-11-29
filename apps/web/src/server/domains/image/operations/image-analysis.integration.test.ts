@@ -14,7 +14,7 @@ import {
   recordImageAnalysis,
 } from "~/server/domains/image/operations/image-analysis.server";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
-import { entityKernelContextSchema } from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { AppError } from "~/server/errors/app-error";
 import { createImageFixture } from "~/server/testing/repo.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";

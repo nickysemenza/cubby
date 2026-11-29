@@ -12,11 +12,11 @@ import { ingredient } from "~/server/db/schema";
 import { findOrCreateIngredient } from "~/server/domains/ingredient/repo/crud";
 import { createInventoryEntry } from "~/server/domains/inventory/repo/crud";
 import { createLedgerParty } from "~/server/domains/ledger-party/repo/ledger-party";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import {
-  entityKernelContextSchema,
   executeEntityAs,
-} from "~/server/entity-kernel";
-import { executeEntityMutationRead } from "~/server/entity-kernel/execute";
+  executeEntityMutationRead,
+} from "~/server/entity-kernel/execute";
 import {
   createEntityCrud,
   createEntityRowFetcher,

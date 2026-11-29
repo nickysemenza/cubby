@@ -22,10 +22,8 @@ import {
   vendor,
 } from "~/server/db/schema";
 import { receivableProductIds } from "~/server/domains/inventory/repo/stock-tracking";
-import {
-  entityKernelContextSchema,
-  executeEntity,
-} from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { findReferentialLivenessViolations } from "~/server/generic/problems/repo/detectors-integrity";
 import {
   createProductIdentityFixture,

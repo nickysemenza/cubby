@@ -7,11 +7,8 @@ import { describe, expect, it } from "vitest";
 import { parseEntityTimelineInput } from "~/entity/generated/entity-timelines.gen";
 import { householdLocalDate } from "~/lib/household-date";
 import { task } from "~/server/db/schema";
-import {
-  entityKernelContextSchema,
-  executeEntity,
-  executeEntityAs,
-} from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
+import { executeEntity, executeEntityAs } from "~/server/entity-kernel/execute";
 import { insertEntityFixtures } from "~/server/testing/repo.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";
 

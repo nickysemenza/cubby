@@ -30,7 +30,7 @@ import { mergeProducts } from "~/server/domains/product/repo/merge";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { kernelCtx } from "~/server/domains/run/service/suggestion-sweep.fixtures";
 import { mergeVendors } from "~/server/domains/vendor/repo/vendor";
-import { executeEntityAs } from "~/server/entity-kernel";
+import { executeEntityAs } from "~/server/entity-kernel/execute";
 import { buildCrudServices } from "~/server/http/request-context";
 import { householdWrite } from "~/server/kernel/gate";
 import { deleteThroughKernel } from "~/server/testing/entity-kernel";

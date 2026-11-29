@@ -15,7 +15,7 @@ import {
   projectRepointUsesWorkflow,
   projectSetToolUsageWorkflow,
 } from "~/server/domains/project/operations.server";
-import { executeEntity } from "~/server/entity-kernel";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 import { requireActor } from "~/server/http/request-context";
 import {

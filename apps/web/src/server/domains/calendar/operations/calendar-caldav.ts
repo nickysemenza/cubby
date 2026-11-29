@@ -26,8 +26,8 @@ import {
   CalDavError,
 } from "~/server/domains/calendar/repo/caldav-types";
 import { UID_DOMAIN } from "~/server/domains/calendar/repo/contracts";
-import { executeEntity } from "~/server/entity-kernel";
-import type { EntityKernelContext } from "~/server/entity-kernel";
+import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { withAuditReceipts } from "~/server/generic/audit-log/repo/audit-receipts";
 import { buildCrudServices } from "~/server/http/request-context";
 

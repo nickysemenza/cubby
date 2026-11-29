@@ -4,8 +4,8 @@ import type {
   ParsedEntityTimelineInputByEntity,
   TimelineEntity,
 } from "~/entity/generated/entity-timelines.gen";
-import type { executeEntityAs } from "~/server/entity-kernel";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
+import type { executeEntityAs } from "~/server/entity-kernel/execute";
 
 /**
  * A custom `resources.<entity>.timeline` implementation, bound through

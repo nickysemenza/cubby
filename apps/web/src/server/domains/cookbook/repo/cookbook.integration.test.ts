@@ -26,7 +26,7 @@ import {
   upsertCookbookWorkflow,
 } from "~/server/domains/recipe/operations/recipe-import.server";
 import { upsertCookbookRecipeFromCookbook } from "~/server/domains/recipe/repo/import-recipe-convert";
-import { executeEntity } from "~/server/entity-kernel";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { buildKernelContext } from "~/server/entity-kernel/reference-universe.fixtures";
 import { singularAttachmentImageIds } from "~/server/entity-kernel/repo/singular-attachment";
 import { requireActor } from "~/server/http/request-context";

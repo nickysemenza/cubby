@@ -4,10 +4,8 @@ import { describe, expect, it } from "vitest";
 
 import { findOrCreateIngredient } from "~/server/domains/ingredient/repo/crud";
 import { readRecipe } from "~/server/domains/recipe/repo/crud";
-import {
-  entityKernelContextSchema,
-  executeEntity,
-} from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { createMcpServer } from "~/server/mcp/server";
 import {
   callMcpTool,

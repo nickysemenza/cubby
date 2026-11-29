@@ -20,11 +20,11 @@ import {
   findOrCreateVendor,
   readVendorById,
 } from "~/server/domains/vendor/repo/vendor";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import {
-  entityKernelContextSchema,
   executeEntityAs,
-} from "~/server/entity-kernel";
-import { executeEntityMutationRead } from "~/server/entity-kernel/execute";
+  executeEntityMutationRead,
+} from "~/server/entity-kernel/execute";
 import { executeEntitySelectionIds } from "~/server/entity-kernel/selection-ids";
 import { createAppError } from "~/server/errors/app-error";
 import {

@@ -42,7 +42,7 @@ import {
 import { settleOrderEvidence } from "~/server/domains/purchase-import/repo/settle-order-evidence";
 import { syntheticRetainedMail } from "~/server/domains/purchase-import/service/gmail/retained-mail.fixtures";
 import { startImportRunFixture } from "~/server/domains/purchase-import/service/import-run.fixtures";
-import { entityKernelContextSchema } from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { decide } from "~/server/kernel/api";
 import { createMcpServer } from "~/server/mcp/server";
 import {

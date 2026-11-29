@@ -47,10 +47,8 @@ import {
 } from "~/server/domains/recipe/repo/queries";
 import { getRecipeFlowState } from "~/server/domains/recipe/repo/recipe-flow-state";
 import { generateRecipeFlow } from "~/server/domains/recipe/service/recipe-flow/recipe-flow.service";
-import {
-  type EntityKernelContext,
-  executeEntityAs,
-} from "~/server/entity-kernel";
+import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
+import { executeEntityAs } from "~/server/entity-kernel/execute";
 import { createAppError } from "~/server/errors/app-error";
 import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
 import {

@@ -21,10 +21,8 @@ import {
 } from "~/server/domains/image/repo/image";
 import { mergeProducts } from "~/server/domains/product/repo/merge";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
-import {
-  entityKernelContextSchema,
-  executeEntity,
-} from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { getAuditLog } from "~/server/generic/audit-log/repo/audit-log-read";
 import { removeEntity } from "~/server/generic/removal/repo/entity";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";

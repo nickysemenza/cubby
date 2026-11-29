@@ -8,10 +8,8 @@ import type { z } from "zod";
 
 import { getDb, notDeleted } from "~/server/db/helpers";
 import { entityAttachment, image, product } from "~/server/db/schema";
-import {
-  entityKernelContextSchema,
-  executeEntity,
-} from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import {
   createImageFixture,
   createLocationFixture,

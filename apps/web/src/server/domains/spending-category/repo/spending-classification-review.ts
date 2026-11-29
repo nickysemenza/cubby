@@ -43,10 +43,8 @@ import {
   withReviewedSpendingClassification,
 } from "~/server/domains/spending-category/repo/spending-classification-review-authorization";
 import { updateVendor } from "~/server/domains/vendor/repo/vendor";
-import {
-  executeEntity,
-  type EntityKernelContext,
-} from "~/server/entity-kernel";
+import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { constraintViolation } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { validateProductPolicy } from "~/server/generic/inheritance/repo/inheritance-validation";

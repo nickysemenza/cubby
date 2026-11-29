@@ -7,8 +7,8 @@ import {
 } from "@cubby/schemas/product-capture";
 
 import { withTransactionDatabase } from "~/server/db/helpers";
-import { executeEntityAs } from "~/server/entity-kernel";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
+import { executeEntityAs } from "~/server/entity-kernel/execute";
 
 /** A failed placement preserves staging; normal kernel effects wait for the outer commit. */
 export const createProductWithInventory = async (

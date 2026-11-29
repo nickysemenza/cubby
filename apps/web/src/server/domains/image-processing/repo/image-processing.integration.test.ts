@@ -55,8 +55,8 @@ import { confirmImageDescription } from "~/server/domains/image/repo/image-descr
 import { loadSelectedDescriptionEvidence } from "~/server/domains/image/repo/image-description-selection";
 import { hydrateImageReadProjection } from "~/server/domains/image/repo/image-read-projection";
 import { kernelCtx } from "~/server/domains/run/service/suggestion-sweep.fixtures";
-import { executeEntity } from "~/server/entity-kernel";
 import { entityCommandSchema } from "~/server/entity-kernel/contracts";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { imageJobChecks } from "~/server/generic/data-quality/repo/checks/image-job";
 import { recordFeedback } from "~/server/generic/suggestions/repo/suggestion";
 import { publishExactSuggestion } from "~/server/generic/suggestions/repo/suggestion-publication";

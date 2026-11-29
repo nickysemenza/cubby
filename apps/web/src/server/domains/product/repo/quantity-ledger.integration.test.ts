@@ -12,8 +12,8 @@ import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers";
 import { inventoryEntry, product } from "~/server/db/schema";
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
-import { executeEntity } from "~/server/entity-kernel";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import {
   createInventoryFixture,
   createLocationFixture,

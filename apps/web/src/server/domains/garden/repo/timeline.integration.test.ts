@@ -3,10 +3,8 @@ import { describe, expect, it } from "vitest";
 
 import { parseEntityTimelineInput } from "~/entity/generated/entity-timelines.gen";
 import { createLocation } from "~/server/domains/location/repo/crud";
-import {
-  entityKernelContextSchema,
-  executeEntityAs,
-} from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
+import { executeEntityAs } from "~/server/entity-kernel/execute";
 import {
   createPlantFixture,
   makeLocationInput,

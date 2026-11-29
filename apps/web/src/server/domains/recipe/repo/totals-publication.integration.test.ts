@@ -11,7 +11,7 @@ import { recipe, expense } from "~/server/db/schema";
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { findOrCreateIngredient } from "~/server/domains/ingredient/repo/crud";
 import { markRecipesStale } from "~/server/domains/recipe/repo/totals";
-import { entityKernelContextSchema } from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { explainField } from "~/server/generic/field-explanation/operations/field-explanation.server";
 import {
   drainStoredDerived,

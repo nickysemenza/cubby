@@ -18,7 +18,7 @@ import {
   previewSpendingClassificationReview,
 } from "~/server/domains/spending-category/repo/spending-classification-review";
 import { mergeVendors } from "~/server/domains/vendor/repo/vendor";
-import { entityKernelContextSchema } from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { updateThroughKernel } from "~/server/testing/entity-kernel";
 import { createTestRequestContext } from "~/server/testing/request-context";
 import { seedRunFinding } from "~/server/testing/run-finding.fixtures";

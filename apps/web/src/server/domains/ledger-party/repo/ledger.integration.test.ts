@@ -38,7 +38,7 @@ import {
   updateLedgerTransfer,
 } from "~/server/domains/ledger-transfer/repo/ledger-transfer";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
-import { executeEntity } from "~/server/entity-kernel";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { toPublicErrorPayload } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { rowKey } from "~/server/kernel/keys";

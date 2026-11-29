@@ -31,7 +31,7 @@ import {
   projectCompletionYear,
 } from "~/server/domains/project/repo/subtree";
 import { taskScaffold } from "~/server/domains/task/repo/lookup";
-import { entityKernelContextSchema } from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { listOperations } from "~/server/entity-kernel/list-operations";
 import type { ListFilterValues } from "~/server/generic/list/repo/field-compiler";
 import { drainStoredDerived } from "~/server/testing/background-queue";

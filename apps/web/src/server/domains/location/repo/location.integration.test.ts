@@ -23,11 +23,11 @@ import {
   deleteInventoryEntries,
 } from "~/server/domains/inventory/repo/crud";
 import { createProduct } from "~/server/domains/product/repo/crud";
-import { executeEntity } from "~/server/entity-kernel";
 import type {
   EntityMutationCommand,
   EntityQueryCommand,
 } from "~/server/entity-kernel/contracts";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { insertPayloadWithIdentity } from "~/server/entity-kernel/repo/entity-identity-writer";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { requireActor } from "~/server/http/request-context";

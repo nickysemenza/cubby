@@ -21,8 +21,8 @@ import type {
 import { readPathValue } from "~/entity/read-path";
 import { householdDateTime, householdLocalDate } from "~/lib/household-date";
 import { wasm } from "~/lib/wasm";
-import type { executeEntityAs } from "~/server/entity-kernel";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
+import type { executeEntityAs } from "~/server/entity-kernel/execute";
 import { getAuditLog } from "~/server/generic/audit-log/repo/audit-log-read";
 import { resolveLiveShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
 

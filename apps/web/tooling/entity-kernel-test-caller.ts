@@ -1,7 +1,7 @@
 import { testUserId } from "@cubby/schemas/testing";
 
 import type { Database } from "~/server/db";
-import { executeEntity } from "~/server/entity-kernel";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import type { EntityMutationCommand } from "~/server/entity-kernel/contracts";
 import { createTestRequestContext } from "~/server/testing/request-context";
 

@@ -5,11 +5,8 @@ import { describe, expect, it } from "vitest";
 import { getDb } from "~/server/db/helpers";
 import { ingredient } from "~/server/db/schema";
 import { resolveOrCreatePlants } from "~/server/domains/plant/repo/plant";
-import {
-  entityKernelContextSchema,
-  executeEntity,
-  resolveEntity,
-} from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
+import { executeEntity, resolveEntity } from "~/server/entity-kernel/execute";
 import {
   createProductFixture,
   makeProductInput,

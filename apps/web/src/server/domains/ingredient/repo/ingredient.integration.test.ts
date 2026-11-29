@@ -23,7 +23,7 @@ import {
 } from "~/server/domains/ingredient/operations.server";
 import { deleteRecipes } from "~/server/domains/recipe/repo/crud";
 import { precomputeEnrichmentProposalsWorkflow } from "~/server/domains/run/operations/ai.server";
-import { entityKernelContextSchema } from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { patchEntityRows } from "~/server/entity-kernel/repo/entity-patch";
 import { getAuditLog } from "~/server/generic/audit-log/repo/audit-log-read";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";

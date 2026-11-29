@@ -7,7 +7,7 @@ import { z } from "zod";
 
 import { Database } from "~/server/db";
 import { tracePool } from "~/server/db/db-pg-tracing";
-import { executeEntity } from "~/server/entity-kernel";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import {
   entityBrowserMutationCommandSchema,
   type EntityBrowserMutationCommand,

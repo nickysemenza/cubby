@@ -57,7 +57,7 @@ import { createLocation } from "~/server/domains/location/repo/crud";
 import { createProduct } from "~/server/domains/product/repo/crud";
 import { attachPurchaseProducts } from "~/server/domains/purchase/repo/purchase-products";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
-import { executeEntity } from "~/server/entity-kernel";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { buildKernelContext } from "~/server/entity-kernel/reference-universe.fixtures";
 import { executeEntitySelectionIds } from "~/server/entity-kernel/selection-ids";
 import { withListGroupBy } from "~/server/generic/list/repo/list";

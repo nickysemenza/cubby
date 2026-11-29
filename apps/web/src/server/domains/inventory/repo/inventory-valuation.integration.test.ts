@@ -10,7 +10,7 @@ import {
   inventoryScaffold,
   readInventory,
 } from "~/server/domains/inventory/repo/crud";
-import { entityKernelContextSchema } from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { loadStoredDerived } from "~/server/generic/derived/repo/read";
 import { explainField } from "~/server/generic/field-explanation/operations/field-explanation.server";
 import { drainStoredDerived } from "~/server/testing/background-queue";

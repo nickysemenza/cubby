@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { getDb } from "~/server/db/helpers";
 import { expense, product } from "~/server/db/schema";
-import { entityKernelContextSchema } from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { createMcpServer } from "~/server/mcp/server";
 import type { ToolArguments } from "~/server/mcp/tools/tool-registration";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";

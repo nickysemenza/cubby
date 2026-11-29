@@ -13,7 +13,7 @@ import type { z } from "zod";
 import { mutation, query } from "~/contracts/define";
 import { isKernelActionRef, type McpActionSpec } from "~/contracts/mcp-define";
 import { operationWireValueSchema } from "~/lib/operation-result";
-import type { EntityKernelContext } from "~/server/entity-kernel";
+import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import {
   type DeadlineBudget,
   MCP_TOOL_DEADLINE_MS,
