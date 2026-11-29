@@ -23,8 +23,10 @@ an unowned account or one owned by the Email's member. Settlement and other
 Emails linked to the Purchase do not claim it; one Purchase can have order,
 shipping and delivery Emails. Retained event matching establishes compatibility.
 
-- The hourly `email-purchase-discovery` drain walks Emails whose retained
-  evidence suggests a purchase link (see [Jobs](../jobs.md#scopes-asks-and-passes)).
+- The routine `email.purchase-discovery` Pass walks bounded Email UUID ranges
+  and prepares at most 50 live suggestion candidates per page. Checkpoints
+  advance through ranges with no matching evidence, and the household write
+  gate protects pages that publish proposals (see [Jobs](../jobs.md#scopes-asks-and-passes)).
 - The `connection.discover` mutation (agents: `entity_graph.discover`) runs the
   same discovery for one Email or Purchase and returns its stored proposals.
   Other record kinds return their stored proposals unchanged.
