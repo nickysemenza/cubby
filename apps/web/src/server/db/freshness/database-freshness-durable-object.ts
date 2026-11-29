@@ -4,8 +4,11 @@ import type {
 } from "@cloudflare/workers-types";
 import {
   editWorkScheduleSchema,
+  openWorkWindowInputSchema,
   resolveWorkWindows,
+  ROUTINE_ADMISSION_MARGIN_MS,
   WORK_WINDOW_SCHEDULE,
+  type OpenWorkWindowInput,
   type WorkSchedule,
   type EditWorkSchedule,
 } from "@cubby/schemas/kernel/work-windows";
@@ -27,7 +30,11 @@ import {
   ringDoorbell,
 } from "~/server/lib/doorbell-socket";
 
-import type { DatabaseFreshnessRpc, ScheduleEditResult } from "./rpc";
+import type {
+  DatabaseFreshnessRpc,
+  OneOffWindowResult,
+  ScheduleEditResult,
+} from "./rpc";
 
 const RECOVERY_TOKEN_PREFIX = "wake-recovery:token:";
 const RECOVERY_DUE_PREFIX = "wake-recovery:due:";
@@ -66,15 +73,16 @@ export class DatabaseFreshnessDurableObject
   }
 
   async readWorkSchedule(): Promise<WorkSchedule> {
-    const { version, windows } = await this.storedSchedule();
-    return { version, windows };
+    const { acknowledged: _receipts, ...schedule } =
+      await this.storedSchedule();
+    return schedule;
   }
 
   async scheduledOpening(
     tick: number,
   ): ReturnType<DatabaseFreshnessRpc["scheduledOpening"]> {
-    const { version, windows, acknowledged } = await this.storedSchedule();
-    const window = resolveWorkWindows(new Date(tick), windows).current;
+    const { acknowledged, ...schedule } = await this.storedSchedule();
+    const window = resolveWorkWindows(new Date(tick), schedule).current;
     const now = Date.now();
     if (
       !window ||
@@ -83,7 +91,55 @@ export class DatabaseFreshnessDurableObject
       acknowledged?.includes(window.occurrence)
     )
       return null;
-    return { window, schedule: { version, windows } };
+    return { window, schedule };
+  }
+
+  /**
+   * Open one routine window now, unless a window already admits routine
+   * work. It ends before the next scheduled window starts, so it never
+   * shares an occurrence or a start receipt with one. One-offs that ended
+   * two days ago are dropped.
+   */
+  async addOneOffWindow(
+    input: OpenWorkWindowInput,
+  ): Promise<OneOffWindowResult> {
+    const { durationMinutes, opens } = openWorkWindowInputSchema.parse(input);
+    return this.ctx.storage.transaction(async (storage) => {
+      const { acknowledged, ...current } = (await storage.get<StoredSchedule>(
+        "work-schedule",
+      )) ?? {
+        version: 1,
+        windows: WORK_WINDOW_SCHEDULE,
+      };
+      const now = new Date();
+      const state = resolveWorkWindows(now, current);
+      if (state.current && now < state.current.admitUntil)
+        return { kind: "open", window: state.current, schedule: current };
+      const end = Math.min(
+        now.getTime() + durationMinutes * 60_000,
+        state.next.start.getTime(),
+      );
+      const minutes = Math.floor((end - now.getTime()) / 60_000);
+      if (minutes * 60_000 <= ROUTINE_ADMISSION_MARGIN_MS || minutes < 2)
+        return { kind: "too_close", next: state.next };
+      const retained = now.getTime() - 2 * 86_400_000;
+      const saved: WorkSchedule = {
+        ...current,
+        version: current.version + 1,
+        oneOff: [
+          ...(current.oneOff ?? []).filter(
+            (window) =>
+              Date.parse(window.start) + window.durationMinutes * 60_000 >
+              retained,
+          ),
+          { start: now.toISOString(), durationMinutes: minutes, opens },
+        ].slice(-16),
+      };
+      await storage.put("work-schedule", { ...saved, acknowledged });
+      const window = resolveWorkWindows(now, saved).current;
+      if (!window) throw new Error("The one-off work window did not resolve");
+      return { kind: "opened", window, schedule: saved };
+    });
   }
 
   async acknowledgeOpening(occurrence: string, version: number): Promise<void> {
@@ -115,10 +171,14 @@ export class DatabaseFreshnessDurableObject
         windows: WORK_WINDOW_SCHEDULE,
       };
       if (expectedVersion !== current.version) return { kind: "conflict" };
-      const saved = { version: current.version + 1, windows };
+      const saved: WorkSchedule = {
+        version: current.version + 1,
+        windows,
+        ...(current.oneOff ? { oneOff: current.oneOff } : {}),
+      };
       const now = new Date();
-      const before = resolveWorkWindows(now, current.windows).current;
-      const after = resolveWorkWindows(now, windows).current;
+      const before = resolveWorkWindows(now, current).current;
+      const after = resolveWorkWindows(now, saved).current;
       // Extending a closed occurrence admits parked work again. The kernel
       // drains it, while PG's occurrence key keeps its original Pass starts.
       const reopened =

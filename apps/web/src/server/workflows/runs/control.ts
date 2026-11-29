@@ -2,6 +2,10 @@ import { MEMBER_CANCELLED_AI_WORK } from "@cubby/schemas/ai-evaluation";
 import type { ActorContext } from "@cubby/schemas/context";
 import { runShortcode, type RunId } from "@cubby/schemas/identifiers";
 import {
+  mailboxDiscoveryInput,
+  MAIL_DISCOVERY_ADMISSION_WAIT,
+} from "@cubby/schemas/mailbox-research";
+import {
   type RunControlAction,
   type ExecutedRunPurpose,
 } from "@cubby/schemas/run-fields";
@@ -11,6 +15,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { grantPaid } from "~/server/ai/funding-wait";
 import type { Database } from "~/server/db";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import { outer, related } from "~/server/db/helpers/related";
 import { ledgerParty, runStep, run as runTable } from "~/server/db/schema";
 import { workflowRunControlledBy } from "~/server/domains/run/repo/control-scope";
 import { reopenRunStep } from "~/server/domains/run/repo/run-step";
@@ -208,6 +213,127 @@ export async function controlWorkflowRun(
   await recordRunProgress(db, row.id, "cancelled", MEMBER_CANCELLED_AI_WORK, {
     attempt: row.attempt,
     sequence: Number.MAX_SAFE_INTEGER,
+  });
+}
+
+/**
+ * A member moves one queued Mail discovery Run of their own mailbox to the
+ * front of that mailbox's admission line as recovery work, then launches it
+ * as a member request: it runs now when a slot is free, otherwise the
+ * current owner yields to it at its next page boundary
+ * (`mailDiscoveryShouldYield`). Control of the live Run and mailbox is
+ * rechecked under the mailbox admission lock. Funding is unchanged: a paid
+ * grant stays `discoverMail paidAllowed` or `run_now_paid`. Run-delegated
+ * callers are refused, and no Run manifest lists this operation.
+ */
+export async function promoteMailDiscovery(
+  db: Database,
+  actor: ActorContext,
+  input: { runPublicId: string; ledgerPartyId: string },
+): Promise<{ status: string; failureCode: string | null }> {
+  if (actor.runId)
+    throw createAppError(
+      "HOUSEHOLD_MEMBER_REQUIRED",
+      "A household member must promote Mail discovery.",
+    );
+  const [target] = await getDb(db)
+    .select({ id: runTable.id })
+    .from(runTable)
+    .where(eq(runTable.shortcode, runShortcode.parse(input.runPublicId)))
+    .limit(1);
+  if (!target) throw createAppError("RUN_NOT_FOUND", "Run was not found");
+  return withTransactionDatabase(db, async (tx) => {
+    const [
+      {
+        lockMailDiscoveryRunAdmission,
+        mailDiscoveryLineFront,
+        retainedMailDiscoveryScope,
+      },
+      { listMemberMailboxes },
+    ] = await Promise.all([
+      import("~/server/domains/purchase-import/repo/gmail/discovery-admission"),
+      import("~/server/domains/purchase-import/repo/gmail/targets"),
+    ]);
+    const refuse = (reason: string) =>
+      createAppError("RUN_CONTROL_REFUSED", reason);
+    const mailbox = await lockMailDiscoveryRunAdmission(tx, target.id);
+    if (!mailbox) throw refuse("Only a Mail discovery Run can be promoted");
+    const [row] = await getDb(tx)
+      .select({
+        ledgerPartyId: runTable.ledgerPartyId,
+        input: runTable.input,
+        progress: runTable.progress,
+        status: runTable.status,
+        failureCode: runTable.failureCode,
+        deletedAt: runTable.deletedAt,
+        retiredAt: runTable.retiredAt,
+        controlled: workflowRunControlledBy(
+          runTable.actorUserId,
+          ledgerParty.userId,
+          actor.userId,
+        ),
+        hasSuccessor: sql<boolean>`${related(runTable, (next) =>
+          eq(next.predecessorRunId, outer(runTable.id)),
+        ).exists()}`,
+      })
+      .from(runTable)
+      .leftJoin(ledgerParty, eq(ledgerParty.id, runTable.ledgerPartyId))
+      .where(eq(runTable.id, target.id))
+      .for("update", { of: runTable });
+    if (!row) throw createAppError("RUN_NOT_FOUND", "Run was not found");
+    const memberMailbox = (await listMemberMailboxes(tx)).some(
+      (connected) =>
+        connected.userId === actor.userId &&
+        connected.ledgerPartyId === input.ledgerPartyId &&
+        connected.mailboxId === mailbox.mailboxId,
+    );
+    if (
+      !row.controlled ||
+      row.ledgerPartyId !== input.ledgerPartyId ||
+      mailbox.ledgerPartyId !== input.ledgerPartyId ||
+      !memberMailbox
+    )
+      throw new Error(
+        "Only the member whose connected mailbox this is can promote its discovery",
+      );
+    if (mailboxDiscoveryInput.parse(row.input).mailboxId !== mailbox.mailboxId)
+      throw new Error("Mail discovery admission identity changed");
+    if (
+      row.deletedAt ||
+      row.retiredAt ||
+      row.hasSuccessor ||
+      row.status !== "paused" ||
+      row.failureCode !== MAIL_DISCOVERY_ADMISSION_WAIT
+    )
+      throw refuse(
+        `Only discovery waiting for mailbox admission can be promoted (${row.status}, ${row.failureCode})`,
+      );
+    const promotion = {
+      discoveryScope: retainedMailDiscoveryScope(row),
+      admissionClass: "recovery",
+      admissionRequestedAt: await mailDiscoveryLineFront(tx, {
+        ...mailbox,
+        runId: target.id,
+      }),
+    };
+    await getDb(tx)
+      .update(runTable)
+      .set({
+        progress: sql`coalesce(${runTable.progress}, '{}'::jsonb) || ${JSON.stringify(promotion)}::jsonb`,
+      })
+      .where(eq(runTable.id, target.id));
+    // A member launch admits the recovery waiter now when a slot is free and
+    // promotes its Pass past the routine window; it keeps the request time.
+    await launchWorkflowRun(tx, {
+      runId: target.id,
+      purpose: "mail_discovery",
+      memberRequested: true,
+    });
+    const [after] = await getDb(tx)
+      .select({ status: runTable.status, failureCode: runTable.failureCode })
+      .from(runTable)
+      .where(eq(runTable.id, target.id));
+    return after!;
   });
 }
 

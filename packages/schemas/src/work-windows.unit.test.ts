@@ -40,15 +40,15 @@ describe("work windows", () => {
       opens: ["maintenance.daily" as const],
     };
     expect(
-      resolveWorkWindows(at("2026-03-08T10:17:00Z"), [spec]).current
-        ?.occurrence,
+      resolveWorkWindows(at("2026-03-08T10:17:00Z"), { windows: [spec] })
+        .current?.occurrence,
     ).toBe("2026-03-08T02:17");
     expect(
-      resolveWorkWindows(at("2026-03-08T10:18:00Z"), [
-        spec,
-      ]).current?.start.toISOString(),
+      resolveWorkWindows(at("2026-03-08T10:18:00Z"), {
+        windows: [spec],
+      }).current?.start.toISOString(),
     ).toBe("2026-03-08T10:17:00.000Z");
-    const fall = [{ ...spec, startHour: 1 }];
+    const fall = { windows: [{ ...spec, startHour: 1 }] };
     expect(
       resolveWorkWindows(at("2026-11-01T08:17:00Z"), fall).current?.occurrence,
     ).toBe("2026-11-01T01:17");

@@ -234,6 +234,21 @@ export const runHandlers = implementOperationDomain(runContract, {
       }),
     });
   },
+  promoteMailDiscovery: async (context, input) => {
+    const party = await memberParty(context);
+    const { promoteMailDiscovery } =
+      await import("~/server/workflows/runs/control");
+    const promoted = await promoteMailDiscovery(
+      context.db,
+      context.actorContext,
+      { runPublicId: input.runId, ledgerPartyId: party.id },
+    );
+    return {
+      runId: input.runId,
+      status: runStatus.parse(promoted.status),
+      failureCode: promoted.failureCode,
+    };
+  },
   transcript: async (context, input) => {
     const party = await memberParty(context);
     const discovery = await findOwnedMailDiscovery(context.db, input.runId, {

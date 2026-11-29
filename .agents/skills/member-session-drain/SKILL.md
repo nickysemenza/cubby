@@ -31,6 +31,13 @@ Leave these out of every partition; they stay with their owners:
   own `queued` Ask for a choice the decision model makes stays on Workers AI.
   Research it only when it adds evidence the model lacks.
 
+Background work that waits only for its window or for mailbox admission needs
+no new session. The lead may open one bounded routine window now with
+`machinery.open_work_window` (at most 40 minutes; nothing is added while a
+window is open), and move a Mail discovery Run waiting on its mailbox to the
+front of that mailbox's line with `run.promote_mail_discovery`. Neither grants
+paid AI.
+
 Done when every page is in the snapshot, `coverage` reported no incomplete
 source on any page (an incomplete source means the worklist is not exhausted:
 report it and page again later rather than calling the drain done), and each

@@ -81,7 +81,7 @@ const mailAdmissionRecoveryAt = async (
           (MAIL_ADMISSION_RECOVERY_MINUTES[checks - 1] ?? 60) * 60_000,
       )
     : await readWorkSchedule().then(
-        (schedule) => resolveWorkWindows(now, schedule.windows).next.start,
+        (schedule) => resolveWorkWindows(now, schedule).next.start,
         (error: unknown) => {
           log.warn("mail admission schedule unavailable", { error });
           return new Date(now.getTime() + MAIL_ADMISSION_RECOVERY_MS);

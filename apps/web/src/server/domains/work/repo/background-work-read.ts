@@ -62,9 +62,9 @@ export async function readBackgroundWork(
   const runnerFeatures = runnerAskKinds(kernel.registry).map(
     (kind) => kind.feature,
   );
-  const windows = resolveWorkWindows(now, schedule.windows);
+  const windows = resolveWorkWindows(now, schedule);
   const routineAdmissionOpen =
-    eligibleAt(now, "routine", schedule.windows).getTime() === now.getTime();
+    eligibleAt(now, "routine", schedule).getTime() === now.getTime();
   const routineAdmitUntil = windows.current?.admitUntil.toISOString() ?? null;
   const passRoutine = passRoutineSql(sql`p`, kernel.registry.passes.values());
   const protectedFacts = [...kernel.registry.evidence.values()]
@@ -372,7 +372,7 @@ export async function readBackgroundWork(
                 Math.max(Date.parse(read.rows[0].nextRoutineAt), now.getTime()),
               ),
               "routine",
-              schedule.windows,
+              schedule,
             ).toISOString()
           : null,
       ]
@@ -391,7 +391,7 @@ export async function readBackgroundWork(
               : Date.parse(at),
           ),
           workClass,
-          schedule.windows,
+          schedule,
         ).toISOString()
       : null;
   return {

@@ -326,6 +326,17 @@ export const runContract = defineContract(
       output: mailboxDiscoveryStartOutput,
       invalidates: ["runOnly"],
     }),
+    promoteMailDiscovery: mutation({
+      description:
+        "Move one of the member's own Mail discovery Runs that is waiting for mailbox admission (paused, mail_discovery_admission_wait) to the front of that mailbox's line as member work: it starts now when a search slot is free, otherwise the current owner yields at its next page boundary. Grants no paid AI; funding stays discover_mail paidAllowed or run_now_paid. Member sessions only.",
+      input: z.object({ runId: runShortcode }),
+      output: z.object({
+        runId: runShortcode,
+        status: runStatus,
+        failureCode: z.string().nullable(),
+      }),
+      invalidates: ["runOnly"],
+    }),
     transcript: query({
       description:
         "Read one owned Run's committed coordinator messages, tool inputs/results/errors and submission settlements without loading or resuming execution. Both arrays are paged in chronological order; pass nextCursor as cursor until null. Defaults to 5 entries per array, at most 20. Live generation partials, credentials and binary bodies are omitted. Discovery Workflows have no coordinator conversation and return absent; read their persisted evidence with run_status. Absent means no retained conversation; it does not prove the Run never executed. Unfinished conversations may change between pages.",

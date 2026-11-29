@@ -34,9 +34,22 @@ const editedWindows = windowsSchema.superRefine((windows, ctx) => {
     }
   }
 });
+/**
+ * A window a member opened now, once: it admits routine claims and runs its
+ * openings like a scheduled window, under its own occurrence id.
+ */
+export const oneOffWorkWindowSchema = z.object({
+  start: z.iso.datetime(),
+  durationMinutes: z.int().min(2).max(40),
+  opens: z.array(z.enum(["mail.new"])),
+});
+export type OneOffWorkWindow = z.infer<typeof oneOffWorkWindowSchema>;
+
 export const workScheduleSchema = z.object({
   version: z.int().positive(),
   windows: windowsSchema,
+  /** Absent reads as none. */
+  oneOff: z.array(oneOffWorkWindowSchema).max(16).optional(),
 });
 export const editWorkScheduleSchema = z.object({
   expectedVersion: z.int().positive(),
@@ -44,6 +57,27 @@ export const editWorkScheduleSchema = z.object({
 });
 export type WorkSchedule = z.infer<typeof workScheduleSchema>;
 export type EditWorkSchedule = z.infer<typeof editWorkScheduleSchema>;
+/** The windows a resolver reads: the daily schedule plus one-off windows. */
+export type WorkWindowPlan = {
+  readonly windows: readonly WorkWindowSpec[];
+  readonly oneOff?: readonly OneOffWorkWindow[];
+};
+
+export const openWorkWindowInputSchema = z.object({
+  durationMinutes: oneOffWorkWindowSchema.shape.durationMinutes.default(40),
+  opens: oneOffWorkWindowSchema.shape.opens.default(["mail.new"]),
+});
+export type OpenWorkWindowInput = z.input<typeof openWorkWindowInputSchema>;
+export const openWorkWindowResultSchema = z.object({
+  /** False when a window already admitted routine work; nothing was added. */
+  opened: z.boolean(),
+  occurrence: z.string(),
+  start: z.iso.datetime(),
+  end: z.iso.datetime(),
+  opens: z.array(z.enum(["mail.new", "maintenance.daily"])),
+  schedule: workScheduleSchema,
+});
+export type OpenWorkWindowResult = z.infer<typeof openWorkWindowResultSchema>;
 
 /**
  * Routine work runs only here. New mail is discovered at both openings and
@@ -197,29 +231,53 @@ function windowsAround(
 }
 
 /**
+ * A one-off window's occurrence carries its household date first, so opening
+ * receipts prune with the scheduled ones, and a suffix no scheduled
+ * occurrence has, so it never takes a scheduled occurrence's start receipt.
+ */
+function oneOffWindow(spec: OneOffWorkWindow): WorkWindow {
+  const start = new Date(spec.start);
+  const end = new Date(start.getTime() + spec.durationMinutes * 60_000);
+  const p = zoneParts(start);
+  const householdDate = `${p.year}-${pad(p.month)}-${pad(p.day)}`;
+  return {
+    start,
+    end,
+    admitUntil: new Date(end.getTime() - ROUTINE_ADMISSION_MARGIN_MS),
+    householdDate,
+    occurrence: `${householdDate}T${pad(p.hour)}:${pad(p.minute)}:${pad(p.second)}-oneoff`,
+    opens: spec.opens,
+  };
+}
+
+const DEFAULT_PLAN: WorkWindowPlan = { windows: WORK_WINDOW_SCHEDULE };
+
+/**
  * The windows that contain or follow `at`, in order: the window containing
  * `at` first when there is one.
  */
 export function upcomingWorkWindows(
   at: Date,
   count: number,
-  schedule: readonly WorkWindowSpec[] = WORK_WINDOW_SCHEDULE,
+  plan: WorkWindowPlan = DEFAULT_PLAN,
 ): WorkWindow[] {
+  const schedule = plan.windows;
   if (!schedule.length) throw new Error("Work window schedule is empty");
-  const upcoming = windowsAround(
-    at,
-    schedule,
-    Math.ceil(count / schedule.length) + 1,
-  ).filter((window) => window.end > at);
+  const upcoming = [
+    ...windowsAround(at, schedule, Math.ceil(count / schedule.length) + 1),
+    ...(plan.oneOff ?? []).map(oneOffWindow),
+  ]
+    .filter((window) => window.end > at)
+    .sort((a, b) => a.start.getTime() - b.start.getTime());
   return upcoming.slice(0, count);
 }
 
 /** The current and next windows as seen at `now`. */
 export function resolveWorkWindows(
   now: Date,
-  schedule: readonly WorkWindowSpec[] = WORK_WINDOW_SCHEDULE,
+  plan: WorkWindowPlan = DEFAULT_PLAN,
 ): WorkWindowState {
-  const [first, second] = upcomingWorkWindows(now, 2, schedule);
+  const [first, second] = upcomingWorkWindows(now, 2, plan);
   const current = first && first.start <= now ? first : null;
   return { observedAt: now, current, next: current ? second! : first! };
 }
@@ -230,9 +288,9 @@ export function resolveWorkWindows(
  */
 export function routineEligibleAt(
   free: Date,
-  schedule: readonly WorkWindowSpec[] = WORK_WINDOW_SCHEDULE,
+  plan: WorkWindowPlan = DEFAULT_PLAN,
 ): Date {
-  for (const window of upcomingWorkWindows(free, 3, schedule)) {
+  for (const window of upcomingWorkWindows(free, 3, plan)) {
     if (free < window.admitUntil)
       return free < window.start ? window.start : free;
   }
@@ -243,5 +301,5 @@ export function routineEligibleAt(
 export const eligibleAt = (
   free: Date,
   workClass: WorkClass,
-  schedule: readonly WorkWindowSpec[] = WORK_WINDOW_SCHEDULE,
-): Date => (workClass === "routine" ? routineEligibleAt(free, schedule) : free);
+  plan: WorkWindowPlan = DEFAULT_PLAN,
+): Date => (workClass === "routine" ? routineEligibleAt(free, plan) : free);

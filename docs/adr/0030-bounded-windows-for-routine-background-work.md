@@ -23,6 +23,13 @@ throughput and spend support it. A window may finish early
 when eligible work runs out. A closing window stops admitting routine pages;
 work already underway settles at a checkpoint and resumes from saved progress.
 
+A member session can open one bounded window now (`machinery.openWorkWindow`,
+at most 40 minutes, Mail discovery openings only). The household schedule
+stores it, so routine claims and the opening starts both see it, under its own
+occurrence; it ends before the next scheduled window, which keeps its own
+start receipt. Opening one while a window already admits routine work adds
+nothing. Run-delegated callers cannot open windows.
+
 The same eligibility policy governs claims and future wakes. Routine recovery
 and retry deadlines fall in the next eligible window, subject to any later
 provider deadline. Mailbox vacancy, Ask settlement and other known progress

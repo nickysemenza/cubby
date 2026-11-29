@@ -1,6 +1,6 @@
 import {
   resolveWorkWindows,
-  type WorkWindowSpec,
+  type WorkWindowPlan,
 } from "@cubby/schemas/kernel/work-windows";
 import { runWorkClass } from "@cubby/schemas/run-fields";
 import { useQuery } from "@tanstack/react-query";
@@ -15,11 +15,11 @@ type PollingRun =
 /** Only schedule another read when it can land within the saved work window. */
 function routinePollInterval(
   interval: number,
-  windows?: readonly WorkWindowSpec[],
+  plan?: WorkWindowPlan,
 ): number | false {
-  if (!windows?.length) return false;
+  if (!plan?.windows.length) return false;
   const now = new Date();
-  const { current } = resolveWorkWindows(now, windows);
+  const { current } = resolveWorkWindows(now, plan);
   return current && now.getTime() + interval < current.end.getTime()
     ? interval
     : false;
@@ -29,12 +29,12 @@ function routinePollInterval(
 export function runPollInterval(
   run: PollingRun,
   interval: number,
-  windows?: readonly WorkWindowSpec[],
+  plan?: WorkWindowPlan,
 ): number | false {
   if (run?.status !== "running") return false;
   return runWorkClass(run) === "immediate"
     ? interval
-    : routinePollInterval(interval, windows);
+    : routinePollInterval(interval, plan);
 }
 
 /** The schedule is DO-local; only local boundary timers run while work is idle. */
@@ -44,24 +44,25 @@ export function useRunPolling() {
     staleTime: 60_000,
     refetchOnWindowFocus: true,
   });
-  const windows = schedule.data?.windows;
+  const plan = schedule.data;
+  const windows = plan?.windows;
   const [boundary, setBoundary] = useState(0);
   useEffect(() => {
-    if (!windows?.length) return;
+    if (!plan?.windows.length) return;
     const now = new Date();
-    const state = resolveWorkWindows(now, windows);
+    const state = resolveWorkWindows(now, plan);
     const next = state.current?.end ?? state.next.start;
     const timer = setTimeout(
       () => setBoundary((value) => value + 1),
       Math.max(1, next.getTime() - now.getTime()),
     );
     return () => clearTimeout(timer);
-  }, [windows, boundary]);
+  }, [plan, boundary]);
   return {
     runPollInterval: (run: PollingRun, interval: number) =>
-      runPollInterval(run, interval, windows),
+      runPollInterval(run, interval, plan),
     routinePollInterval: (interval: number) =>
-      routinePollInterval(interval, windows),
+      routinePollInterval(interval, plan),
     windows,
   };
 }
