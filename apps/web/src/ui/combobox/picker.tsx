@@ -242,6 +242,19 @@ function ChoicePicker<TId extends string>(props: ChoicePickerProps<TId>) {
   );
 }
 
+/**
+ * A combobox whose input sits outside its popup makes Base UI set `aria-hidden`
+ * on everything else while open, an enclosing dialog's other controls included.
+ * It leaves live regions and their contents exposed, so the dialog states the
+ * default `aria-live="off"`: assistive technology keeps the whole dialog, the
+ * page behind it stays hidden, and nothing new is announced.
+ */
+function exposeEnclosingDialog(input: Element | null) {
+  const dialog = input?.closest('[role="dialog"], [role="alertdialog"]');
+  if (dialog && !dialog.hasAttribute("aria-live"))
+    dialog.setAttribute("aria-live", "off");
+}
+
 function SuggestPicker({
   mode: _mode,
   options,
@@ -256,6 +269,13 @@ function SuggestPicker({
   ...inputProps
 }: SuggestPickerProps) {
   const gate = useHydrationGate(disabled);
+  const setInputRef = React.useCallback(
+    (input: HTMLInputElement | null) => {
+      exposeEnclosingDialog(input);
+      inputRef?.(input);
+    },
+    [inputRef],
+  );
   return (
     <AutocompletePrimitive.Root
       items={options.map((option) => option.value)}
@@ -267,7 +287,7 @@ function SuggestPicker({
         {...inputProps}
         {...gate}
         id={inputId}
-        ref={inputRef}
+        ref={setInputRef}
         aria-label={label}
         required={required}
         className={cn(
@@ -1141,6 +1161,7 @@ function SearchPicker<TId extends string>({
   const setInputRef = React.useCallback(
     (input: HTMLInputElement | null) => {
       inputRef.current = input;
+      exposeEnclosingDialog(input);
       fieldRef?.(input);
     },
     [fieldRef],
