@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import { copyText } from "~/lib/clipboard";
 import { getAppErrorDetails, type UnparsedError } from "~/lib/error-utils";
 import { useCopiedFlag } from "~/ui/hooks/use-copied-flag";
-import { Disclosure } from "~/ui/layout";
+import { Disclosure } from "~/ui/layout/disclosure";
 import { Button } from "~/ui/primitives/button";
 
 import { openErrorDetailsDialog } from "./error-details-store";

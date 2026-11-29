@@ -13,7 +13,8 @@ import { useQueuePass } from "~/features/work-queue/use-queue-pass";
 import { ingredient } from "~/integrations/tanstack-query/generated/domains/ingredient.gen";
 import { savedWithBackgroundWork } from "~/lib/recompute-summary";
 import { EmptyState } from "~/ui/feedback/empty-state";
-import { Row, Stack } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 
 import type { EnrichmentEditorHandle } from "./enrichment-editor";

@@ -5,7 +5,7 @@ import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import type { WorkActionProps } from "~/entity/work-queue/work-actions";
 import { ProblemItemsAction } from "~/features/work-queue/problem-items-action";
 import { vendor } from "~/integrations/tanstack-query/generated/domains/vendor.gen";
-import { Stack } from "~/ui/layout";
+import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 
 /** `1 purchase` / `4 purchases` — a vendor's weight in the merge decision. */

@@ -38,7 +38,7 @@ import { inventory } from "~/integrations/tanstack-query/generated/domains/inven
 import { wasm } from "~/lib/wasm";
 import { BulkActionDialog } from "~/ui/dialogs/bulk-action-dialog";
 import { QuantityInput } from "~/ui/forms/quantity-input";
-import { Stack } from "~/ui/layout";
+import { Stack } from "~/ui/layout/stack";
 
 import { DiscardLineFields } from "./discard-line-fields";
 

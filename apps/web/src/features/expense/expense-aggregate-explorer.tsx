@@ -37,7 +37,8 @@ import {
   useCubbyTable,
 } from "~/ui/data-table/table-features";
 import { EmptyState } from "~/ui/feedback/empty-state";
-import { Row, Stack } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { CrossTabTable } from "~/ui/matrix/cross-tab-table";
 import { Button } from "~/ui/primitives/button";
 import { Switch } from "~/ui/primitives/switch";

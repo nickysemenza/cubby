@@ -3,7 +3,7 @@ import type { LocationTreeNode } from "@cubby/schemas/location";
 import { cn } from "cn";
 import type * as React from "react";
 
-import { Row } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
 import { Description } from "~/ui/text/description";
 
 import { LocationIcon } from "../../entity/presentation/location-icons";

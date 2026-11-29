@@ -22,7 +22,7 @@ import {
   ResponsiveSunburst,
   ResponsiveTree,
 } from "~/ui/charts/nivo-responsive";
-import { Grid } from "~/ui/layout";
+import { Grid } from "~/ui/layout/grid";
 import {
   Visualization,
   visualizationState,

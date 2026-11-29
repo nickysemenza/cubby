@@ -19,7 +19,8 @@ import {
   createCubbyColumnHelper,
 } from "~/ui/data-table/table-features";
 import { EmptyState } from "~/ui/feedback/empty-state";
-import { Row, Stack } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 
 const EMBEDDED_TABLE_STATE = {

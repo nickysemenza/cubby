@@ -16,7 +16,8 @@ import {
 import { usePlantingScheduleLabel } from "~/features/garden/planting-schedule-label";
 import { ScheduleGrid } from "~/features/schedule/schedule-grid";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Row, Stack } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { PrevNextButtons } from "~/ui/navigation/prev-next-buttons";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/text/description";

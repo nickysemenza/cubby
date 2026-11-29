@@ -1,7 +1,7 @@
 import type { UnitMapping } from "@cubby/schemas/unitmapping";
 
 import type { BaseKind } from "~/lib/conversion-coverage";
-import { Stack } from "~/ui/layout";
+import { Stack } from "~/ui/layout/stack";
 
 import { ConversionCapabilities } from "./conversion-capabilities";
 import { UnitPriceLine } from "./unit-price-line";

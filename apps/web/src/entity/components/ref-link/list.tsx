@@ -6,7 +6,7 @@ import {
   useEntityDisplayImages,
 } from "~/entity/entity-media/entity-display-images";
 import { EmptyState } from "~/ui/feedback/empty-state";
-import { Stack } from "~/ui/layout";
+import { Stack } from "~/ui/layout/stack";
 import { NoneValue } from "~/ui/text/none-value";
 import { TruncatedList } from "~/ui/text/truncated-list";
 

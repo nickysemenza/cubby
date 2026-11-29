@@ -13,7 +13,7 @@ import { FieldValueMark } from "~/ui/derived/value-mark";
 import { EmptyState } from "~/ui/feedback/empty-state";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { QuerySection } from "~/ui/feedback/query-section";
-import { Section } from "~/ui/layout";
+import { Section } from "~/ui/layout/section";
 import { DenseCellContext } from "~/ui/values/stacked-value";
 
 import type { HomeAsOfWindow } from "./home-as-of-window";

@@ -41,7 +41,8 @@ import { inventory as inventoryOperations } from "~/integrations/tanstack-query/
 import { FieldRecordValue } from "~/ui/derived/record-value";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { NumberInput } from "~/ui/forms/number-input";
-import { Row, Stack } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { Overlay } from "~/ui/overlays/overlay";
 import { Button } from "~/ui/primitives/button";
 import { DecisionSteps } from "~/ui/records/decision-steps";

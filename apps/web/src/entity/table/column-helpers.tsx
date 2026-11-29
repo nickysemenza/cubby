@@ -58,7 +58,7 @@ import {
   savedRecordShortcode,
 } from "~/entity/suggestions/field-suggestion";
 import { suggestTargetsFor } from "~/entity/suggestions/suggestion-targets";
-import { Row } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
 import { MoreMenuTrigger } from "~/ui/navigation/more-menu-trigger";
 import { Button } from "~/ui/primitives/button";
 import {

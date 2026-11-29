@@ -6,7 +6,8 @@ import { EntityDisplayImagesProvider } from "~/entity/entity-media/entity-displa
 import { useEntityMetadata } from "~/entity/metadata";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Section, Disclosure } from "~/ui/layout";
+import { Disclosure } from "~/ui/layout/disclosure";
+import { Section } from "~/ui/layout/section";
 
 import {
   ConnectionPaths,

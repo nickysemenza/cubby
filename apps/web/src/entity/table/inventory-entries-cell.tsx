@@ -7,7 +7,7 @@ import type { ReactNode } from "react";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { ListRefLink } from "~/entity/components/ref-link/list";
 import { FieldRecordValue } from "~/ui/derived/record-value";
-import { Stack } from "~/ui/layout";
+import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 import { NoneValue } from "~/ui/text/none-value";
 import { useDenseCell } from "~/ui/values/stacked-value";

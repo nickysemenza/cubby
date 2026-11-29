@@ -5,7 +5,7 @@ import { useEffect } from "react";
 import { Page } from "~/entity/page/page";
 import { usdaFood } from "~/integrations/tanstack-query/generated/domains/usdaFood.gen";
 import { EmptyState } from "~/ui/feedback/empty-state";
-import { Stack } from "~/ui/layout";
+import { Stack } from "~/ui/layout/stack";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Description } from "~/ui/text/description";
 

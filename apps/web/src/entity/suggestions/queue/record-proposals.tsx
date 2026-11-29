@@ -11,7 +11,7 @@ import {
 } from "~/ui/data-table/detail-section-state";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { useHydratedLoading } from "~/ui/hooks/use-hydrated";
-import { Stack } from "~/ui/layout";
+import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 import { RecordList, RecordRow } from "~/ui/records/record-list";
 

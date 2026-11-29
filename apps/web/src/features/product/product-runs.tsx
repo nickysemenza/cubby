@@ -8,7 +8,7 @@ import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { EntityReportSlot } from "~/entity/entity-detail/report-slot";
 import { entityListFor } from "~/entity/entity-list";
 import { purchaseLabel } from "~/lib/purchase-label";
-import { Stack } from "~/ui/layout";
+import { Stack } from "~/ui/layout/stack";
 import { RecordDot, RecordList, RecordRow } from "~/ui/records/record-list";
 import { StatusText } from "~/ui/text/status-text";
 

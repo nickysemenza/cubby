@@ -28,7 +28,7 @@ import {
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { useDebug } from "~/ui/hooks/use-debug";
 import { useLocalStorage } from "~/ui/hooks/use-local-storage";
-import { Row } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
 import {
   CommandDialog,
   CommandGroup,

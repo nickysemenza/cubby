@@ -50,7 +50,8 @@ import { EmptyState } from "~/ui/feedback/empty-state";
 import { showErrorToast } from "~/ui/feedback/error-details";
 import { ProgressMeter, countedProgress } from "~/ui/feedback/progress-meter";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
-import { Row, Stack } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 import { Badge } from "~/ui/reui/badge";
 

@@ -24,7 +24,7 @@ import { useHydrated } from "~/ui/hooks/use-hydrated";
 import { useLocalStorage } from "~/ui/hooks/use-local-storage";
 import { useSlidingIndicator } from "~/ui/hooks/use-sliding-indicator";
 import { EagerContentContext } from "~/ui/hooks/visible-content";
-import { Section } from "~/ui/layout";
+import { Section } from "~/ui/layout/section";
 import { Button } from "~/ui/primitives/button";
 import {
   DropdownMenu,

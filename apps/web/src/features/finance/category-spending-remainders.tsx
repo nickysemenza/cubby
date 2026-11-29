@@ -4,7 +4,7 @@ import { Link } from "@tanstack/react-router";
 import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";
 import { formatCurrency } from "~/lib/number-format";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Section } from "~/ui/layout";
+import { Section } from "~/ui/layout/section";
 import { Description } from "~/ui/text/description";
 
 /** Remainders are disjoint allocation buckets, never synthetic category nodes. */

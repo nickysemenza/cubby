@@ -24,7 +24,7 @@ import {
   SectionStack,
 } from "~/ui/data-table/indexed-sections";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
-import { Stack } from "~/ui/layout";
+import { Stack } from "~/ui/layout/stack";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import {
   Visualization,

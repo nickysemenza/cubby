@@ -25,7 +25,8 @@ import {
   type CubbyColumnCollection,
 } from "~/ui/data-table/table-features";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Section, Stack } from "~/ui/layout";
+import { Section } from "~/ui/layout/section";
+import { Stack } from "~/ui/layout/stack";
 import { SidePanel } from "~/ui/overlays/side-panel";
 import { Description } from "~/ui/text/description";
 

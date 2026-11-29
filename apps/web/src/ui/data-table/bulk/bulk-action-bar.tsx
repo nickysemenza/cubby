@@ -2,7 +2,7 @@ import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
 import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import type { RowData } from "@tanstack/react-table";
 
-import { Row as LayoutRow } from "~/ui/layout";
+import { Row as LayoutRow } from "~/ui/layout/row";
 import { Button } from "~/ui/primitives/button";
 import {
   DropdownMenu,

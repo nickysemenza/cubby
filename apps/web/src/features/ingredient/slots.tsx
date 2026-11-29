@@ -6,7 +6,7 @@ import { RecipeUsagesTable } from "~/features/recipe/recipe-usages-table";
 import { useReparseUsage } from "~/features/recipe/use-reparse-usage";
 import { labelNutrientsPer100 } from "~/lib/label-nutrition";
 import { getAllUnitMappingsFromProduct } from "~/lib/unit-mapping-utils";
-import { Stack } from "~/ui/layout";
+import { Stack } from "~/ui/layout/stack";
 import { Description } from "~/ui/text/description";
 
 /**

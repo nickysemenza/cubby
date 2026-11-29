@@ -10,7 +10,8 @@ import { AuditLogList } from "~/entity/audit-log/audit-log-list";
 import { entityPluralLabel } from "~/entity/entities";
 import { Picker } from "~/ui/combobox/picker";
 import type { PickerOption } from "~/ui/combobox/picker-option";
-import { Row, Stack } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 
 const ENTITY_KIND_OPTIONS: readonly PickerOption[] = [

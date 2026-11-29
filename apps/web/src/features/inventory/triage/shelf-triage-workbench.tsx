@@ -35,7 +35,9 @@ import {
 } from "~/features/work-queue/use-queue-pass";
 import { run as runOperations } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { EmptyState } from "~/ui/feedback/empty-state";
-import { Panel, Row, Stack } from "~/ui/layout";
+import { Panel } from "~/ui/layout/panel";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { Button, buttonVariants } from "~/ui/primitives/button";
 import { Spinner } from "~/ui/primitives/spinner";
 import { Badge } from "~/ui/reui/badge";

@@ -2,7 +2,8 @@ import type { ReportBlock } from "@cubby/schemas/entity-report";
 import { type ReactNode, Suspense, useState } from "react";
 
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
-import { Row, Stack } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { Image } from "~/ui/media/image";
 import { Button } from "~/ui/primitives/button";
 import { Skeleton } from "~/ui/primitives/skeleton";

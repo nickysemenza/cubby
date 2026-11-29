@@ -7,7 +7,7 @@ import { relatedness } from "~/integrations/tanstack-query/generated/domains/rel
 import { search } from "~/integrations/tanstack-query/generated/domains/search.gen";
 import { EmptyState } from "~/ui/feedback/empty-state";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Stack } from "~/ui/layout";
+import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { RecordList } from "~/ui/records/record-list";

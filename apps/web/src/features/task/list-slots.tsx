@@ -13,7 +13,7 @@ import {
 } from "~/entity/filters";
 import { useEntityMetadata } from "~/entity/metadata";
 import { entityCalendar } from "~/features/calendar/entity-calendar";
-import { Stack } from "~/ui/layout";
+import { Stack } from "~/ui/layout/stack";
 
 import { MaintenanceView } from "./maintenance-view";
 import { NextTasks } from "./next-tasks";

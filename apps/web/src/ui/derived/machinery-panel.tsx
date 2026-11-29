@@ -24,7 +24,7 @@ import type { KernelGapAction } from "@cubby/schemas/kernel/stage";
 import type { ReactNode } from "react";
 
 import { formatInstant } from "~/lib/date-format";
-import { Disclosure } from "~/ui/layout";
+import { Disclosure } from "~/ui/layout/disclosure";
 import { Button } from "~/ui/primitives/button";
 import {
   CodeBlock,

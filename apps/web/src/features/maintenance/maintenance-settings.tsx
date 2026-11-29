@@ -5,8 +5,9 @@ import { useEffect, useState } from "react";
 import { MaintenanceRunCard } from "~/features/maintenance/maintenance-run-card";
 import { MaintenanceTools } from "~/features/maintenance/maintenance-tools";
 import { DefinedRunSteps, WorkEffects } from "~/features/run/work-definition";
-import { Section, Stack } from "~/ui/layout";
-import { Disclosure } from "~/ui/layout";
+import { Disclosure } from "~/ui/layout/disclosure";
+import { Section } from "~/ui/layout/section";
+import { Stack } from "~/ui/layout/stack";
 
 /**
  * Operator controls, closed until asked for: a closed panel mounts nothing, so

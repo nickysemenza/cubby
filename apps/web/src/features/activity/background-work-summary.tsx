@@ -3,7 +3,7 @@ import { useState } from "react";
 
 import { formatCount } from "~/lib/number-format";
 import { RankedBarBreakdown } from "~/ui/charts/kit";
-import { Section } from "~/ui/layout";
+import { Section } from "~/ui/layout/section";
 import { Button } from "~/ui/primitives/button";
 
 const DIMENSIONS = ["reason", "work"] as const;

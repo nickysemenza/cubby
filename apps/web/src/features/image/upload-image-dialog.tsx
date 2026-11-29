@@ -10,7 +10,8 @@ import { imageUpload } from "~/integrations/tanstack-query/generated/domains/ima
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { FileDropField } from "~/ui/file-upload/file-drop-field";
 import { RemoveButton } from "~/ui/forms/remove-button";
-import { Row, Stack } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { Overlay } from "~/ui/overlays/overlay";
 import { Button } from "~/ui/primitives/button";
 import { DialogTrigger } from "~/ui/primitives/dialog";

@@ -2,9 +2,9 @@ import { Link, Outlet, useLocation } from "@tanstack/react-router";
 import { groupBy } from "es-toolkit";
 import { useEffect, useState } from "react";
 
-import { Stack } from "~/ui/layout";
-import { Disclosure } from "~/ui/layout";
-import { Panel } from "~/ui/layout";
+import { Disclosure } from "~/ui/layout/disclosure";
+import { Panel } from "~/ui/layout/panel";
+import { Stack } from "~/ui/layout/stack";
 
 import { docSections } from "./docs-registry";
 

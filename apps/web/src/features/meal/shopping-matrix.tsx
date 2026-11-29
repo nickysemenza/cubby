@@ -7,7 +7,7 @@ import { useMemo } from "react";
 
 import { entityDetailLink } from "~/entity/entities";
 import { formatCalendarDay } from "~/lib/date-format";
-import { Row } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
 import { CrossTabTable } from "~/ui/matrix/cross-tab-table";
 import type { CrossTabColumn } from "~/ui/matrix/group-columns";
 import { HEAT_CLASSES, heatBucket } from "~/ui/matrix/heat-scale";

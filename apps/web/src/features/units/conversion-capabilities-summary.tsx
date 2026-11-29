@@ -7,7 +7,8 @@ import {
   type CoverageTier,
   conversionCoverage,
 } from "~/lib/conversion-coverage";
-import { Row, Stack } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { StatusText } from "~/ui/text/status-text";
 
 import { CoverageChips, MacroChips } from "./coverage-chips";

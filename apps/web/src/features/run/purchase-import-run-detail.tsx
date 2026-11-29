@@ -43,8 +43,11 @@ import { run as runOperations } from "~/integrations/tanstack-query/generated/do
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { formatDuration } from "~/lib/format-duration";
 import { useSectionEmpty } from "~/ui/data-table/detail-section-state";
-import { Panel, Row, Section, Stack } from "~/ui/layout";
-import { Disclosure } from "~/ui/layout";
+import { Disclosure } from "~/ui/layout/disclosure";
+import { Panel } from "~/ui/layout/panel";
+import { Row } from "~/ui/layout/row";
+import { Section } from "~/ui/layout/section";
+import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 import { Facts, FactsDensityProvider } from "~/ui/records/facts";
 import {

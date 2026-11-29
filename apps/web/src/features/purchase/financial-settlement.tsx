@@ -17,7 +17,8 @@ import { formatFieldProvenance } from "~/entity/fields/field-provenance";
 import { useEntityMetadata } from "~/entity/metadata";
 import { formatCurrency } from "~/lib/number-format";
 import { TableCellWorkbench } from "~/ui/data-table/table-cell-workbench";
-import { Row, Stack } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { Description } from "~/ui/text/description";
 import { EnumPill } from "~/ui/text/enum-pill";
 

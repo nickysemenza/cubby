@@ -22,8 +22,9 @@ import {
   estimateStatusText,
   formatEstimate,
 } from "~/lib/nutrition-format";
-import { Row, Stack } from "~/ui/layout";
-import { Disclosure } from "~/ui/layout";
+import { Disclosure } from "~/ui/layout/disclosure";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/text/description";
 

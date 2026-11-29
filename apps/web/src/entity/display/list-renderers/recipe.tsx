@@ -12,7 +12,7 @@ import { recipe as recipeOperations } from "~/integrations/tanstack-query/genera
 import { scaleEstimate } from "~/lib/nutrition-estimates";
 import { estimateStatusText, formatEstimate } from "~/lib/nutrition-format";
 import { createCubbyColumnCollection } from "~/ui/data-table/table-features";
-import { Row } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
 import { Button } from "~/ui/primitives/button";
 import { NoneValue } from "~/ui/text/none-value";
 

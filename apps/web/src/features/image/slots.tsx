@@ -6,7 +6,7 @@ import { EntityReportSlot } from "~/entity/entity-detail/report-slot";
 import { RecordWorkerFacts } from "~/entity/machinery/record-machinery";
 import { AttachExistingImageDialog } from "~/features/image/attach-existing-image-dialog";
 import { ImageDetailMedia } from "~/features/image/image-detail";
-import { Stack } from "~/ui/layout";
+import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 
 import { ImageProcessingPanel } from "./image-processing-panel";

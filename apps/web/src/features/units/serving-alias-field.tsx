@@ -17,7 +17,7 @@ import { useId, useMemo, useState } from "react";
 import { entityMutationOptionsFactory } from "~/entity/entity-contracts";
 import { wasm } from "~/lib/wasm";
 import { NumberInput } from "~/ui/forms/number-input";
-import { Row } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
 import { Label } from "~/ui/primitives/label";

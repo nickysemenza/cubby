@@ -9,8 +9,8 @@ import { TodayNutrition } from "~/features/meal/daily-nutrition";
 import { formatCalendarDay } from "~/lib/date-format";
 import { QuerySection } from "~/ui/feedback/query-section";
 import { VisibleContent } from "~/ui/hooks/visible-content";
-import { Section } from "~/ui/layout";
 import { PageHeader } from "~/ui/layout/page-header";
+import { Section } from "~/ui/layout/section";
 import { Button } from "~/ui/primitives/button";
 
 import type { HomeAsOfWindow } from "./home-as-of-window";

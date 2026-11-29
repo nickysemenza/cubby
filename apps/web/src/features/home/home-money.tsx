@@ -10,7 +10,7 @@ import { formatCount, formatCurrency } from "~/lib/number-format";
 import { EmptyState } from "~/ui/feedback/empty-state";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
-import { Section } from "~/ui/layout";
+import { Section } from "~/ui/layout/section";
 import { CurrencyValue } from "~/ui/values/currency-value";
 
 import { getHomeAsOfWindow, type HomeAsOfWindow } from "./home-as-of-window";

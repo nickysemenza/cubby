@@ -8,7 +8,8 @@ import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
 import { cn } from "cn";
 import { useRef } from "react";
 
-import { Row, Stack } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { Description } from "~/ui/text/description";
 
 import { ArrangeItemChip } from "./arrange-item-chip";

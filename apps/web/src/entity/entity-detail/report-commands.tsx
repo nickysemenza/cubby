@@ -26,7 +26,7 @@ import { workflowCommandMetadata } from "~/integrations/tanstack-query/workflow-
 import type { ComboboxItem } from "~/ui/combobox/combobox-types";
 import { isReferencePickerEntity } from "~/ui/combobox/reference-picker-entities";
 import { NumberInput } from "~/ui/forms/number-input";
-import { Row } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
 import { Overlay } from "~/ui/overlays/overlay";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";

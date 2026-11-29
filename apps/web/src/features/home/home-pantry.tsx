@@ -6,7 +6,7 @@ import { location } from "~/integrations/tanstack-query/generated/domains/locati
 import { EmptyState } from "~/ui/feedback/empty-state";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
-import { Section } from "~/ui/layout";
+import { Section } from "~/ui/layout/section";
 import { CurrencyValue } from "~/ui/values/currency-value";
 
 import { HomeLedgerLine, HomeList, HomeRowsLoading } from "./home-list";

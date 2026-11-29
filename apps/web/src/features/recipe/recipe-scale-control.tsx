@@ -10,7 +10,8 @@ import type { PickerOption } from "~/ui/combobox/picker-option";
 import { NumberInput } from "~/ui/forms/number-input";
 import { RemoveButton } from "~/ui/forms/remove-button";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
-import { Row, Stack } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 import { Label } from "~/ui/primitives/label";
 import {

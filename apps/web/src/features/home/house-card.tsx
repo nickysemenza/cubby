@@ -15,7 +15,7 @@ import { entityReport } from "~/integrations/tanstack-query/generated/domains/en
 import { EmptyState } from "~/ui/feedback/empty-state";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { QuerySection } from "~/ui/feedback/query-section";
-import { Section } from "~/ui/layout";
+import { Section } from "~/ui/layout/section";
 import { DateDisplay } from "~/ui/values/date-display";
 import { DenseCellContext } from "~/ui/values/stacked-value";
 

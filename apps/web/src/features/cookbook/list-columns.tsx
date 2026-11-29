@@ -14,7 +14,7 @@ import {
   createCubbyColumnHelper,
 } from "~/ui/data-table/table-features";
 import { FieldRecordValue } from "~/ui/derived/record-value";
-import { Row } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
 import { Badge } from "~/ui/reui/badge";
 import { NoneValue } from "~/ui/text/none-value";
 

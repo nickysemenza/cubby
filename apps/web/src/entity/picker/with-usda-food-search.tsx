@@ -17,7 +17,7 @@ import { usdaFood } from "~/integrations/tanstack-query/generated/domains/usdaFo
 import { parseUsdaFoodRef } from "~/ui/combobox/parse-usda-food-ref";
 import { showErrorToast } from "~/ui/feedback/error-details";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";
-import { Row } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/text/description";
 

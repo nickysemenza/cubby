@@ -3,7 +3,9 @@ import { cn } from "cn";
 import type { ReactNode } from "react";
 
 import { ProgressMeter, countedProgress } from "~/ui/feedback/progress-meter";
-import { Panel, Row, Stack } from "~/ui/layout";
+import { Panel } from "~/ui/layout/panel";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/text/description";
 import { DateDisplay } from "~/ui/values/date-display";

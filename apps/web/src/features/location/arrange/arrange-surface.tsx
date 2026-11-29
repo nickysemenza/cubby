@@ -10,7 +10,8 @@ import { location } from "~/integrations/tanstack-query/generated/domains/locati
 import { Picker } from "~/ui/combobox/picker";
 import type { PickerOption } from "~/ui/combobox/picker-option";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
-import { Row, Stack } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 
 import { ArrangeBoard } from "./arrange-board";
 import { ArrangeTree } from "./arrange-tree";

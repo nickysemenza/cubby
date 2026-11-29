@@ -5,7 +5,7 @@ import { Link } from "@tanstack/react-router";
 
 import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
 import { StaticTable } from "~/ui/data-table/static-table";
-import { Stack } from "~/ui/layout";
+import { Stack } from "~/ui/layout/stack";
 import { Description } from "~/ui/text/description";
 import {
   Visualization,

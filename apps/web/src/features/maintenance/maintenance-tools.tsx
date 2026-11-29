@@ -22,7 +22,8 @@ import { problems } from "~/integrations/tanstack-query/generated/domains/proble
 import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
 import { StaticTable } from "~/ui/data-table/static-table";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Row, Stack } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/text/description";
 import { Eyebrow } from "~/ui/text/eyebrow";

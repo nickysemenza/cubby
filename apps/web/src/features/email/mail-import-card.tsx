@@ -7,7 +7,7 @@ import { entityMetadataQueryOptions } from "~/entity/metadata";
 import { run } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { useSectionDigest } from "~/ui/data-table/detail-section-state";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Stack } from "~/ui/layout";
+import { Stack } from "~/ui/layout/stack";
 import { Switch } from "~/ui/primitives/switch";
 import { Description } from "~/ui/text/description";
 import { StatusText } from "~/ui/text/status-text";

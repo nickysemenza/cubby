@@ -3,7 +3,7 @@ import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGl
 
 import { Picker } from "~/entity/picker/picker";
 import { locationTypeOptionsWithTheme } from "~/entity/presentation/location-icons";
-import { Row } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
 

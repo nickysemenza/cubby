@@ -6,7 +6,7 @@ import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { EntityReportSlot } from "~/entity/entity-detail/report-slot";
 import { RecordWorkerFacts } from "~/entity/machinery/record-machinery";
 import { AiDescriptionSection } from "~/features/location/ai-description-section";
-import { Stack } from "~/ui/layout";
+import { Stack } from "~/ui/layout/stack";
 
 /**
  * Rolled-up total (direct + descendants, from the persisted

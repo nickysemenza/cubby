@@ -18,7 +18,7 @@ import {
   unitMappingsFromFood,
 } from "~/lib/unit-mapping-utils";
 import { StaticTable } from "~/ui/data-table/static-table";
-import { Stack } from "~/ui/layout";
+import { Stack } from "~/ui/layout/stack";
 
 import { EntityActionButtons } from "../../entity/actions/entity-actions";
 import {

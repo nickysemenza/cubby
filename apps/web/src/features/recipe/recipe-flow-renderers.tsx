@@ -14,7 +14,7 @@ import { useId, useMemo } from "react";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { dottedEntityLink } from "~/entity/components/ref-link/leaf";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
-import { Panel } from "~/ui/layout";
+import { Panel } from "~/ui/layout/panel";
 import { Table, TableBody, TableCell, TableRow } from "~/ui/primitives/table";
 import { Badge } from "~/ui/reui/badge";
 

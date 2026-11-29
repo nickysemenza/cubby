@@ -19,7 +19,7 @@ import { machinery as machineryApi } from "~/integrations/tanstack-query/generat
 import { formatInstant } from "~/lib/date-format";
 import { MachineryPanel } from "~/ui/derived/machinery-panel";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Disclosure } from "~/ui/layout";
+import { Disclosure } from "~/ui/layout/disclosure";
 import { Button } from "~/ui/primitives/button";
 import {
   Popover,

@@ -5,7 +5,8 @@ import {
 
 import { SpendingCategoryLabel } from "~/entity/presentation/spending-category-label";
 import { formatCurrency } from "~/lib/number-format";
-import { Row, Stack } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { ChipCluster } from "~/ui/records/chip-cluster";
 import { Description } from "~/ui/text/description";
 

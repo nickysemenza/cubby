@@ -11,7 +11,8 @@ import { putPresignedObject } from "~/lib/presigned-upload";
 import { showErrorToast } from "~/ui/feedback/error-details";
 import { FileDropField } from "~/ui/file-upload/file-drop-field";
 import { RemoveButton } from "~/ui/forms/remove-button";
-import { Row, Stack } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { Label } from "~/ui/primitives/label";
 import { Description } from "~/ui/text/description";
 

@@ -50,7 +50,8 @@ import type { CubbyTable, CubbyRow } from "~/ui/data-table/table-features";
 import type { FilterConfig } from "~/ui/data-table/table-meta";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { RemoveButton } from "~/ui/forms/remove-button";
-import { Panel, Toolbar } from "~/ui/layout";
+import { Panel } from "~/ui/layout/panel";
+import { Toolbar } from "~/ui/layout/toolbar";
 import { Button } from "~/ui/primitives/button";
 import { Alert, AlertAction } from "~/ui/reui/alert";
 

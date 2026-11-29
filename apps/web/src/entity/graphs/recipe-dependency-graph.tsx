@@ -5,7 +5,7 @@ import { useMemo } from "react";
 
 import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Stack } from "~/ui/layout";
+import { Stack } from "~/ui/layout/stack";
 
 import type {
   GraphData,

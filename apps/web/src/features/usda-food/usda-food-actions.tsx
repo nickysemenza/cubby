@@ -14,7 +14,7 @@ import { EntityReferencePicker } from "~/entity/picker/entity-reference-picker";
 import { useProductBrandIngress } from "~/features/product/use-product-brand-ingress";
 import type { ComboboxItem } from "~/ui/combobox/combobox-types";
 import { showErrorToast } from "~/ui/feedback/error-details";
-import { Row } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
 import { Overlay } from "~/ui/overlays/overlay";
 import { Button } from "~/ui/primitives/button";
 

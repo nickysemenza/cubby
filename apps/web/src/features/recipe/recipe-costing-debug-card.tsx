@@ -10,7 +10,8 @@ import {
   StaticTable,
   type StaticTableColumn,
 } from "~/ui/data-table/static-table";
-import { Row, Section } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Section } from "~/ui/layout/section";
 import { Badge } from "~/ui/reui/badge";
 import { StatusText } from "~/ui/text/status-text";
 

@@ -22,7 +22,7 @@ import { EmptyState } from "~/ui/feedback/empty-state";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { QuerySection } from "~/ui/feedback/query-section";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
-import { Section } from "~/ui/layout";
+import { Section } from "~/ui/layout/section";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { DateDisplay } from "~/ui/values/date-display";
 import { getStatusBadgeProps } from "~/ui/values/status-colors";

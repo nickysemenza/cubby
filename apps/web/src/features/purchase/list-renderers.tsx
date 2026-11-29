@@ -6,7 +6,7 @@ import { createTextColumn } from "~/entity/table/column-helpers";
 import { FinancialSettlementCell } from "~/features/purchase/financial-settlement";
 import { ReconciliationStatus } from "~/features/purchase/purchase-reconciliation";
 import { createCubbyColumnCollection } from "~/ui/data-table/table-features";
-import { Row } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
 import { NoneValue } from "~/ui/text/none-value";
 import { MiddleTruncate } from "~/ui/values/middle-truncate";
 

@@ -3,7 +3,7 @@ import { addDays, format, parseISO } from "date-fns";
 
 import { formatCalendarDay } from "~/lib/date-format";
 import { EmptyState } from "~/ui/feedback/empty-state";
-import { Panel } from "~/ui/layout";
+import { Panel } from "~/ui/layout/panel";
 
 import { CalendarDayList } from "./calendar-day-list";
 

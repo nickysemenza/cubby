@@ -5,7 +5,7 @@ import { AuditLogList } from "~/entity/audit-log/audit-log-list";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { EntityReportSlot } from "~/entity/entity-detail/report-slot";
-import { Stack } from "~/ui/layout";
+import { Stack } from "~/ui/layout/stack";
 
 /**
  * A Run detail slot that is nothing but its server-composed report (`run.<id>` in

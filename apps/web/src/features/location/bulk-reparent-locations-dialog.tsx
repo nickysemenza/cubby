@@ -16,7 +16,7 @@ import { referenceEntitySearch } from "~/entity/picker/reference-entity-search";
 import { entityMutation } from "~/integrations/tanstack-query/generated/domains/entityMutation.gen";
 import { BulkActionDialog } from "~/ui/dialogs/bulk-action-dialog";
 import { requiredLocationCode } from "~/ui/forms/form-fields";
-import { Stack } from "~/ui/layout";
+import { Stack } from "~/ui/layout/stack";
 import { StatusText } from "~/ui/text/status-text";
 
 const formSchema = z.object({

@@ -12,7 +12,7 @@ import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-imag
 import { LocationIcon } from "~/entity/presentation/location-icons";
 import { resolveLocationPrimaryVisual } from "~/entity/presentation/location-visual-resolver";
 import { LocationTreeRow } from "~/features/location/location-tree-row";
-import { Row } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
 import {
   Tooltip,
   TooltipContent,

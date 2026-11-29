@@ -74,8 +74,8 @@ import {
   UnifiedTextField,
 } from "~/ui/forms/form-utils";
 import { NumberInput } from "~/ui/forms/number-input";
-import { Section } from "~/ui/layout";
-import { Row } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Section } from "~/ui/layout/section";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Textarea } from "~/ui/primitives/textarea";
 

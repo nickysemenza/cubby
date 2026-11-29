@@ -30,7 +30,7 @@ import {
   UnifiedTextField,
 } from "~/ui/forms/form-utils";
 import { RemoveButton } from "~/ui/forms/remove-button";
-import { Row } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Description } from "~/ui/text/description";

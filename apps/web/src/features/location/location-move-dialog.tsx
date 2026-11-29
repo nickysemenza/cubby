@@ -3,7 +3,7 @@ import { useState } from "react";
 
 import { EntityReferencePicker } from "~/entity/picker/entity-reference-picker";
 import type { ComboboxItem } from "~/ui/combobox/combobox-types";
-import { Stack } from "~/ui/layout";
+import { Stack } from "~/ui/layout/stack";
 import { Overlay } from "~/ui/overlays/overlay";
 import { Button } from "~/ui/primitives/button";
 

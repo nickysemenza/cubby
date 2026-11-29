@@ -11,7 +11,7 @@ import {
 } from "~/entity/entities";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Stack } from "~/ui/layout";
+import { Stack } from "~/ui/layout/stack";
 import { RecordGroup, RecordList, RecordRow } from "~/ui/records/record-list";
 
 /**

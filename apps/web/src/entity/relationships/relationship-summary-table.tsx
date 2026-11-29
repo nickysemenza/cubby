@@ -21,7 +21,7 @@ import { ImageThumbnail } from "~/entity/table/image-thumbnail";
 import { relatedData } from "~/integrations/tanstack-query/generated/domains/relatedData.gen";
 import { formatCurrency } from "~/lib/number-format";
 import { rowDensity } from "~/ui/data-table/density";
-import { Stack } from "~/ui/layout";
+import { Stack } from "~/ui/layout/stack";
 import { Input } from "~/ui/primitives/input";
 import { Description } from "~/ui/text/description";
 

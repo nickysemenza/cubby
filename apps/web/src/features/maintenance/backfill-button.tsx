@@ -11,7 +11,7 @@ import {
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import type { BulkProgressEvent } from "~/lib/bulk-progress";
 import { ProgressMeter, countedProgress } from "~/ui/feedback/progress-meter";
-import { Stack } from "~/ui/layout";
+import { Stack } from "~/ui/layout/stack";
 
 import { PendingButton } from "./pending-button";
 

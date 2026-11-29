@@ -16,7 +16,7 @@ import {
   useEntityDisplayImages,
 } from "~/entity/entity-media/entity-display-images";
 import { CategoryLabel } from "~/entity/presentation/category-label";
-import { Row } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
 import { Badge } from "~/ui/reui/badge";
 
 import type { EntityDetailFieldRenderers } from "./index";

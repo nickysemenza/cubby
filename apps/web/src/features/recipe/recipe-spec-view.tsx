@@ -7,7 +7,9 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { MarkdownText } from "~/entity/prose/markdown";
 import { renderValueOrMissing } from "~/lib/result";
 import { blockReasonText } from "~/lib/sub-recipe-reason";
-import { Panel, Row, Stack } from "~/ui/layout";
+import { Panel } from "~/ui/layout/panel";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { tryFormatAmount } from "~/ui/text/format-amount";
 
 import { sourceFootnote } from "../../entity/presentation/recipe-source";

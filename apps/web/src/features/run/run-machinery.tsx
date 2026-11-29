@@ -9,7 +9,7 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Disclosure } from "~/ui/layout";
+import { Disclosure } from "~/ui/layout/disclosure";
 import { Skeleton } from "~/ui/primitives/skeleton";
 
 /** The Run workspace's scopes, asks and passes from one kernel snapshot. */
