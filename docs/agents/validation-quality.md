@@ -37,6 +37,10 @@ CI, or package script needs a `!` entry in `knip.json`; a test seam (fixture,
 mock, harness) belongs in the negated `project` patterns. Name reusable test
 fixtures `*.fixtures.ts` or `*.fixtures.tsx` to match the existing exclusion;
 do not add production entry points or per-file ignores for test-only modules.
+Knip needs the generated outputs: without the
+[Rust toolchain](../local-development.md#toolchain) the `knip` target and a bare
+`knip` both exit with the missing tool and `PATH` instead of an unused-files
+report.
 Running Knip with `--cache` before `packages/wasm` exists poisons
 `node_modules/.cache/knip` ("Unresolved imports …recipebridge_bg.js" on every
 later run); delete that cache directory.
