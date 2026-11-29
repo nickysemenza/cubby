@@ -9,7 +9,7 @@ import { z } from "zod";
 import {
   correctedSql,
   PRECEDENT_LIMIT,
-  personHoldsSql,
+  personHeldAtSql,
   precedentLines,
 } from "~/server/ai/fields/repo/precedents";
 import type { Database } from "~/server/db";
@@ -76,8 +76,8 @@ export async function fieldPrecedents(
           AND to_jsonb(t)->${field} IS NOT NULL
           AND to_jsonb(t)->>${field} <> ''
           AND to_jsonb(t)->>${"deletedAt"} IS NULL
-          AND ${personHoldsSql(entity, field, sql`t.id`)}
-        ORDER BY ${corrected} DESC, to_jsonb(t)->>'updatedAt' DESC NULLS LAST
+          AND ${personHeldAtSql(entity, field, sql`t.id`)} IS NOT NULL
+        ORDER BY ${corrected} DESC, ${personHeldAtSql(entity, field, sql`t.id`)} DESC, t.id
         LIMIT ${PRECEDENT_LIMIT}
       `)
     ).rows,

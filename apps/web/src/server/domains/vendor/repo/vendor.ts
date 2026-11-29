@@ -449,6 +449,48 @@ export const vendorOptions = async (
   }));
 };
 
+/** The least pg_trgm word similarity at which a Vendor name or alias counts as named in a text. */
+const VENDOR_NAMED_SIMILARITY = 0.6;
+
+/**
+ * Vendors whose name or an alias appears (allowing small typos) in `text`,
+ * best match first, then every system Vendor (Generic / Unbranded). Only the
+ * text, names, aliases and liveness decide membership and order, so
+ * purchases, notes and other Vendor writes leave every other record's
+ * question unchanged.
+ */
+export const vendorsNamedIn = async (
+  db: Database,
+  text: string,
+  limit: number,
+): Promise<VendorOptionsOut> => {
+  const subject = text.trim().toLowerCase();
+  const match = sql<number>`GREATEST(
+    word_similarity(lower(${vendor.name}), ${subject}),
+    COALESCE((SELECT max(word_similarity(lower(alias), ${subject})) FROM unnest(${vendor.aliases}) AS alias), 0)
+  )`;
+  const rows = await getDb(db)
+    .select({ shortcode: vendor.shortcode, name: vendor.name })
+    .from(vendor)
+    .where(
+      and(
+        notDeleted(vendor),
+        sql`(${vendor.systemKey} IS NOT NULL OR ${match} >= ${VENDOR_NAMED_SIMILARITY})`,
+      ),
+    )
+    .orderBy(
+      asc(sql`${vendor.systemKey} IS NOT NULL`),
+      desc(match),
+      asc(vendor.name),
+      asc(vendor.shortcode),
+    )
+    .limit(limit);
+  return rows.map((row) => ({
+    id: parseShortcodeFor("vendor", row.shortcode),
+    name: row.name,
+  }));
+};
+
 /** The one Vendor a matched name answers to, or null when several share it. */
 const vendorNameMatch = (
   name: string,

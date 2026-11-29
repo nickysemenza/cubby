@@ -66,7 +66,6 @@ export type EntityFieldsPlan = {
   /** The column a precedent is named by, when the table has one. */
   readonly label: string | null;
   readonly hasDeletedAt: boolean;
-  readonly hasUpdatedAt: boolean;
 };
 
 const shortcodeEntitySet = new Set<string>(shortcodeEntities);
@@ -159,7 +158,6 @@ function planFor(entity: ShortcodeEntity): EntityFieldsPlan | null {
       .map((field) => field.key),
     label: has("name") ? "name" : has("displayLabel") ? "displayLabel" : null,
     hasDeletedAt: has("deletedAt"),
-    hasUpdatedAt: has("updatedAt"),
   };
 }
 
@@ -234,7 +232,6 @@ export function fieldReviewPlan(
       writes: [],
       label: null,
       hasDeletedAt: "deletedAt" in table,
-      hasUpdatedAt: "updatedAt" in table,
     },
     field: descriptor,
   };

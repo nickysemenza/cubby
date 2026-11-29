@@ -17,6 +17,7 @@ import { z } from "zod";
 import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
 import { setCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers";
+import { scopeDirty } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { product, productCategory, project } from "~/server/db/schema";
 import { kernelCtx } from "~/server/domains/run/service/suggestion-sweep.fixtures";
@@ -318,6 +319,76 @@ describe("fields scope", () => {
       },
     ]);
     expect(transport).not.toHaveBeenCalled();
+  });
+  it("keeps another record's notes write out of a record's field questions", async () => {
+    setCfEnv(
+      fromPartial<Env>({
+        ...gatewayEgressEnv("synthetic-gateway-token"),
+        VECTORIZE: createInMemoryVectorizeIndex(),
+      }),
+    );
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => {
+        throw new Error("Preparation makes no provider call");
+      }),
+    );
+    const brand = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Orchard Tools",
+    });
+    const items = await Promise.all(
+      Array.from({ length: 12 }, (_, index) =>
+        createProductIdentityFixture(
+          ctx.db,
+          makeProductInput({ name: `Synthetic Orchard Tools pruner ${index}` }),
+          ctx.actor,
+        ),
+      ),
+    );
+    const scopes = items.map((item) => ({
+      kind: FIELDS_SCOPE,
+      key: `product:${item.entityId}`,
+    }));
+    const q = repositoryQueries(ctx.db);
+    const kernel = createKernel([fieldsKernelModule, embeddingKernelModule]);
+    const questions = async () =>
+      (
+        await computeBatch(
+          q,
+          kernel.registry,
+          kernel.registry.reconcilers.get(FIELDS_SCOPE)!,
+          scopes,
+          { db: ctx.db, locked: false, hideBaseline: true },
+        )
+      ).flatMap((computed) =>
+        computed.missing.map((entry) => entry.envelope.input),
+      );
+    await kernel.reconcileNow(ctx.db, scopes);
+    const before = await questions();
+    await q.delete(scopeDirty);
+    await executeEntity(kernelCtx(ctx), {
+      action: "update",
+      entity: "vendor",
+      id: brand.output.id,
+      data: { notes: "Synthetic research note" },
+    });
+    const dirtied = await q
+      .select({ key: scopeDirty.scopeKey })
+      .from(scopeDirty)
+      .where(eq(scopeDirty.scopeKind, FIELDS_SCOPE));
+    expect(dirtied.filter(({ key }) => key.startsWith("product:"))).toEqual([]);
+    expect(await questions()).toEqual(before);
+    await executeEntity(kernelCtx(ctx), {
+      action: "update",
+      entity: "product",
+      id: items[0]!.id,
+      data: { notes: "Synthetic research note" },
+    });
+    const siblings = await q
+      .select({ key: scopeDirty.scopeKey })
+      .from(scopeDirty)
+      .where(eq(scopeDirty.scopeKind, FIELDS_SCOPE));
+    expect(siblings).toEqual([{ key: scopes[0]!.key }]);
   });
   it("prepares a member-held Product tag prune without making a producer call", async () => {
     const record = await insertFieldsFixture(ctx.db, "product", {

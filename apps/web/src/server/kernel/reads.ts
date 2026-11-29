@@ -14,11 +14,12 @@ import {
   or,
   getTableColumns,
   getTableName,
+  is,
   sql,
   type InferSelectModel,
   type SQL,
 } from "drizzle-orm";
-import type { PgColumn, PgTable } from "drizzle-orm/pg-core";
+import { PgTable, type PgColumn } from "drizzle-orm/pg-core";
 
 import type { Database } from "~/server/db";
 import {
@@ -175,9 +176,17 @@ export interface ScopeReads {
     index: ReadIndex,
     values: readonly string[],
   ): Promise<InferSelectModel<T>[]>;
-  /** Prepare a source-derived question under tracked roster revisions. The callback is read-only and makes no producer call. */
+  /**
+   * Prepare a source-derived question under tracked roster revisions. The
+   * callback is read-only and makes no producer call. A bare table depends on
+   * every declared column; `{ table, columns }` on only the declared columns
+   * the question reads, so writes to the others do not dirty the scope.
+   */
   prepare<T>(
-    tables: readonly PgTable[],
+    sources: readonly (
+      | PgTable
+      | { table: PgTable; columns: readonly string[] }
+    )[],
     load: (db: Database) => Promise<T>,
   ): Promise<T>;
   /** Rows by identity: `id`, or a snapshot table's entity foreign key. */
@@ -529,18 +538,25 @@ export function createReads(
         values.map((value) => indexKey(index.name, value)),
       )) as InferSelectModel<T>[];
     },
-    async prepare(tables, load) {
+    async prepare(sources, load) {
       if (!mode.db)
         throw new KernelContractError(
           "Prepared sources require the computation database",
         );
-      const keys = tables.flatMap((table) => {
+      const keys = sources.flatMap((source) => {
+        const { table, columns } = is(source, PgTable)
+          ? { table: source, columns: null }
+          : source;
         const name = requireTable(table);
-        return reconciler.reads.flatMap((ref) =>
-          ref.type === "table" && ref.name === name
-            ? ref.columns.map((column) => columnKey(name, column))
-            : [],
+        const declared = reconciler.reads.flatMap((ref) =>
+          ref.type === "table" && ref.name === name ? ref.columns : [],
         );
+        for (const column of columns ?? [])
+          if (!declared.includes(column))
+            throw new KernelContractError(
+              `Reconciler ${reconciler.scope} reads undeclared column ${name}.${column}`,
+            );
+        return (columns ?? declared).map((column) => columnKey(name, column));
       });
       const revs = await revisions(keys);
       const value = await load(mode.db);

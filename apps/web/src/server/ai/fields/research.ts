@@ -70,6 +70,19 @@ export const fieldResearchQuestion = (
   ),
 });
 
+/** The fill fields an inheritance chain can decide. */
+export function inheritedFillFields(plan: EntityFieldsPlan): FieldPlan[] {
+  const columns = getTableColumns(plan.table);
+  return plan.fields.filter((field) => {
+    const column = columns[field.key];
+    return Boolean(
+      field.mode === "fill" &&
+      column &&
+      inheritedFieldOfColumn(plan.entity, column.name),
+    );
+  });
+}
+
 /**
  * Per record, the fill fields whose value another record decides through the
  * field's `resolution.inherit` chain (`effectiveSourceSql`): research never
@@ -81,15 +94,7 @@ export async function loadInheritedFields(
   ids: readonly string[],
 ): Promise<Map<string, Set<string>>> {
   const inherited = new Map<string, Set<string>>();
-  const columns = getTableColumns(plan.table);
-  const fields = plan.fields.filter((field) => {
-    const column = columns[field.key];
-    return (
-      field.mode === "fill" &&
-      column &&
-      inheritedFieldOfColumn(plan.entity, column.name)
-    );
-  });
+  const fields = inheritedFillFields(plan);
   if (!fields.length || !ids.length) return inherited;
   const rows = await repositoryQueries(db).execute<{
     id: string;
