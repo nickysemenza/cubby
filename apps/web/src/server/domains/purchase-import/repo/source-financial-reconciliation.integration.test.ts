@@ -1269,7 +1269,39 @@ describe("accepted source financial reconciliation", () => {
     },
   );
 
-  it("preserves exact beneficiary and funder cents when splitting an accepted Expense", async () => {
+  it("does not admit pending replacement lines through an ordinary Expense basis edit", async () => {
+    const { propose, state, initial } = await retainedReviewWorld();
+    const original = initial.expenses[0]!;
+    await updatePurchaseEventWhere(
+      ctx.db,
+      "expense",
+      { lineBasis: "allocation" },
+      eq(expense.id, original.id),
+      ctx.actor,
+    );
+    await propose("unreviewed-split", "9".repeat(64), {
+      ...candidate,
+      lines: [
+        { title: "Synthetic goods", amount: 35, lineKind: "principal" },
+        { title: "Sales tax", amount: 5, lineKind: "tax" },
+      ],
+    });
+    await updatePurchaseEventWhere(
+      ctx.db,
+      "expense",
+      { lineBasis: "item_line" },
+      eq(expense.id, original.id),
+      ctx.actor,
+    );
+    const after = await state();
+    expect(after.expenses.filter((row) => !row.deletedAt)).toMatchObject([
+      { id: original.id, cost: 40, lineBasis: "item_line" },
+    ]);
+    expect(after.allocations).toEqual(initial.allocations);
+    expect(after.payments).toEqual(initial.payments);
+  });
+
+  it("preserves exact beneficiary and funder cents when splitting an accepted allocation aggregate", async () => {
     const { propose, state, initial, accepted, database } =
       await retainedReviewWorld();
     const parties = await Promise.all(
@@ -1278,6 +1310,12 @@ describe("accepted source financial reconciliation", () => {
       ),
     );
     const original = initial.expenses[0]!;
+    await updatePurchaseEventWhere(
+      ctx.db,
+      "expense",
+      { lineBasis: "allocation" },
+      eq(expense.id, original.id),
+    );
     await insertPurchaseEventRows(ctx.db, "ExpenseAttribution", [
       {
         expenseId: original.id,
@@ -1373,6 +1411,16 @@ describe("accepted source financial reconciliation", () => {
         .map((row) => row.cost)
         .sort(),
     ).toEqual([13.33, 26.67]);
+    expect(after.expenses.find((row) => row.id === original.id)).toMatchObject({
+      id: original.id,
+      deletedAt: null,
+      lineBasis: "item_line",
+    });
+    expect(
+      after.expenses
+        .filter((row) => !row.deletedAt)
+        .map((row) => row.lineBasis),
+    ).toEqual(["item_line", "item_line"]);
     const allocations = await loadExpenseAllocations(ctx.db, {
       expenseIds: after.expenses
         .filter((row) => !row.deletedAt)
@@ -1388,6 +1436,7 @@ describe("accepted source financial reconciliation", () => {
     expect(totals.get(`beneficiary:${parties[1]!.id}`)).toBe(2667n);
     expect(totals.get(`funder:${parties[0]!.id}`)).toBe(1999n);
     expect(totals.get(`funder:${parties[1]!.id}`)).toBe(2001n);
+    expect(totals.size).toBe(4);
     expect(after.payments).toEqual(initial.payments);
     expect(after.allocations).toEqual(initial.allocations);
   });
