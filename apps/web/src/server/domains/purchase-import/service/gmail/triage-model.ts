@@ -31,13 +31,21 @@ export type GmailClassificationCall = Pick<
 
 type OnClassificationCall = (call: GmailClassificationCall) => void;
 
-/** `decisionModel` is an explicit replay override; omitted routes by question input. */
+/** The Email a call is for; a message with no row yet has none. */
+const emailEntity = (emailId: string | null | undefined) =>
+  emailId ? { entityKind: "email", entityId: emailId } : null;
+
+/**
+ * `decisionModel` is an explicit replay override; omitted routes by question
+ * input. `emailId` attributes the call's usage to the Email being classified.
+ */
 export const productionMailTriage =
   (
     db: Database,
     runId: string,
     onCall?: OnClassificationCall,
     decisionModel?: SupportedDecisionModel,
+    emailId?: string | null,
   ): MailTriage =>
   async (subject) => {
     const prompt = MAILBOX_TRIAGE_FEATURE.prompt(subject);
@@ -50,6 +58,7 @@ export const productionMailTriage =
         db,
         runId: runEntityId.parse(runId),
         operation: "mailbox-triage",
+        entity: emailEntity(emailId),
         beforePaidRequest: paidRunPreflight(db, runEntityId.parse(runId)),
       },
     };
@@ -68,7 +77,12 @@ export const productionMailTriage =
   };
 
 export const productionMailRelevance =
-  (db: Database, runId: string, onCall?: OnClassificationCall): MailRelevance =>
+  (
+    db: Database,
+    runId: string,
+    onCall?: OnClassificationCall,
+    emailId?: string | null,
+  ): MailRelevance =>
   async (request) => {
     if (!(await gmailRelevanceAllowed(db, runId)))
       throw new Error(
@@ -82,6 +96,7 @@ export const productionMailRelevance =
         db,
         runId: runEntityId.parse(runId),
         operation: "mailbox-relevance",
+        entity: emailEntity(emailId),
         subscriptionRequired: true,
         subscriptionFallback: "budgeted",
         beforePaidRequest: paidRunPreflight(db, runEntityId.parse(runId)),

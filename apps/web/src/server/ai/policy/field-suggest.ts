@@ -105,8 +105,10 @@ function renderSubject(entity: string, basis: ResolvedBasis): string {
  * is the common case, and only a very large household ever overflows to the
  * fast-tier selection feature. */
 export const REFERENCE_ROSTER_CAP = 200;
-/** Vendor names: small enough the decision model sees the whole household roster. */
+/** Vendor choices: the Vendors a record names plus the household's frequent sellers. */
 export const VENDOR_ROSTER_CAP = 200;
+/** Most-purchased Vendors a seller roster adds after the Vendors the record names. */
+export const FREQUENT_VENDOR_COUNT = 50;
 /** Semantic neighbours of a product name; the right ingredient is near the top. */
 export const INGREDIENT_ROSTER_CAP = 25;
 

@@ -23,6 +23,23 @@ import {
 import { categoryMappingSql } from "~/server/domains/product-category/repo/category-connections";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
+/** `Parent > Child` for a SpendingCategory id, or null when it is not live. */
+function spendingCategoryPath(
+  categories: readonly { id: string; name: string; parentId: string | null }[],
+  id: string,
+): string | null {
+  const byId = new Map(categories.map((category) => [category.id, category]));
+  const names: string[] = [];
+  const seen = new Set<string>();
+  let current = byId.get(id);
+  while (current && !seen.has(current.id)) {
+    seen.add(current.id);
+    names.unshift(current.name);
+    current = current.parentId ? byId.get(current.parentId) : undefined;
+  }
+  return names.length ? names.join(" > ") : null;
+}
+
 /** Authoritative saved evidence deliberately excludes vendor-resolved category summaries. */
 export async function loadVendorSuggestionContext(
   db: Database | DrizzleTransaction,
@@ -105,6 +122,7 @@ export async function loadVendorSuggestionContext(
   }));
   const categories = await database
     .select({
+      id: spendingCategory.id,
       shortcode: spendingCategory.shortcode,
       name: spendingCategory.name,
       parentId: spendingCategory.parentId,
@@ -114,16 +132,48 @@ export async function loadVendorSuggestionContext(
     .where(notDeleted(spendingCategory))
     .orderBy(asc(spendingCategory.shortcode));
   const truncated = lines.length > 200;
-  const subject = JSON.stringify({
-    savedVendor: root,
-    principalLines: lines.slice(0, 200),
-    truncated,
-    evidenceRule:
-      "Explicit line and purchase categories and ProductCategory mappings are independent evidence. The saved vendor default and profile are review targets, never evidence proving themselves. Costs retain their signs; refunds, reimbursements and adjustments are not new purchased goods.",
-  });
+  const evidenceRule =
+    "Explicit line and purchase categories and ProductCategory mappings are independent evidence. The saved vendor default and profile are review targets, never evidence proving themselves. Costs retain their signs; refunds, reimbursements and adjustments are not new purchased goods.";
+  // The fingerprint fences apply on the full saved evidence; the prompt names
+  // records by name and path, and keeps purchase codes only to group lines.
   const fingerprint = createHash("sha256")
-    .update(JSON.stringify({ subject, categories }))
+    .update(
+      JSON.stringify({
+        subject: JSON.stringify({
+          savedVendor: root,
+          principalLines: lines.slice(0, 200),
+          truncated,
+          evidenceRule,
+        }),
+        categories,
+      }),
+    )
     .digest("hex");
+  const { defaultSpendingCategoryId, ...savedVendor } = root;
+  // Null fields tell the model nothing, so the replacer drops them.
+  const subject = JSON.stringify(
+    {
+      savedVendor: {
+        ...savedVendor,
+        defaultSpendingCategory: defaultSpendingCategoryId
+          ? spendingCategoryPath(categories, defaultSpendingCategoryId)
+          : null,
+      },
+      principalLines: lines
+        .slice(0, 200)
+        .map(
+          ({
+            shortcode: _shortcode,
+            product: _product,
+            productCategoryId: _productCategoryId,
+            ...line
+          }) => line,
+        ),
+      truncated,
+      evidenceRule,
+    },
+    (_key, value: unknown) => (value === null ? undefined : value),
+  );
   const groups = new Map<
     string,
     {

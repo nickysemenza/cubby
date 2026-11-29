@@ -57,6 +57,18 @@ incomplete original body bytes remain a rule exception before inference; model
 abstentions reach the relevance fallback, which uses the same Email compactor
 (including preheaders) and keeps its missing-evidence guard.
 
+The triage view sends one body rendering: the compacted HTML text, or the
+plain part when it carries purchase cues the HTML text lacks or the HTML is
+image-only or a stub beside it; both go only when each holds cues the other
+lacks. A body that must be clipped loses footer lines without purchase cues
+before content, and stays `bodyComplete=false`. HTML evidence sends image alt
+text and link text with the link host; a URL is sent only when it carries
+purchase tokens or is a cue-bearing item's only evidence. Clipping checks run
+on the full lists. `senderHistory` bands other Emails from the exact sender
+address, excluding the Email being triaged: `emailsSeen` is `0`, `1-4`,
+`5-19` or `20+`, and `acceptedAsSource` (accepted source or accepted link) is
+`0` or `1+`, so the decision-model Ask stays stable as a sender's mail grows.
+
 Relevance rules:
 
 - Related evidence concerns the recipient or household, including forwarded

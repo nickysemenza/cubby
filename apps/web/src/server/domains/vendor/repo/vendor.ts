@@ -161,7 +161,7 @@ import { loadVendorCategoryEvidence } from "./vendor-suggestion-context";
  * `related()` renders every reference qualified. This file is where Drizzle's
  * bare-column trap showed its loud face: interpolated columns emitted
  * `WHERE "vendorId" = "id"`, which made `/vendors` fail outright with
- * `column reference "id" is ambiguous` and made `vendorOptions` silently
+ * `column reference "id" is ambiguous` and made the seller roster silently
  * count 0.
  */
 const vendorPurchases = () =>
@@ -428,41 +428,21 @@ export const readVendorById = vendorReader.getByID;
 /** One live Vendor by public code, or null. */
 export const readVendor = vendorReader.getByShortcode;
 
-/** Text-only field choices; display media is not part of their input. */
-export const vendorOptions = async (
-  db: Database,
-  limit: number,
-): Promise<VendorOptionsOut> => {
-  const rows = await getDb(db)
-    .select({
-      shortcode: vendor.shortcode,
-      name: vendor.name,
-    })
-    .from(vendor)
-    .where(notDeleted(vendor))
-    .orderBy(desc(vendorPurchaseCount), asc(vendor.name))
-    .limit(limit);
-
-  return rows.map((row) => ({
-    id: parseShortcodeFor("vendor", row.shortcode),
-    name: row.name,
-  }));
-};
-
 /** The least pg_trgm word similarity at which a Vendor name or alias counts as named in a text. */
 const VENDOR_NAMED_SIMILARITY = 0.6;
 
 /**
  * Vendors whose name or an alias appears (allowing small typos) in `text`,
- * best match first, then every system Vendor (Generic / Unbranded). Only the
- * text, names, aliases and liveness decide membership and order, so
- * purchases, notes and other Vendor writes leave every other record's
- * question unchanged.
+ * best match first, then every system Vendor (Generic / Unbranded) when
+ * `systemVendors` is set. Only the text, names, aliases and liveness decide
+ * membership and order, so purchases, notes and other Vendor writes leave
+ * every other record's question unchanged.
  */
 export const vendorsNamedIn = async (
   db: Database,
   text: string,
   limit: number,
+  { systemVendors }: { systemVendors: boolean },
 ): Promise<VendorOptionsOut> => {
   const subject = text.trim().toLowerCase();
   const match = sql<number>`GREATEST(
@@ -475,7 +455,9 @@ export const vendorsNamedIn = async (
     .where(
       and(
         notDeleted(vendor),
-        sql`(${vendor.systemKey} IS NOT NULL OR ${match} >= ${VENDOR_NAMED_SIMILARITY})`,
+        systemVendors
+          ? sql`(${vendor.systemKey} IS NOT NULL OR ${match} >= ${VENDOR_NAMED_SIMILARITY})`
+          : sql`(${vendor.systemKey} IS NULL AND ${match} >= ${VENDOR_NAMED_SIMILARITY})`,
       ),
     )
     .orderBy(
@@ -489,6 +471,44 @@ export const vendorsNamedIn = async (
     id: parseShortcodeFor("vendor", row.shortcode),
     name: row.name,
   }));
+};
+
+/**
+ * Seller choices for a record: the Vendors `text` names (best match first),
+ * then the household's `frequent` most-purchased other Vendors in name order,
+ * so a new Purchase changes the text only when it moves a Vendor across the
+ * cut. System Vendors (Generic / Unbranded) name no seller.
+ */
+export const sellerVendorOptions = async (
+  db: Database,
+  text: string,
+  { frequent, limit }: { frequent: number; limit: number },
+): Promise<VendorOptionsOut> => {
+  const [named, ranked] = await Promise.all([
+    vendorsNamedIn(db, text, Math.max(limit - frequent, 0), {
+      systemVendors: false,
+    }),
+    getDb(db)
+      .select({ shortcode: vendor.shortcode, name: vendor.name })
+      .from(vendor)
+      .where(and(notDeleted(vendor), isNull(vendor.systemKey)))
+      .orderBy(
+        desc(vendorPurchaseCount),
+        asc(vendor.name),
+        asc(vendor.shortcode),
+      )
+      .limit(limit),
+  ]);
+  const shown = new Set<string>(named.map((option) => option.id));
+  const others = ranked
+    .map((row) => ({
+      id: parseShortcodeFor("vendor", row.shortcode),
+      name: row.name,
+    }))
+    .filter((option) => !shown.has(option.id))
+    .slice(0, frequent)
+    .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  return [...named, ...others];
 };
 
 /** The one Vendor a matched name answers to, or null when several share it. */

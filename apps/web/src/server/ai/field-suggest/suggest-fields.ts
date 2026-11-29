@@ -164,12 +164,17 @@ function suggestionUsage(
   owner: AiCallOwner,
   operation: string,
   ports: SuggestFieldsPorts | undefined,
+  input: FieldSuggestionsInput,
 ): AiSelectionUsage {
   if (ports?.usageFor) return ports.usageFor(operation);
   return {
     db: ports?.recordUsage === false ? undefined : db,
     ...owner,
     operation,
+    // `recordId` is the saved record's UUID; `input.entityId` is its shortcode.
+    entity: ports?.recordId
+      ? { entityKind: input.entity, entityId: ports.recordId }
+      : null,
     cacheStatus: "none",
     force: ports?.force,
     applicationCache: ports?.applicationCache,
@@ -608,7 +613,7 @@ async function resolveReferenceTarget(
       feature: FIELD_SUGGESTION_FEATURE,
       rules: spec.rules,
       idOf: spec.idOf,
-      renderLine: spec.renderLine,
+      renderLine: distinctLines(candidates, spec.renderLine, spec.idOf),
       maxCandidates: spec.maxCandidates,
     };
     const outcome = await runAiSelection(selectionSpec, {
@@ -684,6 +689,27 @@ async function resolveReferenceTarget(
   return semanticUnavailable
     ? { ...result, outcome: { ...result.outcome, semanticUnavailable } }
     : result;
+}
+
+/**
+ * Choice lines carry no ids: the decision model answers by position and the
+ * overflow tier prefixes each id itself. Only lines that would read the same
+ * name their record, so every shown choice stays distinguishable.
+ */
+function distinctLines<C>(
+  candidates: readonly C[],
+  renderLine: (candidate: C) => string,
+  idOf: (candidate: C) => string,
+): (candidate: C) => string {
+  const counts = new Map<string, number>();
+  for (const candidate of candidates) {
+    const line = renderLine(candidate);
+    counts.set(line, (counts.get(line) ?? 0) + 1);
+  }
+  return (candidate) => {
+    const line = renderLine(candidate);
+    return (counts.get(line) ?? 0) > 1 ? `${line} (${idOf(candidate)})` : line;
+  };
 }
 
 /** IDs of the current reference's strict ancestors in this suggestion roster. */
@@ -1289,6 +1315,7 @@ export async function suggestFields(
         owner,
         `suggestFields.${input.entity}.${target}`,
         ports,
+        input,
       );
       const resolve = () =>
         resolveSpec(

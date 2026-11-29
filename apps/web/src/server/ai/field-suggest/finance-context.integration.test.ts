@@ -104,9 +104,12 @@ describe("reviewed linked finance category suggestions", () => {
     if (!allocation) throw new Error("Missing fixture allocation");
     const decisionPort = vi.fn<DecisionPort>(async (input) => {
       const entries = Object.entries(input.questions.selection.criteria);
-      const choice = entries.find(([, label]) =>
-        label.includes(category.shortcode),
-      );
+      // Choices name categories by path; a rename must still find this one.
+      const [current] = await getDb(ctx.db)
+        .select({ name: spendingCategory.name })
+        .from(spendingCategory)
+        .where(eq(spendingCategory.id, category.id));
+      const choice = entries.find(([, label]) => label === current?.name);
       if (!choice) throw new Error("Missing fixture category choice");
       return {
         answers: {
@@ -174,17 +177,15 @@ describe("reviewed linked finance category suggestions", () => {
     if (!linkedEvidence) throw new Error("Missing linked finance evidence");
     const evidence = z
       .object({
-        savedRecord: z.object({ shortcode: z.string(), name: z.string() }),
-        lines: z.array(z.object({ shortcode: z.string(), name: z.string() })),
+        savedRecord: z.object({ name: z.string() }),
+        lines: z.array(z.object({ name: z.string() })),
       })
       .parse(JSON.parse(linkedEvidence));
     // The saved record and descriptive basis may repeat its name. The linked
     // line collection must still contain exactly one copy of this Expense.
-    expect(evidence.savedRecord).toEqual({
-      shortcode: f.line.shortcode,
-      name: "Fixture crew shirt line",
-    });
+    expect(evidence.savedRecord).toEqual({ name: "Fixture crew shirt line" });
     expect(evidence.lines).toEqual([evidence.savedRecord]);
+    expect(linkedEvidence).not.toContain(f.line.shortcode);
     const stored = async () =>
       (
         await getDb(ctx.db)

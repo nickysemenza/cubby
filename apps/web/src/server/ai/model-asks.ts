@@ -1,10 +1,12 @@
 /** Model calls owe Answers to the kernel; transports own no application cache. */
 import { runEntityId } from "@cubby/schemas/identifiers";
+import { FIELDS_SCOPE } from "@cubby/schemas/kernel/capability";
 import {
   openAiEffortSchema,
   supportedChatModelSchema,
   supportedDecisionModelSchema,
 } from "@cubby/shared/ai/models";
+import { sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { AiBudgetExhaustedError } from "~/server/ai/budget";
@@ -15,7 +17,9 @@ import type {
   AiStructuredFeature,
 } from "~/server/ai/policy/features";
 import type { Database } from "~/server/db";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { defineAsk } from "~/server/kernel/api";
+import { RECORD_WAITER } from "~/server/kernel/vocab";
 
 import { storedDecisionImage, resolveDecisionMedia } from "./model-media";
 
@@ -146,6 +150,32 @@ export async function admitModel(
   throw new AiBudgetExhaustedError(status);
 }
 
+/**
+ * The record a queued model Ask is for, from its waiters, so the producer's
+ * usage row names it. An inline call carries its caller's entity instead. An
+ * Ask several records wait on names none: no single record paid for it.
+ */
+async function askEntity(
+  db: Database,
+  askId: string,
+): Promise<{ entityKind: string; entityId: string } | null> {
+  const result = await repositoryQueries(db).execute<{ key: string }>(sql`
+    SELECT DISTINCT "scopeKey" AS key FROM "AskScope"
+    WHERE "askId" = ${askId}::uuid AND "cancelledAt" IS NULL
+      AND "scopeKind" IN (${RECORD_WAITER}, ${FIELDS_SCOPE})
+      AND "scopeKey" NOT LIKE ${"run:%"}
+    LIMIT 2`);
+  const [only, other] = result.rows;
+  if (!only || other) return null;
+  const split = only.key.indexOf(":");
+  return split > 0
+    ? {
+        entityKind: only.key.slice(0, split),
+        entityId: only.key.slice(split + 1),
+      }
+    : null;
+}
+
 const featureName = (feature: AiFeature) =>
   feature.feature === "field-suggestion"
     ? "field-suggestion.choice"
@@ -175,6 +205,8 @@ export const modelAsks = declarations.map((feature) =>
         db,
         operation: feature.feature,
         runId: runId ? runEntityId.parse(runId) : undefined,
+        // Decision Asks name the record they decide; structured ones skip the read.
+        entity: input.kind === "choice" ? await askEntity(db, ask.id) : null,
         applicationCache: false,
       };
       if (input.kind === "choice") {

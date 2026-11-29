@@ -23,14 +23,14 @@ const renderLocationCandidate = (
     hints.push(`${candidate.categorySiblings} same category`);
 
   const type = candidate.type ? ` (${candidate.type})` : "";
-  const head = `${candidate.id} | ${candidatePath(candidate)}${type} - ${candidate.itemCount} items`;
+  const head = `${candidatePath(candidate)}${type} - ${candidate.itemCount} items`;
   return hints.length > 0 ? `${head}; ${hints.join(", ")}` : head;
 };
 
 const LOCATION_SUGGESTION_RULES = `You are a put-away assistant for a household inventory system. Given a product and the full roster of storage locations, choose the ONE location where the product should be stocked.
 
 Each candidate is one line:
-CODE | Room > Area > Shelf (type) - N items[; hints]
+Room > Area > Shelf (type) - N items[; hints]
 
 Rules:
 1. Choose the ONE roster location the product belongs in.
