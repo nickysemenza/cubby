@@ -544,13 +544,22 @@ function WorkQueue({
   const openingSort = workQueueList.defaultSortOf(routeView);
   // A preset tab owns its column's predicates, include and exclude alike: the
   // URL cannot reach them (`?familyExclude=research` on Missing facts).
-  const filterSpecs = useMemo(() => {
-    if (!preset) return FILTER_SPECS;
-    // An executor view (Agent backlog) owns the Executor column as well.
-    const owned = new Set<string>(Object.keys(preset));
-    if (preset.view && EXECUTOR_VIEWS.has(preset.view)) owned.add("executor");
-    return FILTER_SPECS.filter((spec) => !owned.has(spec.columnId));
+  // A preset tab owns its columns: the URL cannot filter them and the tab
+  // offers no grouping by them. An executor view (Agent backlog) owns the
+  // Executor column as well.
+  const ownedColumns = useMemo(() => {
+    const owned = new Set<string>(preset ? Object.keys(preset) : []);
+    if (preset?.view && EXECUTOR_VIEWS.has(preset.view)) owned.add("executor");
+    return owned;
   }, [preset]);
+  const filterSpecs = useMemo(
+    () => FILTER_SPECS.filter((spec) => !ownedColumns.has(spec.columnId)),
+    [ownedColumns],
+  );
+  const groupMenu = useMemo(
+    () => GROUP_MENU.filter((choice) => !ownedColumns.has(choice.columnId)),
+    [ownedColumns],
+  );
   const tableState = useTableState({
     initialSort: openingSort.orderBy,
     initialSortDesc: openingSort.direction === "desc",
@@ -560,7 +569,10 @@ function WorkQueue({
     syncPaginationToUrl: false,
   });
   const activeGroup = workQueueList.grouping.find(
-    (choice) => choice.key === group && !choice.reason,
+    (choice) =>
+      choice.key === group &&
+      !choice.reason &&
+      groupMenu.some((offered) => offered.key === choice.key),
   );
   const queueFilters = useCallback(
     (state: TableStateReturn) => ({
@@ -659,7 +671,7 @@ function WorkQueue({
       ? `${label}:${JSON.stringify(fixedScope)}`
       : label,
     grouping: {
-      choices: GROUP_MENU,
+      choices: groupMenu,
       active: activeGroup?.key ?? null,
       onChange: setGroup,
     },
