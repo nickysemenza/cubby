@@ -1,15 +1,8 @@
-import {
-  type LocationShortcode,
-  parseShortcodeFor,
-} from "@cubby/schemas/identifiers";
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 /**
  * Location lookup and search operations.
  * Find locations by various identifiers (name, shortcode).
  */
-import type {
-  LocationAncestorOut,
-  LocationType,
-} from "@cubby/schemas/location";
 import {
   rawLocationOutput,
   type RawLocationOutput,
@@ -27,6 +20,7 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
+import type { LocationPutAwayCandidate } from "~/server/ai/policy/prompts/location-suggest";
 import type { Database } from "~/server/db";
 import { stockOnly } from "~/server/db/computed/inventory-placement";
 import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
@@ -97,24 +91,6 @@ export const getLocationsByShortcodes = async (
  * source's own rows raise `holdsProduct` instead. `stockOnly()` throughout,
  * because a fixture wired into a wall is not somewhere to put a spare.
  */
-export interface LocationPutAwayCandidate {
-  id: LocationShortcode;
-  name: string;
-  type: LocationType | null;
-  /** Root → immediate parent. Empty for a top-level location. */
-  ancestors: LocationAncestorOut[];
-  /** Distinct products stocked here, source included — "how full is this bin". */
-  itemCount: number;
-  /** Distinct other products here sharing at least one tag with the source. */
-  tagSiblings: number;
-  /** Distinct other products here from the same brandName. */
-  manufacturerSiblings: number;
-  /** Distinct other products here in the same category. */
-  categorySiblings: number;
-  /** The source product is already stocked here. */
-  holdsProduct: boolean;
-}
-
 export const getLocationPutAwayCandidates = async (
   db: Database,
   productCode: string,

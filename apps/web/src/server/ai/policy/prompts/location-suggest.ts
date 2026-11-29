@@ -1,6 +1,30 @@
+import type { LocationShortcode } from "@cubby/schemas/identifiers";
+import type {
+  LocationAncestorOut,
+  LocationType,
+} from "@cubby/schemas/location";
+
 import type { AiSelectionSpec } from "~/server/ai/policy/decision-choice";
 import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
-import type { LocationPutAwayCandidate } from "~/server/domains/location/repo/lookup";
+
+/** One roster row, as `getLocationPutAwayCandidates` returns it. */
+export interface LocationPutAwayCandidate {
+  id: LocationShortcode;
+  name: string;
+  type: LocationType | null;
+  /** Root → immediate parent. Empty for a top-level location. */
+  ancestors: LocationAncestorOut[];
+  /** Distinct products stocked here, source included — "how full is this bin". */
+  itemCount: number;
+  /** Distinct other products here sharing at least one tag with the source. */
+  tagSiblings: number;
+  /** Distinct other products here from the same brandName. */
+  manufacturerSiblings: number;
+  /** Distinct other products here in the same category. */
+  categorySiblings: number;
+  /** The source product is already stocked here. */
+  holdsProduct: boolean;
+}
 
 /** Bound prompt size; tell the model when candidates are omitted. */
 const MAX_LOCATION_CANDIDATES = 400;

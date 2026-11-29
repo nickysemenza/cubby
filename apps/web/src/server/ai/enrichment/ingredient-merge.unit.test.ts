@@ -2,6 +2,7 @@ import { runEntityId } from "@cubby/schemas/identifiers";
 import { testEntityId, testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vitest";
 
+import type { MergeShortlistEntry } from "~/server/ai/policy/prompts/ingredient-selection";
 import { createDatabase } from "~/server/db/database-runtime";
 
 import {
@@ -9,10 +10,7 @@ import {
   suggestIngredientMerge,
   suggestIngredientMergeBatch,
 } from "./ingredient-merge";
-import type {
-  MergeShortlistEntry,
-  MergeShortlistPort,
-} from "./merge-shortlist";
+import type { MergeShortlistPort } from "./merge-shortlist";
 
 const db = createDatabase(() => {
   throw new Error(

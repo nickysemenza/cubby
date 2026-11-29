@@ -14,16 +14,11 @@ import { wasm } from "~/lib/wasm";
  * and hands the model one shortlist to pick from.
  */
 import { USDA_FOOD_SUGGEST_FEATURE } from "~/server/ai/policy/features";
+import type { UsdaShortlistEntry } from "~/server/ai/policy/prompts/ingredient-selection";
 import type { USDAService } from "~/server/domains/usda-food/service/usda.service";
 
 export interface UsdaLookupPort {
   listFoods: USDAService["listFoods"];
-}
-
-export interface UsdaShortlistEntry {
-  fdcId: number;
-  line: string;
-  food: UsdaFoodListRow;
 }
 
 /**

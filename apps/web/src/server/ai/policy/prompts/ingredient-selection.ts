@@ -1,6 +1,20 @@
-import type { MergeShortlistEntry } from "~/server/ai/enrichment/merge-shortlist";
-import type { UsdaShortlistEntry } from "~/server/ai/enrichment/usda-shortlist";
+import type { IngredientId } from "@cubby/schemas/identifiers";
+import type { UsdaFoodListRow } from "@cubby/schemas/usda";
+
 import type { AiSelectionSpec } from "~/server/ai/policy/decision-choice";
+
+export interface UsdaShortlistEntry {
+  fdcId: number;
+  line: string;
+  food: UsdaFoodListRow;
+}
+
+export interface MergeShortlistEntry {
+  id: IngredientId;
+  shortcode: string;
+  name: string;
+  productCount: number;
+}
 
 const USDA_MATCH_RULES = `You map a recipe ingredient to the single best USDA FoodData Central entry, for nutrition and cost.
 

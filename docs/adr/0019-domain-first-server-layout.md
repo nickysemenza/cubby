@@ -50,8 +50,9 @@ domains between `src/app/` and `src/features/` under different names.
   `repo` never imports `ai/` except `ai/repo/` and `ai/policy/`: the model-free
   declarations (feature identities, prompt builders, field-suggest rules,
   catalog field rows and the AI refresh manifest) that repos read to stamp
-  and check decision provenance. `ai/policy/` value-imports only itself and
-  packages, so no repo reaches model code. `repo` never value-imports `http/`:
+  and check decision provenance. `ai/policy/` imports only itself and
+  packages, types included, so no repo reaches model code. `repo` never
+  value-imports `http/`:
   a repo that runs kernel commands takes a db-bound `KernelServicesFor`
   factory (`entity-kernel/adapter.ts`) from its caller and binds it to its own
   transaction. A service value-imports nothing from `db/` but

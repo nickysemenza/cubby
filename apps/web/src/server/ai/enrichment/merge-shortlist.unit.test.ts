@@ -2,12 +2,12 @@ import { runEntityId } from "@cubby/schemas/identifiers";
 import { testEntityId } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vitest";
 
+import type { MergeShortlistEntry } from "~/server/ai/policy/prompts/ingredient-selection";
 import { createDatabase } from "~/server/db/database-runtime";
 
 import {
   buildMergeShortlist,
   ingredientMergeSpec,
-  type MergeShortlistEntry,
   type MergeShortlistPort,
 } from "./merge-shortlist";
 

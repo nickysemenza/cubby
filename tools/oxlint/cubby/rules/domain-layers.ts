@@ -111,9 +111,9 @@ export function violation(
   const toRole = roleOf(to);
   if (from.startsWith(SERVER)) {
     if (fromRole?.role === "service" && isDbInternals(to)) return "serviceDb";
-    if (typeOnly) return;
     if (AI_POLICY_PATH.test(from) && !AI_POLICY_PATH.test(to))
       return "policyImpure";
+    if (typeOnly) return;
     if (fromRole?.role === "service" && isDb(to) && !isDbFreshness(to))
       return "serviceDb";
     if (fromRole?.role === "repo" && isAi(to)) return "repoAi";
@@ -152,7 +152,7 @@ export const domainLayersRule = defineRule({
       repoHttp:
         'A repo module may not import "{{source}}": the request layer composes repos. Take a db-bound services factory (`KernelServicesFor`) from the caller instead. See docs/adr/0019-domain-first-server-layout.md.',
       policyImpure:
-        'ai/policy/ may not import "{{source}}": AI policy declarations value-import only ai/policy/ and packages, so repos can read them without model code. See docs/adr/0019-domain-first-server-layout.md.',
+        'ai/policy/ may not import "{{source}}": AI policy declarations import only ai/policy/ and packages, types included,, so repos can read them without model code. See docs/adr/0019-domain-first-server-layout.md.',
       serviceDb:
         'A service may not import "{{source}}": reach the database through a repo function. See docs/adr/0019-domain-first-server-layout.md.',
       platformUpward:
