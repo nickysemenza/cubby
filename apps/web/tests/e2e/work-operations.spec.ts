@@ -103,6 +103,9 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
     .getByRole("button", { expanded: false })
     .click();
   const count = summary.getByRole("button", { name: "Open in Records" });
+  // The opened reason reads its own records first; wait for them so the drill
+  // below observes the Records layout's read, not the in-place table's.
+  await expect(summary.getByRole("row").nth(1)).toBeVisible();
   // A drill applies its layout and its filters as separate updates, so the
   // page can request (and the URL can show) the table before its filters.
   const drilled = page.waitForResponse((response) =>
