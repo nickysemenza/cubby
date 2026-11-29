@@ -4,7 +4,8 @@ import { type Control, useWatch } from "react-hook-form";
 
 import { buildRecipeKicker } from "~/entity/presentation/recipe-utils";
 import { MarkdownText } from "~/entity/prose/markdown";
-import { Row, Stack } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { Eyebrow } from "~/ui/text/eyebrow";
 import { tryFormatAmount } from "~/ui/text/format-amount";
 

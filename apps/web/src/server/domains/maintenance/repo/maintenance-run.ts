@@ -3,7 +3,7 @@ import type { RunId } from "@cubby/schemas/identifiers";
 import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { run } from "~/server/db/schema";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { enterHouseholdGate } from "~/server/kernel/gate";

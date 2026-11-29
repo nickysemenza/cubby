@@ -25,7 +25,7 @@ import { z } from "zod";
 import type { DecisionPort } from "~/server/ai/decision-model";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { expense, purchase, vendor, recordKey } from "~/server/db/schema";
 import {
   expenseAnalyzeWorkflow,
@@ -52,8 +52,8 @@ import {
   getPurchaseExpenses,
   purchaseScaffold,
 } from "~/server/domains/purchase/repo/purchase";
-import { executeEntity } from "~/server/entity-kernel";
 import type { EntityMutationCommand } from "~/server/entity-kernel/contracts";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { getAuditLog } from "~/server/generic/audit-log/repo/audit-log-read";
 import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";
 import { resolveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";

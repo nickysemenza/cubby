@@ -2,7 +2,7 @@ import { sql } from "drizzle-orm";
 
 import { suggestionsContract } from "~/contracts/suggestions.contract";
 import type { Database } from "~/server/db";
-import { unwrapDb, withTransactionDatabase } from "~/server/db/helpers";
+import { unwrapDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import {
   acceptCleanSuggestions,
   listSuggestionPage,

@@ -1,8 +1,10 @@
+import { photoGroupProposalState } from "@cubby/schemas/photo-import-run";
 import { and, isNull, type SQL, sql } from "drizzle-orm";
 
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { product } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { originalProductReferencesSql } from "~/server/domains/product/repo/original-product-references";
 import type { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 
@@ -11,6 +13,11 @@ import {
   PRODUCT_EDGE_ROLES,
   type ProductRetainingEdgeKey,
 } from "./edge-roles";
+
+const proposedGroup = sqlEnumConstant(
+  photoGroupProposalState,
+  photoGroupProposalState.enum.proposed,
+);
 
 const noLiveProductLink = (
   t: typeof product,
@@ -80,7 +87,7 @@ const PRODUCT_RETAINING_NOT_EXISTS = {
   "PhotoGroupProposal.productId": (t) => sql`NOT EXISTS (
     SELECT 1 FROM "PhotoGroupProposal" dq_orphan_photo
     WHERE dq_orphan_photo."productId" = ${t.id}
-      AND dq_orphan_photo."state" = 'proposed'
+      AND dq_orphan_photo."state" = ${proposedGroup}
   )`,
 } satisfies Record<ProductRetainingEdgeKey, (t: typeof product) => SQL>;
 

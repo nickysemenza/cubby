@@ -7,7 +7,7 @@ import {
 import { sql } from "drizzle-orm";
 import { sumBy } from "es-toolkit";
 
-import { unwrapDb, withTransactionDatabase } from "~/server/db/helpers";
+import { unwrapDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { isStatementTimeout } from "~/server/errors/db-errors";
 import { executeProblem } from "~/server/generic/problems/service/problem-execution.service";
 import { traceAllBounded } from "~/server/observability/tracing";

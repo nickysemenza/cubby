@@ -21,7 +21,7 @@ import { mock } from "~/lib/test/mock-schema";
 import { createExpense } from "~/server/domains/expense/repo/crud";
 import { createFinancialAccount } from "~/server/domains/financial-account/repo/financial-account";
 import { createFinancialTransaction } from "~/server/domains/financial-transaction/repo/financial-transaction";
-import { executeEntity } from "~/server/entity-kernel";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { getSearchDocumentEmbeddingText } from "~/server/generic/search/repo/search-document";
 import { requireActor } from "~/server/http/request-context";
 import { createTestRequestContext } from "~/server/testing/request-context";

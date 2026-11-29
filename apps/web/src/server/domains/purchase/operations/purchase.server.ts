@@ -11,7 +11,7 @@ import type { RawPurchaseOut } from "@cubby/schemas/purchase-raw-read";
 import { purchaseContract } from "~/contracts/purchase.contract";
 import { aiCallOwner } from "~/server/ai/policy/call-owner";
 import { suggestSettlementMatch } from "~/server/ai/settlement-candidate-rank";
-import { withTransactionDatabase } from "~/server/db/helpers";
+import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { recomputeRecipesForPriceAffectedProducts } from "~/server/domains/expense/repo/price-affected-recipes";
 import { expenseLineRoleClassifier } from "~/server/domains/expense/service/expense-line-role";
 import {
@@ -35,8 +35,8 @@ import { checkSettlementAllocationDraft } from "~/server/domains/purchase/repo/p
 import { listPurchaseSettlementCandidates } from "~/server/domains/purchase/repo/purchase-settlement-candidates";
 import { composeSettlementReview } from "~/server/domains/purchase/repo/purchase-settlement-review";
 import { startSplitDraft } from "~/server/domains/purchase/repo/purchase-split-draft";
-import { executeEntity, executeEntityAs } from "~/server/entity-kernel";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
+import { executeEntity, executeEntityAs } from "~/server/entity-kernel/execute";
 import { createAppError } from "~/server/errors/app-error";
 import { ENTITY_KERNEL_BINDINGS } from "~/server/generated/entity-kernel-runtime.gen";
 import { recordChange } from "~/server/generic/changes/repo/change";

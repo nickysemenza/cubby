@@ -9,7 +9,7 @@ beforeEach(() => {
 });
 afterEach(() => backgroundQueue.restore());
 
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { upsertCookbook } from "~/server/domains/cookbook/repo/cookbook";
 import { upsertCookbookRecipeFromCookbook } from "~/server/domains/recipe/repo/import-recipe-convert";
 import { RecipeCostingService } from "~/server/domains/recipe/repo/recipe-costing";

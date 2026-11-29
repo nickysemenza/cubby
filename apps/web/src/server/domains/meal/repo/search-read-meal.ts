@@ -4,7 +4,8 @@ import { sql, and, eq, inArray } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { unwrapDb, notDeleted } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { meal as searchTablemeal } from "~/server/db/schema";
 import { meal, mealRecipe, recipe } from "~/server/db/schema";
 import { buildMealEmbeddingText } from "~/server/generic/embedding/repo/semantic/text";

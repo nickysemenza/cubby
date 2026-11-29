@@ -5,7 +5,7 @@ import {
   entityDisplayImageKey,
   useEntityDisplayImages,
 } from "~/entity/entity-media/entity-display-images";
-import { Stack } from "~/ui/layout";
+import { Stack } from "~/ui/layout/stack";
 import { NoneValue } from "~/ui/text/none-value";
 
 const roleLabel = {

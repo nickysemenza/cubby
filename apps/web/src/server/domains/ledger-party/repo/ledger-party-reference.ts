@@ -7,7 +7,7 @@ import { and, inArray } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 
 import type { DrizzleTransaction } from "~/server/db";
-import { notDeleted } from "~/server/db/helpers";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { ledgerParty } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveAllOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";

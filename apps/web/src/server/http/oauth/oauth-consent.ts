@@ -3,7 +3,7 @@ import type { ConnectedApp } from "@cubby/schemas/oauth";
 import { and, count, desc, eq, isNull, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
-import { unwrapDb, withTransaction } from "~/server/db/helpers";
+import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import {
   oauthAccessToken,
   oauthClient,

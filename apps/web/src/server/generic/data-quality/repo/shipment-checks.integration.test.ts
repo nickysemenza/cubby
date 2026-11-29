@@ -8,7 +8,7 @@ import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
-import { unwrapDb, withTransaction } from "~/server/db/helpers";
+import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import {
   dataExceptionRecord,
   purchase,
@@ -28,7 +28,7 @@ import {
   readShipmentTimeline,
   shipmentEventSummary,
 } from "~/server/domains/shipment/repo/timeline";
-import { executeEntity } from "~/server/entity-kernel";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { tombstoneEntityIdentities } from "~/server/entity-kernel/repo/entity-identity-writer";
 import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";
 import {

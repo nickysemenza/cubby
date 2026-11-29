@@ -11,6 +11,7 @@ import { createLogger } from "@cubby/worker-tracing";
 import { settleDecisionWorkItems } from "~/server/ai/decision-model";
 import { type AiCallOwner } from "~/server/ai/policy/call-owner";
 import { USDA_FOOD_SUGGEST_FEATURE } from "~/server/ai/policy/features";
+import type { UsdaShortlistEntry } from "~/server/ai/policy/prompts/ingredient-selection";
 import { runAiSelection } from "~/server/ai/selection";
 import type { Database } from "~/server/db";
 
@@ -18,7 +19,6 @@ import {
   buildUsdaShortlist,
   usdaFoodSpec,
   type UsdaLookupPort,
-  type UsdaShortlistEntry,
 } from "./usda-shortlist";
 
 const log = createLogger("suggestUsdaFoodBatch");

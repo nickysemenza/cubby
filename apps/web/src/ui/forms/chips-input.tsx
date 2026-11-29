@@ -11,7 +11,8 @@ import {
 } from "react";
 
 import { RemoveButton } from "~/ui/forms/remove-button";
-import { Row, Stack } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
 import { Badge } from "~/ui/reui/badge";

@@ -2,7 +2,7 @@ import type { LedgerPartyId, VendorId } from "@cubby/schemas/identifiers";
 import { and, eq } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { notDeleted } from "~/server/db/helpers";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { vendorAccount } from "~/server/db/schema";
 import { findOrCreateWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 

@@ -178,7 +178,7 @@ test("ai/repo ranks as repo and ai/policy stays free of model code", () => {
   );
   assert.equal(
     violation(`${S}/ai/policy/features.ts`, `${S}/ai/run-feature`, true),
-    undefined,
+    "policyImpure",
   );
   assert.equal(
     violation(

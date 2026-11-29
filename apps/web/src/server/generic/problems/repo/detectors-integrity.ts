@@ -67,7 +67,7 @@ import { getTableConfig, PgTable } from "drizzle-orm/pg-core";
 import type { Database } from "~/server/db";
 import { ENTITY_EDGE_SEMANTICS } from "~/server/db/entity-edge-semantics";
 import { INCOMING_EDGES } from "~/server/db/entity-incoming-edges";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { findDirectedDependencyCycles } from "~/server/db/helpers/dependency-graph";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { entityLink } from "~/server/db/schema";

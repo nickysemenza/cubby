@@ -8,10 +8,8 @@ import { z } from "zod";
 
 import { project, wireValue } from "~/entity/editing/structured-value";
 import vectorFile from "~/entity/editing/structured-value.fixtures.json";
-import {
-  entityKernelContextSchema,
-  executeEntity,
-} from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
 const vectorSchema = z.object({

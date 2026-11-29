@@ -34,7 +34,7 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import { wrapAiGatewayError } from "~/server/ai/gateway-error";
 import * as s3 from "~/server/clients/s3";
 import { account } from "~/server/db/auth.schema";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import {
   emailClassificationObservation,
   importSourceClaim,

@@ -15,7 +15,8 @@ import {
   vendorWebsiteDomain,
 } from "~/lib/vendor/domains";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { notDeleted, unwrapDb, withTransactionOn } from "~/server/db/helpers";
+import { unwrapDb, withTransactionOn } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { vendor } from "~/server/db/schema";
 import { readSenderAttributions } from "~/server/domains/purchase-import/repo/sender-attribution-read";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";

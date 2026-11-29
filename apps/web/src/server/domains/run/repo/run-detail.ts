@@ -32,7 +32,8 @@ import { z } from "zod";
 import type { RunDetail, RunLogEntry } from "~/contracts/run.contract";
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
 import { vendorAccountLabelSql } from "~/server/db/computed/vendor-account-label";
-import { getDb, notDeleted } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   aiUsage,
   importPreparedOrder,

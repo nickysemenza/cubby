@@ -7,7 +7,7 @@ import { Link } from "@tanstack/react-router";
 import { entityDetailLink } from "~/entity/entities";
 import { formatCurrency } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-table/static-table";
-import { Row } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
 
 /** Both EXP- and LTR- records now have browser detail routes. */
 function ContributionGapTargets({

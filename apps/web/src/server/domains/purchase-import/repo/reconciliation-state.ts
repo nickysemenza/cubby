@@ -8,7 +8,7 @@ import { minorToMoney, nullableMinorToMoney } from "@cubby/shared";
 import { and, asc, eq, inArray, or, sql } from "drizzle-orm";
 
 import type { DrizzleTransaction } from "~/server/db";
-import { notDeleted } from "~/server/db/helpers";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer } from "~/server/db/helpers/related";
 import {
   entityAttachment,

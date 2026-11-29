@@ -11,7 +11,7 @@ import type { ListEntity } from "~/entity/model/list-contracts";
 import { wasm } from "~/lib/wasm";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { columnArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
 import {
   image as imageTable,
@@ -34,11 +34,8 @@ import {
   projectAttentionFilterTypes,
 } from "~/server/domains/project/repo/attention";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
-import {
-  entityKernelContextSchema,
-  executeEntity,
-  executeEntityAs,
-} from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
+import { executeEntity, executeEntityAs } from "~/server/entity-kernel/execute";
 import { listOperations } from "~/server/entity-kernel/list-operations";
 import type { ListFilterValues } from "~/server/generic/list/repo/field-compiler";
 import { drainStoredDerived } from "~/server/testing/background-queue";

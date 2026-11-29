@@ -11,7 +11,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { unwrapDb } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
 import {
   auditLog,
   expense,
@@ -22,10 +22,8 @@ import {
   vendor,
 } from "~/server/db/schema";
 import { receivableProductIds } from "~/server/domains/inventory/repo/stock-tracking";
-import {
-  entityKernelContextSchema,
-  executeEntity,
-} from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { findReferentialLivenessViolations } from "~/server/generic/problems/repo/detectors-integrity";
 import {
   createProductIdentityFixture,

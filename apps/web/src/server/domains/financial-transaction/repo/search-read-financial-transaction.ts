@@ -4,7 +4,8 @@ import { sql, and, eq, inArray } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { unwrapDb, notDeleted } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   financialAccount as searchTablefinancialAccount,
   financialTransaction as searchTablefinancialTransaction,

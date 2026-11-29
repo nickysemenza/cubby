@@ -13,7 +13,8 @@ import { sumBy } from "es-toolkit";
 import { EntityFilterLink } from "~/entity/components/entity-ref-link";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
-import { Panel, Row } from "~/ui/layout";
+import { Panel } from "~/ui/layout/panel";
+import { Row } from "~/ui/layout/row";
 import { Image } from "~/ui/media/image";
 
 import { RecipeSourceLink } from "../../entity/presentation/recipe-source";

@@ -19,10 +19,17 @@ import { testWorker } from "./tooling/workers-test.cloudflare.config.ts";
 // restore left behind. Vitest evaluates this file more than once per run.
 if (process.env.CUBBY_VITEST_ENSURED === undefined) {
   for (const target of ["wasm", "generate"])
-    execFileSync(process.execPath, ["../../scripts/ensure.ts", target], {
-      cwd: import.meta.dirname,
-      stdio: "inherit",
-    });
+    try {
+      execFileSync(process.execPath, ["../../scripts/ensure.ts", target], {
+        cwd: import.meta.dirname,
+        stdio: "inherit",
+      });
+    } catch {
+      // The child printed the cause. Exit rather than throw: Knip loads this
+      // file, continues past a thrown error and reports every importer of the
+      // missing output as unused.
+      process.exit(1);
+    }
   process.env.CUBBY_VITEST_ENSURED = "1";
 }
 

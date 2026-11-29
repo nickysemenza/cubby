@@ -6,7 +6,8 @@ import { alias } from "drizzle-orm/pg-core";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { locationAiDescriptionExtras } from "~/server/db/computed/location-ai-description";
-import { unwrapDb, notDeleted } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { location as searchTablelocation } from "~/server/db/schema";
 import { location } from "~/server/db/schema";

@@ -12,12 +12,9 @@ import {
   type EntityRecordsInput,
 } from "~/contracts/entity-records.schema";
 import type { Database } from "~/server/db";
-import {
-  householdDayRangeConditions,
-  ilikeContains,
-  unwrapDb,
-  notDeleted,
-} from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
+import { ilikeContains, notDeleted } from "~/server/db/helpers/predicates";
+import { householdDayRangeConditions } from "~/server/db/helpers/query";
 import {
   entityDisplayImagePresenceSql,
   resolveEntityDisplayImageLists,

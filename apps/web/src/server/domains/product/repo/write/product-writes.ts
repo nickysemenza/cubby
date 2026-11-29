@@ -33,10 +33,10 @@ import type { UsdaFoodLookupPort } from "~/server/clients/usda";
 import type { Database } from "~/server/db";
 import {
   getDb,
-  notDeleted,
   runAfterCommit,
   databaseForTransaction,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { product as productTable } from "~/server/db/schema";
 import { foodLookupParamFromProduct } from "~/server/domains/product/repo/helpers";

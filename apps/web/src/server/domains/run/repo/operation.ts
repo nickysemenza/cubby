@@ -3,7 +3,7 @@ import { sha256Hex } from "@cubby/shared/sha256";
 import type { z } from "zod";
 
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import {
   completeOperation,
   failOperation,

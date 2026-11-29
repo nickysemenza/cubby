@@ -12,7 +12,7 @@ import { sql } from "drizzle-orm";
 import { chunk } from "es-toolkit";
 
 import type { Database } from "~/server/db";
-import { withTransaction } from "~/server/db/helpers";
+import { withTransaction } from "~/server/db/helpers/core";
 import { isStatementTimeout } from "~/server/errors/db-errors";
 
 import { readEntityGraph } from "./entity-graph";

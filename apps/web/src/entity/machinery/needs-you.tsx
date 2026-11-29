@@ -12,7 +12,10 @@ import { machinery } from "~/integrations/tanstack-query/generated/domains/machi
 import { formatCount } from "~/lib/number-format";
 import { EmptyState } from "~/ui/feedback/empty-state";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Disclosure, Row, Section, Stack } from "~/ui/layout";
+import { Disclosure } from "~/ui/layout/disclosure";
+import { Row } from "~/ui/layout/row";
+import { Section } from "~/ui/layout/section";
+import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { RecordPillHost } from "~/ui/records/record-pill";

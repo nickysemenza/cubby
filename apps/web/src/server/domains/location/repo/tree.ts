@@ -25,8 +25,10 @@ import { stockOnly } from "~/server/db/computed/inventory-placement";
 import { locationAiDescriptionSql } from "~/server/db/computed/location-ai-description";
 import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
 import { categorySummarySql } from "~/server/db/computed/product-category-sql";
-import { getDb, notDeleted, relations, unwrapDb } from "~/server/db/helpers";
+import { getDb, unwrapDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { relations } from "~/server/db/helpers/relations";
 import {
   entityAttachment,
   type image,

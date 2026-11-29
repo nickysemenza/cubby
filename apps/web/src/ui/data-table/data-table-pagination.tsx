@@ -6,7 +6,7 @@ import type { RowData } from "@tanstack/react-table";
 
 import { formatCount, formatCurrency } from "~/lib/number-format";
 import { type QueryTiming, QueryTimingIndicator } from "~/lib/query-timing";
-import { Row } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
 import { Button } from "~/ui/primitives/button";
 
 import { getCellSelectionStats } from "./cell-selection-stats";

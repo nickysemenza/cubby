@@ -31,7 +31,7 @@ import type { z } from "zod";
 
 import { inventoryContract } from "~/contracts/inventory.contract";
 import type { Database } from "~/server/db";
-import { withTransactionDatabase } from "~/server/db/helpers";
+import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { recomputeRecipesForPriceAffectedProducts } from "~/server/domains/expense/repo/price-affected-recipes";
 import {
   addInventoryEntries,

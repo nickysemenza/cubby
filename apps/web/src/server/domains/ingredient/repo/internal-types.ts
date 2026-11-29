@@ -1,6 +1,9 @@
 import { isNull, or } from "drizzle-orm";
 
-import { buildSearchConditions, formatSearchTerm } from "~/server/db/helpers";
+import {
+  buildSearchConditions,
+  formatSearchTerm,
+} from "~/server/db/helpers/query";
 import { ingredient } from "~/server/db/schema";
 import {
   nameMatchesAnySql,

@@ -15,7 +15,7 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db";
 import { minorToDollarsSql } from "~/server/db/computed/money";
-import { unwrapDb } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   expenseSpendingCategoryResolutionSql,
@@ -26,10 +26,8 @@ import { loadExpenseSpendingAllocations } from "~/server/domains/expense/repo/ex
 import { withReviewedSpendingClassification } from "~/server/domains/spending-category/repo/spending-classification-review-authorization";
 import { updateVendor } from "~/server/domains/vendor/repo/vendor";
 import { loadVendorSuggestionContext } from "~/server/domains/vendor/repo/vendor-suggestion-context";
-import {
-  executeEntityAs,
-  type EntityKernelContext,
-} from "~/server/entity-kernel";
+import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
+import { executeEntityAs } from "~/server/entity-kernel/execute";
 import { createAppError } from "~/server/errors/app-error";
 import { generatedEntityUpdateCommandSchema } from "~/server/generated/entity-bindings.gen";
 import { recordChange } from "~/server/generic/changes/repo/change";

@@ -57,9 +57,9 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import {
   getDb,
   databaseForTransaction,
-  notDeleted,
   withTransaction,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { requestedRows } from "~/server/db/helpers/requested";
 import {

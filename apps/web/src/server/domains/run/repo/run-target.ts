@@ -22,12 +22,8 @@ import { z } from "zod";
 import { aiCostSummarySql } from "~/server/ai/repo/ai-usage";
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
 import { vendorAccountLabelSql } from "~/server/db/computed/vendor-account-label";
-import {
-  getDb,
-  notDeleted,
-  withTransaction,
-  unwrapDb,
-} from "~/server/db/helpers";
+import { getDb, withTransaction, unwrapDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   aiUsage,
   auditLog,

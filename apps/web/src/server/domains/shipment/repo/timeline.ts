@@ -11,7 +11,7 @@ import { and, eq, inArray } from "drizzle-orm";
 import { householdLocalDate } from "~/lib/household-date";
 import { roundTo } from "~/lib/round-to";
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import {
   shipmentObservation,
   shipmentSourceCapture,

@@ -7,10 +7,8 @@ import { z } from "zod";
 
 import vectorFile from "~/entity/editing/structured-value.fixtures.json";
 import { findOrCreateIngredient } from "~/server/domains/ingredient/repo/crud";
-import {
-  entityKernelContextSchema,
-  executeEntity,
-} from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { ingredientRef, makeRecipeInput } from "~/server/testing/repo.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";
 

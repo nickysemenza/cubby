@@ -34,7 +34,7 @@ export async function resolveSourceIdentity(
   if (input.decision === "accept_existing") {
     const { decideStatement } =
       await import("~/server/domains/transaction-import/repo/statement-decisions");
-    const { databaseForTransaction } = await import("~/server/db/helpers");
+    const { databaseForTransaction } = await import("~/server/db/helpers/core");
     const { sourceTransactionRecord } = await import("~/server/db/schema");
     const { eq } = await import("drizzle-orm");
     const { repositoryQueries } =

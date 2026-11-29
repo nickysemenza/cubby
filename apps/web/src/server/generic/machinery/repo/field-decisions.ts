@@ -2,9 +2,9 @@
 import { parseEntityRef } from "@cubby/schemas/identifiers";
 
 import { fieldReviewPlan } from "~/server/ai/fields/repo/plan";
-import { executeEntity } from "~/server/entity-kernel";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { entityCommandSchema } from "~/server/entity-kernel/contracts";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { lookupShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import type { DecisionWriters } from "~/server/kernel/decide";
 

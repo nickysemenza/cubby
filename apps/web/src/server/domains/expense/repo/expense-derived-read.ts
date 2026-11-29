@@ -7,7 +7,7 @@ import type { SelectedFields } from "drizzle-orm/pg-core";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { expenseAggregateFields } from "~/server/db/computed/expense-aggregate-sql";
 import { minorToDollarsSql } from "~/server/db/computed/money";
-import { unwrapDb } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { expense } from "~/server/db/schema";
 import type { ExpenseSpendingCategoryResolutionDraft } from "~/server/domains/expense/repo/expense-category-resolution";

@@ -29,7 +29,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import type { Database } from "~/server/db";
 import { drizzleSchema as schema } from "~/server/db/drizzle-schema";
-import { getDb, notDeleted } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { emailScaffold } from "~/server/domains/email/repo/email";
 import {
@@ -57,7 +58,7 @@ import {
 } from "~/server/domains/transaction-import/repo/source-observation-state";
 import { updateSourceTransactionRecords } from "~/server/domains/transaction-import/repo/source-transaction-record";
 import { recordSourceTransactionRecords } from "~/server/domains/transaction-import/repo/source-transaction-record";
-import { executeEntity } from "~/server/entity-kernel";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { buildCrudServices } from "~/server/http/request-context";
 import {

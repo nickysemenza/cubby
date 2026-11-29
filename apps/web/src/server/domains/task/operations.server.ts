@@ -5,7 +5,7 @@ import type { z } from "zod";
 
 import { taskContract } from "~/contracts/task.contract";
 import type { Database } from "~/server/db";
-import { withTransactionDatabase } from "~/server/db/helpers";
+import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { listActionableTasks } from "~/server/domains/task/repo/actionable";
 import { reorderTasks } from "~/server/domains/task/repo/crud";
 import { taskScaffold } from "~/server/domains/task/repo/lookup";

@@ -8,7 +8,7 @@ import { z } from "zod";
 
 import type { RunDetail } from "~/contracts/run.contract";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { databaseForTransaction, getDb } from "~/server/db/helpers";
+import { databaseForTransaction, getDb } from "~/server/db/helpers/core";
 import { runFinding } from "~/server/db/schema";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { canonicalJson } from "~/server/lib/canonical-json";

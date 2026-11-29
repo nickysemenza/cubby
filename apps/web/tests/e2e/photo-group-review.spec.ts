@@ -11,7 +11,7 @@ import {
 } from "./fixtures/catalog";
 import { eq } from "drizzle-orm";
 import type { TestHarness } from "wrangler";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import * as schema from "~/server/db/schema";
 import { createEvidenceHarnessContext } from "./fixtures/core";
 import { seedPhotoGroupReviewRun } from "./fixtures/photos";

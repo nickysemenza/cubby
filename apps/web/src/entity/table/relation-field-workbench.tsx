@@ -11,8 +11,9 @@ import {
 } from "~/entity/fields/field-provenance";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { EmptyState } from "~/ui/feedback/empty-state";
-import { Row, Stack } from "~/ui/layout";
-import { Section } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Section } from "~/ui/layout/section";
+import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 
 import { TableCellWorkbench } from "../../ui/data-table/table-cell-workbench";

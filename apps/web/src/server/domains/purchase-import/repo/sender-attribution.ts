@@ -8,8 +8,9 @@ import { z } from "zod";
 
 import { broadcastSender, senderAddress } from "~/lib/vendor/domains";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { notDeleted, unwrapDb } from "~/server/db/helpers";
 import { textArrayParam } from "~/server/db/helpers/array-param";
+import { unwrapDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { vendor } from "~/server/db/retained-tables";
 import { readSenderAttributions } from "~/server/domains/purchase-import/repo/sender-attribution-read";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";

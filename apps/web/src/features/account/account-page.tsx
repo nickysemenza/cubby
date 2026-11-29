@@ -28,7 +28,7 @@ import { useSectionDigest } from "~/ui/data-table/detail-section-state";
 import { IndexedSections } from "~/ui/data-table/indexed-sections";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";
-import { Row } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
 import { Overlay } from "~/ui/overlays/overlay";
 import {
   AlertDialog,

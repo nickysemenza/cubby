@@ -1,7 +1,7 @@
 import type { ActorContext } from "@cubby/schemas/context";
 
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { shipment, shipmentSourcePackage } from "~/server/db/schema";
 
 type Shipment = typeof shipment.$inferSelect;

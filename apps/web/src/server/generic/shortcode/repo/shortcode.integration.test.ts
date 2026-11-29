@@ -24,7 +24,7 @@ import { eq, sql } from "drizzle-orm";
 import { raceUniqueInsert, withTestDb } from "tooling/test-setup";
 import { describe, expect, expectTypeOf, it, vi } from "vitest";
 
-import { databaseForTransaction, getDb } from "~/server/db/helpers";
+import { databaseForTransaction, getDb } from "~/server/db/helpers/core";
 import { entityIdentity, location, product } from "~/server/db/schema";
 import { findPgError } from "~/server/errors/db-errors";
 import {

@@ -9,11 +9,8 @@ import {
   readVendorById,
   findOrCreateVendor,
 } from "~/server/domains/vendor/repo/vendor";
-import {
-  entityKernelContextSchema,
-  executeEntity,
-  executeEntityAs,
-} from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
+import { executeEntity, executeEntityAs } from "~/server/entity-kernel/execute";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
 /**

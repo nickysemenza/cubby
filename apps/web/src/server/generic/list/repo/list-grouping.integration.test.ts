@@ -8,7 +8,7 @@ import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import {
   ledgerParty,
   product as productTable,
@@ -23,10 +23,8 @@ import { locationScaffold } from "~/server/domains/location/repo/crud";
 import { createMealWithEntityId } from "~/server/domains/meal/repo/crud";
 import { createProductCategory } from "~/server/domains/product-category/repo/product-category";
 import { recipeScaffold } from "~/server/domains/recipe/repo/crud";
-import {
-  entityKernelContextSchema,
-  executeEntity,
-} from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { withListGroupBy } from "~/server/generic/list/repo/list";
 import {
   createInventoryFixture,

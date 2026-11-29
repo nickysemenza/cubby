@@ -11,7 +11,8 @@ import {
   imageScopeEmpty,
   imageScopeSql,
 } from "~/server/db/computed/image-read-scope";
-import { notDeleted, unwrapDb } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { aiAnalysis, image } from "~/server/db/schema";
 import { loadImageIdentifications } from "~/server/domains/image/repo/image-identification";
 

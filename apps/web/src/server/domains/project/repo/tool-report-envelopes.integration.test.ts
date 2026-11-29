@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { productHandlers } from "~/server/domains/product/operations/product.server";
 import { projectHandlers } from "~/server/domains/project/operations.server";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
-import { executeEntityAs } from "~/server/entity-kernel";
+import { executeEntityAs } from "~/server/entity-kernel/execute";
 import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";

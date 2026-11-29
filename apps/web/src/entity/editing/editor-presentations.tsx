@@ -26,7 +26,8 @@ import { featureRegistry } from "~/entity/feature-registry";
 import { entityMetadata } from "~/entity/metadata";
 import type { FinancialTransactionFormValues } from "~/features/finance/financial-transaction-form";
 import { formatDateSpan } from "~/lib/date-span";
-import { Row, Stack } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import type { Overlay } from "~/ui/overlays/overlay";
 import { Description } from "~/ui/text/description";
 

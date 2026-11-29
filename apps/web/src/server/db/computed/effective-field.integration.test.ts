@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { getDb, unwrapDb } from "~/server/db/helpers";
+import { getDb, unwrapDb } from "~/server/db/helpers/core";
 import { project as projectTable, task as taskTable } from "~/server/db/schema";
 import { productCategoryScaffold } from "~/server/domains/product-category/repo/product-category";
 import { projectScaffold } from "~/server/domains/project/repo/lookup";

@@ -7,7 +7,7 @@ import { z } from "zod";
 
 import { usePageDetailContext } from "~/entity/page/page";
 import { useDebug } from "~/ui/hooks/use-debug";
-import { Section } from "~/ui/layout";
+import { Section } from "~/ui/layout/section";
 
 import type {
   IndexedSection,

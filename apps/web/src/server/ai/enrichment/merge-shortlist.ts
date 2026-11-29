@@ -12,6 +12,7 @@ import { parseEntityId } from "@cubby/schemas/identifiers";
  */
 import { type AiCallOwner } from "~/server/ai/policy/call-owner";
 import { INGREDIENT_MERGE_FEATURE } from "~/server/ai/policy/features";
+import type { MergeShortlistEntry } from "~/server/ai/policy/prompts/ingredient-selection";
 import type { Database } from "~/server/db";
 import {
   getIngredientMergeCandidatesByIds,
@@ -25,13 +26,6 @@ import {
   semanticEmbeddingsConfigured,
 } from "~/server/generic/embedding/service/semantic/embeddings";
 import { productionVectorStore } from "~/server/generic/embedding/service/semantic/vector-store";
-
-export interface MergeShortlistEntry {
-  id: IngredientId;
-  shortcode: string;
-  name: string;
-  productCount: number;
-}
 
 export interface MergeShortlistPort {
   lexical: typeof searchIngredientsForMerge;

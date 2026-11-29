@@ -11,8 +11,9 @@ import { cents } from "@cubby/shared";
 import { and, eq, sql } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { notDeleted, unwrapDb, uuidArrayParam } from "~/server/db/helpers";
-import { actualExpenseSql } from "~/server/db/helpers/predicates";
+import { unwrapDb } from "~/server/db/helpers/core";
+import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { purchase, vendor } from "~/server/db/schema";
 import {
   postedRefundPredicate,

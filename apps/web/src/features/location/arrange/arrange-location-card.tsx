@@ -8,7 +8,7 @@ import { cn } from "cn";
 import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
 import { LocationIcon } from "~/entity/presentation/location-icons";
 import { resolveLocationPrimaryVisual } from "~/entity/presentation/location-visual-resolver";
-import { Row } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
 
 import { ArrangeMoveTo } from "./arrange-move-to";
 import { ArrangeThumb } from "./arrange-thumb";

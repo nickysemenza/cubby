@@ -14,7 +14,7 @@ import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { getDb, withTransactionDatabase } from "~/server/db/helpers";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import {
   auditLog,
   shipment,
@@ -44,7 +44,7 @@ import {
   updateShipmentWhere,
 } from "~/server/domains/shipment/repo/shipment-mutations";
 import { mergeVendors } from "~/server/domains/vendor/repo/vendor";
-import { executeEntity } from "~/server/entity-kernel";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { getEntityGraph } from "~/server/generic/entity-graph/repo/entity-graph";
 import { getConnectedRecords } from "~/server/generic/entity-links/repo/connected-records";
 import { emitWrites, reconcileNow } from "~/server/kernel/api";

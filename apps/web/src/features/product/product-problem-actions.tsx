@@ -6,7 +6,7 @@ import { EntityMergeDialog } from "~/entity/merge/entity-merge-dialog";
 import type { WorkActionProps } from "~/entity/work-queue/work-actions";
 import { ProblemItemsAction } from "~/features/work-queue/problem-items-action";
 import { suggestion as suggestionApi } from "~/integrations/tanstack-query/generated/domains/suggestion.gen";
-import { Stack } from "~/ui/layout";
+import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 
 const deleteProduct = entityMutationOptionsFactory("product", "delete");

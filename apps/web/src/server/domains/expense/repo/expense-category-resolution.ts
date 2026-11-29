@@ -1,3 +1,4 @@
+import { entitySchema } from "@cubby/schemas/entity";
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import { fieldEmptyReason } from "@cubby/schemas/field-envelope";
 import type { FieldResolution } from "@cubby/schemas/field-resolution";
@@ -15,6 +16,7 @@ import type {
   VendorId,
 } from "@cubby/schemas/identifiers";
 import { productCategoryFeature } from "@cubby/schemas/product-category-fields";
+import { purchaseSpendingCategoryOrigin } from "@cubby/schemas/purchase-fields";
 import {
   spendingCategoryMappingMode,
   type SpendingCategoryMappingMode,
@@ -27,9 +29,79 @@ import { z } from "zod";
 
 import { type Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { sqlEnumConstant } from "~/server/db/helpers/query";
 import { requestedRows } from "~/server/db/helpers/requested";
 import { repositoryQueries as unwrapDb } from "~/server/db/repository-access.boundary";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
+
+const blockedMode = sqlEnumConstant(
+  spendingCategoryMappingMode,
+  spendingCategoryMappingMode.enum.blocked,
+);
+const coffeeShopProfile = sqlEnumConstant(
+  vendorSpendingProfile,
+  vendorSpendingProfile.enum.coffee_shop,
+);
+const explicitResolution = sqlEnumConstant(
+  fieldResolutionSchema.shape.mode,
+  fieldResolutionSchema.shape.mode.enum.explicit,
+);
+const foodFeature = sqlEnumConstant(
+  productCategoryFeature,
+  productCategoryFeature.enum.food,
+);
+const foodRetail = sqlEnumConstant(
+  vendorSpendingProfile,
+  vendorSpendingProfile.enum.food_retail,
+);
+const inheritResolution = sqlEnumConstant(
+  fieldResolutionSchema.shape.mode,
+  fieldResolutionSchema.shape.mode.enum.inherit,
+);
+const inheritMode = sqlEnumConstant(
+  spendingCategoryMappingMode,
+  spendingCategoryMappingMode.enum.inherit,
+);
+const legacyOrigin = sqlEnumConstant(
+  purchaseSpendingCategoryOrigin,
+  purchaseSpendingCategoryOrigin.enum.legacy,
+);
+const mappedMode = sqlEnumConstant(
+  spendingCategoryMappingMode,
+  spendingCategoryMappingMode.enum.mapped,
+);
+const mixedRetail = sqlEnumConstant(
+  vendorSpendingProfile,
+  vendorSpendingProfile.enum.mixed_retail,
+);
+const noResolution = sqlEnumConstant(
+  fieldResolutionSchema.shape.mode,
+  fieldResolutionSchema.shape.mode.enum.none,
+);
+const principalLine = sqlEnumConstant(
+  expenseLineKindSchema,
+  expenseLineKindSchema.enum.principal,
+);
+const productCategoryEntity = sqlEnumConstant(
+  entitySchema,
+  entitySchema.enum.productCategory,
+);
+const purchaseEntity = sqlEnumConstant(
+  entitySchema,
+  entitySchema.enum.purchase,
+);
+const restaurantProfile = sqlEnumConstant(
+  vendorSpendingProfile,
+  vendorSpendingProfile.enum.restaurant,
+);
+const sourceOrigin = sqlEnumConstant(
+  purchaseSpendingCategoryOrigin,
+  purchaseSpendingCategoryOrigin.enum.source,
+);
+const spendingCategoryEntity = sqlEnumConstant(
+  entitySchema,
+  entitySchema.enum.spendingCategory,
+);
+const vendorEntity = sqlEnumConstant(entitySchema, entitySchema.enum.vendor);
 
 const column = (alias: string, key: string) =>
   sql`${sql.identifier(alias.replace(/^"|"$/gu, ""))}.${sql.identifier(key)}`;
@@ -148,7 +220,7 @@ const purchaseCategoryInputSql = (
   category: string,
   draft?: ExpenseSpendingCategoryResolutionDraft,
 ): SQL =>
-  sql`${column(category, "id")}=${redirectedCategory(column(purchase, "spendingCategoryId"), draft)} AND ${column(purchase, "spendingCategoryOrigin")} <> 'source' AND ${column(category, "deletedAt")} IS NULL`;
+  sql`${column(category, "id")}=${redirectedCategory(column(purchase, "spendingCategoryId"), draft)} AND ${column(purchase, "spendingCategoryOrigin")} <> ${sourceOrigin} AND ${column(category, "deletedAt")} IS NULL`;
 
 /** The input category of the joined Purchase `purchase`, or null. */
 export const purchaseDefaultSpendingCategorySql = (
@@ -166,7 +238,7 @@ function expenseSpendingCategoryChoiceSql(
 ): SQL {
   const productId = column(alias, "productId");
   const purchaseId = column(alias, "purchaseId");
-  const principal = sql`${column(alias, "lineKind")} = 'principal'`;
+  const principal = sql`${column(alias, "lineKind")} = ${principalLine}`;
   const storedId = ignoreOverride
     ? sql`NULL::uuid`
     : sql`CASE WHEN ${principal} THEN ${storedExpenseSpendingCategorySql(alias, draft)} ELSE NULL::uuid END`;
@@ -179,8 +251,8 @@ function expenseSpendingCategoryChoiceSql(
   const unclassified = sql`${column(alias, "lineKind")} = ${sqlEnumConstant(expenseLineKindSchema, expenseLineKindSchema.enum.unclassified)}`;
   const productCategory = projectedValue("g", "categoryId", draft?.products);
   const food = source
-    ? sql`COALESCE(category_feature.feature = ${sqlEnumConstant(productCategoryFeature, productCategoryFeature.enum.food)}, FALSE)`
-    : sql`COALESCE((SELECT a.feature = 'food' FROM ancestors a WHERE a.feature IS NOT NULL ORDER BY a.depth LIMIT 1),FALSE)`;
+    ? sql`COALESCE(category_feature.feature = ${foodFeature}, FALSE)`
+    : sql`COALESCE((SELECT a.feature = ${foodFeature} FROM ancestors a WHERE a.feature IS NOT NULL ORDER BY a.depth LIMIT 1),FALSE)`;
   const categoryId = sql`(SELECT ${projectedValue("g", "categoryId", draft?.products)} FROM "Product" g WHERE g.id=${productId} AND ${notDeleted("g")})`;
   return sql`WITH RECURSIVE ancestors AS (
       ${productCategorySpendingAncestorsSql(
@@ -190,8 +262,8 @@ function expenseSpendingCategoryChoiceSql(
     ), mapping AS (
       ${
         source
-          ? sql`SELECT DISTINCT ON (a."rootId") a.* FROM ancestors a WHERE a."spendingCategoryMode"<>${sqlEnumConstant(spendingCategoryMappingMode, spendingCategoryMappingMode.enum.inherit)} ORDER BY a."rootId", a.depth`
-          : sql`SELECT a.* FROM ancestors a WHERE a."spendingCategoryMode"<>'inherit' ORDER BY a.depth LIMIT 1`
+          ? sql`SELECT DISTINCT ON (a."rootId") a.* FROM ancestors a WHERE a."spendingCategoryMode"<>${inheritMode} ORDER BY a."rootId", a.depth`
+          : sql`SELECT a.* FROM ancestors a WHERE a."spendingCategoryMode"<>${inheritMode} ORDER BY a.depth LIMIT 1`
       }
     ), ${
       source
@@ -230,14 +302,14 @@ function expenseSpendingCategoryChoiceSql(
       LEFT JOIN ${categoryCatalog} vendor_category ON vendor_category.id=${vendorTarget} AND ${notDeleted("vendor_category")}
     ), eligibility AS (
       SELECT f.*,
-        f.principal AND COALESCE(mapping_mode<>'blocked',TRUE) AND food AND COALESCE(profile IN ('restaurant','coffee_shop'),FALSE) AS context_eligible,
-        f.principal AND (COALESCE(mapping_mode=${sqlEnumConstant(spendingCategoryMappingMode, spendingCategoryMappingMode.enum.blocked)},FALSE) OR NOT food OR COALESCE(profile IN ('mixed_retail','food_retail'),FALSE)) AS mapping_eligible,
-        f.principal AND COALESCE(mapping_mode<>'blocked',TRUE) AND COALESCE(profile=${sqlEnumConstant(vendorSpendingProfile, vendorSpendingProfile.enum.single_category)} OR (f.product_id IS NULL AND profile IN ('food_retail','restaurant','coffee_shop')),FALSE) AS merchant_eligible
+        f.principal AND COALESCE(mapping_mode<>${blockedMode},TRUE) AND food AND COALESCE(profile IN (${restaurantProfile},${coffeeShopProfile}),FALSE) AS context_eligible,
+        f.principal AND (COALESCE(mapping_mode=${blockedMode},FALSE) OR NOT food OR COALESCE(profile IN (${mixedRetail},${foodRetail}),FALSE)) AS mapping_eligible,
+        f.principal AND COALESCE(mapping_mode<>${blockedMode},TRUE) AND COALESCE(profile=${sqlEnumConstant(vendorSpendingProfile, vendorSpendingProfile.enum.single_category)} OR (f.product_id IS NULL AND profile IN (${foodRetail},${restaurantProfile},${coffeeShopProfile})),FALSE) AS merchant_eligible
       FROM facts f
     ), candidates AS (
       SELECT f.*,
         CASE WHEN context_eligible THEN vendor_category_id END AS context_id,
-        CASE WHEN mapping_mode='mapped' AND mapping_eligible THEN mapped_id END AS product_mapping_id,
+        CASE WHEN mapping_mode=${mappedMode} AND mapping_eligible THEN mapped_id END AS product_mapping_id,
         CASE WHEN merchant_eligible THEN vendor_category_id END AS merchant_id
       FROM eligibility f
     ), chosen AS (
@@ -253,32 +325,32 @@ function expenseSpendingCategoryChoiceSql(
 /** Both the canonical resolution and its override-free evidence name the
  * source selected by the choice relation, including a block with no value. */
 const expenseCategorySourceSql =
-  (): SQL => sql`CASE WHEN f.override_id IS NOT NULL THEN jsonb_build_object('entityKind','spendingCategory','entityId',c.shortcode,'name',c.name)
-  WHEN f.context_id IS NOT NULL THEN jsonb_build_object('entityKind','vendor','entityId',f.vendor_code,'name',f.vendor_name)
-  WHEN f.product_mapping_id IS NOT NULL THEN jsonb_build_object('entityKind','productCategory','entityId',f.mapping_code,'name',f.mapping_name)
-  WHEN f.purchase_category_id IS NOT NULL AND f.principal THEN jsonb_build_object('entityKind','purchase','entityId',f.purchase_code,'name',f.purchase_name)
-  WHEN f.merchant_id IS NOT NULL THEN jsonb_build_object('entityKind','vendor','entityId',f.vendor_code,'name',f.vendor_name)
-  WHEN f.mapping_mode='blocked' THEN jsonb_build_object('entityKind','productCategory','entityId',f.mapping_code,'name',f.mapping_name) ELSE NULL END`;
+  (): SQL => sql`CASE WHEN f.override_id IS NOT NULL THEN jsonb_build_object('entityKind',${spendingCategoryEntity},'entityId',c.shortcode,'name',c.name)
+  WHEN f.context_id IS NOT NULL THEN jsonb_build_object('entityKind',${vendorEntity},'entityId',f.vendor_code,'name',f.vendor_name)
+  WHEN f.product_mapping_id IS NOT NULL THEN jsonb_build_object('entityKind',${productCategoryEntity},'entityId',f.mapping_code,'name',f.mapping_name)
+  WHEN f.purchase_category_id IS NOT NULL AND f.principal THEN jsonb_build_object('entityKind',${purchaseEntity},'entityId',f.purchase_code,'name',f.purchase_name)
+  WHEN f.merchant_id IS NOT NULL THEN jsonb_build_object('entityKind',${vendorEntity},'entityId',f.vendor_code,'name',f.vendor_name)
+  WHEN f.mapping_mode=${blockedMode} THEN jsonb_build_object('entityKind',${productCategoryEntity},'entityId',f.mapping_code,'name',f.mapping_name) ELSE NULL END`;
 
 export function expenseSpendingCategoryResolutionSql(
   alias: string,
   draft?: ExpenseSpendingCategoryResolutionDraft,
   ignoreOverride = false,
 ): SQL {
-  const principal = sql`${column(alias, "lineKind")} = ${sqlEnumConstant(expenseLineKindSchema, expenseLineKindSchema.enum.principal)}`;
+  const principal = sql`${column(alias, "lineKind")} = ${principalLine}`;
   const categoryCatalog = spendingCategoryCatalogSql(draft);
   return sql`(${expenseSpendingCategoryChoiceSql(alias, draft, ignoreOverride)}
     SELECT jsonb_build_object(
       'categoryId',c.id,'fallbackCategoryId',fallback.id,
-      'mode',CASE WHEN f.override_id IS NOT NULL THEN 'explicit' WHEN c.id IS NOT NULL THEN 'inherit' ELSE 'none' END,
+      'mode',CASE WHEN f.override_id IS NOT NULL THEN ${explicitResolution} WHEN c.id IS NOT NULL THEN ${inheritResolution} ELSE ${noResolution} END,
       'storedValue',f.override_code,'value',c.shortcode,'fallbackValue',fallback.shortcode,
       'source',CASE WHEN f.override_id IS NOT NULL THEN 'expense override'
         WHEN f.context_id IS NOT NULL THEN 'vendor food context'
         WHEN f.product_mapping_id IS NOT NULL THEN 'product category mapping'
-        WHEN f.purchase_category_id IS NOT NULL AND ${principal} THEN CASE WHEN f.purchase_category_origin='legacy' THEN 'legacy purchase default; provenance needs review' ELSE 'purchase default' END
+        WHEN f.purchase_category_id IS NOT NULL AND ${principal} THEN CASE WHEN f.purchase_category_origin=${legacyOrigin} THEN 'legacy purchase default; provenance needs review' ELSE 'purchase default' END
         WHEN f.merchant_id IS NOT NULL THEN 'vendor default'
-        WHEN f.mapping_mode='blocked' THEN 'product category blocked' ELSE 'none' END,
-      'emptyReason',CASE WHEN c.id IS NULL AND f.mapping_mode=${sqlEnumConstant(spendingCategoryMappingMode, spendingCategoryMappingMode.enum.blocked)} THEN ${sqlEnumConstant(fieldEmptyReason, fieldEmptyReason.enum.blocked)} ELSE ${sqlEnumConstant(fieldEmptyReason, fieldEmptyReason.enum.unset)} END,
+        WHEN f.mapping_mode=${blockedMode} THEN 'product category blocked' ELSE ${noResolution} END,
+      'emptyReason',CASE WHEN c.id IS NULL AND f.mapping_mode=${blockedMode} THEN ${sqlEnumConstant(fieldEmptyReason, fieldEmptyReason.enum.blocked)} ELSE ${sqlEnumConstant(fieldEmptyReason, fieldEmptyReason.enum.unset)} END,
       'sourceEntity',${expenseCategorySourceSql()},
       'matchesFallback',c.id IS NOT DISTINCT FROM fallback.id,'canReset',f.override_id IS NOT NULL)
     FROM chosen f LEFT JOIN ${categoryCatalog} c ON c.id=f.category_id
@@ -327,7 +399,7 @@ export async function loadExpenseSpendingCategoryEvidence(
           WHERE f.vendor_id IS NOT NULL
           UNION ALL
           SELECT 1,a.depth,${sqlEnumConstant(categoryEvidenceKind, categoryEvidenceKind.enum.mapping)},${sqlEnumConstant(fieldResolutionSourceSchema.shape.entityKind, fieldResolutionSourceSchema.shape.entityKind.enum.productCategory)},a.shortcode,a.name,
-            jsonb_build_object('mode',a."spendingCategoryMode",'category',ac.shortcode),a."spendingCategoryMode"<>${sqlEnumConstant(spendingCategoryMappingMode, spendingCategoryMappingMode.enum.inherit)},f.mapping_eligible
+            jsonb_build_object('mode',a."spendingCategoryMode",'category',ac.shortcode),a."spendingCategoryMode"<>${inheritMode},f.mapping_eligible
           FROM ancestors a LEFT JOIN "SpendingCategory" ac ON ac.id=a."spendingCategoryId" AND ${notDeleted("ac")}
           UNION ALL
           SELECT 2,0,${sqlEnumConstant(categoryEvidenceKind, categoryEvidenceKind.enum.purchase)},${sqlEnumConstant(fieldResolutionSourceSchema.shape.entityKind, fieldResolutionSourceSchema.shape.entityKind.enum.purchase)},f.purchase_code,f.purchase_name,
@@ -396,7 +468,7 @@ export async function resolveAggregateExpenseCategories(
   const result = await unwrapDb(db).execute(
     sql`
     WITH candidate AS (SELECT ${rows.col("ordinal")} AS ordinal,
-      ${sqlEnumConstant(expenseLineKindSchema, expenseLineKindSchema.enum.principal)}::text AS "lineKind", NULL::uuid AS "productId",
+      ${principalLine}::text AS "lineKind", NULL::uuid AS "productId",
       ${rows.col("purchaseId")} AS "purchaseId", ${rows.col("spendingCategoryId")} AS "spendingCategoryId",
       ${rows.col("vendorId")} AS "vendorId", ${rows.col("name")} AS name
       FROM ${rows.from})

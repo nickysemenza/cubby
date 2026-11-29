@@ -12,7 +12,8 @@ import { entityDetailFor } from "~/entity/entity-detail";
 import { EntityReferencePicker } from "~/entity/picker/entity-reference-picker";
 import { typeSupportsQrCode } from "~/entity/presentation/location-type-theme";
 import type { ComboboxItem } from "~/ui/combobox/combobox-types";
-import { Row, Stack } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 import {
   Popover,

@@ -3,11 +3,8 @@ import { and, eq } from "drizzle-orm";
 import type { PgUpdateSetSource } from "drizzle-orm/pg-core";
 
 import type { Database } from "~/server/db";
-import {
-  getDb,
-  notDeleted,
-  withTransactionDatabase,
-} from "~/server/db/helpers";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { run } from "~/server/db/schema";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import {

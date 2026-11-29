@@ -11,6 +11,15 @@
  * disagree.
  */
 import { type AnyColumn, type SQL, sql } from "drizzle-orm";
+import { z } from "zod";
+
+import { sqlEnumConstant } from "~/server/db/sql-enum";
+
+const cookbookItemKind = z.enum(["recipe"]);
+const recipeItem = sqlEnumConstant(
+  cookbookItemKind,
+  cookbookItemKind.enum.recipe,
+);
 
 export const cookbookSourceRecipeCountSql = (rawJson: AnyColumn | SQL) =>
   sql<number>`(CASE WHEN jsonb_typeof(${rawJson}) = 'array'
@@ -18,5 +27,5 @@ export const cookbookSourceRecipeCountSql = (rawJson: AnyColumn | SQL) =>
     ELSE (
       SELECT count(*) FROM jsonb_array_elements(${rawJson}->'chapters') AS src_chapter,
         jsonb_array_elements(src_chapter->'items') AS src_item
-      WHERE src_item->>'kind' = 'recipe'
+      WHERE src_item->>'kind' = ${recipeItem}
     ) END)::int`;

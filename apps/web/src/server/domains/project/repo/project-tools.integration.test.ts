@@ -7,7 +7,7 @@ import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { entityLink } from "~/server/db/schema";
 import { deleteProducts } from "~/server/domains/product/repo/crud";
@@ -15,7 +15,7 @@ import {
   projectRepointUsesWorkflow,
   projectSetToolUsageWorkflow,
 } from "~/server/domains/project/operations.server";
-import { executeEntity } from "~/server/entity-kernel";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 import { requireActor } from "~/server/http/request-context";
 import {

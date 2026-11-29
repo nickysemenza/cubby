@@ -18,7 +18,7 @@ beforeEach(() => {
 afterEach(() => backgroundQueue.restore());
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { auditLog, entityLink } from "~/server/db/schema";
 import { taskBulkReorderWorkflow } from "~/server/domains/task/operations.server";
 import {
@@ -27,8 +27,8 @@ import {
 } from "~/server/domains/task/repo/actionable";
 import { readTask, updateTask } from "~/server/domains/task/repo/crud";
 import { taskScaffold } from "~/server/domains/task/repo/lookup";
-import { executeEntity } from "~/server/entity-kernel";
 import type { EntityMutationCommand } from "~/server/entity-kernel/contracts";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import {
   getSearchDocumentEmbeddingText,
   refreshSearchDocument,

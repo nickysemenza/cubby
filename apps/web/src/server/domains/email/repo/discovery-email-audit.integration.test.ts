@@ -8,7 +8,7 @@ import { withTestDb } from "tooling/test-setup";
 import { expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { mailHandlingReceipt, email, run } from "~/server/db/schema";
 import { recordDeletedHistoryEvent } from "~/server/domains/purchase-import/operations/gmail/discovery";
 import { originalChecksum } from "~/server/domains/purchase-import/repo/gmail/checksum";

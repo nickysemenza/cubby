@@ -16,7 +16,8 @@ import {
 } from "@cubby/schemas/run-fields";
 import { sql } from "drizzle-orm";
 
-import { unwrapDb, uuidArrayParam } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 
 /** The ISO instant a generation names, as `toISOString` writes it. */
 const runSummaryGeneration = (endedAt: Date) => endedAt.toISOString();

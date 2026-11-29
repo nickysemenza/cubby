@@ -27,7 +27,8 @@ import {
 import { QueryBuilder } from "drizzle-orm/pg-core";
 
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
-import { buildSearchConditions, notDeleted } from "~/server/db/helpers";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { buildSearchConditions } from "~/server/db/helpers/query";
 import { project, task } from "~/server/db/schema";
 import { expenseProjectMembershipSql } from "~/server/domains/expense/repo/expense-derived-read";
 import { effectiveTaskDueDateSql } from "~/server/domains/task/repo/helpers";

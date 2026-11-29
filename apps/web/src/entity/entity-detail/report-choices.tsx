@@ -18,7 +18,8 @@ import { requireReferenceEntitySearch } from "~/entity/picker/reference-entity-s
 import type { ComboboxItem } from "~/ui/combobox/combobox-types";
 import type { PickerOption } from "~/ui/combobox/picker-option";
 import { isReferencePickerEntity } from "~/ui/combobox/reference-picker-entities";
-import { Row, Stack } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { Overlay } from "~/ui/overlays/overlay";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";

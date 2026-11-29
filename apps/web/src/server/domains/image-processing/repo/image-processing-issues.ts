@@ -12,7 +12,7 @@ import {
   imageScopeEmpty,
   imageScopeSql,
 } from "~/server/db/computed/image-read-scope";
-import { unwrapDb } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { image } from "~/server/db/schema";
 import {

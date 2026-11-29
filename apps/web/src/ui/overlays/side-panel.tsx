@@ -12,7 +12,11 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import { DisclosureBody, DisclosureRoot, DisclosureTrigger } from "~/ui/layout";
+import {
+  DisclosureBody,
+  DisclosureRoot,
+  DisclosureTrigger,
+} from "~/ui/layout/disclosure";
 import { Button } from "~/ui/primitives/button";
 import { Kbd } from "~/ui/primitives/kbd";
 import { Sheet, SheetContent, SheetTitle } from "~/ui/primitives/sheet";

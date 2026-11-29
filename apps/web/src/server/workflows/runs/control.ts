@@ -10,7 +10,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 
 import { grantPaid } from "~/server/ai/funding-wait";
 import type { Database } from "~/server/db";
-import { getDb, withTransactionDatabase } from "~/server/db/helpers";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { ledgerParty, runStep, run as runTable } from "~/server/db/schema";
 import { workflowRunControlledBy } from "~/server/domains/run/repo/control-scope";
 import { reopenRunStep } from "~/server/domains/run/repo/run-step";

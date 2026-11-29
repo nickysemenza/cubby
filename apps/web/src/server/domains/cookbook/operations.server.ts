@@ -1,6 +1,6 @@
 import { cookbookContract } from "~/contracts/cookbook.contract";
 import { listCookbooks } from "~/server/domains/cookbook/repo/cookbook";
-import { executeEntityAs } from "~/server/entity-kernel";
+import { executeEntityAs } from "~/server/entity-kernel/execute";
 import { readPublicEntityRows } from "~/server/generic/derived/service/public-read";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 

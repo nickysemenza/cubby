@@ -23,12 +23,9 @@ import { resolveWithProductCandidatesWorkflow } from "~/server/domains/ingredien
 import { resolveOrCreatePlants } from "~/server/domains/plant/repo/plant";
 import { resolveProductNames } from "~/server/domains/product/repo/resolve-names";
 import { resolveVendorNames } from "~/server/domains/vendor/repo/vendor";
+import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import {
   type EntityCommand,
-  type EntityKernelContext,
-  executeEntity,
-} from "~/server/entity-kernel";
-import {
   entityBulkUpdateResultSchema,
   entityCommandSchema,
   entityDeleteResultSchema,
@@ -44,7 +41,10 @@ import {
   entityRelationMutationResultSchema,
   entitySearchResultSchema,
 } from "~/server/entity-kernel/contracts";
-import { executeEntityMutationRead } from "~/server/entity-kernel/execute";
+import {
+  executeEntity,
+  executeEntityMutationRead,
+} from "~/server/entity-kernel/execute";
 import { listOperations } from "~/server/entity-kernel/list-operations";
 import {
   entityPreviewInputSchema,

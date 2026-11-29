@@ -7,7 +7,7 @@ import {
   databaseForTransaction,
   getDb,
   withTransaction,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/core";
 import { auditLog, expense } from "~/server/db/schema";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { resolveRunFinding } from "~/server/domains/purchase-import/repo/findings";

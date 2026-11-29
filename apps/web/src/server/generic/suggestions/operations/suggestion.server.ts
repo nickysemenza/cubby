@@ -6,8 +6,8 @@ import {
   recordFieldResearch,
 } from "~/server/ai/fields/research-record";
 import { withAfterCommitScope } from "~/server/db/helpers/core";
-import { executeEntity } from "~/server/entity-kernel";
 import { entityCommandSchema } from "~/server/entity-kernel/contracts";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import {
   reviewSuggestion,

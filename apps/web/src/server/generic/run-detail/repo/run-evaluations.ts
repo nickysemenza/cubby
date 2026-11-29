@@ -4,7 +4,7 @@ import { sql } from "drizzle-orm";
 
 import type { RunEvaluationsOut } from "~/contracts/run-detail.contract";
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 /** Run detail describes its requested model calls, including shared and replayed Answers. */

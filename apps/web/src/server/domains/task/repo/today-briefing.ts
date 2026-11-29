@@ -7,16 +7,32 @@ import { dateRangeFromDates } from "@cubby/schemas/date-range";
  */
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { TaskTodayBriefingOut } from "@cubby/schemas/project";
+import { taskStatusSchema } from "@cubby/schemas/task-fields";
 import { sql } from "drizzle-orm";
 
 import { householdDaysFromNow, householdLocalDate } from "~/lib/household-date";
 import { type Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { effectiveTaskDueDateSql } from "~/server/domains/task/repo/helpers";
 
 import { openTaskBlockingCtes } from "./blocking-sql";
 import { completeTaskCommand } from "./briefing-commands";
+
+const doneTask = sqlEnumConstant(taskStatusSchema, taskStatusSchema.enum.done);
+const inProgressTask = sqlEnumConstant(
+  taskStatusSchema,
+  taskStatusSchema.enum.in_progress,
+);
+const laterTask = sqlEnumConstant(
+  taskStatusSchema,
+  taskStatusSchema.enum.later,
+);
+const notStartedTask = sqlEnumConstant(
+  taskStatusSchema,
+  taskStatusSchema.enum.not_started,
+);
 
 type BriefingRow = {
   nextCount: number;
@@ -58,15 +74,15 @@ export async function getTaskTodayBriefing(
         ON live_project."id" = t."projectId"
        AND ${notDeleted("live_project")}
       WHERE ${notDeleted("t")}
-        AND t."status" <> 'done'
+        AND t."status" <> ${doneTask}
         AND t."parentTaskId" IS NULL
     ), summary AS (
       SELECT
         COUNT(*) FILTER (
-          WHERE NOT "isBlocked" AND "status" IN ('not_started', 'in_progress')
+          WHERE NOT "isBlocked" AND "status" IN (${notStartedTask}, ${inProgressTask})
         )::int AS "nextCount",
         COUNT(*) FILTER (
-          WHERE NOT "isBlocked" AND "status" = 'later'
+          WHERE NOT "isBlocked" AND "status" = ${laterTask}
         )::int AS "laterCount",
         COUNT(*) FILTER (WHERE "isBlocked")::int AS "blockedCount",
         COUNT(*) FILTER (
@@ -87,12 +103,12 @@ export async function getTaskTodayBriefing(
               ELSE 1
             END,
             ${effectiveTaskDueDateSql("briefing_tasks")} ASC NULLS LAST,
-            CASE WHEN "status" = 'in_progress' THEN 0 ELSE 1 END,
+            CASE WHEN "status" = ${inProgressTask} THEN 0 ELSE 1 END,
             "name" ASC
         ) AS "rank"
       FROM briefing_tasks
       WHERE NOT "isBlocked"
-        AND "status" IN ('not_started', 'in_progress')
+        AND "status" IN (${notStartedTask}, ${inProgressTask})
     )
     SELECT
       summary."nextCount",

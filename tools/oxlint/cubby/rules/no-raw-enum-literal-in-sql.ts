@@ -2,27 +2,12 @@ import { readFileSync, readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineRule } from "@oxlint/plugins";
-import type { ESTree } from "@oxlint/plugins";
-import { z } from "zod";
 
 const repoRoot = resolve(
   dirname(fileURLToPath(import.meta.url)),
   "../../../..",
 );
 const schemaRoot = resolve(repoRoot, "packages/schemas/src");
-const baseline = z
-  .record(z.number().int().nonnegative())
-  .parse(
-    JSON.parse(
-      readFileSync(
-        resolve(
-          repoRoot,
-          "tools/oxlint/cubby/no-raw-enum-literal-in-sql-baseline.json",
-        ),
-        "utf8",
-      ),
-    ),
-  );
 
 function schemaFiles(directory: string): string[] {
   return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
@@ -58,7 +43,49 @@ function collectVocabulary(): Set<string> {
 }
 
 const vocabulary = collectVocabulary();
-const sqlLiteral = /'((?:\\.|[^'\\])*)'/g;
+
+// SQL comments, quoted identifiers, string literals and the punctuation that
+// places a literal inside a function call.
+const sqlToken =
+  /--[^\n]*|"[^"]*"|'((?:\\.|''|[^'\\])*)'|->>?|#>>?|[A-Za-z_]\w*|[(),]|\S/g;
+const jsonObjectFunction = /^jsonb?_build_object$/i;
+
+/**
+ * The string literals of one SQL template that are values. A JSON path step
+ * (`->>'name'`) and a `json_build_object` key name a field, not a vocabulary
+ * member. Quasis are joined around a placeholder so a call keeps its argument
+ * positions across interpolations.
+ */
+function sqlValueLiterals(quasis: readonly string[]): string[] {
+  const values: string[] = [];
+  const calls: { jsonObject: boolean; argument: number }[] = [];
+  let previous = "";
+  for (const [token, literal] of quasis.join(" $ ").matchAll(sqlToken)) {
+    if (token.startsWith("--")) continue;
+    const call = calls.at(-1);
+    if (token === "(")
+      calls.push({
+        jsonObject: jsonObjectFunction.test(previous),
+        argument: 0,
+      });
+    // An `ARRAY[...]` argument's commas are not the object's key/value commas.
+    else if (token === "[") calls.push({ jsonObject: false, argument: 0 });
+    else if (token === ")" || token === "]") calls.pop();
+    else if (token === "," && call) call.argument++;
+    else if (
+      literal !== undefined &&
+      !/^(?:->|#>)/.test(previous) &&
+      !(
+        call?.jsonObject &&
+        call.argument % 2 === 0 &&
+        (previous === "(" || previous === ",")
+      )
+    )
+      values.push(literal.replaceAll("\\'", "'"));
+    previous = token;
+  }
+  return values;
+}
 
 export const noRawEnumLiteralInSqlRule = defineRule({
   meta: {
@@ -70,51 +97,21 @@ export const noRawEnumLiteralInSqlRule = defineRule({
     messages: {
       rawEnumLiteral:
         "Use the shared schema vocabulary value for '{{value}}' instead of a raw enum literal in SQL.",
-      staleBaseline:
-        "This file has {{actual}} raw enum SQL literals, below its baseline of {{allowed}}; lower the baseline.",
     },
   },
   create(context) {
-    const filename = context.filename.replaceAll("\\", "/");
-    const relativeFilename = filename.startsWith(`${repoRoot}/`)
-      ? filename.slice(repoRoot.length + 1)
-      : filename;
-    const violations: { node: ESTree.Node; value: string }[] = [];
-    let program: ESTree.Program | undefined;
     return {
-      Program(node) {
-        program = node;
-      },
       TaggedTemplateExpression(node) {
         if (node.tag.type !== "Identifier" || node.tag.name !== "sql") return;
-        for (const quasi of node.quasi.quasis) {
-          const text = quasi.value.raw;
-          sqlLiteral.lastIndex = 0;
-          let match: RegExpExecArray | null;
-          while ((match = sqlLiteral.exec(text))) {
-            const value = match[1]?.replaceAll("\\'", "'");
-            if (value !== undefined && vocabulary.has(value))
-              violations.push({ node, value });
-          }
+        const quasis = node.quasi.quasis.map((quasi) => quasi.value.raw);
+        for (const value of sqlValueLiterals(quasis)) {
+          if (vocabulary.has(value))
+            context.report({
+              node,
+              messageId: "rawEnumLiteral",
+              data: { value },
+            });
         }
-      },
-      "Program:exit"() {
-        const allowed = baseline[relativeFilename] ?? 0;
-        if (violations.length < allowed) {
-          context.report({
-            node: program!,
-            messageId: "staleBaseline",
-            data: { actual: violations.length, allowed },
-          });
-          return;
-        }
-        if (violations.length <= allowed) return;
-        for (const { node, value } of violations)
-          context.report({
-            node,
-            messageId: "rawEnumLiteral",
-            data: { value },
-          });
       },
     };
   },

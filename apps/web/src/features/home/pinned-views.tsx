@@ -15,7 +15,7 @@ import {
 } from "~/entity/model/view-manifest";
 import { formatCount } from "~/lib/number-format";
 import { QuerySection } from "~/ui/feedback/query-section";
-import { Section } from "~/ui/layout";
+import { Section } from "~/ui/layout/section";
 import { Skeleton } from "~/ui/primitives/skeleton";
 
 import { HomeCard, HomeLedgerLine, HomeList } from "./home-list";

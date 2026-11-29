@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
-import { getDb, withTransactionDatabase } from "~/server/db/helpers";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { product } from "~/server/db/schema";
 import {
   createProductIdentityFixture,

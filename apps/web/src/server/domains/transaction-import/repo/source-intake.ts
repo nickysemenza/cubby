@@ -2,7 +2,7 @@ import type { ActorContext } from "@cubby/schemas/context";
 import type { RecordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 
 import type { Database } from "~/server/db";
-import { withTransaction } from "~/server/db/helpers";
+import { withTransaction } from "~/server/db/helpers/core";
 import { planSourceIntake } from "~/server/domains/transaction-import/policy/source-intake-plan";
 import { householdWrite } from "~/server/kernel/api";
 

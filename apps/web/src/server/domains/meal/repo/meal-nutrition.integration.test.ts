@@ -32,7 +32,8 @@ afterEach(() => backgroundQueue.restore());
 
 import { aggregateTotals } from "~/lib/nutrition-estimates";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { getDb, insertAndReturn } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { insertAndReturn } from "~/server/db/helpers/crud";
 import {
   mealFoodEntry,
   mealRecipe,

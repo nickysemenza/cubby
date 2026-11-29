@@ -18,6 +18,7 @@ import {
   type VendorShortcode,
 } from "@cubby/schemas/identifiers";
 import { isDisplayableImageFile } from "@cubby/schemas/image";
+import { imageAssociationRole } from "@cubby/schemas/image-processing";
 import {
   scopedPositionState,
   currentScopedPosition,
@@ -56,16 +57,17 @@ import {
 } from "~/server/db/generated/declared-edges.gen";
 import {
   getDb,
-  lockAndValidateForDelete,
   databaseForTransaction,
   isTransaction,
-  notDeleted,
-  shortcodeSetCondition,
-  sqlEnumConstant,
   withTransaction,
   withTransactionOn,
   withHouseholdWrite,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import {
+  lockAndValidateForDelete,
+  shortcodeSetCondition,
+} from "~/server/db/helpers/query";
 import { outer, related } from "~/server/db/helpers/related";
 import {
   expense,
@@ -75,6 +77,7 @@ import {
   purchase,
   vendor,
 } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { reapUnreferencedImages } from "~/server/domains/image/repo/image";
 import { displayableImageSql } from "~/server/domains/image/repo/image-displayability";
 import { repointVendorIdentifierSources } from "~/server/domains/product/repo/product-identifier-source";
@@ -144,6 +147,11 @@ import {
 } from "~/server/generic/shortcode/repo/shortcode-utils";
 
 import { loadVendorCategoryEvidence } from "./vendor-suggestion-context";
+
+const logoRole = sqlEnumConstant(
+  imageAssociationRole,
+  imageAssociationRole.enum.logo,
+);
 
 /**
  * `purchaseCount` and `spend`, as correlated scalar subqueries rather than a
@@ -316,7 +324,7 @@ const vendorHasDisplayableLogo = sql<boolean>`EXISTS (
   SELECT 1 FROM "EntityAttachment" logo_att
   JOIN "Image" logo ON logo."id" = logo_att."imageId"
   WHERE logo_att."entityId" = ${sql.raw('"Vendor"."id"')}
-    AND logo_att."role" = 'logo'
+    AND logo_att."role" = ${logoRole}
     AND ${notDeleted("logo_att")}
     AND ${notDeleted("logo")}
     AND ${displayableImageSql("logo")}

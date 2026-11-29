@@ -17,7 +17,7 @@ import {
 } from "~/ui/data-table/detail-section-state";
 import { EmptyState } from "~/ui/feedback/empty-state";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
-import { Row } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
 import { Button } from "~/ui/primitives/button";
 import { Spinner } from "~/ui/primitives/spinner";
 import { RecordHeading, RecordList } from "~/ui/records/record-list";

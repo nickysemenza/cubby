@@ -1,9 +1,10 @@
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vitest";
 
-import type { LocationPutAwayCandidate } from "~/server/domains/location/repo/lookup";
-
-import { locationSuggestionSpec } from "./location-suggest";
+import {
+  type LocationPutAwayCandidate,
+  locationSuggestionSpec,
+} from "./location-suggest";
 
 const candidate = (
   overrides: Omit<Partial<LocationPutAwayCandidate>, "id"> & { id: string },

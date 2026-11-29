@@ -41,15 +41,13 @@ import { describeFieldOrigin } from "~/server/ai/fields/repo/field-origin";
 import { storedDerived } from "~/server/db/derived-declarations";
 import { readCookbook } from "~/server/domains/cookbook/repo/cookbook";
 import { RecipeCostingService } from "~/server/domains/recipe/repo/recipe-costing";
-import {
-  executeEntityAs,
-  type EntityKernelContext,
-} from "~/server/entity-kernel";
 import type {
+  EntityKernelContext,
   EntityBindingSchemas,
   EntityKernelCoreBinding,
 } from "~/server/entity-kernel/adapter";
 import { ENTITY_KERNEL_ENTITIES } from "~/server/entity-kernel/contracts";
+import { executeEntityAs } from "~/server/entity-kernel/execute";
 import {
   loadDisplayImageSources,
   resolveEntityDisplayImageChain,

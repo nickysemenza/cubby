@@ -9,7 +9,7 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import { createInventoryEntry } from "~/server/domains/inventory/repo/crud";
 import { setInventoryOwnership } from "~/server/domains/inventory/repo/ownership-mutations";
 import { createLedgerParty } from "~/server/domains/ledger-party/repo/ledger-party";
-import { executeEntity } from "~/server/entity-kernel";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { listOperations } from "~/server/entity-kernel/list-operations";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { drainStoredDerived } from "~/server/testing/background-queue";

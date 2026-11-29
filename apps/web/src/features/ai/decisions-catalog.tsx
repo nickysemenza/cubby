@@ -18,7 +18,7 @@ import {
 } from "~/ui/data-table/table-features";
 import { attachCubbyColumnMeta } from "~/ui/data-table/table-meta";
 import type { GroupConfig } from "~/ui/data-table/use-grouped-list";
-import { Stack } from "~/ui/layout";
+import { Stack } from "~/ui/layout/stack";
 import { SidePanel, SidePanelLayout } from "~/ui/overlays/side-panel";
 import { Input } from "~/ui/primitives/input";
 import { Facts } from "~/ui/records/facts";

@@ -9,14 +9,14 @@ import {
   getEntityTimelineOutputSchema,
 } from "~/entity/generated/entity-timelines.gen";
 import {
-  entityMergeBlockers,
-  executeEntity,
-  executeEntityAs,
-} from "~/server/entity-kernel";
-import {
   entityBrowserMutationCommandSchema,
   entityBrowserMutationResultSchema,
 } from "~/server/entity-kernel/contracts";
+import {
+  entityMergeBlockers,
+  executeEntity,
+  executeEntityAs,
+} from "~/server/entity-kernel/execute";
 import { listEntityRecords } from "~/server/entity-kernel/repo/entity-records";
 import { kernelScaffold } from "~/server/entity-kernel/scaffolds";
 import {

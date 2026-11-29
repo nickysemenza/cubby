@@ -13,7 +13,8 @@ import {
 import { and, eq } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
-import { getDb, notDeleted } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { run } from "~/server/db/schema";
 
 /** Caller options cannot elevate a missing or classification-only persisted Run. */

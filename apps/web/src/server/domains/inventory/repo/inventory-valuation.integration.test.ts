@@ -4,13 +4,13 @@ import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { product } from "~/server/db/schema";
 import {
   inventoryScaffold,
   readInventory,
 } from "~/server/domains/inventory/repo/crud";
-import { entityKernelContextSchema } from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { loadStoredDerived } from "~/server/generic/derived/repo/read";
 import { explainField } from "~/server/generic/field-explanation/operations/field-explanation.server";
 import { drainStoredDerived } from "~/server/testing/background-queue";

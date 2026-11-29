@@ -10,7 +10,7 @@ import { buildKernelContext } from "tooling/scenarios/context";
 import { TEST_USER_ID, withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { inventoryEntry, location, productCategory } from "~/server/db/schema";
 
 describe("factories against the entity kernel", () => {

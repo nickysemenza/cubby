@@ -5,8 +5,9 @@ import { IngredientUsagePanel } from "~/features/ingredient/ingredient-usage-pan
 import { HierarchySunburst } from "~/features/product-category/hierarchy-view";
 import { CookbookSelect } from "~/features/recipe/cookbook-select";
 import IngredientNetwork from "~/features/recipe/ingredient-network";
-import { Grid, Stack } from "~/ui/layout";
-import { Section } from "~/ui/layout";
+import { Grid } from "~/ui/layout/grid";
+import { Section } from "~/ui/layout/section";
+import { Stack } from "~/ui/layout/stack";
 
 /** Exploration-only visualizations, requested only when Insights opens. */
 export function HomeInsights() {

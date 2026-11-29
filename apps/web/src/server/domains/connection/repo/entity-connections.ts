@@ -12,7 +12,8 @@ import { and, eq, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
-import { getDb, uuidArrayParam } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { requested } from "~/server/db/helpers/requested";
 import { connectionCandidateEvidence } from "~/server/db/retained-tables";
 import {

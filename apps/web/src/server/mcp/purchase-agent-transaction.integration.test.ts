@@ -8,10 +8,8 @@ import { setCfEnv } from "~/server/cf-env";
 import { findOrCreateIngredient } from "~/server/domains/ingredient/repo/crud";
 import { createRecipe } from "~/server/domains/recipe/repo/crud";
 import { selectStaleRecipeIds } from "~/server/domains/recipe/repo/totals";
-import {
-  entityKernelContextSchema,
-  executeEntity,
-} from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { requireActor } from "~/server/http/request-context";
 import { inPurchaseAgentTransaction } from "~/server/mcp/purchase-agent-protocol";

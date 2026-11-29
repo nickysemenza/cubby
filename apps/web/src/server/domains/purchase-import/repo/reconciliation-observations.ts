@@ -23,8 +23,8 @@ import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import type { DrizzleTransaction } from "~/server/db";
-import { databaseForTransaction } from "~/server/db/helpers";
-import { notDeleted } from "~/server/db/helpers";
+import { databaseForTransaction } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { requestedRows } from "~/server/db/helpers/requested";
 import { evidenceBinding, recordKey } from "~/server/db/kernel-schema";
 import {

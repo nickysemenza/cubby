@@ -3,7 +3,7 @@ import { and, eq, isNotNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { requested } from "~/server/db/helpers/requested";
 import {
   shipment,
@@ -95,7 +95,6 @@ export async function loadIdentityCandidates(
     last: observedWindow.last ?? notificationDate,
   };
   const result = await getDb(db).execute(
-    // oxlint-disable-next-line cubby/no-raw-enum-literal-in-sql -- carrier is the existing identity JSON object's key, not a carrier-role value.
     sql`SELECT id, shortcode, purchase_id,
     first_day::text, last_day::text, carrier_conflict FROM shipment_identity_candidates(
     (SELECT coalesce(jsonb_agg(jsonb_build_object('trackingNumber', r->>'trackingNumber',

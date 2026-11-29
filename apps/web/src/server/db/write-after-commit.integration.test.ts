@@ -18,10 +18,8 @@ import {
   readLocationById,
   updateLocationAiDescription,
 } from "~/server/domains/location/repo/crud";
-import {
-  entityKernelContextSchema,
-  executeEntity,
-} from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import {

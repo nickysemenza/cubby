@@ -10,7 +10,7 @@ import { withTestDb } from "tooling/test-setup";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { setCfEnv } from "~/server/cf-env";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { product, ingredient as ingredientTable } from "~/server/db/schema";
 import { findOrCreateIngredient } from "~/server/domains/ingredient/repo/crud";
@@ -18,7 +18,7 @@ import {
   addRecipeToMeal,
   createMealWithEntityId,
 } from "~/server/domains/meal/repo/crud";
-import { entityKernelContextSchema } from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { entityBrowserMutationResultSchema } from "~/server/entity-kernel/contracts";
 import { executeEntityMutationRead } from "~/server/entity-kernel/execute";
 import {

@@ -7,8 +7,8 @@ import {
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
-import { uuidArrayParam } from "~/server/db/helpers";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
   emailLinkDecisionHistorySql,
   emailLinkDecisionsSql,

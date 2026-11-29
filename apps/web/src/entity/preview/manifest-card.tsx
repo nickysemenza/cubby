@@ -12,7 +12,7 @@ import {
   isBrowserRoutedEntity,
 } from "~/entity/entities";
 import { DetailSpecPlateLoading } from "~/ui/feedback/loading-skeletons";
-import { Row } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
 import { Image } from "~/ui/media/image";
 import { Description } from "~/ui/text/description";
 import { Eyebrow } from "~/ui/text/eyebrow";

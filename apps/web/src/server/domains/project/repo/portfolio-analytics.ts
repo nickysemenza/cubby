@@ -46,7 +46,9 @@ import {
   actualExpense,
   plannedExpense,
 } from "~/server/db/computed/expense-aggregate-sql";
-import { getDb, notDeleted, uuidArrayParam } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { expense, project, task } from "~/server/db/schema";
 import {

@@ -10,7 +10,7 @@ import {
   type RunDetailStepsOut,
 } from "~/contracts/run-detail.contract";
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { suggestionTable, run } from "~/server/db/schema";
 import { readRunSteps } from "~/server/domains/run/repo/run-step";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";

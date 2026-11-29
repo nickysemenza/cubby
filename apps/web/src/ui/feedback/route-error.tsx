@@ -20,8 +20,9 @@ import {
 } from "~/lib/error-utils";
 import { OperationError } from "~/lib/operation-error";
 import { ErrorDetails } from "~/ui/feedback/error-details";
-import { Row, Stack } from "~/ui/layout";
-import { Disclosure } from "~/ui/layout";
+import { Disclosure } from "~/ui/layout/disclosure";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 
 type ErrorCategory =

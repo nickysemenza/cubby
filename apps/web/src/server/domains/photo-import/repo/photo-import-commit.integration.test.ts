@@ -11,7 +11,7 @@ import {
   getDb,
   withTransaction,
   withTransactionDatabase,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/core";
 import {
   aiAnalysis,
   entityAttachment,
@@ -26,7 +26,7 @@ import {
 } from "~/server/domains/photo-import/repo/photo-import-commit";
 import { reconcilePhotoImport } from "~/server/domains/photo-import/service/photo-import-reconcile.service";
 import { manifestPhotoImportRouteAdapter } from "~/server/domains/photo-import/service/photo-import-route.adapter";
-import { entityKernelContextSchema } from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { ENTITY_KERNEL_BINDINGS } from "~/server/generated/entity-kernel-runtime.gen";
 import {
   createImageFixture,

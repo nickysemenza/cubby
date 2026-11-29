@@ -31,7 +31,7 @@ import {
   UnifiedTextField,
 } from "~/ui/forms/form-utils";
 import { useIsMobile } from "~/ui/hooks/use-mobile";
-import { Stack } from "~/ui/layout";
+import { Stack } from "~/ui/layout/stack";
 import { Overlay } from "~/ui/overlays/overlay";
 import { Button } from "~/ui/primitives/button";
 import {

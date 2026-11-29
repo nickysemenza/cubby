@@ -28,7 +28,8 @@ import {
   getIngredientMappings,
 } from "~/lib/unit-mapping-utils";
 import type { ComboboxItem } from "~/ui/combobox/combobox-types";
-import { Row, Stack } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { Overlay } from "~/ui/overlays/overlay";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";

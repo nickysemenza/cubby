@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { aiUsage, imageProcessingJob, answer } from "~/server/db/schema";
 import { imageJobRepository } from "~/server/domains/image-job/repo";
 import { readDeviceBacklog } from "~/server/domains/image-processing/repo/device-backlog";
@@ -16,8 +16,8 @@ import { seedImageExecutionReceipts } from "~/server/domains/image-processing/re
 import { updateImageExecution } from "~/server/domains/image-processing/repo/image-execution.fixtures";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { kernelCtx } from "~/server/domains/run/service/suggestion-sweep.fixtures";
-import { executeEntity } from "~/server/entity-kernel";
 import { entityCommandSchema } from "~/server/entity-kernel/contracts";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { getConnectedRecords } from "~/server/generic/entity-links/repo/connected-records";
 import {
   createImageFixture,

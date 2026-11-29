@@ -2,18 +2,15 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { suggestionTable, product } from "~/server/db/schema";
 import { prepareProductIdentityPair } from "~/server/domains/product/repo/match/product-identity-snapshot";
 import { loadProductImageOrderFacts } from "~/server/domains/product/repo/match/product-match";
 import { currentProductPairPolicy } from "~/server/domains/product/repo/match/product-match-candidate";
 import { matchSurvivorImageOrder } from "~/server/domains/product/repo/match/product-match-ranking";
 import { historicalConflictInputsChanged } from "~/server/domains/product/repo/product-variant-evidence";
-import {
-  type EntityKernelContext,
-  executeEntity,
-  executeEntityAs,
-} from "~/server/entity-kernel";
+import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
+import { executeEntity, executeEntityAs } from "~/server/entity-kernel/execute";
 import { withAuditReceipts } from "~/server/generic/audit-log/repo/audit-receipts";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { suggestionStateColumns } from "~/server/generic/suggestions/repo/suggestion-state";

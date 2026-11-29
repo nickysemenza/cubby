@@ -21,7 +21,8 @@ import {
   stopCollectors,
 } from "~/lib/perf/perf-store";
 import { StaticTable } from "~/ui/data-table/static-table";
-import { Row, Stack } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 
 import { type LiveQueryStats, readLiveQueryStats } from "./use-query-stats";
 

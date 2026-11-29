@@ -1,4 +1,5 @@
 import { entitySchema } from "@cubby/schemas/entity-core";
+import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import { displayGtin } from "@cubby/schemas/external-id";
 import { productShortcode } from "@cubby/schemas/identifiers";
 /**
@@ -48,7 +49,8 @@ import {
   productBrandCodeSql,
 } from "~/server/db/computed/product-brand-sql";
 import { categorySummarySql } from "~/server/db/computed/product-category-sql";
-import { getDb, notDeleted } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import {
   entityLink,
@@ -62,6 +64,7 @@ import {
   recipeSection,
   recipeSectionIngredient,
 } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { productHasDisplayableImageSql } from "~/server/domains/image/repo/image-displayability";
 import { categoryFeatureSql } from "~/server/domains/product-category/repo/category-feature";
 import {
@@ -81,6 +84,11 @@ import { buildTimelineGates } from "~/server/domains/project/repo/tools";
 import { gapCondition } from "~/server/generic/data-quality/repo/sql";
 import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 import { sizeUnitAlternation } from "~/server/lib/title-unit-size";
+
+const principalLine = sqlEnumConstant(
+  expenseLineKindSchema,
+  expenseLineKindSchema.enum.principal,
+);
 
 const log = createLogger("problems");
 
@@ -709,7 +717,7 @@ export const findWeightSoldProducts = async (
       FROM ${expense} e
       WHERE ${notDeleted("e")}
         AND e."productId" IS NOT NULL
-        AND e."lineKind" = 'principal'
+        AND e."lineKind" = ${principalLine}
         AND e."costMinor" > 0
     ),
     spread AS (

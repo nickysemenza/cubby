@@ -3,7 +3,8 @@ import { cn } from "cn";
 import prettyBytes from "pretty-bytes";
 import { type FC, useEffect, useRef } from "react";
 
-import { Row, Stack } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { buttonVariants } from "~/ui/primitives/button";
 
 /**

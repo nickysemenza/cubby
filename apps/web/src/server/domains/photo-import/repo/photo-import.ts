@@ -29,14 +29,16 @@ import {
 } from "~/contracts/photo-import.contract";
 import type { Database } from "~/server/db";
 import {
-  associatePendingImages,
   getDb,
-  galleryBinding,
-  nextImageSortOrder,
-  notDeleted,
   withTransaction,
   withHouseholdWriteDatabase,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/core";
+import {
+  associatePendingImages,
+  galleryBinding,
+  nextImageSortOrder,
+} from "~/server/db/helpers/crud";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   aiAnalysis,
   cookbook,

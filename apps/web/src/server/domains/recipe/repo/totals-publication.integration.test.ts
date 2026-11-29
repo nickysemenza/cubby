@@ -5,13 +5,13 @@ import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { recipe, expense } from "~/server/db/schema";
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { findOrCreateIngredient } from "~/server/domains/ingredient/repo/crud";
 import { markRecipesStale } from "~/server/domains/recipe/repo/totals";
-import { entityKernelContextSchema } from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { explainField } from "~/server/generic/field-explanation/operations/field-explanation.server";
 import {
   drainStoredDerived,

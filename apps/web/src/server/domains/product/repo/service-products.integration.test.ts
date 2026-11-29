@@ -8,14 +8,12 @@ import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { productRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.product.gen";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { expense, product } from "~/server/db/schema";
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { updateProductCategory } from "~/server/domains/product-category/repo/product-category";
-import {
-  entityKernelContextSchema,
-  executeEntity,
-} from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";
 import {
   productPricingSummary,

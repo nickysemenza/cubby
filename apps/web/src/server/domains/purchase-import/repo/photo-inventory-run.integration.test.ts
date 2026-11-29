@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { imageProcessingJob } from "~/server/db/image-processing-schema";
 import {
   aiUsage,
@@ -32,7 +32,7 @@ import {
   loadRunScope,
 } from "~/server/domains/run/repo/run-control";
 import { loadRunDetail } from "~/server/domains/run/repo/run-detail";
-import { entityKernelContextSchema } from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { createMcpServer } from "~/server/mcp/server";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import {

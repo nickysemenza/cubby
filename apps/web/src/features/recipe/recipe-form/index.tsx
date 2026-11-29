@@ -24,7 +24,9 @@ import {
   getSubmitButtonText,
   UnifiedTextField,
 } from "~/ui/forms/form-utils";
-import { Row, Section, Stack } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Section } from "~/ui/layout/section";
+import { Stack } from "~/ui/layout/stack";
 import {
   AlertDialog,
   AlertDialogAction,

@@ -1,3 +1,4 @@
+import { taskStatusSchema } from "@cubby/schemas/task-fields";
 /**
  * Shared recursive membership for task reads that need to distinguish work
  * that is ready from work blocked manually, by another task, or by a project
@@ -7,6 +8,13 @@
 import { sql } from "drizzle-orm";
 
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
+
+const blockedTask = sqlEnumConstant(
+  taskStatusSchema,
+  taskStatusSchema.enum.blocked,
+);
+const doneTask = sqlEnumConstant(taskStatusSchema, taskStatusSchema.enum.done);
 
 export const openTaskBlockingCtes = sql`
   WITH RECURSIVE project_ancestors AS (
@@ -24,7 +32,7 @@ export const openTaskBlockingCtes = sql`
   ), blocked_tasks AS (
     SELECT t."id"
     FROM "Task" t
-    WHERE ${notDeleted("t")} AND t."status" = 'blocked'
+    WHERE ${notDeleted("t")} AND t."status" = ${blockedTask}
     UNION
     SELECT td."fromEntityId"
     FROM "EntityLink" td
@@ -32,7 +40,7 @@ export const openTaskBlockingCtes = sql`
       ON td."kind" = 'taskDependency' AND ${notDeleted("td")}
      AND blocker."id" = td."toEntityId"
      AND ${notDeleted("blocker")}
-     AND blocker."status" <> 'done'
+     AND blocker."status" <> ${doneTask}
     UNION
     SELECT t."id"
     FROM "Task" t
@@ -40,14 +48,14 @@ export const openTaskBlockingCtes = sql`
     JOIN "Project" owner
       ON owner."id" = pa."ancestorId"
      AND ${notDeleted("owner")}
-     AND owner."status" <> 'done'
+     AND owner."status" <> ${doneTask}
     JOIN "EntityLink" pd
       ON pd."fromEntityId" = owner."id"
      AND pd."kind" = 'projectDependency' AND ${notDeleted("pd")}
     JOIN "Project" blocker
       ON blocker."id" = pd."toEntityId"
      AND ${notDeleted("blocker")}
-     AND blocker."status" <> 'done'
+     AND blocker."status" <> ${doneTask}
     WHERE ${notDeleted("t")}
   )
 `;

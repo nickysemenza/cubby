@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { setCfEnv } from "~/server/cf-env";
 import type { DatabaseFreshnessRpc } from "~/server/db/freshness/rpc";
-import { withTransactionDatabase } from "~/server/db/helpers";
+import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { startPass } from "~/server/kernel/api";
 import { productionKernel } from "~/server/kernel/kernel";

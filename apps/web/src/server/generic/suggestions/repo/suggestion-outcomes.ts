@@ -2,7 +2,7 @@ import { suggestionStatus } from "@cubby/schemas/ai";
 import type { SuggestionListFamily } from "@cubby/schemas/suggestion-list";
 import { sql } from "drizzle-orm";
 
-import { unwrapDb } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
 import type { SuggestionFamilyPresentation } from "~/server/generic/suggestions/repo/suggestion-presentation";
 
 export const outcomes =

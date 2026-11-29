@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import {
   entityAttachment,
   run as runTable,
@@ -17,11 +17,8 @@ import {
 } from "~/server/db/schema";
 import { readProduct } from "~/server/domains/product/repo/crud";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
-import {
-  entityKernelContextSchema,
-  executeEntity,
-  executeEntityAs,
-} from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
+import { executeEntity, executeEntityAs } from "~/server/entity-kernel/execute";
 import { setDataException } from "~/server/generic/data-quality/repo/exceptions";
 import { buildCrudServices } from "~/server/http/request-context";
 import {

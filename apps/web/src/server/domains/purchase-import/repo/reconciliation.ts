@@ -16,7 +16,8 @@ import { cents } from "@cubby/shared";
 import { and, eq } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { notDeleted, withTransaction } from "~/server/db/helpers";
+import { withTransaction } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { ledgerParty, runFinding } from "~/server/db/schema";
 import {
   loadExpenseAllocations,
@@ -662,7 +663,7 @@ export async function commitSourceOrderReconciliation(
   ownerId: import("@cubby/schemas/identifiers").LedgerPartyId,
   intent: "financial" | "product_binding" = "financial",
 ) {
-  const { databaseForTransaction } = await import("~/server/db/helpers");
+  const { databaseForTransaction } = await import("~/server/db/helpers/core");
   const { appendOrderPayments, orderEventKey, orderPaymentKeys } =
     await import("~/server/domains/purchase-import/repo/order-evidence");
   const { settleOrderEvidence } =

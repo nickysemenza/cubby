@@ -1,5 +1,5 @@
 import type { DrizzleTransaction } from "~/server/db";
-import { databaseForTransaction } from "~/server/db/helpers";
+import { databaseForTransaction } from "~/server/db/helpers/core";
 import { sourceOccurrence } from "~/server/db/schema";
 import { emitWrites } from "~/server/kernel/api";
 

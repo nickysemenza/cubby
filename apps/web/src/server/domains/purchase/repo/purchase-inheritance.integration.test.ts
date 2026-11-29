@@ -8,7 +8,7 @@ import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { expenseHandlers } from "~/server/domains/expense/operations/expense.server";
 import { readExpense, updateExpense } from "~/server/domains/expense/repo/crud";
@@ -16,7 +16,7 @@ import { resolveDraftExpenseFields } from "~/server/domains/expense/repo/expense
 import { expenseScaffold } from "~/server/domains/expense/repo/lookup";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { purchaseHandlers } from "~/server/domains/purchase/operations/purchase.server";
-import { entityKernelContextSchema } from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { explainField } from "~/server/generic/field-explanation/operations/field-explanation.server";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { createTestRequestContext } from "~/server/testing/request-context";

@@ -10,7 +10,8 @@ import { and, inArray, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import type { Database } from "~/server/db";
-import { notDeleted, unwrapDb } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { expense, ledgerParty, project } from "~/server/db/schema";
 import {
   expenseDerivedReadSql,

@@ -2,7 +2,7 @@ import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { moneyToMinor } from "@cubby/shared";
 import { sql } from "drizzle-orm";
 
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 
 import { createEvidenceHarnessContext } from "./fixtures/core";
 import { seedSplitSettlementPrerequisite } from "./fixtures/finance";

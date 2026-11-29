@@ -14,12 +14,9 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
-import {
-  notDeleted,
-  unwrapDb,
-  uuidArrayParam,
-  withTransactionDatabase,
-} from "~/server/db/helpers";
+import { unwrapDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { product, productCategory, entityExternalId } from "~/server/db/schema";
 import {
   spendingClassificationRevision,
@@ -43,10 +40,8 @@ import {
   withReviewedSpendingClassification,
 } from "~/server/domains/spending-category/repo/spending-classification-review-authorization";
 import { updateVendor } from "~/server/domains/vendor/repo/vendor";
-import {
-  executeEntity,
-  type EntityKernelContext,
-} from "~/server/entity-kernel";
+import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { constraintViolation } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { validateProductPolicy } from "~/server/generic/inheritance/repo/inheritance-validation";

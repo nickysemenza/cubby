@@ -3,7 +3,7 @@ import { minorToDollarsSql } from "~/server/db/computed/money";
 import { and, eq, isNull } from "drizzle-orm";
 
 import { expense } from "~/server/db/schema";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
 import { gotoDetailActions, chooseOption } from "./support/e2e-helpers";

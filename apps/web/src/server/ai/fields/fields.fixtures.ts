@@ -5,7 +5,7 @@ import { parseShortcodeFor, type ShortcodeType } from "@cubby/shared";
 import { eq } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
-import { withTransactionDatabase } from "~/server/db/helpers";
+import { withTransactionDatabase } from "~/server/db/helpers/core";
 import {
   insertWithShortcode,
   type ShortcodeInsertValues,

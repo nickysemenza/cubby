@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { entityIdentity } from "~/server/db/entity-identity-schema";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { entityExternalId } from "~/server/db/schema";
 import {
   updateFinancialTransaction,

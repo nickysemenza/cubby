@@ -11,7 +11,7 @@ import { ProductNutritionLabel } from "~/features/nutrition/product-nutrition-la
 import { UnitCoveragePanel } from "~/features/units/unit-coverage-panel";
 import { labelNutrientsPer100 } from "~/lib/label-nutrition";
 import { getAllUnitMappingsFromProduct } from "~/lib/unit-mapping-utils";
-import { Stack } from "~/ui/layout";
+import { Stack } from "~/ui/layout/stack";
 import { Description } from "~/ui/text/description";
 
 import { LabelNutritionReview } from "./label-nutrition-review";

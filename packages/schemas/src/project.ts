@@ -804,7 +804,7 @@ export const expenseMatchInput = z.object({
 });
 export type ExpenseMatchOptions = z.output<typeof expenseMatchInput>;
 
-const expenseMatchedOn = z.enum(["order_id", "amount_date"]);
+export const expenseMatchedOn = z.enum(["order_id", "amount_date"]);
 
 const expenseMatchRatioLabel = z.enum([
   "exact",

@@ -9,7 +9,7 @@ import {
   getDb,
   runAfterCommit,
   withTransactionDatabase,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/core";
 
 const ctx = withTestDb();
 const backendRow = z.object({ pid: z.number().int() });

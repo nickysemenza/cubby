@@ -2,7 +2,8 @@ import { sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
-import { getDb, notDeleted } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { emailSuggestedEvidenceSql } from "~/server/domains/email/repo/email-purchase-links";
 
 const EMAIL_SCAN_LIMIT = 200;

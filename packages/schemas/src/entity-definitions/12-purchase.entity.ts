@@ -29,6 +29,7 @@ import { money, wholeCentAmount } from "@cubby/schemas/money";
 import {
   purchaseImages,
   purchaseReconciliation,
+  purchaseSpendingCategoryOrigin,
 } from "@cubby/schemas/purchase-fields";
 import { z } from "zod";
 import { TRADE_SUGGEST_RULE, tradeSchema } from "@cubby/schemas/task-fields";
@@ -1206,9 +1207,7 @@ export const { definition, readSchemas } = defineEntityModel({
             { value: "source", label: "Source" },
           ],
         },
-        validation: readOnly(
-          z.enum(["legacy", "manual", "source"]).default("legacy"),
-        ),
+        validation: readOnly(purchaseSpendingCategoryOrigin.default("legacy")),
       },
       {
         key: "spendingCategoryId",

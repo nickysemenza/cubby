@@ -9,7 +9,8 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { unwrapDb } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { effectiveExpenseSpendingCategorySql } from "~/server/domains/expense/repo/expense-category-resolution";
 import { updatePurchaseEventRecords } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
@@ -18,6 +19,19 @@ import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
 import { expenseSpendingCategoryResolutionSql } from "./expense-category-resolution";
 import { effectiveExpenseTradeSql } from "./expense-inheritance";
 import { expenseSpendingAllocationSql } from "./expense-spending-allocation";
+
+const blockedMode = sqlEnumConstant(
+  spendingCategoryMappingMode,
+  spendingCategoryMappingMode.enum.blocked,
+);
+const mappedMode = sqlEnumConstant(
+  spendingCategoryMappingMode,
+  spendingCategoryMappingMode.enum.mapped,
+);
+const mixedRetail = sqlEnumConstant(
+  vendorSpendingProfile,
+  vendorSpendingProfile.enum.mixed_retail,
+);
 
 const categoryPlanNode = z.object({
   "Relation Name": z.string().optional(),
@@ -75,10 +89,10 @@ describe("Expense category resolution", () => {
       purchaseId: purchase.id,
     });
     await unwrapDb(ctx.db).execute(
-      sql`UPDATE "ProductCategory" SET "spendingCategoryMode"='mapped',"spendingCategoryId"=${clothing.id} WHERE id=${root.id}`,
+      sql`UPDATE "ProductCategory" SET "spendingCategoryMode"=${mappedMode},"spendingCategoryId"=${clothing.id} WHERE id=${root.id}`,
     );
     await unwrapDb(ctx.db).execute(
-      sql`UPDATE "Vendor" SET "spendingProfile"='mixed_retail' WHERE id=${vendor.id}`,
+      sql`UPDATE "Vendor" SET "spendingProfile"=${mixedRetail} WHERE id=${vendor.id}`,
     );
     return {
       clothing,
@@ -285,7 +299,7 @@ describe("Expense category resolution", () => {
   it("lets a reviewed block stop ancestor defaults while retaining deliberate Purchase fallback", async () => {
     const f = await fixture();
     await unwrapDb(ctx.db).execute(
-      sql`UPDATE "ProductCategory" SET "spendingCategoryMode"='blocked' WHERE id=${f.child.id}`,
+      sql`UPDATE "ProductCategory" SET "spendingCategoryMode"=${blockedMode} WHERE id=${f.child.id}`,
     );
     await updatePurchaseEventRecords(
       ctx.db,

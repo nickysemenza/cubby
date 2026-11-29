@@ -4,7 +4,8 @@ import { alias } from "drizzle-orm/pg-core";
 
 import { normalizeSearchText } from "~/lib/search-normalization";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { unwrapDb, notDeleted } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { sourceTransactionRecord as searchTablesourceTransactionRecord } from "~/server/db/schema";
 import { sourceTransactionRecord } from "~/server/db/schema";
 import {

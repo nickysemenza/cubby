@@ -15,7 +15,7 @@ import {
   upsertCookbookRecipe,
 } from "~/server/domains/recipe/repo/crud";
 import { getRecipeTotalsState } from "~/server/domains/recipe/repo/totals";
-import { executeEntity } from "~/server/entity-kernel";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { requireActor } from "~/server/http/request-context";
 import {

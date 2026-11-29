@@ -21,8 +21,11 @@ import { StaticTable } from "~/ui/data-table/static-table";
 import { EmptyState } from "~/ui/feedback/empty-state";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { ProgressMeter, countedProgress } from "~/ui/feedback/progress-meter";
-import { Panel, Row, Section, Stack } from "~/ui/layout";
-import { Disclosure } from "~/ui/layout";
+import { Disclosure } from "~/ui/layout/disclosure";
+import { Panel } from "~/ui/layout/panel";
+import { Row } from "~/ui/layout/row";
+import { Section } from "~/ui/layout/section";
+import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/text/description";
 

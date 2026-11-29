@@ -25,7 +25,7 @@ import {
   type CubbyColumnCollection,
 } from "~/ui/data-table/table-features";
 import { attachCubbyColumnMeta } from "~/ui/data-table/table-meta";
-import { Row } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
 import {
   Tooltip,
   TooltipContent,

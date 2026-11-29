@@ -16,8 +16,9 @@ import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { recipeStreams } from "~/integrations/tanstack-query/generated/domains/recipeStreams.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { ProgressMeter, countedProgress } from "~/ui/feedback/progress-meter";
-import { Row, Stack } from "~/ui/layout";
-import { Disclosure } from "~/ui/layout";
+import { Disclosure } from "~/ui/layout/disclosure";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/text/description";
 

@@ -7,7 +7,8 @@ import {
   productBrandNameSql,
   productBrandCodeSql,
 } from "~/server/db/computed/product-brand-sql";
-import { getDb, notDeleted } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { product } from "~/server/db/schema";
 import { loadAllGtins } from "~/server/domains/product/repo/gtin";

@@ -200,7 +200,6 @@ export async function readGroupedQuery(input: {
         sql` UNION ALL `,
       )
     : sql`SELECT NULL::jsonb AS dimensions, NULL::text[] AS path, 0 AS count, '{}'::jsonb AS metrics WHERE false`;
-  // oxlint-disable-next-line cubby/no-raw-enum-literal-in-sql -- JSON keys name the grouping response contract.
   const relation = sql`(
     WITH expanded(id, code, path, labels, subtrees, ordinal${extraColumns}) AS (${expanded}),
     memberships AS (

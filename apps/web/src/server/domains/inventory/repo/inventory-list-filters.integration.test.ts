@@ -3,7 +3,7 @@ import { taxonomyShortcode } from "tooling/product-category-fixtures";
 import { TEST_HOME_SHORTCODE, withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { inventoryEntry, location } from "~/server/db/schema";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
 import { publishQualityFixtures } from "~/server/testing/quality.fixtures";

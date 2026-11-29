@@ -10,7 +10,7 @@ import { withAiInputs } from "~/server/ai/evaluation-inputs";
 import { setCfEnv } from "~/server/cf-env";
 import type { Database } from "~/server/db";
 import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { entityEmbedding } from "~/server/db/schema";
 import { countUnembeddedEntities } from "~/server/domains/maintenance/service/maintenance.service";
 import { productPairFingerprint } from "~/server/domains/product/repo/match/product-identity-snapshot";

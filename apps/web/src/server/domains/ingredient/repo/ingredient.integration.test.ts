@@ -7,7 +7,7 @@ import { raceUniqueInsert, withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
 import type { Database } from "~/server/db";
-import { getDb, withTransaction } from "~/server/db/helpers";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import {
   entityEmbedding,
@@ -23,7 +23,7 @@ import {
 } from "~/server/domains/ingredient/operations.server";
 import { deleteRecipes } from "~/server/domains/recipe/repo/crud";
 import { precomputeEnrichmentProposalsWorkflow } from "~/server/domains/run/operations/ai.server";
-import { entityKernelContextSchema } from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { patchEntityRows } from "~/server/entity-kernel/repo/entity-patch";
 import { getAuditLog } from "~/server/generic/audit-log/repo/audit-log-read";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";

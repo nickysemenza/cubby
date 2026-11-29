@@ -11,7 +11,7 @@ import type { Page } from "@playwright/test";
 import { eq, sql } from "drizzle-orm";
 import * as schema from "~/server/db/schema";
 import { saveMealFood } from "~/server/domains/meal/repo/food";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { requireActor } from "~/server/http/request-context";
 import { drainDerivedRefreshFrontier } from "~/server/testing/background-queue";
 import { createTestRequestContext } from "~/server/testing/request-context";

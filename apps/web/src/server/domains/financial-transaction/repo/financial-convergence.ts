@@ -6,7 +6,7 @@ import {
 import { and, eq } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
-import { notDeleted } from "~/server/db/helpers";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   expense,

@@ -19,7 +19,7 @@ import {
   resolveLiveJoinName,
   resolveLiveJoinShortcode,
   brandJoinShortcode,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/transform";
 import type { purchase } from "~/server/db/schema";
 import { parseExpenseCategoryResolution } from "~/server/domains/expense/repo/expense-category-resolution";
 import { createAppError } from "~/server/errors/app-error";

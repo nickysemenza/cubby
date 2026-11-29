@@ -12,7 +12,7 @@ import {
   MAILBOX_RELEVANCE_FEATURE,
 } from "~/server/ai/policy/features";
 import * as structured from "~/server/ai/run-feature";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import {
   emailClassificationObservation,
   email as emailTable,

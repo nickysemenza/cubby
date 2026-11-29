@@ -2,14 +2,14 @@ import { imageId } from "@cubby/schemas/identifiers";
 import { and, eq, isNull, ne, or } from "drizzle-orm";
 
 import type { LocalPhotoAnalysis } from "~/contracts/photo-import.contract";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { photoRunImage } from "~/server/db/schema";
 import {
   getImportImageRows,
   getLocalImageAnalysis,
   persistLocalImageAnalysis,
 } from "~/server/domains/photo-import/repo/photo-import";
-import type { EntityKernelContext } from "~/server/entity-kernel";
+import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { createAppError } from "~/server/errors/app-error";
 
 /** The device's local analysis for an image, or `null` if nothing is persisted. */

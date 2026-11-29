@@ -10,7 +10,7 @@ import {
 import { useAiProposal } from "~/entity/suggestions/use-ai-proposal";
 import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
 import { showErrorToast } from "~/ui/feedback/error-details";
-import { Stack } from "~/ui/layout";
+import { Stack } from "~/ui/layout/stack";
 import { Description } from "~/ui/text/description";
 
 import type { PendingImage } from "../../entity/entity-media/pending-image-upload";

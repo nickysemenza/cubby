@@ -10,7 +10,8 @@ import { ActivityChanges } from "~/features/activity/activity-changes";
 import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
 import { auditLog } from "~/integrations/tanstack-query/generated/domains/auditLog.gen";
 import { pageTitle } from "~/lib/page-title";
-import { Section, Stack } from "~/ui/layout";
+import { Section } from "~/ui/layout/section";
+import { Stack } from "~/ui/layout/stack";
 
 const runHistoryColumns = ["status", "startedAt"];
 const runHistoryReads = specialistListReadProjection({

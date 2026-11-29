@@ -18,8 +18,8 @@ import {
  * other conditions (role, kind). To-one relations still resolve deleted parents;
  * readers project `deletedAt` and decide how to present them.
  */
-// Deep path, never the `db/helpers` barrel: these are top-level const
-// initializations, so an import cycle here is a TDZ crash at startup.
+// These are top-level const initializations, so an import cycle here is a TDZ
+// crash at startup.
 import {
   productAcquisitionDateSql,
   productExpenseCountSql,

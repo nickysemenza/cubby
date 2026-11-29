@@ -8,7 +8,7 @@ import * as React from "react";
 import { useNavAuthed } from "~/lib/use-nav-authed";
 import { BackgroundRefreshStatus } from "~/ui/feedback/background-refresh-status";
 import { useVirtualKeyboard } from "~/ui/hooks/use-virtual-keyboard";
-import { Row } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
 
 import { resolveMobileRoute } from "./mobile-route-descriptor";
 import {

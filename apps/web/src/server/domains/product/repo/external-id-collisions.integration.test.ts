@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
-import { getDb, withTransaction } from "~/server/db/helpers";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { entityExternalId, product } from "~/server/db/schema";
 import { findProductExternalIdCollisions } from "~/server/domains/product/repo/external-id-collisions";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";

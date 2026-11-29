@@ -26,20 +26,18 @@ import {
   stockOnly,
 } from "~/server/db/computed/inventory-placement";
 import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/db/generated/declared-edges.gen";
+import { getDb, unwrapDb, withTransaction } from "~/server/db/helpers/core";
+import { updateLiveAndReturn } from "~/server/db/helpers/crud";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { textArrayParam } from "~/server/db/helpers/query";
+import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { relations } from "~/server/db/helpers/relations";
 import {
   amountFromColumns,
   parseInventoryAmount,
   amountToColumns,
   buildPartialUpdateValues,
-  getDb,
-  notDeleted,
-  relations,
-  unwrapDb,
-  updateLiveAndReturn,
-  withTransaction,
-} from "~/server/db/helpers";
-import { textArrayParam } from "~/server/db/helpers/query";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
+} from "~/server/db/helpers/transform";
 import { inventoryEntry, ledgerParty, product } from "~/server/db/schema";
 import { inventorySearch } from "~/server/domains/inventory/repo/search-read-inventory";
 import {

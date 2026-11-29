@@ -8,7 +8,9 @@ import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
-import { getDb, insertAndReturn, uuidArrayParam } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { insertAndReturn } from "~/server/db/helpers/crud";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
   importSourceClaim,
   orderMailEvent,

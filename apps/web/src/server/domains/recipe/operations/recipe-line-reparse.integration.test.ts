@@ -6,10 +6,8 @@ import { describe, expect, it } from "vitest";
 
 import { findOrCreateIngredient } from "~/server/domains/ingredient/repo/crud";
 import { readRecipe } from "~/server/domains/recipe/repo/crud";
-import {
-  entityKernelContextSchema,
-  executeEntity,
-} from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { buildEntityReport } from "~/server/generic/entity-report/repo";
 import { dryRunReparse } from "~/server/generic/problems/service/problems.service";
 import { ingredientRef, makeRecipeInput } from "~/server/testing/repo.fixtures";

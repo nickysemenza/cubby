@@ -17,7 +17,7 @@ import {
   pendingTotals,
   scaleTotals,
 } from "~/lib/nutrition-estimates";
-import { type MappableImageRecord } from "~/server/db/helpers";
+import type { MappableImageRecord } from "~/server/db/helpers/transform";
 import { mealCostLabel } from "~/server/generic/list/repo/list-display-labels";
 
 const scaledRecipeTotals = (

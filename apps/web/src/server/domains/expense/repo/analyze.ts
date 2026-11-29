@@ -1,4 +1,5 @@
 import { expenseProductCategoryRemainderSchema } from "@cubby/schemas/expense-fields";
+import { presenceFilter } from "@cubby/schemas/pagination";
 /**
  * Complete, bounded aggregates for the interactive Expense analyzer.
  *
@@ -40,7 +41,8 @@ import {
   EXPENSE_MONTH_BUCKET,
   expenseShareAggregateFields,
 } from "~/server/db/computed/expense-aggregate-sql";
-import { getDb, notDeleted } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   expense,
   project,
@@ -48,6 +50,7 @@ import {
   spendingCategory,
   vendor,
 } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
   executeExpenseDerivedBatch,
   executeExpenseDerivedBatches,
@@ -76,6 +79,15 @@ import {
   rootSpendingCategoryKeySql,
   rootSpendingCategoryLabelSql,
 } from "./spending-category-root";
+
+const hasValue = sqlEnumConstant(
+  presenceFilter.unwrap(),
+  presenceFilter.unwrap().enum.has,
+);
+const noValue = sqlEnumConstant(
+  presenceFilter.unwrap(),
+  presenceFilter.unwrap().enum.none,
+);
 
 const ROW_LIMIT = 200;
 const MONTH_COLUMN_LIMIT = 24;
@@ -174,7 +186,7 @@ const scalarFacetSpecs = {
     value: sql<string>`case when ${expense.future} then 'true' else 'false' end`,
   },
   productPresence: {
-    value: sql<string>`case when ${expense.productId} is null then 'none' else 'has' end`,
+    value: sql<string>`case when ${expense.productId} is null then ${noValue} else ${hasValue} end`,
   },
 } as const satisfies Record<
   Exclude<FacetId, AllocatedFacetId | "project" | "vendor" | "orderIdPresence">,
@@ -1303,7 +1315,7 @@ function orderIdFacetQuery(
 ) {
   const charge = alias(purchase, "facetOrderCharge");
   const read = prepared ?? expenseDerivedCostRead(db, allocationScope);
-  const value = sql<string>`case when ${charge.orderId} is null then 'none' else 'has' end`;
+  const value = sql<string>`case when ${charge.orderId} is null then ${noValue} else ${hasValue} end`;
   return read
     .select({
       value,

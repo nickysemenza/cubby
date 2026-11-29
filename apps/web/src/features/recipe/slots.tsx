@@ -12,7 +12,8 @@ import RecipeDetail, {
 } from "~/features/recipe/recipe-detail";
 import { RecipeFlowAction } from "~/features/recipe/recipe-flow-view";
 import type { RecipeFlowLayoutMode } from "~/features/recipe/recipe-flow-view";
-import { Row, Stack } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 
 /**

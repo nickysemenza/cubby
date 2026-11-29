@@ -14,7 +14,7 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import type { Database } from "~/server/db/database";
 import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
-import { withHouseholdWrite } from "~/server/db/helpers";
+import { withHouseholdWrite } from "~/server/db/helpers/core";
 import {
   answer,
   manualEntry,

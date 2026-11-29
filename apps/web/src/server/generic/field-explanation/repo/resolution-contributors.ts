@@ -14,15 +14,11 @@ import { z } from "zod";
 
 import { formatCurrency } from "~/lib/number-format";
 import type { Database } from "~/server/db";
-import {
-  getDb,
-  notDeleted,
-  unwrapDb,
-  sqlEnumConstant,
-} from "~/server/db/helpers";
-import { actualExpenseSql } from "~/server/db/helpers/predicates";
+import { getDb, unwrapDb } from "~/server/db/helpers/core";
+import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { inventoryEntry, location } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { readExpense } from "~/server/domains/expense/repo/crud";
 import { loadExpenseSpendingCategoryEvidence } from "~/server/domains/expense/repo/expense-category-resolution";
 import { effectiveExpenseProjectSql } from "~/server/domains/expense/repo/expense-inheritance";

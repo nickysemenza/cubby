@@ -2,7 +2,8 @@ import { cn } from "cn";
 import { useMemo, useState } from "react";
 
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
-import { Row, Stack } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { Description } from "~/ui/text/description";
 
 import { RecipePartHeading } from "./recipe-part-heading";

@@ -3,6 +3,7 @@ import type {
   PurchaseShortcode,
   VendorShortcode,
 } from "@cubby/schemas/identifiers";
+import { duplicateSpendMatch } from "@cubby/schemas/problems";
 /**
  * Purchase-centric Problems detectors.
  *
@@ -35,6 +36,16 @@ import {
   purchase,
   vendor,
 } from "~/server/db/retained-tables";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
+
+const expenseTotalMatch = sqlEnumConstant(
+  duplicateSpendMatch,
+  duplicateSpendMatch.enum.expense_total,
+);
+const statedTotalMatch = sqlEnumConstant(
+  duplicateSpendMatch,
+  duplicateSpendMatch.enum.stated_total,
+);
 
 type DuplicateSpendRow = {
   id: ExpenseShortcode;
@@ -174,7 +185,7 @@ export const findDuplicateSpendCandidates = async (
         abs(o."date" - t."date")::int AS "dayDelta",
         CASE
           WHEN ${cents(sql`o."cost"`)} = ${cents(sql`t."expenseTotal"`)}
-          THEN 'expense_total' ELSE 'stated_total'
+          THEN ${expenseTotalMatch} ELSE ${statedTotalMatch}
         END AS "matchedOn",
         max(greatest(
           word_similarity(o."name", le."name"),

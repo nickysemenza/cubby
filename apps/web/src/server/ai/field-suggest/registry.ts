@@ -46,17 +46,17 @@ import {
   type TextRosterSuggestDecision,
   VENDOR_ROSTER_CAP,
 } from "~/server/ai/policy/field-suggest";
-import { locationSuggestionSpec } from "~/server/ai/policy/prompts/location-suggest";
+import {
+  type LocationPutAwayCandidate,
+  locationSuggestionSpec,
+} from "~/server/ai/policy/prompts/location-suggest";
 import type { Database } from "~/server/db";
 import { expenseTradeAffinity } from "~/server/domains/expense/repo/analytics";
 import {
   cardholderSuggestionMembers,
   accountProviderVendors,
 } from "~/server/domains/financial-account/repo/suggestion-candidates";
-import {
-  getLocationPutAwayCandidates,
-  type LocationPutAwayCandidate,
-} from "~/server/domains/location/repo/lookup";
+import { getLocationPutAwayCandidates } from "~/server/domains/location/repo/lookup";
 import {
   listBoundCategoryFeatures,
   listProductCategoryTreeOptions,

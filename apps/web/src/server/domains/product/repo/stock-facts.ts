@@ -15,10 +15,10 @@ import {
 import {
   databaseForTransaction,
   isTransaction,
-  notDeleted,
   unwrapDb,
-  uuidArrayParam,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { expense, inventoryEntry, location, product } from "~/server/db/schema";
 import { resolveStockTrackingField } from "~/server/domains/inventory/repo/stock-tracking";
 import { deriveProductQuantitySummary } from "~/server/domains/product/repo/quantity-summary";

@@ -8,7 +8,7 @@ import {
 import { cn } from "cn";
 
 import { trimAmount } from "~/lib/nutrition-format";
-import { Row } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
 
 // Short table headers — the one per-surface override of the long displayName.
 // The ordered key membership is canonical in `@cubby/usda`

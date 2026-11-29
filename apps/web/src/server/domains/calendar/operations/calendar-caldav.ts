@@ -13,11 +13,11 @@ import { shiftPlainDate } from "~/lib/household-date";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import {
   getDb,
-  notDeleted,
   runBeforeCommitDatabase,
   withTransaction,
   withTransactionDatabase,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { auditLog, meal, task } from "~/server/db/schema";
 import {
@@ -26,8 +26,8 @@ import {
   CalDavError,
 } from "~/server/domains/calendar/repo/caldav-types";
 import { UID_DOMAIN } from "~/server/domains/calendar/repo/contracts";
-import { executeEntity } from "~/server/entity-kernel";
-import type { EntityKernelContext } from "~/server/entity-kernel";
+import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { withAuditReceipts } from "~/server/generic/audit-log/repo/audit-receipts";
 import { buildCrudServices } from "~/server/http/request-context";
 

@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { runRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.run.gen";
 import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { kernelPass } from "~/server/db/kernel-schema";
 import {
   ledgerParty,

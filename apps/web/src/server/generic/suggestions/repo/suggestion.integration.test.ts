@@ -4,7 +4,7 @@ import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { image } from "~/server/db/schema";
 import { confirmImageDescription } from "~/server/domains/image/repo/image-description-confirmation";
 import { readConfirmedDescription } from "~/server/domains/image/repo/image-description-read";

@@ -4,7 +4,7 @@ import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { upsertCookbook } from "~/server/domains/cookbook/repo/cookbook";
 import { createExpense } from "~/server/domains/expense/repo/crud";
 import { upsertCookbookRecipe } from "~/server/domains/recipe/repo/crud";

@@ -6,7 +6,7 @@ import {
 import { asc, count, desc, eq } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { imageProcessingEvent } from "~/server/db/image-processing-schema";
 import { imageExecutionReceipts } from "~/server/domains/image-processing/repo/execution-receipts";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";

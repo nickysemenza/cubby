@@ -10,7 +10,7 @@ import {
 import { type EntityId, parseEntityId } from "@cubby/schemas/identifiers";
 
 import type { Database, DrizzleClient } from "~/server/db";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import {
   planRelationAttach,
   planRelationDetach,

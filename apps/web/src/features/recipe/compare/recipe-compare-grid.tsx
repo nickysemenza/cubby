@@ -34,7 +34,7 @@ import { getRecipeIngredientName } from "~/lib/recipe-graph";
 import { Picker } from "~/ui/combobox/picker";
 import type { PickerOption } from "~/ui/combobox/picker-option";
 import { RemoveButton } from "~/ui/forms/remove-button";
-import { Panel } from "~/ui/layout";
+import { Panel } from "~/ui/layout/panel";
 import { stickyRowHeaderCard } from "~/ui/matrix/matrix-chrome";
 import { Image } from "~/ui/media/image";
 import { Description } from "~/ui/text/description";

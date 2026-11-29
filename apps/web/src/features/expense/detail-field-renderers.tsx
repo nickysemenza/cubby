@@ -7,7 +7,8 @@ import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { useEntityMetadata } from "~/entity/metadata";
 import { ExpenseItemDetailReview } from "~/features/finance/spending-classification-review";
 import { formatCurrency } from "~/lib/number-format";
-import { Disclosure, Stack } from "~/ui/layout";
+import { Disclosure } from "~/ui/layout/disclosure";
+import { Stack } from "~/ui/layout/stack";
 import { Description } from "~/ui/text/description";
 
 import type { EntityDetailFieldRenderers } from "../../entity/display/detail-field-renderers/index";

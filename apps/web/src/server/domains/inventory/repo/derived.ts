@@ -8,7 +8,8 @@ import type { InventoryId } from "@cubby/schemas/identifiers";
 import { OWNER_FILTER_HOUSEHOLD, OWNER_FILTER_UNKNOWN } from "@cubby/shared";
 import { and, inArray } from "drizzle-orm";
 
-import { notDeleted, unwrapDb } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { inventoryEntry, product } from "~/server/db/schema";
 import type {
   DerivedCompute,

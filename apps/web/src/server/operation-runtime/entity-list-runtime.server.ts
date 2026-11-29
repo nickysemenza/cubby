@@ -52,7 +52,8 @@ export const entityListHandlers = implementOperationDomain(entityListContract, {
           selectedFields: input.fields,
         } as unknown as z.output<typeof schemas.selectedListOutput>;
       }
-      const { executeEntityAs } = await import("~/server/entity-kernel");
+      const { executeEntityAs } =
+        await import("~/server/entity-kernel/execute");
       const result = await executeEntityAs(context, "list", resolved);
       // SAFETY: as above, the kernel list returns validated public envelopes.
       return {

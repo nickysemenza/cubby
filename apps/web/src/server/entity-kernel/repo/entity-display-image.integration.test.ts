@@ -14,7 +14,8 @@ import { locationRepositoryReadSchema } from "~/entity/generated/entity-schema-b
 import { setFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
-import { getDb, mapImages } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { mapImages } from "~/server/db/helpers/transform";
 import {
   entityAttachment,
   financialTransaction,
@@ -56,10 +57,8 @@ import {
 import { listSourceTransactionRecords } from "~/server/domains/transaction-import/repo/source-transaction-record.fixtures";
 import { createFinancialEvidenceFixture } from "~/server/domains/transaction-import/repo/source-transaction-record.fixtures";
 import { createVendor } from "~/server/domains/vendor/repo/vendor";
-import {
-  entityKernelContextSchema,
-  executeEntity,
-} from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { listOperations } from "~/server/entity-kernel/list-operations";
 import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";
 import {

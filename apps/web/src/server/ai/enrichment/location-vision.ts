@@ -41,7 +41,7 @@ import {
 import { readModelAnswer } from "~/server/ai/repo/model-answer";
 import { getAiClient } from "~/server/clients/ai";
 import type { Database } from "~/server/db";
-import { getDb, runBeforeCommitDatabase } from "~/server/db/helpers";
+import { getDb, runBeforeCommitDatabase } from "~/server/db/helpers/core";
 import {
   entityAttachment,
   image as imageTable,

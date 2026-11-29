@@ -15,7 +15,8 @@ import { expense } from "~/integrations/tanstack-query/generated/domains/expense
 import { formatCurrency } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-table/static-table";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Section, Stack } from "~/ui/layout";
+import { Section } from "~/ui/layout/section";
+import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/text/description";
 

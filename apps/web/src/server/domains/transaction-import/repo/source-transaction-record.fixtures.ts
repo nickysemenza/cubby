@@ -13,7 +13,7 @@ import { buildKernelContext } from "tooling/scenarios/context";
 import { TEST_ACTOR } from "tooling/test-setup";
 
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { sourceTransactionRecord, transactionImport } from "~/server/db/schema";
 import { ENTITY_KERNEL_BINDINGS } from "~/server/generated/entity-kernel-runtime.gen";

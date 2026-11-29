@@ -2,10 +2,8 @@ import type { RecipeShortcode } from "@cubby/schemas/identifiers";
 
 import { computeParseDrift } from "~/lib/parse-drift";
 import { resolveOrCreateIngredients } from "~/server/domains/ingredient/operations.server";
-import {
-  type EntityKernelContext,
-  executeEntityAs,
-} from "~/server/entity-kernel";
+import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
+import { executeEntityAs } from "~/server/entity-kernel/execute";
 import { createAppError } from "~/server/errors/app-error";
 
 import { patchRecipeLine, type RecipeLinePatch } from "./recipe-line-patch";

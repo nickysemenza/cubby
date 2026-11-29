@@ -3,8 +3,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { renderDetailFieldValue } from "~/entity/display/entity-display";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { useEntityMetadata } from "~/entity/metadata";
-import { Stack } from "~/ui/layout";
-import { Disclosure } from "~/ui/layout";
+import { Disclosure } from "~/ui/layout/disclosure";
+import { Stack } from "~/ui/layout/stack";
 
 import type { EntityDetailFieldRenderers } from "./index";
 import { InventoryExpenseActions } from "./inventory-expense";

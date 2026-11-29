@@ -2,7 +2,7 @@ import { fromPartial } from "@total-typescript/shoehorn";
 import { sql } from "drizzle-orm";
 import { getBackgroundQueue, setCfEnv } from "~/server/cf-env";
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 
 /** Node scenario writers hand work to their running Worker, never execute handlers. */
 export function installScenarioBackgroundQueue(

@@ -2,6 +2,7 @@ import {
   financialTransactionKind,
   SETTLEMENT_CANDIDATE_LIMIT,
 } from "@cubby/schemas/financial-transaction";
+import { financialTransactionStatus } from "@cubby/schemas/financial-transaction-fields";
 import type { PurchaseShortcode } from "@cubby/schemas/identifiers";
 import { parseShortcode } from "@cubby/shared";
 import { and, inArray, type SQL, sql } from "drizzle-orm";
@@ -10,8 +11,10 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db";
 import { minorToDollarsSql } from "~/server/db/computed/money";
-import { getDb, notDeleted, unwrapDb } from "~/server/db/helpers";
+import { getDb, unwrapDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { purchase as purchaseTable } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
   type SettlementConflictKind,
   settlementConflictKinds,
@@ -19,6 +22,19 @@ import {
 } from "~/server/domains/financial-transaction/repo/settlement-conflicts";
 import { SETTLEMENT_CANDIDATE_WINDOW_DAYS } from "~/server/domains/purchase/repo/settlement-predicates";
 import { createAppError } from "~/server/errors/app-error";
+
+const purchaseTransaction = sqlEnumConstant(
+  financialTransactionKind,
+  financialTransactionKind.enum.purchase,
+);
+const refundTransaction = sqlEnumConstant(
+  financialTransactionKind,
+  financialTransactionKind.enum.refund,
+);
+const voidTransaction = sqlEnumConstant(
+  financialTransactionStatus,
+  financialTransactionStatus.enum.void,
+);
 
 /** Eligibility and rank apply to the full live set before the advisory limit.
  * Allocation mutations remain authoritative when a suggestion is reviewed.
@@ -160,9 +176,9 @@ export async function listPurchasesSettlementCandidates(
         JOIN "FinancialAccount" ON "FinancialAccount".id = "FinancialTransaction"."accountId"
         WHERE ${notDeleted("FinancialTransaction")}
           AND ${notDeleted("FinancialAccount")}
-          AND "FinancialTransaction".status <> 'void'
+          AND "FinancialTransaction".status <> ${voidTransaction}
           AND "FinancialTransaction"."ledgerTransferId" IS NULL
-          AND "FinancialTransaction".kind IN ('purchase', 'refund')
+          AND "FinancialTransaction".kind IN (${purchaseTransaction}, ${refundTransaction})
           AND ${days} <= ${SETTLEMENT_CANDIDATE_WINDOW_DAYS}
           AND ((${residual} <> 0 AND sign(${residual}) = sign((${minorToDollarsSql(sql`"FinancialTransaction"."amountMinor"`, "numeric")}))) OR ${targetAllocation})
       ) scored

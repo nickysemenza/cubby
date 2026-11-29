@@ -12,7 +12,7 @@ import {
   isTransaction,
   withTransactionDatabase,
   databaseForTransaction,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { embeddingTextHash } from "~/server/generic/embedding/repo/semantic/hash";
 import type { SearchableEntityText } from "~/server/generic/search/repo/search-read-port";

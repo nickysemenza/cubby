@@ -11,7 +11,7 @@ import {
 } from "~/entity/suggestions/ai-proposal-card";
 import { useAiProposal } from "~/entity/suggestions/use-ai-proposal";
 import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
-import { Stack } from "~/ui/layout";
+import { Stack } from "~/ui/layout/stack";
 import { Description } from "~/ui/text/description";
 
 interface AiDescriptionSectionProps {

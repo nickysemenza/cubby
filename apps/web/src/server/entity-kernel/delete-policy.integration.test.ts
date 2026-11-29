@@ -79,11 +79,8 @@ import {
   INCOMING_EDGES,
   type IncomingEdge,
 } from "~/server/db/entity-incoming-edges";
-import {
-  databaseForTransaction,
-  getDb,
-  insertAndReturn,
-} from "~/server/db/helpers";
+import { databaseForTransaction, getDb } from "~/server/db/helpers/core";
+import { insertAndReturn } from "~/server/db/helpers/crud";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import {
   purchase,
@@ -125,11 +122,11 @@ import { writeOutcomeReceipts } from "~/server/domains/purchase-import/service/r
 import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
 import { recordSourceTransactionRecords } from "~/server/domains/transaction-import/repo/source-transaction-record";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
-import { executeEntity } from "~/server/entity-kernel";
 import {
   ENTITY_KERNEL_ENTITIES,
   type EntityKernelEntity,
 } from "~/server/entity-kernel/contracts";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import {
   buildKernelContext,
   collectShortcodePaths,

@@ -27,10 +27,10 @@ import { runDisplayStatusSql } from "~/server/db/computed/run-display-status";
 import {
   databaseForTransaction,
   isTransaction,
-  notDeleted,
   unwrapDb,
   withTransactionDatabase,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { email as emailTable, run as runTable } from "~/server/db/schema";
 import { aiUsage } from "~/server/db/schema";
 import {

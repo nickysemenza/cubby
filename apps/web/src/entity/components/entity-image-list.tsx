@@ -4,7 +4,7 @@ import { Link } from "@tanstack/react-router";
 import { type FC, useState } from "react";
 
 import { EmptyState } from "~/ui/feedback/empty-state";
-import { Row } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
 import { TileOverlay } from "~/ui/media/tile-overlay";
 import { buttonVariants } from "~/ui/primitives/button";
 

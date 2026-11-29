@@ -7,7 +7,7 @@ import { formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
 import { formatCount } from "~/lib/number-format";
 import { ProgressMeter, countedProgress } from "~/ui/feedback/progress-meter";
-import { Disclosure } from "~/ui/layout";
+import { Disclosure } from "~/ui/layout/disclosure";
 import { type KeyNumber, KeyNumbers } from "~/ui/records/key-numbers";
 import {
   RecordDot,

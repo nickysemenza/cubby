@@ -22,10 +22,10 @@ import { z } from "zod";
 import type { Database } from "~/server/db";
 import {
   getDb,
-  notDeleted,
   withTransactionDatabase,
   withTransaction,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
   shipment,

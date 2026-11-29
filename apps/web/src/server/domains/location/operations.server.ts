@@ -5,7 +5,7 @@ import type { z } from "zod";
 
 import { locationContract } from "~/contracts/location.contract";
 import type { Database } from "~/server/db";
-import { withTransactionDatabase } from "~/server/db/helpers";
+import { withTransactionDatabase } from "~/server/db/helpers/core";
 import {
   ensureGlobalUnknownLocation,
   locationSearch,

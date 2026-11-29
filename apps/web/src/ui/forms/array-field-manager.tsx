@@ -4,7 +4,7 @@ import type * as React from "react";
 import { type Control, type FieldValues, useFieldArray } from "react-hook-form";
 
 import { RemoveButton } from "~/ui/forms/remove-button";
-import { Section } from "~/ui/layout";
+import { Section } from "~/ui/layout/section";
 import { Button } from "~/ui/primitives/button";
 
 /**

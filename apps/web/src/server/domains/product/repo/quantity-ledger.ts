@@ -15,9 +15,10 @@ import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { notDeleted, unwrapDb, uuidArrayParam } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
+import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 /** Canonical read-time quantity ledger: known balance is acquired minus exited; unknown quantities stay explicit. */
-import { actualExpenseSql } from "~/server/db/helpers/predicates";
 import { inventoryEntry, location, product } from "~/server/db/schema";
 import { inventoryAmountSql } from "~/server/domains/inventory/repo/helpers";
 import { loadLocationAncestors } from "~/server/domains/location/repo/tree";

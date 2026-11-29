@@ -7,6 +7,7 @@ import {
   type McpToolCallSurface,
   type McpUsageActivityOut,
   type McpUsageWindow,
+  mcpToolCallSurfaceSchema,
 } from "@cubby/schemas/telemetry";
 import {
   and,
@@ -23,9 +24,21 @@ import {
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
-import { getDb, householdDaySql } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { householdDaySql } from "~/server/db/helpers/query";
 import { mcpToolCall, oauthClient, user } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { jsonCursor } from "~/server/lib/json-cursor";
+
+const unrecordedEntityKind = z.enum(["unknown"]);
+const externalSurface = sqlEnumConstant(
+  mcpToolCallSurfaceSchema,
+  mcpToolCallSurfaceSchema.enum.external_mcp,
+);
+const unknownEntityKind = sqlEnumConstant(
+  unrecordedEntityKind,
+  unrecordedEntityKind.enum.unknown,
+);
 
 export function mcpUsageSince(window: McpUsageWindow): Date | null {
   if (window === "lifetime") return null;
@@ -139,7 +152,7 @@ export async function getMcpUsageAggregateData(
     drizzle
       .select({
         key: mcpToolCall.surface,
-        label: sql<string>`case when ${mcpToolCall.surface} = 'external_mcp' then 'External MCP' else 'In-app agent' end`,
+        label: sql<string>`case when ${mcpToolCall.surface} = ${externalSurface} then 'External MCP' else 'In-app agent' end`,
         count: countInt(),
       })
       .from(mcpToolCall)
@@ -155,7 +168,7 @@ export async function getMcpUsageAggregateData(
     // under one toolName) say WHAT it acted on.
     drizzle
       .select({
-        key: sql<string>`coalesce(${mcpToolCall.entityKind}, 'unknown')`,
+        key: sql<string>`coalesce(${mcpToolCall.entityKind}, ${unknownEntityKind})`,
         label: sql<string>`coalesce(${mcpToolCall.entityKind}, 'Unattributed')`,
         count: countInt(),
       })

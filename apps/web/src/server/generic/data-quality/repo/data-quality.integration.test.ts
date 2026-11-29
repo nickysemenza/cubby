@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 
 import { TEXT_WHITESPACE, hasText, trimText } from "~/lib/text-whitespace";
 import { hasTextSql, trimTextSql } from "~/server/db/computed/text-whitespace";
-import { unwrapDb } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
 import {
   dataExceptionRecord,
   entityExternalId,

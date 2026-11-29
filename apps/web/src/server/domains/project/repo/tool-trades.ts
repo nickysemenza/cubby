@@ -4,7 +4,7 @@ import { and, asc, desc, eq, gt, inArray, sql } from "drizzle-orm";
 
 import type { DrizzleClient } from "~/server/db";
 import { actualExpense } from "~/server/db/computed/expense-aggregate-sql";
-import { notDeleted } from "~/server/db/helpers";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { expense, product } from "~/server/db/schema";
 import { effectiveExpenseTradeSql } from "~/server/domains/expense/repo/expense-inheritance";
 import { categoryFeatureSql } from "~/server/domains/product-category/repo/category-feature";

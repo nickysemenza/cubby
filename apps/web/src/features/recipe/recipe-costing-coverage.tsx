@@ -9,7 +9,7 @@ import {
   TOTALS_MISSING_MEASURES as MISSING_CHIPS,
   type RecipeTotalsGap,
 } from "~/lib/recipe-totals-gaps";
-import { Row } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
 import { buttonVariants } from "~/ui/primitives/button";
 import {
   Popover,

@@ -36,7 +36,7 @@ import type { entityBulkUpdateResultSchema } from "~/server/entity-kernel/contra
 import { BulkActionDialog } from "~/ui/dialogs/bulk-action-dialog";
 import { showErrorToast } from "~/ui/feedback/error-details";
 import { AliasesField } from "~/ui/forms/aliases-field";
-import { Row } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
 import { Button } from "~/ui/primitives/button";
 
 import { useActionMutation } from "../hooks/use-action-mutation";

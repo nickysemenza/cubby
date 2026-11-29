@@ -1,7 +1,14 @@
+import { entitySchema } from "@cubby/schemas/entity";
 import type { DisplayItem } from "@cubby/schemas/entity-definitions/label-field";
 import { sql, type SQL } from "drizzle-orm";
 
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
+
+const ledgerPartyEntity = sqlEnumConstant(
+  entitySchema,
+  entitySchema.enum.ledgerParty,
+);
 
 /**
  * The party whose funding period covers every day from `from` through `to`.
@@ -40,10 +47,9 @@ export const paymentFundingPartySql = (account: SQL, payment: SQL) => {
 };
 
 /** Linked detail rows preserve dated membership order on every client. */
-// oxlint-disable-next-line cubby/no-raw-enum-literal-in-sql -- jsonb_build_object keys describe the DisplayItem wire shape, not enum values.
 export const accountPartyPeriodItemsSql = (periods: SQL) => sql<DisplayItem[]>`(
   SELECT coalesce(jsonb_agg(jsonb_build_object(
-    'entity', 'ledgerParty',
+    'entity', ${ledgerPartyEntity},
     'id', period->>'ledgerPartyId',
     'title', coalesce(party.name, period->>'ledgerPartyId'),
     'subtitle', CASE

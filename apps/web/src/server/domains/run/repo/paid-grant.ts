@@ -3,7 +3,7 @@ import { userId, type RunId } from "@cubby/schemas/identifiers";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { run, runControlEvent } from "~/server/db/schema";
 
 import { loadRunController } from "./control-scope";

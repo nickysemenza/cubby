@@ -5,7 +5,7 @@
 import type { ProjectId } from "@cubby/schemas/identifiers";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { isTransaction } from "~/server/db/helpers";
+import { isTransaction } from "~/server/db/helpers/core";
 import type {
   DerivedCompute,
   DerivedComputed,

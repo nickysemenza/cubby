@@ -20,7 +20,7 @@ import { productLabelNutrition } from "./nutrition";
  * A derivative belongs to an Image; it is never another gallery attachment.
  * The original Image.url deliberately remains the backwards-compatible source.
  */
-const imageDerivativePurpose = z.enum(["transparent"]);
+export const imageDerivativePurpose = z.enum(["transparent"]);
 export type ImageDerivativePurpose = z.infer<typeof imageDerivativePurpose>;
 
 /** @public Names a generated native model. */

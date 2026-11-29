@@ -8,7 +8,7 @@ import { inArray } from "drizzle-orm";
 import { match } from "ts-pattern";
 
 import type { Database } from "~/server/db";
-import { withTransaction } from "~/server/db/helpers";
+import { withTransaction } from "~/server/db/helpers/core";
 import { aiUsage, run as runTable, mcpToolCall } from "~/server/db/schema";
 
 /**

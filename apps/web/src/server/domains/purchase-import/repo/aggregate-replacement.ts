@@ -17,7 +17,7 @@ import { z } from "zod";
 
 import type { DrizzleTransaction } from "~/server/db";
 import { minorToDollarsSql } from "~/server/db/computed/money";
-import { notDeleted } from "~/server/db/helpers";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   expense,
   expenseAttribution,

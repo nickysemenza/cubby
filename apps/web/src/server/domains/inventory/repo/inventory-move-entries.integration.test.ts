@@ -9,9 +9,10 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import { TEST_ACTOR, withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
-import { getDb, notDeleted } from "~/server/db/helpers";
-import { amountFromColumns } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { amountFromColumns } from "~/server/db/helpers/transform";
 import { auditLog, inventoryEntry } from "~/server/db/schema";
 import { moveInventoryEntries } from "~/server/domains/inventory/repo/bulk";
 import { createInventoryEntry } from "~/server/domains/inventory/repo/crud";

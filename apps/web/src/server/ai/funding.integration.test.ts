@@ -4,8 +4,8 @@ import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it, vi } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { getDb } from "~/server/db/helpers";
-import * as databaseHelpers from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import * as databaseHelpers from "~/server/db/helpers/core";
 import { ask } from "~/server/db/kernel-schema";
 import { kernelPass } from "~/server/db/kernel-schema";
 import { aiUsage, run } from "~/server/db/schema";

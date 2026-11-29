@@ -4,7 +4,7 @@ import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { getDb, withTransaction } from "~/server/db/helpers";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
 import {
   ledgerParty,
   run,
@@ -232,8 +232,9 @@ describe("vendor account creation persistence", () => {
       name: "Import owner vendor",
       browserDomains: ["shop.example.test"],
     });
-    const { entityKernelContextSchema, executeEntity } =
-      await import("~/server/entity-kernel");
+    const { entityKernelContextSchema } =
+      await import("~/server/entity-kernel/adapter");
+    const { executeEntity } = await import("~/server/entity-kernel/execute");
     const { requireActor } = await import("~/server/http/request-context");
     const { createTestRequestContext } =
       await import("~/server/testing/request-context");

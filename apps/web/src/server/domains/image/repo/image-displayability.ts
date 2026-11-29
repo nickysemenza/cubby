@@ -2,11 +2,18 @@ import {
   imageDisplayabilityExclusions,
   type DisplayableFile,
 } from "@cubby/schemas/image";
+import { productImagePurpose } from "@cubby/schemas/image-summary";
 import { and, type SQL, type SQLWrapper, sql } from "drizzle-orm";
 
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { columnArrayParam } from "~/server/db/helpers/query";
 import { image } from "~/server/db/retained-tables";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
+
+const labelPurpose = sqlEnumConstant(
+  productImagePurpose,
+  productImagePurpose.enum.label,
+);
 
 /** Keep typed columns for Drizzle's relational-query alias rewriting. */
 const displayableImagePredicate = (
@@ -44,6 +51,6 @@ export const productHasDisplayableImageSql = (productId: SQLWrapper): SQL =>
       ON dimg_img."id" = dimg_att."imageId" AND ${notDeleted("dimg_img")}
     WHERE dimg_att."entityId" = ${productId}
       AND ${notDeleted("dimg_att")}
-      AND dimg_att."purpose" IS DISTINCT FROM 'label'
+      AND dimg_att."purpose" IS DISTINCT FROM ${labelPurpose}
       AND ${displayableImageSql("dimg_img")}
   )`;

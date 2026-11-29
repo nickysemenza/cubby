@@ -7,7 +7,7 @@ import {
 import { eq } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { vendor } from "~/server/db/schema";
 import { readCompletedControlledSearches } from "~/server/domains/purchase-import/repo/controlled-mail-import";
 import { loadGmailCursor } from "~/server/domains/purchase-import/repo/gmail/persistence";

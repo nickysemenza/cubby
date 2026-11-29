@@ -13,7 +13,7 @@ import {
 import type { TestHarness } from "wrangler";
 
 import { account } from "~/server/db/auth.schema";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import {
   aiUsage,
   runFinding,

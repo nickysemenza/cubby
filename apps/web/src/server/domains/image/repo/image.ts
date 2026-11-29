@@ -98,23 +98,23 @@ import {
 } from "~/server/db/entity-incoming-edges";
 import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/db/generated/declared-edges.gen";
 import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/db/generated/declared-edges.gen";
+import { getDb, unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import {
   associatePendingImages,
-  countWhere,
-  getDb,
   galleryBinding,
   type ImageJoinBinding,
   type ImageJoinTable,
-  isNotDeleted,
   nextImageSortOrder,
-  notDeleted,
-  shortcodeSetCondition,
-  unwrapDb,
   updateAndReturn,
-  uuidArrayParam,
-  withTransaction,
   touchUpdatedAt,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/crud";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import {
+  countWhere,
+  isNotDeleted,
+  shortcodeSetCondition,
+  uuidArrayParam,
+} from "~/server/db/helpers/query";
 import { outer, related } from "~/server/db/helpers/related";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import {
@@ -686,7 +686,7 @@ async function loadCapturedByParties(
 /**
  * The three DB-touching seams `image-capture-derivation.ts`'s
  * `deriveAndStoreImageCapture` calls instead of importing `~/server/db/schema`
- * or `~/server/db/helpers` directly — services are not allowed to
+ * or `~/server/db/helpers/*` directly — services are not allowed to
  * touch either (see the `no-restricted-imports` lint rule). Kept together
  * here rather than split across `image.ts`/`image-sighting.ts` so the service
  * has one repo module to import from, with no import cycle back to

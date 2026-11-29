@@ -9,11 +9,8 @@ import { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
 import { sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
-import {
-  getDb,
-  notDeleted,
-  withTransactionDatabase,
-} from "~/server/db/helpers";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 

@@ -6,7 +6,8 @@ import type { RowData } from "@tanstack/react-table";
 import { cn } from "cn";
 import type { ReactNode } from "react";
 
-import { Row, Stack } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { Eyebrow } from "~/ui/text/eyebrow";
 
 import { ColumnEntityMark, ListFieldTypeMark } from "./column-presentation";

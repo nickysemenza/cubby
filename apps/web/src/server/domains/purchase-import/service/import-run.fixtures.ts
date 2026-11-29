@@ -14,7 +14,7 @@ import { and, eq } from "drizzle-orm";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import {
   auditLog,
   email,

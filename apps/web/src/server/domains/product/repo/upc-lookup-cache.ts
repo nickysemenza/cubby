@@ -18,6 +18,12 @@ import { type Database } from "~/server/db/database";
 import { ilikeContains } from "~/server/db/helpers/predicates";
 import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
 import { upcLookupCache } from "~/server/db/retained-tables";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
+
+const manualSource = sqlEnumConstant(
+  productSourceSchema,
+  productSourceSchema.enum.manual,
+);
 
 /** A multi-UPC provider refresh failed; callers receive no partial result. */
 export class PartialUpcBatchLookupError extends Error {
@@ -151,7 +157,7 @@ export const recordUpcLookups = async (
         fetchedAt,
       },
       // Hand-entered rows win over every provider answer.
-      setWhere: sql`${upcLookupCache.source} <> 'manual'`,
+      setWhere: sql`${upcLookupCache.source} <> ${manualSource}`,
     });
 };
 

@@ -19,9 +19,9 @@ import { minorToDollarsSql } from "~/server/db/computed/money";
 import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/db/generated/declared-edges.gen";
 import {
   databaseForTransaction,
-  notDeleted,
   withHouseholdWrite,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer, related } from "~/server/db/helpers/related";
 import {
   financialAccount,
@@ -57,7 +57,6 @@ import {
 
 import { updateTransferEvent } from "./transfer-mutations";
 
-// oxlint-disable-next-line cubby/no-raw-enum-literal-in-sql -- source, reconciliation and note are JSON property names, not vocabulary values.
 const transferSourceClaimsSql = sql<LedgerSourceClaimRow[]>`COALESCE((
   SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
     'source', c.source,

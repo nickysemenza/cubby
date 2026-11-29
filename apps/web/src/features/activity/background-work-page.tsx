@@ -16,7 +16,7 @@ import {
 } from "~/ui/data-table/static-table";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { useDisplayNow } from "~/ui/hooks/use-display-now";
-import { Section } from "~/ui/layout";
+import { Section } from "~/ui/layout/section";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
 

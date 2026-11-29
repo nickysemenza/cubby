@@ -48,7 +48,7 @@ import {
   type MobileColumnMeta,
   type ColumnExplanation,
 } from "~/ui/data-table/table-meta";
-import { Stack } from "~/ui/layout";
+import { Stack } from "~/ui/layout/stack";
 import { NoneValue } from "~/ui/text/none-value";
 
 import {

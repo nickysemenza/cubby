@@ -4,7 +4,7 @@ import { storedPhotoRunInput } from "@cubby/schemas/photo-import-run";
 import { and, eq, isNotNull, isNull } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { run as runTable } from "~/server/db/schema";
 import { startPhotoInventoryCoordinator } from "~/server/domains/photo-import/repo/run/photo-run";
 import {

@@ -24,7 +24,7 @@ import {
   buildEntity,
 } from "#web/tooling/factories/build.ts";
 import { buildKernelContext } from "#web/tooling/scenarios/context.ts";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { drainDerivedRefreshFrontier } from "~/server/testing/background-queue";
 import { householdWrite } from "~/server/kernel/gate";

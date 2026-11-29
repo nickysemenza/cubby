@@ -38,13 +38,13 @@ import { formatCurrency } from "~/lib/number-format";
 import { CELL_RAIL_BUTTON_CLASS } from "~/ui/data-table/cell-frame";
 import { SourceStack } from "~/ui/derived/source-stack";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Stack } from "~/ui/layout";
 import {
   Disclosure,
   DisclosureBody,
   DisclosureRoot,
   DisclosureTrigger,
-} from "~/ui/layout";
+} from "~/ui/layout/disclosure";
+import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 import {
   Popover,

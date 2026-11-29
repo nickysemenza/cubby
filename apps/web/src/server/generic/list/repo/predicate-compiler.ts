@@ -31,13 +31,13 @@ import {
   inheritedFieldOfColumn,
 } from "~/server/db/computed/effective-field";
 import { storedDerived } from "~/server/db/derived-declarations";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   flagCondition,
   formatSearchTerm,
   householdDayRangeConditions,
-  notDeleted,
-} from "~/server/db/helpers";
-import { columnArrayParam } from "~/server/db/helpers/query";
+  columnArrayParam,
+} from "~/server/db/helpers/query";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
 import { storedFieldAvailableSql } from "~/server/generic/derived/repo/read";
 import { listTermExpanders } from "~/server/generic/list/repo/terms";

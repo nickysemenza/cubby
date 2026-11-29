@@ -9,11 +9,8 @@ import { z } from "zod";
 
 import type { DrizzleTransaction } from "~/server/db";
 import { sourceHistoricalTransactionRows } from "~/server/db/computed/source-occurrence-history-sql";
-import {
-  databaseForTransaction,
-  notDeleted,
-  unwrapDb,
-} from "~/server/db/helpers";
+import { databaseForTransaction, unwrapDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { transactionImportRecord } from "~/server/db/retained-tables";
 import {

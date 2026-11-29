@@ -3,7 +3,7 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import { isEqual } from "es-toolkit";
 
 import type { DrizzleTransaction } from "~/server/db";
-import { databaseForTransaction } from "~/server/db/helpers";
+import { databaseForTransaction } from "~/server/db/helpers/core";
 import type { ColumnValues } from "~/server/kernel/define";
 
 /**

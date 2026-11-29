@@ -30,12 +30,12 @@ import {
   findIngredientIdByName,
   getIngredientMatches,
 } from "~/server/domains/ingredient/repo/search";
+import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import {
-  type EntityKernelContext,
   executeEntity,
   executeEntityAs,
   resolveEntity,
-} from "~/server/entity-kernel";
+} from "~/server/entity-kernel/execute";
 import { createAppError } from "~/server/errors/app-error";
 import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
 import { readPublicEntityRows } from "~/server/generic/derived/service/public-read";

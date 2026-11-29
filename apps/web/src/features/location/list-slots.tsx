@@ -5,7 +5,7 @@ import type { ListSlotComponent } from "~/entity/entity-list/list-slot-types";
 import LocationTreeView from "~/features/inventory/location-tree-view";
 import { LocationGallery } from "~/features/location/location-gallery";
 import { HierarchyView } from "~/features/product-category/hierarchy-view";
-import { Stack } from "~/ui/layout";
+import { Stack } from "~/ui/layout/stack";
 
 const LocationGallerySlot: ListSlotComponent = () => (
   <Suspense>

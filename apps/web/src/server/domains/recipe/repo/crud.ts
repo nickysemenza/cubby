@@ -13,6 +13,7 @@ import {
   type RecipeShortcode,
 } from "@cubby/schemas/identifiers";
 import { PDF_CONTENT_TYPE } from "@cubby/schemas/image";
+import { recipeSourceValues } from "@cubby/schemas/recipe";
 import { rawRecipeList, rawRecipeOutput } from "@cubby/schemas/recipe-raw-read";
 import type {
   RawRecipeGraph as RecipeGraphOut,
@@ -31,6 +32,7 @@ import {
 import type { PgTable } from "drizzle-orm/pg-core";
 import { alias, QueryBuilder } from "drizzle-orm/pg-core";
 import { match, P } from "ts-pattern";
+import { z } from "zod";
 
 import { recipeRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.recipe.gen";
 import {
@@ -41,19 +43,19 @@ import { recipeOutSignature } from "~/lib/recipe-signature";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/db/generated/declared-edges.gen";
 import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/db/generated/declared-edges.gen";
+import { getDb, unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import {
   associatePendingImages,
-  getDb,
   galleryBinding,
-  mapImages,
-  notDeleted,
-  relations,
-  unwrapDb,
   updateLiveAndReturn,
-  withTransaction,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/crud";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { recipeSourceRelations } from "~/server/db/helpers/relations";
+import {
+  relations,
+  recipeSourceRelations,
+} from "~/server/db/helpers/relations";
+import { mapImages } from "~/server/db/helpers/transform";
 import {
   entityAttachment,
   image,
@@ -65,6 +67,7 @@ import {
   recipeSection,
   recipeSectionIngredient,
 } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { recipeHasImages } from "~/server/domains/image/repo/image";
 import {
   mapRecipeSections,
@@ -123,6 +126,12 @@ import {
   updateRecipeBasicProperties,
   updateRecipeImages,
 } from "./update-helpers";
+
+const recipeSourceType = z.enum(recipeSourceValues);
+const bookSource = sqlEnumConstant(
+  recipeSourceType,
+  recipeSourceType.enum.Book,
+);
 
 export const getRecipesByIDs = async (
   db: Database,
@@ -836,7 +845,7 @@ export const upsertRecipe = (
     and(
       eq(recipe.name, input.name),
       notDeleted(recipe),
-      sql`${recipe.sourceType} IS DISTINCT FROM 'Book'`,
+      sql`${recipe.sourceType} IS DISTINCT FROM ${bookSource}`,
     ),
     webProvenance(input.meta?.url ?? null),
     "Recipe_name_key",

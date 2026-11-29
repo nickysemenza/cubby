@@ -14,7 +14,7 @@ import {
 import { unitKindOrNull, wasm } from "~/lib/wasm";
 import { StaticTable } from "~/ui/data-table/static-table";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
-import { Row } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
 
 import { KindIcon } from "./kind-icon";
 

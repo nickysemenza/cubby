@@ -18,12 +18,18 @@ import {
   shortcodeEntities,
 } from "@cubby/schemas/entity-manifest";
 import type { RawEntityAttachmentRead } from "@cubby/schemas/entity-media-raw-read";
+import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import { fieldResolutionsSchema } from "@cubby/schemas/field-resolution";
 import { imageShortcode } from "@cubby/schemas/identifiers";
+import {
+  imageDerivativePurpose,
+  imageDerivativeStatus,
+} from "@cubby/schemas/image-processing";
 import type {
   ImageRepresentations,
   ImageUrlSummary,
 } from "@cubby/schemas/image-summary";
+import { productImagePurpose } from "@cubby/schemas/image-summary";
 import { HOUSEHOLD_PROJECT_SHORTCODE } from "@cubby/schemas/project";
 import { parseShortcode } from "@cubby/shared";
 import {
@@ -41,9 +47,11 @@ import { getR2PublicUrl } from "~/server/clients/r2-public-url";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { sourceTransactionSettlementsForRecords } from "~/server/db/computed/source-transaction-settlement-sql";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
-import { notDeleted, unwrapDb } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { mapImages } from "~/server/db/helpers/transform";
 import { entityAttachment, image } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { effectiveExpenseProjectSql } from "~/server/domains/expense/repo/expense-inheritance";
 import {
   compatibleSubjectLiftOutputs,
@@ -67,6 +75,24 @@ import {
 import { resolveLiveShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import { withRecordEmoji } from "./entity-emoji";
+
+const imageEntity = sqlEnumConstant(entitySchema, entitySchema.enum.image);
+const labelPurpose = sqlEnumConstant(
+  productImagePurpose,
+  productImagePurpose.enum.label,
+);
+const principalLine = sqlEnumConstant(
+  expenseLineKindSchema,
+  expenseLineKindSchema.enum.principal,
+);
+const readyDerivative = sqlEnumConstant(
+  imageDerivativeStatus,
+  imageDerivativeStatus.enum.ready,
+);
+const transparentDerivative = sqlEnumConstant(
+  imageDerivativePurpose,
+  imageDerivativePurpose.enum.transparent,
+);
 
 /** A private database identity used only while hydrating public read models. */
 export interface EntityDisplayImageRef {
@@ -278,7 +304,7 @@ const aliasColumn = (alias: string, column: string): SQL =>
 /** Nutrition/package labels are evidence on a Product, never its cover. */
 const displayAttachmentCondition = (target: Entity, alias: string): SQL =>
   target === "product"
-    ? sql`${aliasColumn(alias, "purpose")} <> 'label'`
+    ? sql`${aliasColumn(alias, "purpose")} <> ${labelPurpose}`
     : sql`TRUE`;
 
 /** Binds a branch's root rows `s` to the requested `refs` row. */
@@ -608,7 +634,7 @@ export const entityDisplayImagePresenceSql = (entity: Entity, id: SQL): SQL => {
     ? sql`, "${sql.raw(EXPENSE_PROJECT_RELATION)}" AS (
         SELECT e.*, ${effectiveExpenseProjectSql("e")} AS "effectiveProjectId"
         FROM "Expense" e WHERE ${notDeleted("e")}
-          AND e."lineKind" = 'principal' AND e."productId" IS NOT NULL
+          AND e."lineKind" = ${principalLine} AND e."productId" IS NOT NULL
       )`
     : sql``;
   const inheritedRelations = inheritedRelationsSql(selected);
@@ -766,7 +792,7 @@ async function resolveRankedDisplayMedia(
         FROM (SELECT e."productId", e."deletedAt", ${effectiveExpenseProjectSql("e")} AS "effectiveProjectId"
         FROM "Expense" e
         WHERE ${notDeleted("e")}
-          AND e."lineKind" = 'principal'
+          AND e."lineKind" = ${principalLine}
           AND e."productId" IS NOT NULL
           AND (
             e."projectId" IN (
@@ -796,7 +822,7 @@ async function resolveRankedDisplayMedia(
         FROM (
         SELECT i.key, i.shortcode, 0 AS priority, ${displayGroupColumns([])}, 0 AS "sortOrder", i."createdAt", i.id AS "imageId"
         FROM "Image" i
-        WHERE refs."entityKind" = 'image' AND i.id = refs."entityId"
+        WHERE refs."entityKind" = ${imageEntity} AND i.id = refs."entityId"
           AND ${notDeleted("i")} AND ${displayableImageSql("i")}
         ${borrowedImages}
         ) raw_candidates
@@ -817,10 +843,10 @@ async function resolveRankedDisplayMedia(
   const joins = sql`      JOIN "Image" selected_image ON selected_image.id = candidates."imageId"
       LEFT JOIN "ImageDerivative" derivative
         ON derivative."imageId" = selected_image.id
-       AND derivative.purpose = 'transparent'
+       AND derivative.purpose = ${transparentDerivative}
        AND derivative."sourceContentHash" = selected_image.sha256
        AND derivative."processorRevision" = ${IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION}
-       AND derivative.status = 'ready'`;
+       AND derivative.status = ${readyDerivative}`;
   // Count after image deduplication; the unique derivative join cannot add rows.
   const selectedMedia =
     mode === "cover"

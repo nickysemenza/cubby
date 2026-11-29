@@ -6,8 +6,10 @@ import { MarkdownText } from "~/entity/prose/markdown";
 import { formatCurrencyRange } from "~/lib/number-format";
 import { formatCurrency } from "~/lib/number-format";
 import { blockReasonText } from "~/lib/sub-recipe-reason";
-import { Panel, Row, Stack } from "~/ui/layout";
-import { Disclosure } from "~/ui/layout";
+import { Disclosure } from "~/ui/layout/disclosure";
+import { Panel } from "~/ui/layout/panel";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 
 import {
   formatMakes,

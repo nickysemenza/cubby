@@ -23,7 +23,7 @@ import { toast } from "sonner";
 import { FLAGS } from "~/lib/flags";
 import { NumberInput } from "~/ui/forms/number-input";
 import { QuantityInput } from "~/ui/forms/quantity-input";
-import { Stack } from "~/ui/layout";
+import { Stack } from "~/ui/layout/stack";
 import { Button, type buttonVariants } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
 import { Spinner } from "~/ui/primitives/spinner";

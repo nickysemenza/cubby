@@ -44,14 +44,11 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import { uniq } from "es-toolkit";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import {
-  amountFromColumns,
-  getDb,
-  notDeleted,
-  withTransaction,
-  touchUpdatedAt,
-} from "~/server/db/helpers";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
+import { touchUpdatedAt } from "~/server/db/helpers/crud";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { amountFromColumns } from "~/server/db/helpers/transform";
 import { inventoryEntry, product } from "~/server/db/schema";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { describeDiscard } from "~/server/domains/product/repo/discard-preview";

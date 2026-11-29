@@ -14,7 +14,8 @@ import type { z } from "zod";
 
 import type { Database } from "~/server/db";
 import { account } from "~/server/db/auth.schema";
-import { getDb, notDeleted } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { ledgerParty, email as emailTable, run } from "~/server/db/schema";
 import { originalChecksum } from "~/server/domains/purchase-import/repo/gmail/checksum";
 import { normalizeMessage } from "~/server/domains/purchase-import/repo/gmail/normalize";

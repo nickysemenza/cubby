@@ -7,7 +7,8 @@ import { describe, expect, it } from "vitest";
 
 import { taskRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.task.gen";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { getDb, notDeleted } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { email, task } from "~/server/db/schema";
 import { emailScaffold } from "~/server/domains/email/repo/email";

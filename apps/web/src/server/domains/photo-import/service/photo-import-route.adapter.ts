@@ -29,11 +29,9 @@ import {
   type SourceContext,
   type SourceRecord,
 } from "~/server/domains/photo-import/service/photo-import-route-bindings";
-import {
-  executeEntityAs,
-  type EntityKernelContext,
-} from "~/server/entity-kernel";
+import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { ENTITY_KERNEL_ENTITIES } from "~/server/entity-kernel/contracts";
+import { executeEntityAs } from "~/server/entity-kernel/execute";
 import { createAppError } from "~/server/errors/app-error";
 import { ENTITY_KERNEL_BINDINGS } from "~/server/generated/entity-kernel-runtime.gen";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";

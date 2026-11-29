@@ -12,7 +12,8 @@ import {
   useSectionDigest,
   useSectionEmpty,
 } from "~/ui/data-table/detail-section-state";
-import { Row, Stack } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { Description } from "~/ui/text/description";
 import { StatusText } from "~/ui/text/status-text";
 

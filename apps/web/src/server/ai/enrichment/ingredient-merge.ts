@@ -16,13 +16,13 @@ import { createLogger } from "@cubby/worker-tracing";
 import { settleDecisionWorkItems } from "~/server/ai/decision-model";
 import { type AiCallOwner } from "~/server/ai/policy/call-owner";
 import { INGREDIENT_MERGE_FEATURE } from "~/server/ai/policy/features";
+import type { MergeShortlistEntry } from "~/server/ai/policy/prompts/ingredient-selection";
 import { runAiSelection } from "~/server/ai/selection";
 import type { Database } from "~/server/db";
 
 import {
   buildMergeShortlist,
   ingredientMergeSpec,
-  type MergeShortlistEntry,
   type MergeShortlistPort,
 } from "./merge-shortlist";
 

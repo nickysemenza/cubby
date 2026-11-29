@@ -26,7 +26,7 @@ import {
   registerFreshnessMember,
   memberWriteCookie,
 } from "~/server/db/freshness/member-marker";
-import { runAfterCommit } from "~/server/db/helpers";
+import { runAfterCommit } from "~/server/db/helpers/core";
 import { inputReadPolicy } from "~/server/db/read-policy";
 import {
   calendarFeedOrigin,

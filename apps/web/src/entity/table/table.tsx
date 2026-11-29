@@ -24,7 +24,7 @@ import {
 import { ValueChangeScope } from "~/ui/derived/value-change";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { QueryRefreshStatus } from "~/ui/feedback/query-refresh-status";
-import { Stack } from "~/ui/layout";
+import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 import {
   DropdownMenuGroup,

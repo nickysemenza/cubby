@@ -10,8 +10,9 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db";
 import { minorToDollarsSql } from "~/server/db/computed/money";
-import { amountJsonSql, getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { amountJsonSql } from "~/server/db/helpers/transform";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
 
 import { nonColumnMutationScalar } from "./mutation-scalar";

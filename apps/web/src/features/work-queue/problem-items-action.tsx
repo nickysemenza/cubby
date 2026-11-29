@@ -8,7 +8,7 @@ import {
 } from "~/entity/work-queue/work-actions";
 import { problems } from "~/integrations/tanstack-query/generated/domains/problems.gen";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Stack } from "~/ui/layout";
+import { Stack } from "~/ui/layout/stack";
 import { Overlay } from "~/ui/overlays/overlay";
 import { Description } from "~/ui/text/description";
 

@@ -352,7 +352,7 @@ export function deriveImageCapture(
  *
  * Reads and writes go through `repo/image.ts`'s
  * `getImageCaptureState`/`getLiveSightingsForCapture`/`setImageCaptureState`
- * rather than `~/server/db/schema`/`~/server/db/helpers` directly
+ * rather than `~/server/db/schema`/`~/server/db/helpers/*` directly
  * — services may not import either (see the `no-restricted-imports` lint
  * rule; "Services cannot access DB schema directly. Use repo functions
  * instead."). Those repo functions accept `Database | DrizzleTransaction`

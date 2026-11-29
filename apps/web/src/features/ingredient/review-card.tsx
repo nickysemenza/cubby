@@ -16,7 +16,8 @@ import {
 import { QueuePassPosition } from "~/features/work-queue/queue-pass-progress";
 import { usdaFood } from "~/integrations/tanstack-query/generated/domains/usdaFood.gen";
 import type { EnrichmentProposal } from "~/server/ai/enrichment/proposals";
-import { Row, Stack } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 import { Kbd } from "~/ui/primitives/kbd";
 import { Spinner } from "~/ui/primitives/spinner";

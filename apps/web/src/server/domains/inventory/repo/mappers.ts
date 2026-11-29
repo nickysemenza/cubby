@@ -3,7 +3,7 @@ import { type ProductId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { EffectiveInventoryOwnership } from "@cubby/schemas/inventory-ownership";
 import type { RawInventoryDetail } from "@cubby/schemas/inventory-raw-read";
 
-import { mapImages } from "~/server/db/helpers";
+import { mapImages } from "~/server/db/helpers/transform";
 import type { InventoryEntryDeepDB } from "~/server/domains/inventory/repo/types";
 import {
   mapDbProductToInventoryEmbed,

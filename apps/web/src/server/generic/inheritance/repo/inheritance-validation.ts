@@ -1,11 +1,14 @@
+import { entitySchema } from "@cubby/schemas/entity";
 import { publicImpactItemSchema } from "@cubby/schemas/entity-integrity";
+import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import { sql, type SQL } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
-import { unwrapDb } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { effectiveExpenseSpendingCategorySql } from "~/server/domains/expense/repo/expense-category-resolution";
 import {
   effectiveExpenseProjectSql,
@@ -14,6 +17,13 @@ import {
 import { classificationPolicySql } from "~/server/domains/spending-category/repo/classification-field-policy";
 import { createBlockedError } from "~/server/errors/app-error";
 import { hierarchyDescendantsSql } from "~/server/generic/list/repo/hierarchy";
+
+const expenseEntity = sqlEnumConstant(entitySchema, entitySchema.enum.expense);
+const principalLine = sqlEnumConstant(
+  expenseLineKindSchema,
+  expenseLineKindSchema.enum.principal,
+);
+const taskEntity = sqlEnumConstant(entitySchema, entitySchema.enum.task);
 
 export type InheritanceScope =
   | {
@@ -95,13 +105,13 @@ export async function validateLiveEffectiveTrades(
     shortcode: string;
     name: string;
   }>(sql`
-    SELECT 'task' AS entity, t."shortcode", t."name"
+    SELECT ${taskEntity} AS entity, t."shortcode", t."name"
     FROM "Task" t
     WHERE ${scopePredicate(scope, "task")} AND ${notDeleted("t")} AND ${effectiveFieldSql("task", "trade", "t")} IS NULL
     UNION ALL
-    SELECT 'expense', e."shortcode", e."name"
+    SELECT ${expenseEntity}, e."shortcode", e."name"
     FROM "Expense" e
-    WHERE ${scopePredicate(scope, "expense")} AND ${notDeleted("e")} AND e."lineKind" = 'principal'
+    WHERE ${scopePredicate(scope, "expense")} AND ${notDeleted("e")} AND e."lineKind" = ${principalLine}
       AND ${effectiveExpenseTradeSql("e")} IS NULL
     LIMIT 51
   `);
@@ -163,7 +173,7 @@ async function validateLiveProductPolicy(
       ON sc.id = ${effectiveExpenseSpendingCategorySql("e")}
       AND ${notDeleted("sc")}
     WHERE ${notDeleted("e")}
-      AND e."lineKind" = 'principal'
+      AND e."lineKind" = ${principalLine}
       AND e."productId" IS NOT NULL
       AND ${classificationPolicySql(
         "spendingCategory.productExpectation",

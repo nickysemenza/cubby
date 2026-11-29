@@ -29,7 +29,7 @@ import { z } from "zod";
 
 import { getApnsCredentials } from "~/server/cf-env";
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { run as runTable, runPushRegistration } from "~/server/db/schema";
 
 /** A build's standard alerts use its bundle id as the APNs topic. */

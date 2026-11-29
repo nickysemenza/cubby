@@ -17,7 +17,8 @@ import {
   effectiveFieldSql,
   inheritanceLadderSql,
 } from "~/server/db/computed/effective-field";
-import { notDeleted, unwrapDb } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   type Step,
   thisRecord,

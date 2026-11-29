@@ -12,7 +12,8 @@ import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
-import { getDb, uuidArrayParam } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
   expense as expenseTable,
   ingredient as ingredientTable,
@@ -31,7 +32,7 @@ import {
   projectCompletionYear,
 } from "~/server/domains/project/repo/subtree";
 import { taskScaffold } from "~/server/domains/task/repo/lookup";
-import { entityKernelContextSchema } from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { listOperations } from "~/server/entity-kernel/list-operations";
 import type { ListFilterValues } from "~/server/generic/list/repo/field-compiler";
 import { drainStoredDerived } from "~/server/testing/background-queue";

@@ -127,8 +127,9 @@ keeps imports flowing operations → service → repo → db (`http/`, `mcp/`,
 operations), keeps `ai/` out of repos, keeps `db/`
 out of services, and keeps platform and generic code off a domain's service
 and operations. It has no baseline, so a new violation is fixed by moving
-code to the right role, never by an exemption. No `index.ts` barrels in
-`domains/`, `generic/`, or client `features/` (`cubby/no-domain-barrel`).
+code to the right role, never by an exemption. No `index.ts` re-export barrels
+under `apps/web/src` apart from the operation-contract registry
+`contracts/index.ts` (`cubby/no-domain-barrel`).
 
 Entity reads go through the repository's read declaration
 ([ADR 0024](../adr/0024-repository-read-declaration.md)): a page is
@@ -335,7 +336,7 @@ or UTC ISO text cast to `timestamp`. A raw `Date` bind uses pg's host-local
 offset spelling, whose offset a timestamp-without-time-zone comparison ignores.
 Day extraction with SQL `::date` and `date_trunc('day', …)` produces UTC days: use
 `householdDaySql` and bound day filters with `householdDayRangeConditions`
-(`server/db/helpers`). Deliberate UTC days — retained-settlement
+(`server/db/helpers/query.ts`). Deliberate UTC days — retained-settlement
 payment keys that must match `chargedAt::date`, operational bucket keys — carry
 a disable comment with the reason.
 

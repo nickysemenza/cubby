@@ -15,12 +15,12 @@ import type { RawLocationDetail } from "@cubby/schemas/location-raw-read";
 import { sumBy } from "es-toolkit";
 import { z } from "zod";
 
+import { isNotDeleted } from "~/server/db/helpers/query";
 import {
-  isNotDeleted,
   mapImages,
   mapRelation,
   parseInventoryAmount,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/transform";
 import type { location } from "~/server/db/schema";
 import { mapLocationIdentityProduct } from "~/server/domains/location/repo/identity-product";
 import type {

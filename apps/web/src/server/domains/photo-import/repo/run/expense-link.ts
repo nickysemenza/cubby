@@ -4,7 +4,8 @@ import { and, desc, eq, ilike, isNull, or } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { expenseCostDollarsSql } from "~/server/db/computed/expense-aggregate-sql";
-import { getDb, ilikeContains, notDeleted } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { ilikeContains, notDeleted } from "~/server/db/helpers/predicates";
 import {
   expense,
   photoGroupProposal,

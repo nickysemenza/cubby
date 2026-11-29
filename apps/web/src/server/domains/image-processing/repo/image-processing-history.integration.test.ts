@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { AiBudgetExhaustedError } from "~/server/ai/budget";
 import * as storage from "~/server/clients/s3";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { ask, kernelPass } from "~/server/db/kernel-schema";
 import {
   aiAnalysis,

@@ -14,7 +14,8 @@ import { and, eq, desc, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
-import { notDeleted, withTransaction } from "~/server/db/helpers";
+import { withTransaction } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer } from "~/server/db/helpers/related";
 import { requested } from "~/server/db/helpers/requested";
 import { evidenceBinding, recordKey } from "~/server/db/kernel-schema";

@@ -14,7 +14,8 @@ import {
 import { and, eq, sql } from "drizzle-orm";
 
 import { listAiUsageForRun } from "~/server/ai/repo/ai-usage";
-import { getDb, notDeleted } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer } from "~/server/db/helpers/related";
 import { run as runTable } from "~/server/db/schema";
 import {

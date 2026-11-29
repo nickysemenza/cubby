@@ -4,7 +4,7 @@ import type { ExpenseAnalyzeBucket } from "@cubby/schemas/project";
 import { and, eq, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
-import { notDeleted } from "~/server/db/helpers";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { spendingCategory } from "~/server/db/schema";
 import { hierarchyAncestorSql } from "~/server/generic/list/repo/hierarchy";
 

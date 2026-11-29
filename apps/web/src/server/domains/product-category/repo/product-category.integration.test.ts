@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 
 import { createProductCategoryOptionsReader } from "~/server/ai/field-suggest/registry";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import {
   product as productTable,
   productCategory,

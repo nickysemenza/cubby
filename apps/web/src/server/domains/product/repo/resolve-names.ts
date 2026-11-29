@@ -18,7 +18,8 @@ import {
   productBrandCodeSql,
 } from "~/server/db/computed/product-brand-sql";
 import { hasTextSql } from "~/server/db/computed/text-whitespace";
-import { getDb, notDeleted, unwrapDb } from "~/server/db/helpers";
+import { getDb, unwrapDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
 import { product } from "~/server/db/schema";
 import {

@@ -9,11 +9,8 @@ import { TEST_HOME_SHORTCODE, withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import {
-  getDb,
-  notDeleted,
-  withTransactionDatabase,
-} from "~/server/db/helpers";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { decision } from "~/server/db/kernel-schema";
 import {
   aiAnalysis,
@@ -30,7 +27,7 @@ import { mergeProducts } from "~/server/domains/product/repo/merge";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { kernelCtx } from "~/server/domains/run/service/suggestion-sweep.fixtures";
 import { mergeVendors } from "~/server/domains/vendor/repo/vendor";
-import { executeEntityAs } from "~/server/entity-kernel";
+import { executeEntityAs } from "~/server/entity-kernel/execute";
 import { buildCrudServices } from "~/server/http/request-context";
 import { householdWrite } from "~/server/kernel/gate";
 import { deleteThroughKernel } from "~/server/testing/entity-kernel";

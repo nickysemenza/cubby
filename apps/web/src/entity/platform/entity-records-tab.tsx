@@ -46,7 +46,7 @@ import {
 } from "~/ui/data-table/table-features";
 import { attachCubbyColumnMeta } from "~/ui/data-table/table-meta";
 import { useFilterBarDraft } from "~/ui/data-table/use-filter-bar-draft";
-import { Stack } from "~/ui/layout";
+import { Stack } from "~/ui/layout/stack";
 import { Description } from "~/ui/text/description";
 import { EnumPill } from "~/ui/text/enum-pill";
 import { renderScalarValue } from "~/ui/values/scalar-value";

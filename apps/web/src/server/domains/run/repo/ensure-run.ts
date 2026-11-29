@@ -17,18 +17,18 @@ import {
 import { and, eq, sql } from "drizzle-orm";
 
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
-import {
-  getDb,
-  notDeleted,
-  withTransactionDatabase,
-} from "~/server/db/helpers";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { run as runTable, ledgerParty, user } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import {
   findOrCreateWithShortcode,
   insertWithShortcode,
   type ShortcodeGeneratorPort,
 } from "~/server/generic/shortcode/repo/shortcode-utils";
+
+const completedRun = sqlEnumConstant(runStatus, runStatus.enum.completed);
 
 export type EnsureRunInput = {
   purpose: RunPurpose;
@@ -82,7 +82,7 @@ export async function ensureRun(
     const [existing] = await database
       .update(runTable)
       .set({
-        endedAt: sql`CASE WHEN ${runTable.status} = 'completed' THEN ${now}::timestamptz ELSE ${runTable.endedAt} END`,
+        endedAt: sql`CASE WHEN ${runTable.status} = ${completedRun} THEN ${now}::timestamptz ELSE ${runTable.endedAt} END`,
       })
       .where(eq(runTable.clientKey, clientKey))
       .returning({ id: runTable.id });

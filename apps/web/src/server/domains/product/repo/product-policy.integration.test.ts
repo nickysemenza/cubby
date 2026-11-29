@@ -5,7 +5,7 @@ import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { expense, productCategory, purchase } from "~/server/db/schema";
 import { discardProductUnits } from "~/server/domains/product/repo/discard";
 import { resolveRunFinding } from "~/server/domains/purchase-import/repo/findings";
@@ -18,7 +18,7 @@ import {
   previewSpendingClassificationReview,
 } from "~/server/domains/spending-category/repo/spending-classification-review";
 import { mergeVendors } from "~/server/domains/vendor/repo/vendor";
-import { entityKernelContextSchema } from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { updateThroughKernel } from "~/server/testing/entity-kernel";
 import { createTestRequestContext } from "~/server/testing/request-context";
 import { seedRunFinding } from "~/server/testing/run-finding.fixtures";

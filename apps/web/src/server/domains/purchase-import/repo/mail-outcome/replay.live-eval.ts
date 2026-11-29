@@ -31,7 +31,8 @@ import { z } from "zod";
 
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { user } from "~/server/db/auth.schema";
-import { getDb, notDeleted } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { kernelPass } from "~/server/db/kernel-schema";
 import {
   aiUsage,

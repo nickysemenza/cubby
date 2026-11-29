@@ -17,7 +17,8 @@ import { expense as expenseOperations } from "~/integrations/tanstack-query/gene
 import { formatCurrency } from "~/lib/number-format";
 import { FieldRecordValue } from "~/ui/derived/record-value";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Row, Stack } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 import { RecordList, RecordRow, RecordTotal } from "~/ui/records/record-list";
 import { RecordPillHost } from "~/ui/records/record-pill";

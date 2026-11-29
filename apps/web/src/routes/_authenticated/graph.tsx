@@ -8,7 +8,7 @@ import { Page } from "~/entity/page/page";
 import { EntityGraphPicker } from "~/entity/relationships/entity-graph-picker";
 import { GraphExplorer } from "~/entity/relationships/graph-explorer";
 import { pageTitle } from "~/lib/page-title";
-import { Stack } from "~/ui/layout";
+import { Stack } from "~/ui/layout/stack";
 import { Description } from "~/ui/text/description";
 
 export const Route = createFileRoute("/_authenticated/graph")({

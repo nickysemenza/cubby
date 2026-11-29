@@ -1,7 +1,8 @@
 import { countLabel } from "@cubby/shared/pluralize";
 
 import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Row, Stack } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 
 export function OrphanedClientMaintenance({

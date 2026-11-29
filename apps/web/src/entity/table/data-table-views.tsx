@@ -20,7 +20,7 @@ import {
 import { useViewCounts } from "~/entity/table/list-query-context";
 import { formatCount } from "~/lib/number-format";
 import { useSlidingIndicator } from "~/ui/hooks/use-sliding-indicator";
-import { Stack } from "~/ui/layout";
+import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 import {
   DropdownMenu,

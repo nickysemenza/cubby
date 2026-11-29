@@ -39,7 +39,7 @@ import {
   trimTextSql,
   nonEmptyTextValuesSql,
 } from "~/server/db/computed/text-whitespace";
-import { unwrapDb } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { householdDaySql, uuidArrayParam } from "~/server/db/helpers/query";
 import { createAppError } from "~/server/errors/app-error";

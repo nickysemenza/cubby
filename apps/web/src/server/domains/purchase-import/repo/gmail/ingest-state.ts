@@ -2,7 +2,7 @@ import type { EmailId } from "@cubby/schemas/identifiers";
 import { and, eq, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
-import { getDb, withTransaction } from "~/server/db/helpers";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
 import {
   email as emailTable,
   emailClassificationObservation,

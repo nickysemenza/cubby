@@ -2,7 +2,9 @@ import { and, sql } from "drizzle-orm";
 
 import { hasText } from "~/lib/text-whitespace";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { notDeleted, unwrapDb, uuidArrayParam } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { productCategory } from "~/server/db/retained-tables";
 import { categoryMappingSql } from "~/server/domains/product-category/repo/category-connections";
 import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";

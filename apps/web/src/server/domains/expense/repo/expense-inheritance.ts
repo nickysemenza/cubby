@@ -21,9 +21,10 @@ import type { PgTable } from "drizzle-orm/pg-core";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
-import { unwrapDb, sqlEnumConstant } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { requestedRows } from "~/server/db/helpers/requested";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
   effectiveExpenseSpendingCategorySql,
   fallbackExpenseSpendingCategorySql,
@@ -33,6 +34,15 @@ import { categoryFeatureSql } from "~/server/domains/product-category/repo/categ
 import { assertClassificationPolicies } from "~/server/domains/spending-category/repo/classification-field-policy";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
+
+const noSource = sqlEnumConstant(
+  fieldResolutionSchema.shape.mode,
+  fieldResolutionSchema.shape.mode.enum.none,
+);
+const principalLine = sqlEnumConstant(
+  expenseLineKindSchema,
+  expenseLineKindSchema.enum.principal,
+);
 
 /** A project's effective default trade (`resolution.inherit`). */
 const effectiveProjectTradeSql = (projectId: SQL) =>
@@ -60,7 +70,7 @@ export const effectiveExpenseProjectSql = (
   const productId = column(alias, "productId");
 
   return sql<ProjectId | null>`CASE
-    WHEN ${lineKind} <> 'principal' THEN NULL
+    WHEN ${lineKind} <> ${principalLine} THEN NULL
     ELSE COALESCE(
       CASE WHEN ${storedProjectId} IS NOT NULL THEN (
         SELECT ${storedProjectId}
@@ -143,7 +153,7 @@ export const effectiveExpenseTradeSql = (
 
   return sql<Trade | null>`CASE
     WHEN ${lineKind} = ${sqlEnumConstant(expenseLineKindSchema, expenseLineKindSchema.enum.unclassified)} THEN NULL
-    WHEN ${lineKind} <> 'principal' THEN ${storedTrade}
+    WHEN ${lineKind} <> ${principalLine} THEN ${storedTrade}
     ELSE ${principalTradeSql(
       storedTrade,
       sql`(SELECT inherited_purchase."defaultTrade"
@@ -164,7 +174,7 @@ const expenseInheritanceReadProjection = (alias: string) => {
   const purchaseId = column(alias, "purchaseId");
   const productId = column(alias, "productId");
   const fallbackProjectId = sql<ProjectId | null>`CASE
-    WHEN ${lineKind} <> 'principal' THEN NULL
+    WHEN ${lineKind} <> ${principalLine} THEN NULL
     ELSE COALESCE(
       (SELECT purchase_project."id" FROM "Purchase" inherited_purchase
        JOIN "Project" purchase_project
@@ -175,7 +185,7 @@ const expenseInheritanceReadProjection = (alias: string) => {
       ${householdFoodProjectSql(productId)}
     ) END`;
   const fallbackTrade = sql<Trade | null>`CASE
-    WHEN ${lineKind} <> 'principal' THEN NULL
+    WHEN ${lineKind} <> ${principalLine} THEN NULL
     ELSE COALESCE(
       (SELECT inherited_purchase."defaultTrade" FROM "Purchase" inherited_purchase
        WHERE inherited_purchase."id" = ${purchaseId}
@@ -184,7 +194,7 @@ const expenseInheritanceReadProjection = (alias: string) => {
     ) END`;
   const projectSource = sql<string>`CASE
     WHEN ${lineKind} = ${sqlEnumConstant(expenseLineKindSchema, expenseLineKindSchema.enum.unclassified)} THEN ${sqlEnumConstant(fieldResolutionSchema.shape.mode, fieldResolutionSchema.shape.mode.enum.none)}
-    WHEN ${lineKind} <> 'principal' THEN 'purchase allocation'
+    WHEN ${lineKind} <> ${principalLine} THEN 'purchase allocation'
     WHEN ${column(alias, "projectId")} IS NOT NULL THEN 'expense override'
     WHEN EXISTS (
       SELECT 1 FROM "Purchase" inherited_purchase
@@ -195,11 +205,11 @@ const expenseInheritanceReadProjection = (alias: string) => {
         AND ${notDeleted("inherited_purchase")}
     ) THEN 'purchase default'
     WHEN ${projectId} IS NOT NULL THEN 'household food default'
-    ELSE 'none'
+    ELSE ${noSource}
   END`;
   const tradeSource = sql<string>`CASE
     WHEN ${column(alias, "trade")} IS NOT NULL THEN 'expense override'
-    WHEN ${lineKind} <> 'principal' THEN 'none'
+    WHEN ${lineKind} <> ${principalLine} THEN ${noSource}
     WHEN EXISTS (
       SELECT 1 FROM "Purchase" inherited_purchase
       WHERE inherited_purchase."id" = ${purchaseId}
@@ -207,7 +217,7 @@ const expenseInheritanceReadProjection = (alias: string) => {
         AND inherited_purchase."defaultTrade" IS NOT NULL
     ) THEN 'purchase default'
     WHEN ${effectiveExpenseTradeSql(alias)} IS NOT NULL THEN 'project default'
-    ELSE 'none'
+    ELSE ${noSource}
   END`;
   return {
     spendingCategoryResolution: expenseSpendingCategoryResolutionSql(alias).as(

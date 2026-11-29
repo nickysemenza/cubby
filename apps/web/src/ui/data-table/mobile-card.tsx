@@ -14,7 +14,8 @@ import {
   type LongPressHandlers,
   useLongPress,
 } from "~/ui/hooks/use-long-press";
-import { Row, Stack } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Description } from "~/ui/text/description";
 import { Eyebrow } from "~/ui/text/eyebrow";

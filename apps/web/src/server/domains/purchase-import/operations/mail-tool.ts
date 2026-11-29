@@ -41,9 +41,9 @@ import {
   databaseForTransaction,
   getDb,
   withTransaction,
-  notDeleted,
   withTransactionDatabase,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   entityAttachment,
   decision,

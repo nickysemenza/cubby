@@ -1,9 +1,21 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ROOT, command, rustFingerprint } from "./rust-fingerprint.ts";
+
+// Without these, generated packages/wasm is absent and every check that follows
+// its importers reports them as broken or unused.
+function requireWasmToolchain() {
+  const missing = ["cargo", "rustc", "wasm-pack"].filter(
+    (tool) => spawnSync(tool, ["--version"], { stdio: "ignore" }).error,
+  );
+  if (missing.length > 0)
+    throw new Error(
+      `WASM toolchain not found on PATH: ${missing.join(", ")}. cargo and rustc must be rustup's proxies (Homebrew: /opt/homebrew/opt/rustup/bin); see docs/local-development.md#toolchain.\nPATH=${process.env.PATH}`,
+    );
+}
 
 export function prepareWasm(mode: string | undefined, runTarget: () => void) {
   // wasm-pack accepts only --release; workspace member profiles are ignored.
@@ -37,6 +49,10 @@ export function prepareWasm(mode: string | undefined, runTarget: () => void) {
       ["recipebridge/default", "recipebridge/wasm"],
     );
   };
+  // Check before delegating too: a nested Nx run hides its task's output. Inside
+  // an Nx task, its `wasm` dependency already checked.
+  if (mode !== undefined || process.env.NX_TASK_TARGET_PROJECT === undefined)
+    requireWasmToolchain();
   if (mode === "--fingerprint") console.log(fingerprint());
   else if (mode === "--build") {
     for (const [output, source, flags] of [

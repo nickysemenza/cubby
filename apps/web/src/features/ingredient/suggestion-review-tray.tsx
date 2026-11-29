@@ -4,7 +4,8 @@ import type { IngredientEnrichmentRead } from "~/contracts/ingredient.contract";
 import { AiProvenance } from "~/entity/suggestions/ai-proposal-card";
 import { AiProposalList } from "~/entity/suggestions/ai-proposal-list";
 import { ProgressMeter, countedProgress } from "~/ui/feedback/progress-meter";
-import { Row, Stack } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { Input } from "~/ui/primitives/input";
 import { Description } from "~/ui/text/description";
 

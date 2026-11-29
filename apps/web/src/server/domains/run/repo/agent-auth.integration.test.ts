@@ -3,7 +3,7 @@ import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { MCP_RESOURCE } from "~/lib/auth-constants";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import {
   oauthClient,
   oauthClientResource,

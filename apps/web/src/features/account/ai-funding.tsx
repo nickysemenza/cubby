@@ -21,7 +21,8 @@ import { formatCurrency } from "~/lib/number-format";
 import { useSectionDigest } from "~/ui/data-table/detail-section-state";
 import { StaticTable } from "~/ui/data-table/static-table";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Row, Stack } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import {
   AlertDialog,
   AlertDialogAction,

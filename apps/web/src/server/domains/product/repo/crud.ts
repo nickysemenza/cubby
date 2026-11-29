@@ -30,7 +30,10 @@ import type {
   VendorId,
 } from "@cubby/schemas/identifiers";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { preferredImageUrl } from "@cubby/schemas/image-summary";
+import {
+  preferredImageUrl,
+  productImagePurpose,
+} from "@cubby/schemas/image-summary";
 import {
   type PaginationParams,
   type SortParams,
@@ -91,24 +94,28 @@ import {
   DECLARED_EDGE_DELETE_HOOKS,
 } from "~/server/db/generated/declared-edges.gen";
 import {
-  assertNoDependents,
-  associatePendingImages,
   databaseForTransaction,
-  formatSearchTerm,
   getDb,
-  galleryBinding,
   isTransaction,
-  mapImages,
-  notDeleted,
-  textArrayMatches,
   unwrapDb,
-  updateLiveAndReturn,
   withTransaction,
-} from "~/server/db/helpers";
-import { uuidArrayParam } from "~/server/db/helpers/query";
+} from "~/server/db/helpers/core";
+import {
+  associatePendingImages,
+  galleryBinding,
+  updateLiveAndReturn,
+} from "~/server/db/helpers/crud";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import {
+  assertNoDependents,
+  formatSearchTerm,
+  textArrayMatches,
+  uuidArrayParam,
+} from "~/server/db/helpers/query";
 import { rankOf } from "~/server/db/helpers/related";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { requestedRows } from "~/server/db/helpers/requested";
+import { mapImages } from "~/server/db/helpers/transform";
 import {
   cookbook,
   device,
@@ -129,6 +136,7 @@ import {
   productUnitMappings,
   task,
 } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { loadImageAnalysisSummaries } from "~/server/domains/image/repo/image-analysis-summary";
 import { productHasDisplayableImageSql } from "~/server/domains/image/repo/image-displayability";
 import { hydrateImageReadProjection } from "~/server/domains/image/repo/image-read-projection";
@@ -236,6 +244,11 @@ import {
   syncProductUnitMappings,
 } from "./update-helpers";
 import { productWorkFactsSql } from "./work-facts-sql";
+
+const labelPurpose = sqlEnumConstant(
+  productImagePurpose,
+  productImagePurpose.enum.label,
+);
 
 const qb = new QueryBuilder();
 
@@ -1134,7 +1147,7 @@ export const getProductImagesByProductIds = async (
       and(
         inArray(entityAttachment.entityId, uniqueIds),
         notDeleted(entityAttachment),
-        sql`${entityAttachment.purpose} IS DISTINCT FROM 'label'`,
+        sql`${entityAttachment.purpose} IS DISTINCT FROM ${labelPurpose}`,
         notDeleted(image),
       ),
     )

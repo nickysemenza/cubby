@@ -10,7 +10,7 @@ import { nivoBarChrome, nivoChartTheme } from "~/lib/nivo-theme";
 import { formatAiCost } from "~/lib/number-format";
 import { ChartTooltip } from "~/ui/charts/chart-tooltip";
 import { ResponsiveBar } from "~/ui/charts/nivo-responsive";
-import { Row } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
 import { Button } from "~/ui/primitives/button";
 import { Visualization } from "~/ui/visualizations/visualization";
 

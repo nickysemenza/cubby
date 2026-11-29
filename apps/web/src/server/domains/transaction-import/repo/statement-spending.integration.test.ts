@@ -20,8 +20,8 @@ import {
   withDatabaseOperationMetrics,
   withDatabaseOperationPhase,
 } from "~/server/db/db-observability";
-import { getDb } from "~/server/db/helpers";
 import { textArrayParam } from "~/server/db/helpers/array-param";
+import { getDb } from "~/server/db/helpers/core";
 import { withKernelApply } from "~/server/db/kernel-apply-context";
 import {
   evidenceBinding,

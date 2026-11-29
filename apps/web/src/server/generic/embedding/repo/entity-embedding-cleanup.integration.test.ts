@@ -5,7 +5,7 @@ import type { TestDbContext } from "tooling/test-setup";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { searchDocument } from "~/server/db/schema";
 import { selectRecentlySoftDeletedSearchRefs } from "~/server/generic/embedding/repo/entity-embedding-cleanup";
 import { seedEntityTombstonesFixtureRaw } from "~/server/testing/repo.fixtures";

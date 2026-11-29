@@ -21,7 +21,7 @@ import { findErrorCause } from "~/lib/error-diagnostics";
 import { findFundingWait } from "~/server/ai/budget";
 import { GatewayProviderStopError } from "~/server/ai/gateway-egress-client";
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { run } from "~/server/db/retained-tables";
 import {
   readRun,

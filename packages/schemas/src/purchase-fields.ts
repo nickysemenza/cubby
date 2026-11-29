@@ -42,3 +42,10 @@ export const purchaseImages = z.array(
     })
     .meta({ "x-cubby-live-entity": "image" }),
 );
+
+/** Where a Purchase's spending category came from. */
+export const purchaseSpendingCategoryOrigin = z.enum([
+  "legacy",
+  "manual",
+  "source",
+]);

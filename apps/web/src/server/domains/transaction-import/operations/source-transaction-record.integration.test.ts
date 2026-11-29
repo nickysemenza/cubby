@@ -4,7 +4,7 @@ import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it, vi } from "vitest";
 
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import * as changes from "~/server/generic/changes/repo/change";
 import { systemPrincipal } from "~/server/http/authenticate";
 

@@ -12,7 +12,7 @@ import { withTestDb } from "tooling/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import type { USDAClient } from "~/server/clients/usda";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { auditLog } from "~/server/db/schema";
 import { findOrCreateIngredient } from "~/server/domains/ingredient/repo/crud";
 import { selectStaleRecipeIds } from "~/server/domains/recipe/repo/totals";
@@ -20,11 +20,11 @@ import {
   findOrCreateVendor,
   readVendorById,
 } from "~/server/domains/vendor/repo/vendor";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import {
-  entityKernelContextSchema,
   executeEntityAs,
-} from "~/server/entity-kernel";
-import { executeEntityMutationRead } from "~/server/entity-kernel/execute";
+  executeEntityMutationRead,
+} from "~/server/entity-kernel/execute";
 import { executeEntitySelectionIds } from "~/server/entity-kernel/selection-ids";
 import { createAppError } from "~/server/errors/app-error";
 import {

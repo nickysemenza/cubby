@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { householdLocalDate } from "~/lib/household-date";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 
 import { awaitingPostingSql } from "./settlement-grace";
 

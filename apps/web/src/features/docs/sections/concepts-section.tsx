@@ -1,4 +1,5 @@
-import { Grid, Section } from "~/ui/layout";
+import { Grid } from "~/ui/layout/grid";
+import { Section } from "~/ui/layout/section";
 
 import { Prose } from "../components/prose";
 import { EntityRelationshipsDiagram } from "./entity-relationships-diagram";

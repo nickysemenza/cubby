@@ -31,16 +31,16 @@ import { uniq } from "es-toolkit";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/db/generated/declared-edges.gen";
 import {
-  buildPartialUpdateValues,
   databaseForTransaction,
-  notDeleted,
   unwrapDb,
   withTransaction,
   withTransactionOn,
-  touchUpdatedAt,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/core";
+import { touchUpdatedAt } from "~/server/db/helpers/crud";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer } from "~/server/db/helpers/related";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { expense, product, purchase } from "~/server/db/schema";
 import { replaceExpenseAttributionRole } from "~/server/domains/expense/repo/expense-attribution";
 import {

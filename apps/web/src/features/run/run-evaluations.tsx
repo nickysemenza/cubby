@@ -18,7 +18,7 @@ import { useSectionCount } from "~/ui/data-table/detail-section-state";
 import { StaticTable } from "~/ui/data-table/static-table";
 import { ProgressMeter, countedProgress } from "~/ui/feedback/progress-meter";
 import { useDisplayNow } from "~/ui/hooks/use-display-now";
-import { Section } from "~/ui/layout";
+import { Section } from "~/ui/layout/section";
 import { Button } from "~/ui/primitives/button";
 import { RecordList, RecordRow } from "~/ui/records/record-list";
 

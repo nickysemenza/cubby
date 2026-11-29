@@ -28,7 +28,7 @@ import { z } from "zod";
 
 import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
-import { unwrapDb } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
 import { expenseMonthlySummary } from "~/server/domains/expense/repo/analytics";
 import { resolvePublicEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";

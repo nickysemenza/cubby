@@ -7,7 +7,8 @@ import { Link } from "@tanstack/react-router";
 import { entityDetailLink } from "~/entity/entities";
 import { formatCalendarDay } from "~/lib/date-format";
 import { blockReasonText } from "~/lib/sub-recipe-reason";
-import { Row, Stack } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 
 /**
  * Honesty footnotes for the shopping list — two omissions, deliberately

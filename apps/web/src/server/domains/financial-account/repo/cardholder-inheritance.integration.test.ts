@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import { financialAccountScaffold } from "~/server/domains/financial-account/repo/financial-account";
 import { kernelCtx } from "~/server/domains/run/service/suggestion-sweep.fixtures";
-import { executeEntity } from "~/server/entity-kernel";
+import { executeEntity } from "~/server/entity-kernel/execute";
 
 describe("account cardholder inheritance", () => {
   const ctx = withTestDb();

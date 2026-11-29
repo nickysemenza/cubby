@@ -22,7 +22,10 @@ import type {
   RecipeCosting,
 } from "~/lib/recipe-costing";
 import { SectionPair } from "~/ui/data-table/indexed-sections";
-import { Panel, Row, Section, Stack } from "~/ui/layout";
+import { Panel } from "~/ui/layout/panel";
+import { Row } from "~/ui/layout/row";
+import { Section } from "~/ui/layout/section";
+import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/text/description";
 import { Eyebrow } from "~/ui/text/eyebrow";

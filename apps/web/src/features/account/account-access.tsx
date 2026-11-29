@@ -25,7 +25,8 @@ import { oauth } from "~/integrations/tanstack-query/generated/domains/oauth.gen
 import { authClient } from "~/lib/auth-client";
 import { copyTextWithToast } from "~/lib/clipboard";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";
-import { Row, Stack } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { Overlay } from "~/ui/overlays/overlay";
 import {
   AlertDialog,

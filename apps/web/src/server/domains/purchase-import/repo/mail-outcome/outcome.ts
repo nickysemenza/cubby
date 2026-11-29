@@ -13,7 +13,8 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db";
 import { expenseCostDollarsSql } from "~/server/db/computed/expense-aggregate-sql";
-import { getDb, notDeleted } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { expense, purchase, runOperation, vendor } from "~/server/db/schema";
 
 /** Freeze every Purchase reached by this Email commit, including credits and unknown costs. */

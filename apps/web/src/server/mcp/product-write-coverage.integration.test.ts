@@ -6,7 +6,7 @@ import { z } from "zod";
 
 import { findOrCreateIngredient } from "~/server/domains/ingredient/repo/crud";
 import { recipeLineCoverage } from "~/server/domains/recipe/operations/recipe.server";
-import { entityKernelContextSchema } from "~/server/entity-kernel";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { createMcpServer } from "~/server/mcp/server";
 import {
   createProductFixture,

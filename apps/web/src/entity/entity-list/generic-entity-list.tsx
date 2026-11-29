@@ -69,7 +69,7 @@ import {
   createCubbyColumnHelper,
 } from "~/ui/data-table/table-features";
 import { useIsMobile } from "~/ui/hooks/use-mobile";
-import { Stack } from "~/ui/layout";
+import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 
 import { EntityShelf } from "./entity-shelf";

@@ -7,7 +7,7 @@ import { type SQL, and, isNotNull, sql } from "drizzle-orm";
 import { QueryBuilder } from "drizzle-orm/pg-core";
 
 import { actualExpense } from "~/server/db/computed/expense-aggregate-sql";
-import { notDeleted } from "~/server/db/helpers";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { expense } from "~/server/db/schema";
 
 import { ownershipExitExpensePredicate } from "./ownership";

@@ -23,7 +23,8 @@ import { uniq, uniqBy } from "es-toolkit";
 import { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { unwrapDb, uuidArrayParam } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { exceptionReasonsFor } from "~/server/generic/data-quality/repo/exception-reasons";
 import {
   qualityTerms,

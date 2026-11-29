@@ -11,7 +11,7 @@ import {
 import { describe, expect, it } from "vitest";
 
 import { fieldSuggestSpecFor } from "~/server/ai/field-suggest/registry";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { location, product } from "~/server/db/schema";
 import {
@@ -23,11 +23,11 @@ import {
   deleteInventoryEntries,
 } from "~/server/domains/inventory/repo/crud";
 import { createProduct } from "~/server/domains/product/repo/crud";
-import { executeEntity } from "~/server/entity-kernel";
 import type {
   EntityMutationCommand,
   EntityQueryCommand,
 } from "~/server/entity-kernel/contracts";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { insertPayloadWithIdentity } from "~/server/entity-kernel/repo/entity-identity-writer";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { requireActor } from "~/server/http/request-context";

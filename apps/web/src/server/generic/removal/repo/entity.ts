@@ -47,7 +47,8 @@ import { uniq } from "es-toolkit";
 import { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { notDeleted, withTransactionOn } from "~/server/db/helpers";
+import { withTransactionOn } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   imageJoinColumnFor,
   reapUnreferencedImages,

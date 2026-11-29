@@ -5,7 +5,7 @@ import {
   entityAttachment,
   imageProcessingJob,
 } from "~/server/db/schema";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import {
   createImageProcessingJob,
   saveImageDescriptionAnalysis,

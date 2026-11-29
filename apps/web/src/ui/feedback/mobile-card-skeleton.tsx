@@ -4,7 +4,7 @@ import {
   MOBILE_SPEC_GRID_CLASS,
   MobileRowShell,
 } from "~/ui/data-table/mobile-card";
-import { Stack } from "~/ui/layout";
+import { Stack } from "~/ui/layout/stack";
 import { Skeleton } from "~/ui/primitives/skeleton";
 
 /**

@@ -2,7 +2,7 @@ import type { ImageJobId } from "@cubby/schemas/identifiers";
 import { eq, sql, type SQL } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { imageProcessingJob } from "~/server/db/image-processing-schema";
 
 /** A row's execution columns, read as its lifecycle state for test assertions. */

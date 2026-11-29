@@ -1,7 +1,7 @@
 import { sha256Hex } from "@cubby/shared/sha256";
 import type { Page } from "@playwright/test";
 import * as schema from "~/server/db/schema";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getFixtureDb, ensureMemberParty } from "./core";
 

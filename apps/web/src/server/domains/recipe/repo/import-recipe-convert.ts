@@ -20,7 +20,7 @@ import {
 } from "~/lib/import-recipe-normalizer";
 import { wasm } from "~/lib/wasm";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { withTransaction } from "~/server/db/helpers";
+import { withTransaction } from "~/server/db/helpers/core";
 import { findOrCreateIngredient } from "~/server/domains/ingredient/repo/crud";
 import { lookupShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
 

@@ -2,12 +2,12 @@ import { suggestionStatus } from "@cubby/schemas/ai";
 import { and, sql } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import {
   databaseForTransaction,
   isTransaction,
   unwrapDb,
-} from "~/server/db/helpers";
-import { textArrayParam } from "~/server/db/helpers/array-param";
+} from "~/server/db/helpers/core";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { requested } from "~/server/db/helpers/requested";
 import { suggestionTable } from "~/server/db/schema";

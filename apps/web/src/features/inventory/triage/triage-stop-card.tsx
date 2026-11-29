@@ -16,7 +16,9 @@ import { inventory } from "~/integrations/tanstack-query/generated/domains/inven
 import { location } from "~/integrations/tanstack-query/generated/domains/location.gen";
 import { formatCurrency } from "~/lib/number-format";
 import { showErrorToast } from "~/ui/feedback/error-details";
-import { Panel, Row, Stack } from "~/ui/layout";
+import { Panel } from "~/ui/layout/panel";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { Image } from "~/ui/media/image";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/text/description";

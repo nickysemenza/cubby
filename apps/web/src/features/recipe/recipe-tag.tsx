@@ -3,7 +3,7 @@ import type { FC } from "react";
 
 import { EntityFilterLink } from "~/entity/components/entity-ref-link";
 import { RemoveButton } from "~/ui/forms/remove-button";
-import { Row } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
 import { Badge } from "~/ui/reui/badge";
 
 import {

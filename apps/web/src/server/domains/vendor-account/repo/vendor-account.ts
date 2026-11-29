@@ -11,6 +11,7 @@ import type {
   VendorId,
 } from "@cubby/schemas/identifiers";
 import { parseEntityId } from "@cubby/schemas/identifiers";
+import { runStatus } from "@cubby/schemas/run-fields";
 import { vendorAccountCursor } from "@cubby/schemas/vendor-account-fields";
 import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
 import { and, count, eq, inArray, max, sql } from "drizzle-orm";
@@ -23,8 +24,10 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { vendorAccountLabelSql } from "~/server/db/computed/vendor-account-label";
 import { DECLARED_EDGE_MERGE_POLICIES } from "~/server/db/generated/declared-edges.gen";
 import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/db/generated/declared-edges.gen";
-import { notDeleted, unwrapDb, withTransaction } from "~/server/db/helpers";
+import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { ledgerParty, purchase, run, vendorAccount } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { patchEntityRows } from "~/server/entity-kernel/repo/entity-patch";
 import {
   type MutationReceipt,
@@ -42,6 +45,8 @@ import { finalizeMerge } from "~/server/generic/merge/repo/core";
 import { applyMergePolicy } from "~/server/generic/removal/repo/dispositions";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+
+const completedRun = sqlEnumConstant(runStatus, runStatus.enum.completed);
 
 /**
  * Folding a duplicate member account into the surviving one. Source claims
@@ -196,7 +201,7 @@ const loadVendorAccountRunActivity = async (
       vendorAccountId: run.vendorAccountId,
       lastRunAt: max(run.startedAt),
       lastSuccessAt:
-        sql<Date | null>`max(${run.endedAt}) FILTER (WHERE ${run.status} = 'completed')`.mapWith(
+        sql<Date | null>`max(${run.endedAt}) FILTER (WHERE ${run.status} = ${completedRun})`.mapWith(
           run.endedAt,
         ),
     })

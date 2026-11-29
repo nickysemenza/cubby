@@ -1,7 +1,7 @@
 import { getErrorMessage } from "@cubby/shared";
 import { useEffect, useState } from "react";
 
-import { Panel } from "~/ui/layout";
+import { Panel } from "~/ui/layout/panel";
 
 let nextDiagramId = 0;
 

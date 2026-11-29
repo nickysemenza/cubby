@@ -2,7 +2,8 @@ import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 
 import { entityDetailLink } from "~/entity/entities";
-import { Row, Stack } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { Checkbox } from "~/ui/primitives/checkbox";
 
 import { formatAmount, needText, shortClass, shortText } from "./meal-format";

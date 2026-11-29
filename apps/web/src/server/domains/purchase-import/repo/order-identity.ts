@@ -2,7 +2,8 @@ import type { VendorId } from "@cubby/schemas/identifiers";
 import { and, asc, eq, sql, type SQLWrapper } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { notDeleted, unwrapDb } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
 import { expense, purchase } from "~/server/db/schema";
 import { normalizeOrderKey } from "~/server/domains/purchase-import/policy/order-identity";

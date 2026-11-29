@@ -1,15 +1,17 @@
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
-import type {
-  RawExpenseMatchCandidate as ExpenseMatchCandidate,
-  ExpenseMatchOptions,
-  RawExpenseMatchOut as ExpenseMatchOut,
+import {
+  expenseMatchedOn,
+  type RawExpenseMatchCandidate as ExpenseMatchCandidate,
+  type ExpenseMatchOptions,
+  type RawExpenseMatchOut as ExpenseMatchOut,
 } from "@cubby/schemas/project";
 import { sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { minorToDollarsSql } from "~/server/db/computed/money";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 /**
  * The reconciliation matcher — link vendor-export lines to `Expense` rows.
  *
@@ -73,6 +75,15 @@ import {
   emptyPurchaseFinancialAggregate,
   loadPurchaseFinancialAggregates,
 } from "~/server/domains/purchase/repo/purchase-financial-aggregates";
+
+const amountDateMatch = sqlEnumConstant(
+  expenseMatchedOn,
+  expenseMatchedOn.enum.amount_date,
+);
+const orderIdMatch = sqlEnumConstant(
+  expenseMatchedOn,
+  expenseMatchedOn.enum.order_id,
+);
 
 /**
  * Raw shape of one candidate row off the wire.
@@ -348,7 +359,7 @@ export const matchExpenses = async (
       "purchaseUnpricedExpenseCount",
       "purchaseSettleableExpenseTotal",
       "purchaseSettleableUnpricedExpenseCount",
-      CASE WHEN "arm" = 0 THEN 'order_id' ELSE 'amount_date' END AS "matchedOn",
+      CASE WHEN "arm" = 0 THEN ${orderIdMatch} ELSE ${amountDateMatch} END AS "matchedOn",
       "vendorMatchRaw"                      AS "vendorMatch",
       "dayDeltaRaw"::int                    AS "dayDelta",
       "amountDeltaRaw"::double precision    AS "amountDelta",

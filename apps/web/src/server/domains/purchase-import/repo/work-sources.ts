@@ -38,7 +38,6 @@ const fixIntent = (kind: string) => {
     throw new Error(`Import fix ${kind} is missing from the contract`);
   return intent.shape.kind.value;
 };
-// oxlint-disable-next-line cubby/no-raw-enum-literal-in-sql -- 'kind' is the stored fix's JSON discriminator property, not a vocabulary value.
 const findingSources = sql`CASE WHEN finding."proposedFix"->>'kind' = ${fixIntent("relink_product")}
     THEN CASE WHEN finding."entityKind" = ${entitySchema.enum.expense}
       AND finding."proposedFix"->>'expenseId' = finding."entityId"::text
@@ -59,7 +58,6 @@ const sourceConflictFix = fixIntent("reconcile_source_order");
  * The finding's routing kind. A source-order conflict and an Email relevance
  * conflict are filed as `other`; their fix and record tell them apart.
  */
-// oxlint-disable-next-line cubby/no-raw-enum-literal-in-sql -- 'kind' is the stored fix's JSON discriminator property, not a vocabulary value.
 const routingKind = sql`CASE
     WHEN finding.kind = ${"other" satisfies RunFindingRoutingKind} AND finding."proposedFix"->>'kind' = ${sourceConflictFix} THEN ${"source_conflict" satisfies RunFindingRoutingKind}
     WHEN finding.kind = ${"other" satisfies RunFindingRoutingKind} AND finding."entityKind" = ${entitySchema.enum.email} THEN ${"relevance_conflict" satisfies RunFindingRoutingKind}

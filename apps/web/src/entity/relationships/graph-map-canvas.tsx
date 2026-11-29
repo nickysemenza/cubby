@@ -21,7 +21,8 @@ import { createPortal } from "react-dom";
 
 import { EntityIcon, entityLabel } from "~/entity/entities";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Row, Stack } from "~/ui/layout";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 import {
   DropdownMenu,

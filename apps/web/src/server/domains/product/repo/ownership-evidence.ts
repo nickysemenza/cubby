@@ -7,7 +7,7 @@ import {
 
 import type { ProductOwnershipTimeline } from "~/lib/tool-timeline";
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 
 import { loadProductOwnershipTimelines } from "./ownership";
 import { loadProductOwnershipQuantityEvidence } from "./quantity-ledger";
