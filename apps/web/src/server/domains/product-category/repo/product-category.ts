@@ -758,7 +758,14 @@ export async function resolveProductCategory(
 
 export async function listProductCategoryTreeOptions(db: Database) {
   const rows = await unwrapDb(db)
-    .select({ ...getTableColumns(productCategory), effectiveFeature })
+    .select({
+      id: productCategory.id,
+      shortcode: productCategory.shortcode,
+      name: productCategory.name,
+      aliases: productCategory.aliases,
+      description: productCategory.description,
+      effectiveFeature,
+    })
     .from(productCategory)
     .where(notDeleted(productCategory))
     .orderBy(asc(productCategory.sortOrder), asc(productCategory.name));
