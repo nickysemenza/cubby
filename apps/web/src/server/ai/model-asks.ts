@@ -205,7 +205,8 @@ export const modelAsks = declarations.map((feature) =>
         db,
         operation: feature.feature,
         runId: runId ? runEntityId.parse(runId) : undefined,
-        entity: await askEntity(db, ask.id),
+        // Decision Asks name the record they decide; structured ones skip the read.
+        entity: input.kind === "choice" ? await askEntity(db, ask.id) : null,
         applicationCache: false,
       };
       if (input.kind === "choice") {

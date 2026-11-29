@@ -113,8 +113,8 @@ sources per Purchase, Vendor or outcome, reads from `entityKind`/`entityId`.
 Mail triage and the relevance model record the Email they classify, once its
 row exists; a message classified before its first publication has no Email
 yet and records none. A model Ask's usage row names the entity of the call
-that paid: an inline call's own `entity`, or, for an Ask the runner produces,
-the single record or `fields` scope waiting on it (none when several wait).
+that paid: an inline call's own `entity`, or, for a decision Ask the runner
+produces, the single record or `fields` scope waiting on it (none when several wait).
 A caller handed an Answer the kernel already holds adds no usage row.
 
 `AiUsage.runId` names the member or agent session that spent the call. A Run
