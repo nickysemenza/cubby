@@ -117,12 +117,11 @@ describe("fields scope", () => {
 
   it("keeps precedent authority, corrected priority and stable ordering with narrow rows", async () => {
     const sources: string[][] = [];
-    const reads = fromPartial<Reads>({
-      prepare: async (tables, read) => {
-        sources.push(tables.map((table) => getTableName(table)));
-        return read(ctx.db);
-      },
-    });
+    const prepare: Reads["prepare"] = async (tables, read) => {
+      sources.push(tables.map((table) => getTableName(table)));
+      return read(ctx.db);
+    };
+    const reads = fromPartial<Reads>({ prepare });
     const brand = await insertFieldsFixture(ctx.db, "vendor", {
       name: "Synthetic precedent brand",
     });
