@@ -3,7 +3,7 @@
 # check` and CI run. Run from the workspace root.
 #
 #   host  CubbyKit's package tests on the macOS host
-#   app   generic-simulator build of Cubby-iOS
+#   app   generic-simulator build of Cubby-iOS and its test targets (none run)
 #   lint  native formatting
 #
 set -euo pipefail

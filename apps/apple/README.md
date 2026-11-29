@@ -331,7 +331,8 @@ again after the index finishes or is rebuilt, so partial results are not final.
   and native compilation as parallel macOS jobs: `Apple host tests`
   (`apple:host-tests`, CubbyKit's package tests on the macOS host, no
   simulator) and `Apple simulator build` (`apple:simulator-build`, a
-  generic-simulator `xcodebuild build` with no tests).
+  generic-simulator `xcodebuild build-for-testing`: it compiles the app and the
+  scheme's test targets and runs no tests).
   `CubbyKit/Tests/CubbyKitTests/VisionHardware.swift`'s `.requiresVisionHardware`
   trait still matters for anyone running these tests on a simulator, e.g. via
   `xcodebuild test -scheme Cubby-iOS` locally (the scheme lists

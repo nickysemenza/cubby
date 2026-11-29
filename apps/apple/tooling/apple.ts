@@ -264,7 +264,8 @@ const buildCheck = (scope: string | undefined) => {
       "ARCHS=arm64",
       "ONLY_ACTIVE_ARCH=YES",
       "CODE_SIGNING_ALLOWED=NO",
-      host ? "test" : "build",
+      // `build-for-testing` also compiles the scheme's test target; no tests run.
+      host ? "test" : "build-for-testing",
     ],
     host ? KIT : ROOT,
   );
