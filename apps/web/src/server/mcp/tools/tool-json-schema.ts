@@ -19,7 +19,7 @@ function stripMockMetadata(value: JSONType): JSONType {
 
   return Object.fromEntries(
     Object.entries(value)
-      .filter(([key]) => key !== "mock")
+      .filter(([key]) => key !== "mock" && key !== "mockValue")
       .map(([key, entry]) => [key, stripMockMetadata(entry)]),
   );
 }
@@ -100,6 +100,16 @@ export function safeToJsonSchema(
         // `format: date` is not consistently accepted by MCP client validators;
         // retain the date-only string shape without advertising the format.
         if (jsonSchema.format === "date") delete jsonSchema.format;
+        // An exact-entity or token filter states its whole public contract as
+        // `type` and `pattern` beside the union. The branches only repeat it
+        // and name the internal match-nothing value, which `pattern` rejects.
+        if (
+          io === "input" &&
+          jsonSchema.type === "string" &&
+          jsonSchema.pattern &&
+          jsonSchema.anyOf
+        )
+          delete jsonSchema.anyOf;
         // Clients cache `tools/list` across deploys and validate results
         // against it; a closed output object turns every added output field
         // into a failure for every open session. Outputs are published open;
