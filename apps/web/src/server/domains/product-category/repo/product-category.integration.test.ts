@@ -3,9 +3,11 @@ import { rawProductCategoryOut } from "@cubby/schemas/product-category-raw-read"
 import { testShortcode } from "@cubby/schemas/testing";
 import { eq, inArray, sql } from "drizzle-orm";
 import { taxonomyShortcode } from "tooling/product-category-fixtures";
+import { expectStatementBudget } from "tooling/statement-budget";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
+import { createProductCategoryOptionsReader } from "~/server/ai/field-suggest/registry";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
 import { getDb } from "~/server/db/helpers";
 import {
@@ -447,9 +449,13 @@ describe("product category hierarchy", () => {
       ctx.actor,
     );
 
-    const option = (await listProductCategoryTreeOptions(ctx.db)).find(
-      (item) => item.id === type.output.id,
+    const readOptions = createProductCategoryOptionsReader(ctx.db);
+    const [options, siblingOptions] = await expectStatementBudget(
+      () => Promise.all([readOptions(), readOptions()]),
+      { statements: 2, parameters: 2 },
     );
+    expect(siblingOptions).toBe(options);
+    const option = options.find((item) => item.id === type.output.id);
     expect(option?.path.map((part) => part.name)).toEqual([
       "Custom root",
       "Custom group",

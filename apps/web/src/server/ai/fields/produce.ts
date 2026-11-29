@@ -11,6 +11,7 @@ import {
   withAiInputs,
   type QueryEmbeddingReader,
 } from "~/server/ai/evaluation-inputs";
+import { createProductCategoryOptionsReader } from "~/server/ai/field-suggest/registry";
 import {
   suggestFields,
   resolveFieldReferenceLabels,
@@ -153,6 +154,7 @@ export async function prepareFieldQuestions(
     wanted.every((code) => codes.has(code))
       ? Promise.resolve(labels)
       : resolveFieldReferenceLabels(readDb, wanted);
+  const categoryOptions = createProductCategoryOptionsReader(db);
   return Promise.all(
     inputs.map(async (input) => {
       const basis = byInput.get(input);
@@ -165,6 +167,7 @@ export async function prepareFieldQuestions(
           ? (query) => options.readQueryEmbedding!(input, query)
           : undefined,
         classification,
+        categoryOptions,
       });
       return {
         questions: result.output.questions ?? [],
@@ -185,11 +188,13 @@ async function evaluateField(
     resolveLabels,
     readQueryEmbedding,
     classification,
+    categoryOptions,
   }: {
     prepareOnly: boolean;
     resolveLabels?: SuggestFieldsPorts["resolveLabels"];
     readQueryEmbedding?: QueryEmbeddingReader;
     classification?: SuggestFieldsPorts["classification"];
+    categoryOptions?: SuggestFieldsPorts["categoryOptions"];
   },
 ): Promise<Produced<FieldAnswer & Partial<PreparedFieldQuestions>>> {
   const plan = fieldPlan(input.entity, input.field);
@@ -233,6 +238,7 @@ async function evaluateField(
           precedentText: precedentLines(input.precedents, labelById),
           resolveLabels,
           classification,
+          categoryOptions,
         },
       ),
     {

@@ -298,7 +298,7 @@ async function loadRuledOutSince(
 }
 
 /** One entity query retains each field's corrected and ordinary candidate sets. */
-async function loadPrecedents(
+export async function loadFieldPrecedents(
   reads: Reads,
   plan: EntityFieldsPlan,
   subjects: readonly Row[],
@@ -337,16 +337,29 @@ async function loadPrecedents(
     }),
     sql` UNION ALL `,
   );
-  // Selecting table columns through Drizzle retains its date and value decoders.
+  const columns = getTableColumns(plan.table);
+  const sourceColumns = precedentColumns(plan, fields);
+  const projection = Object.fromEntries(
+    sourceColumns
+      .filter((key) => key !== "deletedAt")
+      .map((key) => {
+        const column = columns[key];
+        if (!column)
+          throw new Error(`${plan.tableName} has no precedent column ${key}`);
+        return [key, column];
+      }),
+  );
+  // Keep the deletion predicate in the revision fence and decode only the
+  // row values used to select and render the precedent.
   const selected = await reads.prepare(
-    [{ table: plan.table, columns: precedentColumns(plan, fields) }],
+    [{ table: plan.table, columns: sourceColumns }],
     (db) =>
       repositoryQueries(db)
         .select({
           field: sql<string>`candidates.field`,
           corrected: sql<boolean>`candidates.corrected`,
           heldAt: sql<string>`candidates."heldAt"`,
-          row: getTableColumns(plan.table),
+          row: projection,
         })
         .from(plan.table)
         .innerJoin(
@@ -481,7 +494,7 @@ async function load(
         row && !(plan.hasDeletedAt && row.deletedAt) ? [row] : [],
       );
       const [precedentsByField, inheritedByRecord] = await Promise.all([
-        loadPrecedents(reads, plan, live),
+        loadFieldPrecedents(reads, plan, live),
         // An entity without inherited fill fields reads no other record here.
         inheritedFillFields(plan).length
           ? reads.prepare([plan.table], (db) =>

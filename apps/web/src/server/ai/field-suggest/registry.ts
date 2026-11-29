@@ -75,6 +75,18 @@ import {
 import { hasCreditCardIdentity } from "./account-evidence";
 import { rankCategoryCandidates } from "./category-ranking";
 
+export type ProductCategoryOptionsReader = () => ReturnType<
+  typeof listProductCategoryTreeOptions
+>;
+
+/** A lazy roster shared only by the suggestion operation that owns this reader. */
+export function createProductCategoryOptionsReader(
+  db: Database,
+): ProductCategoryOptionsReader {
+  let options: ReturnType<ProductCategoryOptionsReader> | undefined;
+  return () => (options ??= listProductCategoryTreeOptions(db));
+}
+
 /**
  * `V`/`C`-typed members use method shorthand on purpose: TypeScript checks a
  * method signature's parameter bivariantly, so this file's concrete entries
@@ -92,6 +104,7 @@ export interface ReferenceSuggestSpec<C> extends ReferenceSuggestDecision {
     db: Database,
     basis: ResolvedBasis,
     raw: RawBasis,
+    categoryOptions?: ProductCategoryOptionsReader,
   ): Promise<
     | readonly C[]
     | { candidates: readonly C[]; semanticUnavailable: OptionalAiUnavailable }
@@ -125,6 +138,7 @@ export interface ArrayPruneSuggestSpec extends ArrayPruneSuggestDecision {
     basis: ResolvedBasis,
     raw: RawBasis,
     db: Database,
+    categoryOptions?: ProductCategoryOptionsReader,
   ): Promise<readonly RedundantTokenMatch[]>;
 }
 
@@ -399,8 +413,12 @@ const FIELD_SUGGEST_OVERRIDES = {
   } satisfies ReferenceSuggestSpec<SpendingCategoryCandidate>,
   "product.categoryId": {
     ...FIELD_SUGGEST_DECISIONS["product.categoryId"],
-    roster: async (db, basis) =>
-      rankCategoryCandidates(await listProductCategoryTreeOptions(db), basis),
+    roster: async (
+      db,
+      basis,
+      _raw,
+      categoryOptions = createProductCategoryOptionsReader(db),
+    ) => rankCategoryCandidates(await categoryOptions(), basis),
     idOf: (c) => c.id,
     labelOf: (c) => c.name,
     detailOf: (c) => productCategoryPath(c),
@@ -430,18 +448,18 @@ const FIELD_SUGGEST_OVERRIDES = {
   "product.tags": {
     ...FIELD_SUGGEST_DECISIONS["product.tags"],
     candidates: (_basis, raw) => pruneCandidates(raw, "tags"),
-    // `raw.categoryId` is the still-unresolved shortcode (`RawBasis`, unlike
-    // `basis.categoryId`'s display label) — the same raw-shortcode-lookup
-    // shape as `inventory.locationId`'s `productId` above. Reuses
-    // `product.categoryId`'s own roster fetch rather than a new query: the
-    // taxonomy is small (29 nodes today) and already loaded for that target
-    // when both are requested together.
-    deterministic: async (basis, raw, db) => {
+    // The raw basis holds the shortlist's shortcode, not the display label.
+    deterministic: async (
+      basis,
+      raw,
+      db,
+      categoryOptions = createProductCategoryOptionsReader(db),
+    ) => {
       const values = pruneCandidates(raw, "tags");
       if (values.length === 0) return [];
-      const categoryShortcode = raw.categoryId ?? null;
+      const categoryShortcode = raw.categoryId;
       const category = categoryShortcode
-        ? (await listProductCategoryTreeOptions(db)).find(
+        ? (await categoryOptions()).find(
             (option) => option.id === categoryShortcode,
           )
         : null;

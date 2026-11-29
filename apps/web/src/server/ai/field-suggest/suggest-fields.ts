@@ -60,6 +60,8 @@ import {
 } from "~/server/ai/field-suggest/draft-policy";
 import { fieldPrecedents } from "~/server/ai/field-suggest/precedents";
 import {
+  createProductCategoryOptionsReader,
+  type ProductCategoryOptionsReader,
   fieldSuggestSpecFor,
   type FieldSuggestSpec,
 } from "~/server/ai/field-suggest/registry";
@@ -134,6 +136,7 @@ export interface SuggestFieldsPorts {
   resolveLabels?: LabelResolverPort;
   /** Classification reads shared by one saved-field planning batch. */
   classification?: SuggestionClassification;
+  categoryOptions?: ProductCategoryOptionsReader;
   force?: boolean;
   /** A kernel Ask already owns the response-cache claim. */
   applicationCache?: boolean;
@@ -588,9 +591,15 @@ async function resolveReferenceTarget(
   currentValue: string | null,
   usage: AiSelectionUsage,
   decisionPort: DecisionPort | undefined,
+  categoryOptions: ProductCategoryOptionsReader,
   decisionModel?: SupportedDecisionModel,
 ): Promise<TargetResolution> {
-  const roster = await spec.roster(db, resolvedBasis, rawBasis);
+  const roster = await spec.roster(
+    db,
+    resolvedBasis,
+    rawBasis,
+    categoryOptions,
+  );
   const candidates = "candidates" in roster ? roster.candidates : roster;
   const semanticUnavailable =
     "candidates" in roster ? roster.semanticUnavailable : undefined;
@@ -770,6 +779,7 @@ async function resolveSpec(
   currentValue: string | null,
   usage: AiSelectionUsage,
   decisionPort: DecisionPort | undefined,
+  categoryOptions: ProductCategoryOptionsReader,
   linkedSubject?: string,
   decisionModel?: SupportedDecisionModel,
   onTokenUsage?: (usage: {
@@ -786,6 +796,7 @@ async function resolveSpec(
       rawBasis,
       usage,
       decisionPort,
+      categoryOptions,
       decisionModel,
     );
   }
@@ -809,6 +820,7 @@ async function resolveSpec(
     currentValue,
     usage,
     decisionPort,
+    categoryOptions,
     decisionModel,
     onTokenUsage,
   );
@@ -823,6 +835,7 @@ async function resolveOneTarget(
   currentValue: string | null,
   usage: AiSelectionUsage,
   decisionPort: DecisionPort | undefined,
+  categoryOptions: ProductCategoryOptionsReader,
   decisionModel?: SupportedDecisionModel,
   onTokenUsage?: (usage: {
     inputTokens: number | null;
@@ -851,6 +864,7 @@ async function resolveOneTarget(
       currentValue,
       usage,
       decisionPort,
+      categoryOptions,
       decisionModel,
     );
   }
@@ -898,12 +912,18 @@ async function resolvePruneTarget(
   rawBasis: RawBasis,
   usage: AiSelectionUsage,
   decisionPort: DecisionPort | undefined,
+  categoryOptions: ProductCategoryOptionsReader,
   decisionModel?: SupportedDecisionModel,
 ): Promise<TargetResolution> {
   const candidates = spec.candidates(resolvedBasis, rawBasis);
   if (candidates.length === 0) return skipped("no_candidates");
 
-  const deterministic = await spec.deterministic(resolvedBasis, rawBasis, db);
+  const deterministic = await spec.deterministic(
+    resolvedBasis,
+    rawBasis,
+    db,
+    categoryOptions,
+  );
   const deterministicValues = new Set(
     deterministic.map((match) => match.value),
   );
@@ -1196,6 +1216,8 @@ export async function suggestFields(
   }
 
   const resolveLabels = ports?.resolveLabels ?? resolveFieldReferenceLabels;
+  const categoryOptions =
+    ports?.categoryOptions ?? createProductCategoryOptionsReader(db);
   const admits =
     ports?.classification ?? (await prepareSuggestionClassification(db));
   const resolvedRawByTarget = new Map<string, string | null>();
@@ -1280,6 +1302,7 @@ export async function suggestFields(
           ),
           usage,
           ports?.decisionPort,
+          categoryOptions,
           linkedContext?.subject,
           ports?.decisionModel,
           ports?.onTokenUsage,
