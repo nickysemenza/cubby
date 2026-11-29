@@ -1,4 +1,4 @@
-import { BACKGROUND_TASK_MESSAGE_VERSION } from "@cubby/schemas/queue-messages";
+import { backgroundTaskMessageSchema } from "@cubby/schemas/queue-messages";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
@@ -131,30 +131,30 @@ describe("database notification Durable Object", () => {
         await instance.ackWakeRecovery(ingress);
         expect(await state.storage.getAlarm()).toBe(originalAlarm);
         await instance.alarm();
-        expect(sendBatch).toHaveBeenCalledExactlyOnceWith(
+        const [message] = sendBatch.mock.calls[0]?.[0] ?? [];
+        const batch = backgroundTaskMessageSchema.parse(
+          message?.body,
+        ).recoveryBatch;
+        if (!batch) throw new Error("Recovery did not publish a batch");
+        expect(sendBatch.mock.calls[0]?.[0]).toHaveLength(1);
+        expect(batch.wakes).toEqual(
           expect.arrayContaining([
-            {
-              body: {
-                version: BACKGROUND_TASK_MESSAGE_VERSION,
-                queueType: "background",
-                recovery: second,
-                ring: true,
-              },
-            },
-            {
-              body: {
-                version: BACKGROUND_TASK_MESSAGE_VERSION,
-                queueType: "background",
-                recovery: third,
-                at,
-              },
-            },
+            { token: second, ring: true },
+            { token: third, at },
           ]),
         );
-        expect(sendBatch.mock.calls[0]?.[0]).toHaveLength(2);
-        // A Queue-accepted permit can still exhaust delivery. Its recovery remains armed.
+        expect(batch.wakes).toHaveLength(2);
+        expect(await instance.hasPendingWakeRecovery(first)).toBe(false);
+        // An original permit can acknowledge after publication but before admission.
+        await instance.ackWakeRecovery([third]);
+        expect(await instance.hasPendingWakeRecovery(second)).toBe(true);
+        const claims = await Promise.all([
+          instance.claimWakeRecoveryBatch(batch.id, [second, third]),
+          instance.claimWakeRecoveryBatch(batch.id, [second, third]),
+        ]);
+        expect(claims.flat()).toEqual([second]);
         expect(await state.storage.getAlarm()).toBe(Date.now() + 60_000);
-        await instance.ackWakeRecovery([second, third, first]);
+        await instance.ackWakeRecovery([second, third, first], batch.id);
         expect(await state.storage.getAlarm()).toBeNull();
         await instance.alarm();
         expect(sendBatch).toHaveBeenCalledTimes(1);
@@ -168,7 +168,6 @@ describe("database notification Durable Object", () => {
     const stub = env.DB_FRESHNESS.getByName(crypto.randomUUID());
     const at = new Date(Date.now() + 3_600_000).toISOString();
     const tokens = Array.from({ length: 72 }, () => crypto.randomUUID());
-    for (const token of tokens) await stub.armWakeRecovery({ token, at });
     await runInDurableObject(stub, async (instance, state) => {
       const sendBatch = vi
         .fn()
@@ -180,19 +179,63 @@ describe("database notification Durable Object", () => {
       const now = Date.parse(at) + 60_001;
       const clock = vi.spyOn(Date, "now").mockReturnValue(now);
       try {
+        // Retries can outlive the invocation that reserved them.
+        const nextAttemptAt = now;
+        for (const token of tokens) {
+          await state.storage.put({
+            [`wake-recovery:token:${token}`]: nextAttemptAt,
+            [`wake-recovery:due:${String(nextAttemptAt).padStart(16, "0")}:${token}`]:
+              { token, at, nextAttemptAt, attempts: 1 },
+          });
+        }
+        const orphan = crypto.randomUUID();
+        await state.storage.put(
+          `wake-recovery:due:${String(now).padStart(16, "0")}:${orphan}`,
+          { token: orphan, at, nextAttemptAt: now, attempts: 1 },
+        );
         await instance.alarm();
-        expect(sendBatch.mock.calls[0]?.[0]).toHaveLength(50);
         await instance.alarm();
-        expect(sendBatch.mock.calls[1]?.[0]).toHaveLength(22);
         await instance.alarm();
         expect(sendBatch).toHaveBeenCalledTimes(2);
-        expect(await state.storage.getAlarm()).toBe(now + 60_000);
-        clock.mockReturnValue(now + 60_000);
+        const batches = sendBatch.mock.calls.map(([messages]) => {
+          expect(messages).toHaveLength(1);
+          const batch = backgroundTaskMessageSchema.parse(
+            messages[0]?.body,
+          ).recoveryBatch;
+          if (!batch) throw new Error("Recovery did not publish a batch");
+          return batch;
+        });
+        expect(batches.flatMap(({ wakes }) => wakes)).toHaveLength(72);
+        expect(
+          Math.max(...batches.map(({ wakes }) => wakes.length)),
+        ).toBeLessThanOrEqual(50);
+        expect(
+          batches.flatMap(({ wakes }) => wakes.map(({ token }) => token)),
+        ).not.toContain(orphan);
+        expect(await state.storage.getAlarm()).toBe(now + 120_000);
+        clock.mockReturnValue(now + 120_000);
         await instance.alarm();
         await instance.alarm();
-        expect(sendBatch.mock.calls[2]?.[0]).toHaveLength(50);
-        expect(sendBatch.mock.calls[3]?.[0]).toHaveLength(22);
-        expect(await state.storage.getAlarm()).toBe(now + 180_000);
+        expect(sendBatch).toHaveBeenCalledTimes(4);
+        const replay = backgroundTaskMessageSchema.parse(
+          sendBatch.mock.calls[2]?.[0]?.[0]?.body,
+        ).recoveryBatch;
+        if (!replay)
+          throw new Error("Recovery did not retry a failed publication");
+        expect(replay.wakes).toHaveLength(50);
+        const replayTokens = replay.wakes.map(({ token }) => token);
+        const delayed = batches[0];
+        if (!delayed) throw new Error("Missing first recovery batch");
+        const delayedTokens = delayed.wakes.map(({ token }) => token);
+        expect(
+          await instance.claimWakeRecoveryBatch(delayed.id, delayedTokens),
+        ).toHaveLength(delayedTokens.length);
+        await instance.ackWakeRecovery(delayedTokens, delayed.id);
+        expect(
+          await instance.claimWakeRecoveryBatch(replay.id, replayTokens),
+        ).toHaveLength(
+          replayTokens.filter((token) => !delayedTokens.includes(token)).length,
+        );
         await instance.ackWakeRecovery(tokens);
         expect(await state.storage.getAlarm()).toBeNull();
       } finally {

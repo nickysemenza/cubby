@@ -11,6 +11,7 @@ import {
 } from "@cubby/schemas/kernel/work-windows";
 import {
   BACKGROUND_TASK_MESSAGE_VERSION,
+  WAKE_RECOVERY_BATCH_SIZE,
   type BackgroundTaskMessageInput,
 } from "@cubby/schemas/queue-messages";
 import { createLogger } from "@cubby/worker-tracing";
@@ -31,7 +32,6 @@ const RECOVERY_TOKEN_PREFIX = "wake-recovery:token:";
 const RECOVERY_DUE_PREFIX = "wake-recovery:due:";
 const RECOVERY_GRACE_MS = 60_000;
 const RECOVERY_MAX_BACKOFF_MS = 5 * 60_000;
-const RECOVERY_BATCH_SIZE = 50;
 const log = createLogger("wake-recovery");
 
 type StoredSchedule = WorkSchedule & { acknowledged?: string[] };
@@ -39,6 +39,7 @@ type StoredSchedule = WorkSchedule & { acknowledged?: string[] };
 type RecoveryWake = Parameters<DatabaseFreshnessRpc["armWakeRecovery"]>[0] & {
   nextAttemptAt: number;
   attempts: number;
+  replay?: { id: string; claimed: boolean };
 };
 
 const recoveryDueKey = (at: number, token: string) =>
@@ -150,7 +151,12 @@ export class DatabaseFreshnessDurableObject
       RECOVERY_GRACE_MS;
     await this.ctx.storage.transaction(async (storage) => {
       const tokenKey = RECOVERY_TOKEN_PREFIX + token;
-      if ((await storage.get<number>(tokenKey)) !== undefined) return;
+      const indexedAt = await storage.get<number>(tokenKey);
+      if (
+        indexedAt !== undefined &&
+        (await storage.get<RecoveryWake>(recoveryDueKey(indexedAt, token)))
+      )
+        return;
       const wake: RecoveryWake = {
         token,
         at,
@@ -166,7 +172,48 @@ export class DatabaseFreshnessDurableObject
     });
   }
 
-  async ackWakeRecovery(tokens: readonly string[]): Promise<void> {
+  async hasPendingWakeRecovery(token: string): Promise<boolean> {
+    return (
+      (await this.ctx.storage.get(RECOVERY_TOKEN_PREFIX + token)) !== undefined
+    );
+  }
+
+  async claimWakeRecoveryBatch(
+    id: string,
+    tokens: readonly string[],
+  ): Promise<string[]> {
+    return this.ctx.storage.transaction(async (storage) => {
+      const pending = await storage.get<number>(
+        [...new Set(tokens)].map((token) => RECOVERY_TOKEN_PREFIX + token),
+      );
+      const keys = Array.from(pending, ([key, at]) =>
+        recoveryDueKey(at, key.slice(RECOVERY_TOKEN_PREFIX.length)),
+      );
+      if (!keys.length) return [];
+      const due = await storage.get<RecoveryWake>(keys);
+      if (due.size !== keys.length)
+        throw new Error("Urgent recovery index has no pending record");
+      const claimed = [...due].filter(
+        // A delayed batch can claim a live, unclaimed retry after a newer alarm.
+        ([, wake]) => wake.replay !== undefined && !wake.replay.claimed,
+      );
+      if (claimed.length)
+        await storage.put(
+          Object.fromEntries(
+            claimed.map(([key, wake]) => [
+              key,
+              { ...wake, replay: { id, claimed: true } },
+            ]),
+          ),
+        );
+      return claimed.map(([, wake]) => wake.token);
+    });
+  }
+
+  async ackWakeRecovery(
+    tokens: readonly string[],
+    batchId?: string,
+  ): Promise<void> {
     if (!tokens.length) return;
     await this.ctx.storage.transaction(async (storage) => {
       const keys = [...new Set(tokens)].map(
@@ -177,10 +224,19 @@ export class DatabaseFreshnessDurableObject
         const pending = await storage.get<number>(
           keys.slice(offset, offset + 64),
         );
-        const removed = [...pending].flatMap(([key, at]) => [
+        const indexed = Array.from(pending, ([key, at]) => ({
           key,
-          recoveryDueKey(at, key.slice(RECOVERY_TOKEN_PREFIX.length)),
-        ]);
+          dueKey: recoveryDueKey(at, key.slice(RECOVERY_TOKEN_PREFIX.length)),
+        }));
+        if (!indexed.length) continue;
+        const due = batchId
+          ? await storage.get<RecoveryWake>(indexed.map(({ dueKey }) => dueKey))
+          : undefined;
+        const removed = indexed.flatMap(({ key, dueKey }) =>
+          !batchId || due?.get(dueKey)?.replay?.id === batchId
+            ? [key, dueKey]
+            : [],
+        );
         if (removed.length) await storage.delete(removed);
       }
       await this.setRecoveryAlarm(storage);
@@ -189,6 +245,7 @@ export class DatabaseFreshnessDurableObject
 
   async alarm(): Promise<void> {
     const now = Date.now();
+    const id = crypto.randomUUID();
     const ready = await this.ctx.storage.transaction(async (storage) => {
       // Replace the firing alarm in the same transaction as reserving retries.
       // This also keeps direct recovery invocations equivalent to platform alarms.
@@ -196,9 +253,26 @@ export class DatabaseFreshnessDurableObject
       const due = await storage.list<RecoveryWake>({
         prefix: RECOVERY_DUE_PREFIX,
         end: recoveryDueKey(now + 1, ""),
-        limit: RECOVERY_BATCH_SIZE,
+        limit: WAKE_RECOVERY_BATCH_SIZE,
       });
-      const wakes = [...due.values()];
+      if (!due.size) {
+        await this.setRecoveryAlarm(storage);
+        return [];
+      }
+      const indexed = await storage.get<number>(
+        [...due.values()].map((wake) => RECOVERY_TOKEN_PREFIX + wake.token),
+      );
+      const wakes: RecoveryWake[] = [];
+      for (const [key, wake] of due) {
+        if (
+          key !== recoveryDueKey(wake.nextAttemptAt, wake.token) ||
+          indexed.get(RECOVERY_TOKEN_PREFIX + wake.token) !== wake.nextAttemptAt
+        ) {
+          await storage.delete(key);
+          continue;
+        }
+        wakes.push(wake);
+      }
       // Reserve each next retry before publishing. A crash or an uncertain send
       // retains the same token, and a degraded Queue cannot create a tight loop.
       for (const wake of wakes) {
@@ -214,6 +288,7 @@ export class DatabaseFreshnessDurableObject
             ...wake,
             attempts: wake.attempts + 1,
             nextAttemptAt,
+            replay: { id, claimed: false },
           },
         });
       }
@@ -222,18 +297,23 @@ export class DatabaseFreshnessDurableObject
     });
     if (!ready.length) return;
     try {
-      await this.env.BACKGROUND_QUEUE.sendBatch(
-        ready.map((wake) => ({
+      await this.env.BACKGROUND_QUEUE.sendBatch([
+        {
           body: {
             version: BACKGROUND_TASK_MESSAGE_VERSION,
             queueType: "background",
-            recovery: wake.token,
-            // A ring deadline does not own a KernelWake marker.
-            ...(wake.at && !wake.ring ? { at: wake.at } : {}),
-            ...(wake.ring ? { ring: wake.ring } : {}),
+            recoveryBatch: {
+              id,
+              wakes: ready.map((wake) => ({
+                token: wake.token,
+                // A ring deadline does not own a KernelWake marker.
+                ...(wake.at && !wake.ring ? { at: wake.at } : {}),
+                ...(wake.ring ? { ring: wake.ring } : {}),
+              })),
+            },
           } satisfies BackgroundTaskMessageInput,
-        })),
-      );
+        },
+      ]);
     } catch (error) {
       log.error("urgent recovery enqueue failed", {
         count: ready.length,

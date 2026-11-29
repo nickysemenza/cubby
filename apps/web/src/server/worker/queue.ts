@@ -133,6 +133,21 @@ async function runQueueInvocation(
         )
           return;
 
+        const messages =
+          batch.queue === QUEUE_NAMES.background
+            ? await (
+                await import("~/server/workflows/background-tasks/wake-recovery")
+              ).admitRecoveryMessages(batch.messages)
+            : batch.messages;
+        if (!messages.length) return;
+        if (
+          messages.length !== batch.messages.length &&
+          (await staleRoutineBatch({ ...batch, messages }))
+        ) {
+          for (const message of messages) message.ack();
+          return;
+        }
+
         // One shared two-socket pool per invocation, closed when it finishes
         // (docs/infrastructure.md#background-connection-budget).
         await withInvocationDb(
@@ -153,7 +168,7 @@ async function runQueueInvocation(
               await import("~/server/workflows/background-tasks/consume");
             await handleBackgroundQueueBatch(
               db,
-              { ...batch, queue: QUEUE_NAMES.background },
+              { ...batch, queue: QUEUE_NAMES.background, messages },
               {
                 captureException: (error) => {
                   Sentry.captureException(error);
