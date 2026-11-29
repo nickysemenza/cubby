@@ -21,10 +21,13 @@ final class SystemWebAuthenticationSession {
         let presentationContext = PresentationContext(anchor: anchor)
 
         return try await withCheckedThrowingContinuation { continuation in
+            // The system calls this off the main actor (Safari's callback on macOS). Left
+            // MainActor-isolated by inference, Swift 6's isolation check traps there, so the
+            // handler is nonisolated and hops to the main actor itself.
             let session = ASWebAuthenticationSession(
                 url: url,
                 callbackURLScheme: AppleAppIdentity.current.callbackScheme
-            ) { [weak self] callbackURL, error in
+            ) { @Sendable [weak self] callbackURL, error in
                 let result: Result<URL, AuthError>
                 if let callbackURL {
                     result = .success(callbackURL)
