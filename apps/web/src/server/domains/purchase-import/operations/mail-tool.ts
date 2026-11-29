@@ -46,6 +46,7 @@ import {
 } from "~/server/db/helpers";
 import {
   entityAttachment,
+  decision,
   ledgerParty,
   email as emailTable,
   orderMail,
@@ -920,7 +921,44 @@ export async function settleMail(
     }
     // Lists, filters and the Email panel read the snapshot: a link, outcome
     // or status written here must reach it now, not at the hourly pass.
-    const { emitWrites, reconcileNow } = await import("~/server/kernel/api");
+    const { decide, emitWrites, reconcileNow, recordSubject } =
+      await import("~/server/kernel/api");
+    const standaloneJudgment =
+      !input.importRunId &&
+      input.status === "unsettled" &&
+      input.judgment?.kind === "unresolved"
+        ? await withAwaitedOrder(tx, originalEmail, input.judgment)
+        : null;
+    if (!input.importRunId && actor)
+      for (const { id } of settledEmails) {
+        const subject = recordSubject("email", id);
+        const field = `outcome:${input.mail.rawChecksum}`;
+        const [prior] = standaloneJudgment
+          ? []
+          : await tx
+              .select({ kind: decision.kind })
+              .from(decision)
+              .where(
+                and(
+                  eq(decision.subject, subject),
+                  eq(decision.channel, "assignment"),
+                  eq(decision.slot, field),
+                ),
+              )
+              .orderBy(desc(decision.at), desc(decision.id))
+              .limit(1);
+        if (!standaloneJudgment && prior?.kind !== "set") continue;
+        await decide(databaseForTransaction(tx), actor, [
+          {
+            channel: "assignment",
+            kind: standaloneJudgment ? "set" : "release",
+            subject,
+            field,
+            value: standaloneJudgment,
+            scopes: [{ kind: "emailState", key: id }],
+          },
+        ]);
+      }
     const scopes = settledEmails.map(({ id }) => ({
       kind: "emailState",
       key: id,
