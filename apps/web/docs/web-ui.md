@@ -603,7 +603,7 @@ surfaces keep their own engines.
 
 `/work` is the Work hub's Overview: a kernel health line, stuck records when
 present, then the Needs you list. Its tabs are Overview, Background, Queue,
-Agent backlog, Missing facts, Suggestions and History; Changes by Cubby is the
+Agent backlog, Missing facts, Suggestions, History and Storage; Changes by Cubby is the
 Suggestions tab's own status tab. Run and record machinery disclose execution
 details beside the affected evidence.
 
@@ -619,6 +619,14 @@ details beside the affected evidence.
   one dot with the same label. On the hub row, Overview carries the count and
   Background the stuck glyph. Healthy work shows nothing at any backlog size, a
   failed read stays silent, and the read never polls.
+- Storage (`/work/storage`) measures every data store live on each visit and
+  stores nothing: a totals strip (Neon, each Durable Object class, Vectorize,
+  R2 buckets, Queue backlog), one sortable table of Neon and Durable Object
+  tables with a Store filter, then unused indexes and the slowest statements.
+  Neon rows are planner estimates with an exact count in the inspector; a
+  Durable Object row sums its instances, which the inspector lists. Retired
+  import coordinators are counted, never opened. Each store's failure shows its
+  raw error in place while the others render.
 - Settings → Maintenance keeps the daily pass and repair tools behind a closed
   disclosure, so opening Settings reads no maintenance status. Recipe re-parsing
   and alias pruning require a successful preview before Apply; each
