@@ -23,7 +23,10 @@ import { identityListConfig } from "~/entity/entity-list/identity-list-config";
 import { specialistListReadProjection } from "~/entity/entity-list/list-read-demand";
 import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
 import { listOverrides } from "~/entity/list-columns/list-overrides.fixtures";
-import { parseEntityListInput } from "~/entity/model/list-contracts";
+import {
+  entityListInputSchema,
+  parseEntityListInput,
+} from "~/entity/model/list-contracts";
 import { categoryText } from "~/entity/presentation/category-text";
 import { listPage } from "~/entity/routing/list-page";
 import { mealNameUpdate } from "~/features/meal/list-columns";
@@ -517,7 +520,8 @@ it("loads the named Run history columns and keeps record and list navigation", a
   const restoreDispatch = overrideOperationDispatch(
     async (operation, input) => {
       if (operation !== "entity.list") throw new Error("Unexpected operation");
-      const { fields } = parseEntityListInput("run", input);
+      const { entity, fields } = entityListInputSchema.parse(input);
+      if (entity !== "run") throw new Error("History requested another entity");
       if (!fields) throw new Error("History requested a complete Run row");
       reads.push(fields);
       return {
