@@ -2,10 +2,17 @@ import { getErrorMessage } from "@cubby/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { isEqual } from "es-toolkit";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { FieldValues, Path, UseFormReturn } from "react-hook-form";
-import { useForm } from "react-hook-form";
+import type {
+  Control,
+  Field,
+  FieldValues,
+  Path,
+  UseFormReturn,
+} from "react-hook-form";
+import { get, useForm } from "react-hook-form";
 import { z } from "zod";
 
+import { displaysFieldError } from "~/entity/editing/displayed-errors";
 import type { EntityEditValue } from "~/entity/editing/value-schema";
 import { useEntityMetadata } from "~/entity/metadata";
 import type { UnparsedError } from "~/lib/error-utils";
@@ -54,6 +61,33 @@ function isDraftField<T extends object>(
   return (field.split(".")[0] ?? field) in values;
 }
 
+/** Whether a mounted control shows the form error at `field`. */
+function hasMountedControl(
+  control: Control<RuntimeEntityEditDraft>,
+  field: string,
+) {
+  // RHF's `get` defaults to `unknown`; name the registered-field result.
+  const mounted = (path: string) =>
+    get<typeof control._fields, Field | undefined>(control._fields, path)?._f
+      ?.mount === true;
+  return mounted(field) || displaysFieldError(control, field);
+}
+
+/**
+ * The lines a form's banner carries. A field issue belongs beside its control;
+ * one whose path no mounted control shows would otherwise refuse the save
+ * silently, so it joins the lifecycle lines under its path.
+ */
+export function entityEditBannerIssues(
+  control: Control<RuntimeEntityEditDraft>,
+  issues: readonly EntityEditIssue[],
+): string[] {
+  return issues.flatMap(({ field, message }) => {
+    if (!field) return [message];
+    return hasMountedControl(control, field) ? [] : [`${field}: ${message}`];
+  });
+}
+
 const NO_ISSUES: readonly EntityEditIssue[] = [];
 
 /**
@@ -61,19 +95,17 @@ const NO_ISSUES: readonly EntityEditIssue[] = [];
  * value the kernel let through, an invariant failure) becomes issues rather
  * than an unhandled rejection the dialog's submit chain would swallow. Raw
  * diagnostics, per the product constraint: a Zod failure keeps every issue's
- * path so it lands beside its control, and the headline is the unmasked
- * message.
+ * raw message and path, so it lands beside its control or, with no control to
+ * show it, in the banner under its path.
  */
 function issuesFromThrown(error: UnparsedError): readonly EntityEditIssue[] {
   if (error instanceof z.ZodError) {
-    return [
-      { message: z.prettifyError(error), source: "client" },
-      ...error.issues.map((issue): EntityEditIssue => ({
-        field: issue.path.map(String).join("."),
-        message: issue.message,
-        source: "client",
-      })),
-    ];
+    return error.issues.map((issue): EntityEditIssue => {
+      const field = issue.path.map(String).join(".");
+      return field
+        ? { field, message: issue.message, source: "client" }
+        : { message: issue.message, source: "client" };
+    });
   }
   return [{ message: getErrorMessage(error), source: "client" }];
 }

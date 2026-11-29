@@ -242,6 +242,39 @@ function ChoicePicker<TId extends string>(props: ChoicePickerProps<TId>) {
   );
 }
 
+/**
+ * A combobox whose input sits outside its popup makes Base UI set `aria-hidden`
+ * on everything else while open, an enclosing dialog's other controls included.
+ * It leaves live regions and their contents exposed, so while the popup is open
+ * the dialog states the default `aria-live="off"`: assistive technology keeps
+ * the whole dialog, the page behind it stays hidden, and nothing new is
+ * announced. The attribute goes away on close so a modal opened over the dialog
+ * later still hides it.
+ */
+function useEnclosingDialogExposure(
+  inputRef: React.RefObject<HTMLInputElement | null>,
+) {
+  const exposed = React.useRef<Element | null>(null);
+  const release = React.useCallback(() => {
+    exposed.current?.removeAttribute("aria-live");
+    exposed.current = null;
+  }, []);
+  React.useEffect(() => release, [release]);
+  return React.useCallback(
+    (open: boolean) => {
+      if (!open) return release();
+      const dialog = inputRef.current?.closest(
+        '[role="dialog"], [role="alertdialog"]',
+      );
+      if (dialog && !dialog.hasAttribute("aria-live")) {
+        dialog.setAttribute("aria-live", "off");
+        exposed.current = dialog;
+      }
+    },
+    [inputRef, release],
+  );
+}
+
 function SuggestPicker({
   mode: _mode,
   options,
@@ -256,18 +289,28 @@ function SuggestPicker({
   ...inputProps
 }: SuggestPickerProps) {
   const gate = useHydrationGate(disabled);
+  const ownInputRef = React.useRef<HTMLInputElement | null>(null);
+  const exposeDialog = useEnclosingDialogExposure(ownInputRef);
+  const setInputRef = React.useCallback(
+    (input: HTMLInputElement | null) => {
+      ownInputRef.current = input;
+      inputRef?.(input);
+    },
+    [inputRef],
+  );
   return (
     <AutocompletePrimitive.Root
       items={options.map((option) => option.value)}
       value={value}
       onValueChange={onValueChange}
+      onOpenChange={exposeDialog}
       openOnInputClick
     >
       <AutocompletePrimitive.Input
         {...inputProps}
         {...gate}
         id={inputId}
-        ref={inputRef}
+        ref={setInputRef}
         aria-label={label}
         required={required}
         className={cn(
@@ -1210,8 +1253,10 @@ function SearchPicker<TId extends string>({
     searchSettled &&
     !isLoading;
 
+  const exposeDialog = useEnclosingDialogExposure(inputRef);
   const changeOpen = React.useCallback(
     (nextOpen: boolean) => {
+      exposeDialog(nextOpen);
       setOpen(nextOpen);
       if (nextOpen) {
         setQuery("");
@@ -1220,7 +1265,7 @@ function SearchPicker<TId extends string>({
       }
       onOpenChange?.(nextOpen);
     },
-    [onOpenChange, onSearchChange],
+    [exposeDialog, onOpenChange, onSearchChange],
   );
 
   // Once per mount: a caller's search callback changes identity as its

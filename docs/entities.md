@@ -1542,7 +1542,7 @@ acquisition would hand the owner down. My stuff, Wardrobe (`apparel` family), Bo
 Records (`music`), Bought for me and the ownership work queues are saved views over these filters.
 Books and Records include `@me` and `@household` owners and stock placement; Books groups the shelf
 by category level 2, Records sorts by Product without grouping. Home pin orders: Wardrobe 0, My stuff
-1, the task view 2, Needs a home 3, Books 4, Records 5.
+1, the task view 2, Needs a home 3, Books 4, Records 5, Maintenance 6, Research queue 7.
 
 ### Option colors and roster counts
 

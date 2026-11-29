@@ -215,6 +215,8 @@ the picker's appearance.
 - Search-mode empty results use the mounted `Combobox.Empty` part with
   conditional loading and error children; a plain element lets Escape close the
   parent dialog. Test dismissal through the real dialog.
+- An open picker popup leaves the rest of an enclosing dialog in the
+  accessibility tree; the picker owns this, never a dialog.
 - The picker frame owns its focus ring; the nested input suppresses its own.
   Invisible hit areas must not cover neighbouring controls. A field's guess is
   the picker's pinned first group, never selected; Enter with an empty search

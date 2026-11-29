@@ -50,19 +50,12 @@ import type {
   EntityEditRecord,
   RuntimeEntityEditRequest,
 } from "./types";
-import type { EntityEditIssue } from "./types";
 import {
+  entityEditBannerIssues,
   type EntityEditSession,
   useEntityEditSession,
 } from "./use-entity-edit-session";
 import { entityEditValueBagSchema } from "./value-schema";
-
-/** Field issues belong beside controls; dialog banners keep lifecycle context. */
-export function entityEditBannerIssues(
-  issues: readonly EntityEditIssue[],
-): string[] {
-  return issues.filter((issue) => !issue.field).map((issue) => issue.message);
-}
 
 type ImagePurpose = NonNullable<PendingImage["purpose"]>;
 type ImagePurposes = Record<string, ImagePurpose>;
@@ -376,11 +369,8 @@ export function EntityEditDialogContent<E extends EditableEntity>({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const pending = isSubmitting || session.isPending;
   const [shellError, setShellError] = useState<string | null>(null);
-  // Field-scoped issues render beside their control via the session's RHF
-  // errors; everything else — the headline plus one line per lifecycle blocker
-  // — belongs in the banner.
   const error = [
-    ...entityEditBannerIssues(session.issues),
+    ...entityEditBannerIssues(session.form.control, session.issues),
     ...(shellError ? [shellError] : []),
   ];
 

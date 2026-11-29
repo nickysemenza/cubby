@@ -40,6 +40,7 @@ import {
   type CollectionDescriptor,
   type CollectionRow,
 } from "./collection-edit";
+import { useDisplaysFieldError } from "./displayed-errors";
 import type { SearchProviderFor } from "./entity-primitive-fields";
 import { blank, blankCase, isDrawn } from "./structured-value";
 
@@ -148,6 +149,7 @@ function CollectionEditor({
     control: props.form.control,
     name: `${props.path}.collectionEdit.rows`,
   });
+  useDisplaysFieldError(props.form.control, props.path);
   const raw = useWatch({ control: props.form.control, name: props.path });
   const { errors } = useFormState({
     control: props.form.control,
@@ -757,6 +759,7 @@ function VariantEditor({
     control: form.control,
     name: asPath(path),
   });
+  useDisplaysFieldError(form.control, path);
   // An unchosen required variant is rejected at the value itself, not at its tag.
   const error =
     get<typeof errors, FieldError | undefined>(errors, path) ??

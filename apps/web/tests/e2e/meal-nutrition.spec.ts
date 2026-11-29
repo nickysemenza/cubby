@@ -43,9 +43,6 @@ test("meal product nutrition preserves entered amounts through creation, edits a
   );
   await dialog.getByLabel("Amount").fill("1 1/2");
   await dialog.getByLabel("Unit").fill("serving");
-  // Close the unit suggestions; an open combobox popup hides the dialog from
-  // the accessibility tree.
-  await page.keyboard.press("Tab");
   await expect(dialog).toContainText("Estimated weight 45 g");
   const firstSaveRequest = page.waitForRequest(
     (request) =>
@@ -167,9 +164,6 @@ test("daily nutrition keeps manual food input after a failed save and retries it
   await dailyFoodDialog.getByLabel("Carbs (g)").fill("0");
   await dailyFoodDialog.getByLabel(/Serving amount/).fill("1/2");
   await dailyFoodDialog.getByLabel("Unit").fill("bowl");
-  // Close the unit suggestions; an open combobox popup hides the dialog from
-  // the accessibility tree.
-  await page.keyboard.press("Tab");
   await expect(dailyFoodDialog).toContainText(
     "Current conversion unavailable; this amount can still be saved.",
   );
