@@ -34,7 +34,6 @@ import type {
 const R2_BUCKETS = ["foo", "cubby-usda-releases"];
 const QUEUES = ["cubby-background", "cubby-telemetry"];
 const RESPONSE_CACHE_SHARDS = 64;
-const PROBE_CONCURRENCY = 8;
 
 type Probe = {
   name: string;
@@ -45,23 +44,6 @@ type Probe = {
 
 const message = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
-
-async function mapLimited<T, R>(
-  items: readonly T[],
-  limit: number,
-  work: (item: T) => Promise<R>,
-): Promise<R[]> {
-  const results: R[] = [];
-  const queue = items.map((item, index) => ({ item, index }));
-  const lane = async () => {
-    for (let next = queue.shift(); next; next = queue.shift())
-      results[next.index] = await work(next.item);
-  };
-  await Promise.all(
-    Array.from({ length: Math.min(limit, items.length) }, lane),
-  );
-  return results;
-}
 
 async function probe({ name, stub, run = null }: Probe) {
   const empty: DurableStorageStats = {
@@ -205,19 +187,17 @@ export async function readDurableObjectStorage(
       })),
     },
   ];
-  const flat = classes.flatMap((entry, index) =>
-    entry.probes.map((item) => ({ index, item })),
-  );
-  const measured = await mapLimited(flat, PROBE_CONCURRENCY, ({ item }) =>
-    probe(item),
-  );
+  // Every call starts at once: the runtime queues past its connection limit,
+  // and overlapping cold starts is what keeps the census fast.
   return {
-    classes: classes.map((entry, index) => ({
-      className: entry.className,
-      binding: entry.binding,
-      retiredInstances: entry.retired ?? 0,
-      instances: measured.filter((_, at) => flat[at]?.index === index),
-    })),
+    classes: await Promise.all(
+      classes.map(async (entry) => ({
+        className: entry.className,
+        binding: entry.binding,
+        retiredInstances: entry.retired ?? 0,
+        instances: await Promise.all(entry.probes.map(probe)),
+      })),
+    ),
   };
 }
 
