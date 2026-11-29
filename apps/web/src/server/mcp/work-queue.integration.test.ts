@@ -148,6 +148,9 @@ describe("machinery.backgroundWork MCP read", () => {
           key: "synthetic-owned",
           runId,
           cursor: { secret: "synthetic-private-cursor" },
+          // The active row precedes actionable samples in either window state.
+          claimToken: crypto.randomUUID(),
+          claimDeadline: new Date("2099-01-01T00:00:00Z"),
         },
         {
           name: "purchase.discovery",
@@ -338,6 +341,7 @@ describe("machinery.backgroundWork MCP read", () => {
   });
 
   it("hides private scopes and orphan asks, selects a visible mixed requester, and reports closed-window waits", async () => {
+    const observedAt = new Date("2026-11-28T20:00:00Z");
     const party = await insertFieldsFixture(ctx.db, "ledgerParty", {
       name: "Synthetic unresolved private owner",
       kind: "member",
@@ -412,13 +416,19 @@ describe("machinery.backgroundWork MCP read", () => {
         {
           name: "purchase.discovery",
           key: "synthetic-active",
+          availableAt: observedAt,
           claimToken: crypto.randomUUID(),
           claimDeadline: new Date("2026-11-28T20:05:00Z"),
         },
-        { name: "purchase.discovery", key: "synthetic-window-wait" },
+        {
+          name: "purchase.discovery",
+          key: "synthetic-window-wait",
+          availableAt: observedAt,
+        },
         {
           name: "purchase.discovery",
           key: "synthetic-dependency-wait",
+          availableAt: observedAt,
           waitCause: "in_flight",
         },
       ]);
@@ -429,7 +439,7 @@ describe("machinery.backgroundWork MCP read", () => {
       ctx.db,
       ctx.actor,
       {},
-      new Date("2026-11-28T20:00:00Z"),
+      observedAt,
     );
     expect(snapshot.schedule.current).toBeNull();
     expect(snapshot.schedule.next.start).toBe("2026-11-29T03:00:00.000Z");
@@ -453,12 +463,7 @@ describe("machinery.backgroundWork MCP read", () => {
         await repositoryQueries(tx).execute(
           sql`SET LOCAL TIME ZONE 'Pacific/Honolulu'`,
         );
-        return readBackgroundWork(
-          tx,
-          ctx.actor,
-          {},
-          new Date("2026-11-28T20:00:00Z"),
-        );
+        return readBackgroundWork(tx, ctx.actor, {}, observedAt);
       },
     );
     expect(timezoneRead).toEqual(snapshot);

@@ -4,6 +4,8 @@
  * never asks about or overwrites a person's value, and never reapplies a
  * value a person ruled out.
  */
+import { readFile } from "node:fs/promises";
+
 import {
   parseEntityId,
   parseShortcodeFor,
@@ -11,7 +13,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import { FIELDS_SCOPE } from "@cubby/schemas/kernel/capability";
 import { fromAny, fromPartial } from "@total-typescript/shoehorn";
-import { and, asc, eq, getTableName, inArray } from "drizzle-orm";
+import { and, asc, eq, getTableName, inArray, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { seedFieldSuggestion } from "tooling/shared-suggestion-fixtures";
 import { withTestDb } from "tooling/test-setup";
@@ -21,7 +23,7 @@ import { z } from "zod";
 import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
 import { setCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers";
-import { decision, scopeDirty } from "~/server/db/kernel-schema";
+import { decision, factKey, scopeDirty } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { product, productCategory, project, vendor } from "~/server/db/schema";
 import { kernelCtx } from "~/server/domains/run/service/suggestion-sweep.fixtures";
@@ -120,6 +122,154 @@ describe("fields scope", () => {
         .from(project)
         .where(eq(project.id, id))
     )[0]!;
+
+  it("keeps a conflicting automatic brand visible and publishes unrelated fields", async () => {
+    const brand = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic collision brand",
+    });
+    const first = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic duplicate tool",
+      brandId: brand.id,
+    });
+    const second = await insertFieldsFixture(ctx.db, "product", {
+      name: first.name,
+    });
+    // Existing rows have no membership for a newly declared read index.
+    await getDb(ctx.db)
+      .delete(factKey)
+      .where(
+        and(
+          eq(factKey.factKind, "index:Product"),
+          eq(factKey.factId, first.id),
+        ),
+      );
+    const migration = await readFile(
+      new URL(
+        "../../../../drizzle/20261129031331_field_identity_peers/migration.sql",
+        import.meta.url,
+      ),
+      "utf8",
+    );
+    await getDb(ctx.db).transaction(async (tx) => {
+      for (const statement of migration.split("--> statement-breakpoint"))
+        await tx.execute(sql.raw(statement));
+    });
+    const [category] = await getDb(ctx.db)
+      .select()
+      .from(productCategory)
+      .limit(1);
+    expect(category).toBeDefined();
+    const pick = (value: string): FieldAnswer => ({
+      proposal: { value, label: null, confidence: 0.99, runnerUp: null },
+      outcome: "pick",
+    });
+    let brandAnswers = 0;
+    const { kernel } = kernelAnswering({
+      brandId: (input) => {
+        if (input.recordId === second.id) brandAnswers++;
+        return pick(brand.id);
+      },
+      categoryId: pick(category!.id),
+    });
+    const scope = { kind: FIELDS_SCOPE, key: `product:${second.id}` };
+    await kernel.reconcileNow(ctx.db, [scope]);
+    const [prepared] = await computeBatch(
+      repositoryQueries(ctx.db),
+      kernel.registry,
+      kernel.registry.reconcilers.get(FIELDS_SCOPE)!,
+      [scope],
+      { db: ctx.db, locked: false, hideBaseline: false },
+    );
+    for (const missing of prepared!.missing)
+      await kernel.withAsk(ctx.db, missing.kind, missing.envelope.input, {
+        scopes: [scope],
+      });
+    await getDb(ctx.db)
+      .update(scopeDirty)
+      .set({ conflicts: 3 })
+      .where(eq(scopeDirty.scopeKey, scope.key));
+    await kernel.run(ctx.db, RUN);
+    const [saved] = await getDb(ctx.db)
+      .select()
+      .from(product)
+      .where(eq(product.id, second.id));
+    expect(saved).toMatchObject({ brandId: null, categoryId: category!.id });
+    const report = await kernel.machinery(ctx.db, ctx.actor, {
+      entity: "product",
+      id: second.id,
+    });
+    expect(JSON.stringify(report)).toContain("another Product");
+    const pending = await getDb(ctx.db)
+      .select()
+      .from(scopeDirty)
+      .where(eq(scopeDirty.scopeKey, scope.key));
+    expect(pending.every((row) => row.attempts === 0)).toBe(true);
+
+    // A peer identity edit releases the existing Answer without another model call.
+    await executeEntity(kernelCtx(ctx), {
+      action: "update",
+      entity: "product",
+      id: first.shortcode,
+      data: { name: "Synthetic renamed duplicate tool" },
+    });
+    expect(
+      (
+        await getDb(ctx.db)
+          .select()
+          .from(scopeDirty)
+          .where(eq(scopeDirty.scopeKey, scope.key))
+      ).length,
+    ).toBe(1);
+    await kernel.reconcileNow(ctx.db, [scope]);
+    expect(
+      (
+        await getDb(ctx.db)
+          .select()
+          .from(product)
+          .where(eq(product.id, second.id))
+      )[0]?.brandId,
+    ).toBe(brand.id);
+    expect(brandAnswers).toBe(1);
+
+    const siblings = await Promise.all(
+      [0, 1].map(() =>
+        insertFieldsFixture(ctx.db, "product", {
+          name: "Synthetic simultaneous brand fill",
+        }),
+      ),
+    );
+    const siblingScopes = siblings.map((row) => ({
+      kind: FIELDS_SCOPE,
+      key: `product:${row.id}`,
+    }));
+    await kernel.reconcileNow(ctx.db, siblingScopes);
+    await kernel.run(ctx.db, RUN);
+    await kernel.reconcileNow(ctx.db, siblingScopes);
+    const together = await getDb(ctx.db)
+      .select()
+      .from(product)
+      .where(
+        inArray(
+          product.id,
+          siblings.map((row) => row.id),
+        ),
+      );
+    expect(together.filter((row) => row.brandId === brand.id)).toHaveLength(1);
+    expect(together.every((row) => row.categoryId === category!.id)).toBe(true);
+    expect(
+      (
+        await getDb(ctx.db)
+          .select()
+          .from(scopeDirty)
+          .where(
+            inArray(
+              scopeDirty.scopeKey,
+              siblingScopes.map((row) => row.key),
+            ),
+          )
+      ).every((row) => row.attempts === 0),
+    ).toBe(true);
+  });
 
   it("keeps precedent authority, corrected priority and stable ordering with tracked rows", async () => {
     const sources: {

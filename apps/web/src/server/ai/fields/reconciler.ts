@@ -37,6 +37,7 @@ import { uuidArrayParam } from "~/server/db/helpers/query";
 import { decision } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { auditLog } from "~/server/db/retained-tables";
+import { product } from "~/server/db/schema";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
 import { queryEmbeddingAsk } from "~/server/generic/embedding/module";
 import {
@@ -96,7 +97,33 @@ type FieldsInput = {
   /** Fill fields whose value another record decides; research never overrides them. */
   inherited: ReadonlySet<string>;
   preparations?: ReadonlyMap<string, PreparedFieldQuestions>;
+  productIdentityPeers: readonly {
+    id: string;
+    shortcode: string;
+    brandId: string | null;
+  }[];
 };
+
+// Product_name_brandId_key compares exact names and excludes deleted Products.
+// Peer changes must wake a blocked inference without retrying its paid Answer.
+const productIdentityNames = defineReadIndex(product, {
+  name: "product.fieldIdentityName",
+  values: (row) => (row.deletedAt ? [] : [row.name]),
+  where: (names) =>
+    sql`${product.deletedAt} IS NULL AND ${product.name} = ANY(${textArrayParam(names)})`,
+});
+
+function fieldIdentityConflict(
+  input: FieldsInput,
+  field: FieldPlan,
+  value: FieldValue,
+) {
+  if (input.entity !== "product" || field.key !== "brandId" || value === null)
+    return undefined;
+  return input.productIdentityPeers.find(
+    (peer) => peer.id !== input.id && peer.brandId === value,
+  );
+}
 
 // Catalog membership, reference labels and inherited contexts used by field preparation.
 const fieldSourceTables = [...new Set(Object.values(SHORTCODE_TABLE))];
@@ -502,6 +529,44 @@ async function load(
       const live: Row[] = rows.flatMap((row) =>
         row && !(plan.hasDeletedAt && row.deletedAt) ? [row] : [],
       );
+      const identityItems = items.flatMap((item, index) => {
+        const row = rows[index];
+        const assignment = assignments.get(`product:${item.id}:brandId`);
+        return entity === "product" &&
+          row &&
+          live.includes(row) &&
+          (!assignment || assignment === "release")
+          ? [{ ...item, name: String(row.name) }]
+          : [];
+      });
+      // Capture each keyed revision before one shared, narrow peer read.
+      await Promise.all(
+        identityItems.map((item) =>
+          reads
+            .for(item.key)
+            .prepare(
+              [{ index: productIdentityNames, values: [item.name] }],
+              async () => {},
+            ),
+        ),
+      );
+      const identityPeers = identityItems.length
+        ? await group.prepare([], (db) =>
+            repositoryQueries(db)
+              .select({
+                id: product.id,
+                shortcode: product.shortcode,
+                name: product.name,
+                brandId: product.brandId,
+              })
+              .from(product)
+              .where(
+                productIdentityNames.where([
+                  ...new Set(identityItems.map((item) => item.name)),
+                ]),
+              ),
+          )
+        : [];
       const [precedentsByField, inheritedByRecord] = await Promise.all([
         loadFieldPrecedents(
           reads,
@@ -540,6 +605,9 @@ async function load(
               field,
               bySubject.get(item.id) ?? [],
             ]),
+          ),
+          productIdentityPeers: identityPeers.filter(
+            (peer) => peer.name === row?.name,
           ),
         });
       }
@@ -695,6 +763,7 @@ export function fieldsReconciler(
         (moneyHistoryTables.has(table) ? source.history : source.table)(
           table,
           Object.keys(getTableColumns(table)) as never[],
+          table === product ? [productIdentityNames] : [],
         ),
       ),
       source.table(auditLog, ["changes"]),
@@ -825,6 +894,13 @@ export function fieldsReconciler(
           proposal,
         });
         if (verdict.kind === "write" && target) {
+          const collision = fieldIdentityConflict(input, field, verdict.value);
+          if (collision) {
+            c.gap.unsupported(
+              `Assigning this brand would duplicate another Product (${collision.shortcode}). Review the Products before assigning it.`,
+            );
+            continue;
+          }
           c.patch(target, input.id, { [field.key]: verdict.value });
           changedFields.add(field.key);
         } else if (
