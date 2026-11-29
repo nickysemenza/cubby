@@ -245,7 +245,7 @@ export function normalizeImageDescriptionResult(
   raw: unknown,
   sourceShortcode: string,
 ): ImageDescriptionResult {
-  const parsed = imageDescriptionResult.parse(raw);
+  const parsed = IMAGE_DESCRIPTION_FEATURE.schema.parse(raw);
   const evidence = parsed.nutritionFacts?.inferenceEvidence ?? null;
   const quoted =
     evidence &&
