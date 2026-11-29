@@ -36,10 +36,9 @@ export function WorkInputStatus({ meta }: { meta: WorkInputMeta | undefined }) {
       key: source.source,
       label: source.label,
       extent:
-        source.message ??
-        (source.count === null
-          ? "extent unknown"
-          : countLabel(source.count, "record")),
+        source.count === null
+          ? source.message
+          : countLabel(source.count, "record"),
     })),
     ...(diagnostics.length
       ? [

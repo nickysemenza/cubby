@@ -369,7 +369,7 @@ export const workQueueOutSchema = z.object({
           source: z.string().min(1),
           label: z.string().min(1),
           count: count.nullable(),
-          message: z.string().optional(),
+          message: z.string().min(1),
         }),
       )
       .optional(),

@@ -35,6 +35,7 @@ import { ilikeContains, notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
 import { resolvePublicEntityDisplayImageLists } from "~/server/entity-kernel/repo/entity-display-image";
 import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";
+import { readSnapshotState } from "~/server/generic/derived/repo/snapshot-state";
 import {
   compileDeclaredFilters,
   type DeclaredFilterSet,
@@ -631,6 +632,15 @@ async function queryWorkQueue(
           .find((source) => source.reasons.some((reason) => reason.key === key))
           ?.actions?.filter((action) => action.scope === "group") ?? [])
       : [];
+  // Missing-input candidates lack a publication of the derived-data pass:
+  // quality checks or Problem facts. Name the pass's state as the reason.
+  let unpublished: Promise<string> | undefined;
+  const unpublishedInputs = () =>
+    (unpublished ??= readSnapshotState(db).then((state) =>
+      state.error
+        ? `Their derived inputs are unpublished; the derived-data pass failed: ${state.error}`
+        : `Their derived inputs are not published yet; the derived-data pass publishes them${state.finishedAt ? ` (its last full pass finished ${state.finishedAt})` : " (it has not finished a full pass)"}.`,
+    ));
   return workQueueOutSchema.parse({
     items,
     meta: {
@@ -639,12 +649,14 @@ async function queryWorkQueue(
       incompleteProjectIds: await composition.incompleteProjectIds?.(),
       incompleteDiagnosticSources:
         await composition.incompleteDiagnosticSources?.(),
-      incompleteSources: row.incompleteSources.map((input) => ({
-        source: input.source,
-        count: input.count,
-        ...(input.message ? { message: input.message } : {}),
-        label: sourceById.get(input.source)?.inputLabel ?? input.source,
-      })),
+      incompleteSources: await Promise.all(
+        row.incompleteSources.map(async (input) => ({
+          source: input.source,
+          count: input.count,
+          message: input.message ?? (await unpublishedInputs()),
+          label: sourceById.get(input.source)?.inputLabel ?? input.source,
+        })),
+      ),
       totalCount: row.total,
       ...(row.summary ? { summary: row.summary } : {}),
       viewCounts: row.viewCounts,
