@@ -40,7 +40,7 @@ import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { enterWriteTransaction } from "~/server/kernel/gate";
 
-import { redistributeReplacementAttributions } from "./aggregate-replacement";
+import { redistributeBoundReplacementAttributions } from "./aggregate-replacement";
 import { findVendorOrderOwner, vendorOrderOwners } from "./order-identity";
 import { prepareAcceptedSourceOrderReconciliation } from "./reconciliation-accepted";
 import { reviewPreparedNewProducts } from "./reconciliation-new-product";
@@ -261,8 +261,8 @@ async function reviewResolution(
     ? state.expenses.reduce((sum, row) => sum + cents(row.cost ?? 0), 0)
     : null;
   let afterCents = beforeCents;
-  let attributions: Awaited<
-    ReturnType<typeof redistributeReplacementAttributions>
+  let attributions: NonNullable<
+    ReturnType<typeof redistributeBoundReplacementAttributions>
   > = [];
   const originalAllocations = await loadExpenseAllocations(tx, {
     expenseIds: state.expenses.map((row) => row.id),
@@ -414,6 +414,10 @@ async function reviewResolution(
         "PURCHASE_IMPORT_REVIEW_INVALID",
         "Changed total requires explicit reviewed beneficiary and funder cent targets.",
       );
+    const targets: Pick<
+      ExpenseAllocationRow,
+      "role" | "ledgerPartyId" | "allocationKey" | "cents"
+    >[] = [];
     if (resolution.attributionTargets) {
       const keys = resolution.attributionTargets.map(
         (row) => `${row.role}:${row.partyId ?? "~unattributed"}`,
@@ -433,7 +437,6 @@ async function reviewResolution(
             "PURCHASE_IMPORT_REVIEW_INVALID",
             "Reviewed attribution cent targets must conserve the proposed total for both roles.",
           );
-      const targets = [];
       for (const target of resolution.attributionTargets) {
         const id = target.partyId
           ? await resolveOrThrow(tx, "ledgerParty", target.partyId)
@@ -472,19 +475,29 @@ async function reviewResolution(
             "Same-total replacements must preserve each party's beneficiary and funder cents.",
           );
       }
-      attributions = await redistributeReplacementAttributions(
-        targets,
-        candidate.lines,
+    }
+    const bound = redistributeBoundReplacementAttributions({
+      expenses: selected,
+      allocations: originalAllocations.filter((row) =>
+        selectedInternal.has(row.expenseId),
+      ),
+      lines: candidate.lines.map((line, lineIndex) => ({
+        ...line,
+        expenseId:
+          bindings.find((row) => row.lineIndex === lineIndex)?.expenseId ??
+          null,
+      })),
+      targets:
+        resolution.attributionTargets && selectedTotal !== proposedTotal
+          ? targets
+          : undefined,
+    });
+    if (!bound)
+      throw createAppError(
+        "PURCHASE_IMPORT_REVIEW_INVALID",
+        "Bind each replacement line to the original Expense it replaces with that Expense's exact cost; lines shared across differently attributed Expenses have no unambiguous beneficiary and funder.",
       );
-    } else
-      attributions = await redistributeReplacementAttributions(
-        partyCentTargets(
-          originalAllocations.filter((row) =>
-            selectedInternal.has(row.expenseId),
-          ),
-        ),
-        candidate.lines,
-      );
+    attributions = bound;
     afterCents =
       beforeCents === null ? null : beforeCents - selectedTotal + proposedTotal;
   }
