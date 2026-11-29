@@ -54,12 +54,12 @@ import type { Database } from "~/server/db";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import { actualExpense } from "~/server/db/computed/expense-aggregate-sql";
 import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   buildSearchConditions,
   formatSearchTerm,
-  getDb,
-  notDeleted,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/query";
 import {
   entityLink,
   expense,

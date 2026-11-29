@@ -4,7 +4,7 @@ import { eq, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { emailClassificationObservation } from "~/server/db/schema";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { publishEmailLinkDecision } from "~/server/domains/email/repo/email-link-write";
 import { emailReviewsRead } from "~/server/domains/email/repo/email-decision-sql";
 import { appendEmailReview } from "~/server/domains/email/repo/email-review-write";

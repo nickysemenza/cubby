@@ -27,13 +27,10 @@ import {
 import type { CategoryStockTracking } from "~/server/db/computed/product-category-sql";
 import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/db/generated/declared-edges.gen";
 import { DECLARED_EDGE_MERGE_POLICIES } from "~/server/db/generated/declared-edges.gen";
-import {
-  buildPartialUpdateValues,
-  notDeleted,
-  unwrapDb,
-  withTransaction,
-} from "~/server/db/helpers";
+import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
+import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { productCategory } from "~/server/db/schema";
 import { spendingCategory } from "~/server/db/schema";
 import { effectiveExpenseSpendingCategorySql } from "~/server/domains/expense/repo/expense-category-resolution";

@@ -11,7 +11,7 @@ import { expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import {
   aiAnalysis,
   entityAttachment,

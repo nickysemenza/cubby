@@ -6,7 +6,7 @@ import { withTestDb } from "tooling/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { ingredient } from "~/server/db/schema";
 import { findOrCreateIngredient } from "~/server/domains/ingredient/repo/crud";

@@ -19,7 +19,7 @@ import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
-import { getDb, withTransaction } from "~/server/db/helpers";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { entityLink, entityIdentity, product } from "~/server/db/schema";
 import {
   readProjectById,

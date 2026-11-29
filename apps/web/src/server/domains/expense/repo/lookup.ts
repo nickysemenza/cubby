@@ -10,9 +10,11 @@ import { QueryBuilder } from "drizzle-orm/pg-core";
 
 import { expenseRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.expense.gen";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { getDb, notDeleted, relations, unwrapDb } from "~/server/db/helpers";
+import { getDb, unwrapDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { quotedTable, related } from "~/server/db/helpers/related";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { relations } from "~/server/db/helpers/relations";
 import {
   expense,
   project,

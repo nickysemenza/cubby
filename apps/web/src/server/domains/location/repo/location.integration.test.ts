@@ -11,7 +11,7 @@ import {
 import { describe, expect, it } from "vitest";
 
 import { fieldSuggestSpecFor } from "~/server/ai/field-suggest/registry";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { location, product } from "~/server/db/schema";
 import {

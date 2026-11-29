@@ -8,7 +8,7 @@ import type { Page } from "@playwright/test";
 import { count, eq } from "drizzle-orm";
 import * as schema from "~/server/db/schema";
 import { createUploadedImageRecord } from "~/server/domains/image/repo/image";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { seedVendorDisplayPrerequisite } from "./catalog";
 import {

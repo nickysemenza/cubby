@@ -7,7 +7,8 @@ import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
-import { getDb, notDeleted, withTransaction } from "~/server/db/helpers";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   auditLog,
   entityExternalId,

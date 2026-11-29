@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { inventoryEntry } from "~/server/db/schema";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import {
   createEntityFixture,

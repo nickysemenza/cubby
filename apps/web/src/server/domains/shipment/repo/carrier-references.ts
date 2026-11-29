@@ -3,7 +3,7 @@ import { parseShortcodeFor, type VendorId } from "@cubby/schemas/identifiers";
 import { and, eq, inArray, sql } from "drizzle-orm";
 
 import type { DrizzleTransaction } from "~/server/db";
-import { notDeleted } from "~/server/db/helpers";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
 import {
   repositoryQueries,

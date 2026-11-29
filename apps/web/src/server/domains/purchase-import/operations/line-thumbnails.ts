@@ -3,12 +3,8 @@ import { createLogger } from "@cubby/worker-tracing";
 import { and, eq, isNotNull } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import {
-  getDb,
-  notDeleted,
-  unwrapDb,
-  withTransaction,
-} from "~/server/db/helpers";
+import { getDb, unwrapDb, withTransaction } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { entityAttachment, expense, image } from "~/server/db/schema";
 import { importImageFromUrl } from "~/server/domains/image/repo/image-storage";
 import { lockExternalIdentifierParents } from "~/server/generic/entity-links/repo/entity-external-ids";

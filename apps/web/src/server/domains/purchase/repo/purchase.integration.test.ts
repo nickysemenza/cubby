@@ -19,7 +19,8 @@ import { z } from "zod";
 import { purchaseRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.purchase.gen";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import type { Database } from "~/server/db";
-import { getDb, insertAndReturn, withTransaction } from "~/server/db/helpers";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
+import { insertAndReturn } from "~/server/db/helpers/crud";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import {
   auditLog,

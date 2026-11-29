@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { mock } from "~/lib/test/mock-schema";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
-import { withTransactionDatabase } from "~/server/db/helpers";
+import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { createTask } from "~/server/domains/task/repo/crud";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import {

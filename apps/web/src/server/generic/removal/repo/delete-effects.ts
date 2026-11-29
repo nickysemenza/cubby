@@ -10,7 +10,7 @@ import {
   INCOMING_EDGES,
   type IncomingEdge,
 } from "~/server/db/entity-incoming-edges";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { countByTarget } from "~/server/entity-kernel/repo/impact";
 import { resolveAllOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { householdWrite } from "~/server/kernel/gate";

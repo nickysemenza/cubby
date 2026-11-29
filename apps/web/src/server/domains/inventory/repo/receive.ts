@@ -5,7 +5,8 @@ import type { RawInventoryDetail } from "@cubby/schemas/inventory-raw-read";
 import { and, eq } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
-import { getDb, notDeleted } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { expense, inventoryEntry, product } from "~/server/db/schema";
 import { resolveArrivedFindingsForPurchase } from "~/server/domains/purchase-import/repo/findings";
 import { createAppError } from "~/server/errors/app-error";

@@ -10,8 +10,9 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { unwrapDb, uuidArrayParam } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { dataExceptionRecord } from "~/server/db/retained-tables";
 import { liveQualityRow } from "~/server/generic/data-quality/repo/registry";
 import type { ScoredTable } from "~/server/generic/data-quality/repo/registry";

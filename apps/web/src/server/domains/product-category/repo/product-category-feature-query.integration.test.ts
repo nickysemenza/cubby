@@ -4,7 +4,7 @@ import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { categorySummarySql } from "~/server/db/computed/product-category-sql";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
   categoryFeatureInSql,

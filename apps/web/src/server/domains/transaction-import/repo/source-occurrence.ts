@@ -11,7 +11,7 @@ import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { isEqual } from "es-toolkit";
 
 import type { DrizzleTransaction } from "~/server/db";
-import { databaseForTransaction, unwrapDb } from "~/server/db/helpers";
+import { databaseForTransaction, unwrapDb } from "~/server/db/helpers/core";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
   sourceOccurrence,

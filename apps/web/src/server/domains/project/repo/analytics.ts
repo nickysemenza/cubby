@@ -4,7 +4,13 @@ import { uniq } from "es-toolkit";
 
 import type { Database } from "~/server/db";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
-import { getDb, notDeleted, uuidArrayParam } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import {
+  notDeleted,
+  actualExpenseSql,
+  plannedExpenseSql,
+} from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 /**
  * Project analytics: batched cost/progress rollups and dependency-edge reads.
  *
@@ -13,10 +19,6 @@ import { getDb, notDeleted, uuidArrayParam } from "~/server/db/helpers";
  * Dependencies batch the requested project ids. Neither reader queries once
  * per project.
  */
-import {
-  actualExpenseSql,
-  plannedExpenseSql,
-} from "~/server/db/helpers/predicates";
 import { task } from "~/server/db/schema";
 import {
   expenseDerivedReadSql,

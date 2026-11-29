@@ -2,7 +2,9 @@ import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { eq, getTableColumns, sql, Subquery } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { notDeleted, unwrapDb, uuidArrayParam } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { email, orderMail } from "~/server/db/schema";
 import { emailLinkedSql } from "~/server/domains/email/repo/email-sql";
 import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";

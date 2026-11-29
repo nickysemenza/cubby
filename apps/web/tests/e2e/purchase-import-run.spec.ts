@@ -15,7 +15,7 @@ import {
   workerdDiagnostic,
 } from "~/server/domains/purchase-import/repo/purchase-agent-workerd.fixtures";
 import { operationCall } from "./support/operation";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 
 import {
   call,

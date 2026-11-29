@@ -59,7 +59,7 @@ export const renderStorageColumn = (
   if (field.specialized === "amount-columns") {
     // One `{ value, unit }` model field stored as `<column>Value` +
     // `<column>Unit` (the shape `amountFromColumns`/`amountToColumns` in
-    // `server/db/helpers` convert). The pair is atomic: both set or
+    // `server/db/helpers/transform.ts` convert). The pair is atomic: both set or
     // both null, and a live unit is never blank.
     const valueColumn = JSON.stringify(`${field.column}Value`);
     const unitColumn = JSON.stringify(`${field.column}Unit`);

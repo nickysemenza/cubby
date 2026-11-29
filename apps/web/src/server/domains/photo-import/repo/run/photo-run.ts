@@ -38,7 +38,8 @@ import type {
   PhotoImportFinalizeOutput,
 } from "~/contracts/photo-import.contract";
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
-import { getDb, notDeleted, withTransaction } from "~/server/db/helpers";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   image,
   ledgerParty,

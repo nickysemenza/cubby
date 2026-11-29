@@ -30,12 +30,12 @@ import {
 import { fieldsPlanOf } from "~/server/ai/fields/repo/plan";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import {
-  buildPartialUpdateValues,
   databaseForTransaction,
-  notDeleted,
   withTransaction,
   withTransactionOn,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { createAppError } from "~/server/errors/app-error";
 import {
   computeChanges,

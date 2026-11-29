@@ -6,7 +6,7 @@ import {
   productCreateWithInventoryOut,
 } from "@cubby/schemas/product-capture";
 
-import { withTransactionDatabase } from "~/server/db/helpers";
+import { withTransactionDatabase } from "~/server/db/helpers/core";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { executeEntityAs } from "~/server/entity-kernel/execute";
 

@@ -4,7 +4,9 @@ import { foodSummary } from "@cubby/usda";
 import { and, getTableColumns, sql } from "drizzle-orm";
 
 import { categorySummarySql } from "~/server/db/computed/product-category-sql";
-import { notDeleted, unwrapDb, uuidArrayParam } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { product } from "~/server/db/schema";
 import { loadPrimaryGtins } from "~/server/domains/product/repo/gtin";
 import { foodLookupParamFromProduct } from "~/server/domains/product/repo/helpers";

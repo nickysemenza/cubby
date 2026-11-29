@@ -4,7 +4,7 @@ import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { getDb, withTransaction } from "~/server/db/helpers";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { photoRunImage } from "~/server/db/schema";
 import { startPhotoInventoryRun } from "~/server/domains/photo-import/repo/run/photo-run";
 import { mergePhotoRunImages } from "~/server/domains/run/repo/run-target-merge";

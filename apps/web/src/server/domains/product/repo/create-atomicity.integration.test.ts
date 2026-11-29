@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { product } from "~/server/db/schema";
 import { createProductWithFood } from "~/server/domains/product/repo/write/product-writes";
 import { AppError } from "~/server/errors/app-error";

@@ -17,7 +17,7 @@ import { z } from "zod";
 import type { Pool } from "pg";
 import { drizzleSchema as schema } from "~/server/db/drizzle-schema";
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { createSystemUserFixture } from "~/server/testing/repo.fixtures";
 import { upsertCookbook } from "~/server/domains/cookbook/repo/cookbook";
 import { createRecipe } from "~/server/domains/recipe/repo/crud";

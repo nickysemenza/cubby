@@ -2,7 +2,7 @@ import { parseEntityId } from "@cubby/schemas/identifiers";
 import type { ExtractedPurchaseLine } from "@cubby/schemas/purchase-import";
 import { and, eq, isNull, sql } from "drizzle-orm";
 
-import { notDeleted } from "~/server/db/helpers";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { requested } from "~/server/db/helpers/requested";
 import { expense } from "~/server/db/schema";
 import { effectiveExpenseTradeSql } from "~/server/domains/expense/repo/expense-inheritance";

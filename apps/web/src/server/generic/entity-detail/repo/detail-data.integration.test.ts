@@ -10,7 +10,7 @@ import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb, TEST_USER_ID } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
-import { unwrapDb } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
 import { auditLog, expense } from "~/server/db/schema";
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { createMealWithEntityId } from "~/server/domains/meal/repo/crud";

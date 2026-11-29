@@ -19,7 +19,7 @@ import { z } from "zod";
 import type { DatabaseChanges } from "~/lib/doorbell";
 import { IMAGE_DESCRIPTION_FEATURE } from "~/server/ai/policy/features";
 import { setCfEnv } from "~/server/cf-env";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import {
   appSettings,
   aiAnalysis,

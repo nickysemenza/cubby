@@ -60,12 +60,12 @@ import {
   getDb,
   isTransaction,
   unwrapDb,
-  notDeleted,
   withTransaction,
   withTransactionOn,
   withTransactionDatabase,
   databaseForTransaction,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { requestedRows } from "~/server/db/helpers/requested";

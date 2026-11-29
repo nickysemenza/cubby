@@ -20,13 +20,13 @@ import {
 import type { RawProductOutput } from "@cubby/schemas/product-raw-read";
 
 import type { CategoryStockTracking } from "~/server/db/computed/product-category-sql";
+import { isNotDeleted } from "~/server/db/helpers/query";
 import {
-  isNotDeleted,
   type MappableImageRecord,
   mapImages,
   mapRelation,
   parseInventoryAmount,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/transform";
 import type {
   ingredient,
   location,

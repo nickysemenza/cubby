@@ -15,7 +15,7 @@ import {
   attachExistingImageToEntity,
   createUploadedImageRecord,
 } from "~/server/domains/image/repo/image";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { insertEntityFixtures } from "~/server/testing/repo.fixtures";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";

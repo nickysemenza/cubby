@@ -57,16 +57,17 @@ import {
 } from "~/server/db/generated/declared-edges.gen";
 import {
   getDb,
-  lockAndValidateForDelete,
   databaseForTransaction,
   isTransaction,
-  notDeleted,
-  shortcodeSetCondition,
-  sqlEnumConstant,
   withTransaction,
   withTransactionOn,
   withHouseholdWrite,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import {
+  lockAndValidateForDelete,
+  shortcodeSetCondition,
+} from "~/server/db/helpers/query";
 import { outer, related } from "~/server/db/helpers/related";
 import {
   expense,
@@ -76,6 +77,7 @@ import {
   purchase,
   vendor,
 } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { reapUnreferencedImages } from "~/server/domains/image/repo/image";
 import { displayableImageSql } from "~/server/domains/image/repo/image-displayability";
 import { repointVendorIdentifierSources } from "~/server/domains/product/repo/product-identifier-source";

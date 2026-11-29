@@ -34,9 +34,9 @@ import type { Database } from "~/server/db";
 import {
   databaseForTransaction,
   getDb,
-  notDeleted,
   withTransaction,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
 import {
   purchase as purchaseTable,

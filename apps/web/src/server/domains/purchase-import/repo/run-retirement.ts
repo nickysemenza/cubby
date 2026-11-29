@@ -15,7 +15,7 @@ import {
   databaseForTransaction,
   getDb,
   withTransaction,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/core";
 import { quotedTable } from "~/server/db/helpers/related";
 import { email, run as runTable, runFinding } from "~/server/db/schema";
 import { recordChange } from "~/server/generic/changes/repo/change";

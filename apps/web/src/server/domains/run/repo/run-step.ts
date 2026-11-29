@@ -26,10 +26,10 @@ import type { z } from "zod";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import {
   getDb,
-  notDeleted,
   unwrapDb,
   withTransactionDatabase,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { run, runStep } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { RUN_EXECUTE_PASS } from "~/server/domains/run/repo/run-execution";

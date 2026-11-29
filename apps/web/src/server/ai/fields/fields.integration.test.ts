@@ -22,7 +22,7 @@ import { z } from "zod";
 
 import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
 import { setCfEnv } from "~/server/cf-env";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { decision, factKey, scopeDirty } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { product, productCategory, project, vendor } from "~/server/db/schema";

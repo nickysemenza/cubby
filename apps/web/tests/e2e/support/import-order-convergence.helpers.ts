@@ -19,7 +19,8 @@ import {
 import type { Page } from "@playwright/test";
 import { and, eq } from "drizzle-orm";
 import * as schema from "~/server/db/schema";
-import { getDb, notDeleted } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { runFinding } from "~/server/testing/run-finding.fixtures";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import type { createEvidenceHarnessContext } from "../fixtures/core";

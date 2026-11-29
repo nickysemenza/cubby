@@ -14,7 +14,8 @@ import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
-import { unwrapDb, uuidArrayParam } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
   mailAutomaticDecisionBranches,
   mailDecisionPresentation,

@@ -40,7 +40,7 @@ export const purchaseRecords = writes(
         systemActor(),
       )),
     merge: async (db, { keepId, loserIds, actor }) => {
-      const { withTransaction } = await import("~/server/db/helpers");
+      const { withTransaction } = await import("~/server/db/helpers/core");
       const { foldChargeContents } =
         await import("~/server/domains/purchase/repo/purchase");
       await withTransaction(db, async (tx) => {

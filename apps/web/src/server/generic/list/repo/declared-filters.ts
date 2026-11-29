@@ -16,6 +16,7 @@ import { z } from "zod";
 
 import { trimText } from "~/lib/text-whitespace";
 import { nonEmptyTextValuesSql } from "~/server/db/computed/text-whitespace";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   arrayOverlapOrPresence,
   eqAny,
@@ -24,12 +25,11 @@ import {
   formatSearchTerm,
   householdDayRangeConditions,
   matchesStringValues,
-  notDeleted,
   presenceCondition,
   rangeConditions,
   shortcodeSetCondition,
   textArrayMatches,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/query";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
 import {
   type HierarchyEntity,

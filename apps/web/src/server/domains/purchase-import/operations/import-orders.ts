@@ -35,13 +35,13 @@ import { scrubErrorMessage } from "~/lib/error-diagnostics";
 import type { DecisionPort } from "~/server/ai/decision-model";
 import type { Database } from "~/server/db";
 import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import {
   getDb,
-  notDeleted,
   withTransaction,
   databaseForTransaction,
-} from "~/server/db/helpers";
-import { textArrayParam } from "~/server/db/helpers/array-param";
+} from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { recordKey, evidenceBinding } from "~/server/db/kernel-schema";
 import {

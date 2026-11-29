@@ -6,7 +6,7 @@ import type { RunCause, RunPurpose } from "@cubby/schemas/run-fields";
 import type { RunWorkItems } from "@cubby/schemas/run-work-progress";
 import { asc, eq, isNotNull, isNull } from "drizzle-orm";
 
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { email as emailTable } from "~/server/db/retained-tables";
 import { drizzleSchema as schema } from "~/server/db/drizzle-schema";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";

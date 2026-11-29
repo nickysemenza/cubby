@@ -18,7 +18,7 @@ import { productRepositoryReadSchema } from "~/entity/generated/entity-schema-bi
 import { sourceTransactionRecordRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.sourceTransactionRecord.gen";
 import { formatCurrency } from "~/lib/number-format";
 import type { Database } from "~/server/db";
-import { unwrapDb } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
 import { emailScaffold } from "~/server/domains/email/repo/email";
 import { productScaffold } from "~/server/domains/product/repo/crud";

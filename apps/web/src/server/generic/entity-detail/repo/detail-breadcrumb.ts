@@ -13,7 +13,7 @@ import {
   readRecordField,
 } from "~/entity/entity-references";
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { location } from "~/server/db/schema";
 import { loadLocationAncestorsWithIds } from "~/server/domains/location/repo/tree";
 

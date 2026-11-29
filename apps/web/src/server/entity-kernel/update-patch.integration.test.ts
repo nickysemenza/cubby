@@ -15,7 +15,7 @@ import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { auditLog } from "~/server/db/schema";
 import { createDevice } from "~/server/domains/device/repo/device";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";

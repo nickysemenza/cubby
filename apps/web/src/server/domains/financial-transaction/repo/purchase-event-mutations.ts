@@ -12,12 +12,12 @@ import {
 } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import {
   databaseForTransaction,
   isTransaction,
   unwrapDb,
-} from "~/server/db/helpers";
-import { textArrayParam } from "~/server/db/helpers/array-param";
+} from "~/server/db/helpers/core";
 import { evidenceBinding, recordKey } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import type {

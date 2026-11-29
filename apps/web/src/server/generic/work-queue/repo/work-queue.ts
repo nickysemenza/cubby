@@ -30,8 +30,8 @@ import { and, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
-import { getDb, ilikeContains } from "~/server/db/helpers";
-import { notDeleted } from "~/server/db/helpers/predicates";
+import { getDb } from "~/server/db/helpers/core";
+import { ilikeContains, notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
 import { resolvePublicEntityDisplayImageLists } from "~/server/entity-kernel/repo/entity-display-image";
 import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";

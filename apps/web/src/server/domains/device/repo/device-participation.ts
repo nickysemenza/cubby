@@ -3,7 +3,7 @@
  *
  * Deliberately its own leaf module rather than a re-export from
  * `repo/device.ts`: that file (like every generic entity repo) pulls in
- * `~/server/generic/removal/repo` and the `db/helpers` barrel, both of which
+ * `~/server/generic/removal/repo` and the full `db/helpers/` set, both of which
  * already have a real (pre-existing, otherwise-harmless) cycle back through
  * `repo/image.ts` → `repo/audit-log.ts` → `repo/entity-display-image.ts` →
  * `repo/image-processing.ts`. That cycle is silent everywhere else because
@@ -14,9 +14,8 @@
  * `image-processing-history.ts`/`durable-object.ts` (which sit inside that
  * same cycle) reliably lands that read before `sql.ts` has finished, so the
  * import throws `dataQualitySortResolver is not a function`. This module
- * only imports narrow, leaf-level helpers (never the `db/helpers`
- * barrel, never `removal`, never `repo/device.ts`) specifically to stay out
- * of that cycle.
+ * only imports narrow, leaf-level helpers (never `removal`, never
+ * `repo/device.ts`) specifically to stay out of that cycle.
  */
 import { generateShortcode } from "@cubby/shared";
 import { and, eq } from "drizzle-orm";

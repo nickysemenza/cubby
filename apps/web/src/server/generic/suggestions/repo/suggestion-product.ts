@@ -2,7 +2,7 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { suggestionTable, product } from "~/server/db/schema";
 import { prepareProductIdentityPair } from "~/server/domains/product/repo/match/product-identity-snapshot";
 import { loadProductImageOrderFacts } from "~/server/domains/product/repo/match/product-match";

@@ -18,7 +18,7 @@ import { z } from "zod";
 import { eq, sql } from "drizzle-orm";
 import { image, imageProcessingJob } from "~/server/db/schema";
 import { preferredImageDescriptionPolicy } from "~/server/domains/image-processing/repo/description-policy";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { createUploadedImageRecord } from "~/server/domains/image/repo/image";
 import { saveImageDescriptionAnalysis } from "~/server/domains/image-processing/repo/image-processing";
 import { imageDescriptionInputFingerprint } from "~/server/domains/image-processing/repo/description-policy";

@@ -6,7 +6,8 @@ import { and, eq, sql } from "drizzle-orm";
 
 import { formatAiCost } from "~/lib/number-format";
 import type { Database } from "~/server/db";
-import { getDb, notDeleted } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { cookbook } from "~/server/db/schema";
 
 const RETIRED_FORMAT_NOTE: ReportBlock = {

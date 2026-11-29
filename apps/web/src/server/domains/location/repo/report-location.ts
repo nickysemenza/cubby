@@ -9,7 +9,8 @@ import { formatPricingCountsSummary } from "~/lib/pricing-counts";
 import type { Database } from "~/server/db";
 import { placementCondition } from "~/server/db/computed/inventory-placement";
 import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
-import { getDb, notDeleted } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { inventoryEntry, product } from "~/server/db/schema";
 import {
   inventoryValuationSql,

@@ -2,7 +2,7 @@ import { mailDecisionFamily } from "@cubby/schemas/suggestion";
 import { and, eq, notInArray, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { suggestionTable } from "~/server/db/schema";
 import { resolveMailDecisionHandle } from "~/server/domains/purchase-import/repo/mail-decision-review";
 

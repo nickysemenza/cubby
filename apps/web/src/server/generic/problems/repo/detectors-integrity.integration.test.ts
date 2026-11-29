@@ -19,7 +19,8 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import type { Database } from "~/server/db";
 import { ENTITY_EDGE_SEMANTICS } from "~/server/db/entity-edge-semantics";
 import { INCOMING_EDGES } from "~/server/db/entity-incoming-edges";
-import { getDb, insertAndReturn } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { insertAndReturn } from "~/server/db/helpers/crud";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import {
   email as emailTable,

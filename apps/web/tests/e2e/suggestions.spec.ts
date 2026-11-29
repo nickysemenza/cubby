@@ -13,7 +13,7 @@ import { eq, sql } from "drizzle-orm";
 import { product as productTable } from "~/server/db/schema";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { machinery, reconcileNow, runWork } from "~/server/kernel/api";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import {

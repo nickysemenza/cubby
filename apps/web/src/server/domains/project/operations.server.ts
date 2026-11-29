@@ -14,7 +14,7 @@ import type { z } from "zod";
 
 import { projectContract } from "~/contracts/project.contract";
 import type { Database } from "~/server/db";
-import { withTransactionDatabase } from "~/server/db/helpers";
+import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { createProjectFromTasks } from "~/server/domains/project/repo/create-from-tasks";
 import { projectDashboardSummary } from "~/server/domains/project/repo/dashboard-summary";
 import { getProjectDependencyGraph } from "~/server/domains/project/repo/dependency-graph";

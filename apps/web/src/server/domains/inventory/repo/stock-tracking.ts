@@ -8,10 +8,10 @@ import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import { type CategoryStockTracking } from "~/server/db/computed/product-category-sql";
 import { type Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { sqlEnumConstant } from "~/server/db/helpers/query";
 import { type RepositoryQueryTransaction as DrizzleTransaction } from "~/server/db/repository-access.boundary";
 import { repositoryQueries as unwrapDb } from "~/server/db/repository-access.boundary";
 import { product } from "~/server/db/retained-tables";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { effectiveExpenseSpendingCategorySql } from "~/server/domains/expense/repo/expense-category-resolution";
 
 /**

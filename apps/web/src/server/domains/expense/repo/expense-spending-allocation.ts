@@ -4,7 +4,7 @@ import type { Trade } from "@cubby/schemas/project";
 import type { SQL } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { unwrapDb } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
 import type { ExpenseSpendingCategoryResolutionDraft } from "~/server/domains/expense/repo/expense-category-resolution";
 
 import { expenseDerivedReadSql } from "./expense-derived-read";

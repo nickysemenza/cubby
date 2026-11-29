@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import { householdDaysAgo, householdDaysFromNow } from "~/lib/household-date";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { entityLink } from "~/server/db/schema";
 import { kernelCtx } from "~/server/domains/run/service/suggestion-sweep.fixtures";
 import { readWorkQueue } from "~/server/domains/work/service/work-queue-read";

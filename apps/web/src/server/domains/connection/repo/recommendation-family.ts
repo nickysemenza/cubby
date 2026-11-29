@@ -2,7 +2,8 @@ import { recommendationSuggestionRow } from "@cubby/schemas/suggestion-list";
 import { suggestionReviewFamilies } from "@cubby/schemas/suggestion-review-family";
 import { sql } from "drizzle-orm";
 
-import { getDb, uuidArrayParam } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { connectionCandidateEvidence } from "~/server/db/retained-tables";
 import type { SuggestionFamilyDeclaration } from "~/server/generic/suggestions/repo/suggestion-family-declaration";
 import {

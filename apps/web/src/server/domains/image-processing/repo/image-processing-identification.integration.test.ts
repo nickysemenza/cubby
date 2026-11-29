@@ -15,7 +15,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { identifyMedia } from "~/server/ai/run-feature";
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { aiAnalysis, image, imageProcessingJob } from "~/server/db/schema";
 import { appendExecutionReceipt } from "~/server/domains/image-processing/repo/execution-receipt-write";
 import {

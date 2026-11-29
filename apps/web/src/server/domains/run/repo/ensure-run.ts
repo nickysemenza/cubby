@@ -17,11 +17,8 @@ import {
 import { and, eq, sql } from "drizzle-orm";
 
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
-import {
-  getDb,
-  notDeleted,
-  withTransactionDatabase,
-} from "~/server/db/helpers";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { run as runTable, ledgerParty, user } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { recordChange } from "~/server/generic/changes/repo/change";

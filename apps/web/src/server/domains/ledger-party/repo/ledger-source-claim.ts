@@ -11,7 +11,7 @@ import { and, eq, inArray } from "drizzle-orm";
 import { isEqual } from "es-toolkit";
 
 import type { DrizzleTransaction } from "~/server/db";
-import { notDeleted } from "~/server/db/helpers";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { ledgerSourceClaim } from "~/server/db/schema";
 import { createAppError, createBlockedError } from "~/server/errors/app-error";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";

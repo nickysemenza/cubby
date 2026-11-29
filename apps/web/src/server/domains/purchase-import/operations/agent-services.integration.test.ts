@@ -16,7 +16,7 @@ import {
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { snapshotAiUsagePrice } from "~/server/ai/pricing";
 import { setCfEnv } from "~/server/cf-env";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { run, aiUsage } from "~/server/db/schema";
 
 import { startAgentRunFixture } from "../service/import-run.fixtures";

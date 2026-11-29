@@ -7,8 +7,8 @@ import {
 } from "~/server/ai/fields/repo/field-answer";
 import { fieldReviewPlan } from "~/server/ai/fields/repo/plan";
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers";
 import { textArrayParam } from "~/server/db/helpers/array-param";
+import { getDb } from "~/server/db/helpers/core";
 import { ask, answer, decision } from "~/server/db/kernel-schema";
 import { decideConnection } from "~/server/domains/connection/repo/entity-connections";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";

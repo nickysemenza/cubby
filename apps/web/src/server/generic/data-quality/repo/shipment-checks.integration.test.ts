@@ -8,7 +8,7 @@ import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
-import { unwrapDb, withTransaction } from "~/server/db/helpers";
+import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import {
   dataExceptionRecord,
   purchase,

@@ -10,10 +10,8 @@ import {
 } from "~/entity/generated/entity-schema-bindings.shipment.gen";
 import type { Database } from "~/server/db";
 import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/db/generated/declared-edges.gen";
-import {
-  buildPartialUpdateValues,
-  withTransactionDatabase,
-} from "~/server/db/helpers";
+import { withTransactionDatabase } from "~/server/db/helpers/core";
+import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { shipment } from "~/server/db/schema";
 import { editShipmentReferences } from "~/server/domains/shipment/repo/evidence";
 import { shipmentSearch } from "~/server/domains/shipment/repo/search-read-shipment";

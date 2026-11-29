@@ -19,7 +19,8 @@ import {
   expenseAcquisitionSql,
   actualExpense,
 } from "~/server/db/computed/expense-aggregate-sql";
-import { getDb, notDeleted } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { quotedTable } from "~/server/db/helpers/related";
 import {
   entityAttachment,

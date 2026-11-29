@@ -6,7 +6,8 @@ import { alias } from "drizzle-orm/pg-core";
 
 import { normalizeSearchText } from "~/lib/search-normalization";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { unwrapDb, notDeleted } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { shipment as searchTableshipment } from "~/server/db/schema";
 import { shipment } from "~/server/db/schema";

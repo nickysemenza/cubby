@@ -14,7 +14,7 @@ import { findErrorCause } from "~/lib/error-diagnostics";
 import type { UnparsedError } from "~/lib/error-utils";
 import { roundTo } from "~/lib/round-to";
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { aiUsage, appSettings } from "~/server/db/schema";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
 

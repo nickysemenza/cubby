@@ -34,7 +34,7 @@ import {
   runStructuredFeature,
   type StructuredRunPorts,
 } from "~/server/ai/run-feature";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { answer } from "~/server/db/kernel-schema";
 import { aiUsage, run } from "~/server/db/schema";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";

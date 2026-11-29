@@ -26,7 +26,7 @@ import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
-import { uuidArrayParam } from "~/server/db/helpers";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { suggestionCounts } from "~/server/generic/suggestions/repo/field-gaps";
 import { canonicalJson } from "~/server/lib/canonical-json";
 

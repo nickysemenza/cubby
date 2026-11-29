@@ -33,12 +33,13 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { account } from "~/server/db/auth.schema";
 import {
   databaseForTransaction,
-  notDeleted,
   withTransaction,
   withTransactionDatabase,
   isTransaction,
-} from "~/server/db/helpers";
-import { getDb, runAfterCommit } from "~/server/db/helpers/core";
+  getDb,
+  runAfterCommit,
+} from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   mailboxCursor,
   ledgerParty,

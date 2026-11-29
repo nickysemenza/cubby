@@ -2,7 +2,10 @@ import { emailClassificationObservationInput } from "@cubby/schemas/email-observ
 import { desc, eq, inArray, type SQL } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { databaseForTransaction, isTransaction } from "~/server/db/helpers";
+import {
+  databaseForTransaction,
+  isTransaction,
+} from "~/server/db/helpers/core";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { email, emailClassificationObservation } from "~/server/db/schema";
 

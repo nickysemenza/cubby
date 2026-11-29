@@ -19,7 +19,8 @@ import {
 } from "~/lib/household-date";
 import { effectiveTaskDueDate } from "~/lib/task-dates";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { getDb, householdDaySql } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { householdDaySql } from "~/server/db/helpers/query";
 import { expense, location, planting, task } from "~/server/db/schema";
 import { expenseScaffold } from "~/server/domains/expense/repo/lookup";
 import {

@@ -14,7 +14,7 @@ import { z } from "zod";
 
 import { forEachConcurrently } from "~/lib/concurrency-limiter";
 import type { Database } from "~/server/db";
-import { getDb, withTransactionDatabase } from "~/server/db/helpers";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { suggestionTable } from "~/server/db/schema";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import type { SuggestionPublication } from "~/server/generic/suggestions/repo/suggestion";

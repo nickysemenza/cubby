@@ -16,7 +16,7 @@ import {
   operationWireValueSchema,
 } from "~/lib/operation-result";
 import { roundTo } from "~/lib/round-to";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { run as runTable } from "~/server/db/schema";
 import {
   assertPurchaseAgentAction,

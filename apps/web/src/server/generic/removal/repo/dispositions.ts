@@ -52,10 +52,10 @@ import {
   type IncomingEdge,
 } from "~/server/db/entity-incoming-edges";
 import {
-  notDeleted,
   withTransactionOn,
   databaseForTransaction,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { entityAttachment, photoRunImage } from "~/server/db/schema";
 import { mergePhotoRunImages } from "~/server/domains/run/repo/run-target-merge";
 import { countByTarget, impact } from "~/server/entity-kernel/repo/impact";

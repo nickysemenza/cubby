@@ -18,7 +18,7 @@ import { withWorkerdRuntime } from "tooling/workerd-runtime";
 import { describe, expect, it } from "vitest";
 
 import { formatCurrency } from "~/lib/number-format";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import {
   aiAnalysis,
   run as runTable,

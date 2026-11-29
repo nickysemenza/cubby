@@ -17,8 +17,8 @@ import {
   associatePendingImages,
   galleryBinding,
   nextImageSortOrder,
-  notDeleted,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/crud";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import {
   entityAttachment,

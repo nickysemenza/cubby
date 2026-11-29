@@ -15,7 +15,7 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db";
 import { minorToDollarsSql } from "~/server/db/computed/money";
-import { unwrapDb } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   expenseSpendingCategoryResolutionSql,

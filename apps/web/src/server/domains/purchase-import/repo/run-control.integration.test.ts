@@ -11,7 +11,7 @@ import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { account } from "~/server/db/auth.schema";
-import { getDb, withTransaction } from "~/server/db/helpers";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { kernelPass } from "~/server/db/kernel-schema";
 import { run as runTable } from "~/server/db/schema";
 import { deliverPurchaseDispatch } from "~/server/domains/purchase-agent/service/dispatch";
@@ -496,7 +496,7 @@ describe("purchase import run admission", () => {
     const run = { id: admission.row.id, publicId: admission.row.shortcode };
     const { run: runTable } = await import("~/server/db/schema");
     const { eq } = await import("drizzle-orm");
-    const { getDb } = await import("~/server/db/helpers");
+    const { getDb } = await import("~/server/db/helpers/core");
     await getDb(ctx.db)
       .update(runTable)
       .set({
@@ -531,7 +531,7 @@ describe("purchase import run admission", () => {
     });
     const { run: runTable } = await import("~/server/db/schema");
     const { eq } = await import("drizzle-orm");
-    const { getDb } = await import("~/server/db/helpers");
+    const { getDb } = await import("~/server/db/helpers/core");
     await getDb(ctx.db)
       .update(runTable)
       .set({ status: "paused_auth", coordinatorStartedAt: new Date() })
@@ -569,7 +569,7 @@ describe("purchase import run admission", () => {
     const run = await startAgentRun(party);
     const { run: runTable } = await import("~/server/db/schema");
     const { eq } = await import("drizzle-orm");
-    const { getDb } = await import("~/server/db/helpers");
+    const { getDb } = await import("~/server/db/helpers/core");
     await getDb(ctx.db)
       .update(runTable)
       .set({ status: "paused_auth", coordinatorStartedAt: new Date() })
@@ -601,7 +601,7 @@ describe("purchase import run admission", () => {
     const run = await startAgentRun(party);
     const { run: runTable } = await import("~/server/db/schema");
     const { eq } = await import("drizzle-orm");
-    const { getDb } = await import("~/server/db/helpers");
+    const { getDb } = await import("~/server/db/helpers/core");
     const now = new Date("2026-09-20T20:00:00.000Z");
     await getDb(ctx.db)
       .update(runTable)
@@ -662,7 +662,7 @@ describe("purchase import run admission", () => {
     ).rejects.toThrow("injected crash");
     const [{ eq }, { getDb }, { runOperation }] = await Promise.all([
       import("drizzle-orm"),
-      import("~/server/db/helpers"),
+      import("~/server/db/helpers/core"),
       import("~/server/db/schema"),
     ]);
     await getDb(ctx.db)
@@ -1025,7 +1025,7 @@ describe("purchase import run admission", () => {
     const waiting = await startAgentRun(party);
     const { run: runTable } = await import("~/server/db/schema");
     const { inArray } = await import("drizzle-orm");
-    const { getDb } = await import("~/server/db/helpers");
+    const { getDb } = await import("~/server/db/helpers/core");
     const now = new Date("2026-09-21T12:00:00.000Z");
     const threeHoursAgo = new Date(now.getTime() - 3 * 60 * 60_000);
     await getDb(ctx.db)

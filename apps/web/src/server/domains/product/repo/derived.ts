@@ -5,7 +5,8 @@ import { and, isNull, sql } from "drizzle-orm";
  * owner collection. Ledger quantities are live SQL.
  */
 
-import { unwrapDb, uuidArrayParam } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { product } from "~/server/db/schema";
 import { productOwnershipCompute } from "~/server/domains/inventory/repo/derived";
 import type { DerivedCompute } from "~/server/generic/derived/repo/compute";

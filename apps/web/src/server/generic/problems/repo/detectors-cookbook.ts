@@ -2,7 +2,7 @@ import { ProblemItem } from "@cubby/schemas/problems-raw-read";
 import { sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { cookbook, recipe } from "~/server/db/schema";
 import { cookbookSourceRecipeCountSql } from "~/server/domains/cookbook/repo/cookbook-source-count";
 import { gapCondition } from "~/server/generic/data-quality/repo/sql";

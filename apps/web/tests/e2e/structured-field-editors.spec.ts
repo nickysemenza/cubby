@@ -1,6 +1,7 @@
 import { and, asc, eq } from "drizzle-orm";
 import { entityExternalId } from "~/server/db/schema";
-import { getDb, notDeleted } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { gotoAuthenticatedPage } from "./support/e2e-helpers";
 import { expect, test } from "./support/e2e-test";
 import { createEntityFixture, getFixtureDb } from "./fixtures/core";

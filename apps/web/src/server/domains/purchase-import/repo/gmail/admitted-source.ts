@@ -10,10 +10,10 @@ import {
   boundTransaction,
   databaseForTransaction,
   getDb,
-  notDeleted,
   parentTransactionDatabase,
   withTransaction,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   email as emailTable,
   emailClassificationObservation,

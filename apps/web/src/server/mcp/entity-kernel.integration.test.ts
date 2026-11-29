@@ -13,7 +13,7 @@ import { z } from "zod";
 import { projectEntityResult } from "~/contracts/mcp-projections";
 import { mock } from "~/lib/test/mock-schema";
 import type { USDAClient } from "~/server/clients/usda";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { sourceTransactionRecord } from "~/server/db/schema";
 import { findOrCreateIngredient } from "~/server/domains/ingredient/repo/crud";
 import { recipeLineCoverage } from "~/server/domains/recipe/operations/recipe.server";

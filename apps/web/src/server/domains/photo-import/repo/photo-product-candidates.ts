@@ -28,7 +28,8 @@ import {
   productBrandCodeSql,
   productBrandNameSql,
 } from "~/server/db/computed/product-brand-sql";
-import { getDb, ilikeContains, notDeleted } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { ilikeContains, notDeleted } from "~/server/db/helpers/predicates";
 import {
   entityExternalId,
   expense,

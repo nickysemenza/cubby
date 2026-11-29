@@ -79,11 +79,8 @@ import {
   INCOMING_EDGES,
   type IncomingEdge,
 } from "~/server/db/entity-incoming-edges";
-import {
-  databaseForTransaction,
-  getDb,
-  insertAndReturn,
-} from "~/server/db/helpers";
+import { databaseForTransaction, getDb } from "~/server/db/helpers/core";
+import { insertAndReturn } from "~/server/db/helpers/crud";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import {
   purchase,

@@ -3,7 +3,7 @@ import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it, vi } from "vitest";
 
 import * as queryTelemetry from "~/server/db/db-query-telemetry";
-import { getDb, withTransaction } from "~/server/db/helpers";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { updateManyAndReturn } from "~/server/db/helpers/crud";
 import { suggestionTable } from "~/server/db/schema";
 import {

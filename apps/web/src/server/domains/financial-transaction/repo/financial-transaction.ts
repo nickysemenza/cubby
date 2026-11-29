@@ -35,15 +35,15 @@ import { sourceTransactionSettlements } from "~/server/db/computed/source-transa
 import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/db/generated/declared-edges.gen";
 import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/db/generated/declared-edges.gen";
 import {
-  buildPartialUpdateValues,
   databaseForTransaction,
   getDb,
-  notDeleted,
-  touchUpdatedAt,
   withTransaction,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/core";
+import { touchUpdatedAt } from "~/server/db/helpers/crud";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { quotedTable } from "~/server/db/helpers/related";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import {
   financialTransaction,
   financialTransactionAllocation,

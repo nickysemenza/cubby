@@ -8,7 +8,8 @@ import {
 } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
-import { getDb, notDeleted } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { location, product } from "~/server/db/schema";
 import { createIngredient } from "~/server/domains/ingredient/repo/crud";
 import { attachProductComponents } from "~/server/domains/product/repo/product-components";

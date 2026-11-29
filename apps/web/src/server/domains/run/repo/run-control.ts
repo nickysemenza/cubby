@@ -45,9 +45,9 @@ import { vendorAccountLabelSql } from "~/server/db/computed/vendor-account-label
 import {
   databaseForTransaction,
   getDb,
-  notDeleted,
   withTransaction,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer, related } from "~/server/db/helpers/related";
 import {
   ledgerParty,

@@ -25,7 +25,8 @@ import type { Database } from "~/server/db";
 
 import { publishProductPair } from "~/server/domains/product/repo/match/product-match-candidate";
 import { financialAccount, sourceTransactionRecord } from "~/server/db/schema";
-import { getDb, notDeleted } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { recordSourceTransactionRecords } from "~/server/domains/transaction-import/repo/source-transaction-record";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";

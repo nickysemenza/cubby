@@ -2,7 +2,8 @@ import { expenseBeneficiaryPortion } from "@cubby/schemas/expense-beneficiaries"
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { and, inArray } from "drizzle-orm";
 
-import { notDeleted, unwrapDb } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { expense } from "~/server/db/schema";
 import { loadExpenseBeneficiaryPortions } from "~/server/domains/household-contribution/repo/allocation";
 import type {

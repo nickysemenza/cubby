@@ -18,7 +18,7 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import { USDAClient } from "~/server/clients/usda";
 import { entityStoredDerivedDeclarations } from "~/server/db/derived-declarations";
 import { storedSourceSql } from "~/server/db/derived-source-sql";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import {
   entityAttachment,
   scopeState,

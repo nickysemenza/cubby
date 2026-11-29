@@ -54,9 +54,10 @@ import {
 } from "~/server/db/computed/product-category-sql";
 import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/db/generated/declared-edges.gen";
 import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/db/generated/declared-edges.gen";
-import { buildPartialUpdateValues } from "~/server/db/helpers";
-import { notDeleted, unwrapDb, withTransaction } from "~/server/db/helpers";
+import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
+import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { product, productCategory } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { resolveStockTrackingField } from "~/server/domains/inventory/repo/stock-tracking";

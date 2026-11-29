@@ -25,11 +25,8 @@ import { z } from "zod";
 import type { UnparsedError } from "~/lib/error-utils";
 import { grantPaid } from "~/server/ai/funding-wait";
 import type { Database } from "~/server/db";
-import {
-  getDb,
-  notDeleted,
-  withTransactionDatabase,
-} from "~/server/db/helpers";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { email as emailTable, run as runTable } from "~/server/db/schema";
 import { recordDiscoveryEmailReceipt } from "~/server/domains/email/repo/discovery-email-audit";
 import { launchQueuedControlledMailImport } from "~/server/domains/purchase-import/operations/gmail/controlled-import";

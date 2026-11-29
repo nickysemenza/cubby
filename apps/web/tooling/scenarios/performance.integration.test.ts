@@ -1,7 +1,7 @@
 import { dataQuality } from "@cubby/schemas/data-quality";
 import { workQueueInput } from "@cubby/schemas/work-queue";
 import { expect, it } from "vitest";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { sql } from "drizzle-orm";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { readWorkQueue } from "~/server/domains/work/service/work-queue-read";

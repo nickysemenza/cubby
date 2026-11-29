@@ -81,9 +81,9 @@ domains between `src/app/` and `src/features/` under different names.
   trees stay separate.
 - **Naming and shape guards.** Under `apps/web/{src,tests,generator}`, TS/TSX
   files and all folders are kebab-case,
-  except TanStack route files (their `$param` names are URL contract). No new
-  `index.ts` re-export barrels in `domains/`, `generic/`, or `features/`
-  (`cubby/no-domain-barrel`). Naming and responsibility placement remain review
+  except TanStack route files (their `$param` names are URL contract). No
+  `index.ts` re-export barrels under `apps/web/src` apart from the
+  operation-contract registry `contracts/index.ts` (`cubby/no-domain-barrel`). Naming and responsibility placement remain review
   concerns. The cross-repository simplification retires source-layout tests and
   file-count ceilings: coherent ownership and deleted duplication matter more
   than mechanically splitting files or folders to meet a number.

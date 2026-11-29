@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { account } from "~/server/db/auth.schema";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { mailHandlingReceipt, email, run } from "~/server/db/schema";
 import { loadMailReclassificationRead } from "~/server/domains/run/repo/run-reclassification-read";
 import { requireActor } from "~/server/http/request-context";

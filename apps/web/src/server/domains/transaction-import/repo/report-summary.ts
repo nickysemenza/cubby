@@ -7,7 +7,7 @@ import { z } from "zod";
 
 import { sourceTransactionRecordRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.sourceTransactionRecord.gen";
 import type { Database } from "~/server/db";
-import { unwrapDb } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { transactionImportRecord } from "~/server/db/retained-tables";
 import { financialTransactionBookingSql } from "~/server/domains/purchase/repo/purchase-evidence-policy";

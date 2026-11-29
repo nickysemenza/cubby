@@ -36,7 +36,7 @@ import {
 } from "~/contracts/meal.contract";
 import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
-import { withTransactionDatabase } from "~/server/db/helpers";
+import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { copyMealRange, duplicateMeal } from "~/server/domains/meal/repo/copy";
 import {
   addRecipeToMeal,

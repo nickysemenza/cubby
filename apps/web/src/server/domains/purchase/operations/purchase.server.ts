@@ -11,7 +11,7 @@ import type { RawPurchaseOut } from "@cubby/schemas/purchase-raw-read";
 import { purchaseContract } from "~/contracts/purchase.contract";
 import { aiCallOwner } from "~/server/ai/policy/call-owner";
 import { suggestSettlementMatch } from "~/server/ai/settlement-candidate-rank";
-import { withTransactionDatabase } from "~/server/db/helpers";
+import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { recomputeRecipesForPriceAffectedProducts } from "~/server/domains/expense/repo/price-affected-recipes";
 import { expenseLineRoleClassifier } from "~/server/domains/expense/service/expense-line-role";
 import {

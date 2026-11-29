@@ -5,7 +5,7 @@ import { eq } from "drizzle-orm";
 
 import { auditLog, product as productTable } from "~/server/db/schema";
 import type { NativeWorkspaceMessage } from "~/lib/native-workspace";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { fixtureUserId, getFixtureDb } from "./fixtures/core";
 import { expect, test } from "./support/e2e-test";

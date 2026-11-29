@@ -1,5 +1,5 @@
 import { workQueueContract } from "~/contracts/work-queue.contract";
-import { withTransactionDatabase } from "~/server/db/helpers";
+import { withTransactionDatabase } from "~/server/db/helpers/core";
 import {
   readKernelDiagnostics,
   retryKernelWork,

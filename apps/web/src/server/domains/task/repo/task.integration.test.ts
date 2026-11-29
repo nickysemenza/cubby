@@ -18,7 +18,7 @@ beforeEach(() => {
 afterEach(() => backgroundQueue.restore());
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { auditLog, entityLink } from "~/server/db/schema";
 import { taskBulkReorderWorkflow } from "~/server/domains/task/operations.server";
 import {

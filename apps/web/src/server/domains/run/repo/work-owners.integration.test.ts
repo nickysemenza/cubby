@@ -8,7 +8,7 @@ import { z } from "zod";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { user } from "~/server/db/auth.schema";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { run, runFinding } from "~/server/db/schema";
 import { publishRunFinding } from "~/server/domains/run/repo/run-finding";
 import { readRecordWorkQueue } from "~/server/domains/work/service/work-queue-read";

@@ -3,7 +3,7 @@ import type { fetchVendorLogoInput } from "@cubby/schemas/vendor";
 import { mergeVendorsOut } from "@cubby/schemas/vendor";
 
 import { vendorContract } from "~/contracts/vendor.contract";
-import { withTransactionDatabase } from "~/server/db/helpers";
+import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { setSenderAttribution } from "~/server/domains/purchase-import/repo/sender-attribution";
 import { fetchAndAttachVendorLogo } from "~/server/domains/vendor/service/vendor-logo.service";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";

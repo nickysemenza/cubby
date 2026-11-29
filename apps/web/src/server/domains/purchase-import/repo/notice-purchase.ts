@@ -10,7 +10,7 @@ import { mailEvent } from "@cubby/schemas/mailbox-research";
 import { and, eq, sql, type SQL } from "drizzle-orm";
 
 import type { DrizzleTransaction } from "~/server/db";
-import { notDeleted } from "~/server/db/helpers";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { purchase, vendorAccount } from "~/server/db/schema";
 import { emailLinkDecisionsForPurchasesSql } from "~/server/domains/email/repo/email-decision-sql";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";

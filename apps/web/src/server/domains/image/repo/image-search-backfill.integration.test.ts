@@ -3,7 +3,7 @@ import { withTestDb } from "tooling/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { image, searchDocument } from "~/server/db/schema";
 import { backfillImageSearchDocuments } from "~/server/domains/image/service/image-search-backfill.service";
 import {

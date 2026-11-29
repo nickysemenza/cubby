@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { decisionChoiceFitsContext } from "~/server/ai/decision-model";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { mailTriagePrompt } from "~/server/ai/policy/prompts/mail";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { withKernelApply } from "~/server/db/kernel-apply-context";
 import { email as emailTable, orderMail, run } from "~/server/db/schema";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";

@@ -12,9 +12,10 @@ import { TEST_ACTOR, withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { collectBulkStream } from "~/lib/bulk-progress";
-import { getDb, notDeleted } from "~/server/db/helpers";
-import { amountFromColumns } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { amountFromColumns } from "~/server/db/helpers/transform";
 import {
   auditLog,
   inventoryEntry,

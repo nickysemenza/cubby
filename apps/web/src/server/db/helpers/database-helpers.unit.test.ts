@@ -4,11 +4,11 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildOrderBy,
-  buildPartialUpdateValues,
   eqAnyOrPresence,
   executeListQueryWithCount,
   formatSearchTerm,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/query";
+import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { product } from "~/server/db/schema";
 
 const dialect = new PgDialect();

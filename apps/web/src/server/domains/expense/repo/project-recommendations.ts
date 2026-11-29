@@ -10,13 +10,9 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import { uniq } from "es-toolkit";
 
 import type { Database } from "~/server/db";
-import {
-  getDb,
-  notDeleted,
-  unwrapDb,
-  uuidArrayParam,
-} from "~/server/db/helpers";
-import { columnArrayParam } from "~/server/db/helpers/query";
+import { getDb, unwrapDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam, columnArrayParam } from "~/server/db/helpers/query";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { expense, project } from "~/server/db/schema";
 import { projectNameOptionsExcluding } from "~/server/domains/project/repo/lookup";

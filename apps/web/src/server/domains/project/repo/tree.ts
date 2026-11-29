@@ -40,7 +40,7 @@ import type { PgTable } from "drizzle-orm/pg-core";
 
 import { groupForest } from "~/lib/forest";
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { project } from "~/server/db/schema";
 

@@ -15,7 +15,8 @@ import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
-import { getDb, unwrapDb, insertAndReturn } from "~/server/db/helpers";
+import { getDb, unwrapDb } from "~/server/db/helpers/core";
+import { insertAndReturn } from "~/server/db/helpers/crud";
 import {
   auditLog,
   financialTransaction,

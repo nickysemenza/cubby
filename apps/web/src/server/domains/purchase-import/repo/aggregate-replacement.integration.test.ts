@@ -2,7 +2,7 @@ import { testEntityId } from "@cubby/schemas/testing";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
-import { withTransaction } from "~/server/db/helpers";
+import { withTransaction } from "~/server/db/helpers/core";
 
 import { redistributeReplacementAttributions } from "./aggregate-replacement";
 

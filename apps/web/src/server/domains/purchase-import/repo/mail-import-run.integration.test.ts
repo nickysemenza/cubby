@@ -23,7 +23,7 @@ import {
   databaseForTransaction,
   getDb,
   withTransaction,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import {
   aiUsage,

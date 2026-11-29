@@ -5,7 +5,9 @@ import type { PgTable, SelectedFields, AnyPgColumn } from "drizzle-orm/pg-core";
 
 import { hasText } from "~/lib/text-whitespace";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { notDeleted, unwrapDb, uuidArrayParam } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
 
 type CheckState = Exclude<EntityQualityCheckState, "waived">;

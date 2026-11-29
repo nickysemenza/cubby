@@ -19,9 +19,9 @@ import {
 import { sql, type SQL } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { unwrapDb, uuidArrayParam } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { columnArrayParam } from "~/server/db/helpers/query";
+import { uuidArrayParam, columnArrayParam } from "~/server/db/helpers/query";
 import {
   effectiveExpenseSpendingCategoriesSql,
   purchaseDefaultSpendingCategorySql,

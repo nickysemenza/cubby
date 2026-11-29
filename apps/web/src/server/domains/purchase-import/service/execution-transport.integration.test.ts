@@ -16,7 +16,7 @@ import { aiBudgetWindow } from "~/server/ai/budget-window";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { resumeFundingPausedRuns } from "~/server/ai/funding-wait";
 import { setCfEnv } from "~/server/cf-env";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { kernelPass } from "~/server/db/kernel-schema";
 import { aiUsage, run, runControlEvent } from "~/server/db/schema";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";

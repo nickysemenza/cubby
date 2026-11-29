@@ -10,9 +10,9 @@ import { minorToDollarsSql } from "~/server/db/computed/money";
 import {
   databaseForTransaction,
   getDb,
-  notDeleted,
   unwrapDb,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   cookbook,
   entityAttachment,

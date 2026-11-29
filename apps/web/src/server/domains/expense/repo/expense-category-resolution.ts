@@ -28,9 +28,9 @@ import { z } from "zod";
 
 import { type Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { sqlEnumConstant } from "~/server/db/helpers/query";
 import { requestedRows } from "~/server/db/helpers/requested";
 import { repositoryQueries as unwrapDb } from "~/server/db/repository-access.boundary";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 
 const purchaseCategoryOrigin = z.enum(["legacy", "source"]);
 const blockedMode = sqlEnumConstant(

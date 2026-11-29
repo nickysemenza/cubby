@@ -10,10 +10,10 @@ import { and, eq, or, sql, desc } from "drizzle-orm";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { expenseCostDollarsSql } from "~/server/db/computed/expense-aggregate-sql";
 import {
-  notDeleted,
   withTransaction,
   databaseForTransaction,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   columnArrayParam,
   textArrayParam,

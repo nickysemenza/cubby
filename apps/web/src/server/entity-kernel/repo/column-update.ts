@@ -17,7 +17,8 @@ import {
 } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
-import { getDb, notDeleted } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { requestedRows } from "~/server/db/helpers/requested";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { isShortcodeEntity } from "~/server/entity-kernel/repo/entity-identity";

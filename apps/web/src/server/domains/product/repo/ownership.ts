@@ -27,7 +27,7 @@ import {
   actualExpense,
   expenseCostDollarsSql,
 } from "~/server/db/computed/expense-aggregate-sql";
-import { notDeleted } from "~/server/db/helpers";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { expense, purchase } from "~/server/db/schema";
 import {
   buildConfidentOwnershipIntervals,

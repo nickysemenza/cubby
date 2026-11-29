@@ -67,7 +67,8 @@ import {
   productBrandNameSql,
   productBrandCodeSql,
 } from "~/server/db/computed/product-brand-sql";
-import { getDb, notDeleted, withTransaction } from "~/server/db/helpers";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import {
   entityLink,

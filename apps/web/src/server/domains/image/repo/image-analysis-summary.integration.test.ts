@@ -2,7 +2,7 @@ import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { expect, it } from "vitest";
 
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { aiAnalysis } from "~/server/db/schema";
 
 import { createUploadedImageRecord } from "./image";

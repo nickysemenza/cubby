@@ -26,8 +26,10 @@ import { operationCommandRequest } from "~/contracts/define";
 import { recipeContract } from "~/contracts/recipe.contract";
 import { computeParseDrift, driftAxes } from "~/lib/parse-drift";
 import type { Database } from "~/server/db";
-import { getDb, mapImages, notDeleted } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { mapImages } from "~/server/db/helpers/transform";
 import {
   cookbook,
   entityAttachment,

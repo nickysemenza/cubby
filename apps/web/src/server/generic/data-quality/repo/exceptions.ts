@@ -14,7 +14,7 @@ import { parseShortcode } from "@cubby/shared";
 import { and, eq, inArray, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
-import { withTransaction } from "~/server/db/helpers";
+import { withTransaction } from "~/server/db/helpers/core";
 import { dataExceptionRecord } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import {

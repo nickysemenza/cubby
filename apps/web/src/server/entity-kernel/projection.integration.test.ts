@@ -23,7 +23,7 @@ afterEach(() => backgroundQueue.restore());
 
 import { setCfEnv } from "~/server/cf-env";
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { searchDocument } from "~/server/db/schema";
 import { createLocation } from "~/server/domains/location/repo/crud";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";

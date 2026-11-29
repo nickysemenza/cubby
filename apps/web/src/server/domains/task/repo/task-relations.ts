@@ -8,7 +8,8 @@ import { and, count, inArray, sql } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 
 import type { Database } from "~/server/db";
-import { getDb, notDeleted } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { task } from "~/server/db/schema";
 import { dependencyIdsFor } from "~/server/generic/entity-links/repo/dependency-edges";
 import {

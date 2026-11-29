@@ -12,7 +12,8 @@ import { uniq } from "es-toolkit";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { minorToDollarsSql } from "~/server/db/computed/money";
-import { notDeleted, touchUpdatedAt } from "~/server/db/helpers";
+import { touchUpdatedAt } from "~/server/db/helpers/crud";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { financialTransactionAllocation, purchase } from "~/server/db/schema";
 import { allocationSetViolation } from "~/server/domains/financial-transaction/policy/allocation-set";
 import { rejectPurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";

@@ -10,7 +10,7 @@ import {
   nextImageSortOrder,
   type ImageJoinBinding,
   type ImageJoinTable,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/crud";
 import {
   resolveAllOrThrow,
   resolveAllPresent,

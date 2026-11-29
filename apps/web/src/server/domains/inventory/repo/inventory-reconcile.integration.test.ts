@@ -5,8 +5,9 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import { TEST_ACTOR, withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
-import { amountFromColumns, getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { amountFromColumns } from "~/server/db/helpers/transform";
 import { inventoryEntry, location as locationTable } from "~/server/db/schema";
 import { reconcileLocationSession } from "~/server/domains/inventory/repo/bulk";
 import { createInventoryEntry } from "~/server/domains/inventory/repo/crud";

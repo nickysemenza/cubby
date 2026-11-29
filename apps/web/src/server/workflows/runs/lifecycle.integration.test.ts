@@ -13,7 +13,7 @@ import { describe, expect, it } from "vitest";
 
 import { AiBudgetExhaustedError } from "~/server/ai/budget";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
-import { getDb, withTransactionDatabase } from "~/server/db/helpers";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { kernelPass, run, runStep } from "~/server/db/schema";
 import { mailAdmissionReleasePass } from "~/server/domains/purchase-import/repo/gmail/mail-admission-release";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";

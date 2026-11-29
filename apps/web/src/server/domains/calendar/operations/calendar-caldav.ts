@@ -13,11 +13,11 @@ import { shiftPlainDate } from "~/lib/household-date";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import {
   getDb,
-  notDeleted,
   runBeforeCommitDatabase,
   withTransaction,
   withTransactionDatabase,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { auditLog, meal, task } from "~/server/db/schema";
 import {

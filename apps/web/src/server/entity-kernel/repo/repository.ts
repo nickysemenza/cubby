@@ -67,10 +67,10 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { INCOMING_EDGES } from "~/server/db/entity-incoming-edges";
 import {
   databaseForTransaction,
-  notDeleted,
-  updateLiveAndReturn,
   withTransactionOn,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/core";
+import { updateLiveAndReturn } from "~/server/db/helpers/crud";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import type {
   EntityKernelContext,

@@ -2,7 +2,7 @@ import { imageId } from "@cubby/schemas/identifiers";
 import { and, eq, isNull, ne, or } from "drizzle-orm";
 
 import type { LocalPhotoAnalysis } from "~/contracts/photo-import.contract";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { photoRunImage } from "~/server/db/schema";
 import {
   getImportImageRows,

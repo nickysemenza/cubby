@@ -1,6 +1,6 @@
 import { applyFieldAnswerFixture } from "~/server/ai/fields/fields.fixtures";
 import { eq, inArray } from "drizzle-orm";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { decision } from "~/server/db/kernel-schema";
 import { product as productTable } from "~/server/db/schema";
 import { publishProductPair } from "~/server/domains/product/repo/match/product-match-candidate";

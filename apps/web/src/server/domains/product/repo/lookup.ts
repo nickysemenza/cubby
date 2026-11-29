@@ -15,7 +15,8 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import { match } from "ts-pattern";
 
 import type { Database } from "~/server/db";
-import { escapeLike, getDb, notDeleted } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { escapeLike, notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { requestedRows } from "~/server/db/helpers/requested";
 import { inventoryEntry, product, vendor } from "~/server/db/schema";

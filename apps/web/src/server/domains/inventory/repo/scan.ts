@@ -20,9 +20,10 @@ import type { PgTable } from "drizzle-orm/pg-core";
 
 import type { Database } from "~/server/db";
 import { stockOnly } from "~/server/db/computed/inventory-placement";
-import { getDb, notDeleted, withTransaction } from "~/server/db/helpers";
-import { amountFromColumns } from "~/server/db/helpers";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { amountFromColumns } from "~/server/db/helpers/transform";
 import { inventoryEntry } from "~/server/db/schema";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 

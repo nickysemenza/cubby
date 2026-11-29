@@ -2,7 +2,7 @@ import { storedImportFix } from "@cubby/schemas/purchase-import";
 import { and, count, eq, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { quotedTable } from "~/server/db/helpers/related";
 import { entityIdentity, runFinding } from "~/server/db/schema";
 import { obsoleteExecutionFindingSql } from "~/server/domains/purchase-import/repo/run-retirement";

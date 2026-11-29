@@ -3,7 +3,7 @@ import { sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
-import { unwrapDb } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
 import { qualityDerivedComputes } from "~/server/generic/data-quality/repo/derived";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import { isDerivedSink } from "~/server/generic/derived/repo/compute";

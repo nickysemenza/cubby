@@ -2,7 +2,7 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { eq } from "drizzle-orm";
 import * as schema from "~/server/db/schema";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { getFixtureDb } from "./fixtures/core";
 import { gotoAuthenticatedPage } from "./support/e2e-helpers";
 import { expect, test } from "./support/e2e-test";

@@ -3,7 +3,7 @@ import type { StoredImageEmbeddedMetadata } from "@cubby/schemas/image";
 import { eq } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
-import { getDb, withTransaction } from "~/server/db/helpers";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { image } from "~/server/db/schema";
 import {
   setImageEmbeddedMetadata,

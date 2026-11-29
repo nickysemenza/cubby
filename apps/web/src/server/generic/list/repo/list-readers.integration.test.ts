@@ -12,7 +12,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { inventoryEntry } from "~/server/db/schema";
 import { ingredientScaffold } from "~/server/domains/ingredient/repo/search";
 import { locationSearch } from "~/server/domains/location/repo/crud";

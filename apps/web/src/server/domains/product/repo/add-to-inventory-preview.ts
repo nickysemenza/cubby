@@ -7,8 +7,10 @@ import type { PgTable } from "drizzle-orm/pg-core";
 
 import { wasm } from "~/lib/wasm";
 import type { Database } from "~/server/db";
-import { amountFromColumns, getDb, notDeleted } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { amountFromColumns } from "~/server/db/helpers/transform";
 import { inventoryEntry } from "~/server/db/schema";
 import { listProductComponents } from "~/server/domains/product/repo/product-components";
 import { loadProductQuantitySummaries } from "~/server/domains/product/repo/quantity-ledger";

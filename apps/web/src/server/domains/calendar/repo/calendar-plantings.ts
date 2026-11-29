@@ -9,7 +9,8 @@ import { and, asc, eq, gte, isNotNull, isNull, lte, or } from "drizzle-orm";
 
 import { shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
-import { getDb, notDeleted } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { location, plant, planting } from "~/server/db/schema";
 import { plantingDisplayName } from "~/server/domains/garden/repo/garden";
 

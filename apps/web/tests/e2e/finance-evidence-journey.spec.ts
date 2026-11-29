@@ -2,7 +2,7 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { recordSourceTransactionRecordsOut } from "@cubby/schemas/source-transaction-record";
 import { eq, and, desc } from "drizzle-orm";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import * as schema from "~/server/db/schema";
 import { createEvidenceHarnessContext } from "./fixtures/core";
 import { dispatchesOperation } from "./support/dispatch-wire";

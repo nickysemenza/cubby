@@ -3,11 +3,8 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { and, eq, isNull } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import {
-  getDb,
-  notDeleted,
-  withTransactionDatabase,
-} from "~/server/db/helpers";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { vendor } from "~/server/db/schema";
 import { vendorNamedSql } from "~/server/domains/vendor/repo/vendor-name-match";
 import {

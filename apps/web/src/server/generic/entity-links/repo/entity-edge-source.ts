@@ -47,7 +47,7 @@ import { ENTITY_EDGE_SEMANTICS } from "~/server/db/entity-edge-semantics";
 import type { EntityEdgeOwner } from "~/server/db/entity-edge-types";
 import { INCOMING_EDGES } from "~/server/db/entity-incoming-edges";
 import { ENTITY_EDGE_OWNERS } from "~/server/db/generated/declared-edges.gen";
-import { unwrapDb } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { textArrayParam } from "~/server/db/helpers/query";

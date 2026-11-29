@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { appSettings } from "~/server/db/schema";
 
 const SETTINGS_ID = "00000000-0000-4000-8000-000000000080";

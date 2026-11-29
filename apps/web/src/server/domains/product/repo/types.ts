@@ -5,7 +5,7 @@ import type { LocationAncestorOut } from "@cubby/schemas/location";
 import type { RawProductCategorySummary } from "@cubby/schemas/product-category-fields";
 
 import type { CategoryStockTracking } from "~/server/db/computed/product-category-sql";
-import type { MappableImageRecord } from "~/server/db/helpers";
+import type { MappableImageRecord } from "~/server/db/helpers/transform";
 import type {
   cookbook,
   ingredient,

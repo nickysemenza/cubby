@@ -14,8 +14,8 @@ import {
   getDb,
   databaseForTransaction,
   isTransaction,
-  notDeleted,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { requestedRows } from "~/server/db/helpers/requested";
 import { entityAttachment, image, project } from "~/server/db/schema";
 import { displayableImageWhere } from "~/server/domains/image/repo/image-displayability";

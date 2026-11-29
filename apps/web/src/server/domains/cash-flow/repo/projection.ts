@@ -21,7 +21,8 @@ import { alias } from "drizzle-orm/pg-core";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { plannedExpense } from "~/server/db/computed/expense-aggregate-sql";
-import { notDeleted, unwrapDb } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { expense, project, spendingCategory } from "~/server/db/schema";
 import { prepareExpenseDerivedRead } from "~/server/domains/expense/repo/expense-derived-read";
 import {

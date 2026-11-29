@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { suggestionTable } from "~/server/db/schema";
 import { storedDecisions } from "~/server/generic/suggestions/repo/suggestion-decisions";
 

@@ -2,7 +2,8 @@ import { and, eq, isNotNull, sql } from "drizzle-orm";
 
 import type { AiChatRequest } from "~/server/ai/policy/feature-identity";
 import type { Database } from "~/server/db";
-import { getDb, notDeleted, withTransaction } from "~/server/db/helpers";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   imageProcessingJob,
   imageProcessingOrphan,

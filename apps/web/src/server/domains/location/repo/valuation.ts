@@ -22,7 +22,8 @@ import { and, eq } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { isTransaction, notDeleted, unwrapDb } from "~/server/db/helpers";
+import { isTransaction, unwrapDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { inventoryEntry, location, product } from "~/server/db/schema";
 import {
   type InventoryValuations,

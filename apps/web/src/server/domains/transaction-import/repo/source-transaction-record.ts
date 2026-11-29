@@ -10,13 +10,9 @@ import { sourceTransactionRecordMatchState } from "@cubby/schemas/source-transac
 import { and, eq, gte, inArray, isNull, lte, type SQL, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
-import {
-  formatSearchTerm,
-  notDeleted,
-  rangeConditions,
-  unwrapDb,
-  withTransaction,
-} from "~/server/db/helpers";
+import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { formatSearchTerm, rangeConditions } from "~/server/db/helpers/query";
 import { transactionImportRecord } from "~/server/db/retained-tables";
 import { financialAccount, sourceTransactionRecord } from "~/server/db/schema";
 import {

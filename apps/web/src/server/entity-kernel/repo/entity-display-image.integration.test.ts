@@ -14,7 +14,8 @@ import { locationRepositoryReadSchema } from "~/entity/generated/entity-schema-b
 import { setFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
-import { getDb, mapImages } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { mapImages } from "~/server/db/helpers/transform";
 import {
   entityAttachment,
   financialTransaction,

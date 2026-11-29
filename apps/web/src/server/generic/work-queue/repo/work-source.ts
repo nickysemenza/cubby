@@ -9,7 +9,7 @@ import type {
 import { SQL, sql, type SQLWrapper } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 
 /**
  * What one read admits. Sources apply it inside their own WHERE, so counts

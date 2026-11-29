@@ -19,9 +19,9 @@ import { minorToDollarsSql } from "~/server/db/computed/money";
 import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/db/generated/declared-edges.gen";
 import {
   databaseForTransaction,
-  notDeleted,
   withHouseholdWrite,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer, related } from "~/server/db/helpers/related";
 import {
   financialAccount,

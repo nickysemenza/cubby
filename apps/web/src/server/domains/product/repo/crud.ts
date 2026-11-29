@@ -94,24 +94,28 @@ import {
   DECLARED_EDGE_DELETE_HOOKS,
 } from "~/server/db/generated/declared-edges.gen";
 import {
-  assertNoDependents,
-  associatePendingImages,
   databaseForTransaction,
-  formatSearchTerm,
   getDb,
-  galleryBinding,
   isTransaction,
-  mapImages,
-  notDeleted,
-  textArrayMatches,
   unwrapDb,
-  updateLiveAndReturn,
   withTransaction,
-} from "~/server/db/helpers";
-import { uuidArrayParam } from "~/server/db/helpers/query";
+} from "~/server/db/helpers/core";
+import {
+  associatePendingImages,
+  galleryBinding,
+  updateLiveAndReturn,
+} from "~/server/db/helpers/crud";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import {
+  assertNoDependents,
+  formatSearchTerm,
+  textArrayMatches,
+  uuidArrayParam,
+} from "~/server/db/helpers/query";
 import { rankOf } from "~/server/db/helpers/related";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { requestedRows } from "~/server/db/helpers/requested";
+import { mapImages } from "~/server/db/helpers/transform";
 import {
   cookbook,
   device,

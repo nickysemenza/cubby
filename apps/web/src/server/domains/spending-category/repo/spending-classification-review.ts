@@ -14,12 +14,9 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
-import {
-  notDeleted,
-  unwrapDb,
-  uuidArrayParam,
-  withTransactionDatabase,
-} from "~/server/db/helpers";
+import { unwrapDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { product, productCategory, entityExternalId } from "~/server/db/schema";
 import {
   spendingClassificationRevision,

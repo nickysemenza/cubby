@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import type { DecisionPort } from "~/server/ai/decision-model";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { decideProductVariantComparisons } from "~/server/ai/semantic-decisions";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { evidenceBinding } from "~/server/db/kernel-schema";
 import {
   entityExternalId,

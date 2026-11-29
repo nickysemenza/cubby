@@ -5,7 +5,7 @@ import { withTestDb } from "tooling/test-setup";
 import { expect, it } from "vitest";
 
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { kernelPass, scopeDirty } from "~/server/db/kernel-schema";
 import { run, user } from "~/server/db/schema";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";

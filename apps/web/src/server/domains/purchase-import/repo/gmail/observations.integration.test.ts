@@ -13,7 +13,7 @@ import { describe, expect, it } from "vitest";
 
 import { withAiInputs } from "~/server/ai/evaluation-inputs";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { evidenceBinding, recordKey } from "~/server/db/schema";
 import {
   emailClassificationObservation,

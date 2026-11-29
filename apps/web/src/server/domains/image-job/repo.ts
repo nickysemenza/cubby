@@ -18,7 +18,8 @@ import {
   imageJobSchemaBindings,
 } from "~/entity/generated/entity-schema-bindings.imageJob.gen";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { notDeleted, unwrapDb } from "~/server/db/helpers";
+import { unwrapDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam, textArrayParam } from "~/server/db/helpers/query";
 import { device, imageProcessingJob } from "~/server/db/schema";
 import { imageExecutionReceipts } from "~/server/domains/image-processing/repo/execution-receipts";

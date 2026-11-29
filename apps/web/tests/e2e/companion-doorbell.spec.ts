@@ -7,7 +7,7 @@ import { z } from "zod";
 
 import { doorbellUrl } from "~/lib/doorbell";
 import { image, imageProcessingJob } from "~/server/db/schema";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { createUploadedImageRecord } from "~/server/domains/image/repo/image";
 import { persistAppleImageDescriptionSubmission } from "~/server/domains/image-processing/repo/image-processing-submission";
 import { createEvidenceHarnessContext } from "./fixtures/core";

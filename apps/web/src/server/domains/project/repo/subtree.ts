@@ -25,7 +25,8 @@ import {
   effectiveSourceSql,
   inheritedSourceSql,
 } from "~/server/db/computed/effective-field";
-import { getDb, notDeleted } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { ledgerParty, project } from "~/server/db/schema";
 import { loadStoredDerived } from "~/server/generic/derived/repo/read";
 import { hierarchyDescendantsSql } from "~/server/generic/list/repo/hierarchy";

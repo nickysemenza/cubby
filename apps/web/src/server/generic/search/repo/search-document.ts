@@ -24,11 +24,10 @@ import { normalizeSearchTextSql } from "~/server/db/computed/search-normalizatio
 import {
   unwrapDb,
   isTransaction,
-  uuidArrayParam,
   withTransactionOn,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { columnArrayParam } from "~/server/db/helpers/query";
+import { uuidArrayParam, columnArrayParam } from "~/server/db/helpers/query";
 import { requested as requestedRecords } from "~/server/db/helpers/requested";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { loadSelectedDescriptions } from "~/server/domains/image/repo/image-description-selection";

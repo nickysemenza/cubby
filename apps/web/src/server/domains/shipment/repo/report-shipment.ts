@@ -8,7 +8,7 @@ import { inArray } from "drizzle-orm";
 
 import { formatTimestamp } from "~/lib/date-format";
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { email } from "~/server/db/schema";
 import { readShipmentTimeline } from "~/server/domains/shipment/repo/timeline";
 

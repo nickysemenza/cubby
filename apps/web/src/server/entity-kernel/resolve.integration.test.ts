@@ -2,7 +2,7 @@ import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { ingredient } from "~/server/db/schema";
 import { resolveOrCreatePlants } from "~/server/domains/plant/repo/plant";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";

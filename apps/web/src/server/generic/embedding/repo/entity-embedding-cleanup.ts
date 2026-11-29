@@ -6,7 +6,8 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { notDeleted, unwrapDb, withTransaction } from "~/server/db/helpers";
+import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { entityEmbedding, searchDocument } from "~/server/db/schema";
 import { recordChange } from "~/server/generic/changes/repo/change";
@@ -33,7 +34,7 @@ async function softDeleteEntityEmbeddingsTx(
     )
     .returning({ id: entityEmbedding.id });
   if (changed.length) {
-    const { databaseForTransaction } = await import("~/server/db/helpers");
+    const { databaseForTransaction } = await import("~/server/db/helpers/core");
     const { scheduleVectorCleanup } = await import("./embedding-work");
     await scheduleVectorCleanup(databaseForTransaction(tx));
     await recordChange(tx, {

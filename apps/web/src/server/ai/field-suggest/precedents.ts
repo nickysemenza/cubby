@@ -13,7 +13,7 @@ import {
   precedentLines,
 } from "~/server/ai/fields/repo/precedents";
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
 
 const NAME = "name";

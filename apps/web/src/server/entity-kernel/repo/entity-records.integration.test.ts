@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import { entityRecordsInputSchema } from "~/contracts/entity-records.schema";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { product, run as runTable } from "~/server/db/schema";
 import { createExpense } from "~/server/domains/expense/repo/crud";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";

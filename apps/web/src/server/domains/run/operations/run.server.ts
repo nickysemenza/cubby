@@ -15,7 +15,7 @@ import type { z } from "zod";
 
 import { runContract } from "~/contracts/run.contract";
 import { listAiUsageForRun } from "~/server/ai/repo/ai-usage";
-import { getDb, withTransactionDatabase } from "~/server/db/helpers";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { oauthRefreshToken, run as runTable } from "~/server/db/schema";
 import {
   startControlledMailImport,

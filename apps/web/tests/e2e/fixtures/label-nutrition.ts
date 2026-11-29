@@ -2,7 +2,7 @@ import { parseEntityId } from "@cubby/schemas/identifiers";
 import { and, eq } from "drizzle-orm";
 import { entityAttachment, image, product } from "~/server/db/schema";
 import { preferredImageDescriptionPolicy } from "~/server/domains/image-processing/repo/description-policy";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { saveImageDescriptionAnalysis } from "~/server/domains/image-processing/repo/image-processing";
 import { normalizeImageDescriptionResult } from "~/server/domains/image/service/image-description.service";
 import { imageDescriptionInputFingerprint } from "~/server/domains/image-processing/repo/description-policy";

@@ -3,7 +3,8 @@ import { TEST_HOME_ID, withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { auditDateWhereConditions, getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
+import { auditDateWhereConditions } from "~/server/db/helpers/query";
 import { location } from "~/server/db/schema";
 
 describe("audit date filters", () => {

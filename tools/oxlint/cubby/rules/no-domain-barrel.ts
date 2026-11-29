@@ -2,23 +2,22 @@ import { defineRule } from "@oxlint/plugins";
 
 /**
  * `index.ts` re-export barrels hide which module owns a symbol and widen every
- * importer's module graph. Domain, generic-capability, and client feature
- * folders import the owning module directly (docs/adr/0019-domain-first-server-layout.md);
- * platform barrels such as `ui/layout/index.ts` predate the rule and stay.
+ * importer's module graph, so web source imports the owning module directly
+ * (docs/adr/0019-domain-first-server-layout.md). `contracts/index.ts` is the
+ * exception: it is the operation-contract registry the generator reads.
  */
 const BARREL_SCOPE =
-  /(?:^|\/)apps\/web\/src\/(?:server\/(?:domains|generic)|features)\/(?:.+\/)?index\.tsx?$/u;
+  /(?:^|\/)apps\/web\/src\/(?!contracts\/index\.ts$)(?:.+\/)?index\.tsx?$/u;
 
 export const noDomainBarrelRule = defineRule({
   meta: {
     type: "problem",
     docs: {
-      description:
-        "Disallow re-export barrels in domains/*, generic/*, and features/*.",
+      description: "Disallow index re-export barrels in web source.",
     },
     messages: {
       barrel:
-        "Do not re-export from an index barrel here; import the owning module directly.",
+        "Do not re-export from an index barrel; import the owning module directly.",
     },
   },
   create(context) {

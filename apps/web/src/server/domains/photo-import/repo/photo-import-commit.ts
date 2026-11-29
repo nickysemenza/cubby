@@ -392,7 +392,7 @@ async function verifyCommitImages(
  *    `deriveAndStoreImageCapture`).
  *
  * Both DB-touching steps live in `repo/image-sighting.ts` — this service may
- * not import `~/server/db/schema` or `~/server/db/helpers`
+ * not import `~/server/db/schema` or `~/server/db/helpers/*`
  * directly (`no-restricted-imports`).
  */
 async function applyImportProvenance(

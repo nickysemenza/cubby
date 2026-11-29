@@ -634,5 +634,3 @@ export const eqAnyOrPresence = <TColumn extends AnyColumn, TValue>(
   presence: PresenceFilter,
 ): SQL | undefined =>
   or(eqAny(column, value), presenceCondition(column, presence));
-
-export { sqlEnumConstant } from "~/server/db/sql-enum";

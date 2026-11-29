@@ -2,8 +2,8 @@ import type { SearchableEntityRef } from "@cubby/schemas/search";
 import { sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers";
 import { textArrayParam } from "~/server/db/helpers/array-param";
+import { getDb } from "~/server/db/helpers/core";
 import {
   prepareSearchDocuments,
   publishPreparedSearchDocuments,

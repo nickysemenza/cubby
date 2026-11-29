@@ -8,7 +8,8 @@ import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { insertAndReturn, withTransaction } from "~/server/db/helpers";
+import { withTransaction } from "~/server/db/helpers/core";
+import { insertAndReturn } from "~/server/db/helpers/crud";
 import { auditLog, product } from "~/server/db/schema";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
@@ -271,7 +272,7 @@ describe("background result alerts", () => {
   it("admits unattended creations once, excludes interactive writes, and preserves rollback", async () => {
     const { createRepoEntity } = await import("tooling/factories/repo");
     const { getDb, withTransactionDatabase } =
-      await import("~/server/db/helpers");
+      await import("~/server/db/helpers/core");
     const { deviceAlertDelivery, device, run } =
       await import("~/server/db/schema");
     const { logAuditEntry } =

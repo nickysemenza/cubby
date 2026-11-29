@@ -2,7 +2,7 @@ import type { ActorContext } from "@cubby/schemas/context";
 
 import type { Database } from "~/server/db";
 import { account } from "~/server/db/auth.schema";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { setMailImport } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 

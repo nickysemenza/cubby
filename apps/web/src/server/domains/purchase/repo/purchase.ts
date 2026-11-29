@@ -70,19 +70,18 @@ import {
   DECLARED_EDGE_DELETE_HOOKS,
 } from "~/server/db/generated/declared-edges.gen";
 import {
-  buildPartialUpdateValues,
   databaseForTransaction,
   getDb,
-  galleryBinding,
-  lockAndValidateForDelete,
-  notDeleted,
-  touchUpdatedAt,
   unwrapDb,
   withTransaction,
   withTransactionOn,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/core";
+import { galleryBinding, touchUpdatedAt } from "~/server/db/helpers/crud";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { lockAndValidateForDelete } from "~/server/db/helpers/query";
 import { outer, related } from "~/server/db/helpers/related";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import {
   entityAttachment,
   expense,

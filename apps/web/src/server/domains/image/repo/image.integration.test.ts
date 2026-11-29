@@ -22,13 +22,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as s3 from "~/server/clients/s3";
 import type { Database } from "~/server/db";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
 import {
   associatePendingImages,
-  getDb,
   galleryBinding,
   insertAndReturn,
-  withTransaction,
-} from "~/server/db/helpers";
+} from "~/server/db/helpers/crud";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import {
   entityAttachment,

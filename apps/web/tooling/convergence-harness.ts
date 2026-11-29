@@ -36,7 +36,7 @@ import {
   preparePurchaseImport,
 } from "~/server/domains/purchase-import/operations/import-orders";
 import { resolveMail } from "~/server/domains/purchase-import/operations/mail-tool";
-import { getDb } from "~/server/db/helpers";
+import { getDb } from "~/server/db/helpers/core";
 import { effectiveExpenseSpendingCategorySql } from "~/server/domains/expense/repo/expense-category-resolution";
 import {
   claimImageProcessingJob,

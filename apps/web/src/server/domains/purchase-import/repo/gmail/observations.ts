@@ -19,8 +19,10 @@ import { z } from "zod";
 
 import { scrubErrorMessage } from "~/lib/error-diagnostics";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { databaseForTransaction } from "~/server/db/helpers";
-import { withHouseholdWrite } from "~/server/db/helpers";
+import {
+  databaseForTransaction,
+  withHouseholdWrite,
+} from "~/server/db/helpers/core";
 import {
   emailClassificationObservation,
   emailCandidateObservation,
