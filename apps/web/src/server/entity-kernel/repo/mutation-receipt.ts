@@ -4,12 +4,13 @@ import {
 } from "@cubby/schemas/entity-fields";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import type { entityMutationItem } from "@cubby/schemas/entity-mutation";
-import { getTableColumns, sql, type SQL } from "drizzle-orm";
+import { getTableColumns, sql, type AnyColumn, type SQL } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
 import { minorToDollarsSql } from "~/server/db/computed/money";
-import { getDb } from "~/server/db/helpers";
+import { amountJsonSql, getDb } from "~/server/db/helpers";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
 
@@ -34,6 +35,8 @@ export async function readMutationReceiptFields(
 ) {
   const table = SHORTCODE_TABLE[entity];
   const columns = Object.values(getTableColumns(table));
+  const savedColumns: Readonly<Record<string, AnyColumn | undefined>> =
+    getTableColumns(alias(table, "saved"));
   const model: EntityFieldModel = entityFieldModels[entity];
   const selected: {
     key: string;
@@ -46,16 +49,19 @@ export async function readMutationReceiptFields(
     if (!field || (field.collection && !options.includeStoredCollections))
       continue;
     const adapted = nonColumnMutationScalar(entity, key);
+    const savedColumn = (name: string) =>
+      sql`${sql.identifier("saved")}.${sql.identifier(name)}`;
+    const amountValue = savedColumns[`${key}Value`];
+    const amountUnit = savedColumns[`${key}Unit`];
     const own =
       adapted ??
-      (column
-        ? stored?.specialized === "minor-unit-money"
-          ? minorToDollarsSql(
-              sql`${sql.identifier("saved")}.${sql.identifier(column.name)}`,
-              "numeric",
-            )
-          : sql`${sql.identifier("saved")}.${sql.identifier(column.name)}`
-        : undefined);
+      (stored?.specialized === "amount-columns" && amountValue && amountUnit
+        ? amountJsonSql(amountValue, amountUnit)
+        : column
+          ? stored?.specialized === "minor-unit-money"
+            ? minorToDollarsSql(savedColumn(column.name), "numeric")
+            : savedColumn(column.name)
+          : undefined);
     if (!own) continue;
     const target =
       !adapted && field.reference && !field.reference.multiple

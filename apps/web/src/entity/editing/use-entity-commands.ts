@@ -36,16 +36,12 @@ import type {
   EntityEditBuildResult,
   EntityEditCommand,
   EntityEditCommandInput,
-  EntityEditDraftData,
   EntityEditIssue,
-  EntityEditRecord,
   EntityEditResult,
-  EntityEditValueSource,
   EntityMutationPort,
   EntityMutationExecution,
   RuntimeEntityEditRequest,
 } from "./types";
-import { entityEditValueBagSchema } from "./value-schema";
 
 /**
  * A Start refusal already says which field failed and what lifecycle edge
@@ -210,19 +206,6 @@ export interface EntityCommands<E extends EditableEntity> {
     ids: readonly string[],
     data: EntityBulkUpdateCommand<E>["data"],
   ): Promise<EntityBulkUpdateOutcome>;
-  commitFields(input: {
-    record: EntityEditRecord;
-    values: EntityEditDraftData<E>;
-    intent?: EntityEditIntent<E, "update">;
-    surface?: "cell" | "detail" | "preview" | "calendar";
-  }): Promise<EntityEditResult<E>>;
-  commitField(input: {
-    record: EntityEditRecord;
-    field: Extract<keyof EntityEditDraft<E>, string>;
-    value: EntityEditDraft<E>[Extract<keyof EntityEditDraft<E>, string>];
-    intent?: EntityEditIntent<E, "update">;
-    surface?: "cell" | "detail" | "preview" | "calendar";
-  }): Promise<EntityEditResult<E>>;
 }
 
 export interface EntityActionCommands<E extends StandardEntity> {
@@ -464,94 +447,6 @@ export function useEntityCommands<E extends EditableEntity>(
     [commit, entity, queryClient],
   );
 
-  const commitFieldValues = useCallback(
-    async ({
-      record,
-      values,
-      intent,
-      surface = "cell",
-    }: {
-      record: EntityEditRecord;
-      values: EntityEditValueSource<E>;
-      intent?: string;
-      surface?: "cell" | "detail" | "preview" | "calendar";
-    }): Promise<EntityEditResult<E>> => {
-      setBuildingCount((count) => count + 1);
-      try {
-        const request: RuntimeEntityEditRequest<E> = {
-          entity,
-          operation: "update",
-          intent,
-          surface,
-          record,
-        };
-        await ensureEntityMetadata(queryClient, entity);
-        const resolved = resolveEntityEdit(queryClient, request);
-        if (!isResolvedEntityEdit(resolved)) {
-          setIssues(resolved.issues);
-          return { ok: false, issues: resolved.issues };
-        }
-        const parsedValues = entityEditValueBagSchema.parse(values);
-        const requestedFields = Object.keys(parsedValues);
-        const selected = resolved.fields.filter(({ id }) => id in parsedValues);
-        const missing = requestedFields.filter(
-          (fieldId) => !selected.some(({ id }) => id === fieldId),
-        );
-        if (missing.length > 0) {
-          const nextIssues = [
-            {
-              field: missing[0],
-              message: `${entity}'s ${resolved.intent} intent does not expose ${missing.join(", ")}.`,
-              source: "client" as const,
-            },
-          ];
-          setIssues(nextIssues);
-          return { ok: false, issues: nextIssues };
-        }
-        const fieldsResolved = { ...resolved, fields: selected };
-        const nextValues = {
-          ...initialEntityEditValues(fieldsResolved, request),
-          ...parsedValues,
-        };
-        return await commit(
-          await buildEntityEdit(fieldsResolved, request, nextValues),
-        );
-      } finally {
-        setBuildingCount((count) => count - 1);
-      }
-    },
-    [commit, entity, queryClient],
-  );
-
-  const commitFields = useCallback(
-    async (input: {
-      record: EntityEditRecord;
-      values: EntityEditDraftData<E>;
-      intent?: EntityEditIntent<E, "update">;
-      surface?: "cell" | "detail" | "preview" | "calendar";
-    }) => await commitFieldValues(input),
-    [commitFieldValues],
-  );
-
-  const commitField = useCallback(
-    async <K extends Extract<keyof EntityEditDraft<E>, string>>({
-      field,
-      value,
-      ...input
-    }: {
-      record: EntityEditRecord;
-      field: K;
-      value: EntityEditDraft<E>[K];
-      intent?: EntityEditIntent<E, "update">;
-      surface?: "cell" | "detail" | "preview" | "calendar";
-    }) =>
-      await commitFieldValues({
-        ...input,
-        values: entityEditValueBagSchema.parse({ [field]: value }),
-      }),
-    [commitFieldValues],
-  );
-
   return {
     isPending:
       buildingCount > 0 || mutation.isPending || bulkMutation.isPending,
@@ -562,8 +457,6 @@ export function useEntityCommands<E extends EditableEntity>(
     remove,
     executeDeleteAction,
     bulkUpdate,
-    commitFields,
-    commitField,
   };
 }
 

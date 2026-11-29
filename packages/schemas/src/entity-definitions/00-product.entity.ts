@@ -2412,6 +2412,7 @@ Rules:
           },
           resolution: {
             reset: { price: null },
+            resetSource: "productPrice",
             redundancy: "eligible",
           },
           explanation: {

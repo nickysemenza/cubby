@@ -373,8 +373,9 @@ inherited removes the override and follows sources; Keep this value creates an e
 After reset, show a valid fallback or Updating, never the removed override. Actionable reads carry
 current eligibility, exact fallback previews load on demand, and writes revalidate the action.
 
-Reset previews use the field's declared `resolution.resetSource` or inheritance chain and apply its
-ordinary reset patch without writing; Expense Project uses the same draft resolver as an edit.
+Every resettable field declares `resolution.inherit` or `resolution.resetSource`, and its reset
+preview applies the ordinary reset patch without writing; Expense Project and trade use the same
+draft resolver as an edit, and Inventory Owner the acquisition-evidence trace.
 Inherited-field previews run the SQL source ladder with only the local assignment removed, inside
 the explanation snapshot, preserving terminal source identity and distinguishing an ancestor's
 explicit None from no decision; bounded evidence display never limits the counterfactual. Lists and
@@ -382,9 +383,9 @@ saves do not compute previews. A field may declare `resolution.resetSource` when
 can evaluate a typed counterfactual row: explanation reads apply the whole reset patch with
 `jsonb_populate_record`, without writing, through the same SQL as ordinary reads, preserving
 blocked/empty outcomes. This covers Vendor, Purchase and FinancialTransaction itemization policy and
-Expense spending category. Bulk redundant-override reset uses declared redundancy eligibility and the
-exact preview; domain-only resolvers without a declared SQL source have no exact preview and are
-skipped. Blocked ownership or category evidence stays a successful blocked outcome. Reset rejects a
+Expense spending category; Product price and Recipe servings declare the same SQL value as a scalar
+(`effectiveProductPriceSql`, `effectiveRecipeServingsSql`). Bulk redundant-override reset uses
+declared redundancy eligibility and the exact preview. Blocked ownership or category evidence stays a successful blocked outcome. Reset rejects a
 cached own value or a snapshot with unknown provenance.
 
 Location tree, detail and shortcode reads use the published `valuationRollup` for
@@ -462,7 +463,8 @@ small step kind:
 - Inventory `ownerLedgerPartyId`: resolved in TypeScript from acquisition evidence.
 - Product `price`: a derived kit or expense price, not inherited.
 - Recipe `servings`: derived from the record's own yield when measured in servings
-  (`resolveRecipeServingValue`).
+  (`resolveRecipeServingValue`); sorts read its SQL twin, `effectiveRecipeServingsSql`, as the
+  derived `servings` key.
 - Purchase and FinancialTransaction `itemizationExpectation`: a policy ladder across vendor and
   category.
 

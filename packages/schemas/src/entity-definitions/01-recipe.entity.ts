@@ -665,7 +665,11 @@ export const { definition, readSchemas } = defineEntityModel(
             readFields: ["yield"],
             mobile: { slot: "trailing", priority: 5, interactive: true },
           },
-          resolution: { reset: { servings: null }, redundancy: "eligible" },
+          resolution: {
+            reset: { servings: null },
+            resetSource: "recipeYield",
+            redundancy: "eligible",
+          },
           explanation: {
             evidence: { kind: "yield" },
             ruleId: "recipe.effective-servings",
@@ -1278,6 +1282,8 @@ export const { definition, readSchemas } = defineEntityModel(
         caloriesTotal: { type: "number" },
         // Source kind, then its URL, then its label.
         source: { type: "text" },
+        // Stored servings, else a yield measured in servings.
+        servings: { type: "number" },
         // The first tag.
         tags: { type: "text" },
         // Planned on a live meal.

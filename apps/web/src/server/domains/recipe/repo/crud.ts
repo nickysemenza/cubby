@@ -18,7 +18,16 @@ import type {
   RawRecipeGraph as RecipeGraphOut,
   RawRecipeOutput as RecipeOut,
 } from "@cubby/schemas/recipe-raw-read";
-import { and, eq, inArray, isNotNull, ne, type SQL, sql } from "drizzle-orm";
+import {
+  and,
+  eq,
+  getTableName,
+  inArray,
+  isNotNull,
+  ne,
+  type SQL,
+  sql,
+} from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { alias, QueryBuilder } from "drizzle-orm/pg-core";
 import { match, P } from "ts-pattern";
@@ -67,7 +76,10 @@ import {
 } from "~/server/domains/recipe/repo/helpers";
 import { recipeMetaToColumns } from "~/server/domains/recipe/repo/meta";
 import { recipeSearch } from "~/server/domains/recipe/repo/search-read-recipe";
-import { resolveRecipeServings } from "~/server/domains/recipe/repo/servings";
+import {
+  effectiveRecipeServingsSql,
+  resolveRecipeServings,
+} from "~/server/domains/recipe/repo/servings";
 import {
   type RecipeProvenance,
   recipeSourceToColumns,
@@ -376,6 +388,7 @@ export const recipeScaffold = listScaffold("recipe", recipe, {
       sql`${recipe.sourceUrl}`,
       sql`${recipe.sourceLabel}`,
     ],
+    servings: effectiveRecipeServingsSql(getTableName(recipe)),
     tags: sql`${recipe.tags}[1]`,
     meals: inArray(recipe.id, recipeIdsInLiveMeals),
     image: inArray(recipe.id, recipeIdsWithImages),
@@ -388,6 +401,9 @@ export const recipeScaffold = listScaffold("recipe", recipe, {
     columns: {
       // The derived `tags` sorts by the first tag; the read key is the array.
       tags: recipe.tags,
+      // The derived `servings` sorts by the yield fallback; the read key and its
+      // field resolution keep the stored assignment.
+      servings: recipe.servings,
       // The derived `meals` filters on planned recipes; the read key counts them.
       meals: sql<number>`(${sql.raw(liveMealCountForRecipeSql('"Recipe"."id"'))})::int`,
       sectionCount: sql<number>`(${sql.raw(

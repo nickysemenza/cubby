@@ -2,11 +2,8 @@ import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import { GOOGLE_DRIVE_SOURCE, NOTION_SOURCE } from "@cubby/schemas/external-id";
 import { financialAccountIdentityKind } from "@cubby/schemas/financial-account";
 import { sql, type SQL } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
 
-import { amountJsonSql } from "~/server/db/helpers";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { inventoryEntry } from "~/server/db/schema";
 import { sourceObservationField } from "~/server/domains/transaction-import/repo/source-observation-state";
 
 /** Scalar adapters read only the saved row, a to-one link, or a two-row cardinality probe. */
@@ -28,10 +25,6 @@ export function nonColumnMutationScalar(
       key === "dispositionNote"
     )
       return sourceObservationField(key, "saved");
-  }
-  if (entity === "inventory" && key === "amount") {
-    const saved = alias(inventoryEntry, "saved");
-    return amountJsonSql(saved.amountValue, saved.amountUnit);
   }
   if (
     entity === "project" &&

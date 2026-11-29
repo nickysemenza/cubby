@@ -48,8 +48,6 @@ type EntityEditSurface =
   | "create-page"
   | "dialog"
   | "quick-create"
-  | "cell"
-  | "preview"
   | "calendar";
 
 export type EntityEditAccess =
@@ -65,7 +63,7 @@ export interface EntityEditIssue {
 }
 
 /** Concrete runtime values accepted by semantic editor fields. */
-export type EntityEditDraftData<E extends EditableEntity> = Readonly<
+type EntityEditDraftData<E extends EditableEntity> = Readonly<
   Partial<EntityEditDraft<E>>
 >;
 /** Internal normalized values or an owner-typed draft entering the kernel. */

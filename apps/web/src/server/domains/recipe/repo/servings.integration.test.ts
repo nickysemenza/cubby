@@ -4,6 +4,7 @@ import { withTestDb } from "tooling/test-setup";
 import { expect, it } from "vitest";
 
 import { recipeTotalsLabel } from "~/server/entity-kernel/repo/detail-display-labels";
+import { inheritedResetPreview } from "~/server/generic/field-explanation/repo/inherited-reset-preview";
 import {
   createRecipeFixture,
   makeRecipeInput,
@@ -109,5 +110,40 @@ it("reports live recipe serving fallback without materializing it during reads o
   expect((await read())?.fieldResolutions?.servings).toMatchObject({
     value: null,
     fallbackValue: null,
+  });
+});
+
+it("sorts and previews reset by the yield serving fallback", async () => {
+  const create = (name: string, servings: number | null) =>
+    createRecipeFixture(
+      ctx.db,
+      {
+        ...makeRecipeInput({ name: `Synthetic serving sort ${name}` }),
+        servings,
+        yield: { value: 4, unit: "servings" },
+      },
+      ctx.actor,
+    );
+  const two = await create("two", 2);
+  const yielded = await create("yield", null);
+  const six = await create("six", 6);
+  const listed = await recipeScaffold.read(ctx.db, {
+    filters: { nameFilter: "Synthetic serving sort" },
+    sorts: [{ orderBy: "servings", direction: "asc" }],
+    pagination: { pageIndex: 0, pageSize: 10 },
+  });
+  expect(listed.data.map((row) => rawRecipeList.parse(row).id)).toEqual([
+    two.id,
+    yielded.id,
+    six.id,
+  ]);
+  const preview = await inheritedResetPreview(
+    ctx.db,
+    "recipe",
+    "servings",
+    two.entityId,
+  );
+  expect(preview).toMatchObject({
+    decision: { outcome: { kind: "value", value: 4 } },
   });
 });
