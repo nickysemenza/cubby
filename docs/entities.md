@@ -3774,8 +3774,12 @@ them. The kernel loads stored basis columns, replaced values and up to eight per
 on records sharing a reference-valued basis key, corrections first, newest assignment first. Its pure reconciliation reads
 Answers and Decisions and applies the owned-column diff. Preparation records the complete model questions and their keyed roster dependencies:
 only the columns a question renders from another record (identity, names, aliases, descriptions,
-hierarchy, date windows, liveness, and a precedent's field, parents and label), so a write to another
-record's notes, timestamps or settings dirties no other record's scope. A roster drawn from a large
+hierarchy, date windows and liveness), so a write to another record's notes, timestamps or settings
+dirties no other record's scope. Precedents depend on the rows they show and on the field's person
+assignments, never on the entity's columns: a write to a sibling reruns a record only when that
+sibling is one of its precedents, and a person setting or releasing the field reruns every record
+showing that field's precedents. Reads about one entity's records record only for that entity's
+scopes in a mixed batch. A roster drawn from a large
 table is retrieved by relevance to the record's basis, never ordered by activity: a Product's brand
 choices are the Vendors its basis names by name or alias, plus Generic / Unbranded. Model Asks own
 the response-cache claim; their transports disable the application cache. Page views schedule nothing.
