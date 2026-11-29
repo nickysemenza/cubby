@@ -1,9 +1,23 @@
 const VALUE = String.raw`[^\s,;}&"'<>]`;
 const PAGINATION_TOKEN = String.raw`[\w-]*(?:page|next|prev|previous|continuation|pagination|sync|cursor)[_-]?token`;
 const SECRET_QUERY_PARAMETER = String.raw`(?:key|sig|(?:[\w.-]*[_-])?(?:api_?key|token|secret|password|signature|credential))`;
+const API_KEY_LABEL = String.raw`(?:[\w-]*[_-])?api[_-]?key`;
+const CLIENT_SECRET_LABEL = String.raw`client[_-]?secret`;
 /** Header, property, and `label: value` names; camelCase matches case-insensitively. */
-const CREDENTIAL_LABEL = String.raw`(?:password|passwd|secret|client_?secret|(?:[\w-]*[_-])?api[_-]?key|token|access_?token|refresh_?token|authorization|(?:set-)?cookie)`;
+const CREDENTIAL_LABEL = String.raw`(?:password|passwd|secret|${CLIENT_SECRET_LABEL}|${API_KEY_LABEL}|token|access_?token|refresh_?token|authorization|(?:set-)?cookie)`;
 const CREDENTIAL_PROPERTY = new RegExp(String.raw`^${CREDENTIAL_LABEL}$`, "iu");
+/** Labels whose `label: value` is a credential whatever the value looks like. */
+const ANY_VALUE_LABEL = new RegExp(
+  String.raw`^(?:pass(?:word|wd)|${API_KEY_LABEL}|${CLIENT_SECRET_LABEL})$`,
+  "iu",
+);
+/** SQL values and qualified identifiers in `SET client_secret = ...` diagnostics. */
+const SQL_VALUE = /^(?:null|default|true|false|excluded(?:\..*)?)$/iu;
+const LIKELY_TOKEN_VALUE = /^(?=.*[\d_.+/=-]).{6,}$/u;
+const LABELLED_VALUE = new RegExp(
+  String.raw`(?<![\w-])(${CREDENTIAL_LABEL})(["']?\s*([:=])\s*)(?:(["'])((?:\\[^\r\n]|(?!\4)[^\\\r\n])*)\4(\.)?|(${VALUE}+))`,
+  "giu",
+);
 const CREDENTIAL_QUERY_NAME = new RegExp(
   String.raw`^(?!${PAGINATION_TOKEN}$)${SECRET_QUERY_PARAMETER}$`,
   "iu",
@@ -11,7 +25,42 @@ const CREDENTIAL_QUERY_NAME = new RegExp(
 
 /** Whether a decoded query parameter name carries a credential value. */
 export function isCredentialQueryParameter(name: string): boolean {
-  return CREDENTIAL_QUERY_NAME.test(name);
+  return CREDENTIAL_QUERY_NAME.test(name) || CREDENTIAL_PROPERTY.test(name);
+}
+
+/** Whether a structured field or JSON property name labels a credential value. */
+export function isCredentialProperty(name: string): boolean {
+  return CREDENTIAL_PROPERTY.test(name);
+}
+
+function scrubLabelledValue(
+  match: string,
+  label: string,
+  separator: string,
+  delimiter: string,
+  quote: string | undefined,
+  quoted: string | undefined,
+  qualified: string | undefined,
+  bare: string | undefined,
+): string {
+  const redacted = (q = "") => `${label}${separator}${q}[REDACTED]${q}`;
+  if (quote !== undefined) {
+    // `"clientSecret" = "excluded"."clientSecret"` is a SQL identifier, not a value.
+    if (qualified !== undefined || /^\$\d+$/u.test(quoted ?? "")) return match;
+    return redacted(quote);
+  }
+  const value = bare ?? "";
+  if (/^\$\d+\b/u.test(value) || SQL_VALUE.test(value)) return match;
+  // A `label: value` must be token-shaped (prose such as "Secret: order" is
+  // not), except labels that only ever carry credentials; `label=value` and
+  // quoted values are assignments.
+  if (
+    delimiter === "=" ||
+    ANY_VALUE_LABEL.test(label) ||
+    LIKELY_TOKEN_VALUE.test(value)
+  )
+    return redacted();
+  return match;
 }
 
 /**
@@ -66,17 +115,9 @@ export function scrubCredentialValues(message: string): string {
         /\b(?:sk-(?:[A-Za-z\d]{20,}|(?:ant|proj)-[\w-]{20,})|[sr]k_(?:live|test)_[A-Za-z\d]{16,}|gh[pousr]_[A-Za-z\d]{30,}|github_pat_\w{30,}|AKIA[\dA-Z]{16}(?![\w-])|AIza[\w-]{35}(?![\w-])|xox[abprs]-[A-Za-z\d-]{10,}|eyJ[\w-]{8,}\.eyJ[\w-]{8,}\.[\w-]+)/gu,
         "[REDACTED]",
       )
-      // A `label: value` must be token-shaped (prose such as "Secret: order" is
-      // not), except passwords, which are often plain words; `label=value` and
-      // quoted values are assignments. SQL placeholders stay.
-      .replace(
-        new RegExp(
-          String.raw`(?<![\w-])(${CREDENTIAL_LABEL}["']?\s*[:=]\s*)(?!\$\d+\b)(?:(["'])(?:\\[^\r\n]|(?!\2)[^\\\r\n])*\2|(?<==\s*)${VALUE}+|(?<=pass(?:word|wd)["']?\s*:\s*)${VALUE}+|(?=${VALUE}*[\d_.+/=-])${VALUE}{6,})`,
-          "giu",
-        ),
-        (_match, label: string, quote = "") =>
-          `${label}${quote}[REDACTED]${quote}`,
-      )
+      // Forward scan with no variable-length lookbehind: the value is
+      // classified in code, so whitespace runs cannot backtrack quadratically.
+      .replace(LABELLED_VALUE, scrubLabelledValue)
   );
 }
 

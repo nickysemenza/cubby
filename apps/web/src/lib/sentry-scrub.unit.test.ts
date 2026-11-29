@@ -66,6 +66,24 @@ describe("scrubSentryEvent", () => {
     );
   });
 
+  it("scrubs credentials from exception and event messages", () => {
+    const event = scrubSentryEvent({
+      message: "client_secret: synthetic-client-secret-123",
+      exception: {
+        values: [
+          {
+            value:
+              "client_secret: synthetic-client-secret-123 (SQLSTATE 23505)",
+          },
+        ],
+      },
+    });
+    expect(event.message).toBe("client_secret: [REDACTED]");
+    expect(event.exception.values[0]?.value).toBe(
+      "client_secret: [REDACTED] (SQLSTATE 23505)",
+    );
+  });
+
   it("fails unknown paths closed", () => {
     const event = scrubSentryEvent({
       request: { url: "/future/private-id/private-note" },

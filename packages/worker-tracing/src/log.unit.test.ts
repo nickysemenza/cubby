@@ -78,7 +78,11 @@ describe("createLogger", () => {
       {
         errors: [error],
         params: ["synthetic fixture"],
-        headers: { authorization: "Bearer synthetic-token-0000" },
+        headers: {
+          authorization: "Bearer synthetic-token-0000",
+          "x-api-key": "synthetic-token-0000",
+        },
+        clientSecret: "synthetic-token-0000",
       },
     );
     const payload = JSON.stringify(out.warn.mock.calls[0]?.[0]);

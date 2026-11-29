@@ -5,9 +5,14 @@
 // `event.request.url` and `event.request.query_string` are the two places the
 // SDK serializes the request URL; credential query values are redacted with the
 // shared `scrubErrorMessage` vocabulary. The calendar feed puts its credential
-// in the *path*, so paths are reduced to route templates too.
+// in the *path*, so paths are reduced to route templates too. Exception and
+// event messages go through `scrubErrorMessage`, which keeps the rest of the
+// raw diagnostic.
 
-import { isCredentialQueryParameter } from "@cubby/worker-tracing/scrub-error-message";
+import {
+  isCredentialQueryParameter,
+  scrubErrorMessage,
+} from "@cubby/worker-tracing/scrub-error-message";
 import { z } from "zod";
 
 import { httpRouteTemplate } from "./http-route-template";
@@ -69,7 +74,8 @@ function redactQueryString(query: string): string {
 
 /**
  * Sentry `beforeSend` hook: redact sensitive query-param values from the
- * request URL / query_string attached to an event. Returns the mutated event
+ * request URL / query_string attached to an event, and credential values from
+ * its exception and message text. Returns the mutated event
  * (Sentry passes the event by reference; we return it as the SDK contract
  * expects). Typed loosely (`event: T`) so it works for both the browser and
  * Cloudflare SDK event shapes without importing SDK-specific types here.
@@ -78,8 +84,17 @@ export function scrubSentryEvent<
   T extends {
     environment?: string;
     request?: { url?: string; query_string?: unknown };
+    message?: string;
+    exception?: { values?: { value?: string }[] };
   },
 >(event: T): T {
+  if (event.message !== undefined)
+    event.message = scrubErrorMessage(event.message);
+  for (const exception of event.exception?.values ?? []) {
+    if (exception.value !== undefined)
+      exception.value = scrubErrorMessage(exception.value);
+  }
+
   const request = event.request;
   if (!request) return event;
 

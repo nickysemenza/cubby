@@ -130,6 +130,12 @@ describe("scrubCredentialValues", () => {
     expect(scrub('{"client_secret":"synthetic"}')).toBe(
       '{"client_secret":"[REDACTED]"}',
     );
+    expect(scrub("X-API-Key: abcdefghijklmnopqrstuvwxyz")).toBe(
+      "X-API-Key: [REDACTED]",
+    );
+    expect(scrub("client-secret: alphabeticonly")).toBe(
+      "client-secret: [REDACTED]",
+    );
     expect(
       JSON.parse(
         scrubErrorMessage(
@@ -152,18 +158,25 @@ describe("scrubCredentialValues", () => {
   it("keeps SQL placeholders but redacts labelled literals", () => {
     const sql = "select * from session where token = $1 and secret=$2";
     expect(scrub(sql)).toBe(sql);
+    for (const statement of [
+      "UPDATE service SET client_secret = NULL WHERE id = $1",
+      'INSERT ... ON CONFLICT DO UPDATE SET "clientSecret" = "excluded"."clientSecret"',
+    ])
+      expect(scrub(statement)).toBe(statement);
     expect(scrub("token = synthetic-literal-1")).toBe("token = [REDACTED]");
     expect(scrub('{"apiKey":"synthetic-key"}')).toBe('{"apiKey":"[REDACTED]"}');
   });
 
   // A quadratic pattern took seconds on this input; the bound leaves headroom for loaded CI runners.
-  it("redacts URL userinfo in linear time on long hyphen runs", () => {
+  it("redacts in linear time on long hyphen and whitespace runs", () => {
     expect(scrub("postgres://user:synthetic@db.invalid/x")).toBe(
       "postgres://[REDACTED]@db.invalid/x",
     );
     const run = "-".repeat(40_000);
+    const spaces = `x-api-key:${" ".repeat(40_000)}!`;
     const started = performance.now();
     expect(scrub(run)).toBe(run);
+    expect(scrub(spaces)).toBe(spaces.replace(/!$/u, "[REDACTED]"));
     expect(performance.now() - started).toBeLessThan(500);
   });
 });

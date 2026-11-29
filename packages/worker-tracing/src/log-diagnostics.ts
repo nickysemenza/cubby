@@ -1,4 +1,7 @@
-import { scrubCredentialValues } from "./scrub-error-message";
+import {
+  isCredentialProperty,
+  scrubCredentialValues,
+} from "./scrub-error-message";
 
 type SerializedLogValue =
   | string
@@ -18,9 +21,6 @@ export function originalLoggedError<T>(value: T): Error | undefined {
     ? originalErrors.get(value)
     : undefined;
 }
-
-const credentialField =
-  /^(?:password|passwd|secret|api_?key|token|access_token|refresh_token|authorization|cookie|set-cookie)$/iu;
 
 /** Workers' JSON log sink omits non-enumerable Error properties. */
 export function serializeLogFields<T extends object>(value: T): object {
@@ -69,7 +69,7 @@ export function serializeLogFields<T extends object>(value: T): object {
           entries.push(["[Truncated]", "[Truncated]"]);
           break;
         }
-        if (credentialField.test(key)) {
+        if (isCredentialProperty(key)) {
           remaining--;
           entries.push([key, "[REDACTED]"]);
           continue;
