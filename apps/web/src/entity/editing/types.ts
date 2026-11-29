@@ -48,8 +48,6 @@ type EntityEditSurface =
   | "create-page"
   | "dialog"
   | "quick-create"
-  | "cell"
-  | "preview"
   | "calendar";
 
 export type EntityEditAccess =

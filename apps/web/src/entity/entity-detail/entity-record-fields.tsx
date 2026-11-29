@@ -1,7 +1,6 @@
 import { classificationFieldRefusal } from "@cubby/schemas/classification-field-policy";
 import type { EntityFieldModel } from "@cubby/schemas/entity-fields";
 import { fieldDecisionOf } from "@cubby/schemas/field-envelope";
-import { getErrorMessage } from "@cubby/shared";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 
@@ -11,14 +10,10 @@ import {
   EntityBasicInfo,
   type DetailFieldRenderer,
 } from "~/entity/display/entity-display";
-import {
-  entityMutationOptionsFactory,
-  isGeneratedBrowserCrudEntity,
-} from "~/entity/entity-contracts";
+import { isGeneratedBrowserCrudEntity } from "~/entity/entity-contracts";
 import { fieldResolutionFor } from "~/entity/fields/field-resolution";
-import { useEntityActionMutation } from "~/entity/hooks/use-action-mutation";
+import { useEntityFieldSave } from "~/entity/hooks/use-update-mutation";
 import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
-import { savedWithBackgroundWork } from "~/lib/recompute-summary";
 import { isReferencePickerEntity } from "~/ui/combobox/reference-picker-entities";
 import { FoldedFacts } from "~/ui/records/facts";
 
@@ -80,26 +75,15 @@ function useInlineFieldOverrides(
   const queryClient = useQueryClient();
   useEntityMetadata(entity);
   const crud = isGeneratedBrowserCrudEntity(entity) ? entity : null;
-  const mutation = useEntityActionMutation({
-    // A non-CRUD entity (image, cookbook) never edits inline; the hook still
-    // has to run unconditionally, so it binds to `product` and is never
-    // invoked (the override set below is empty).
-    entity: crud ?? "product",
-    operation: "update",
-    intent: "full",
-    mutationFn: entityMutationOptionsFactory(crud ?? "product", "update"),
-    success: (data) => savedWithBackgroundWork(data.sideEffects),
-    error: (error) => getErrorMessage(error) || "Failed to save",
-  });
+  // The one field-save owner list cells use; undefined for non-CRUD entities.
+  const save = useEntityFieldSave(entity);
   const keys = useMemo(
     () => inlineEditableKeys(queryClient, entity, fields),
     [queryClient, entity, fields],
   );
-  if (crud === null || keys.length === 0) return {};
-  // SAFETY: `keys` names fields of `crud`'s own update contract; the wire
-  // variables are parsed by that contract before the mutation executes.
+  if (crud === null || save === undefined || keys.length === 0) return {};
   return editableFieldOverrides(queryClient, crud, record, keys, (variables) =>
-    mutation.mutateAsync(variables as never),
+    save.row({ id: variables.id }, variables.data),
   );
 }
 
