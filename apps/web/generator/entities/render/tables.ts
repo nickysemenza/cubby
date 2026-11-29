@@ -124,7 +124,8 @@ const renderIndex = (index: EntityTableIndex) => {
       : `.on(${parts.join(", ")})`;
   const where =
     index.where === null ? "" : `.where(${sqlTemplate(index.where)})`;
-  return `${builder}${columns}${where}`;
+  const options = index.fastupdate === false ? `.with({fastupdate:"off"})` : "";
+  return `${builder}${columns}${options}${where}`;
 };
 
 const renderTable = (

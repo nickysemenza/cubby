@@ -132,6 +132,7 @@ export const compileEntityTable = (
         using: "gin",
         on: [{ sql: `{${index.trigram}} gin_trgm_ops` }],
         where: null,
+        fastupdate: false,
       };
     const on = index.on.map((part): EntityTableIndex["on"][number] =>
       "sql" in part

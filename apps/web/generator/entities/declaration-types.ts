@@ -300,6 +300,11 @@ export type EntityTableIndex = Readonly<{
     { column: string; desc: boolean } | { sql: EntityTableSql }
   >[];
   where: EntityTableSql | null;
+  /**
+   * A trigram index keeps no pending list: with one, every search scans the
+   * unsorted pending pages and the planner falls back to a sequential scan.
+   */
+  fastupdate?: false;
 }>;
 export type EntityTableCheck = Readonly<{
   name: string;
