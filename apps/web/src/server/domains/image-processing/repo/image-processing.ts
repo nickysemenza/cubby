@@ -73,6 +73,7 @@ import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { requestedRows } from "~/server/db/helpers/requested";
 import {
   imageDerivative,
+  imageProcessingEvent,
   imageProcessingOrphan,
   imageProcessingJob,
   imageProcessingSubmissionJob,
@@ -83,7 +84,10 @@ import {
   parseImageDescriptionInputFingerprint,
 } from "~/server/domains/image-processing/repo/description-policy";
 import { appendExecutionReceipt } from "~/server/domains/image-processing/repo/execution-receipt-write";
-import { imageExecutionReceipts } from "~/server/domains/image-processing/repo/execution-receipts";
+import {
+  imageExecutionReceipts,
+  latestImageExecutionReceipt,
+} from "~/server/domains/image-processing/repo/execution-receipts";
 import {
   imageRepresentationRowsSql,
   imageRepresentationRow,
@@ -675,9 +679,15 @@ export async function claimImageProcessingJob(
       // its own retries.
       const devicePull = input.processorRevisions !== undefined;
       const ranOnThisDevice = input.deviceId
-        ? sql<boolean>`EXISTS (SELECT 1 FROM ${imageExecutionReceipts}
-          WHERE ${imageExecutionReceipts.id} = ${imageProcessingJob.attemptId}
-            AND ${imageExecutionReceipts.executor}->>'deviceId' = ${input.deviceId})`
+        ? sql<boolean>`coalesce((
+            SELECT ${imageProcessingEvent.details}->'executor'->>'deviceId'
+            FROM ${imageProcessingEvent}
+            WHERE ${imageProcessingEvent.jobId} = ${imageProcessingJob.id}
+              AND ${imageProcessingEvent.event} = ${"execution.receipt"}
+              AND ${imageProcessingEvent.details}->>'id' = ${imageProcessingJob.attemptId}::text
+            ORDER BY ${imageProcessingEvent.occurredAt} DESC, ${imageProcessingEvent.id} DESC
+            LIMIT 1
+          ) = ${input.deviceId}, false)`
         : undefined;
       const candidates = (limit = 1, candidateIds?: readonly ImageJobId[]) =>
         tx
@@ -968,6 +978,10 @@ export async function getLeasedImageProcessingJobContext(
   db: Database,
   input: { jobId: ImageJobId; attemptId: string },
 ) {
+  const receipt = latestImageExecutionReceipt(
+    imageProcessingJob.id,
+    input.attemptId,
+  );
   const rows = await getDb(db)
     .select({
       imageId: imageProcessingJob.imageId,
@@ -977,16 +991,10 @@ export async function getLeasedImageProcessingJobContext(
       kind: imageProcessingJob.kind,
       processorRevision: imageProcessingJob.processorRevision,
       runId: imageProcessingJob.runId,
-      inputKey: imageExecutionReceipts.inputKey,
+      inputKey: receipt.inputKey,
     })
     .from(imageProcessingJob)
-    .innerJoin(
-      imageExecutionReceipts,
-      and(
-        eq(imageExecutionReceipts.jobId, imageProcessingJob.id),
-        eq(imageExecutionReceipts.id, imageProcessingJob.attemptId),
-      ),
-    )
+    .innerJoinLateral(receipt, sql`true`)
     .innerJoin(
       image,
       and(
@@ -1030,6 +1038,7 @@ export async function releaseImageProcessingLease(
   return withTransaction(db, async (tx) => {
     const [job] = await tx
       .select({
+        id: imageProcessingJob.id,
         derivativeId: imageProcessingJob.derivativeId,
         lane: imageProcessingJob.lane,
         imageId: imageProcessingJob.imageId,
@@ -1077,10 +1086,10 @@ export async function releaseImageProcessingLease(
           })
           .onConflictDoNothing();
     }
+    const currentReceipt = latestImageExecutionReceipt(job.id, input.attemptId);
     const [receipt] = await tx
-      .select({ id: imageExecutionReceipts.id })
-      .from(imageExecutionReceipts)
-      .where(eq(imageExecutionReceipts.id, input.attemptId));
+      .select({ id: currentReceipt.id })
+      .from(currentReceipt);
     if (receipt)
       await appendExecutionReceipt(tx, {
         id: input.attemptId,
@@ -1817,10 +1826,13 @@ async function applyImageCompletion(
       });
       return { adopted: false, orphanKey: null };
     }
+    const currentReceipt = latestImageExecutionReceipt(
+      job.id,
+      input.result.attemptId,
+    );
     const [receipt] = await tx
-      .select({ id: imageExecutionReceipts.id })
-      .from(imageExecutionReceipts)
-      .where(eq(imageExecutionReceipts.id, input.result.attemptId));
+      .select({ id: currentReceipt.id })
+      .from(currentReceipt);
     if (!receipt)
       await appendInitialImageReceipt(tx, {
         jobId: job.id,
@@ -2225,22 +2237,20 @@ async function deviceAssignment(
     userId: string;
   },
 ) {
+  const assignmentReceipt = latestImageExecutionReceipt(
+    imageProcessingJob.id,
+    input.attemptId,
+  );
   const [assignment] = await tx
     .select({
       state: imageProcessingJob.state,
       attemptId: imageProcessingJob.attemptId,
       leaseUntil: imageProcessingJob.leaseUntil,
-      executor: imageExecutionReceipts.executor,
-      assignedUserId: imageExecutionReceipts.assignedUserId,
+      executor: assignmentReceipt.executor,
+      assignedUserId: assignmentReceipt.assignedUserId,
     })
     .from(imageProcessingJob)
-    .leftJoin(
-      imageExecutionReceipts,
-      and(
-        eq(imageExecutionReceipts.id, input.attemptId),
-        eq(imageExecutionReceipts.jobId, imageProcessingJob.id),
-      ),
-    )
+    .leftJoinLateral(assignmentReceipt, sql`true`)
     .where(
       or(
         eq(imageProcessingJob.id, input.jobId),

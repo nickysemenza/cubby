@@ -602,10 +602,10 @@ surfaces keep their own engines.
 ## Work page
 
 `/work` is the Work hub's Overview: one health line, Needs you, Stuck work by
-kind, then Queue by kind. Its tabs are Overview, Background, Queue, Suggestions
-and History; `/work/agent-backlog` and `/work/missing-facts` redirect to Queue's
-Agent and Missing facts views. Changes by Cubby is the Suggestions tab's own
-status view. Run and record machinery disclose execution
+kind, then Queue by kind. Its tabs are Overview, Background, Queue, Suggestions,
+History and Storage; `/work/agent-backlog` and `/work/missing-facts` redirect to
+Queue's Agent and Missing facts views. Changes by Cubby is the Suggestions tab's
+own status view. Run and record machinery disclose execution
 details beside the affected evidence.
 
 - The health line states whether kernel work is stuck or catching up, when
@@ -628,6 +628,14 @@ details beside the affected evidence.
 - Suggestions keeps Pending and Changes by Cubby as a segmented control in the
   page band; the Sweep line reads in the table toolbar's status slot, and
   family segments lead the same toolbar row that ends with strength and sort.
+- Storage (`/work/storage`) measures every data store live on each visit and
+  stores nothing: a totals strip (Neon, each Durable Object class, Vectorize,
+  R2 buckets, Queue backlog), one sortable table of Neon and Durable Object
+  tables with a Store filter, then unused indexes and the slowest statements.
+  Neon rows are planner estimates with an exact count in the inspector; a
+  Durable Object row sums its instances, which the inspector lists. Retired
+  import coordinators are counted, never opened. Each store's failure shows its
+  raw error in place while the others render.
 - Settings → Maintenance keeps the daily pass and repair tools behind a closed
   disclosure, so opening Settings reads no maintenance status. Recipe re-parsing
   and alias pruning require a successful preview before Apply; each

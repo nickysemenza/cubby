@@ -168,7 +168,7 @@ it("does not adopt model-invented zero nutrients or foreign image attribution", 
       description: "A package nutrition panel",
       cutoutEligibility: "ineligible",
       claims: [
-        { text: "Nutrition Facts", evidenceKind: "ocr", imageId: "IMG-4K7M" },
+        { text: "Nutrition Facts", evidenceKind: "ocr", imageId: "IMG-0001" },
       ],
       nutritionFacts: {
         servingGrams: 40,

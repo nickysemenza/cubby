@@ -246,6 +246,9 @@ export const getAiGatewayEgress = (gatewayId: string) =>
 
 export const getAppOrigin = () => currentEnv()?.APP_ORIGIN;
 
+/** The Cloudflare API token, which also reads account analytics for the storage page. */
+export const getCloudflareApiToken = () => currentEnv()?.AI_GATEWAY_API_KEY;
+
 type SourceReleaseEnv = Partial<
   Pick<Env, "CUBBY_SOURCE_COMMIT" | "CUBBY_SOURCE_BRANCH" | "CUBBY_SOURCE_DATE">
 >;

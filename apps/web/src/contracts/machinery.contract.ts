@@ -6,6 +6,11 @@ import { backgroundWork } from "@cubby/schemas/kernel/background-work";
 import { machinery } from "@cubby/schemas/kernel/machinery";
 import { decisionChannel, decisionKind } from "@cubby/schemas/kernel/stage";
 import {
+  cloudStorage,
+  durableObjectStorage,
+  postgresStorage,
+} from "@cubby/schemas/kernel/storage-inventory";
+import {
   needsYouPage,
   recordGapsPage,
   runWork,
@@ -104,6 +109,38 @@ export const machineryContract = defineContract(
       input: editWorkScheduleSchema,
       output: workScheduleSchema,
       invalidates: [],
+    }),
+    storagePostgres: query({
+      exposure: "capability",
+      description:
+        "Neon Postgres storage from the live catalog: database size, each table's estimated rows and table/index/TOAST bytes, dead rows, last vacuum and analyze, sequential vs index scans, unused non-unique indexes, and the top 20 statements by total time. Counters accumulate from the compute start it reports.",
+      input: z.strictObject({}),
+      output: postgresStorage,
+      cache: { tags: [] },
+    }),
+    storageExactCount: query({
+      exposure: "capability",
+      description:
+        "Exact row count of one Postgres table named by storagePostgres, bounded by a 10 second statement timeout.",
+      input: z.strictObject({ table: z.string().min(1).max(200) }),
+      output: z.object({ rows: z.number().int().nonnegative() }),
+      cache: { tags: [] },
+    }),
+    storageDurableObjects: query({
+      exposure: "capability",
+      description:
+        "Every SQLite Durable Object instance Cubby can name: its database size, each table's row count, and key-value entries. Import Run coordinators list their Run; retired coordinators are counted, not opened.",
+      input: z.strictObject({}),
+      output: durableObjectStorage,
+      cache: { tags: [] },
+    }),
+    storageCloud: query({
+      exposure: "capability",
+      description:
+        "Vectorize vector count, plus approximate R2 bucket sizes and Queue backlogs from Cloudflare account analytics.",
+      input: z.strictObject({}),
+      output: cloudStorage,
+      cache: { tags: [] },
     }),
     needsYou: query({
       exposure: "capability",

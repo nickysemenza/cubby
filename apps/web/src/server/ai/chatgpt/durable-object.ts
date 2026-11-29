@@ -3,10 +3,17 @@ import type { ChatGptAuthorization } from "@cubby/schemas/chatgpt";
 import type { GatewayQuery } from "@cubby/shared/ai/gateway-request";
 import { DurableObject } from "cloudflare:workers";
 
+import { readDurableStorageStats } from "~/server/durable-storage-stats";
+
 import { ChatGptInferenceRequests, type ChatGptInferenceOptions } from "./rpc";
 import { ChatGptSession } from "./session";
 
 export class ChatGptPlanDurableObject extends DurableObject<Env> {
+  /** Read-only storage census for the storage page; never starts work. */
+  storageStats() {
+    return readDurableStorageStats(this.ctx.storage, { kv: true });
+  }
+
   private readonly session: ChatGptSession;
   private readonly requests: ChatGptInferenceRequests;
 
