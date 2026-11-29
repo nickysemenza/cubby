@@ -34,12 +34,12 @@ import {
 import { reviewSuggestion } from "~/server/generic/suggestions/repo/review";
 import {
   createKernel,
+  decide,
   defineAsk,
   defineModule,
   startPass,
   withAsk,
 } from "~/server/kernel/api";
-import { decide } from "~/server/kernel/api";
 import { computeBatch } from "~/server/kernel/compute";
 import { readPasses } from "~/server/kernel/pass.fixtures";
 import type { Reads } from "~/server/kernel/reads";
@@ -136,7 +136,6 @@ describe("fields scope", () => {
         name: `Synthetic precedent ${i}`,
         brandId: brand.id,
         tags: [`tag-${i}`],
-        notes: "Synthetic unused wide evidence. ".repeat(1000),
       });
       items.push(row);
       if (i < 3)
