@@ -420,6 +420,9 @@ function totals(
         entry.retiredInstances
           ? `${formatCount(entry.retiredInstances)} retired`
           : null,
+        entry.unmeasuredInstances
+          ? `${formatCount(entry.unmeasuredInstances)} older not measured`
+          : null,
         entry.instances.some((instance) => instance.run?.awaitingRetirement)
           ? `${formatCount(entry.instances.filter((instance) => instance.run?.awaitingRetirement).length)} awaiting retirement`
           : null,

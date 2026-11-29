@@ -34,6 +34,12 @@ import type {
 const R2_BUCKETS = ["foo", "cubby-usda-releases"];
 const QUEUES = ["cubby-background", "cubby-telemetry"];
 const RESPONSE_CACHE_SHARDS = 64;
+/**
+ * The Worker has 128 MB: thousands of in-flight RPCs exceeded it. Probes run
+ * in batches and only the newest unretired coordinators are opened.
+ */
+const PROBE_BATCH = 16;
+const COORDINATOR_SAMPLE = 100;
 
 type Probe = {
   name: string;
@@ -75,8 +81,7 @@ async function probe({ name, stub, run = null }: Probe) {
 export async function readDurableObjectStorage(
   db: Database,
 ): Promise<DurableObjectStorageInventory> {
-  const runs = await readCoordinatorRuns(db);
-  const live = runs.filter((row) => !row.retired && row.agentId);
+  const coordinators = await readCoordinatorRuns(db, COORDINATOR_SAMPLE);
   const usda = getUsdaReleaseEnv();
   const origin = getAppOrigin();
   const usdaName = usda
@@ -89,6 +94,7 @@ export async function readDurableObjectStorage(
     binding: string;
     probes: Probe[];
     retired?: number;
+    unmeasured?: number;
   }[] = [
     {
       className: "DatabaseFreshnessDurableObject",
@@ -170,8 +176,9 @@ export async function readDurableObjectStorage(
     {
       className: "PurchaseImportRunAgent",
       binding: "PURCHASE_IMPORT_RUN",
-      retired: runs.length - live.length,
-      probes: live.map((row) => ({
+      retired: coordinators.retired,
+      unmeasured: coordinators.live - coordinators.rows.length,
+      probes: coordinators.rows.map((row) => ({
         name: row.agentId ?? row.shortcode,
         stub: () =>
           row.agentId
@@ -187,17 +194,28 @@ export async function readDurableObjectStorage(
       })),
     },
   ];
-  // Every call starts at once: the runtime queues past its connection limit,
-  // and overlapping cold starts is what keeps the census fast.
+  const measured: DurableObjectClassStorage["instances"][] = classes.map(
+    () => [],
+  );
+  const queue = classes.flatMap((entry, index) =>
+    entry.probes.map((item) => ({ index, item })),
+  );
+  for (let at = 0; at < queue.length; at += PROBE_BATCH) {
+    const batch = queue.slice(at, at + PROBE_BATCH);
+    const results = await Promise.all(batch.map(({ item }) => probe(item)));
+    batch.forEach(({ index }, offset) => {
+      const result = results[offset];
+      if (result) measured[index]?.push(result);
+    });
+  }
   return {
-    classes: await Promise.all(
-      classes.map(async (entry) => ({
-        className: entry.className,
-        binding: entry.binding,
-        retiredInstances: entry.retired ?? 0,
-        instances: await Promise.all(entry.probes.map(probe)),
-      })),
-    ),
+    classes: classes.map((entry, index) => ({
+      className: entry.className,
+      binding: entry.binding,
+      retiredInstances: entry.retired ?? 0,
+      unmeasuredInstances: entry.unmeasured ?? 0,
+      instances: measured[index] ?? [],
+    })),
   };
 }
 
@@ -205,11 +223,11 @@ const ANALYTICS_QUERY = `query($account: string!, $since: Time!, $backlogSince: 
   viewer { accounts(filter: { accountTag: $account }) {
     r2StorageAdaptiveGroups(limit: 1000, filter: { datetime_geq: $since }, orderBy: [datetime_DESC]) {
       max { objectCount payloadSize metadataSize }
-      dimensions { bucketName }
+      dimensions { bucketName datetime }
     }
     queueBacklogAdaptiveGroups(limit: 1000, filter: { datetime_geq: $backlogSince }, orderBy: [datetime_DESC]) {
       avg { bytes messages }
-      dimensions { queueId }
+      dimensions { queueId datetime }
     }
   } }
 }`;
