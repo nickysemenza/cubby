@@ -22,6 +22,7 @@ import { z } from "zod";
 
 import { ProductExternalIds } from "~/entity/components/product-external-ids";
 import { collectionEditSchema } from "~/entity/editing/collection-edit";
+import { useDisplaysFieldError } from "~/entity/editing/displayed-errors";
 import { structuredSchemaFor } from "~/entity/editing/structured-schema";
 import { StructuredValueField } from "~/entity/editing/structured-value-field";
 import { PendingDocumentUpload } from "~/entity/entity-media/pending-document-upload";
@@ -442,6 +443,7 @@ export function ProductLabelNutritionField({
     .array(z.string())
     .catch([])
     .parse(useWatch({ control: form.control, name: inferredPath }));
+  useDisplaysFieldError(form.control, field.key);
   // SAFETY: `formState.errors[field.key]` is a plain `FieldError` for this
   // whole-object field (the kernel's `validate` attaches it to `field.key`
   // directly, see `productLabelNutritionValidate`), not a nested error tree.

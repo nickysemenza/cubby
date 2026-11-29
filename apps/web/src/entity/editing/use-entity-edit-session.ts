@@ -12,6 +12,7 @@ import type {
 import { get, useForm } from "react-hook-form";
 import { z } from "zod";
 
+import { displaysFieldError } from "~/entity/editing/displayed-errors";
 import type { EntityEditValue } from "~/entity/editing/value-schema";
 import { useEntityMetadata } from "~/entity/metadata";
 import type { UnparsedError } from "~/lib/error-utils";
@@ -69,8 +70,7 @@ function hasMountedControl(
   const mounted = (path: string) =>
     get<typeof control._fields, Field | undefined>(control._fields, path)?._f
       ?.mount === true;
-  // The collection editor registers its rows and shows errors at its own root.
-  return mounted(field) || mounted(`${field}.collectionEdit.rows`);
+  return mounted(field) || displaysFieldError(control, field);
 }
 
 /**
@@ -95,19 +95,17 @@ const NO_ISSUES: readonly EntityEditIssue[] = [];
  * value the kernel let through, an invariant failure) becomes issues rather
  * than an unhandled rejection the dialog's submit chain would swallow. Raw
  * diagnostics, per the product constraint: a Zod failure keeps every issue's
- * path so it lands beside its control, and the headline is the unmasked
- * message.
+ * raw message and path, so it lands beside its control or, with no control to
+ * show it, in the banner under its path.
  */
 function issuesFromThrown(error: UnparsedError): readonly EntityEditIssue[] {
   if (error instanceof z.ZodError) {
-    return [
-      { message: z.prettifyError(error), source: "client" },
-      ...error.issues.map((issue): EntityEditIssue => ({
-        field: issue.path.map(String).join("."),
-        message: issue.message,
-        source: "client",
-      })),
-    ];
+    return error.issues.map((issue): EntityEditIssue => {
+      const field = issue.path.map(String).join(".");
+      return field
+        ? { field, message: issue.message, source: "client" }
+        : { message: issue.message, source: "client" };
+    });
   }
   return [{ message: getErrorMessage(error), source: "client" }];
 }

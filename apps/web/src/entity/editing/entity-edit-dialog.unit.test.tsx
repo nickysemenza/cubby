@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { installFeatures } from "~/features/registry";
 
+import { useDisplaysFieldError } from "./displayed-errors";
 import { EntityEditDialog } from "./entity-edit-dialog";
 import { entityEditBannerIssues } from "./use-entity-edit-session";
 
@@ -76,6 +77,7 @@ describe("EntityEditDialog", () => {
         defaultValues: { name: "", externalIds: [] },
       });
       form.register("name");
+      useDisplaysFieldError(form.control, "labelNutrition");
       return form;
     });
 
@@ -83,6 +85,11 @@ describe("EntityEditDialog", () => {
       entityEditBannerIssues(result.current.control, [
         { message: "Product cannot be saved", source: "server" },
         { field: "name", message: "Required", source: "server" },
+        {
+          field: "labelNutrition",
+          message: "Add a nutrient",
+          source: "server",
+        },
         {
           field: "externalIds.0.isPrimary",
           message: "One primary per kind",
