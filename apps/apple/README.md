@@ -146,7 +146,8 @@ use the browser callback.
 using the session from `cubby auth login` (an API key cannot subscribe to the doorbell). It registers as
 its own device: the id lives in `~/Library/Application Support/Cubby/companion-device-id`,
 because the app's id is a data-protection Keychain item the ad-hoc-signed CLI cannot read, and
-sharing one id would merge two companions into one device. Concurrent first starts all get the same
+sharing one id would merge two companions into one device. With no app bundle, the CLI reports
+the marketing version of the checkout it was built from (`ClientIdentity.executableVersion`). Concurrent first starts all get the same
 id, the id file is owner-only (0600), and a damaged id file is an error, not a new device. Its
 outbox is namespaced `cubby-cli-<host>`, apart from the app's. Only one `cubby companion` process
 can use an outbox file at a time, because two processes rewriting one outbox could erase each
