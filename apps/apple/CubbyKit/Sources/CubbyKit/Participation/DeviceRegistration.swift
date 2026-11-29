@@ -1,10 +1,7 @@
 import Foundation
 
-/// The `Device.platform` values a native install reports: the only two platforms CubbyKit's
-/// native targets build for.
-public enum DevicePlatform: String, Sendable {
-    case macos, ios
-
+extension DevicePlatform {
+    /// The platform this build runs on.
     public static var current: DevicePlatform {
         #if os(macOS)
             .macos

@@ -187,6 +187,8 @@ ${Object.entries(APPLE_BACKGROUND_TASK_IDENTIFIERS)
         `    public static let mediaOrigin = ${swiftString(readR2PublicUrl())}\n` +
         "    /// The production app origin (`APP_ORIGIN` in cloudflare.config.ts).\n" +
         `    public static let appOrigin = ${swiftString(readAppOrigin())}\n` +
+        "    /// The version this checkout's Apple builds carry (`APPLE_MARKETING_VERSION`).\n" +
+        `    public static let appleMarketingVersion = ${swiftString(APPLE_MARKETING_VERSION)}\n` +
         "    /// The household's IANA time zone (`HOUSEHOLD_TIMEZONE`).\n" +
         `    public static let householdTimeZoneIdentifier = ${swiftString(HOUSEHOLD_TIMEZONE)}\n` +
         "    /// The task board lane for tasks with no project (`TASK_BOARD_INBOX_LABEL`).\n" +

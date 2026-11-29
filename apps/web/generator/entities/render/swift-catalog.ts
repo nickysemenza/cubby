@@ -1198,6 +1198,14 @@ export const renderSwiftEntityCatalog = (
     return raw;
   };
   const entityForPrefix = entityPrefixLookup(entities);
+  const devicePlatforms = entities
+    .find(({ key }) => key === "device")
+    ?.fieldModel.fields.find(({ key }) => key === "platform")
+    ?.control?.options?.map(({ value }) => value);
+  if (devicePlatforms === undefined)
+    throw new Error(
+      "DevicePlatform needs the device entity's `platform` field options.",
+    );
   const vocabularyEnums: readonly VocabularyEnum[] = [
     { name: "EntityAction", cases: vocabularyCases(ACTION_ORDER) },
     { name: "EntityFieldKind", cases: vocabularyCases(entityFieldKinds) },
@@ -1293,6 +1301,11 @@ export const renderSwiftEntityCatalog = (
         raw: choice.swiftCase,
         label: choice.label,
       })),
+    },
+    {
+      name: "DevicePlatform",
+      doc: "The `Device.platform` options a native install reports.",
+      cases: vocabularyCases(devicePlatforms),
     },
   ];
   const descriptors = entities.map((entity) =>

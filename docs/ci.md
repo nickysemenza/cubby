@@ -226,7 +226,8 @@ and the Apple marker fast path includes the same profile settings.
 `pnpm apple check` runs lint, prepares artifacts, then executes selected native
 checks sequentially. `apple:host-tests` runs CubbyKit's package tests, including
 the shared operation transport contract; `apple:simulator-build` compiles
-`Cubby-iOS` for a generic simulator. Neither boots a simulator: hosted CI never
+`Cubby-iOS` and its test targets (`build-for-testing`) for a generic simulator,
+so a test that no longer compiles fails the lane. Neither boots a simulator: hosted CI never
 runs tests on a concrete simulator, whose boot and CPU starvation cost many
 minutes per run. `apple:lint` runs Swift formatting without Xcode. Missing Xcode
 fails native builds.
@@ -251,7 +252,7 @@ Xcode toolchain, package pins and CubbyKit sources. Native models come from
 `pnpm generate`, which rejects unsupported wire shapes; host tests exercise
 their encoding and decoding, including omitted/null/value and unknown variants.
 The simulator job restores its simulator-only FFI framework and runs the
-generic-simulator build with no tests. Both jobs use `!cancelled()` so
+generic-simulator `build-for-testing`, running no tests. Both jobs use `!cancelled()` so
 whole-workflow cancellation can stop them.
 
 Each SDK keeps its own compilation cache, and the two jobs use separate macOS

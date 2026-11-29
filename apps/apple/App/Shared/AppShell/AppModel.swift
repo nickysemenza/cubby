@@ -562,8 +562,7 @@ final class AppModel {
                     installationID: AppInstallationID.current,
                     name: Self.suggestedDeviceName,
                     platform: DevicePlatform.current,
-                    appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
-                        as? String,
+                    appVersion: ClientIdentity.executableVersion,
                     osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
                     automaticWork: participation.automaticWork
                 ),

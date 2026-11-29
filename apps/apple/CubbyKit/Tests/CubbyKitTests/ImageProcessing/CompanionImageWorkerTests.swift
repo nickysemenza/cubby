@@ -84,6 +84,16 @@ struct CompanionImageWorkerTests {
         #expect(hello.deviceName == "Kitchen phone")
     }
 
+    /// The CLI has no bundle version; its Device row must still name the build that registered it.
+    @Test func helloReportsTheRunningExecutablesVersion() {
+        let hello = ImageProcessingHello.companion(
+            deviceID: UUID(), deviceName: "Synthetic Mac", foreground: true,
+            imageDescriptionAvailable: false, automaticWork: true)
+        #expect(hello.appVersion != "unknown")
+        #expect(ClientIdentity.version(from: nil) == SharedConstants.appleMarketingVersion)
+        #expect(ClientIdentity.version(from: ["CFBundleShortVersionString": "9.8.7"]) == "9.8.7")
+    }
+
     /// A ring (or a new subscription) drains: pull until nothing is claimable, execute, record,
     /// then deliver through `imageProcessing.complete` and clear the outbox.
     @Test func aDrainPullsUntilEmptyAndDeliversEveryResult() async throws {

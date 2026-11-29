@@ -72,8 +72,7 @@ extension ImageProcessingHello {
             type: .hello,
             deviceId: deviceID.uuidString.lowercased(),
             platform: platform,
-            appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
-                as? String ?? "unknown",
+            appVersion: ClientIdentity.executableVersion,
             deviceName: deviceName,
             osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
             capabilities: ImageProcessingCapabilities(

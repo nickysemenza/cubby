@@ -34,13 +34,19 @@ public struct ClientIdentity: Sendable, Hashable {
         #endif
     }
 
-    /// Every native app target's identity: `CFBundleShortVersionString` from the main bundle, the
-    /// current OS, and this install's id. The CLI builds its own literal identity instead
-    /// (`product: "cubby-cli"`) since it has no meaningful app bundle version.
+    /// The identity of the running executable: its version, the current OS, and (for an installed
+    /// app) this install's id.
     public static func currentApp(product: String, installationID: UUID?) -> ClientIdentity {
-        let version =
-            Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
-        return ClientIdentity(product: product, version: version, installationID: installationID)
+        ClientIdentity(product: product, version: executableVersion, installationID: installationID)
+    }
+
+    /// The version every request, Device row and image result reports for this executable.
+    public static let executableVersion = version(from: Bundle.main.infoDictionary)
+
+    /// An app bundle's `CFBundleShortVersionString`. A bare executable (the CLI) has no bundle
+    /// version, so it reports the marketing version of the checkout it was built from.
+    static func version(from info: [String: Any]?) -> String {
+        info?["CFBundleShortVersionString"] as? String ?? SharedConstants.appleMarketingVersion
     }
 
     /// The identity a client that was never told who it is presents: every request still carries a

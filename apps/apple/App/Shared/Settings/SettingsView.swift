@@ -557,7 +557,8 @@ enum SettingsServer: String, CaseIterable, Identifiable {
         let rightPath = right.path == "/" ? "" : right.path
         return left.scheme?.lowercased() == right.scheme?.lowercased()
             && left.host?.lowercased() == right.host?.lowercased()
-            && left.port == right.port
+            && (left.port ?? CubbyBaseURL.defaultPort(forScheme: left.scheme))
+                == (right.port ?? CubbyBaseURL.defaultPort(forScheme: right.scheme))
             && leftPath == rightPath
             && left.query == right.query
     }

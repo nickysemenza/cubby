@@ -17,7 +17,9 @@ const isOlder = (version: string, minimum: string) => {
 /**
  * Whether an Apple app version is older than the write minimum. An absent or
  * unreadable version (`unknown`) is never gated; `Device.updateRequired`
- * reads a stored `appVersion` with the same rule.
+ * reads a stored `appVersion` with the same rule, which also flags a CLI
+ * companion built from an old checkout although the write gate, keyed to the
+ * app's user agent, never refuses it.
  */
 export const appleAppVersionTooOld = (version: string | null | undefined) =>
   version !== null &&

@@ -186,10 +186,20 @@ public actor CredentialProvider {
 }
 
 public enum CubbyBaseURL {
-    /// `host:port` when a port is present, so `localhost:3000` and `localhost:8787` stay distinct.
+    /// `host:port` for a non-default port, so `localhost:3000` and `localhost:8787` stay distinct.
+    /// The scheme's default port is omitted, so one origin has one token however it is spelled.
     public static func host(of url: URL) -> String {
         let host = url.host() ?? "unknown"
-        if let port = url.port { return "\(host):\(port)" }
-        return host
+        guard let port = url.port, port != defaultPort(forScheme: url.scheme) else { return host }
+        return "\(host):\(port)"
+    }
+
+    /// The port a URL without an explicit port uses for `scheme`.
+    public static func defaultPort(forScheme scheme: String?) -> Int? {
+        switch scheme?.lowercased() {
+        case "https": 443
+        case "http": 80
+        default: nil
+        }
     }
 }

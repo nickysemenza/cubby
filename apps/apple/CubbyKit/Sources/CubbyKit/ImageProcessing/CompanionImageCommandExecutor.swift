@@ -216,8 +216,7 @@ public struct CompanionImageCommandExecutor: Sendable {
         ImageProcessingResult(
             diagnostics: .init(
                 osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
-                appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
-                    as? String,
+                appVersion: ClientIdentity.executableVersion,
                 processor: metadata.processor, decodeMs: diagnostics.decodeMilliseconds,
                 processingMs: diagnostics.processingMilliseconds,
                 uploadMs: diagnostics.uploadMilliseconds, width: diagnostics.width,
