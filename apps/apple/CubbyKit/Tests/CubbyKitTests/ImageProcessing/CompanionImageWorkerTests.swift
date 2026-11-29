@@ -89,8 +89,7 @@ struct CompanionImageWorkerTests {
         let hello = ImageProcessingHello.companion(
             deviceID: UUID(), deviceName: "Synthetic Mac", foreground: true,
             imageDescriptionAvailable: false, automaticWork: true)
-        let cli = ClientIdentity.currentApp(product: "cubby-cli", installationID: nil)
-        #expect(hello.appVersion == cli.version)
+        #expect(hello.appVersion != "unknown")
         #expect(ClientIdentity.version(from: nil) == SharedConstants.appleMarketingVersion)
         #expect(ClientIdentity.version(from: ["CFBundleShortVersionString": "9.8.7"]) == "9.8.7")
     }

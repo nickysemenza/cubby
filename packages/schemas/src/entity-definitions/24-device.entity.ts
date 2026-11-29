@@ -533,7 +533,7 @@ export const { definition, readSchemas } = defineEntityModel({
         explanation: {
           ruleId: "device.update-required",
           description:
-            "The install's app version is older than the oldest build Cubby accepts writes from, so it cannot process images until it updates.",
+            "The install's app version is older than the oldest app build Cubby accepts writes from. An app install cannot process images until it updates; a CLI companion keeps working but should be rebuilt from a current checkout.",
         },
         validation: readOnly(z.boolean().default(false)),
       },

@@ -194,7 +194,8 @@ public enum CubbyBaseURL {
         return "\(host):\(port)"
     }
 
-    private static func defaultPort(forScheme scheme: String?) -> Int? {
+    /// The port a URL without an explicit port uses for `scheme`.
+    public static func defaultPort(forScheme scheme: String?) -> Int? {
         switch scheme?.lowercased() {
         case "https": 443
         case "http": 80
