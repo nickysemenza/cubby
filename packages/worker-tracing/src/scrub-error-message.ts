@@ -11,11 +11,11 @@ const ANY_VALUE_LABEL = new RegExp(
   String.raw`^(?:pass(?:word|wd)|${API_KEY_LABEL}|${CLIENT_SECRET_LABEL})$`,
   "iu",
 );
-/** SQL values and qualified identifiers in `SET client_secret = ...` diagnostics. */
-const SQL_VALUE = /^(?:null|default|true|false|excluded(?:\..*)?)$/iu;
+/** SQL literals in `SET client_secret = NULL` diagnostics. */
+const SQL_LITERAL = /^(?:null|default|true|false)$/iu;
 const LIKELY_TOKEN_VALUE = /^(?=.*[\d_.+/=-]).{6,}$/u;
 const LABELLED_VALUE = new RegExp(
-  String.raw`(?<![\w-])(${CREDENTIAL_LABEL})(["']?\s*([:=])\s*)(?:(["'])((?:\\[^\r\n]|(?!\4)[^\\\r\n])*)\4(\.)?|(${VALUE}+))`,
+  String.raw`(?<![\w-])(${CREDENTIAL_LABEL})(["']?[^\S\r\n]*([:=])[^\S\r\n]*)(?:(["'])((?:\\[^\r\n]|(?!\4)[^\\\r\n])*)\4|(${VALUE}+))`,
   "giu",
 );
 const CREDENTIAL_QUERY_NAME = new RegExp(
@@ -33,34 +33,75 @@ export function isCredentialProperty(name: string): boolean {
   return CREDENTIAL_PROPERTY.test(name);
 }
 
-function scrubLabelledValue(
-  match: string,
-  label: string,
-  separator: string,
-  delimiter: string,
-  quote: string | undefined,
-  quoted: string | undefined,
-  qualified: string | undefined,
-  bare: string | undefined,
-): string {
-  const redacted = (q = "") => `${label}${separator}${q}[REDACTED]${q}`;
-  if (quote !== undefined) {
-    // `"clientSecret" = "excluded"."clientSecret"` is a SQL identifier, not a value.
-    if (qualified !== undefined || /^\$\d+$/u.test(quoted ?? "")) return match;
-    return redacted(quote);
+/** `SET client_secret = excluded.client_secret` (quoted or bare) names the upsert source column. */
+function isExcludedColumn(label: string, value: string): boolean {
+  const column = (part: string) =>
+    part.replace(/^"(.*)"$/u, "$1").toLowerCase();
+  const [table, name, ...rest] = value.split(".");
+  return (
+    rest.length === 0 &&
+    table !== undefined &&
+    name !== undefined &&
+    column(table) === "excluded" &&
+    column(name) === label.replace(/^"|"$/gu, "").toLowerCase()
+  );
+}
+
+/**
+ * Scan labelled values forward with no variable-length lookbehind, so whitespace
+ * runs cannot backtrack quadratically. A declined match resumes at its value, so
+ * the value can still be the next label (`Secret: password: hunter`).
+ */
+function scrubLabelledValues(message: string): string {
+  const pattern = new RegExp(LABELLED_VALUE.source, LABELLED_VALUE.flags);
+  let output = "";
+  let copied = 0;
+  for (
+    let match = pattern.exec(message);
+    match;
+    match = pattern.exec(message)
+  ) {
+    const [whole, label = "", separator = "", delimiter, quote, quoted, bare] =
+      match;
+    const valueStart = match.index + label.length + separator.length;
+    const redacted = (q = "") => `${label}${separator}${q}[REDACTED]${q}`;
+    let replacement: string | undefined;
+    if (quote !== undefined) {
+      const rest = message.slice(match.index + whole.length);
+      const identifier =
+        delimiter === "=" &&
+        rest.startsWith(".") &&
+        isExcludedColumn(
+          label,
+          `${quote}${quoted}${quote}${rest.match(/^\.(?:"[^"]*"|\w+)/u)?.[0] ?? ""}`,
+        );
+      if (!identifier && !/^\$\d+$/u.test(quoted ?? ""))
+        replacement = redacted(quote);
+    } else {
+      const value = bare ?? "";
+      const sql =
+        /^\$\d+\b/u.test(value) ||
+        (delimiter === "=" &&
+          (SQL_LITERAL.test(value) || isExcludedColumn(label, value)));
+      // A `label: value` must be token-shaped (prose such as "Secret: order" is
+      // not), except labels that only ever carry credentials; `label=value` and
+      // quoted values are assignments.
+      if (
+        !sql &&
+        (delimiter === "=" ||
+          ANY_VALUE_LABEL.test(label) ||
+          LIKELY_TOKEN_VALUE.test(value))
+      )
+        replacement = redacted();
+    }
+    if (replacement === undefined) {
+      pattern.lastIndex = Math.max(valueStart, match.index + 1);
+      continue;
+    }
+    output += message.slice(copied, match.index) + replacement;
+    copied = match.index + whole.length;
   }
-  const value = bare ?? "";
-  if (/^\$\d+\b/u.test(value) || SQL_VALUE.test(value)) return match;
-  // A `label: value` must be token-shaped (prose such as "Secret: order" is
-  // not), except labels that only ever carry credentials; `label=value` and
-  // quoted values are assignments.
-  if (
-    delimiter === "=" ||
-    ANY_VALUE_LABEL.test(label) ||
-    LIKELY_TOKEN_VALUE.test(value)
-  )
-    return redacted();
-  return match;
+  return output + message.slice(copied);
 }
 
 /**
@@ -80,7 +121,7 @@ function isBasicCredential(value: string): boolean {
 }
 
 export function scrubCredentialValues(message: string): string {
-  return (
+  return scrubLabelledValues(
     message
       .replace(
         new RegExp(
@@ -114,10 +155,7 @@ export function scrubCredentialValues(message: string): string {
       .replace(
         /\b(?:sk-(?:[A-Za-z\d]{20,}|(?:ant|proj)-[\w-]{20,})|[sr]k_(?:live|test)_[A-Za-z\d]{16,}|gh[pousr]_[A-Za-z\d]{30,}|github_pat_\w{30,}|AKIA[\dA-Z]{16}(?![\w-])|AIza[\w-]{35}(?![\w-])|xox[abprs]-[A-Za-z\d-]{10,}|eyJ[\w-]{8,}\.eyJ[\w-]{8,}\.[\w-]+)/gu,
         "[REDACTED]",
-      )
-      // Forward scan with no variable-length lookbehind: the value is
-      // classified in code, so whitespace runs cannot backtrack quadratically.
-      .replace(LABELLED_VALUE, scrubLabelledValue)
+      ),
   );
 }
 

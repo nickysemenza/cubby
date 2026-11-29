@@ -136,6 +136,12 @@ describe("scrubCredentialValues", () => {
     expect(scrub("client-secret: alphabeticonly")).toBe(
       "client-secret: [REDACTED]",
     );
+    expect(scrub("Secret: password: alphabeticonly")).toBe(
+      "Secret: password: [REDACTED]",
+    );
+    expect(scrub("x-api-key:\nSQLSTATE 23505")).toBe(
+      "x-api-key:\nSQLSTATE 23505",
+    );
     expect(
       JSON.parse(
         scrubErrorMessage(
@@ -163,6 +169,13 @@ describe("scrubCredentialValues", () => {
       'INSERT ... ON CONFLICT DO UPDATE SET "clientSecret" = "excluded"."clientSecret"',
     ])
       expect(scrub(statement)).toBe(statement);
+    expect(scrub('client_secret: "synthetic-client-123".')).toBe(
+      'client_secret: "[REDACTED]".',
+    );
+    expect(scrub("password: false")).toBe("password: [REDACTED]");
+    expect(scrub("client_secret=excluded.syntheticvalue")).toBe(
+      "client_secret=[REDACTED]",
+    );
     expect(scrub("token = synthetic-literal-1")).toBe("token = [REDACTED]");
     expect(scrub('{"apiKey":"synthetic-key"}')).toBe('{"apiKey":"[REDACTED]"}');
   });
