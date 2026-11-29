@@ -28,6 +28,7 @@ export interface VectorizeIndexBinding {
   getByIds(ids: string[]): Promise<VectorizeVector[]>;
   upsert(vectors: VectorizeVector[]): Promise<VectorizeMutation>;
   deleteByIds(ids: string[]): Promise<VectorizeMutation>;
+  describe(): Promise<{ vectorCount: number; dimensions: number }>;
 }
 
 export interface PhysicalVectorMatch {
@@ -237,6 +238,9 @@ export function createInMemoryVectorizeIndex(): VectorizeIndexBinding & {
     async deleteByIds(ids) {
       for (const id of ids) vectors.delete(id);
       return { mutationId: crypto.randomUUID() };
+    },
+    async describe() {
+      return { vectorCount: vectors.size, dimensions: 1536 };
     },
   };
 }

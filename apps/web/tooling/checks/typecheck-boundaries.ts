@@ -29,6 +29,7 @@ const sharedServerModules = new Set([
   "workflows/runs/contract.ts",
   "ai/gateway-egress-contract.ts",
   "worker-bindings.ts",
+  "durable-storage-rpc.ts",
 ]);
 
 export async function checkTypecheckBoundaries(
