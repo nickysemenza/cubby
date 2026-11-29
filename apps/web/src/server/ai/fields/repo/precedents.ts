@@ -31,11 +31,16 @@ const VETOED = sqlEnumConstant(decisionKind, "veto");
 const subjectOf = (entity: string, id: SQL) =>
   sql`${`${entity}:`} || ${id}::text`;
 
-/** The record `id` holds a person's value for `field`: its newest assignment is `set`. */
-export const personHoldsSql = (entity: string, field: string, id: SQL) => sql`(
-  SELECT d.kind FROM "Decision" d
+/**
+ * When a person set the value the record `id` holds for `field`: the time of
+ * its newest assignment when that is `set`, else null. Precedents rank by it,
+ * never by the record's `updatedAt`, so an unrelated write to a record (its
+ * notes) cannot reorder every sibling's precedents and change their questions.
+ */
+export const personHeldAtSql = (entity: string, field: string, id: SQL) => sql`(
+  SELECT CASE WHEN d.kind = ${SET} THEN date_trunc('milliseconds', d.at) END FROM "Decision" d
   WHERE d.channel = ${ASSIGNMENT} AND d.subject = ${subjectOf(entity, id)} AND d.slot = ${field}
-  ORDER BY d.at DESC, d.id DESC LIMIT 1) = ${SET}`;
+  ORDER BY d.at DESC, d.id DESC LIMIT 1)`;
 
 /** A person ruled a value of `field` out on the record `id`. */
 export const correctedSql = (

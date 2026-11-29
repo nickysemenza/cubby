@@ -974,6 +974,16 @@ export async function runQueuedAsks(
 }
 
 /**
+ * A lapsed send's own cause. It replaces an earlier attempt's error (a
+ * pre-send refusal that requeued the Ask), which did not make it unknown.
+ */
+const LAPSED_SEND_ERROR = rawError(
+  new Error(
+    "The worker's claim lapsed while the call was sent; whether its request left is unknown",
+  ),
+);
+
+/**
  * Claim expiry for asks: a `sent` ask whose claim lapsed becomes `answered`
  * when its Answer committed, otherwise `unknown`; its waiting scopes rerun.
  */
@@ -1016,6 +1026,8 @@ export async function expireAsks(
         UPDATE "Ask" a SET
           state = CASE WHEN EXISTS (SELECT 1 FROM "Answer" WHERE "inputHash" = a."inputHash")
             THEN ${ASK.answered} ELSE ${ASK.unknown} END,
+          "lastError" = CASE WHEN EXISTS (SELECT 1 FROM "Answer" WHERE "inputHash" = a."inputHash")
+            THEN a."lastError" ELSE ${LAPSED_SEND_ERROR} END,
           "claimToken" = CASE WHEN a.executor IS NOT NULL THEN a."claimToken" ELSE NULL END, "claimDeadline" = NULL
         WHERE a.state = ${ASK.sent} AND a."claimDeadline" <= now()
         RETURNING a.id
