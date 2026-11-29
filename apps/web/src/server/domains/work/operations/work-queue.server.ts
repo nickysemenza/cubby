@@ -33,8 +33,7 @@ export const workQueueHandlers = implementOperationDomain(workQueueContract, {
       return result;
     });
   },
-  status: async (context) =>
-    readWorkStatus(context.db, new Date(), context.actorContext),
+  status: async (context) => readWorkStatus(context.db, new Date()),
   // Browser-only source projection; MCP reads machinery.needsYou.
   queue: async (context, input) => {
     const read = {

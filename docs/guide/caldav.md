@@ -60,7 +60,11 @@ it does not repeat, undo, or delete anything. An unresolved legacy create can
 appear under a shortcode-based resource if its client mapping was never saved;
 inspect for duplicates before creating again.
 
-Dirty notifications refresh promptly; the daily cron is the backstop. Refresh
+Calendar-affecting mutations notify the projection after commit. Companion image
+lease renewals and releases, and push-registration teardown do not change calendar
+inputs and skip that notification. Image pulls, completion and other
+mutations retain conservative invalidation. Dirty notifications refresh promptly;
+the daily cron is the backstop. Refresh
 publishes current entity state even with uncertain markers. Failed refreshes
 retain the previous complete generation. Refresh reads the full CalDAV collection
 in 500-record pages and stages rendered resources in SQLite. A full refresh switches

@@ -218,6 +218,14 @@ export const mailboxDiscoveryProgress = z.object({
   admissionClass: z.enum(["automatic", "recovery"]).optional(),
   /** FIFO demand exists only with the admission-wait failure code and live Run Pass. */
   admissionRequestedAt: z.iso.datetime().optional(),
+  /** Lost-vacancy recovery; does not alter admission priority or frozen work. */
+  admissionRecovery: z
+    .object({
+      reason: z.enum(["capacity", "scope_busy", "ask_outcome"]),
+      checks: z.number().int().min(1).max(4),
+      memberRequestedAt: z.string().optional(),
+    })
+    .optional(),
   /** An explicit budget raise releases admission, never the next funding check. */
   fundingReleasedAt: z.iso.datetime().optional(),
   phase: z.enum(["listing", "fetching", "completed", "failed", "paused"]),
@@ -849,6 +857,7 @@ export const mailboxDiscoveryProgressSummary = mailboxDiscoveryProgress
     discoveryScope: true,
     admissionClass: true,
     admissionRequestedAt: true,
+    admissionRecovery: true,
   })
   .extend({
     page: z

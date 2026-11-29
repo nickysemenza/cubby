@@ -27,6 +27,7 @@ import {
   withTransactionDatabase,
 } from "~/server/db/helpers";
 import { run } from "~/server/db/schema";
+import { queueMailAdmissionRelease } from "~/server/domains/purchase-import/repo/gmail/mail-admission-release";
 import {
   fundingWaitUntilSql,
   RUN_EXECUTE_PASS,
@@ -73,36 +74,40 @@ export async function pauseExecutionRun(
   // Pass execution, agent imports and Mail discovery through
   // `resumeFundingPausedRuns`.
   const recoverable = inArray(run.purpose, FUNDING_RECOVERABLE_PURPOSES);
-  const paused = await unwrapDb(db)
-    .update(run)
-    .set({
-      status: sql`CASE WHEN ${recoverable} THEN ${runStatus.enum.paused_auth} ELSE ${runStatus.enum.needs_review} END`,
-      endedAt: sql`CASE WHEN ${recoverable} THEN NULL ELSE ${new Date().toISOString()}::timestamp END`,
-      failureCode: "execution_limit",
-      dispatchError: message,
-      progress: sql`CASE WHEN ${run.purpose} = ${runPurpose.enum.mail_discovery} THEN ${run.progress} - 'fundingReleasedAt' ELSE ${run.progress} END`,
-      updatedAt: new Date(),
-    })
-    .where(
-      and(
-        eq(run.id, runId),
-        eq(run.status, "running"),
-        // A step-ledger Run (maintenance, Sweep) pauses through its engine:
-        // the typed error reaches the step driver, which pauses the step at
-        // the resume time and keeps the step's cursor. Ending it here would
-        // take the Run away from its current Job page mid-step.
-        notInArray(run.purpose, [...STEP_RUN_PURPOSES]),
-        notDeleted(run),
-        isNull(run.retiredAt),
-        generation === undefined
-          ? undefined
-          : generation === null
-            ? isNull(run.dispatchEventId)
-            : eq(run.dispatchEventId, generation),
-      ),
-    )
-    .returning({ id: run.id });
-  return paused.length > 0;
+  return withTransactionDatabase(db, async (tx) => {
+    const paused = await unwrapDb(tx)
+      .update(run)
+      .set({
+        status: sql`CASE WHEN ${recoverable} THEN ${runStatus.enum.paused_auth} ELSE ${runStatus.enum.needs_review} END`,
+        endedAt: sql`CASE WHEN ${recoverable} THEN NULL ELSE ${new Date().toISOString()}::timestamp END`,
+        failureCode: "execution_limit",
+        dispatchError: message,
+        progress: sql`CASE WHEN ${run.purpose} = ${runPurpose.enum.mail_discovery} THEN ${run.progress} - 'fundingReleasedAt' ELSE ${run.progress} END`,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(run.id, runId),
+          eq(run.status, "running"),
+          // A step-ledger Run (maintenance, Sweep) pauses through its engine:
+          // the typed error reaches the step driver, which pauses the step at
+          // the resume time and keeps the step's cursor. Ending it here would
+          // take the Run away from its current Job page mid-step.
+          notInArray(run.purpose, [...STEP_RUN_PURPOSES]),
+          notDeleted(run),
+          isNull(run.retiredAt),
+          generation === undefined
+            ? undefined
+            : generation === null
+              ? isNull(run.dispatchEventId)
+              : eq(run.dispatchEventId, generation),
+        ),
+      )
+      .returning({ id: run.id, purpose: run.purpose });
+    if (paused[0]?.purpose === "mail_discovery")
+      await queueMailAdmissionRelease(tx, runId);
+    return paused.length > 0;
+  });
 }
 
 /** The earliest frozen funding wait; a due wait is ready to resume. */

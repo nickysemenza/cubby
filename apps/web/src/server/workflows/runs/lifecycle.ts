@@ -21,21 +21,21 @@ import {
 } from "~/lib/error-diagnostics";
 import type { UnparsedError } from "~/lib/error-utils";
 import type { Database } from "~/server/db";
-import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { related, outer } from "~/server/db/helpers/related";
-import {
-  repositoryAfterCommit,
-  repositoryQueries,
-} from "~/server/db/repository-access.boundary";
+import { repositoryAfterCommit } from "~/server/db/repository-access.boundary";
 import { run as runTable } from "~/server/db/retained-tables";
 import {
   lockMailDiscoveryRunAdmission,
   mailDiscoveryAdmission,
+  mailDiscoveryAdmissionRecovery,
   mailDiscoveryShouldYield,
-  mailDiscoveryWaitersToRelease,
   retainedMailDiscoveryScope,
 } from "~/server/domains/purchase-import/repo/gmail/discovery-admission";
+import {
+  releaseMailDiscoveryAdmission,
+  queueMailAdmissionRelease,
+} from "~/server/domains/purchase-import/repo/gmail/mail-admission-release";
 import {
   readRunPass,
   RUN_EXECUTE_PASS,
@@ -48,7 +48,7 @@ import { findPgError } from "~/server/errors/db-errors";
 import { reportServerError } from "~/server/errors/report-error";
 import { classifyWorkFailure, stopsPage } from "~/server/kernel/failure";
 import type { PassPageTransaction } from "~/server/kernel/pass";
-import { wakeAfterCommit } from "~/server/kernel/wake";
+import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
 import { readWorkSchedule } from "~/server/kernel/work-schedule-context";
 import {
@@ -60,24 +60,28 @@ import { type WorkflowRunParams } from "./contract";
 
 const log = createLogger("workflow");
 
+const MAIL_ADMISSION_RECOVERY_MINUTES = [5, 15, 30, 60];
 const MAIL_ADMISSION_RECOVERY_MS = 5 * 60_000;
 
 /**
- * A Run waiting for a mailbox slot is brought forward by the transition that
- * frees one. Its own deadline only recovers a vacancy nothing announced: a
- * queued owner leaving the queue without a status write, an announcement lost
- * between the transition's commit and its own transaction, or a funding pause
- * whose worker stops before announcing. A routine Run rechecks when the next
- * work window opens; a member's Run or a recovery rechecks in five minutes.
+ * Vacancy writes release waiters directly or through a committed release
+ * Pass. A queued owner's Pass can still end without changing its Run, so
+ * that known dependency keeps five-minute recovery. Other repeated denials
+ * back off to an hour; a new member promotion resets them. Routine admission
+ * remains gated to the next work window regardless of the recovery count.
  */
 const mailAdmissionRecoveryAt = async (
   tx: Database,
   runId: RunId,
   recovery: boolean,
+  checks = 1,
   now = new Date(),
 ): Promise<Date> =>
   recovery || (await runPassMemberRequested(tx, runId))
-    ? new Date(now.getTime() + MAIL_ADMISSION_RECOVERY_MS)
+    ? new Date(
+        now.getTime() +
+          (MAIL_ADMISSION_RECOVERY_MINUTES[checks - 1] ?? 60) * 60_000,
+      )
     : await readWorkSchedule().then(
         (schedule) => resolveWorkWindows(now, schedule.windows).next.start,
         (error: unknown) => {
@@ -87,56 +91,26 @@ const mailAdmissionRecoveryAt = async (
       );
 
 /**
- * Bring forward the admission waiters a vacancy on this mailbox admits.
- *
- * Call only holding the mailbox admission lock, after the releasing Run's
- * status write is committed or made earlier in the same transaction. Waiters
- * check and park under the same lock and read committed status, so either the
- * waiter's check sees the vacancy or this scan sees its committed wait. The
- * transaction never takes the household gate: the gate must be a
- * transaction's first lock, and a gated transition announces through
- * `announceMailDiscoveryVacancy` instead. Waiter Pass rows come last.
- * A waiter whose page is still publishing its wait loses to this wake: its
- * wake version no longer matches, so its publication leaves the Pass due.
- * The status trigger never takes this lock first; it follows the Run lock.
- */
-export async function releaseMailDiscoveryAdmission(
-  tx: Database,
-  mailbox: { ledgerPartyId: string; mailboxId: string; except?: RunId },
-): Promise<void> {
-  const waiters = await mailDiscoveryWaitersToRelease(tx, mailbox);
-  if (!waiters.length) return;
-  // startPass's live-row wake, limited to live Passes: a finished or cancelled
-  // Pass is never restarted. The waiter's committed admission wait is the
-  // authority, so a funding marker left by a page claimed at its funding
-  // deadline does not hold the wake back, and the wake clears it: a funding
-  // marker found after this wake was written by a later funding pause, whose
-  // deadline the holder's publication keeps. The bumped version discards an
-  // in-flight holder's cursor and wait; Run progress is the discovery
-  // checkpoint, so the page only repeats from it.
-  const woken = await repositoryQueries(tx).execute<{ key: string }>(sql`
-    UPDATE "Pass" SET "availableAt" = least("availableAt", now()),
-      "waitCause" = NULL, "wakeVersion" = "wakeVersion" + 1, "updatedAt" = now()
-    WHERE name = ${RUN_EXECUTE_PASS} AND key = ANY(${textArrayParam(waiters)})
-      AND "doneAt" IS NULL AND "cancelledAt" IS NULL
-      AND ("availableAt" > now() OR "claimToken" IS NOT NULL)
-    RETURNING key`);
-  if (woken.rows.length) await wakeAfterCommit(tx);
-}
-
-/**
  * Announce the vacancy a transition of this Run out of `running` leaves, once
  * the caller's transaction commits (the outermost one when nested; nothing on
  * rollback), in a transaction of its own: admission lock, waiters, their
  * Passes. A transition under the household gate cannot take the admission
- * lock itself. A failed announcement is reported, never thrown into the
- * caller; the waiters' recovery deadline covers it.
+ * lock itself. A failed fast announcement is reported, never thrown into
+ * the caller; the committed release Pass retries it.
  */
 export async function announceMailDiscoveryVacancy(
   db: Database,
   runId: RunId,
   transaction?: PassPageTransaction,
 ): Promise<void> {
+  // Persist before the transition commits. Abrupt termination or a failed
+  // fast announcement leaves a claimable retry in the existing kernel.
+  const [owner] = await getDb(db)
+    .select({ purpose: runTable.purpose })
+    .from(runTable)
+    .where(eq(runTable.id, runId));
+  if (owner?.purpose !== "mail_discovery") return;
+  await queueMailAdmissionRelease(db, runId);
   await repositoryAfterCommit(db, async (committed) => {
     const runTransaction: PassPageTransaction =
       transaction ?? ((work) => withTransactionDatabase(committed, work));
@@ -364,7 +338,7 @@ export async function launchWorkflowRun(
         dispatchError: admitted
           ? null
           : "Mail discovery is queued for shared search capacity",
-        progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'fundingReleasedAt' - 'admissionRequestedAt') || ${JSON.stringify(admissionProgress)}::jsonb || jsonb_build_object('attempt', ${generation}::int)`,
+        progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'fundingReleasedAt' - 'admissionRequestedAt' ${admitted || input.memberRequested || !input.automatic ? sql`- 'admissionRecovery'` : sql``}) || ${JSON.stringify(admissionProgress)}::jsonb || jsonb_build_object('attempt', ${generation}::int)`,
       })
       .where(eq(runTable.id, input.runId));
     if (!input.automatic) await reviveRunAsks(tx, input.runId);
@@ -592,7 +566,13 @@ export async function resumeClaimedWorkflowRun(
       const mailbox = await lockMailDiscoveryRunAdmission(tx, runId);
       const [mailOwner] = mailbox
         ? await getDb(tx)
-            .select()
+            .select({
+              ...getTableColumns(runTable),
+              admissionPromotionAt: sql<
+                string | null
+              >`(SELECT p.cursor->>${PASS_MEMBER_KEY}
+                FROM "Pass" p WHERE p.name = ${RUN_EXECUTE_PASS} AND p.key = ${runTable.id}::text)`,
+            })
             .from(runTable)
             .where(eq(runTable.id, runId))
             .for("update")
@@ -621,24 +601,46 @@ export async function resumeClaimedWorkflowRun(
         !mailOwner.retiredAt &&
         mailOwner.status === pausedStatus &&
         mailOwner.failureCode === failureCode;
-      if (
-        eligible &&
-        mailbox &&
-        scope &&
-        (await mailDiscoveryAdmission(tx, {
-          ...mailbox,
-          scope,
-          runId: runId,
-          recovery,
-        })) !== "available"
-      ) {
+      const admission: Awaited<
+        ReturnType<typeof mailDiscoveryAdmissionRecovery>
+      > =
+        eligible && mailbox && scope
+          ? await mailDiscoveryAdmissionRecovery(tx, {
+              ...mailbox,
+              scope,
+              runId,
+              recovery,
+            })
+          : { decision: "available", unsignalledQueueOwner: false };
+      const decision = admission.decision;
+      if (eligible && mailbox && scope && decision !== "available") {
+        const progress = mailboxDiscoveryProgress.parse(mailOwner.progress);
+        const previous =
+          reason === "mail_admission" ? progress.admissionRecovery : undefined;
+        const admissionRecovery = {
+          reason: decision,
+          ...(mailOwner.admissionPromotionAt
+            ? { memberRequestedAt: mailOwner.admissionPromotionAt }
+            : {}),
+          checks:
+            !admission.unsignalledQueueOwner &&
+            previous?.reason === decision &&
+            previous.memberRequestedAt ===
+              (mailOwner.admissionPromotionAt ?? undefined)
+              ? Math.min(previous.checks + 1, 4)
+              : 1,
+        };
         const [queued] = await getDb(tx)
           .update(runTable)
           .set({
             status: "paused",
             failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
             dispatchError:
-              "Mail discovery is queued for shared search capacity",
+              decision === "ask_outcome"
+                ? "Mail discovery is waiting for a member to settle its shared cursor"
+                : decision === "scope_busy"
+                  ? "Mail discovery is waiting for its shared search cursor"
+                  : "Mail discovery is queued for shared search capacity",
             // The attempt names the generation that waits: admission counts
             // a waiter only while its Pass is live at that generation, and one
             // it cannot see has no place in line.
@@ -646,9 +648,9 @@ export async function resumeClaimedWorkflowRun(
               {
                 discoveryScope: scope,
                 admissionClass: recovery ? "recovery" : "automatic",
+                admissionRecovery,
                 admissionRequestedAt:
-                  mailboxDiscoveryProgress.parse(mailOwner.progress)
-                    .admissionRequestedAt ?? new Date().toISOString(),
+                  progress.admissionRequestedAt ?? new Date().toISOString(),
               },
             )}::jsonb || jsonb_build_object('attempt', ${current.generation}::int)`,
           })
@@ -661,8 +663,20 @@ export async function resumeClaimedWorkflowRun(
             ),
           )
           .returning({ id: runTable.id });
-        if (queued) await assertWorkflowEffect(tx);
-        return queued ? mailAdmissionRecoveryAt(tx, runId, recovery) : null;
+        if (!queued) return null;
+        await assertWorkflowEffect(tx);
+        const at = await mailAdmissionRecoveryAt(
+          tx,
+          runId,
+          recovery,
+          admissionRecovery.checks,
+        );
+        log.info("Mail discovery admission waiting", {
+          admissionReason: decision,
+          recoveryCheck: admissionRecovery.checks,
+          recoveryAt: at.toISOString(),
+        });
+        return at;
       }
 
       const [resumed] = await getDb(tx)
@@ -672,7 +686,7 @@ export async function resumeClaimedWorkflowRun(
           endedAt: null,
           failureCode: null,
           dispatchError: null,
-          progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'fundingReleasedAt' - 'admissionRequestedAt') || ${JSON.stringify(scope ? { discoveryScope: scope, admissionClass: recovery ? "recovery" : "automatic" } : {})}::jsonb || jsonb_build_object('attempt', ${current.generation}::int)`,
+          progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'fundingReleasedAt' - 'admissionRequestedAt' - 'admissionRecovery') || ${JSON.stringify(scope ? { discoveryScope: scope, admissionClass: recovery ? "recovery" : "automatic" } : {})}::jsonb || jsonb_build_object('attempt', ${current.generation}::int)`,
         })
         .where(
           and(

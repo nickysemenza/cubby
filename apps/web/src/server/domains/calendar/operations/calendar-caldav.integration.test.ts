@@ -329,11 +329,9 @@ describe("durable calendar dirty-mark fallback", () => {
   const ctx = withTestDb();
   afterEach(() => {
     setCfEnv(undefined);
-    vi.useRealTimers();
   });
   it("hands one failed mark to a durable Job that survives a failed queue wake", async () =>
     withInvocationDb(ctx.databaseUrl, async () => {
-      vi.useFakeTimers();
       const consoleError = vi.spyOn(console, "error").mockImplementation(() => {
         // SILENT: assertion target only, not the code under test.
       });
@@ -359,7 +357,6 @@ describe("durable calendar dirty-mark fallback", () => {
       await expect(tasks[0]).resolves.toBeUndefined();
       expect(markDirty).toHaveBeenCalledTimes(1);
       // The fallback's wake is its own retained task, with its own bounded retries.
-      await vi.advanceTimersByTimeAsync(5_250);
       await Promise.all(tasks);
       expect(consoleError).toHaveBeenCalledWith(
         expect.objectContaining({

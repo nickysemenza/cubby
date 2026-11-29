@@ -1,38 +1,12 @@
 import { entitySchema } from "./entity";
 import { z } from "zod";
 
-/** One thing that stopped, in member language; `key` is its record shortcode. */
-const workStuckItem = z.object({
-  key: z.string(),
-  title: z.string(),
-  record: z
-    .object({ entity: entitySchema, id: z.string() })
-    .nullable()
-    .default(null),
-  body: z.string(),
-  since: z.iso.datetime(),
-  action: z.discriminatedUnion("type", [
-    z.object({
-      type: z.literal("link"),
-      label: z.string(),
-      href: z.string(),
-    }),
-    z.object({ type: z.literal("none") }),
-  ]),
-  /** The stored failure verbatim, for pasting to an agent. */
-  diagnostic: z.string().nullable(),
-});
-
-/**
- * The one background verdict: whether work is moving and what stopped. The
- * Needs-you count is the Work queue's own total, never a copy kept here.
- */
+/** Aggregate household work health. Item diagnostics live in workDiagnostics. */
 export const workStatus = z.object({
   readAt: z.iso.datetime(),
   lastFinishedAt: z.iso.datetime().nullable(),
   /** Work has waited a while but is still finishing. */
   behind: z.boolean(),
-  stuck: z.array(workStuckItem),
   stuckCount: z.number().int().nonnegative().default(0),
 });
 export type WorkStatus = z.infer<typeof workStatus>;

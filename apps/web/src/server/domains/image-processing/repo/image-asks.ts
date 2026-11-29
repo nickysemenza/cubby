@@ -1,12 +1,17 @@
-import type { ImageProcessingJobKind } from "@cubby/schemas/image-processing";
-import { askState } from "@cubby/schemas/kernel/machinery";
+import {
+  imageProcessingJobState,
+  type ImageProcessingJobKind,
+} from "@cubby/schemas/image-processing";
+import { askState, kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import { eq, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { imageProcessingJob } from "~/server/db/image-processing-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import type { ImageExecutionResult } from "~/server/domains/image-processing/module";
 import type { AskKind } from "~/server/kernel/api";
+import { isoText } from "~/server/kernel/sql-time";
 
 /** The request receipt and Ask share their initial identity, which the device wire exposes. */
 export async function queueImageAsk(
@@ -81,6 +86,7 @@ export async function queueImageAsk(
       key: id,
       cursor: { jobId: job.id, askId: id },
       runId: job.runId,
+      availableAt: job.runAt,
     });
   }
   return { id, kind };
@@ -89,12 +95,54 @@ export async function queueImageAsk(
 export async function cloudAskPassState(
   db: Database,
   jobId: string,
-): Promise<{ done: boolean; unknown: boolean } | undefined> {
+  askId: string,
+): Promise<
+  { kind: "done" | "due" } | { kind: "waiting"; until: Date } | undefined
+> {
+  const sent = sql`a.state = ${askState.enum.sent}`;
   const result = await repositoryQueries(db).execute<{
     done: boolean;
     unknown: boolean;
-  }>(
-    sql`SELECT state=${askState.enum.answered} OR "cancelledAt" IS NOT NULL AS done,state=${askState.enum.unknown} AS unknown FROM "Ask" WHERE id=${jobId}::uuid`,
-  );
-  return result.rows[0];
+    sent: boolean;
+    deadline: string | null;
+  }>(sql`
+    SELECT a.state = ${askState.enum.answered} OR a."cancelledAt" IS NOT NULL
+      OR j."askId" IS DISTINCT FROM a.id
+      OR j.state IN (${imageProcessingJobState.enum.ready}, ${imageProcessingJobState.enum.skipped}, ${imageProcessingJobState.enum.failed}) AS done,
+      a.state = ${askState.enum.unknown} AS unknown,
+      ${sent} AS sent,
+      ${isoText(sql`CASE WHEN ${sent} THEN a."claimDeadline"
+        ELSE greatest(a."availableAt", coalesce(j."leaseUntil", j."runAt")) END`)} AS deadline
+    FROM "Ask" a
+    LEFT JOIN "ImageProcessingJob" j ON j.id = ${jobId}::uuid
+    WHERE a.id = ${askId}::uuid
+  `);
+  const state = result.rows[0];
+  if (!state) return undefined;
+  if (state.done) return { kind: "done" };
+  const now = Date.now();
+  // The paid attempt cannot be reclaimed while sent or unknown. Keep a
+  // bounded recheck for terminal changes that omit the Pass settlement wake.
+  const deadline = state.deadline ? new Date(state.deadline) : null;
+  if (state.unknown || (state.sent && (!deadline || deadline.getTime() <= now)))
+    return { kind: "waiting", until: new Date(now + 3_600_000) };
+  if (deadline && deadline.getTime() > now)
+    return { kind: "waiting", until: deadline };
+  return { kind: "due" };
+}
+
+/** A held Pass must observe a wake even if it is about to publish a later deadline. */
+export async function bringCloudImagePassesForward(
+  db: Database,
+  ids: readonly string[],
+  fundingReset = false,
+) {
+  if (!ids.length) return;
+  await repositoryQueries(db).execute(sql`
+    UPDATE "Pass" SET "availableAt" = least("availableAt", now()), "waitCause" = NULL,
+      "wakeVersion" = "wakeVersion" + 1, "updatedAt" = now()
+    WHERE name = ${"image.cloud"} AND key = ANY(${textArrayParam(ids)})
+      AND "doneAt" IS NULL AND "cancelledAt" IS NULL
+      AND ("claimToken" IS NOT NULL OR ("availableAt" > now()
+        AND (${fundingReset} OR "waitCause" IS DISTINCT FROM ${kernelWaitCause.enum.funding})))`);
 }

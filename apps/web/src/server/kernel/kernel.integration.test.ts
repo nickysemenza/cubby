@@ -45,6 +45,7 @@ import {
   readDuePassPositions,
   RUN_EXECUTE_PASS,
 } from "~/server/domains/run/repo/run-execution";
+import { readKernelDiagnostics } from "~/server/domains/work/repo/kernel-diagnostics";
 import { readWorkStatus } from "~/server/domains/work/service/work-status";
 import { findPgError } from "~/server/errors/db-errors";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
@@ -360,14 +361,16 @@ describe("evidence-facts kernel", () => {
         )
       ).rows,
     ).toEqual([{ attempts: 0 }]);
-    const status = await readWorkStatus(ctx.db, new Date(), ctx.actor);
+    const status = await readWorkStatus(ctx.db, new Date());
     expect(status.stuckCount).toBe(3);
-    expect(
-      status.stuck.find((entry) => entry.key === "synthetic.removed:scope"),
-    ).toMatchObject({
-      title: "Record reconciliation",
-      diagnostic: "Unregistered reconciler: synthetic.removed",
-    });
+    const { failures } = await readKernelDiagnostics(ctx.db, ctx.actor);
+    expect(failures).toContainEqual(
+      expect.objectContaining({
+        target: { type: "scope", kind: "synthetic.removed", key: "scope" },
+        label: "Record reconciliation",
+        error: "Unregistered reconciler: synthetic.removed",
+      }),
+    );
     expect(
       (
         await q.execute<{ attempts: number; lastError: string }>(
