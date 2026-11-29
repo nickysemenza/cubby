@@ -835,7 +835,9 @@ Product editions, kit cycles, classification). Keeping a loser's value is the me
 candidate holds, checked before the merge; the kernel applies them to the survivor after the merge
 in the same transaction, so a refused merge leaves the survivor unchanged and a merged-away value
 cannot collide with its own live unique key. The kernel `merge` verb is in `entity-kernel.json`
-wherever merge is kernel-owned, so native dispatches the same `entity.mutate` merge as web.
+wherever merge is kernel-owned, so native dispatches the same `entity.mutate` merge as web. The MCP
+`entity` merge action takes the same `survivorValues`; an agent reads candidate values with
+`entity_read` gets.
 
 Web record-level slot actions render once in the detail header through `DetailActionTarget`
 (`entity/entity-detail/detail-action-bar.tsx`). `reportDetailActions` identifies record-level report
