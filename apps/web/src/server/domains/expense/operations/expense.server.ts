@@ -39,7 +39,7 @@ import { expenseFlowSankey } from "~/server/domains/expense/repo/flow-sankey";
 import {
   analyticsFilters,
   expenseScaffold,
-  resolveExpenseProjectAllocationScope,
+  expenseAllocationScope,
 } from "~/server/domains/expense/repo/lookup";
 import { matchExpenses } from "~/server/domains/expense/repo/match";
 import { loadEffectiveInventoryOwnershipById } from "~/server/domains/inventory/repo/ownership";
@@ -145,8 +145,8 @@ const expenseAnalyzeDefinition = workflow<Database, ExpenseAnalyzeInput>(
         )
       : Promise.resolve(undefined),
   )
-  .call("projectScope", ({ context }, { input }) =>
-    resolveExpenseProjectAllocationScope(context, input.filters),
+  .call("projectScope", async (_, { input }) =>
+    expenseAllocationScope(input.filters),
   )
   .parallel("periods", 2, {
     current: ({ context }, { input, currentWhere, projectScope }) =>

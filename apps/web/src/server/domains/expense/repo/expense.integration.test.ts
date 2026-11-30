@@ -4,7 +4,7 @@ import type {
   PurchaseId,
   PurchaseShortcode,
 } from "@cubby/schemas/identifiers";
-import { parseEntityId } from "@cubby/schemas/identifiers";
+import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { ExpenseFilters } from "@cubby/schemas/project";
 import {
   type ExpenseCreateInput,
@@ -26,7 +26,13 @@ import type { DecisionPort } from "~/server/ai/decision-model";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
-import { expense, purchase, vendor, recordKey } from "~/server/db/schema";
+import {
+  expense,
+  project as projectTable,
+  purchase,
+  vendor,
+  recordKey,
+} from "~/server/db/schema";
 import {
   expenseAnalyzeWorkflow,
   expenseChartDataWorkflow,
@@ -1081,6 +1087,25 @@ describe("expense repository — expenseAnalytics", () => {
       100,
     );
     expect(await net({ projectId: [child.id, grandchild.id] })).toBe(23);
+    // A code naming no live record matches nothing, never everything.
+    const unknown = parseShortcodeFor("project", "PRJ-4K7M");
+    expect(await net({ projectId: unknown })).toBe(0);
+    expect(
+      await net({
+        spendingCategoryId: parseShortcodeFor("spendingCategory", "SPC-4K7M"),
+      }),
+    ).toBe(0);
+    expect(
+      await net({
+        productCategoryId: parseShortcodeFor("productCategory", "CAT-4K7M"),
+      }),
+    ).toBe(0);
+    expect(await net({ projectId: [unknown, child.id] })).toBe(23);
+    await getDb(ctx.db)
+      .update(projectTable)
+      .set({ deletedAt: new Date() })
+      .where(eq(projectTable.shortcode, unrelated.id));
+    expect(await net({ projectId: unrelated.id })).toBe(0);
   });
 
   // An award ticket's fees showed no trade while its fare read "travel".

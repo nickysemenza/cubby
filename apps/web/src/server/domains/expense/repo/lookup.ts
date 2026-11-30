@@ -10,19 +10,12 @@ import { QueryBuilder } from "drizzle-orm/pg-core";
 
 import { expenseRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.expense.gen";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { getDb, unwrapDb } from "~/server/db/helpers/core";
+import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { quotedTable, related } from "~/server/db/helpers/related";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { relations } from "~/server/db/helpers/relations";
-import {
-  expense,
-  project,
-  productCategory,
-  purchase,
-  spendingCategory,
-  vendor,
-} from "~/server/db/schema";
+import { expense, project, purchase, vendor } from "~/server/db/schema";
 import {
   expenseDerivedValueSql,
   expenseSelectionForWhere,
@@ -41,14 +34,12 @@ import {
   type ListFilterValues,
   listPrepare,
 } from "~/server/generic/list/repo/field-compiler";
-import { hierarchyDescendantsSql } from "~/server/generic/list/repo/hierarchy";
 import {
   declaredFilterPredicates,
   listScaffold,
   rowSetFilterKeys,
   rowSetIsGrouped,
 } from "~/server/generic/list/repo/list";
-import { resolveAllPresent } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import {
   effectiveExpenseProjectSql,
@@ -66,77 +57,46 @@ import {
   expenseResolutionFields,
 } from "./helpers";
 
-export const resolveExpenseProjectAllocationScope = async (
-  db: Database,
+/** The ids of the requested codes, which the read resolves in its own SQL. */
+const requestedScope = (
+  codes: string | readonly string[] | undefined,
+  includeDescendants: boolean | undefined,
+) => {
+  const requested = codes ? [codes].flat() : [];
+  // The generated "Include sub-…" toggles read absent as on.
+  return requested.length > 0
+    ? { codes: requested, includeDescendants: includeDescendants !== false }
+    : undefined;
+};
+
+export const expenseAllocationScope = (
   filters: ExpenseFilters,
-): Promise<ExpenseAllocationProjectScope | undefined> => {
+): ExpenseAllocationProjectScope | undefined => {
   // Exclude and Match all select whole Expenses through the declared row set.
   // An any-of share scope would silently discard part of those selected rows.
   if (hasUnscopedAllocationFilters(filters)) return undefined;
-  const codes = filters.projectId ? [filters.projectId].flat() : [];
-  const ids = await resolveAllPresent(db, "project", codes);
-  let selectedIds = ids;
-  // The generated "Include sub-projects" toggle reads absent as on.
-  if (ids.length > 0 && filters.includeSubProjects !== false) {
-    selectedIds = (
-      await getDb(db)
-        .select({ id: project.id })
-        .from(project)
-        .where(
-          sql`${project.id} IN ${hierarchyDescendantsSql(
-            "project",
-            ids.map((id) => parseEntityId("project", id)),
-          )}`,
-        )
-    ).map((row) => row.id);
-  }
-  const projectIds = selectedIds.map((id) => parseEntityId("project", id));
-  const categoryCodes = filters.spendingCategoryId
-    ? [filters.spendingCategoryId].flat()
-    : [];
-  const selectedCategoryIds = (
-    await resolveAllPresent(db, "spendingCategory", categoryCodes)
-  ).map((id) => parseEntityId("spendingCategory", id));
-  const categoryIds =
-    selectedCategoryIds.length > 0 &&
-    filters.includeSubSpendingCategories !== false
-      ? (
-          await getDb(db)
-            .select({ id: spendingCategory.id })
-            .from(spendingCategory)
-            .where(
-              sql`${spendingCategory.id} IN ${hierarchyDescendantsSql("spendingCategory", selectedCategoryIds)}`,
-            )
-        ).map((row) => row.id)
-      : selectedCategoryIds;
-  const productCategoryCodes = filters.productCategoryId
-    ? [filters.productCategoryId].flat()
-    : [];
-  const selectedProductCategoryIds = (
-    await resolveAllPresent(db, "productCategory", productCategoryCodes)
-  ).map((id) => parseEntityId("productCategory", id));
-  const productCategoryIds =
-    selectedProductCategoryIds.length > 0 &&
-    filters.includeSubProductCategories !== false
-      ? (
-          await getDb(db)
-            .select({ id: productCategory.id })
-            .from(productCategory)
-            .where(
-              sql`${productCategory.id} IN ${hierarchyDescendantsSql("productCategory", selectedProductCategoryIds)}`,
-            )
-        ).map((row) => row.id)
-      : selectedProductCategoryIds;
+  const projectIds = requestedScope(
+    filters.projectId,
+    filters.includeSubProjects,
+  );
+  const spendingCategoryIds = requestedScope(
+    filters.spendingCategoryId,
+    filters.includeSubSpendingCategories,
+  );
+  const productCategoryIds = requestedScope(
+    filters.productCategoryId,
+    filters.includeSubProductCategories,
+  );
   // Trade and cost type follow the same per-share split as category: an
   // adjustment matches through the shares it allocates to its principals.
   const trades = filters.trade ? [filters.trade].flat() : [];
   const costTypes = filters.costType ? [filters.costType].flat() : [];
   if (
-    codes.length === 0 &&
+    !projectIds &&
     !filters.projectPresenceFilter &&
-    categoryCodes.length === 0 &&
+    !spendingCategoryIds &&
     !filters.spendingCategoryPresenceFilter &&
-    productCategoryCodes.length === 0 &&
+    !productCategoryIds &&
     !filters.productCategoryPresenceFilter &&
     !filters.productCategoryRemainder &&
     trades.length === 0 &&
@@ -148,13 +108,11 @@ export const resolveExpenseProjectAllocationScope = async (
   return {
     // Requested codes that resolve to nothing match no project, though No
     // project may still match beside them.
-    projectIds: codes.length > 0 ? projectIds : undefined,
+    projectIds,
     presence: filters.projectPresenceFilter,
-    spendingCategoryIds: categoryCodes.length ? categoryIds : undefined,
+    spendingCategoryIds,
     categoryPresence: filters.spendingCategoryPresenceFilter,
-    productCategoryIds: productCategoryCodes.length
-      ? productCategoryIds
-      : undefined,
+    productCategoryIds,
     productCategoryPresence: filters.productCategoryPresenceFilter,
     productCategoryRemainders: filters.productCategoryRemainder
       ? [filters.productCategoryRemainder].flat()
@@ -394,7 +352,7 @@ export const expenseScaffold = listScaffold("expense", expense, {
 });
 
 /**
- * The allocation filters an analytics scope (`resolveExpenseProjectAllocationScope`)
+ * The allocation filters an analytics scope (`expenseAllocationScope`)
  * expresses itself: any-of values ORed with their presence, all on one share.
  */
 const scopedAllocationKeys = new Set([
