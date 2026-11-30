@@ -22,13 +22,13 @@ import { meal as mealOperations } from "~/integrations/tanstack-query/generated/
 import { Picker } from "~/ui/combobox/picker";
 import { showErrorToast } from "~/ui/feedback/error-details";
 import { SimpleLoading } from "~/ui/feedback/loading-skeletons";
+import { draftNumber, NumberInput, numberDraft } from "~/ui/forms/number-input";
 import { Disclosure } from "~/ui/layout/disclosure";
 import { Panel } from "~/ui/layout/panel";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
 import { Overlay } from "~/ui/overlays/overlay";
 import { Button } from "~/ui/primitives/button";
-import { Input } from "~/ui/primitives/input";
 import { Description } from "~/ui/text/description";
 
 import { AddFoodDialog } from "./add-food-dialog";
@@ -321,13 +321,12 @@ function RecipeRow({
         >
           <Row align="center" gap="xs">
             <span className="text-muted-foreground">Recipe scale</span>
-            <Input
-              type="number"
+            <NumberInput
               step={0.25}
               min={0.01}
-              value={scale}
+              value={draftNumber(scale)}
               className="h-9 w-20 text-right tabular-nums"
-              onChange={(e) => setScale(e.target.value)}
+              onValueChange={(value) => setScale(numberDraft(value))}
               onBlur={commitScale}
               aria-label="Recipe scale"
             />

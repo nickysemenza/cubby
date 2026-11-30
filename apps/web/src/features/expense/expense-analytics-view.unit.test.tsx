@@ -103,25 +103,29 @@ describe("expense analytics query lifecycle", () => {
       render(<ProjectExpenseAnalytics projectId="PRJ-2222" />, {
         wrapper: harness.wrapper,
       });
-      expect(await screen.findByRole("alert")).toHaveTextContent(
-        "SQLSTATE 08006 synthetic expense analytics",
-      );
+      expect(
+        await screen.findByText(/SQLSTATE 08006 synthetic expense analytics/),
+      ).toBeVisible();
       fail = false;
       fireEvent.click(screen.getByRole("button", { name: "Retry" }));
       const content = await screen.findByText("Monthly Spend");
       await waitFor(() => expect(operations).toContain("expense.analyze"), {
         timeout: 10_000,
       });
-      await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+      await waitFor(() =>
+        expect(screen.queryByText(/synthetic expense analytics/)).toBeNull(),
+      );
       fail = true;
       await act(async () => {
         await harness.queryClient.refetchQueries();
       });
-      await screen.findByRole("alert");
+      await screen.findByText(/synthetic expense analytics/);
       expect(screen.getByText("Monthly Spend")).toBe(content);
       fail = false;
       fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-      await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+      await waitFor(() =>
+        expect(screen.queryByText(/synthetic expense analytics/)).toBeNull(),
+      );
       expect(screen.getByText("Monthly Spend")).toBe(content);
     } finally {
       restore();

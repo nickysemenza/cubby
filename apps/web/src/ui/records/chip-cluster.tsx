@@ -2,14 +2,26 @@ import { cn } from "cn";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "~/ui/primitives/tooltip";
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "~/ui/primitives/popover";
 
 const CLUSTER_MAX_HEIGHT = "max-h-[min(1.75rem,var(--table-row-height))]";
 
-export type ChipClusterItem = { key: string; label: string; node: ReactNode };
+/**
+ * One chip. `label` is its plain name for titles and the "+N" accessible
+ * name; `overflow` replaces `node` in the "+N" popover list.
+ */
+export type ChipClusterItem = {
+  key: string;
+  label?: string;
+  node: ReactNode;
+  overflow?: ReactNode;
+};
+
+const labelsOf = (items: readonly ChipClusterItem[]) =>
+  items.flatMap((item) => (item.label ? [item.label] : []));
 
 /** Two 12px chip lines and their 2px gap fit inside a 32px table row. */
 const MAX_LINES = 2;
@@ -77,7 +89,7 @@ export function ChipCluster({
   const layoutKey = [
     width,
     more,
-    ...items.flatMap((item) => [item.key, item.label]),
+    ...items.flatMap((item) => [item.key, item.label ?? ""]),
   ].join("\u0000");
   const all = Math.min(items.length, limit ?? items.length);
   const [fit, setFit] = useState({ key: layoutKey, shown: all });
@@ -128,11 +140,9 @@ export function ChipCluster({
     <span
       ref={ref}
       data-cell-wrap=""
-      // The "+N" tooltip names what is hidden; the native title only covers
+      // The "+N" popover lists what is hidden; the native title only covers
       // a lone truncated chip, so the two never stack on one hover.
-      title={
-        count === 0 ? items.map((item) => item.label).join(", ") : undefined
-      }
+      title={count === 0 ? labelsOf(items).join(", ") || undefined : undefined}
       className={cn(
         CLUSTER_MAX_HEIGHT,
         "flex min-w-0 flex-wrap content-center items-center gap-x-1 gap-y-0.5 overflow-hidden leading-3 whitespace-normal",
@@ -172,7 +182,8 @@ export function ChipCluster({
 }
 
 /**
- * "+N" for the chips that did not fit, with a tooltip naming them. A bounded
+ * "+N" for the chips that did not fit. It opens a popover listing them by
+ * tap, click or keyboard; hover alone never holds the only path. A bounded
  * preview's uncounted remainder (`more`) is stated, not invented.
  */
 function OverflowCount({
@@ -183,27 +194,40 @@ function OverflowCount({
   count: number;
 }) {
   const unnamed = count - hidden.length;
-  const names = hidden.map((item) => item.label);
-  const content = [...names, ...(unnamed > 0 ? [`${unnamed} more`] : [])].join(
+  const names = labelsOf(hidden);
+  const spoken = [...names, ...(unnamed > 0 ? [`${unnamed} more`] : [])].join(
     ", ",
   );
   return (
-    <Tooltip>
-      <TooltipTrigger
+    <Popover>
+      <PopoverTrigger
+        openOnHover
+        closeDelay={150}
         render={
           <button
             type="button"
             data-chip-overflow=""
-            aria-label={`${count} more: ${content}`}
-            className="shrink-0 cursor-default rounded-sm text-xs leading-3 text-muted-foreground tabular-nums outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            aria-label={spoken ? `${count} more: ${spoken}` : `${count} more`}
+            // Rows open their preview on click; the list opens instead.
+            onClick={(event) => event.stopPropagation()}
+            className="shrink-0 cursor-pointer rounded-sm text-xs leading-3 text-muted-foreground tabular-nums outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
           />
         }
       >
         +{count}
-      </TooltipTrigger>
-      <TooltipContent side="top" className="max-w-xs">
-        {content}
-      </TooltipContent>
-    </Tooltip>
+      </PopoverTrigger>
+      <PopoverContent side="bottom" className="w-auto max-w-xs p-2">
+        <ul className="flex flex-col gap-1">
+          {hidden.map((item) => (
+            <li key={item.key} className="flex min-w-0">
+              {item.overflow ?? item.node}
+            </li>
+          ))}
+          {unnamed > 0 ? (
+            <li className="text-xs text-muted-foreground">{unnamed} more</li>
+          ) : null}
+        </ul>
+      </PopoverContent>
+    </Popover>
   );
 }

@@ -6,6 +6,7 @@ import { formatCurrency } from "~/lib/number-format";
 import type { IngredientDataItem } from "~/lib/recipe-costing";
 import { ChartTooltip } from "~/ui/charts/chart-tooltip";
 import { ResponsiveTreeMap } from "~/ui/charts/nivo-responsive";
+import { Disclosure } from "~/ui/layout/disclosure";
 import { Visualization } from "~/ui/visualizations/visualization";
 
 interface TreemapNode {
@@ -140,9 +141,11 @@ function Treemap({ data }: { data: TreemapNode }) {
           ariaLabel="Recipe cost by ingredient. Unpriced ingredients are listed separately and excluded from tile areas."
         />
       </div>
-      <details className="border-t border-border p-2 text-xs">
-        <summary className="cursor-pointer">Ingredient costs and links</summary>
-        <ul className="max-h-64 overflow-auto py-2">
+      <Disclosure
+        summary="Ingredient costs and links"
+        className="border-t border-border p-2"
+      >
+        <ul className="max-h-64 overflow-auto py-2 text-xs">
           {data.children?.map((node) => (
             <li
               key={node.rowKey}
@@ -165,7 +168,7 @@ function Treemap({ data }: { data: TreemapNode }) {
             </li>
           ))}
         </ul>
-      </details>
+      </Disclosure>
     </div>
   );
 }

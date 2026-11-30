@@ -21,6 +21,7 @@ import { Page } from "~/entity/page/page";
 import { buildRecordComboboxItem } from "~/entity/picker/combobox-builders";
 import { Picker } from "~/entity/picker/picker";
 import { authAccountsQuery } from "~/features/account/account-queries";
+import { useAccountSettingsGroups } from "~/features/account/account-settings";
 import { AiFundingSettings } from "~/features/account/ai-funding";
 import {
   AppearanceSettings,
@@ -50,6 +51,7 @@ import { Row } from "~/ui/layout/row";
 import { Section } from "~/ui/layout/section";
 import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
+import { Spinner } from "~/ui/primitives/spinner";
 import { Description } from "~/ui/text/description";
 import { StatusText } from "~/ui/text/status-text";
 import { DateDisplay } from "~/ui/values/date-display";
@@ -65,12 +67,14 @@ export function SettingsPage({
     select: (search) => search.nativeWorkspace !== undefined,
   });
   const appearance = useAppearanceDigest();
+  const account = useAccountSettingsGroups();
   return (
     <Page variant="list" title="Settings" canvas>
       <IndexedSections
         layout="ledger"
         storageKey="cubby.settings-sections"
         groups={[
+          ...account,
           ...(hosted
             ? []
             : [
@@ -425,9 +429,11 @@ function CalendarFeedInspectorCard() {
             onClick={() => void refetch()}
             disabled={isFetching}
           >
-            <ArrowClockwiseIcon
-              className={`size-3 ${isFetching ? "animate-spin" : ""}`}
-            />
+            {isFetching ? (
+              <Spinner size="sm" />
+            ) : (
+              <ArrowClockwiseIcon className="size-3" />
+            )}
             {isFetching ? "Reading…" : "Refresh"}
           </Button>
           <Button

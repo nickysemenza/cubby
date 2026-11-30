@@ -1,6 +1,8 @@
 import type { WAmount } from "@cubby/recipebridge";
 import type { Amount } from "@cubby/schemas/codec";
 import type { UnitMapping } from "@cubby/schemas/unitmapping";
+import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
+import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import type { ReadonlyDeep } from "type-fest";
 
 import { convertAmountToPrice } from "~/lib/recipe-costing";
@@ -13,8 +15,6 @@ import {
   TooltipTrigger,
 } from "~/ui/primitives/tooltip";
 import { NoneValue } from "~/ui/text/none-value";
-
-import ValidInvalidIcon from "../icons/valid-invalid";
 
 type FormatAmountRequest = Pick<WAmount, "value" | "unit"> & {
   upper_value?: number;
@@ -121,7 +121,14 @@ export const getHoverableMeasureUnitIcon = (x: string) => (
   <TooltipProvider>
     <Tooltip>
       <TooltipTrigger>
-        <ValidInvalidIcon isValid={wasm.is_valid_unit(x, [])} />
+        {wasm.is_valid_unit(x, []) ? (
+          <CheckIcon aria-label="Known unit" className="size-4 text-positive" />
+        ) : (
+          <XIcon
+            aria-label="Unknown unit"
+            className="size-4 text-destructive"
+          />
+        )}
       </TooltipTrigger>
       <TooltipContent>
         <p>{wasm.amount_kind({ unit: x, value: 1 })}</p>

@@ -147,8 +147,28 @@
         "cubby/no-large-radius": "error",
         "cubby/no-shadow-utility": "error",
         "cubby/no-arbitrary-font-size": "error",
-        "cubby/no-hand-rolled-panel": "error"
+        "cubby/no-hand-rolled-panel": "error",
+        "cubby/no-hand-rolled-chip": "error",
+        "cubby/no-raw-spinner": "error"
       }
+    },
+    {
+      // Pill owns chip geometry; Badge and RecordPill compose it, and the
+      // filter chip's split remove segment shares the radius.
+      "files": [
+        "apps/web/src/ui/text/pill.tsx",
+        "apps/web/src/ui/reui/**",
+        "apps/web/src/ui/records/record-pill.tsx",
+        "apps/web/src/ui/data-table/filter-bar.tsx"
+      ],
+      "rules": { "cubby/no-hand-rolled-chip": "off" }
+    },
+    {
+      "files": [
+        "apps/web/src/ui/primitives/**",
+        "apps/web/src/entity/display/list-renderers/recipe.tsx"
+      ],
+      "rules": { "cubby/no-raw-spinner": "off" }
     },
     {
       // shadcn copies, controls, overlays, Pill, CodeBlock and vendored ReUI own their frame;
@@ -615,8 +635,21 @@
         "cubby/no-raw-table": "error",
         "cubby/no-hand-rolled-record-list": "error",
         "cubby/no-native-select": "error",
-        "cubby/no-raw-value-control": "error"
+        "cubby/no-raw-value-control": "error",
+        "cubby/no-native-number-date-input": "error",
+        "cubby/no-raw-details": "error"
       }
+    },
+    {
+      "files": [
+        "apps/web/src/ui/records/facts.tsx",
+        "apps/web/src/entity/entity-detail/record-signals.tsx",
+        "apps/web/src/entity/entity-detail/report-slot.tsx",
+        "apps/web/src/entity/entity-detail/detail-activity.tsx",
+        "apps/web/src/entity/suggestions/queue/automatic-changes.tsx",
+        "apps/web/src/entity/platform/entity-reference-graph.tsx"
+      ],
+      "rules": { "cubby/no-raw-details": "off" }
     },
     {
       "files": ["apps/web/src/ui/combobox/picker.tsx"],

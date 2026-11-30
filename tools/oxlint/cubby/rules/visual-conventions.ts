@@ -307,3 +307,14 @@ export const noRawKbdRule = defineRule({
     };
   },
 });
+
+export const noHandRolledChipRule = visualRule(
+  "Compose Pill (or Badge) for chip geometry instead of the chip radius on a hand-rolled element.",
+  utilityMatches(
+    /^rounded-(?:(?:[trblse]|tl|tr|bl|br|ss|se|es|ee)-)?(?:\(--brand-web-radius-chip\)|\[var\(--brand-web-radius-chip\)\])$/u,
+  ),
+);
+export const noRawSpinnerRule = visualRule(
+  "Use the Spinner primitive instead of animate-spin on an icon.",
+  utilityMatches(/^animate-spin$/u),
+);

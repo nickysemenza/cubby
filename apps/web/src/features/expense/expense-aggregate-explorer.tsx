@@ -74,7 +74,7 @@ const ROW_DIMENSIONS: readonly {
   { value: "costType", label: "Cost category" },
   { value: "month", label: "Month" },
   { value: "spendingCategory", label: "Spending category" },
-  { value: "productCategory", label: "Product category" },
+  { value: "productCategory", label: "Item category" },
   { value: "project", label: "Project" },
   { value: "vendor", label: "Vendor" },
 ];
@@ -102,7 +102,7 @@ const COLUMN_DIMENSIONS: readonly {
   { value: "costType", label: "Cost category" },
   { value: "month", label: "Month" },
   { value: "spendingCategory", label: "Spending category" },
-  { value: "productCategory", label: "Product category" },
+  { value: "productCategory", label: "Item category" },
 ];
 
 const PROJECTIONS: readonly {

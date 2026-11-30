@@ -20,6 +20,7 @@ import { Disclosure } from "~/ui/layout/disclosure";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
+import { Spinner } from "~/ui/primitives/spinner";
 import { Description } from "~/ui/text/description";
 
 /**
@@ -147,9 +148,7 @@ export const CookbookActions: DetailSlotComponent<"cookbook"> = ({
             disabled={reprocess.running}
             title="Re-derive recipes from the stored extraction (no AI)"
           >
-            <ArrowClockwiseIcon
-              className={reprocess.running ? "animate-spin" : ""}
-            />
+            {reprocess.running ? <Spinner /> : <ArrowClockwiseIcon />}
             Reprocess
           </Button>
         </Row>

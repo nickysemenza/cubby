@@ -3,6 +3,11 @@ import { groupBy } from "es-toolkit";
 import { useEffect, useState } from "react";
 
 import { Disclosure } from "~/ui/layout/disclosure";
+import {
+  DisclosureBody,
+  DisclosureRoot,
+  DisclosureTrigger,
+} from "~/ui/layout/disclosure";
 import { Panel } from "~/ui/layout/panel";
 import { Stack } from "~/ui/layout/stack";
 
@@ -28,15 +33,11 @@ function DocsNavGroup({
   }, [active]);
 
   return (
-    <details
-      open={open}
-      onToggle={(event) => setOpen(event.currentTarget.open)}
-      className="group"
-    >
-      <summary className="flex min-h-11 cursor-pointer items-center px-2 eyebrow lg:min-h-8">
+    <DisclosureRoot state={{ open, onOpenChange: setOpen }}>
+      <DisclosureTrigger className="my-0 w-full px-2 eyebrow lg:min-h-8">
         {group}
-      </summary>
-      <div className="mt-1">
+      </DisclosureTrigger>
+      <DisclosureBody className="mt-1">
         {sections.map((section) => (
           <Link
             key={section.slug}
@@ -48,8 +49,8 @@ function DocsNavGroup({
             {section.title}
           </Link>
         ))}
-      </div>
-    </details>
+      </DisclosureBody>
+    </DisclosureRoot>
   );
 }
 

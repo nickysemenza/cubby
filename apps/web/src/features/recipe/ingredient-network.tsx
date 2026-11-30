@@ -9,6 +9,7 @@ import { useMemo } from "react";
 
 import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
 import { NetworkChart } from "~/ui/charts/network-chart";
+import { Disclosure } from "~/ui/layout/disclosure";
 import {
   Visualization,
   visualizationState,
@@ -66,13 +67,13 @@ function NetworkGraph({
         data={data}
         summary={`${nodes.length} ingredients, ${edges.length} co-occurrence connections. Node size shows recipe count; line thickness shows shared recipes.`}
       />
-      <details className="border-t border-border p-2 text-xs">
-        <summary className="cursor-pointer">
-          Ingredients and shared recipes
-        </summary>
+      <Disclosure
+        summary="Ingredients and shared recipes"
+        className="border-t border-border p-2"
+      >
         <nav
           aria-label="Connected ingredients"
-          className="flex flex-wrap gap-2 py-2"
+          className="flex flex-wrap gap-2 py-2 text-xs"
         >
           {nodes.map((node) => (
             <Link
@@ -110,7 +111,7 @@ function NetworkGraph({
             </li>
           ))}
         </ul>
-      </details>
+      </Disclosure>
     </div>
   );
 }

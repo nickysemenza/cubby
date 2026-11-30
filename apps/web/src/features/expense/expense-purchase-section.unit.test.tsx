@@ -161,7 +161,7 @@ describe("ExpensePurchaseSection", () => {
       />,
       { wrapper: harness.wrapper },
     );
-    expect(await screen.findByRole("alert")).toHaveTextContent(
+    expect(await screen.findByRole("status")).toHaveTextContent(
       "Temporary connection failure",
     );
     unavailable = false;

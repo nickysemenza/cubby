@@ -266,6 +266,7 @@ function ReparseAction() {
         <ErrorDisplay
           title="Recipe reparse preview"
           error={dryRun.error}
+          live="alert"
           onRetry={() => {
             setPreviewed(false);
             void dryRun
@@ -388,7 +389,11 @@ function PruneAliasesAction() {
         }
       />
       {dryRun.error ? (
-        <ErrorDisplay title="Alias pruning preview" error={dryRun.error} />
+        <ErrorDisplay
+          title="Alias pruning preview"
+          error={dryRun.error}
+          live="alert"
+        />
       ) : null}
       {previewed && dryRun.data ? (
         <Stack gap="sm">

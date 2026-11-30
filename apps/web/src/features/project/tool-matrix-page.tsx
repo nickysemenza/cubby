@@ -111,28 +111,24 @@ function SegmentedControl<T extends string | number>({
   return (
     <Row align="center" gap="sm">
       <span className="eyebrow">{label}</span>
-      <Row className="overflow-hidden rounded border border-[var(--border)]">
-        {options.map((option) => (
-          <button
-            key={String(option.value)}
-            type="button"
-            aria-pressed={option.value === value}
-            onClick={() => onChange(option.value)}
-            className={cn(
-              "border-l border-[var(--border)] px-2 py-1 font-mono text-2xs first:border-l-0",
-              option.value === value
-                ? "bg-primary text-primary-foreground"
-                : "text-muted-foreground hover:bg-muted",
-            )}
-          >
-            {option.label}
-          </button>
-        ))}
-      </Row>
+      <Picker
+        mode="segmented"
+        label={label}
+        options={options.map((option) => ({
+          value: String(option.value),
+          label: option.label,
+        }))}
+        value={String(value)}
+        onValueChange={(next) => {
+          const option = options.find((item) => String(item.value) === next);
+          if (option) onChange(option.value);
+        }}
+      />
     </Row>
   );
 }
 
+/** Several values or none; none is "All". */
 function MultiFilter<T extends string>({
   label,
   options,
@@ -146,48 +142,26 @@ function MultiFilter<T extends string>({
   formatLabel: (value: T) => string;
   onChange: (value: T[] | undefined) => void;
 }) {
-  const selectedSet = new Set(selected);
-  const toggle = (value: T) => {
-    const next = new Set(selected);
-    if (next.has(value)) next.delete(value);
-    else next.add(value);
-    onChange(next.size > 0 ? [...next] : undefined);
-  };
-
   return (
     <Row align="center" gap="sm">
       <span className="eyebrow">{label}</span>
-      <Row gap="xs" wrap>
-        <button
-          type="button"
-          aria-pressed={selected.length === 0}
-          onClick={() => onChange(undefined)}
-          className={cn(
-            "rounded border border-[var(--border)] px-2 py-1 font-mono text-2xs",
-            selected.length === 0
-              ? "bg-primary text-primary-foreground"
-              : "text-muted-foreground hover:bg-muted",
-          )}
-        >
-          All
-        </button>
-        {options.map((option) => (
-          <button
-            key={option}
-            type="button"
-            aria-pressed={selectedSet.has(option)}
-            onClick={() => toggle(option)}
-            className={cn(
-              "rounded border border-[var(--border)] px-2 py-1 font-mono text-2xs",
-              selectedSet.has(option)
-                ? "bg-primary text-primary-foreground"
-                : "text-muted-foreground hover:bg-muted",
-            )}
-          >
-            {formatLabel(option)}
-          </button>
-        ))}
-      </Row>
+      <Picker
+        mode="choose"
+        multiple
+        compact
+        label={`Filter projects by ${label.toLowerCase()}`}
+        placeholder="All"
+        options={options.map((option) => ({
+          value: option,
+          label: formatLabel(option),
+        }))}
+        values={selected}
+        onValuesChange={(values) => {
+          const next = options.filter((option) => values.includes(option));
+          onChange(next.length > 0 ? next : undefined);
+        }}
+        className="w-36 font-mono text-2xs"
+      />
     </Row>
   );
 }

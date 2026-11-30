@@ -10,6 +10,8 @@ type Props = Omit<
   React.ComponentProps<typeof NumberField.Input>,
   "value" | "onChange" | "size" | "min" | "max" | "step"
 > & {
+  /** Display format; a year or an identifier passes `{ useGrouping: false }`. */
+  format?: Intl.NumberFormatOptions;
   value: number | null;
   onValueChange: (value: number | null) => void;
   onValueCommitted?: (value: number | null) => void;
@@ -35,6 +37,7 @@ export function NumberInput({
   name,
   id,
   inputMode = "decimal",
+  format,
   ...props
 }: Props) {
   const gate = useHydrationGate(disabled);
@@ -49,6 +52,7 @@ export function NumberInput({
       min={min}
       max={max}
       step={step}
+      format={format}
       disabled={gate.disabled}
       required={required}
       name={name}
@@ -83,4 +87,16 @@ export function NumberInput({
       </NumberField.Group>
     </NumberField.Root>
   );
+}
+
+/** A text draft as NumberInput's value: blank or unparsable is `null`. */
+export function draftNumber(draft: string): number | null {
+  if (draft.trim() === "") return null;
+  const value = Number(draft);
+  return Number.isFinite(value) ? value : null;
+}
+
+/** NumberInput's value as a text draft, for forms that validate strings. */
+export function numberDraft(value: number | null): string {
+  return value === null ? "" : String(value);
 }

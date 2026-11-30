@@ -38,10 +38,10 @@ describe("portfolio analytics query lifecycle", () => {
       />,
       { wrapper: harness.wrapper },
     );
-    expect(screen.getByRole("alert")).toHaveTextContent(
+    expect(screen.getByRole("status")).toHaveTextContent(
       "SQLSTATE 08006 synthetic initial analytics",
     );
-    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByRole("status", { name: "Loading" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(onRetry).toHaveBeenCalledOnce();
   });

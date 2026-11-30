@@ -49,7 +49,7 @@ test("expense analytics breaks spend down by root Spending Category and charts m
 
   // Child spend rolls up to its root; no-category spend stays its own bucket.
   const breakdown = page.getByRole("figure", {
-    name: /Net spend by root Spending Category/,
+    name: /Net spend by root spending category/,
   });
   await expect(breakdown).toHaveAccessibleName(
     new RegExp(`${escapeRegExp(`${name} home`)} \\$75\\.75(,|$)`),

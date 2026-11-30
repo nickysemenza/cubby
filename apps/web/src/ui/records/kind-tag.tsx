@@ -1,4 +1,5 @@
 import { OptionGlyph } from "~/ui/media/option-glyph";
+import { Pill } from "~/ui/text/pill";
 
 /**
  * What kind of record this is, as a small tag with the option's glyph. Drawn
@@ -11,9 +12,9 @@ export function KindTag({
   option: { label: string; glyph?: { phosphor: string } };
 }) {
   return (
-    <span
+    <Pill
       data-kind-tag=""
-      className="inline-flex h-4.5 shrink-0 items-center gap-1 rounded-(--brand-web-radius-chip) bg-muted pr-1.5 pl-1.25 text-2xs font-medium whitespace-nowrap text-foreground"
+      className="h-4.5 shrink-0 border-transparent bg-muted pr-1.5 pl-1.25 whitespace-nowrap text-foreground"
     >
       {option.glyph ? (
         <OptionGlyph
@@ -23,6 +24,6 @@ export function KindTag({
         />
       ) : null}
       {option.label}
-    </span>
+    </Pill>
   );
 }

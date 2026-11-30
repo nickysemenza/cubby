@@ -22,6 +22,7 @@ import {
   ResponsiveSunburst,
   ResponsiveTree,
 } from "~/ui/charts/nivo-responsive";
+import { Disclosure } from "~/ui/layout/disclosure";
 import { Grid } from "~/ui/layout/grid";
 import {
   Visualization,
@@ -299,12 +300,14 @@ function Sunburst({
         {data.name}: {data.total} {UNIT[entity]}. Each ring shows a deeper
         level. Expand counts and record links for a text alternative.
       </p>
-      <details className="border-t border-border p-2 text-xs">
-        <summary className="cursor-pointer">Counts and record links</summary>
-        <ul className="max-h-64 overflow-auto py-2">
+      <Disclosure
+        summary="Counts and record links"
+        className="border-t border-border p-2"
+      >
+        <ul className="max-h-64 overflow-auto py-2 text-xs">
           <HierarchyLinks data={data} entity={entity} />
         </ul>
-      </details>
+      </Disclosure>
     </div>
   );
 }
