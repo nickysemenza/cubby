@@ -65,6 +65,13 @@ import {
 } from "~/server/kernel/api";
 import { entityShortcodes } from "~/server/kernel/identity-keys";
 
+export const PAYMENT_REVIEW_QUESTIONS = {
+  chargeChoice: "which bank charge pays this order",
+  ownerChoice: "which order owns this payment",
+  evidenceConflict:
+    "how the conflicting source payment evidence corresponds to recorded money",
+} as const;
+
 type Order = typeof sourceOrderObservation.$inferSelect;
 type Payment = typeof purchasePaymentEvidence.$inferSelect;
 type Movement = typeof financialTransaction.$inferSelect;
@@ -1200,9 +1207,7 @@ export const paymentMatching: Pick<
       const plan = planFor(order);
       if (plan.kind === "conflicting") {
         publishPaymentReview(() =>
-          c.gap.decision(
-            "how the conflicting source payment evidence corresponds to recorded money",
-          ),
+          c.gap.decision(PAYMENT_REVIEW_QUESTIONS.evidenceConflict),
         );
         continue;
       }
@@ -1216,7 +1221,7 @@ export const paymentMatching: Pick<
         );
       if (ambiguous) {
         publishPaymentReview(() =>
-          c.gap.decision("which bank charge pays this order", {
+          c.gap.decision(PAYMENT_REVIEW_QUESTIONS.chargeChoice, {
             actions: (plan.partial
               ? plan.candidates
               : choicesFor(order).eligible
@@ -1264,7 +1269,7 @@ export const paymentMatching: Pick<
       }
       if (competing) {
         publishPaymentReview(() =>
-          c.gap.decision("which order owns this payment", {
+          c.gap.decision(PAYMENT_REVIEW_QUESTIONS.ownerChoice, {
             actions: (plan.matches ?? []).flatMap((match) => [
               {
                 channel: "identity" as const,

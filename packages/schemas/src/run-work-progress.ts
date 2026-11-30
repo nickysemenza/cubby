@@ -90,14 +90,14 @@ export function formatRunWorkEstimate(
 }
 
 /** Statuses a Run reaches only after it ended; its last phase is finished, never paused. */
-const ENDED_RUN_STATUSES: ReadonlySet<string> = new Set([
+export const ENDED_RUN_STATUSES = [
   "needs_review",
   "completed",
   "failed",
   "dispatch_failed",
-]);
+] as const;
 export const runStatusEnded = (status: string) =>
-  ENDED_RUN_STATUSES.has(status);
+  ENDED_RUN_STATUSES.some((ended) => ended === status);
 
 /** Present a recorded sample consistently in list cells and live work snapshots. */
 export function readRunWorkPhase(

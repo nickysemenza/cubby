@@ -32,6 +32,7 @@ import {
   mailResearchRunInput,
   MAIL_IMPORT_SKILL_REVISION,
 } from "@cubby/schemas/run-fields";
+import { ENDED_RUN_STATUSES } from "@cubby/schemas/run-work-progress";
 import { suggestionFamily, feedbackAuthority } from "@cubby/schemas/suggestion";
 import { sha256Hex } from "@cubby/shared/sha256";
 import {
@@ -39,6 +40,7 @@ import {
   asc,
   desc,
   eq,
+  getTableColumns,
   gt,
   lte,
   inArray,
@@ -95,11 +97,13 @@ import {
 import { mailImportEnabled } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import { emitEmailRunAssignment } from "~/server/domains/purchase-import/repo/mail-run-kernel";
 import {
+  CLASSIFICATION_RUN_PURPOSES,
   countImportAttempt,
   importAttemptsExhausted,
   importAttemptsExhaustedSql,
   transferMailRunSources,
   mailSourceTransferReceipt,
+  mailHolderColumns,
   MAIL_SOURCE_TRANSFER_OPERATION,
 } from "~/server/domains/purchase-import/repo/mail-run-membership";
 import {
@@ -139,22 +143,12 @@ import {
 } from "./mail-rule-evidence";
 import { normalizeOrderKey, vendorOrderIdsSql } from "./order-identity";
 
-const CLASSIFICATION_RUN_PURPOSES: (typeof run.$inferSelect.purpose)[] = [
-  "mail_discovery",
-  "mail_reclassify",
-  "ai_refresh",
-];
-
 /** A member's own stop (`controlRun` cancel or abort), not a Run failure. */
 const MEMBER_STOP_FAILURE_CODES = ["user_cancelled", "dispatch_aborted"];
 
 /** A holder no coordinator is working: evidence recovery may readmit its Emails. */
-const ENDED_MAIL_IMPORT_STATUSES: (typeof run.$inferSelect.status)[] = [
-  runStatus.enum.completed,
-  runStatus.enum.needs_review,
-  runStatus.enum.failed,
-  runStatus.enum.dispatch_failed,
-];
+const ENDED_MAIL_IMPORT_STATUSES: readonly (typeof run.$inferSelect.status)[] =
+  ENDED_RUN_STATUSES;
 
 /** Statuses an ended holder can leave an Email in without settling it. */
 const HELD_UNSETTLED_STATUSES: (typeof emailTable.$inferSelect.status)[] = [
@@ -222,13 +216,14 @@ function skipsSource(
  */
 async function endedHolderLeftUnsettled(
   tx: DrizzleTransaction,
-  owner: typeof run.$inferSelect | undefined,
+  owner: Awaited<ReturnType<typeof readMailSourceHolderRun>>,
   message: LockedMailSource | undefined,
 ) {
   if (
     !message ||
     owner?.purpose !== "mail_import" ||
     owner.retiredAt ||
+    owner.live ||
     !ENDED_MAIL_IMPORT_STATUSES.includes(owner.status) ||
     !readmissibleHeldStatus(message.status, false)
   )
@@ -246,7 +241,7 @@ async function endedHolderLeftUnsettled(
       ),
     )
     .limit(1);
-  return Boolean(held) && !(await hasLiveRunPassClaim(tx, owner.id));
+  return Boolean(held);
 }
 
 /** Changed bytes reopen a pending Email; unchanged ones need it still held unsettled. */
@@ -522,8 +517,8 @@ const unattemptedSenderMapping = (revision: SQL) => sql`NOT EXISTS (
 )`;
 
 /**
- * The Run holding an Email, as every ownership decision reads it: a deleted
- * Run, or one of another member, holds nothing.
+ * A prior Run assignment and whether it still holds the Email. A deleted
+ * Run or one of another member cannot hold it.
  */
 async function readMailSourceHolderRun(
   tx: DrizzleTransaction,
@@ -532,7 +527,7 @@ async function readMailSourceHolderRun(
 ) {
   if (!message?.runId) return undefined;
   const [owner] = await tx
-    .select()
+    .select({ ...getTableColumns(run), live: mailHolderColumns.live })
     .from(run)
     .where(
       and(
@@ -546,10 +541,8 @@ async function readMailSourceHolderRun(
 }
 
 /**
- * Who holds an Email, for admission and a member's own import alike:
- * `unowned` (no holder, a retired one, or a classification Run's stamp),
- * `ended_unsettled` (an ended Mail import that left it unresolved) or `held`
- * (any other holder, which keeps it).
+ * Automatic admission respects a previous assignment to bound repeated work
+ * at the same evidence revision, even after the Run stops holding the Email.
  */
 type MailSourceHolder =
   | { class: "unowned" }
@@ -557,13 +550,14 @@ type MailSourceHolder =
 
 async function classifyMailSourceHolder(
   tx: DrizzleTransaction,
-  owner: typeof run.$inferSelect | undefined,
+  owner: Awaited<ReturnType<typeof readMailSourceHolderRun>>,
   message: LockedMailSource | undefined,
 ): Promise<MailSourceHolder> {
   if (
     !owner ||
     owner.retiredAt ||
-    CLASSIFICATION_RUN_PURPOSES.includes(owner.purpose)
+    CLASSIFICATION_RUN_PURPOSES.includes(owner.purpose) ||
+    (!owner.live && owner.purpose !== "mail_import")
   )
     return { class: "unowned" };
   return {
@@ -652,25 +646,21 @@ export async function fenceStandaloneMailSources(
           (seen.find((row) => row.id === message.id)?.runId ?? null)
       )
         throw stale();
-      const holder = await classifyMailSourceHolder(
+      const owner = await readMailSourceHolderRun(
         tx,
-        await readMailSourceHolderRun(tx, input.ledgerPartyId, message),
+        input.ledgerPartyId,
         message,
       );
-      // An unchanged Email a finished Mail import settled stays with that
-      // Run: the import verifies or links its proven target (a deleted one
-      // takes the reviewed re-import path) without a takeover.
-      const settled =
-        holder.class === "held" &&
-        holder.owner.purpose === "mail_import" &&
-        ENDED_MAIL_IMPORT_STATUSES.includes(holder.owner.status) &&
-        message.status === "completed" &&
-        message.checksum === mail.rawChecksum &&
-        !(await hasLiveRunPassClaim(tx, holder.owner.id));
       if (
-        settled ||
-        holder.class === "unowned" ||
-        holder.owner.id === input.importRunId
+        !owner ||
+        owner.retiredAt ||
+        CLASSIFICATION_RUN_PURPOSES.includes(owner.purpose) ||
+        owner.id === input.importRunId ||
+        (!owner.live &&
+          (owner.purpose === "mail_import" ||
+            owner.actorUserId === input.actorUserId) &&
+          message.status === "completed" &&
+          message.checksum === mail.rawChecksum)
       ) {
         fences.push({
           emailId: message.id,
@@ -680,15 +670,19 @@ export async function fenceStandaloneMailSources(
         });
         continue;
       }
-      const { owner } = holder;
-      if (
-        holder.class === "held" ||
-        owner.actorUserId !== input.actorUserId ||
-        message.checksum !== mail.rawChecksum
-      )
+      if (owner.live)
         throw createAppError(
           "MAIL_SOURCE_HELD_BY_RUN",
           `Run ${owner.shortcode} (${owner.status}) holds ${message.shortcode}; it stays with that Run until that Run settles it or a member resumes, retries or stops it. Retrying this import does not change that.`,
+        );
+      if (
+        owner.actorUserId !== input.actorUserId ||
+        message.checksum !== mail.rawChecksum ||
+        !readmissibleHeldStatus(message.status, false)
+      )
+        throw createAppError(
+          "MAIL_SOURCE_ADMISSION_REFUSED",
+          `Email ${message.shortcode} cannot transfer from Run ${owner.shortcode} (${owner.status}); its owner, evidence or status requires review.`,
         );
       const intent = await readEmailProtectingIntent(
         databaseForTransaction(tx),
@@ -813,7 +807,7 @@ async function partitionOwnership(
         eligible &&
         intent.status === "captured" &&
         intent.feedbackIds.length === 0 &&
-        !(await hasLiveRunPassClaim(tx, owner.id))
+        !owner.live
       ) {
         // A retired coordinator holds nothing to transfer; admit it afresh.
         if (owner.retiredAt) fresh.push(source);

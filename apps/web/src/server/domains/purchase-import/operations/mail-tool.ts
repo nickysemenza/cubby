@@ -35,7 +35,6 @@ import {
   type MailSearchInput,
 } from "@cubby/schemas/mailbox-research";
 import { runTargetOutcomeReceipt } from "@cubby/schemas/run-fields";
-import { runStatusEnded } from "@cubby/schemas/run-work-progress";
 import { mailImportOutcome } from "@cubby/schemas/suggestion";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
@@ -88,6 +87,8 @@ import { loadImportScope } from "~/server/domains/purchase-import/repo/import-sc
 import {
   assertMailRunMembership,
   assertMailRunReadAuthority,
+  mailHolderColumns,
+  mailHolderOut,
 } from "~/server/domains/purchase-import/repo/mail-run-membership";
 import { learnAcceptedSender } from "~/server/domains/purchase-import/repo/sender-attribution";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
@@ -326,37 +327,17 @@ async function readMailState(db: Database, emailId: EmailId) {
   });
 }
 
-type MailHolderRun = {
-  shortcode: string;
-  status: string;
-  retiredAt: Date | null;
-  deletedAt: Date | null;
-};
-/** Only a live Run holds an Email; one that ended, retired or was deleted holds nothing. */
-const holdsMail = (holder: MailHolderRun | null | undefined) =>
-  Boolean(
-    holder &&
-    !holder.retiredAt &&
-    !holder.deletedAt &&
-    !runStatusEnded(holder.status),
-  );
-const mailHolderOut = (holder: MailHolderRun | null | undefined) =>
-  holder && holdsMail(holder)
-    ? { run: holder.shortcode, status: holder.status }
-    : null;
-const mailHolderColumns = {
-  shortcode: runTable.shortcode,
-  status: runTable.status,
-  retiredAt: runTable.retiredAt,
-  deletedAt: runTable.deletedAt,
-};
-
 /** The live Run holding an Email, as `heldBy` reports it. */
+const mailHolderJoin = and(
+  eq(runTable.id, emailTable.runId),
+  eq(runTable.ledgerPartyId, emailTable.ledgerPartyId),
+);
+
 async function readMailHolder(db: Database, emailId: EmailId) {
   const [row] = await getDb(db)
     .select(mailHolderColumns)
     .from(emailTable)
-    .innerJoin(runTable, eq(runTable.id, emailTable.runId))
+    .innerJoin(runTable, mailHolderJoin)
     .where(eq(emailTable.id, emailId))
     .limit(1);
   return mailHolderOut(row);
@@ -949,6 +930,29 @@ function needsResolutionObservation(
 }
 
 /** Classification overrides preserve the prior prediction and append resolution history. */
+function settledMailJudgment(
+  input: Pick<
+    Parameters<typeof settleMail>[1],
+    "status" | "classification" | "detail" | "judgment"
+  >,
+): z.input<typeof mailImportOutcome> {
+  if (input.judgment) return input.judgment;
+  if (input.status === "unsettled")
+    return { kind: "unresolved", reason: input.detail };
+  if (input.classification === "unrelated")
+    return {
+      kind: "unrelated",
+      reason: input.detail.replace(/^unrelated: /u, ""),
+    };
+  return mailImportOutcome.parse({
+    kind: "linked",
+    event: input.detail.startsWith("linked:")
+      ? input.detail.slice("linked:".length)
+      : "financial",
+    purchases: [],
+  });
+}
+
 export async function settleMail(
   db: Database,
   input: {
@@ -960,6 +964,8 @@ export async function settleMail(
     importRunId: RunId | null;
     /** A member's receipt Run, which records the outcome when no Mail import Run holds it. */
     receiptRunId?: RunId | null;
+    /** A replay may repair an unfinished Email but does not replace its completed receipt. */
+    replayedImport?: boolean;
     /** A resolution's Evidence wait must name what it proves (`mail_resolve`). */
     namedWait?: boolean;
     status: "completed" | "unsettled";
@@ -1040,6 +1046,16 @@ export async function settleMail(
       status: input.status,
       updatedAt: new Date(),
     };
+    const receiptRunId =
+      input.replayedImport && originalEmail.status === "completed"
+        ? null
+        : input.receiptRunId;
+    if (
+      input.judgment?.kind === "imported" &&
+      receiptRunId &&
+      !originalEmail.runId
+    )
+      settled.runId = receiptRunId;
     if (input.classification) {
       settled.classification = input.classification;
       settled.classificationStage = "resolution";
@@ -1077,7 +1093,7 @@ export async function settleMail(
       identity,
     ).then((ids) => ids.map((id) => ({ id })));
     const outcomes: string[] = [];
-    const outcomeRunId = input.importRunId ?? input.receiptRunId ?? null;
+    const outcomeRunId = input.importRunId ?? receiptRunId ?? null;
     if (outcomeRunId && input.mail.id) {
       if (settledEmails.length !== 1)
         throw createAppError(
@@ -1085,30 +1101,12 @@ export async function settleMail(
           "Email assignment changed before settlement.",
         );
       const emailId = settledEmails[0]!.id;
-      const judgment: z.input<typeof mailImportOutcome> =
-        input.judgment ??
-        mailImportOutcome.parse(
-          input.status === "unsettled"
-            ? { kind: "unresolved", reason: input.detail }
-            : input.classification === "unrelated"
-              ? {
-                  kind: "unrelated",
-                  reason: input.detail.replace(/^unrelated: /u, ""),
-                }
-              : input.detail.startsWith("linked:")
-                ? {
-                    kind: "linked",
-                    event: input.detail.slice("linked:".length),
-                    purchases: [],
-                  }
-                : { kind: "linked", event: "financial", purchases: [] },
-        );
       const now = new Date();
       const mailOutcome = await mailOutcomeSnapshotFor({
         runId: outcomeRunId,
         checksum: input.mail.rawChecksum,
         judgment: assertNamedWait(
-          await withAwaitedOrder(tx, originalEmail, judgment),
+          await withAwaitedOrder(tx, originalEmail, settledMailJudgment(input)),
           input.namedWait,
         ),
         ruleRevision: input.ruleRevision,
@@ -2033,9 +2031,14 @@ async function assertStandaloneResolvable(
     const [holder] = await getDb(db)
       .select(mailHolderColumns)
       .from(runTable)
-      .where(eq(runTable.id, message.runId))
+      .where(
+        and(
+          eq(runTable.id, message.runId),
+          eq(runTable.ledgerPartyId, message.ledgerPartyId),
+        ),
+      )
       .limit(1);
-    if (holder && holdsMail(holder))
+    if (holder?.live)
       throw createAppError(
         "MAIL_SOURCE_HELD_BY_RUN",
         `${LIVE_HOLDER_REFUSAL} It is held by ${holder.shortcode} (${holder.status}).`,
@@ -2069,6 +2072,7 @@ export async function linkImportedMail(
     }[];
     actorUserId: UserId;
     runId: RunId;
+    newBooking: boolean;
     attachmentDecisions: PreparedMailAttachmentDecisions;
   },
 ) {
@@ -2133,6 +2137,8 @@ export async function linkImportedMail(
   await settleMail(db, {
     mail: { ...input.mail, ...mail },
     importRunId: await mailImportRun(db, input.runId),
+    receiptRunId: input.runId,
+    replayedImport: !input.newBooking,
     status: "completed",
     detail: "imported",
     judgment: await importedMailJudgment(
@@ -2247,7 +2253,7 @@ export async function searchMail(
           })
           .from(emailTable)
           .innerJoin(orderMail, retainedMailJoin)
-          .leftJoin(runTable, eq(runTable.id, emailTable.runId))
+          .leftJoin(runTable, mailHolderJoin)
           .where(
             and(
               eq(emailTable.ledgerPartyId, party),

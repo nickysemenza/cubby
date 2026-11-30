@@ -7,6 +7,7 @@ import {
 import {
   type ExtractedOrderCandidate,
   commitPurchaseImportInput,
+  importWriterInput,
   proposedImportFix,
 } from "@cubby/schemas/purchase-import";
 import { shipmentEvidence } from "@cubby/schemas/shipment-evidence";
@@ -32,6 +33,7 @@ import {
   withTransaction,
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
+import { evidenceBinding } from "~/server/db/kernel-schema";
 import {
   auditLog,
   entityAttachment,
@@ -62,13 +64,21 @@ import { effectiveExpenseTradeSql } from "~/server/domains/expense/repo/expense-
 import { seedBankTransaction } from "~/server/domains/financial-transaction/repo/bank.fixtures";
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
+import {
+  appendOrderEvidence,
+  orderEventKey,
+} from "~/server/domains/purchase-import/repo/order-evidence";
+import { PAYMENT_REVIEW_QUESTIONS } from "~/server/domains/purchase-import/repo/payment-match";
+import { sourceOrderKey } from "~/server/domains/purchase-import/repo/source-order-key";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { controlRun } from "~/server/domains/run/repo/run-control";
+import { loadRunDetail } from "~/server/domains/run/repo/run-detail";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
 import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 import { refreshSearchDocuments } from "~/server/generic/search/repo/search-document";
 import { enterHouseholdGate } from "~/server/kernel/gate";
+import { claimPassFixture, seedPass } from "~/server/kernel/pass.fixtures";
 import { activeEmailPurchaseDecision as orderMailCandidateDecision } from "~/server/testing/email-link.fixtures";
 import {
   createProductFixture,
@@ -91,7 +101,7 @@ import {
   preparePurchaseImport,
   purchaseImportOperationStatus,
 } from "./import-orders";
-import { resolveMail } from "./mail-tool";
+import { readMail, resolveMail } from "./mail-tool";
 import {
   mailSource,
   memberImport,
@@ -249,6 +259,10 @@ describe("caller-driven purchase import", () => {
           runId: Awaited<ReturnType<typeof preparePurchaseImport>>["runId"];
         },
       ) => Promise<void>;
+      resolution?: Parameters<
+        typeof commitPurchaseImport
+      >[1]["resolutions"][number]["resolution"];
+      payments?: ExtractedOrderCandidate["payments"];
     } = {},
   ) {
     const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor, {
@@ -303,7 +317,7 @@ describe("caller-driven purchase import", () => {
                   lineKind: "principal",
                 },
               ],
-              payments: [],
+              payments: hooks.payments ?? [],
               allShipmentsDelivered: false,
             },
           },
@@ -332,7 +346,7 @@ describe("caller-driven purchase import", () => {
         {
           stableOrderId: "syn-100",
           stableLineId: "syn-100:line-1",
-          resolution: { kind: "new" as const },
+          resolution: hooks.resolution ?? { kind: "new" as const },
         },
       ],
     };
@@ -406,7 +420,7 @@ describe("caller-driven purchase import", () => {
     { party, mail }: ConfirmationSource,
     holder: {
       purpose: "mail_discovery" | "mail_import";
-      status: "running" | "needs_review" | "completed";
+      status: "running" | "needs_review" | "completed" | "failed";
       emailStatus: "pending" | "researching" | "unsettled";
       retired?: boolean;
     },
@@ -452,6 +466,226 @@ describe("caller-driven purchase import", () => {
         .from(emailTable)
         .where(eq(emailTable.orderMailId, source.mail.id))
     )[0];
+
+  it.each([
+    {
+      name: "two matching charges",
+      chargeCount: 2,
+      question: PAYMENT_REVIEW_QUESTIONS.chargeChoice,
+      outcome: "created",
+    },
+    {
+      name: "two orders for one charge",
+      chargeCount: 1,
+      question: PAYMENT_REVIEW_QUESTIONS.ownerChoice,
+      outcome: "conflict",
+    },
+  ] as const)(
+    "classifies a booked Email with $name",
+    async ({ chargeCount, question, outcome }) => {
+      const charge = {
+        amount: 18.5,
+        chargedAt: "2026-09-20T12:00:00.000Z",
+        tender: "card" as const,
+      };
+      const booked = outcome === "created";
+      const summary = "Review which variant this synthetic receipt describes.";
+      vi.spyOn(extraction, "auditPurchaseImportBatch").mockImplementation(
+        async ({ renderedBatch }) => ({
+          findings: renderedBatch.map(({ id }) => ({
+            targetPurchaseId: parseEntityId("purchase", id),
+            kind: "variant_doubt",
+            summary,
+            probability: 0.8,
+            proposedFix: null,
+          })),
+        }),
+      );
+      const { mail, prepareInput, prepared, commitInput, committed } =
+        await importConfirmation(false, {
+          payments: [charge],
+          beforePrepare: async (source) => {
+            await holdEmail(source, {
+              purpose: "mail_import",
+              status: "failed",
+              emailStatus: "unsettled",
+            });
+            const read = await readMail(ctx.db, source.mail, ctx.actor);
+            expect(read.heldBy).toBeNull();
+          },
+          beforeCommit: async ({ party, mail, prepareInput, runId }) => {
+            const database = getDb(ctx.db);
+            const [owner] = await database
+              .select({ id: run.id })
+              .from(run)
+              .where(eq(run.shortcode, runId));
+            const [preparedOrder] = await database
+              .select()
+              .from(importPreparedOrder)
+              .where(eq(importPreparedOrder.runId, owner!.id));
+            const original = importWriterInput.parse({
+              runId: owner!.id,
+              ledgerPartyId: party.id,
+              vendorId: preparedOrder!.vendorId,
+              vendorAccountId: null,
+              source: prepareInput.orders[0]!.source,
+              extraction: preparedOrder!.extraction,
+              primaryDocumentImageId: null,
+              screenshotImageId: null,
+            });
+            const orderKey = (orderId: string) =>
+              sourceOrderKey({ vendorId: original.vendorId, orderId });
+            const [observation] = await appendOrderEvidence(ctx.db, [
+              {
+                input: original,
+                orderKey: orderKey("SYN-100"),
+                emailId: mail.emailId,
+              },
+            ]);
+            const eventKey = orderEventKey(observation!);
+            // Seed the order's prior proof separately from the current payment
+            // scopes. This commit still has to book the Expenses.
+            await database.insert(evidenceBinding).values({
+              factKind: "orderObservation",
+              factId: observation!.id,
+              basis: "proven",
+              eventKey,
+              scopeKind: "purchaseEvent",
+              scopeKey: "payment:order:synthetic-retained-route",
+            });
+            if (!booked) {
+              await appendOrderEvidence(ctx.db, [
+                {
+                  orderKey: orderKey("SYN-200"),
+                  input: {
+                    ...original,
+                    source: {
+                      kind: "vendor_export",
+                      externalKey: "synthetic:contending-order",
+                      checksum: checksum("b"),
+                    },
+                    extraction: {
+                      status: "ready",
+                      candidate: {
+                        ...original.extraction.candidate!,
+                        orderId: "SYN-200",
+                      },
+                    },
+                  },
+                },
+              ]);
+            }
+            const card = await insertWithShortcode(ctx.db, "financialAccount", {
+              name: "Synthetic purchase card",
+              ledgerPartyId: party.id,
+              identity: { kind: "credit_card", network: "visa" },
+            });
+            for (let index = 0; index < chargeCount; index++)
+              await seedBankTransaction(ctx.db, {
+                accountId: card.id,
+                kind: "purchase",
+                status: "posted",
+                amount: moneyToMinor(charge.amount),
+                postedDate: "2026-09-20",
+                itemizationExpectation: "required",
+              });
+          },
+          resolution: {
+            kind: "unresolved",
+            reason: "The receipt does not distinguish two synthetic variants.",
+          },
+        });
+
+      const purchaseId = committed.items[0]?.purchaseId;
+      expect(purchaseId).toBeTruthy();
+      expect(committed).toMatchObject({
+        status: "needs_review",
+        items: [{ outcome, purchaseId, findingCount: booked ? 3 : 2 }],
+      });
+      const status = await purchaseImportOperationStatus(
+        ctx.db,
+        { _runExecution: commitInput._runExecution },
+        ctx.actor,
+      );
+      expect(status.result).toMatchObject(committed);
+      expect(
+        await commitPurchaseImport(ctx.db, commitInput, ctx.actor),
+      ).toEqual(committed);
+      const detail = await loadRunDetail(ctx.db, prepared.runId);
+      expect(detail).toMatchObject({
+        status: "needs_review",
+        imported: booked ? 1 : 0,
+      });
+      expect(detail.findings).toContainEqual(
+        expect.objectContaining({
+          summary: question,
+          target: { entity: "purchase", id: purchaseId },
+        }),
+      );
+      expect(detail.findings).toContainEqual(
+        expect.objectContaining({
+          summary,
+          target: { entity: "purchase", id: purchaseId },
+        }),
+      );
+
+      const read = await readMail(ctx.db, mail, ctx.actor);
+      expect(read).toMatchObject({
+        heldBy: null,
+        state: { status: booked ? "completed" : "unsettled" },
+      });
+      if (!booked) return;
+      expect(read).toMatchObject({
+        heldBy: null,
+        purchaseIds: [purchaseId],
+        state: {
+          outcome: "imported",
+          status: "completed",
+          runId: prepared.runId,
+          revision: expect.any(String),
+        },
+      });
+
+      const fresh = await preparePurchaseImport(
+        ctx.db,
+        {
+          ...prepareInput,
+          _runExecution: {
+            ...prepareInput._runExecution,
+            operationId: "prepare:syn-100-fresh",
+          },
+        },
+        ctx.actor,
+      );
+      const replay = await commitPurchaseImport(
+        ctx.db,
+        {
+          ...commitInput,
+          _runExecution: {
+            run: fresh.runId,
+            operationId: "commit:syn-100-fresh",
+          },
+          prepareOperationId: "prepare:syn-100-fresh",
+        },
+        ctx.actor,
+      );
+      expect(replay.items).toEqual([
+        {
+          stableOrderId: "syn-100",
+          outcome: "replayed",
+          purchaseId,
+          findingCount: 0,
+        },
+      ]);
+      expect((await readMail(ctx.db, mail, ctx.actor)).state).toEqual(
+        read.state,
+      );
+      expect(await getDb(ctx.db).select().from(purchase)).toHaveLength(1);
+      expect(
+        await getDb(ctx.db).select(dollarExpenseColumns()).from(expense),
+      ).toMatchObject([{ cost: 18.5 }]);
+    },
+  );
 
   // A classification stamp or a retired holder holds nothing, exactly as
   // admission reads it: the import proceeds and the stamp stays as provenance.
@@ -538,60 +772,78 @@ describe("caller-driven purchase import", () => {
 
   // A Mail import that claimed the Email after prepare keeps it: the commit
   // writes nothing, and it and a fresh prepare both name the holder.
-  it("refuses a retained Email a Mail import holds, at commit and at prepare", async () => {
-    let owner: Awaited<ReturnType<typeof holdEmail>> | undefined;
-    let held:
-      | (ConfirmationSource & {
-          prepareInput: Parameters<typeof preparePurchaseImport>[1];
-          runId: Awaited<ReturnType<typeof preparePurchaseImport>>["runId"];
-        })
-      | undefined;
-    await expect(
-      importConfirmation(false, {
-        beforeCommit: async (confirmation) => {
-          held = confirmation;
-          owner = await holdEmail(confirmation, {
-            purpose: "mail_import",
-            status: "running",
-            emailStatus: "researching",
-          });
-        },
-      }),
-    ).rejects.toMatchObject({
-      code: "CONFLICT",
-      reason: "MAIL_SOURCE_HELD_BY_RUN",
-      message: expect.stringContaining("(running)"),
-    });
-    expect(
-      await getDb(ctx.db).select({ id: purchase.id }).from(purchase),
-    ).toEqual([]);
-    expect(await emailOwnership(held!)).toEqual({
-      runId: owner!.id,
-      status: "researching",
-    });
-    await expect(
-      preparePurchaseImport(
-        ctx.db,
-        {
-          ...held!.prepareInput,
-          _runExecution: {
-            run: held!.runId,
-            operationId: "prepare:syn-100-again",
-            itemOperationIds: ["prepare-item:syn-100-again"],
+  it.each(["running", "failed"] as const)(
+    "refuses a retained Email held by a %s Mail import, at commit and at prepare",
+    async (status) => {
+      let owner: Awaited<ReturnType<typeof holdEmail>> | undefined;
+      let held:
+        | (ConfirmationSource & {
+            prepareInput: Parameters<typeof preparePurchaseImport>[1];
+            runId: Awaited<ReturnType<typeof preparePurchaseImport>>["runId"];
+          })
+        | undefined;
+      await expect(
+        importConfirmation(false, {
+          beforeCommit: async (confirmation) => {
+            held = confirmation;
+            owner = await holdEmail(confirmation, {
+              purpose: "mail_import",
+              status,
+              emailStatus: "researching",
+            });
+            if (status === "failed") {
+              const ownerId = owner.id;
+              await seedPass(ctx.db, {
+                name: "run.execute",
+                key: ownerId,
+                runId: ownerId,
+              });
+              await claimPassFixture(ctx.db, {
+                name: "run.execute",
+                key: ownerId,
+              });
+            }
+            expect(
+              (await readMail(ctx.db, confirmation.mail, ctx.actor)).heldBy,
+            ).toEqual({ run: owner.shortcode, status });
           },
-          orders: held!.prepareInput.orders.map((order) => ({
-            ...order,
-            itemOperationId: "prepare-item:syn-100-again",
-          })),
-        },
-        ctx.actor,
-      ),
-    ).rejects.toMatchObject({
-      code: "CONFLICT",
-      reason: "MAIL_SOURCE_HELD_BY_RUN",
-      message: expect.stringContaining(`${owner!.shortcode} (running)`),
-    });
-  });
+        }),
+      ).rejects.toMatchObject({
+        code: "CONFLICT",
+        reason: "MAIL_SOURCE_HELD_BY_RUN",
+        message: expect.stringContaining(`(${status})`),
+      });
+      expect(
+        await getDb(ctx.db).select({ id: purchase.id }).from(purchase),
+      ).toEqual([]);
+      expect(await emailOwnership(held!)).toEqual({
+        runId: owner!.id,
+        status: "researching",
+      });
+      await expect(
+        preparePurchaseImport(
+          ctx.db,
+          {
+            ...held!.prepareInput,
+            _runExecution: {
+              run: held!.runId,
+              operationId: "prepare:syn-100-again",
+              itemOperationIds: ["prepare-item:syn-100-again"],
+            },
+            orders: held!.prepareInput.orders.map((order) => ({
+              ...order,
+              itemOperationId: "prepare-item:syn-100-again",
+            })),
+          },
+          ctx.actor,
+        ),
+      ).rejects.toMatchObject({
+        code: "CONFLICT",
+        reason: "MAIL_SOURCE_HELD_BY_RUN",
+        message: expect.stringContaining(`${owner!.shortcode} (${status})`),
+      });
+    },
+  );
 
   // The prepare/commit exception flow carries unpriced itemization lines too.
   it("prepares and commits a total-only confirmation as its total beside an unpriced item", async () => {
@@ -2982,7 +3234,7 @@ describe("shared purchase-import prepare and commit", () => {
     });
 
     const result = await commitPurchaseImport(ctx.db, commitInput, ctx.actor);
-    expect(result.status).toBe("running");
+    expect(result.status).toBe("completed");
     expect(result.items[0]?.purchaseId).not.toBeNull();
 
     const [written] = await getDb(ctx.db)

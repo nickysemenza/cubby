@@ -368,8 +368,11 @@ charge is not a settlement until the settlement checks establish the match.
    preview's `originalAttributions`: an empty `beneficiaries` field on the
    Expense can still resolve to a named party. Then
    `activity.resolve_run_finding` with `apply` and the returned `reviewedFingerprint`.
-6. Inspect every ordered result. `created`, `updated`, and `replayed` are
-   terminal; `conflict` requires review.
+6. Inspect every ordered result. `created`, `updated`, and `replayed` name the
+   accepted Purchase. A `created` or `updated` item can have open findings and
+   leave its Run `needs_review`. The Run shows each finding and its target, and
+   a retained Email whose orders all booked or replayed is completed as
+   `imported`. `conflict` leaves the source for review before acceptance.
 7. Read back the Purchase's VendorAccount before reporting completion. Commit
    binds the purchaser its evidence proves (see Invariants); read
    Purchase.vendorAccountId back. A refusal for missing purchaser evidence
@@ -391,9 +394,11 @@ outcome (naming as `run` the Run its batch already has: the `runId` its
 first resolve or preparation returned) and
 `expected`: the Email's `state` from `purchase_import_read.mail_read`,
 including its outcome `revision`. A changed state, even a wait that now names
-other evidence, refuses `MAIL_EVIDENCE_STALE`, an Email a live Mail import Run
-holds refuses `MAIL_SOURCE_HELD_BY_RUN` (an ended Run holds nothing), and an
-imported or linked Email never goes back to unresolved or unrelated. A retry with the same id and request
+other evidence, refuses `MAIL_EVIDENCE_STALE`. The member's import and
+`mail_resolve` refuse `MAIL_SOURCE_HELD_BY_RUN` for the live holder reported by
+the Email reads. [Mail admission](references/mail-import.md) also covers
+automatic retries and supporting-source assignments. An imported or linked
+Email stays settled. A retry with the same id and request
 replays; after a timeout read the receipt back with
 `purchase_import_read.operation_status` and that operation id.
 

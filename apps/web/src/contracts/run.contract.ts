@@ -30,6 +30,7 @@ import {
 import { runTargetDeviceWorkState } from "@cubby/schemas/photo-import-run";
 import {
   proposedImportFix,
+  runFindingEntity,
   commitPurchaseImportInput,
   commitPurchaseImportOut,
   preparePurchaseImportOut,
@@ -138,6 +139,9 @@ const runDetail = z
         id: z.string().min(1),
         kind: z.string().min(1),
         summary: z.string().min(1),
+        target: z
+          .object({ entity: runFindingEntity, id: z.string().min(1) })
+          .nullable(),
         status: z.string().min(1),
         proposedFix: proposedImportFix.nullable(),
         autoApplied: z.boolean(),

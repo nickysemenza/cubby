@@ -7,7 +7,18 @@ import {
   runInputsErased,
   runTargetOutcomeReceipt,
 } from "@cubby/schemas/run-fields";
-import { and, eq, inArray, lt, ne, or, sql } from "drizzle-orm";
+import { ENDED_RUN_STATUSES } from "@cubby/schemas/run-work-progress";
+import {
+  and,
+  eq,
+  inArray,
+  isNull,
+  lt,
+  ne,
+  notInArray,
+  or,
+  sql,
+} from "drizzle-orm";
 import { z } from "zod";
 
 import { runOperation } from "~/server/db/generated/entity-table-definitions.gen";
@@ -21,6 +32,7 @@ import {
 } from "~/server/db/repository-access.boundary";
 import { email as emailTable, run } from "~/server/db/retained-tables";
 import type { RetainedMail } from "~/server/domains/mail/repo/retained-mail";
+import { runPassWorking } from "~/server/domains/run/repo/run-execution";
 import { createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
 
@@ -67,6 +79,33 @@ export const importAttemptsExhausted = (
   email.importAttempts.count >= MAIL_IMPORT_ATTEMPTS_PER_REVISION;
 
 export const MAIL_SOURCE_TRANSFER_OPERATION = "mail_source_transfer";
+
+export const CLASSIFICATION_RUN_PURPOSES: readonly (typeof run.$inferSelect.purpose)[] =
+  ["mail_discovery", "mail_reclassify", "ai_refresh"];
+
+/** Classification stamps and ended Runs without an in-flight executor hold nothing. */
+export const mailHolderColumns = {
+  shortcode: run.shortcode,
+  status: run.status,
+  retiredAt: run.retiredAt,
+  deletedAt: run.deletedAt,
+  live: sql<boolean>`(${and(
+    isNull(run.retiredAt),
+    isNull(run.deletedAt),
+    notInArray(run.purpose, [...CLASSIFICATION_RUN_PURPOSES]),
+    or(
+      notInArray(run.status, [...ENDED_RUN_STATUSES]),
+      runPassWorking(sql`${run.id}`),
+    ),
+  )})`,
+};
+
+export const mailHolderOut = (
+  holder:
+    | { shortcode: string; status: string; live: boolean }
+    | null
+    | undefined,
+) => (holder?.live ? { run: holder.shortcode, status: holder.status } : null);
 export const mailSourceTransferReceipt = z.strictObject({
   toRunId: runEntityId,
   sources: mailResearchRunInput.shape.sources,
@@ -276,20 +315,20 @@ export async function admitSupportingMailSource(
     );
   if (message.runId) {
     const [holder] = await tx
-      .select({
-        shortcode: run.shortcode,
-        status: run.status,
-        retiredAt: run.retiredAt,
-        deletedAt: run.deletedAt,
-      })
+      .select({ ...mailHolderColumns, ledgerPartyId: run.ledgerPartyId })
       .from(run)
       .where(eq(run.id, runEntityId.parse(message.runId)));
     // Name the holder and the way forward: a coordinator that only hears
     // "refused" escalated to the paid model over an Email it could link.
-    if (holder && !holder.retiredAt && !holder.deletedAt)
+    if (holder?.live && holder.ledgerPartyId === message.ledgerPartyId)
       throw createAppError(
         "MAIL_SOURCE_HELD_BY_RUN",
         `Another Mail import Run holds ${message.shortcode} (${holder.shortcode}, ${holder.status}); it stays with that Run until that Run settles it or a member resumes or retries it. Settle the current Email without it: link a lifecycle notice to the Purchase it names, or resolve it unresolved naming ${message.shortcode}. Escalating does not change this.`,
+      );
+    if (holder && !holder.retiredAt && !holder.deletedAt)
+      throw createAppError(
+        "MAIL_SOURCE_ADMISSION_REFUSED",
+        `Email ${message.shortcode} retains a previous Run assignment. Use the member's import or review flow to check and transfer that source.`,
       );
   }
   if (!["pending", "unsettled"].includes(message.status))

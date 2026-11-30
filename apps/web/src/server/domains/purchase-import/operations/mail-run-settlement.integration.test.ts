@@ -467,11 +467,14 @@ describe("Mail import settlement", () => {
 
       const committed = await preparation.commit();
       expect(committed.items[0]?.purchaseId).toBeTruthy();
-      expect(await source()).toEqual({ runId: null, status: "completed" });
       const [importRun] = await getDb(ctx.db)
         .select({ id: run.id })
         .from(run)
         .where(eq(run.shortcode, preparation.prepared.runId));
+      expect(await source()).toEqual({
+        runId: importRun!.id,
+        status: "completed",
+      });
       expect(await transfers()).toEqual([
         {
           runId: settled.runId,
