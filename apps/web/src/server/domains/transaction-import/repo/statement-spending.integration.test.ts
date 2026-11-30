@@ -1195,6 +1195,55 @@ describe("statement spending review and re-import", () => {
     ).toEqual([4000n, 6000n]);
     await expectFixedPoint();
   });
+  it("holds a blank merchant a kernel baseline protects instead of filling it", async () => {
+    const setup = await fixture("kernel-baseline-fill");
+    await applyKernelCharge(setup);
+    const initial = await ledgerRows();
+    const [occurrence] = await getDb(ctx.db).select().from(sourceOccurrence);
+    const transactionId = initial.transactions[0]!.id;
+    await getDb(ctx.db).insert(evidenceBinding).values({
+      factKind: "sourceOccurrence",
+      factId: occurrence!.id,
+      eventKey: transactionId,
+      basis: "baseline",
+      scopeKind: "bankEvent",
+      scopeKey: occurrence!.id,
+    });
+    // The accepted transaction recorded no merchant.
+    await householdWrite(ctx.db, (tx) =>
+      withKernelApply(null, async () => {
+        await getDb(tx)
+          .update(financialTransaction)
+          .set({ merchant: null })
+          .where(eq(financialTransaction.id, transactionId));
+      }),
+    );
+    const purchaseBindings = () =>
+      getDb(ctx.db)
+        .select()
+        .from(evidenceBinding)
+        .where(eq(evidenceBinding.scopeKind, "purchaseEvent"));
+    const bound = await purchaseBindings();
+    await emitWrites(ctx.db, {
+      table: sourceOccurrence,
+      ids: [occurrence!.id],
+      columns: ["currentObservationId"],
+    });
+    await reconcileNow(ctx.db, [{ kind: "bankEvent", key: occurrence!.id }]);
+    const [transaction] = await getDb(ctx.db)
+      .select()
+      .from(financialTransaction)
+      .where(eq(financialTransaction.id, transactionId));
+    expect(transaction?.merchant).toBeNull();
+    expect(
+      await getDb(ctx.db)
+        .select({ key: drift.scopeKey })
+        .from(drift)
+        .where(eq(drift.scopeKey, occurrence!.id)),
+    ).toHaveLength(1);
+    expect(await purchaseBindings()).toEqual(bound);
+  });
+
   it("writes no ledger rows when a kernel baseline disagrees with a revised statement", async () => {
     const setup = await fixture("kernel-baseline");
     await applyKernelCharge(setup);

@@ -4,7 +4,6 @@
  * sweep and the held apply classify the same way.
  */
 import type { Computed } from "./compute";
-import type { ColumnRef } from "./define";
 import { isEmptyDifference, type Difference } from "./diff";
 
 /**
@@ -79,16 +78,9 @@ const emptyValue = (value: unknown) =>
   value === "" ||
   (Array.isArray(value) && value.length === 0);
 
-/** Whether the reconciler may fill this column's empty value without a member. */
-function fillable(computed: Computed, target: ColumnRef, column: string) {
-  const reconciler = computed.reconciler;
-  if (reconciler.lane !== "money") return true;
-  return reconciler.drift?.fills?.[target.name]?.includes(column) ?? false;
-}
-
 /**
- * The field fills an empty value in a fillable column, or belongs to a
- * projection: a derived read model is never accepted history.
+ * The field belongs to a projection, a derived read model that is never
+ * accepted history, or fills an empty value on a lane other than money.
  */
 export function fillsEmpty(
   computed: Computed,
@@ -97,7 +89,8 @@ export function fillsEmpty(
 ): boolean {
   return (
     update.target.projection ||
-    (emptyValue(update.seen[field]) && fillable(computed, update.target, field))
+    // A money lane fills nothing on accepted history without a proposal.
+    (emptyValue(update.seen[field]) && computed.reconciler.lane !== "money")
   );
 }
 

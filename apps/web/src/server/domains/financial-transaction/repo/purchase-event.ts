@@ -384,15 +384,9 @@ export function createPurchaseEvent({
     ],
     writes: [...targets, bindingWrites],
     asks: [merchantIdentityAsk, merchantSupportAsk, escrowAsk],
-    // Cubby fills only descriptive text and approves a rewrite only when the
-    // Purchase's money reads back unchanged (ADR 0029 section 11).
-    drift: {
-      fills: {
-        Purchase: ["displayLabel", "notes"],
-        Expense: ["name", "url", "notes"],
-      },
-      conserved: purchaseMoneyFacts,
-    },
+    // Cubby approves a rewrite only when the Purchase's money reads back
+    // unchanged (ADR 0029 section 11).
+    drift: { conserved: purchaseMoneyFacts },
     async load(reads, keys) {
       const unique = <T extends { id: string }>(rows: T[]) => [
         ...new Map(rows.map((row) => [row.id, row])).values(),

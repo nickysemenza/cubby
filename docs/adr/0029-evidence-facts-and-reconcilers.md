@@ -874,12 +874,12 @@ does not establish a separate transaction date.
 Otherwise the shape of the baseline-released difference decides who acts
 (`kernel/drift-ruling.ts`); only a money-changing rewrite needs a member:
 
-- **Fill.** Every change fills an empty value in a column the reconciler may
-  fill (a money lane declares those columns in its Drift policy; amounts,
-  dates, accounts and attribution never are), or every missing answer fills a
-  value no accepted record holds (asks the reconciler marks `fill`, such as a
-  blank field's). The sweep dirties the scope; its normal run applies the
-  fill and files those asks under the kept baseline.
+- **Fill.** Every change writes a projection or, on a lane other than money,
+  fills an empty value; or every missing answer fills a value no accepted
+  record holds (asks the reconciler marks `fill`, such as a blank field's).
+  A money lane fills nothing on accepted history without a proposal. The
+  sweep dirties the scope; its normal run applies the fill and files those
+  asks under the kept baseline.
 - **Asks only.** No record difference, only asks that are neither `fill`
   nor deferred as optional or historical. The sweep files none of them; they
   wait in a priced proposal a member approves, and approval files them.

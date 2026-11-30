@@ -7,11 +7,10 @@ import { RUN_EXECUTE_PASS } from "~/server/domains/run/repo/run-execution";
 import { MAX_SCOPE_ATTEMPTS } from "~/server/kernel/claim";
 import { runOwnedPassRoutineSql } from "~/server/kernel/pass-timing";
 
-// `at` is a JavaScript instant (milliseconds); a row queued by the database's
-// now() in that same millisecond is ready, not microseconds in the future.
+// Callers pass the database's now(): Work's display and its promotion judge
+// readiness by one clock at one precision.
 const ready = (row: SQL, at: SQL) => sql`${row}."claimToken" IS NULL
-  AND ${row}."waitCause" IS NULL
-  AND date_trunc('milliseconds', ${row}."availableAt") <= ${at}`;
+  AND ${row}."waitCause" IS NULL AND ${row}."availableAt" <= ${at}`;
 
 export const scopeCanRunNow = (d: SQL, at: SQL) => sql`${d}.routine
   AND ${d}.attempts < ${MAX_SCOPE_ATTEMPTS} AND ${ready(d, at)}`;

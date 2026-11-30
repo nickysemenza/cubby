@@ -584,12 +584,6 @@ export type Reconciler<In = unknown> = {
  */
 export type DriftPolicy = {
   /**
-   * Columns, by table name, whose empty stored value a newer derivation may
-   * fill under a kept baseline. A money lane fills only these; other lanes
-   * fill any declared column.
-   */
-  readonly fills?: Readonly<Record<string, readonly string[]>>;
-  /**
    * The canonical money facts a Cubby-approved rewrite must keep, read inside
    * the approval's write transaction before and after its writes from the
    * rows the scope owns or would write. Unequal reads roll the approval back

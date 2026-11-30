@@ -4638,7 +4638,7 @@ describe("evidence-facts kernel", () => {
     expect(scope?.firstGap).toBeNull();
   });
 
-  it("leaves one member gap naming the stored hash when a dirty scope's Cubby check refreshes to a disagreement", async () => {
+  it("leaves one member hold and no Cubby check when a dirty scope's Cubby check refreshes to a disagreement", async () => {
     let contradiction: string | null = null;
     const hooks = {
       conserved: "amount" as const,
@@ -4702,12 +4702,9 @@ describe("evidence-facts kernel", () => {
     );
     expect(own).toEqual([
       expect.objectContaining({
+        input: "approval of the change to accepted records",
         actor: "you",
-        actions: [
-          expect.objectContaining({
-            value: { proposalHash: refreshed!.hash },
-          }),
-        ],
+        actions: [],
       }),
     ]);
   });
@@ -4756,24 +4753,25 @@ describe("evidence-facts kernel", () => {
     ).resolves.toBe("stale");
     const refreshed = await stored();
     expect(refreshed?.hash).not.toBe(held!.hash);
-    expect(
-      refreshed?.gaps.filter(
-        (gap) => gap.input === "approval of the change to accepted records",
-      ),
-    ).toEqual([
-      expect.objectContaining({
-        actions: [
-          expect.objectContaining({
-            value: { proposalHash: refreshed!.hash },
-          }),
-        ],
-      }),
-    ]);
+    // The computed decision leads; the hold follows with nothing to approve.
+    expect(refreshed?.gaps[0]).toMatchObject({
+      input: contradiction,
+      actor: "you",
+    });
     expect(refreshed?.gaps).toContainEqual(
       expect.objectContaining({
         input: "the line correspondence",
         actor: "agent",
       }),
+    );
+    const own = refreshed!.gaps.filter(
+      (gap) => gap.input === "approval of the change to accepted records",
+    );
+    expect(own).toEqual([expect.objectContaining({ actions: [] })]);
+    expect(refreshed!.gaps.indexOf(own[0]!)).toBeGreaterThan(
+      refreshed!.gaps.findIndex(
+        (gap) => gap.input === "the line correspondence",
+      ),
     );
   });
 
