@@ -64,6 +64,7 @@ struct EntityListSectionHeader: View {
         // a Button's) does not reset them; anchor the hierarchy so the label reads as primary.
         .foregroundStyle(Color.primary)
         .padding(.horizontal, FieldGuideTokens.Space.md)
+        .padding(.vertical, FieldGuideTokens.Space.xs)
         .frame(maxWidth: .infinity, minHeight: minHeight, alignment: .leading)
         .background(.bar)
         // The rest of the band toggles too; its buttons keep their own taps.

@@ -292,14 +292,12 @@ public final class GenericEntityListModel {
     }
 
     /// A list whose pages come from `source`; see `EntityListPageSource` for the contract. The
-    /// declared filters, sort, page size and timeline do not apply to an injected source;
-    /// `groupDimensions` names the grouping its pages' `meta.groups` already carry.
+    /// declared filters, sort, page size and timeline do not apply to an injected source.
     public init(
         descriptor: EntityDescriptor,
         client: CubbyClient,
         source: EntityListPageSource,
         view: ListView = .table,
-        groupDimensions: [ListGroupDimension] = [],
         searchDebounceNanoseconds: UInt64 = 250_000_000
     ) {
         self.descriptor = descriptor
@@ -310,7 +308,7 @@ public final class GenericEntityListModel {
         self.filters = EntityFilterState()
         self.view = view
         self.nested = false
-        self.groupDimensions = groupDimensions
+        self.groupDimensions = []
         self.source = source
         self.searchModel = source.searchPage.map {
             EntityListSearchModel(debounceNanoseconds: searchDebounceNanoseconds, loader: $0)

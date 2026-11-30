@@ -57,7 +57,9 @@ struct EntityBulkEditSheet: View {
                             ActionChip(
                                 outcome: outcome,
                                 text:
-                                    "\(outcome == .remove ? "Clears" : "Changes") \(ValueFormat.count(model.ids.count)) \(noun)"
+                                    outcome == .remove
+                                    ? "Clears \(model.field?.label.lowercased() ?? "the field") on \(ValueFormat.count(model.ids.count)) \(noun)"
+                                    : "Changes \(ValueFormat.count(model.ids.count)) \(noun)"
                             )
                             Text("All together: if any can't take the value, none change.")
                         }
