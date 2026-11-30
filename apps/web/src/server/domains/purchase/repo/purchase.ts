@@ -139,6 +139,7 @@ import {
 } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import {
   rejectPurchaseEventWhere,
+  updatePurchaseEventRecords,
   updatePurchaseEventWhere,
 } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { syncEntityImages } from "~/server/domains/image/repo/entity-image-sync";
@@ -161,6 +162,7 @@ import {
   planBookingFolds,
   readPurchaseBookings,
 } from "~/server/domains/purchase/repo/booking-fold";
+import type { BookingLineCarry } from "~/server/domains/purchase/repo/booking-fold-lines";
 import {
   purchaseCoverageSql,
   purchaseEvidenceFieldResolutionsSql,
@@ -2074,7 +2076,7 @@ const moveChargeImages = async (
 
 type PurchaseFoldOptions = {
   notes?: string | null;
-  retireExpenseIds?: ExpenseId[];
+  lineCarries?: BookingLineCarry[];
 };
 
 /**
@@ -2134,11 +2136,42 @@ export const foldChargeContents = async (
   // discarded one is named in the audit row rather than vanishing: two different
   // stated totals is a real conflict and picking silently would be the worse
   // failure.
-  if (options.retireExpenseIds?.length) {
+  if (options.lineCarries?.length) {
+    const database = databaseForTransaction(tx);
+    const { decide, recordSubject } = await import("~/server/kernel/api");
+    await updatePurchaseEventRecords(
+      database,
+      "expense",
+      options.lineCarries
+        .filter(({ values }) => Object.keys(values).length > 0)
+        .map(({ to, values }) => ({ id: to.id, values })),
+      actor,
+    );
+    await decide(
+      database,
+      actor,
+      options.lineCarries.flatMap(({ to, vetoes }) =>
+        vetoes.map(({ field, value }) => ({
+          channel: "veto",
+          kind: "veto",
+          subject: recordSubject("expense", to.id),
+          field,
+          value,
+        })),
+      ),
+    );
+    await createPurchaseEventRecords(
+      tx,
+      "ExpenseAttribution",
+      options.lineCarries.flatMap(({ to, shares }) =>
+        shares.map((share) => ({ ...share, expenseId: to.id })),
+      ),
+      actor,
+    );
     await rejectPurchaseEventWhere(
       tx,
       "expense",
-      inArray(expense.id, options.retireExpenseIds),
+      inArray(expense.id, uniq(options.lineCarries.map(({ from }) => from.id))),
       actor,
     );
   }
@@ -2342,11 +2375,26 @@ export const mergePurchases = async (
       );
     }
 
-    const orderIdBearers = rows.filter((r) => r.orderId !== null);
-    const folds = planBookingFolds(
-      await readPurchaseBookings(tx, [keepId, ...losers]),
-      losers.map((deadId) => ({ deadId, survivorId: keepId })),
-    );
+    const orderIdBearers = [
+      keeper,
+      ...losers.flatMap((id) => rows.filter((row) => row.id === id)),
+    ].filter((row) => row.orderId !== null);
+    const [orderKeeper, ...orderDonors] = orderIdBearers;
+    // Consolidate proven duplicates before combining id-less bookings. An
+    // id-less line never participates in the arithmetic of an order fold.
+    const folds =
+      orderKeeper && orderDonors.length
+        ? planBookingFolds(
+            await readPurchaseBookings(
+              tx,
+              orderIdBearers.map(({ id }) => id),
+            ),
+            orderDonors.map(({ id }) => ({
+              deadId: id,
+              survivorId: orderKeeper.id,
+            })),
+          )
+        : [];
     assertBookingFolds(folds);
     const survivingOrderId = canonicalOrderId(
       keeper.orderId ?? orderIdBearers[0]?.orderId ?? null,
@@ -2363,10 +2411,15 @@ export const mergePurchases = async (
     // keeper adopts an order id below.
     for (const fold of folds) {
       if (fold.rule === "c") continue;
-      await foldChargeInto(tx, fold.absorbed.id, keepId, actor, {
+      await foldChargeInto(tx, fold.absorbed.id, fold.survivor.id, actor, {
         notes,
-        retireExpenseIds: fold.retireExpenseIds,
+        lineCarries: fold.carries,
       });
+    }
+    const folded = new Set(folds.map((fold) => fold.absorbed.id));
+    for (const loser of losers) {
+      if (!folded.has(loser))
+        await foldChargeInto(tx, loser, keepId, actor, { notes });
     }
     // Carried metadata (a category) can reclassify the keeper's own lines.
     await validateProductPolicy(tx, { purchaseId: keepId });

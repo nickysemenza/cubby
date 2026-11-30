@@ -20,9 +20,10 @@ and every expense and payment leg is accounted for. Contractor progress payments
 and other deliberately separate transactions remain separate Purchases even
 when they share an order or project. Distinct shipments, refunds and adjustments
 may belong to one Purchase while representing different money: preserve those
-legs. Read the [booking and settlement rules](../../../../docs/import-evidence-convergence.md#mail-evidence-admission)
-before an explicit Purchase merge. Honor cross-Vendor and order-identity
-refusals rather than changing identifiers to force a merge. Order ids compare
+legs. A direct merge moves all lines and allocations on Purchases without
+order ids. Same-Vendor Purchases with the same normalized order id use the
+[booking and settlement rules](../../../../docs/import-evidence-convergence.md#mail-evidence-admission).
+Honor cross-Vendor and conflicting order-id refusals. Order ids compare
 normalized (label, case and leading `#` removed), so `Trip ID: X` and `x` are
 one identity, and the survivor keeps the id without its label.
 

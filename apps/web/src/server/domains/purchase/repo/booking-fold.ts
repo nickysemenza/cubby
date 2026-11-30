@@ -1,4 +1,4 @@
-import type { ExpenseId, PurchaseId } from "@cubby/schemas/identifiers";
+import type { PurchaseId } from "@cubby/schemas/identifiers";
 import {
   FIELDS_SCOPE,
   QUALITY_SCOPE,
@@ -19,6 +19,12 @@ import {
   repositoryQueries,
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
+import {
+  readBookingLineFacts,
+  planBookingLineRetirement,
+  type BookingLine,
+  type BookingLineCarry,
+} from "~/server/domains/purchase/repo/booking-fold-lines";
 import { createAppError } from "~/server/errors/app-error";
 
 type PurchaseHeader = Pick<
@@ -29,27 +35,23 @@ type PurchaseHeader = Pick<
   | "itemizationExpectation"
   | "spendingCategoryId"
   | "purchaserOverrideId"
->;
-type BookingLine = Pick<
-  typeof expense.$inferSelect,
-  | "id"
-  | "cost"
-  | "lineKind"
-  | "future"
-  | "economicRole"
-  | "lineBasis"
-  | "productId"
+  | "defaultProjectId"
+  | "defaultTrade"
+  | "date"
 >;
 type Allocation = { transactionId: string; amountMinor: bigint };
 type Booking = PurchaseHeader & {
   lines: BookingLine[];
   allocations: Allocation[];
   hasDrift: boolean;
+  dates: string[];
+  parties: { id: string; shortcode: string }[];
 };
 
 export async function readPurchaseBookings(
   db: RepositoryQueryInput,
   ids: PurchaseId[],
+  foldIds = ids,
 ): Promise<Map<PurchaseId, Booking>> {
   if (!ids.length) return new Map();
   const q = repositoryQueries(db);
@@ -61,6 +63,9 @@ export async function readPurchaseBookings(
       itemizationExpectation: purchase.itemizationExpectation,
       spendingCategoryId: purchase.spendingCategoryId,
       purchaserOverrideId: purchase.purchaserOverrideId,
+      defaultProjectId: purchase.defaultProjectId,
+      defaultTrade: purchase.defaultTrade,
+      date: purchase.date,
     })
     .from(purchase)
     .where(and(inArray(purchase.id, ids), notDeleted(purchase)));
@@ -75,10 +80,27 @@ export async function readPurchaseBookings(
         economicRole: expense.economicRole,
         lineBasis: expense.lineBasis,
         productId: expense.productId,
+        productQuantity: expense.productQuantity,
+        shortcode: expense.shortcode,
+        name: expense.name,
+        date: expense.date,
+        costType: expense.costType,
+        projectId: expense.projectId,
+        spendingCategoryId: expense.spendingCategoryId,
+        trade: expense.trade,
+        bookingTransactionCode: expense.bookingTransactionCode,
+        notes: expense.notes,
+        url: expense.url,
       })
       .from(expense)
-      .where(and(inArray(expense.purchaseId, ids), notDeleted(expense))),
+      .where(and(inArray(expense.purchaseId, ids), notDeleted(expense)))
+      .orderBy(expense.shortcode),
     (row) => row.purchaseId ?? "",
+  );
+  const facts = await readBookingLineFacts(
+    q,
+    foldIds.flatMap((id) => (lines[id] ?? []).map((line) => line.id)),
+    foldIds,
   );
   const allocations = groupBy(
     await q
@@ -145,7 +167,21 @@ export async function readPurchaseBookings(
       row.id,
       {
         ...row,
-        lines: lines[row.id] ?? [],
+        dates: row.date ? [row.date] : [],
+        parties: facts.parties,
+        lines: (lines[row.id] ?? []).map((line) => ({
+          ...line,
+          fallback: {
+            projectId:
+              line.lineKind === "principal" ? row.defaultProjectId : null,
+            trade: line.lineKind === "principal" ? row.defaultTrade : null,
+            spendingCategoryId:
+              line.lineKind === "principal" ? row.spendingCategoryId : null,
+          },
+          shares: facts.shares[line.id] ?? [],
+          decisions: facts.decisions[line.id] ?? [],
+          retirementBlockers: facts.blockers[line.id] ?? [],
+        })),
         allocations: allocations[row.id] ?? [],
         hasDrift:
           heldIds.has(row.id) ||
@@ -204,46 +240,56 @@ export type BookingFold = {
   survivor: Booking;
   absorbed: Booking;
 } & (
-  | { rule: "a" | "b"; after: Booking; retireExpenseIds: ExpenseId[] }
-  | { rule: "c"; reason: string }
+  | { rule: "a" | "b"; after: Booking; carries: BookingLineCarry[] }
+  | { rule: "c"; reasons: string[] }
 );
 
 function planFold(survivor: Booking, absorbed: Booking): BookingFold {
-  const refuse = (reason: string): BookingFold => ({
-    survivor,
-    absorbed,
-    rule: "c",
-    reason,
-  });
+  const reasons: string[] = [];
   if (absorbed.hasDrift || survivor.hasDrift)
-    return refuse("A Purchase has a pending Drift proposal.");
+    reasons.push("A Purchase has a pending Drift proposal.");
   if (differs(survivor.statedTotal, absorbed.statedTotal))
-    return refuse("The Purchases have different stated totals.");
+    reasons.push("The Purchases have different stated totals.");
   if (differs(survivor.itemizationExpectation, absorbed.itemizationExpectation))
-    return refuse("The Purchases have conflicting itemization expectations.");
+    reasons.push("The Purchases have conflicting itemization expectations.");
   if (differs(survivor.spendingCategoryId, absorbed.spendingCategoryId))
-    return refuse("The Purchases have conflicting spending categories.");
+    reasons.push("The Purchases have conflicting spending categories.");
   if (differs(survivor.purchaserOverrideId, absorbed.purchaserOverrideId))
-    return refuse("The Purchases have conflicting purchaser overrides.");
+    reasons.push("The Purchases have conflicting purchaser overrides.");
+  const dates = [...survivor.dates, ...absorbed.dates];
+  if (
+    survivor.dates.some((left) =>
+      absorbed.dates.some(
+        (right) =>
+          Math.abs(Date.parse(left) - Date.parse(right)) > 60 * 86_400_000,
+      ),
+    )
+  )
+    reasons.push(
+      "The Purchases have the same order number on different dates.",
+    );
 
   const survivorLines = survivor.lines;
   const absorbedLines = absorbed.lines;
   const emptySide = survivorLines.length === 0 || absorbedLines.length === 0;
   const statedTotal = survivor.statedTotal ?? absorbed.statedTotal;
-  if (
+  const matchingAmounts = sameLineAmounts(survivorLines, absorbedLines);
+  const equivalent =
     !emptySide &&
-    (survivor.statedTotal === null ||
+    !(
+      survivor.statedTotal === null ||
       absorbed.statedTotal === null ||
       bookingSum(survivorLines) !== statedTotal ||
       bookingSum(absorbedLines) !== statedTotal ||
       [...survivorLines, ...absorbedLines].some((line) => line.cost === null) ||
       !(
-        sameLineAmounts(survivorLines, absorbedLines) ||
+        matchingAmounts ||
         isLumpFor(survivorLines, absorbedLines) ||
         isLumpFor(absorbedLines, survivorLines)
-      ))
-  )
-    return refuse(
+      )
+    );
+  if (!emptySide && !equivalent)
+    reasons.push(
       "The Expense lines do not book the same stated total with equivalent amounts and refunds.",
     );
 
@@ -269,7 +315,7 @@ function planFold(survivor: Booking, absorbed: Booking): BookingFold {
     (allocations.size !== absorbed.allocations.length ||
       absorbed.allocations.some((row) => !allocations.has(row.transactionId)))
   )
-    return refuse(
+    reasons.push(
       "The Purchases are settled against different bank transactions.",
     );
   for (const row of absorbed.allocations)
@@ -288,7 +334,14 @@ function planFold(survivor: Booking, absorbed: Booking): BookingFold {
     statedTotal ?? bookingSum(lines.filter((line) => !line.future));
   const abs = (amount: bigint) => (amount < 0n ? -amount : amount);
   if (abs(allocated) > abs(charge))
-    return refuse("The combined bank allocations exceed the retained charge.");
+    reasons.push("The combined bank allocations exceed the retained charge.");
+
+  const retirement =
+    !emptySide && (matchingAmounts || equivalent)
+      ? planBookingLineRetirement(dropped, lines, survivor.parties)
+      : { reasons: [], carries: [] };
+  reasons.push(...retirement.reasons);
+  if (reasons.length) return { survivor, absorbed, rule: "c", reasons };
 
   return {
     survivor,
@@ -303,13 +356,37 @@ function planFold(survivor: Booking, absorbed: Booking): BookingFold {
         survivor.spendingCategoryId ?? absorbed.spendingCategoryId,
       purchaserOverrideId:
         survivor.purchaserOverrideId ?? absorbed.purchaserOverrideId,
-      lines,
+      dates,
+      lines: lines.map((line) => {
+        const carry = retirement.carries.find(({ to }) => to.id === line.id);
+        if (!carry) return line;
+        return {
+          ...line,
+          ...carry.values,
+          shares: [...line.shares, ...carry.shares],
+          decisions: [
+            ...line.decisions,
+            ...Object.entries(carry.values).map(([field, value]) => ({
+              channel: "assignment" as const,
+              field,
+              kind: value === null ? ("none" as const) : ("set" as const),
+              value: typeof value === "bigint" ? value.toString() : value,
+            })),
+            ...carry.vetoes.map(({ field, value }) => ({
+              channel: "veto" as const,
+              kind: "veto" as const,
+              field,
+              value,
+            })),
+          ],
+        };
+      }),
       allocations: [...allocations].map(([transactionId, amountMinor]) => ({
         transactionId,
         amountMinor,
       })),
     },
-    retireExpenseIds: dropped.map((line) => line.id),
+    carries: retirement.carries,
   };
 }
 
@@ -333,9 +410,10 @@ export function planBookingFolds(
 export function bookingFoldBlockers(folds: BookingFold[]): string[] {
   return folds.flatMap((fold) =>
     fold.rule === "c"
-      ? [
-          `${fold.survivor.shortcode} ← ${fold.absorbed.shortcode}: ${fold.reason}`,
-        ]
+      ? fold.reasons.map(
+          (reason) =>
+            `${fold.survivor.shortcode} ← ${fold.absorbed.shortcode}: ${reason}`,
+        )
       : [],
   );
 }

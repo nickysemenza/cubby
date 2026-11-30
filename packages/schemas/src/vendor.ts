@@ -75,6 +75,7 @@ const vendorMergeSpend = z.array(
 
 export const vendorMergePreviewOut = z.object({
   keepId: vendorShortcode,
+  notice: z.string(),
   folds: z.array(
     z
       .object({
@@ -87,11 +88,22 @@ export const vendorMergePreviewOut = z.object({
           z.object({
             rule: z.literal(["a", "b"]),
             after: purchaseBookingPreview,
+            retiredExpenses: z.array(
+              z.object({
+                expenseId: z.string(),
+                carriedTo: z.array(
+                  z.object({
+                    expenseId: z.string(),
+                    fields: z.array(z.string()),
+                  }),
+                ),
+              }),
+            ),
           }),
           z.object({
             rule: z.literal("c"),
             after: z.null(),
-            reason: z.string(),
+            reasons: z.array(z.string()),
           }),
         ]),
       ),

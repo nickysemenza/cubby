@@ -34,6 +34,7 @@ import {
   createPurchaseEventRecord,
   updatePurchaseEventWhere,
 } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
+import { householdContributionLedger } from "~/server/domains/household-contribution/repo/reports";
 import {
   updateProduct,
   deleteProducts,
@@ -774,7 +775,12 @@ describe("vendor repository — mergeVendors", () => {
   const vendorCode = async (id: VendorId): Promise<VendorShortcode> =>
     (await readVendorById(ctx.db, id)).id;
 
-  const addLine = async (name: string, cost: number, purchaseId: PurchaseId) =>
+  const addLine = async (
+    name: string,
+    cost: number,
+    purchaseId: PurchaseId,
+    overrides: Parameters<typeof makeExpenseInput>[0] = {},
+  ) =>
     createRepoEntity(
       ctx,
       "expense",
@@ -782,6 +788,7 @@ describe("vendor repository — mergeVendors", () => {
         name,
         cost,
         purchaseId: (await readPurchaseById(ctx.db, purchaseId)).id,
+        ...overrides,
       }),
     );
 
@@ -809,9 +816,10 @@ describe("vendor repository — mergeVendors", () => {
     vendorId: VendorId,
     orderId: string | null,
     statedTotal: number | null = null,
+    date = "2024-01-15",
   ): Promise<PurchaseId> => {
     const { output: created } = await createRepoEntity(ctx, "purchase", {
-      date: "2024-01-15",
+      date,
       vendorId: await vendorCode(vendorId),
       orderId,
       statedTotal,
@@ -930,7 +938,18 @@ describe("vendor repository — mergeVendors", () => {
     );
     const loser = donorVendor.id;
     const survivor = await charge(keeper, "SYN-1001", 40);
-    const lump = await addLine("order total", 40, survivor);
+    const { output: project } = await createRepoEntity(ctx, "project", {
+      name: "Synthetic project",
+    });
+    const funder = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic funder",
+      kind: "member",
+    });
+    const lump = await addLine("order total", 40, survivor, {
+      projectId: project.id,
+      beneficiaries: [{ partyId: party.shortcode, weight: 1 }],
+      funders: [{ partyId: funder.shortcode, weight: 1 }],
+    });
     const payment = await settle(survivor, 40);
     const mail = await retainedMailFixture(ctx.db, {
       ledgerPartyId: party.id,
@@ -975,6 +994,9 @@ describe("vendor repository — mergeVendors", () => {
           },
         ],
       });
+    const ledger = await householdContributionLedger(ctx.db, {
+      asOf: "2026-11-30",
+    });
     const imported = await importReceipt("initial", donorVendor.shortcode);
     const donorCode = imported.committed.items[0]?.purchaseId;
     if (!donorCode) throw new Error("Synthetic receipt did not book");
@@ -985,6 +1007,24 @@ describe("vendor repository — mergeVendors", () => {
     const survivorDoc = await attachDocumentRow(survivor, "survivor-invoice");
     const deadDoc = await attachDocumentRow(dead, "folded-invoice");
 
+    const preview = await previewVendorMerge(ctx.db, {
+      keepId: await vendorCode(keeper),
+      mergeIds: [await vendorCode(loser)],
+    });
+    expect(preview.folds).toMatchObject([
+      {
+        retiredExpenses: [
+          {
+            expenseId: lump.output.id,
+            carriedTo: expect.arrayContaining([
+              expect.objectContaining({
+                fields: expect.arrayContaining(["projectId", "funders"]),
+              }),
+            ]),
+          },
+        ],
+      },
+    ]);
     const moneyBefore = await liveExpenseTotal();
     // Captured BEFORE the merge — see the earlier test's note on why.
     const keeperCode = await vendorCode(keeper);
@@ -1016,6 +1056,27 @@ describe("vendor repository — mergeVendors", () => {
       "second item",
     ]);
 
+    expect(lines.find((line) => line.lineKind === "principal")?.projectId).toBe(
+      project.id,
+    );
+    expect(
+      Object.fromEntries(lines.map((line) => [line.name, line.funders])),
+    ).toEqual({
+      "first item": [{ partyId: funder.shortcode, weight: 1500 }],
+      "second item": [{ partyId: funder.shortcode, weight: 2500 }],
+    });
+    const afterLedger = await householdContributionLedger(ctx.db, {
+      asOf: "2026-11-30",
+    });
+    expect(ledger.parties).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          party: expect.objectContaining({ id: funder.shortcode }),
+          initiallyOutlaid: 40,
+        }),
+      ]),
+    );
+    expect(afterLedger.parties).toEqual(ledger.parties);
     const survivorDocs = await getDb(ctx.db).query.entityAttachment.findMany({
       where: {
         RAW: (table: PgTable) =>
@@ -1075,6 +1136,7 @@ describe("vendor repository — mergeVendors", () => {
   async function duplicatePair(
     statedTotal: number,
     absorbedTotal = statedTotal,
+    absorbedDate?: string,
   ) {
     const keeper = await findOrCreateVendor(ctx.db, "Synthetic keeper");
     const loser = await findOrCreateVendor(ctx.db, "Synthetic donor");
@@ -1084,7 +1146,7 @@ describe("vendor repository — mergeVendors", () => {
         mergeIds: [await vendorCode(loser)],
       },
       survivor: await charge(keeper, "SYN-PAIR", statedTotal),
-      absorbed: await charge(loser, "SYN-PAIR", absorbedTotal),
+      absorbed: await charge(loser, "SYN-PAIR", absorbedTotal, absorbedDate),
     };
   }
 
@@ -1145,6 +1207,34 @@ describe("vendor repository — mergeVendors", () => {
     expect(await expectRefused(pair, /different stated totals/)).toMatch(
       /different stated totals/,
     );
+  });
+
+  it("reports conflicting projects without retiring either booking", async () => {
+    const pair = await duplicatePair(40);
+    const first = await createRepoEntity(ctx, "project", {
+      name: "Synthetic first project",
+    });
+    const second = await createRepoEntity(ctx, "project", {
+      name: "Synthetic second project",
+    });
+    await addLine("purchase", 40, pair.survivor, {
+      projectId: first.output.id,
+    });
+    await addLine("purchase", 40, pair.absorbed, {
+      projectId: second.output.id,
+    });
+    expect(await expectRefused(pair, /conflicting projects/)).toMatch(
+      /conflicting projects/,
+    );
+  });
+
+  it("refuses a reused order number more than 60 days apart", async () => {
+    const pair = await duplicatePair(40, 40, "2024-03-17");
+    await addLine("purchase", 40, pair.survivor);
+    await addLine("purchase", 40, pair.absorbed);
+    expect(
+      await expectRefused(pair, /same order number on different dates/),
+    ).toMatch(/same order number on different dates/);
   });
 
   it("refuses two different bank transactions even when the bookings agree", async () => {

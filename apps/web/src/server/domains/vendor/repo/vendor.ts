@@ -44,7 +44,7 @@ import {
   isNull,
   sql,
 } from "drizzle-orm";
-import { uniq, uniqBy } from "es-toolkit";
+import { uniqBy } from "es-toolkit";
 import { z } from "zod";
 
 import { vendorRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.vendor.gen";
@@ -1061,7 +1061,12 @@ async function planVendorPurchaseFolds(
     );
   const slots = vendorPurchaseFolds(keepId, losers, allPurchases);
   const ids = allPurchases.map((row) => row.id);
-  const bookings = await readPurchaseBookings(db, ids);
+  const foldIds = [
+    ...new Set(
+      slots.folded.flatMap(({ survivorId, deadId }) => [survivorId, deadId]),
+    ),
+  ];
+  const bookings = await readPurchaseBookings(db, ids, foldIds);
   const folds = planBookingFolds(bookings, slots.folded);
   const folded = slots.folded.map((slot, index) => {
     const booking = folds[index];
@@ -1098,14 +1103,19 @@ export async function previewVendorMerge(
           );
       }
       const dollars = (minor: bigint) => Number(minor) / 100;
-      const loserCodes = uniq(input.mergeIds);
-      const spendBefore = [
-        { vendorId: input.keepId, spend: dollars(spend.get(keepId) ?? 0n) },
-        ...loserIds.map((id, i) => ({
-          vendorId: loserCodes[i]!,
-          spend: dollars(spend.get(id) ?? 0n),
-        })),
-      ];
+      const vendorCodes = await unwrapDb(snapshot)
+        .select({ id: vendor.id, code: vendor.shortcode })
+        .from(vendor)
+        .where(
+          and(inArray(vendor.id, [keepId, ...loserIds]), notDeleted(vendor)),
+        );
+      const codeById = new Map(vendorCodes.map(({ id, code }) => [id, code]));
+      const spendBefore = [keepId, ...loserIds].map((id) => {
+        const code = codeById.get(id);
+        if (!code)
+          throw new Error("The Vendor disappeared from the merge snapshot.");
+        return { vendorId: code, spend: dollars(spend.get(id) ?? 0n) };
+      });
       const combinedSpend = [...spend.values()].reduce(
         (total, value) => total + value,
         0n,
@@ -1135,13 +1145,38 @@ export async function previewVendorMerge(
       });
       return {
         keepId: input.keepId,
+        notice:
+          "Drift proposals can appear or clear between preview and commit. The commit re-checks the merge.",
         folds: folded.map(({ orderId, booking }) => ({
           orderId,
           survivor: describe(booking.survivor),
           absorbed: describe(booking.absorbed),
           ...(booking.rule === "c"
-            ? { rule: booking.rule, after: null, reason: booking.reason }
-            : { rule: booking.rule, after: describe(booking.after) }),
+            ? { rule: booking.rule, after: null, reasons: booking.reasons }
+            : {
+                rule: booking.rule,
+                after: describe(booking.after),
+                retiredExpenses: [
+                  ...new Set(booking.carries.map(({ from }) => from.shortcode)),
+                ].map((expenseId) => ({
+                  expenseId,
+                  carriedTo: booking.carries
+                    .filter(({ from }) => from.shortcode === expenseId)
+                    .map(({ to, values, shares, vetoes }) => ({
+                      expenseId: to.shortcode,
+                      fields: [
+                        ...Object.keys(values),
+                        ...new Set(
+                          shares.map(({ role }) =>
+                            role === "funder" ? "funders" : "beneficiaries",
+                          ),
+                        ),
+                        ...vetoes.map(({ field }) => `veto:${field}`),
+                      ],
+                    }))
+                    .filter(({ fields }) => fields.length > 0),
+                })),
+              }),
         })),
         blockers,
         spendBefore,
@@ -1449,7 +1484,7 @@ export const vendorMergeEdgeHandlers = (context: VendorMergeEdgeContext) => {
           actor,
           {
             notes,
-            retireExpenseIds: booking.retireExpenseIds,
+            lineCarries: booking.carries,
           },
         );
       }

@@ -370,30 +370,35 @@ with identical lines replays as no change, different lines file a
 reconciliation finding, and a statement lump of the same total files the
 reviewed aggregate replacement.
 
-Explicit Purchase merges within a Vendor and same-order folds during a Vendor
-merge retain one booking. An empty side contributes evidence and the other
-side's live Expenses survive. Two booked sides must each sum to the same stated
-total and have equal line amounts, or one must be a lump and the other its
-itemization. The itemization wins, with settlement retained on the surviving
-Purchase. Duplicate Expenses retire through the ledger's rejection path.
-Emails, documents, shipments and accepted source observations stay attached
-to the surviving Purchase, with original captures intact. The separate
-`purchase_import.converge_duplicate_source_order` action uses reviewed source
-and line identities ([duplicates](../.agents/skills/purchase-import/references/duplicates.md)).
+Explicit Purchase merges and Vendor folds consolidate booked Expenses only
+when both Purchases have the same normalized order id at the same Vendor
+after the merge. In a direct merge, Purchases without an order id retain
+their lines and allocations. Distinct nonempty order ids prevent a direct
+merge.
 
-A conflicting stated total, ambiguous line set, unmatched refund, different
-bank transactions on both sides, or pending Drift proposal refuses the merge.
-Bank allocations to the same transaction collapse to one slice only when they
-fit the retained charge and preserve the bank transaction's allocation total.
+An empty side contributes evidence while the other side keeps its booking.
+Two booked sides must each sum to the same stated total and have equal line
+amounts, or one must be a lump and the other its itemization. Paired lines
+carry compatible member choices and recorded shares. A lump uses the receipt
+replacement calculation to spread its recorded shares without changing each
+party's cents, and passes its item attribution to the principal lines.
+Expenses with ledger source claims or accepted receipt bindings require
+source-aware convergence before retirement. Emails, documents, shipments
+and accepted source observations follow the surviving Purchase.
 
-For a Vendor merge, sessions first call `entity_read.preview` with
+Conflicting stated totals, Expense fields or shares, ambiguous pairings,
+unmatched refunds, different bank transactions, and pending Drift proposals
+block the fold. Dates more than 60 days apart block a shared order number.
+Bank allocations to the same transaction collapse to one slice when they
+fit the retained charge and preserve the transaction's allocation total.
+
+Sessions call `entity_read.preview` with
 `operation: { action: "merge", entity: "vendor", data: { keepId, mergeIds } }`.
-It lists each fold's Purchase codes, Expense count and signed sum, stated
-totals, allocations, and the predicted booking under rule `a` (empty side),
-`b` (equivalent booking), or `c` (refused). It also reports Vendor spend
-before and after and lists every booking refusal. A refusal leaves both
-Vendors and their Purchases in place. The merge recomputes the plan in its
-write transaction.
+The preview reports both bookings, forecast Vendor spend, each Expense slated
+for retirement, the fields carried to each kept Expense, and the reasons for
+each refused pair. A blocked pair prevents the entire Vendor merge. Drift
+proposals can appear or clear after preview. The write checks the plan again
+inside its transaction.
 
 ## Shipments
 
