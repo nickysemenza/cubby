@@ -19,6 +19,7 @@ import {
   passCanRunNow,
   scopeCanRunNow,
 } from "~/server/domains/work/repo/background-work-admission";
+import { askRejectedSql } from "~/server/kernel/ask-rejection";
 import {
   freeAt,
   MAX_SCOPE_ATTEMPTS,
@@ -137,6 +138,8 @@ export async function readBackgroundWork(
         "claimToken", "waitCause", attempts, "maxAttempts", "createdAt", "lastError" IS NOT NULL AS retrying
       FROM "Ask"
       WHERE state IN (${"queued"}::text, ${"sent"}::text, ${"unknown"}::text) AND "cancelledAt" IS NULL ${askItem}
+        -- A content rejection settled the Ask: it is no background work.
+        AND NOT ${askRejectedSql(sql`"Ask"`)}
     ), candidate_ask_links AS MATERIALIZED (
       SELECT s."askId", s."scopeKind", s."scopeKey", s."runId", s."createdAt"
       FROM open_asks a JOIN "AskScope" s ON s."askId"=a.id AND s."cancelledAt" IS NULL

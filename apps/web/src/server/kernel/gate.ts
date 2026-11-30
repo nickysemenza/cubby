@@ -6,6 +6,7 @@ import type { KernelLane } from "@cubby/schemas/kernel/machinery";
  * `SET LOCAL` timeouts let Postgres release the gate when a Worker dies
  * mid-transaction.
  */
+import { sleep } from "@cubby/shared/retry";
 import { sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
@@ -27,7 +28,8 @@ const TIMEOUTS = {
   // A member waits at most 2 s behind a background apply.
   member: { lock: 2_000, statement: 15_000, idle: 20_000, transaction: 20_000 },
   // Bulk background output that must finish its cycle under import load
-  // waits its turn for the gate, within one Pass page's transaction budget.
+  // waits for a free gate behind every blocked writer, within one Pass page's
+  // transaction budget (`enterQueuedGate`).
   queued: {
     lock: 15_000,
     statement: 20_000,
@@ -142,6 +144,7 @@ async function enterGate(
   nonblocking = false,
 ): Promise<boolean> {
   if (gateHeld(q)) return true;
+  if (mode === "queued" && !nonblocking) return enterQueuedGate(q);
   const lock = nonblocking
     ? sql`pg_try_advisory_xact_lock(hashtextextended('cubby:household-write', 0))`
     : sql`${GATE_LOCK}::text IS NOT NULL`;
@@ -159,6 +162,24 @@ async function enterGate(
       "The household write gate must be the transaction's first lock; open householdWrite at the mutation boundary",
     );
   return state.rows[0].acquired;
+}
+
+/** How often a queued writer looks again while the gate is held or awaited. */
+const QUEUED_POLL_MS = 50;
+
+/**
+ * Bulk output never waits in the gate's lock queue: it takes the gate only
+ * when it is free and no writer waits for it (a waiting request makes a
+ * non-blocking one fail), and looks again until its lock budget is spent. A
+ * member write therefore waits for at most the page that holds the gate.
+ */
+async function enterQueuedGate(q: Q): Promise<boolean> {
+  const until = Date.now() + TIMEOUTS.queued.lock;
+  for (;;) {
+    if (await enterGate(q, "queued", true)) return true;
+    if (Date.now() >= until) throw new HouseholdWriteBusyError();
+    await sleep(QUEUED_POLL_MS);
+  }
 }
 
 /**
