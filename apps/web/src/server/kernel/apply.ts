@@ -90,6 +90,7 @@ import {
   driftRuling,
   fillsEmpty,
   newAttachments,
+  protectsHistory,
   type DriftRuling,
 } from "./drift-ruling";
 import {
@@ -406,7 +407,7 @@ function holdsBaseline(
   return (
     desired.disagreements.length > 0 ||
     (!options.releaseBaseline &&
-      computed.storedBindings.some((binding) => binding.basis === "baseline") &&
+      protectsHistory(computed) &&
       (proposed.inserts.some(
         (insert) =>
           !insert.target.projection && !citesDecisions(computed, insert),
