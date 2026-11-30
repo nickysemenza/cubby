@@ -13,6 +13,7 @@
  * settled and the next claim continues from the roster.
  */
 import { buildActorContext, type ActorContext } from "@cubby/schemas/context";
+import type { mailImportWaitingOnOut } from "@cubby/schemas/email-fields";
 import {
   parseEntityId,
   parseShortcodeFor,
@@ -28,6 +29,7 @@ import {
 } from "@cubby/schemas/mailbox-research";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { and, eq, isNull, sql } from "drizzle-orm";
+import type { z } from "zod";
 
 import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
@@ -78,7 +80,7 @@ import {
   MAIL_IMPORT_RULE_REVISION,
   type CarrierNotice,
 } from "../service/mail-import-rule";
-import { readMail, resolveMail } from "./mail-tool";
+import { readMail, readMailImportOutcomes, resolveMail } from "./mail-tool";
 
 type MailRunSource = Awaited<ReturnType<typeof readMailRunSources>>[number];
 
@@ -92,7 +94,9 @@ const KNOWN_PURCHASES_MAX = 5;
  * it prints, the live Purchases holding one of those order ids, and
  * `existingOrders`: Purchases from this Email's thread or an unitemized
  * statement booking that may be the same order. An existing order is the
- * prepare target, never a second Purchase.
+ * prepare target, never a second Purchase. `waitingOn`: what the Email's
+ * open Evidence wait at this checksum named; a readmitted wait that names a
+ * Purchase targets that Purchase.
  */
 type KnownForEmail = {
   products: MailProductEvidence;
@@ -106,6 +110,7 @@ type KnownForEmail = {
     imported: boolean;
   }>;
   existingOrders: ExistingOrderCandidate[];
+  waitingOn: z.infer<typeof mailImportWaitingOnOut> | null;
 };
 
 /**
@@ -181,7 +186,9 @@ async function settleCarrierNotice(
           }
         : {
             kind: "unresolved",
-            category: "missing_evidence",
+            // Nothing it prints names an order, Purchase or charge to wait
+            // on: agent work, not an Evidence wait.
+            category: "unknown",
             reason: `Package retained as ${shipmentCode}; this ${notice.carrierName} notice names no order or Purchase.`,
           },
     },
@@ -597,6 +604,13 @@ async function settleByRule(
         { limit: EXISTING_ORDER_CANDIDATES_MAX },
       )
     : [];
+  const [newest] = (
+    await readMailImportOutcomes(
+      db,
+      { mailboxId: mail.mailboxId, messageId: mail.messageId, limit: 1 },
+      actor,
+    )
+  ).items;
   const known: Omit<KnownForEmail, "products"> = {
     senderVendor: proof
       ? { id: proof.vendor.shortcode, name: proof.vendor.name }
@@ -610,6 +624,11 @@ async function settleByRule(
       imported: candidate.importedSource,
     })),
     existingOrders,
+    waitingOn:
+      newest?.checksum === mail.rawChecksum &&
+      newest.judgment.kind === "unresolved"
+        ? newest.judgment.waitingOn
+        : null,
   };
   const attemptContext = JSON.stringify([
     ...candidates

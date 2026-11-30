@@ -43,6 +43,7 @@ import { z } from "zod";
 import type { DecisionPort } from "~/server/ai/decision-model";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { account } from "~/server/db/auth.schema";
+import { entityIdentity } from "~/server/db/entity-identity-schema";
 import {
   databaseForTransaction,
   getDb,
@@ -50,6 +51,7 @@ import {
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
   entityAttachment,
   decision,
@@ -438,12 +440,6 @@ export async function readMailImportOutcomes(
     .select({
       result: runOperation.result,
       producerRun: runTable.shortcode,
-      waitingEmail: sql<
-        string | null
-      >`(SELECT shortcode FROM "Entity" WHERE id = CASE WHEN pg_input_is_valid(${runOperation.result} #>> '{mailOutcome,judgment,waitingOn,emailId}', ${"uuid"}) THEN (${runOperation.result} #>> '{mailOutcome,judgment,waitingOn,emailId}')::uuid END AND id::text = ${runOperation.result} #>> '{mailOutcome,judgment,waitingOn,emailId}')`,
-      waitingVendor: sql<
-        string | null
-      >`(SELECT shortcode FROM "Entity" WHERE id = CASE WHEN pg_input_is_valid(${runOperation.result} #>> '{mailOutcome,judgment,waitingOn,vendorId}', ${"uuid"}) THEN (${runOperation.result} #>> '{mailOutcome,judgment,waitingOn,vendorId}')::uuid END AND id::text = ${runOperation.result} #>> '{mailOutcome,judgment,waitingOn,vendorId}')`,
     })
     .from(runOperation)
     .leftJoin(runTable, eq(runTable.id, runOperation.runId))
@@ -454,26 +450,81 @@ export async function readMailImportOutcomes(
     )
     .offset(input.offset)
     .limit(input.limit + 1);
+  const page = rows.slice(0, input.limit).map((row) => ({
+    row,
+    mailOutcome: storedMailOutcome.parse(row.result).mailOutcome,
+  }));
+  // Stored waits name private ids; reads show each record's public code.
+  const waitedIds = page.flatMap(({ mailOutcome: { judgment } }): string[] => {
+    const waiting = judgment.kind === "unresolved" ? judgment.waitingOn : null;
+    if (!waiting) return [];
+    switch (waiting.kind) {
+      case "email":
+        return [waiting.emailId];
+      case "purchase":
+        return [waiting.purchaseId];
+      case "payment":
+        return [waiting.vendorId, waiting.accountId].flatMap((id) =>
+          id ? [id] : [],
+        );
+      default:
+        return waiting.vendorId ? [waiting.vendorId] : [];
+    }
+  });
+  const codes = new Map(
+    waitedIds.length
+      ? (
+          await getDb(db)
+            .select({
+              id: entityIdentity.id,
+              shortcode: entityIdentity.shortcode,
+            })
+            .from(entityIdentity)
+            .where(
+              sql`${entityIdentity.id} = ANY(${uuidArrayParam(waitedIds)})`,
+            )
+        ).map((entity) => [entity.id, entity.shortcode] as const)
+      : [],
+  );
+  const code = (id: string | null) => (id ? (codes.get(id) ?? null) : null);
+  const waitedOn = (
+    waiting: Extract<
+      z.infer<typeof storedMailOutcome>["mailOutcome"]["judgment"],
+      { kind: "unresolved" }
+    >["waitingOn"],
+  ) => {
+    if (!waiting) return null;
+    switch (waiting.kind) {
+      case "email": {
+        const emailId = code(waiting.emailId);
+        return emailId ? { kind: "email" as const, emailId } : null;
+      }
+      case "order":
+        return { ...waiting, vendorId: code(waiting.vendorId) };
+      case "payment":
+        return {
+          ...waiting,
+          vendorId: code(waiting.vendorId),
+          accountId: code(waiting.accountId),
+        };
+      case "purchase":
+        return {
+          kind: "purchase" as const,
+          purchaseId: code(waiting.purchaseId),
+        };
+      case "receipt":
+        return { ...waiting, vendorId: code(waiting.vendorId) };
+    }
+  };
   return mailImportOutcomesOut.parse({
-    items: rows.slice(0, input.limit).map((row) => {
-      const { mailOutcome } = storedMailOutcome.parse(row.result);
+    items: page.map(({ row, mailOutcome }) => {
       return {
         suggestionId: mailOutcome.id,
         judgment:
           mailOutcome.judgment.kind === "unresolved"
             ? {
                 ...mailOutcome.judgment,
-                waitingOn:
-                  mailOutcome.judgment.waitingOn?.kind === "email"
-                    ? row.waitingEmail
-                      ? { kind: "email" as const, emailId: row.waitingEmail }
-                      : null
-                    : mailOutcome.judgment.waitingOn?.kind === "order"
-                      ? {
-                          ...mailOutcome.judgment.waitingOn,
-                          vendorId: row.waitingVendor,
-                        }
-                      : null,
+                waitingOn: waitedOn(mailOutcome.judgment.waitingOn),
               }
             : mailOutcome.judgment,
         producer: mailOutcome.producer
@@ -856,6 +907,10 @@ export async function settleMail(
     > &
       Partial<Pick<RetainedMail, "id">>;
     importRunId: RunId | null;
+    /** A member's receipt Run, which records the outcome when no Mail import Run holds it. */
+    receiptRunId?: RunId | null;
+    /** A resolution's Evidence wait must name what it proves (`mail_resolve`). */
+    namedWait?: boolean;
     status: "completed" | "unsettled";
     classification?: "unrelated";
     /** What settled the Email: an import, a link, or the member-facing gap. */
@@ -971,7 +1026,8 @@ export async function settleMail(
       identity,
     ).then((ids) => ids.map((id) => ({ id })));
     const outcomes: string[] = [];
-    if (input.importRunId && input.mail.id) {
+    const outcomeRunId = input.importRunId ?? input.receiptRunId ?? null;
+    if (outcomeRunId && input.mail.id) {
       if (settledEmails.length !== 1)
         throw createAppError(
           "MAIL_EVIDENCE_STALE",
@@ -998,9 +1054,12 @@ export async function settleMail(
         );
       const now = new Date();
       const mailOutcome = await mailOutcomeSnapshotFor({
-        runId: input.importRunId,
+        runId: outcomeRunId,
         checksum: input.mail.rawChecksum,
-        judgment: await withAwaitedOrder(tx, originalEmail, judgment),
+        judgment: assertNamedWait(
+          await withAwaitedOrder(tx, originalEmail, judgment),
+          input.namedWait,
+        ),
         ruleRevision: input.ruleRevision,
         createdAt: now,
       });
@@ -1018,7 +1077,7 @@ export async function settleMail(
       const [recorded] = await tx
         .insert(runOperation)
         .values({
-          runId: input.importRunId,
+          runId: outcomeRunId,
           operationId: `mail-outcome:${emailId}:${fingerprint}`,
           kind: "target_outcome",
           state: "completed",
@@ -1058,7 +1117,10 @@ export async function settleMail(
       !input.importRunId &&
       input.status === "unsettled" &&
       input.judgment?.kind === "unresolved"
-        ? await withAwaitedOrder(tx, originalEmail, input.judgment)
+        ? assertNamedWait(
+            await withAwaitedOrder(tx, originalEmail, input.judgment),
+            input.namedWait,
+          )
         : null;
     if (!input.importRunId && actor)
       for (const { id } of settledEmails) {
@@ -1104,10 +1166,29 @@ export async function settleMail(
   });
 }
 
+/** An Evidence wait must name what it proves; one that names nothing refuses. */
+function assertNamedWait(
+  judgment: z.infer<typeof mailImportOutcome>,
+  required = false,
+) {
+  if (
+    required &&
+    judgment.kind === "unresolved" &&
+    judgment.category === "missing_evidence" &&
+    !judgment.waitingOn
+  )
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "An Evidence wait names what it proves when it arrives: waitingOn the bank charge (payment), the Purchase, the receipt identity, the order or the Email. This Email prints no single order to infer; name one, or resolve the gap under another category.",
+    );
+  return judgment;
+}
+
 /**
- * A held source names what it waits on. Unless the resolution named it, it
- * waits on the one order number the Email prints, at its sender's Vendor;
- * an Email printing none or several waits on nothing it can name.
+ * A held source or an Evidence wait names what it waits on. Unless the
+ * resolution named it, it waits on the one order number the Email prints, at
+ * its sender's Vendor; an Email printing none or several waits on nothing it
+ * can name.
  */
 async function withAwaitedOrder(
   tx: DrizzleTransaction,
@@ -1120,7 +1201,8 @@ async function withAwaitedOrder(
   const parsed = mailImportOutcome.parse(judgment);
   if (
     parsed.kind !== "unresolved" ||
-    parsed.category !== "source_held" ||
+    (parsed.category !== "source_held" &&
+      parsed.category !== "missing_evidence") ||
     parsed.waitingOn
   )
     return parsed;
@@ -1176,6 +1258,104 @@ async function disposedUnrelatedMail(
     )
     .limit(1);
   return message;
+}
+
+/**
+ * Each link target's purchaser, from this copy's evidence and the Purchase's
+ * order id; without proof the link binds nothing.
+ */
+async function readLinkPurchasers(
+  db: Database,
+  input: {
+    mail: RetainedMail;
+    targets: readonly { id: string; orderId: string | null }[];
+    judgment: Parameters<typeof readPurchaserProof>[1]["judgment"];
+    context: { owner: MailOwnerContext; htmlText: string | null } | undefined;
+    /** A member session's signed-in order page; never Pi's. */
+    session: { quote: string } | undefined;
+  },
+) {
+  const { mail } = input;
+  const proofs = new Map<
+    string,
+    Awaited<ReturnType<typeof readPurchaserProof>>
+  >();
+  for (const target of input.targets)
+    proofs.set(
+      target.id,
+      await readPurchaserProof(db, {
+        sourcePartyId: mail.ledgerPartyId,
+        mail,
+        htmlText: input.context?.htmlText ?? null,
+        owner: input.context?.owner ?? null,
+        judgment: input.judgment,
+        session: input.session
+          ? { partyId: mail.ledgerPartyId, quote: input.session.quote }
+          : null,
+        orderId: target.orderId,
+        email: { emailId: mail.emailId, checksum: mail.rawChecksum },
+      }),
+    );
+  return proofs;
+}
+
+/** A resolution's `waitingOn`, named by public codes, as an outcome stores it. */
+async function storedWaitingOn(
+  db: Database,
+  waitingOn: NonNullable<
+    Extract<
+      MailResolveInput["disposition"],
+      { kind: "unresolved" }
+    >["waitingOn"]
+  >,
+): Promise<
+  NonNullable<
+    z.input<typeof mailImportOutcome> & { kind: "unresolved" }
+  >["waitingOn"]
+> {
+  const optional = <E extends "vendor" | "financialAccount">(
+    entity: E,
+    code: string | null,
+  ) => (code ? resolveOrThrow(db, entity, code) : null);
+  switch (waitingOn.kind) {
+    case "email":
+      return {
+        kind: "email",
+        emailId: await resolveOrThrow(db, "email", waitingOn.emailId),
+      };
+    case "order":
+      return {
+        ...waitingOn,
+        vendorId: await optional("vendor", waitingOn.vendorId),
+      };
+    case "payment":
+      return {
+        ...waitingOn,
+        vendorId: await optional("vendor", waitingOn.vendorId),
+        accountId: await optional("financialAccount", waitingOn.accountId),
+      };
+    case "purchase":
+    case "receipt": {
+      const code =
+        waitingOn.kind === "purchase"
+          ? waitingOn.purchaseId
+          : waitingOn.vendorId;
+      if (!code)
+        throw createAppError(
+          "MAIL_REQUEST_REFUSED",
+          `A ${waitingOn.kind} wait names its ${waitingOn.kind === "purchase" ? "Purchase" : "Vendor"}.`,
+        );
+      return waitingOn.kind === "purchase"
+        ? {
+            kind: "purchase",
+            purchaseId: await resolveOrThrow(db, "purchase", code),
+          }
+        : {
+            ...waitingOn,
+            vendorId: await resolveOrThrow(db, "vendor", code),
+          };
+    }
+  }
 }
 
 export async function resolveMail(
@@ -1393,35 +1573,15 @@ export async function resolveMail(
           "MAIL_REQUEST_REFUSED",
           "This Mail import is limited to its selected Vendor.",
         );
-      // Each target's purchaser, from this copy's evidence and the
-      // Purchase's order id; without proof the link binds nothing.
-      const judgment =
-        admissions.find((admission) => admission.mail.id === mail.id)?.judgment
-          ?.label ?? null;
-      const proofs = new Map<
-        string,
-        Awaited<ReturnType<typeof readPurchaserProof>>
-      >();
-      for (const target of targets)
-        proofs.set(
-          target.id,
-          await readPurchaserProof(tdb, {
-            sourcePartyId: mail.ledgerPartyId,
-            mail,
-            htmlText: purchaserContext?.htmlText ?? null,
-            owner: purchaserContext?.owner ?? null,
-            judgment,
-            session:
-              disposition.purchaser && !actor.runId
-                ? {
-                    partyId: mail.ledgerPartyId,
-                    quote: disposition.purchaser.quote,
-                  }
-                : null,
-            orderId: target.orderId,
-            email: { emailId: mail.emailId, checksum: mail.rawChecksum },
-          }),
-        );
+      const proofs = await readLinkPurchasers(tdb, {
+        mail,
+        targets,
+        judgment:
+          admissions.find((admission) => admission.mail.id === mail.id)
+            ?.judgment?.label ?? null,
+        context: purchaserContext,
+        session: actor.runId ? undefined : disposition.purchaser,
+      });
       const provenParty = (id: string) => {
         const proof = proofs.get(id);
         return proof && "partyId" in proof ? proof.partyId : null;
@@ -1554,6 +1714,7 @@ export async function resolveMail(
         {
           mail,
           importRunId,
+          receiptRunId: receipt?.id,
           status: "completed",
           detail: `linked:${disposition.event}`,
           ruleRevision: rule?.revision,
@@ -1601,6 +1762,7 @@ export async function resolveMail(
         {
           mail,
           importRunId,
+          receiptRunId: receipt?.id,
           status: "completed",
           detail: `financial:${disposition.transactionId}`,
         },
@@ -1609,14 +1771,20 @@ export async function resolveMail(
       return { mail, purchaseIds: [], status: "completed" as const };
     }
     if (disposition.kind === "unresolved") {
+      const { waitingOn, ...gap } = disposition;
       await settleMail(
         tdb,
         {
           mail,
           importRunId,
+          receiptRunId: receipt?.id,
+          namedWait: true,
           status: "unsettled",
           detail: disposition.reason,
-          judgment: disposition,
+          judgment: {
+            ...gap,
+            waitingOn: waitingOn ? await storedWaitingOn(tdb, waitingOn) : null,
+          },
         },
         actor,
       );
@@ -1627,6 +1795,7 @@ export async function resolveMail(
       {
         mail,
         importRunId,
+        receiptRunId: receipt?.id,
         status: "completed",
         classification: "unrelated",
         detail: `unrelated: ${disposition.reason}`,

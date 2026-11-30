@@ -1091,7 +1091,7 @@ describe("public mail tool", () => {
     });
     const unresolved = {
       kind: "unresolved" as const,
-      category: "missing_evidence" as const,
+      category: "unknown" as const,
       reason: "Synthetic gap",
     };
     await expect(

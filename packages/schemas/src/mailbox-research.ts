@@ -1,4 +1,8 @@
-import { emailImportOutcome, mailImportGapCategory } from "./email-fields";
+import {
+  emailImportOutcome,
+  mailImportGapCategory,
+  mailImportWaitingOnOut,
+} from "./email-fields";
 import { shipmentEvidence } from "./shipment-evidence";
 import { supportedDecisionModelSchema } from "@cubby/shared/ai/models";
 import {
@@ -686,6 +690,11 @@ const mailResolveDisposition = z.discriminatedUnion("kind", [
       kind: z.literal("unresolved"),
       category: mailImportGapCategory.default("unknown"),
       reason: z.string().trim().min(1).max(1_000),
+      waitingOn: mailImportWaitingOnOut
+        .optional()
+        .describe(
+          "What an Evidence wait (missing_evidence) or a held source proves when it arrives, by public code: the bank charge (payment), the Purchase it would itemize or settle, the receipt identity, the order, or the Email. When omitted Cubby names the one order the Email prints; a missing_evidence wait that names nothing refuses.",
+        ),
     })
     .describe(
       "An order Email whose Purchase cannot be established yet; the reason names the gap.",

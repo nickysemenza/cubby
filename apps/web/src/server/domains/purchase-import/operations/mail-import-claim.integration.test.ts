@@ -834,11 +834,12 @@ describe("Mail import claim", () => {
           ? [parsed.data.mailOutcome.judgment]
           : [];
       });
+      // The Evidence wait names the one order the Email prints.
       expect(retained).toContainEqual({
         kind: "unresolved",
         category: "missing_evidence",
         reason: "Synthetic package or refund needs evidence review.",
-        waitingOn: null,
+        waitingOn: { kind: "order", orderId: "SYN-2001", vendorId: null },
       });
     }
     expect(claimed).toEqual([ruleShipped.messageId, refund.messageId]);
@@ -1342,10 +1343,7 @@ describe("Mail import claim", () => {
 
   it("uses a newer Run outcome and its routing after a standalone member hold", async () => {
     const { party } = await world();
-    for (const category of [
-      "missing_evidence",
-      "identity_ambiguity",
-    ] as const) {
+    for (const category of ["unknown", "identity_ambiguity"] as const) {
       const source = await retainedMailFixture(ctx.db, {
         ledgerPartyId: party.id,
         mailboxId,
