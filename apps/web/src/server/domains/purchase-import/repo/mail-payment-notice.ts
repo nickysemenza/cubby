@@ -1,5 +1,6 @@
 import type { FinancialMailEvent } from "@cubby/schemas/financial-mail-event";
 import type { EmailId, UserId, VendorId } from "@cubby/schemas/identifiers";
+import { normalizeEvidenceText } from "@cubby/shared/evidence-text";
 import { and, between, eq, isNull, ne, or, sql } from "drizzle-orm";
 
 import { shiftPlainDate } from "~/lib/household-date";
@@ -55,13 +56,16 @@ export async function exactPaymentNotice(
     })
     .from(financialAccount)
     .where(notDeleted(financialAccount));
+  const descriptor = normalizeEvidenceText(sourceAccountLabel, {
+    ignoreBrandMarks: true,
+  });
   const [resolved, ...otherMatches] = issuers
     .map((issuer) =>
       matchStatementAccount(
         {
           source: issuer.shortcode,
           issuerVendorId: issuer.id,
-          descriptor: sourceAccountLabel,
+          descriptor,
           providerAccountId: null,
           date: occurredOn,
         },

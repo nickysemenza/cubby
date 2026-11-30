@@ -275,24 +275,13 @@ export async function senderProofVendor(db: Db, sender: string | null) {
     : null;
 }
 
-/** A learned seller only participates when its own website corroborates the sender. */
+/** Payment notices require a website-domain match after sender-policy checks. */
 export async function paymentNoticeIssuerVendors(
   db: Db,
   sender: string | null,
 ) {
   const eligible = await eligibleSender(db, sender);
-  if (!eligible) return [];
-  const { address, attribution } = eligible;
-  const sameDomain = await senderWebsiteVendors(db, address);
-  if (
-    sameDomain.length <= 1 &&
-    attribution?.origin === "member" &&
-    attribution.vendorId
-  ) {
-    const proven = await attributedVendor(db, attribution.vendorId);
-    if (proven) return [proven];
-  }
-  return sameDomain;
+  return eligible ? senderWebsiteVendors(db, eligible.address) : [];
 }
 
 /**

@@ -197,10 +197,13 @@ researches it later through the Research queue.
      posted card credit. Omit `_runExecution`. The result's `preview` names the
      Email, card credit, matched account and funding debit by public code. A
      refusal gives the same reason as the live call. The preview creates no Run
-     or operation record. On success, resolve through MCP OAuth with `dryRun`
-     omitted and the normal `_runExecution.operationId`.
-     Preserve a member's judgment on an unresolved Email. The sender's distinct
-     domain corroborates a learned issuer attribution. When several Vendors share
+     or operation record. Require a passing preview before resolving through
+     MCP OAuth with `dryRun` omitted and the normal `_runExecution.operationId`.
+     The live call may reuse a recorded model answer. Compare the Email, card
+     credit and matched account in each live result with its preview. Stop at
+     the first refusal or mismatch.
+     Preserve a member's judgment on an unresolved Email. The issuer's website
+     must match the sender's distinct domain. When several Vendors share
      that website domain, the printed label must identify exactly one account
      among them. A label identifies the card through an alias scoped to the
      issuer's shortcode or a unique card ending in force at that issuer. Copy the
