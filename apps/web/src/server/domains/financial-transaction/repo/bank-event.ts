@@ -567,7 +567,7 @@ export function createBankEvent({
   const bankEvent = defineReconciler<BankInput>({
     scope: "bankEvent",
     lane: "money",
-    version: 9,
+    version: 10,
     reads: [
       source.evidence(occurrenceEvidence),
       source.evidence(statementEvidence),
@@ -783,7 +783,7 @@ export function createBankEvent({
           const own = owned.find((row) => row.scopeKey === key)?.entityId;
           const acceptedId = occurrence?.acceptedTransactionId;
           const acceptedTransaction =
-            acceptedId && own === acceptedId
+            acceptedId && (!own || own === acceptedId)
               ? ((await scoped.rows(financialTransaction, [acceptedId])).get(
                   acceptedId,
                 ) ?? null)
@@ -1130,7 +1130,34 @@ export function createBankEvent({
           );
           return retained(c);
         }
-        c.attach(bankTransactionWrites, `accepted:${accepted}`, accepted);
+        const reviewed = c.decision(
+          "assignment",
+          subject,
+          "transactionAttachment",
+        );
+        const choice = reviewed?.value;
+        const target = input.accepted;
+        const authority =
+          reviewed?.kind === "set" &&
+          choice &&
+          typeof choice === "object" &&
+          !Array.isArray(choice) &&
+          observation &&
+          choice.observationId === observation.id &&
+          choice.transactionId === accepted &&
+          target?.id === accepted &&
+          !target.deletedAt &&
+          target.status !== "void" &&
+          target.accountId === owner.accountId &&
+          target.amount === observation.amount
+            ? reviewed.id
+            : undefined;
+        c.attach(
+          bankTransactionWrites,
+          `accepted:${accepted}`,
+          accepted,
+          authority ? { decision: authority } : undefined,
+        );
         c.emit({ kind: "purchaseEvent", key: accepted });
         return c.done();
       }

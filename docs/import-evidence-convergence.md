@@ -225,6 +225,9 @@ no derived ledger changes. Member decisions override derivation and survive reru
 Statement apply, attach, book, purchaser and Expense overrides, allocations,
 splits and rejection record decisions through `decide`. Attach names a reviewed
 transaction and records explicit identity; selected fields become assignments.
+A first attachment uses its recorded review while the occurrence still holds
+the reviewed observation and the chosen live transaction matches its account
+and signed amount. The ownership publication keeps the accepted baseline.
 An ambiguous event stays unbooked until a same or distinct decision resolves it.
 Waiting for order details remains a gap with a member booking action.
 
