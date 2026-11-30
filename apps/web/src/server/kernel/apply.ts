@@ -1548,13 +1548,17 @@ async function applyBatch(
   });
   return [
     ...outcomes,
-    ...plans.map((plan) =>
-      outcome(
-        plan.computed.scope,
-        plan.gaps.length ? "waiting" : "applied",
-        plan.gaps,
-      ),
-    ),
+    ...plans.map((plan) => {
+      const disagreements = plan.computed.desired.disagreements;
+      return {
+        ...outcome(
+          plan.computed.scope,
+          plan.gaps.length ? "waiting" : "applied",
+          plan.gaps,
+        ),
+        ...(disagreements.length && { disagreements }),
+      };
+    }),
   ];
 }
 

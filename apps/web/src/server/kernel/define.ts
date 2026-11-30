@@ -481,8 +481,12 @@ export interface Pure {
    * including when the target is in the applying batch.
    */
   emit(scope: ScopeRef, options?: { when: "changed" }): void;
-  /** Accepted inputs disagree without a safe automatic replacement. Applies no records. */
-  disagree(input: string): void;
+  /**
+   * Accepted inputs disagree without a safe automatic replacement. Applies no
+   * records. Raises a member decision on `input` unless `asked` says the
+   * reconciler already raised the one gap that settles it.
+   */
+  disagree(input: string, options?: { asked: true }): void;
   gap: {
     evidence(input: string, actor: KernelActor, options?: GapOptions): void;
     answer(input: string, actor: KernelActor, options?: GapOptions): void;
@@ -731,6 +735,8 @@ export type Outcome = {
   /** A wait with gaps is a persisted scope outcome; an empty wait means its claim was unavailable. */
   status: "applied" | "conflict" | "failed" | "waiting" | "clean";
   gaps: readonly KernelGap[];
+  /** Accepted inputs the run could not reconcile; the scope applied no records. */
+  disagreements?: readonly string[];
   error?: string;
   /** Original failure for transactional writers; persisted diagnostics use error. */
   cause?: unknown;

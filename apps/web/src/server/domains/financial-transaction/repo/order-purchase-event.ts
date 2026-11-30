@@ -657,7 +657,9 @@ export function reconcileOrderPurchase(
       c.gap.decision(
         "how the new source corresponds to recorded item spending",
       );
-    c.disagree("new source itemization contradicts recorded spending");
+    c.disagree("new source itemization contradicts recorded spending", {
+      asked: true,
+    });
     return keep(c);
   }
   const usedLines = new Set<string>();
@@ -743,7 +745,9 @@ export function reconcileOrderPurchase(
         matches.length > 1
       ) {
         c.gap.decision("which recorded item is this order line");
-        c.disagree("multiple recorded items match this source line");
+        c.disagree("multiple recorded items match this source line", {
+          asked: true,
+        });
         return keep(c);
       }
       const legacyExpenseId =
@@ -817,6 +821,7 @@ export function reconcileOrderPurchase(
           );
           c.disagree(
             "an independently owned item must be updated by its own reviewed decisions",
+            { asked: true },
           );
           return keep(c);
         }

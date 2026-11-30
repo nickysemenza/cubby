@@ -2271,10 +2271,14 @@ export async function commitPurchaseImport(
           const decisionGaps = gaps.filter(
             (gap) => gap.kind === "decision" || gap.kind === "unsupported",
           );
+          // A disagreement whose question an agent owns (equal totals, only
+          // the line mapping open) still needs the source-order review.
+          const disagrees = relatedOutcomes.some(
+            (row) => !!row.disagreements?.length,
+          );
           const needsDecision =
-            gaps.some(
-              (gap) => gap.kind === "decision" || gap.kind === "unsupported",
-            ) ||
+            decisionGaps.length > 0 ||
+            disagrees ||
             relatedOutcomes.some(
               (row) => row.status === "failed" || row.status === "conflict",
             );
@@ -2293,9 +2297,10 @@ export async function commitPurchaseImport(
             );
           if (
             !acceptedReplay &&
-            decisionGaps.some(
+            (decisionGaps.some(
               (gap) => gap.kind === "decision" && !gap.actions.length,
-            )
+            ) ||
+              (disagrees && !decisionGaps.length))
           )
             sourceReviews.add(observation.id);
           return {
@@ -2314,7 +2319,9 @@ export async function commitPurchaseImport(
                     : "updated"
                 : "conflict",
             purchaseId: saved?.shortcode ?? null,
-            findingCount: acceptedReplay ? 0 : decisionGaps.length,
+            findingCount: acceptedReplay
+              ? 0
+              : Math.max(decisionGaps.length, disagrees ? 1 : 0),
           };
         });
         async function publishAcceptedSources() {
