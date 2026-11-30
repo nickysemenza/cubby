@@ -283,14 +283,12 @@ async function proposeOrAdvance(
     const staysClean =
       !visible.missing.length &&
       !hidden.missing.length &&
-      plan.ruling === "clean" &&
-      !visible.desired!.disagreements.length;
-    if (
-      defer ||
-      (mode !== "reclassify" && !newEmits && (historicalClean || staysClean))
-    ) {
+      (mode === "reclassify"
+        ? noChangeDrift(visible, hidden)
+        : plan.ruling === "clean");
+    if (defer || (!newEmits && (historicalClean || staysClean))) {
       const kept =
-        mode === "reclassify" || (defer && deferred.missing.length)
+        defer && (mode === "reclassify" || deferred.missing.length)
           ? nonDriftGaps(state?.gaps ?? []).filter(
               (gap) => !gap.inputHash || !deferred?.deferred.has(gap.inputHash),
             )
@@ -304,7 +302,7 @@ async function proposeOrAdvance(
                     (ask) => ask.inputHash === gap.inputHash,
                   ),
               ),
-              true,
+              mode !== "reclassify",
             );
       clean.push({
         ...scope,

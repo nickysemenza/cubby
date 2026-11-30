@@ -5214,6 +5214,7 @@ describe("evidence-facts kernel", () => {
       emit?: boolean;
       readShared?: boolean;
       retireAsk?: boolean;
+      independentGap?: boolean;
     }) => {
       const ask = question(options.prompt ?? "1");
       return createKernel([
@@ -5280,6 +5281,11 @@ describe("evidence-facts kernel", () => {
                   if (options.effect === "disagree")
                     c.disagree("Synthetic conflict between observations");
                   if (options.emit) c.emit(member);
+                  if (options.independentGap)
+                    c.gap.evidence(
+                      "Synthetic bank evidence is still owed",
+                      "agent",
+                    );
                   if (!options.retireAsk)
                     c.answer(
                       ask,
@@ -5381,6 +5387,43 @@ describe("evidence-facts kernel", () => {
       expect(await filed()).toEqual([]);
       expect(await q.select().from(evidenceBinding)).toEqual(bindings);
       expect(await q.select().from(recordKey)).toEqual([]);
+      expect((await dirty()).rows).toEqual([]);
+    });
+
+    it("reclassifies a clean proposal and keeps independent gaps", async () => {
+      await startFirst();
+      await addBaseline();
+      await seedOldDrift();
+      const q = repositoryQueries(ctx.db);
+      const bindings = await q.select().from(evidenceBinding);
+      const prior = {
+        kind: "decision",
+        input: "Synthetic separate review remains owed",
+        actor: "you",
+        since: null,
+        until: null,
+        inputHash: null,
+        actions: [],
+      } satisfies ReturnType<typeof heldBaselineGap>;
+      await q
+        .update(scopeState)
+        .set({
+          gaps: [heldBaselineGap(scope, "synthetic-old-proposal"), prior],
+        })
+        .where(eq(scopeState.scopeKey, scope.key));
+      const next = build({ version: 2, retireAsk: true, independentGap: true });
+      await next.reclassifyDrifts(ctx.db);
+      await reclassify(next);
+      expect(await proposal()).toBeUndefined();
+      expect(await state()).toMatchObject({
+        version: 2,
+        gaps: [
+          { actor: "agent", input: "Synthetic bank evidence is still owed" },
+          prior,
+        ],
+      });
+      expect(await filed()).toEqual([]);
+      expect(await q.select().from(evidenceBinding)).toEqual(bindings);
       expect((await dirty()).rows).toEqual([]);
     });
 
