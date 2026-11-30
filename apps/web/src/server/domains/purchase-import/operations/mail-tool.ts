@@ -6,10 +6,13 @@ import { buildActorContext, type ActorContext } from "@cubby/schemas/context";
  * Emails its Mail import Run admitted.
  */
 import {
+  type EmailId,
   type LedgerPartyId,
+  ledgerPartyId,
   parseEntityId,
   parseShortcodeFor,
   type RunId,
+  runShortcode,
   type UserId,
 } from "@cubby/schemas/identifiers";
 import {
@@ -23,6 +26,7 @@ import {
   mailSearchOut,
   mailResolveInput,
   mailResolveOut,
+  mailState,
   type MailEvent,
   type MailMessageRef,
   type MailReadInput,
@@ -30,10 +34,11 @@ import {
   type MailSearchInput,
 } from "@cubby/schemas/mailbox-research";
 import { runTargetOutcomeReceipt } from "@cubby/schemas/run-fields";
+import { runStatusEnded } from "@cubby/schemas/run-work-progress";
 import { mailImportOutcome } from "@cubby/schemas/suggestion";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
-import type { z } from "zod";
+import { z } from "zod";
 
 import type { DecisionPort } from "~/server/ai/decision-model";
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -66,6 +71,7 @@ import {
   readEmailPurchaseAssociations,
 } from "~/server/domains/email/repo/email-purchase-associations";
 import { writeUnreconciledEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
+import { loadEmailImportOutcomes } from "~/server/domains/email/repo/import-outcome";
 import { attachFileToEntity } from "~/server/domains/image/repo/image-storage";
 import {
   readRetainedMail,
@@ -75,11 +81,17 @@ import {
 import { controlledMailScopeForRun } from "~/server/domains/purchase-import/repo/controlled-mail-import";
 import { GmailApiError } from "~/server/domains/purchase-import/repo/gmail/types";
 import { isClosedMailSearch } from "~/server/domains/purchase-import/repo/gmail/vendor-mail-scope";
+import { loadImportScope } from "~/server/domains/purchase-import/repo/import-scope";
 import {
   assertMailRunMembership,
   assertMailRunReadAuthority,
 } from "~/server/domains/purchase-import/repo/mail-run-membership";
 import { learnAcceptedSender } from "~/server/domains/purchase-import/repo/sender-attribution";
+import { ensureRun } from "~/server/domains/run/repo/ensure-run";
+import {
+  insertOperation,
+  readOperation,
+} from "~/server/domains/run/repo/run-operation";
 import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -266,6 +278,7 @@ async function associationsForMail(
   const purchases = await readEmailPurchaseAssociations(db, id);
   return {
     id: parseShortcodeFor("email", message.shortcode),
+    state: await readMailState(db, id),
     purchaseIds: purchases.map((row) => row.shortcode),
     purchaseAssociations: purchases.map((row) => ({
       purchaseId: row.shortcode,
@@ -275,6 +288,122 @@ async function associationsForMail(
     acceptedSourceOrders: await readEmailAcceptedSourceOrders(db, id),
     financialAssociations: await readEmailFinancialAssociations(db, id),
   };
+}
+
+/** An Email's status, derived import outcome and holding Run, as `expected` compares them. */
+async function readMailState(db: Database, emailId: EmailId) {
+  const [row] = await getDb(db)
+    .select({ status: emailTable.status, run: runTable.shortcode })
+    .from(emailTable)
+    .leftJoin(runTable, eq(runTable.id, emailTable.runId))
+    .where(eq(emailTable.id, emailId))
+    .limit(1);
+  if (!row)
+    throw createAppError("EMAIL_NOT_FOUND", "The Email no longer exists.");
+  return mailState.parse({
+    status: row.status,
+    outcome:
+      (await loadEmailImportOutcomes(db, [{ id: emailId }])).get(emailId)
+        ?.outcome ?? null,
+    runId: row.run,
+  });
+}
+
+/** What a resolve with an operation id records, and replays verbatim. */
+const recordedResolve = z.object({
+  ledgerPartyId,
+  mailboxId: z.string(),
+  messageId: z.string(),
+  status: mailResolveOut.shape.status,
+  disposition: mailResolveOut.shape.disposition,
+  purchaseIds: mailResolveOut.shape.purchaseIds,
+  runId: runShortcode,
+});
+const MAIL_RESOLVE_OPERATION = "mail_resolve";
+
+/**
+ * The Run a resolve's operation id is recorded on: Pi's own Run, the member's
+ * import Run they named, or the member's receipt Run keyed by the operation
+ * id, which only the writer's transaction creates (a refused resolve leaves
+ * none).
+ */
+async function resolveReceiptRun(
+  db: Database,
+  actor: ActorContext,
+  execution: NonNullable<MailResolveInput["_runExecution"]>,
+  create: boolean,
+): Promise<{ id: RunId; shortcode: string } | null> {
+  const runId = actor.runId
+    ? actor.runId
+    : execution.run
+      ? (
+          await loadImportScope(
+            db,
+            await resolveOrThrow(db, "run", execution.run),
+            actor,
+          )
+        ).runId
+      : null;
+  const clientKey = `mail-resolve:${actor.userId}:${execution.operationId}`;
+  const id =
+    runId ??
+    (create
+      ? await ensureRun(db, actor, {
+          purpose: "file_import",
+          trigger: "manual",
+          status: "completed",
+          clientKey,
+        })
+      : (
+          await getDb(db)
+            .select({ id: runTable.id })
+            .from(runTable)
+            .where(eq(runTable.clientKey, clientKey))
+            .limit(1)
+        )[0]?.id);
+  if (!id) return null;
+  const [row] = await getDb(db)
+    .select({ shortcode: runTable.shortcode, purpose: runTable.purpose })
+    .from(runTable)
+    .where(eq(runTable.id, id))
+    .limit(1);
+  if (!row) return null;
+  if (!actor.runId && row.purpose !== "file_import")
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "A member's mail_resolve names only the file_import Run its preparation returned.",
+    );
+  return { id, shortcode: row.shortcode };
+}
+
+/** A completed resolve under this operation id, or nothing; a different request refuses. */
+async function replayedResolve(
+  db: Database,
+  run: { id: RunId },
+  operationId: string,
+  fingerprint: string,
+  forUpdate = false,
+) {
+  const recorded = await readOperation(
+    getDb(db),
+    { runId: run.id, operationId },
+    { forUpdate },
+  );
+  if (!recorded) return null;
+  if (
+    recorded.kind !== MAIL_RESOLVE_OPERATION ||
+    recorded.inputFingerprint !== fingerprint
+  )
+    throw createAppError(
+      "RUN_OPERATION_REPLAY_CONFLICT",
+      "Operation id was replayed with different input. Reuse it only for the exact original request, or choose a new operation id for a changed request.",
+    );
+  if (recorded.state !== "completed")
+    throw createAppError(
+      "RUN_OPERATION_OUTCOME_UNCERTAIN",
+      "Mail resolve outcome is uncertain; inspect operation status",
+    );
+  return recordedResolve.parse(recorded.result);
 }
 
 /** Read predictions separately so the original can be graded blind first. */
@@ -1064,6 +1193,43 @@ export async function resolveMail(
 ) {
   const input = mailResolveInput.parse(rawInput);
   const { disposition } = input;
+  const execution = input._runExecution;
+  if (!actor.runId && actor.oauthClientId && (!execution || !input.expected))
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "A member session's mail_resolve names _runExecution.operationId (one stable id per intended outcome) and expected: the Email's state as purchase_import_read.mail_read returned it.",
+    );
+  if (execution?.runId && execution.runId !== actor.runId)
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "_runExecution.runId names a delegated Run; a member names run.",
+    );
+  const fingerprint = execution
+    ? await sha256Hex(
+        JSON.stringify({
+          mailboxId: input.mailboxId,
+          messageId: input.messageId,
+          checksum: input.checksum,
+          disposition,
+          expected: input.expected ?? null,
+        }),
+      )
+    : null;
+  /** The public result of a recorded resolve, with current associations. */
+  const replayOutput = async (recorded: z.infer<typeof recordedResolve>) =>
+    mailResolveOut.parse({
+      ...recorded,
+      financialAssociations: (await associationsForMail(db, recorded))
+        .financialAssociations,
+    });
+  // A recorded operation replays before any paid review.
+  if (execution && fingerprint) {
+    const receipt = await resolveReceiptRun(db, actor, execution, false);
+    const recorded = receipt
+      ? await replayedResolve(db, receipt, execution.operationId, fingerprint)
+      : null;
+    if (recorded) return replayOutput(recorded);
+  }
   let attachmentDecisions: PreparedMailAttachmentDecisions | undefined;
   let admissions: MailSourceAdmission[] = [];
   let financialEvent: PreparedMailFinancialEvent | undefined;
@@ -1132,8 +1298,10 @@ export async function resolveMail(
       htmlText: mailJudgmentEvidence(mail).htmlText,
     };
   }
-  // The gate before the Purchase rows this locks; shipment intake takes it.
-  const settled = await householdWrite(db, async (tdb) => {
+  const writeResolution = async (
+    tdb: Database,
+    receipt: { id: RunId } | null,
+  ) => {
     if (disposition.kind === "unrelated") {
       const disposed = await disposedUnrelatedMail(tdb, input, actor);
       if (disposed) {
@@ -1168,6 +1336,13 @@ export async function resolveMail(
         "MAIL_EVIDENCE_STALE",
         "This Email changed since it was read; read it again before resolving.",
       );
+    if (!importRunId)
+      await assertStandaloneResolvable(tdb, {
+        mail,
+        disposition,
+        expected: input.expected,
+        receiptRunId: receipt?.id ?? null,
+      });
     if (disposition.kind === "linked") {
       if (!attachmentDecisions)
         throw createAppError(
@@ -1460,7 +1635,49 @@ export async function resolveMail(
       actor,
     );
     return { mail, purchaseIds: [], status: "completed" as const };
+  };
+  // The gate before the Purchase rows this locks; shipment intake takes it.
+  // An operation id's receipt commits with the disposition it records.
+  const settled = await householdWrite(db, async (tdb) => {
+    const receipt = execution
+      ? await resolveReceiptRun(tdb, actor, execution, true)
+      : null;
+    if (receipt && execution && fingerprint) {
+      const recorded = await replayedResolve(
+        tdb,
+        receipt,
+        execution.operationId,
+        fingerprint,
+        true,
+      );
+      if (recorded) return { recorded, replayed: true as const };
+    }
+    const written = await writeResolution(tdb, receipt);
+    const recorded =
+      receipt && execution && fingerprint
+        ? recordedResolve.parse({
+            ledgerPartyId: written.mail.ledgerPartyId,
+            mailboxId: written.mail.mailboxId,
+            messageId: written.mail.messageId,
+            status: written.status,
+            disposition: disposition.kind,
+            purchaseIds: written.purchaseIds,
+            runId: receipt.shortcode,
+          })
+        : null;
+    if (recorded && receipt && execution && fingerprint)
+      await insertOperation(getDb(tdb), {
+        runId: receipt.id,
+        operationId: execution.operationId,
+        kind: MAIL_RESOLVE_OPERATION,
+        inputFingerprint: fingerprint,
+        state: "completed",
+        result: recorded,
+      });
+    return { written, recorded, replayed: false as const };
   });
+  if (settled.replayed) return replayOutput(settled.recorded);
+  const { written } = settled;
   // Disposal runs after the disposition commits; a protected original (one a
   // reviewed decision or import already uses) is kept. A disposal lost here
   // is retried by the daily catch-up (disposeUnrelatedOriginals).
@@ -1468,21 +1685,88 @@ export async function resolveMail(
     await clearUnrelatedOriginal(
       db,
       {
-        ledgerPartyId: settled.mail.ledgerPartyId,
-        mailboxId: settled.mail.mailboxId,
-        messageId: settled.mail.messageId,
+        ledgerPartyId: written.mail.ledgerPartyId,
+        mailboxId: written.mail.mailboxId,
+        messageId: written.mail.messageId,
       },
       storage,
     );
   return mailResolveOut.parse({
-    mailboxId: settled.mail.mailboxId,
-    messageId: settled.mail.messageId,
-    status: settled.status,
+    mailboxId: written.mail.mailboxId,
+    messageId: written.mail.messageId,
+    ...(settled.recorded ? { runId: settled.recorded.runId } : {}),
+    status: written.status,
     disposition: disposition.kind,
-    purchaseIds: settled.purchaseIds,
-    financialAssociations: (await associationsForMail(db, settled.mail))
+    purchaseIds: written.purchaseIds,
+    financialAssociations: (await associationsForMail(db, written.mail))
       .financialAssociations,
   });
+}
+
+const LIVE_HOLDER_REFUSAL =
+  "A live Mail import Run holds this Email; let it finish, or cancel it, before resolving the Email yourself.";
+
+/**
+ * A resolve off a Mail import Run, under the Email's row lock: the Email
+ * still reads as `expected` said, no live Run other than the caller's
+ * receipt Run holds it, and an imported or linked Email never regresses to
+ * unresolved or unrelated (commit alone owns dispositions it completed).
+ */
+async function assertStandaloneResolvable(
+  db: Database,
+  input: {
+    mail: RetainedMail;
+    disposition: MailResolveInput["disposition"];
+    expected: MailResolveInput["expected"];
+    receiptRunId: RunId | null;
+  },
+) {
+  const message = await mailboxRow(db, input.mail);
+  if (!message)
+    throw createAppError("EMAIL_NOT_FOUND", "The Email no longer exists.");
+  const current = await readMailState(db, parseEntityId("email", message.id));
+  if (
+    input.expected &&
+    (input.expected.status !== current.status ||
+      input.expected.outcome !== current.outcome ||
+      input.expected.runId !== current.runId)
+  )
+    throw createAppError(
+      "MAIL_EVIDENCE_STALE",
+      `This Email changed since it was read: it is now ${JSON.stringify(current)}. Read it again and resolve against its current state.`,
+    );
+  if (message.runId && message.runId !== input.receiptRunId) {
+    const [holder] = await getDb(db)
+      .select({
+        shortcode: runTable.shortcode,
+        status: runTable.status,
+        retiredAt: runTable.retiredAt,
+        deletedAt: runTable.deletedAt,
+      })
+      .from(runTable)
+      .where(eq(runTable.id, message.runId))
+      .limit(1);
+    if (
+      holder &&
+      !holder.retiredAt &&
+      !holder.deletedAt &&
+      !runStatusEnded(holder.status)
+    )
+      throw createAppError(
+        "MAIL_SOURCE_HELD_BY_RUN",
+        `${LIVE_HOLDER_REFUSAL} It is held by ${holder.shortcode} (${holder.status}).`,
+      );
+  }
+  if (
+    (input.disposition.kind === "unresolved" ||
+      input.disposition.kind === "unrelated") &&
+    message.status === "completed" &&
+    (current.outcome === "imported" || current.outcome === "linked")
+  )
+    throw createAppError(
+      "MAIL_EVIDENCE_STALE",
+      `This Email is already ${current.outcome}; resolving it ${input.disposition.kind} would discard that. Review the Purchase it reached instead.`,
+    );
 }
 
 /**

@@ -1,4 +1,4 @@
-import { mailImportGapCategory } from "./email-fields";
+import { emailImportOutcome, mailImportGapCategory } from "./email-fields";
 import { shipmentEvidence } from "./shipment-evidence";
 import { supportedDecisionModelSchema } from "@cubby/shared/ai/models";
 import {
@@ -15,7 +15,10 @@ import {
   ledgerPartyShortcode,
   runShortcode,
 } from "./identifier-fields";
-import { importSourceIdentity } from "./import-source";
+import {
+  importSourceIdentity,
+  purchaseImportRunExecution,
+} from "./import-source";
 import type { MailSearchState } from "./mail-search-fields";
 import { controlledMailDateRange } from "./mail-coverage-control";
 
@@ -696,15 +699,37 @@ const mailResolveDisposition = z.discriminatedUnion("kind", [
       "Not about a purchase. Cubby deletes its retained copy unless a reviewed decision or import already uses it.",
     ),
 ]);
+/**
+ * An Email's state as a caller read it: status, derived import outcome (null
+ * before Cubby derives one) and the Run holding it.
+ */
+export const mailState = z.strictObject({
+  status: emailStatus,
+  outcome: emailImportOutcome.nullable(),
+  runId: runShortcode.nullable(),
+});
+export type MailState = z.infer<typeof mailState>;
 export const mailResolveInput = mailMessageRef.extend({
   checksum: sha256.describe(
     "The checksum purchase_import_read.mail_read returned for this Email.",
   ),
   disposition: mailResolveDisposition,
+  expected: mailState
+    .optional()
+    .describe(
+      "The Email's `state` as purchase_import_read.mail_read returned it. Required from a member session; a change since refuses MAIL_EVIDENCE_STALE with the current state.",
+    ),
+  _runExecution: purchaseImportRunExecution
+    .optional()
+    .describe(
+      "operationId: one stable id per intended outcome; a retry with it replays the recorded result and a changed request under it refuses. Required from a member session, which may name the Run its preparation returned as run; otherwise Cubby keeps the receipt on its own Run (purchase_import_read.operation_status reads it back by operationId alone).",
+    ),
 });
 export type MailResolveInput = z.infer<typeof mailResolveInput>;
 
 export const mailResolveOut = mailMessageRef.extend({
+  /** The Run holding this resolve's receipt, when it carried an operation id. */
+  runId: runShortcode.optional(),
   status: emailStatus,
   disposition: z.enum(["linked", "financial", "unresolved", "unrelated"]),
   purchaseIds: z.array(purchaseShortcode),
@@ -765,6 +790,8 @@ export const mailReadOut = mailMessageRef.extend({
   originalAttachment: mailAttachmentOriginal.optional(),
   /** True when Pi reads an Email its Mail import Run admitted. */
   boundToRun: z.boolean(),
+  /** What a member session's `purchase_import.mail_resolve` names as `expected`. */
+  state: mailState.optional(),
   purchaseIds: z.array(purchaseShortcode).default([]),
   purchaseAssociations: z.array(mailPurchaseAssociation).default([]),
   acceptedSourceOrders: z

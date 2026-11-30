@@ -1217,10 +1217,10 @@ describe("Mail import claim", () => {
         scopes: [{ kind: "emailState", key: row.id }],
       },
     ]);
-    await resolveMail(ctx.db, request, ctx.actor);
-    expect(
-      (await loadEmailImportOutcomes(ctx.db, [row])).get(row.id),
-    ).toMatchObject({ outcome: "importing" });
+    // A live Run holds the Email: the member's resolve waits for it.
+    await expect(resolveMail(ctx.db, request, ctx.actor)).rejects.toMatchObject(
+      { reason: "MAIL_SOURCE_HELD_BY_RUN" },
+    );
     await getDb(ctx.db)
       .update(run)
       .set({ status: "failed" })

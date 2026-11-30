@@ -54,6 +54,7 @@ import {
   shipmentObservation,
   expense,
   inventoryEntry,
+  runOperation,
 } from "~/server/db/schema";
 import { emailReviewsRead as emailReview } from "~/server/domains/email/repo/email-decision-sql";
 import { updateEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
@@ -1040,6 +1041,135 @@ describe("public mail tool", () => {
 
   // Deleting an imported Purchase must neither drop it from its Email's
   // accepted history nor keep the source from importing again.
+  // Failure: a member session's resolve retried after a timeout writes twice,
+  // or a stale one sets an imported Email back to unsettled.
+  it("refuses a stale session resolve over an imported Email and replays a recorded one", async () => {
+    const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor);
+    const session = { ...ctx.actor, oauthClientId: "synthetic-session" };
+    const retain = async (messageId: string) =>
+      retainedMailFixture(ctx.db, {
+        ledgerPartyId: party.id,
+        mailboxId,
+        messageId,
+        checksum: await sha256Hex(messageId),
+      });
+    const imported = await retain("session-imported");
+    await memberImport(ctx.db, ctx.actor, {
+      key: "session-imported",
+      orders: [
+        {
+          stableOrderId: "session-imported",
+          vendorId: vendor.shortcode,
+          source: mailSource(imported),
+          extraction: {
+            status: "ready",
+            candidate: {
+              orderId: "SYN-SESSION-1",
+              orderedAt: "2026-10-01T12:00:00Z",
+              merchant: vendor.name,
+              currency: "USD",
+              printedGrandTotal: 12,
+              lines: [
+                {
+                  title: "Synthetic gadget",
+                  amount: 12,
+                  lineKind: "principal",
+                },
+              ],
+              payments: [],
+              allShipmentsDelivered: false,
+            },
+          },
+        },
+      ],
+      defaultTrade: "other",
+    });
+    const ref = (mail: RetainedMail) => ({
+      mailboxId,
+      messageId: mail.messageId,
+      checksum: mail.rawChecksum,
+    });
+    const unresolved = {
+      kind: "unresolved" as const,
+      category: "missing_evidence" as const,
+      reason: "Synthetic gap",
+    };
+    await expect(
+      resolveMail(
+        ctx.db,
+        { ...ref(imported), disposition: unresolved },
+        session,
+      ),
+    ).rejects.toMatchObject({ reason: "MAIL_REQUEST_REFUSED" });
+    const read = await readMail(ctx.db, ref(imported), session);
+    expect(read.state).toMatchObject({ status: "completed" });
+    await expect(
+      resolveMail(
+        ctx.db,
+        {
+          ...ref(imported),
+          disposition: unresolved,
+          expected: { status: "pending", outcome: null, runId: null },
+          _runExecution: { operationId: "session:stale" },
+        },
+        session,
+      ),
+    ).rejects.toMatchObject({ reason: "MAIL_EVIDENCE_STALE" });
+    await expect(
+      resolveMail(
+        ctx.db,
+        {
+          ...ref(imported),
+          disposition: unresolved,
+          expected: read.state,
+          _runExecution: { operationId: "session:regress" },
+        },
+        session,
+      ),
+    ).rejects.toMatchObject({
+      reason: "MAIL_EVIDENCE_STALE",
+      message: expect.stringContaining("already"),
+    });
+    const status = async (mail: RetainedMail) =>
+      (
+        await getDb(ctx.db)
+          .select({
+            status: emailTable.status,
+            updatedAt: emailTable.updatedAt,
+          })
+          .from(emailTable)
+          .where(eq(emailTable.orderMailId, mail.id))
+      )[0];
+    expect((await status(imported))?.status).toBe("completed");
+
+    const open = await retain("session-open");
+    const request = {
+      ...ref(open),
+      disposition: unresolved,
+      expected: (await readMail(ctx.db, ref(open), session)).state,
+      _runExecution: { operationId: "session:open" },
+    };
+    const first = await resolveMail(ctx.db, request, session);
+    expect(first).toMatchObject({
+      status: "unsettled",
+      runId: expect.any(String),
+    });
+    const after = await status(open);
+    const operations = await getDb(ctx.db).select().from(runOperation);
+    // A retry of the exact request replays the recorded result.
+    await expect(resolveMail(ctx.db, request, session)).resolves.toEqual(first);
+    expect(await getDb(ctx.db).select().from(runOperation)).toEqual(operations);
+    expect(await status(open)).toEqual(after);
+    // A changed request under the same id refuses.
+    await expect(
+      resolveMail(
+        ctx.db,
+        { ...request, disposition: { ...unresolved, reason: "Other gap" } },
+        session,
+      ),
+    ).rejects.toMatchObject({ reason: "RUN_OPERATION_REPLAY_CONFLICT" });
+  });
+
   it("keeps a deleted imported Purchase in its Email's history and imports the source again", async () => {
     const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor);
     const mail = await retainedMailFixture(ctx.db, {

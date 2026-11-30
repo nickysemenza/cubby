@@ -16,7 +16,14 @@ import {
   mailAdmissionPath,
   mailEvent,
 } from "./mailbox-research";
-import { importSourceIdentity, importSourceKind } from "./import-source";
+import {
+  importItemOperationId,
+  importOperationId,
+  importSourceIdentity,
+  importSourceKind,
+  purchaseImportRunExecution,
+  type PurchaseImportRunExecution,
+} from "./import-source";
 export { importSourceIdentity, importSourceKind } from "./import-source";
 import { money } from "./money";
 import {
@@ -106,44 +113,13 @@ export function countRunTargets(states: readonly RunTargetState[]) {
 }
 
 export { runShortcode };
-const importOperationId = z.string().trim().min(1).max(200);
-const importItemOperationId = z.string().trim().min(1).max(200);
+export { purchaseImportRunExecution, type PurchaseImportRunExecution };
 const stableImportItemId = z
   .string()
   .trim()
   .min(1)
   .max(200)
   .regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/);
-
-/**
- * Stable execution identity is deliberately separate from the payload hash.
- * Reusing an operation id with changed arguments is a fenced conflict, while
- * retrying it verbatim returns the original ledger result.
- */
-export const purchaseImportRunExecution = z
-  .object({
-    // The private run id: it is what the delegation token and agent instance
-    // carry, so the public code can change without touching agent state.
-    runId: entityIdSchema("run").optional(),
-    // A member names the Run its own preparation returned. A member's
-    // preparation without either opens a new import Run.
-    run: runShortcode.optional(),
-    operationId: importOperationId,
-    itemOperationIds: z.array(importItemOperationId).min(1).max(50).optional(),
-    /**
-     * The coordinator dispatch generation this call belongs to. Stamped by
-     * the agent host, signed into the run-bound delegation, and overwritten
-     * from that signature server-side; any other caller's value is dropped.
-     */
-    generation: z.string().min(1).max(200).optional(),
-  })
-  .refine((value) => !(value.runId && value.run), {
-    message: "Name the import Run once: runId (agent) or run (member)",
-    path: ["run"],
-  });
-export type PurchaseImportRunExecution = z.infer<
-  typeof purchaseImportRunExecution
->;
 
 const LINE_COST_TYPE =
   "The line's accounting role: materials for consumed or installed goods, tools for equipment that outlives the job, services for labor, travel, delivery, taxes, fees, and other non-material charges. Event tickets, airfare and other travel, lodging, rides, labor and prepared food are services.";

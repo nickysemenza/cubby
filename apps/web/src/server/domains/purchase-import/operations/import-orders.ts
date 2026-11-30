@@ -2628,7 +2628,25 @@ export async function purchaseImportOperationStatus(
   actor: ActorContext,
 ) {
   const input = importOperationStatusInput.parse(rawInput);
-  const scope = await importRunScope(db, actor, input._runExecution);
+  const execution = input._runExecution;
+  // A member's operation without a named Run reads back from the Run its own
+  // operation id keyed: a preparation's or a mail resolve's receipt Run.
+  const [keyed] =
+    execution.runId || execution.run
+      ? []
+      : await getDb(db)
+          .select({ id: runTable.id })
+          .from(runTable)
+          .where(
+            inArray(runTable.clientKey, [
+              `purchase-import:${actor.userId}:${execution.operationId}`,
+              `mail-resolve:${actor.userId}:${execution.operationId}`,
+            ]),
+          )
+          .limit(1);
+  const scope = keyed
+    ? await loadImportScope(db, keyed.id, actor)
+    : await importRunScope(db, actor, execution);
   const operation = await readOperation(getDb(db), {
     runId: scope.runId,
     operationId: input._runExecution.operationId,
