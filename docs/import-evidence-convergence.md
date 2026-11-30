@@ -1326,6 +1326,10 @@ ordinary line writes; a new Purchase is admitted from an empty snapshot. The
 source-reconciliation review owns replacement proposals with original lines,
 proposed identities and exact beneficiary/funder amounts. Approval binds the
 full proposal and original graph; changed proposals or edited originals fail.
+The review's Run finding is a Work item only while the Purchase's own
+`purchaseEvent` scope still holds a Drift proposal or asks a member; once
+that settles (approved, reclassified by the Drift rules, or answered) the
+finding leaves Needs you with it.
 Stored `replace_aggregate_line` approvals remain applicable through their
 reviewed-snapshot consumer. Photo groups remain editable and require approval
 before Product and inventory writes. Imported source claims alone do not

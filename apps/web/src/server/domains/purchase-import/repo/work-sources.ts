@@ -59,10 +59,25 @@ const sourceConflictFix = fixIntent("reconcile_source_order");
  * conflict are filed as `other`; their fix and record tell them apart.
  */
 const routingKind = sql`CASE
-    WHEN finding.kind = ${"other" satisfies RunFindingRoutingKind} AND finding."proposedFix"->>'kind' = ${sourceConflictFix} THEN ${"source_conflict" satisfies RunFindingRoutingKind}
+    WHEN finding."proposedFix"->>'kind' = ${sourceConflictFix} THEN ${"source_conflict" satisfies RunFindingRoutingKind}
     WHEN finding.kind = ${"other" satisfies RunFindingRoutingKind} AND finding."entityKind" = ${entitySchema.enum.email} THEN ${"relevance_conflict" satisfies RunFindingRoutingKind}
     WHEN finding.kind = ANY(${textArrayParam(routingKinds)}) THEN finding.kind
     ELSE ${"other" satisfies RunFindingRoutingKind} END`;
+/**
+ * A source-order review the Purchase's own reconciliation has settled: its
+ * purchaseEvent scope holds no Drift proposal and asks no member. The
+ * finding then duplicates nothing and is no item, whether Cubby approved the
+ * change, the Drift rules reclassified it or a member answered the hold.
+ */
+const settledSourceConflict = sql`(finding."proposedFix"->>'kind' = ${sourceConflictFix}
+  AND NOT EXISTS (
+    SELECT 1 FROM "RecordKey" owner
+    JOIN "ScopeState" state ON state."scopeKind" = owner."scopeKind" AND state."scopeKey" = owner."scopeKey"
+    WHERE owner.entity = ${entitySchema.enum.purchase} AND owner."entityId" = finding."entityId"
+      AND owner."scopeKind" = ${"purchaseEvent"} AND owner."mergedAt" IS NULL AND owner."rejectedAt" IS NULL
+      AND (state.gaps @> '[{"actor":"you"}]'::jsonb
+        OR EXISTS (SELECT 1 FROM "Drift" proposal
+          WHERE proposal."scopeKind" = owner."scopeKind" AND proposal."scopeKey" = owner."scopeKey"))))`;
 const memberKinds = routingKinds.filter(
   (kind) => decisionExecutor(RUN_FINDING_ROUTING[kind].decision) === "human",
 );
@@ -117,6 +132,7 @@ const source: WorkSource = {
         and(
           activeFindingSql("finding"),
           sql`NOT ${obsoleteExecutionFindingSql("finding")}`,
+          sql`NOT ${settledSourceConflict}`,
           sql`NOT (finding."entityKind" = ${entitySchema.enum.run} AND finding.kind = ${"unresolved_targets" satisfies RunFindingRoutingKind})`,
           scope.record
             ? sql`identity.kind = ${scope.record.entity} AND identity.shortcode = ${scope.record.id}`
