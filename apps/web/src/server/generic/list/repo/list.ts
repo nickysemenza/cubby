@@ -142,6 +142,7 @@ import {
   derivedPrepare,
   derivedValueMatch,
   declaredRollup,
+  declaredInheritanceSources,
   declaredRollups,
   declaredResultProjections,
   derivedSelectSql,
@@ -569,7 +570,10 @@ export function listScaffold<
   // the remaining value and predicate SQL.
   const rollups = declaredRollups(entity, table);
   const projections = declaredResultProjections(entity, table.id);
-  const derivedSql: CompiledDerivedSql = { ...rollups };
+  const derivedSql: CompiledDerivedSql = {
+    ...rollups,
+    ...declaredInheritanceSources(entity, table),
+  };
   const machineryCapability = listPrepare(async () =>
     (await import("~/server/kernel/api")).machineryCapability(entity),
   );

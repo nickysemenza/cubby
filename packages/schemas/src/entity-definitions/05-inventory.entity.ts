@@ -861,12 +861,18 @@ export const { definition, readSchemas } = defineEntityModel(
           currentMember: true,
           deriveSchema: true,
           derived: "effectiveOwner",
+          // No owner is the grouping's no-value section: Household, Unknown
+          // and an unpublished inherited owner.
+          nullable: {
+            field: "ownerLedgerPartyIdPresenceFilter",
+            label: "owner",
+          },
           sentinels: [
             { value: OWNER_FILTER_HOUSEHOLD, label: "Household" },
             { value: OWNER_FILTER_UNKNOWN, label: "Unknown" },
           ],
           schemaDescription:
-            "Effective owner: Ledger Party codes, @me, @household (no individual owner) or @unknown (inherits from evidence that names nobody). Values OR together.",
+            "Effective owner: Ledger Party codes, @me, @household (no individual owner) or @unknown (inherits from evidence that names nobody). Values OR together. The presence filter's none matches @household, @unknown and owners not yet published.",
         },
         {
           columnId: "ownershipMode",

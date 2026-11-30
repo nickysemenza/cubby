@@ -221,6 +221,9 @@ export type GeneratedListField<E extends string = Entity> =
       readonly rollup?: GeneratedRollup<E>;
       /** Compiled from `presentation.state`; the repository passes no SQL. */
       readonly phase?: GeneratedPhase;
+      /** Compiled from a field's `resolution.inherit`: whether the row's own
+       * value decides it. The repository passes no SQL. */
+      readonly inheritance?: { readonly field: string };
       readonly fromResult?: {
         readonly key: string;
         readonly path: readonly string[];

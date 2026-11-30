@@ -16,6 +16,8 @@ import {
 } from "@cubby/schemas/filter-sentinel-fields";
 import {
   type EntityPhase,
+  INHERITANCE_SOURCES,
+  inheritanceSourceKey,
   LIST_PHASES,
   optionPhase,
   PHASE_GROUPING_KEY,
@@ -2098,6 +2100,37 @@ const compilePhase = (
 };
 
 /**
+ * The Inherited / Set here value each `resolution.inherit` field implies; the
+ * list kernel compiles it from the field's own-decision predicate.
+ */
+const compileInheritanceSources = (
+  entity: CompiledEntity,
+  derived: Readonly<Record<string, CompiledListField>>,
+): Record<string, CompiledListField> =>
+  Object.fromEntries(
+    entity.fieldModel.fields.flatMap((field) => {
+      if (!field.resolution?.inherit) return [];
+      const key = inheritanceSourceKey(field.key);
+      if (
+        key in derived ||
+        entity.fieldModel.fields.some((other) => other.key === key)
+      )
+        throw new EntityDeclarationError(
+          `${entity.key}.${field.key}.resolution.inherit compiles the ${key} field, which ${entity.key} already declares.`,
+        );
+      const value: CompiledListField = {
+        shape: "value",
+        type: "enum",
+        options: [...INHERITANCE_SOURCES],
+        sort: null,
+        group: null,
+        inheritance: { field: field.key },
+      };
+      return [[key, value]];
+    }),
+  );
+
+/**
  * The list kernel reads the state field and a batch's `by` field through
  * their single-valued group key, and a batch's `when` through the entity's
  * own filters.
@@ -2154,6 +2187,7 @@ export const compileListFields = (
       derived[key] = compileDerivedEntry(entity, key, entry, byKey, rows);
     }
     Object.assign(derived, compilePhase(entity, derived));
+    Object.assign(derived, compileInheritanceSources(entity, derived));
     const sort = entity.fieldModel.sort;
     for (const key of sort?.fields ?? []) {
       const reason = derived[key]?.sort;
@@ -2300,10 +2334,12 @@ export const compileListFields = (
         entity.fieldModel.storage.some(({ key }) => key === field.key),
       )
       .map(({ key }) => key);
+    // An inheritance source is a filter only: it never adds a Group by choice.
     const inferredDerived = Object.entries(derived)
       .filter(([, field]) =>
         field.shape === "value"
-          ? ["enum", "boolean", "date"].includes(field.type)
+          ? !field.inheritance &&
+            ["enum", "boolean", "date"].includes(field.type)
           : field.shape === "rows"
             ? field.terminal.kind === "record"
             : field.shape === "via" &&
