@@ -261,6 +261,9 @@ describe("financial-only Email evidence", () => {
       anotherAccount?: boolean;
       duplicate?: boolean;
       nonPayment?: boolean;
+      printedLabel?: string;
+      network?: "amex" | "visa";
+      secondNetwork?: "visa" | "mastercard";
       otherIssuer?: boolean;
       fundingAccount?: boolean;
     } = {},
@@ -283,12 +286,14 @@ describe("financial-only Email evidence", () => {
         name: "Synthetic Bank B",
         website: "https://issuer-b.example",
       });
-    const printedLabel = options.fundingAccount ? "Synthetic checking" : label;
+    const printedLabel =
+      options.printedLabel ??
+      (options.fundingAccount ? "Synthetic checking" : label);
     const card = await insertWithShortcode(ctx.db, "financialAccount", {
       name: "Synthetic card",
       identity: options.fundingAccount
         ? { kind: "bank_account", accountType: "checking" }
-        : { kind: "credit_card", network: "visa" },
+        : { kind: "credit_card", network: options.network ?? "visa" },
       providerVendorId: issuer.id,
       sourceAliases: [
         {
@@ -312,6 +317,14 @@ describe("financial-only Email evidence", () => {
             },
           ],
     });
+    if (options.secondNetwork)
+      await insertWithShortcode(ctx.db, "financialAccount", {
+        name: "Synthetic sibling card",
+        identity: { kind: "credit_card", network: options.secondNetwork },
+        providerVendorId: issuer.id,
+        ledgerPartyId: party.id,
+        cardNumbers: card.cardNumbers,
+      });
     const other = options.anotherAccount
       ? await insertWithShortcode(ctx.db, "financialAccount", {
           name: "Synthetic second card",
@@ -502,6 +515,35 @@ describe("financial-only Email evidence", () => {
     });
     expect(await associations()).toEqual([]);
   });
+
+  it.each([
+    ["Account Ending: 72048", { network: "amex" }, true],
+    ["Account Ending: 20489", { network: "amex" }, false],
+    ["Account Ending: 772048", { network: "amex" }, false],
+    ["Account Ending: 72048", { network: "visa" }, false],
+    ["Card ending in 2048", {}, true],
+    ["Card ending in 2048", { secondNetwork: "mastercard" }, false],
+    ["Visa ending in 2048", { secondNetwork: "mastercard" }, true],
+    ["Mastercard ending in 2048", {}, false],
+  ] as const)(
+    "matches scheduled payment label %s with %j (eligible %s)",
+    async (printedLabel, options, eligible) => {
+      const { resolve, posted } = await paymentWorld({
+        ...options,
+        printedLabel,
+      });
+      const result = await resolve().then(
+        (out) => out.financialAssociations?.[0]?.transactionId,
+        (error: unknown) => error,
+      );
+      const refusal = expect.objectContaining({
+        reason: "MAIL_REQUEST_REFUSED",
+        message: expect.stringMatching(/verified issuer/),
+      });
+      expect(result).toEqual(eligible ? posted.shortcode : refusal);
+      expect(await associations()).toHaveLength(eligible ? 1 : 0);
+    },
+  );
 
   it("refuses another issuer's notice even when its suffix, label and only posted payment fit the tracked card", async () => {
     const { resolve } = await paymentWorld({ otherIssuer: true });

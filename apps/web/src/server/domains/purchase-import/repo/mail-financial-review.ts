@@ -400,6 +400,11 @@ export async function recordMailFinancialEvidence(
       ),
     );
   if (!actor.runId && actor.oauthClientId) {
+    if (account.account.identity.kind !== "credit_card")
+      throw createAppError(
+        "MAIL_REQUEST_REFUSED",
+        "The notice must identify the credit-card account receiving the payment.",
+      );
     const proof = await exactPaymentNotice(
       db,
       input.emailId,

@@ -129,6 +129,13 @@ describe("matchStatementAccount", () => {
       ),
     ).toBe("current-card");
     expect(
+      outcome(
+        matchStatementAccount(row("Sample Bank Visa ...4321\nReference 9876"), [
+          current,
+        ]),
+      ),
+    ).toBe("current-card");
+    expect(
       outcome(matchStatementAccount(row("Other Visa ...4321"), [current])),
     ).toEqual(["current-card"]);
   });

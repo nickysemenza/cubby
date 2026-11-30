@@ -67,7 +67,9 @@ export type StatementAccountMatch<A> =
  *    date, excluding cards of another named network. It decides only with
  *    account-type and institution evidence too: a credit card of the
  *    network the descriptor names, from an institution the descriptor
- *    names. Otherwise its holders are candidates a member chooses among.
+ *    names. For a sender-proven payment notice, the issuer already identifies
+ *    the institution: the ending must be unique among its compatible cards.
+ *    Otherwise its holders are candidates a member chooses among.
  * 4. \`learned\`: the accounts of the descriptor's accepted transactions under
  *    the row's provider account id. A row without one learns nothing.
  */
@@ -92,9 +94,30 @@ export function matchStatementAccount<A extends StatementAccountCandidate>(
         ? { kind: "ambiguous", candidates }
         : null;
   const descriptor = canonicalDescriptor(row.descriptor);
+  const network = networkFromDescriptor(descriptor);
+  // Only an explicitly labeled five-digit ending on this card network maps to
+  // its final four. Statement rows still require a standalone four-digit token.
+  const five = row.issuerVendorId
+    ? descriptor.match(/\bending(?:\s+in)?[\s:|*#-]*(\d{5})$/u)?.[1]
+    : undefined;
+  const last4 = five?.slice(-4) ?? descriptorLast4(row.descriptor);
+  const compatibleNetwork = (account: A) =>
+    !network ||
+    account.identity.kind !== "credit_card" ||
+    !account.identity.network ||
+    network === account.identity.network;
+  const candidates = row.issuerVendorId
+    ? accounts.filter(
+        (account) =>
+          account.providerVendorId === row.issuerVendorId &&
+          account.identity.kind === "credit_card" &&
+          compatibleNetwork(account) &&
+          (!five || account.identity.network === "amex"),
+      )
+    : accounts;
   const descriptorAlias = () =>
     decide(
-      accounts.filter((account) =>
+      candidates.filter((account) =>
         sourceAlias(
           account,
           (alias) => canonicalDescriptor(alias.alias) === descriptor,
@@ -110,7 +133,7 @@ export function matchStatementAccount<A extends StatementAccountCandidate>(
     );
   if (row.providerAccountId) {
     const scoped = decide(
-      accounts.filter((account) =>
+      candidates.filter((account) =>
         sourceAlias(
           account,
           (alias) => alias.externalAccountId === row.providerAccountId,
@@ -133,36 +156,27 @@ export function matchStatementAccount<A extends StatementAccountCandidate>(
       const aliased = descriptorAlias();
       if (aliased?.kind === "matched") return aliased;
     }
-  } else {
+  } else if (!row.issuerVendorId || !last4) {
     const aliased = descriptorAlias();
     if (aliased) return aliased;
   }
-  const last4 = descriptorLast4(row.descriptor);
-  const network = networkFromDescriptor(row.descriptor);
   const holders = last4
-    ? accounts.filter(
+    ? candidates.filter(
         (account) =>
           account.cardNumbers.some(
             (card) => card.last4 === last4 && cardInForce(card, row.date),
-          ) &&
-          !(
-            network &&
-            account.identity.kind === "credit_card" &&
-            account.identity.network &&
-            account.identity.network !== network
-          ),
+          ) && compatibleNetwork(account),
       )
     : [];
   const evidenced = (account: A) =>
     account.identity.kind === "credit_card" &&
-    network !== null &&
-    account.identity.network === network &&
-    (row.issuerVendorId !== undefined
-      ? row.issuerVendorId === account.providerVendorId
-      : (account.institutions ?? []).some((name) => {
+    (row.issuerVendorId !== undefined ||
+      (network !== null &&
+        account.identity.network === network &&
+        (account.institutions ?? []).some((name) => {
           const institution = canonicalDescriptor(name);
           return institution.length > 0 && descriptor.includes(institution);
-        }));
+        })));
   const [holder] = holders;
   if (holder && holders.length === 1 && evidenced(holder))
     return { kind: "matched", account: holder, rule: "card_last_four" };
