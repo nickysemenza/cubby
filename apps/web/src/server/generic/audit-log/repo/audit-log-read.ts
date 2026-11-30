@@ -3,6 +3,7 @@ import {
   type AuditEntityKind,
   type AuditJsonValue,
   type AuditLogListOut,
+  type auditLogActionSchema,
 } from "@cubby/schemas/audit";
 import { auditChannelSchema, type AuditChannel } from "@cubby/schemas/context";
 import { entityRefKey } from "@cubby/schemas/entity";
@@ -54,6 +55,8 @@ import {
   encodeAuditCursor,
   decodeAuditCursor,
 } from "./audit-log";
+
+type AuditLogAction = z.infer<typeof auditLogActionSchema>;
 
 /**
  * Every FK-shaped ref (target entity + raw uuid value) named inside a single
@@ -167,6 +170,7 @@ export async function getAuditLog(
      */
     entityIds?: readonly string[];
     channel?: AuditChannel | AuditChannel[];
+    action?: AuditLogAction | AuditLogAction[];
     oauthClientId?: string;
     /** Device and Run uuids; the workflow resolves the public shortcodes. */
     deviceId?: DeviceId;
@@ -199,6 +203,8 @@ export async function getAuditLog(
 
   const channelCondition = eqAny(auditLog.channel, params.channel);
   if (channelCondition) conditions.push(channelCondition);
+  const actionCondition = eqAny(auditLog.action, params.action);
+  if (actionCondition) conditions.push(actionCondition);
   if (params.oauthClientId)
     conditions.push(eq(auditLog.oauthClientId, params.oauthClientId));
   if (params.deviceId) conditions.push(eq(auditLog.deviceId, params.deviceId));

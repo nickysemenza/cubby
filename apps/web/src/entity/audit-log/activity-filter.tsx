@@ -1,5 +1,5 @@
 import { auditLogActionSchema } from "@cubby/schemas/audit";
-import type { AuditChannel } from "@cubby/schemas/context";
+import { auditChannelSchema, type AuditChannel } from "@cubby/schemas/context";
 import { useState } from "react";
 import type { z } from "zod";
 
@@ -42,17 +42,18 @@ const NO_FILTER: ActivityFilter = { actions: new Set(), writers: new Set() };
 export const isActivityFiltered = (filter: ActivityFilter) =>
   filter.actions.size > 0 || filter.writers.size > 0;
 
-/** Whether one loaded change passes the pressed chips; none pressed passes all. */
-export function matchesActivityFilter(
-  filter: ActivityFilter,
-  change: { action: string; channel: AuditChannel },
-): boolean {
-  const actions: ReadonlySet<string> = filter.actions;
-  return (
-    (actions.size === 0 || actions.has(change.action)) &&
-    (filter.writers.size === 0 ||
-      filter.writers.has(WRITER_BY_CHANNEL[change.channel]))
+/**
+ * The audit read's `action` and `channel` inputs for the pressed chips, so the
+ * server narrows every page; none pressed in a group sends nothing for it.
+ */
+export function activityFilterQuery(filter: ActivityFilter) {
+  const channels = auditChannelSchema.options.filter((channel) =>
+    filter.writers.has(WRITER_BY_CHANNEL[channel]),
   );
+  return {
+    action: filter.actions.size ? [...filter.actions] : undefined,
+    channel: channels.length ? channels : undefined,
+  };
 }
 
 /** Chip state for one timeline; it is not kept in the URL. */

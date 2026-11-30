@@ -25,10 +25,9 @@ import { RecordHeading, RecordList } from "~/ui/records/record-list";
 import { DateDisplay } from "~/ui/values/date-display";
 
 import {
-  type ActivityFilter,
   ActivityFilterChips,
+  activityFilterQuery,
   isActivityFiltered,
-  matchesActivityFilter,
   useActivityFilter,
 } from "./activity-filter";
 import { AuditRecordRow } from "./audit-log-entry";
@@ -58,8 +57,6 @@ interface AuditLogListProps {
   showEntityLink?: boolean;
   /** Number of entries per page (default 20) */
   limit?: number;
-  /** Chips owned by an enclosing timeline; without it the list draws its own. */
-  filter?: ActivityFilter;
   /** Remote audit-log descriptor; browser tests supply an in-memory transport. */
   operations?: AuditLogListOperations;
   /** Auth state is an external browser boundary, independent of the log query. */
@@ -74,7 +71,6 @@ export function AuditLogList({
   channel,
   showEntityLink = true,
   limit = 20,
-  filter: ownedFilter,
   operations = productionOperations,
   session: suppliedSession,
 }: AuditLogListProps) {
@@ -88,6 +84,8 @@ export function AuditLogList({
     isAuthenticated: hydrated && !!authSession.data?.user,
     isPending: authSession.isPending,
   };
+  const [filter, setFilter] = useActivityFilter();
+  const query = activityFilterQuery(filter);
   const {
     data,
     error,
@@ -102,7 +100,9 @@ export function AuditLogList({
       entityKind,
       entityId,
       runId,
-      channel,
+      // A fixed channel already names the writer, so its writer chips are hidden.
+      channel: channel ?? query.channel,
+      action: query.action,
       limit,
     }),
     enabled: session.isAuthenticated,
@@ -116,28 +116,17 @@ export function AuditLogList({
       ),
     [data],
   );
-  const [localFilter, setLocalFilter] = useActivityFilter();
-  // A fixed channel already names the writer; its chips are neither drawn nor
-  // applied.
-  const chosen = ownedFilter ?? localFilter;
-  const filter = useMemo(
-    () => (channel ? { ...chosen, writers: new Set<never>() } : chosen),
-    [channel, chosen],
-  );
   // The household day prints once as a heading; rows print only their time.
   const days = useMemo(() => {
     const result: { label: string; groups: (typeof entries)[] }[] = [];
-    const shown = entries.filter((entry) =>
-      matchesActivityFilter(filter, entry),
-    );
-    for (const group of foldAuditEntries(shown)) {
+    for (const group of foldAuditEntries(entries)) {
       const label = householdLocalDate(new Date(group[0]!.createdAt));
       const day = result.at(-1);
       if (day?.label === label) day.groups.push(group);
       else result.push({ label, groups: [group] });
     }
     return result;
-  }, [entries, filter]);
+  }, [entries]);
   useSectionDigest(
     entries.length
       ? `${entries.length}${hasNextPage ? "+" : ""} ${entries.length === 1 ? "change" : "changes"}`
@@ -148,7 +137,8 @@ export function AuditLogList({
       !isError &&
       !isLoading &&
       !session.isPending &&
-      entries.length === 0,
+      entries.length === 0 &&
+      !isActivityFiltered(filter),
   );
 
   // Pre-hydration renders the empty state on both sides; isPending only
@@ -188,7 +178,7 @@ export function AuditLogList({
     );
   }
 
-  if (entries.length === 0) {
+  if (entries.length === 0 && !isActivityFiltered(filter)) {
     return (
       <EmptyState
         size="page"
@@ -241,20 +231,13 @@ export function AuditLogList({
 
   return (
     <Stack gap="sm">
-      {ownedFilter ? null : (
-        <ActivityFilterChips
-          filter={localFilter}
-          onChange={setLocalFilter}
-          writers={channel === undefined}
-        />
-      )}
+      <ActivityFilterChips
+        filter={filter}
+        onChange={setFilter}
+        writers={channel === undefined}
+      />
       {days.length === 0 && isActivityFiltered(filter) ? (
-        <>
-          <p className="text-xs/5 text-muted-foreground">
-            No loaded changes match.
-          </p>
-          {loadMore}
-        </>
+        <p className="text-xs/5 text-muted-foreground">No changes match.</p>
       ) : (
         list
       )}

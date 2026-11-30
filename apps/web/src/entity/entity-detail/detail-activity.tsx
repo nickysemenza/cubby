@@ -22,13 +22,6 @@ import {
   RecordRow,
 } from "~/ui/records/record-list";
 
-import {
-  type ActivityFilter,
-  ActivityFilterChips,
-  isActivityFiltered,
-  matchesActivityFilter,
-  useActivityFilter,
-} from "../audit-log/activity-filter";
 import { AuditLogList } from "../audit-log/audit-log-list";
 import { useDetailActivity } from "./use-detail-data";
 
@@ -95,19 +88,7 @@ function DetailActivityContent({ entity, id }: { entity: Entity; id: string }) {
     { source: { entityKind: entity, entityId: id }, limit: 8 },
     hydrated,
   );
-  const loaded = activity.data?.pages.flatMap((page) => page.items) ?? [];
-  const [filter, setFilter] = useActivityFilter();
-  // The chips describe writes, so any pressed one leaves only matching changes.
-  const events = isActivityFiltered(filter)
-    ? loaded.filter(
-        (event) =>
-          event.channel !== undefined &&
-          matchesActivityFilter(filter, {
-            action: event.title,
-            channel: event.channel,
-          }),
-      )
-    : loaded;
+  const events = activity.data?.pages.flatMap((page) => page.items) ?? [];
   const groups = groupActivityByDay(events);
   const today = useHouseholdToday() ?? householdLocalDate();
   return (
@@ -121,7 +102,7 @@ function DetailActivityContent({ entity, id }: { entity: Entity; id: string }) {
               : { status: "pending" }
           }
         />
-      ) : loaded.length === 0 ? (
+      ) : events.length === 0 ? (
         <RecordList
           aria-label="Recent changes and spend"
           empty="No activity yet."
@@ -134,22 +115,12 @@ function DetailActivityContent({ entity, id }: { entity: Entity; id: string }) {
               : [],
           )}
         >
-          {isAuditableEntity(entity) ? (
-            <div className="mb-2">
-              <ActivityFilterChips filter={filter} onChange={setFilter} />
-            </div>
-          ) : null}
           <div
             // The Activity column is narrow: there each day leads its entries
             // as a line, and the date gutter returns from 26rem.
             className="@container/activity space-y-1.5"
             aria-label="Recent changes and spend"
           >
-            {events.length === 0 ? (
-              <p className="text-xs/5 text-muted-foreground">
-                No loaded changes match.
-              </p>
-            ) : null}
             {groups.map(({ day, events: dayEvents }) => (
               <div
                 key={day}
@@ -275,7 +246,7 @@ function DetailActivityContent({ entity, id }: { entity: Entity; id: string }) {
         </EntityDisplayImagesProvider>
       )}
       {isAuditableEntity(entity) ? (
-        <ChangeDetails entity={entity} id={id} filter={filter} />
+        <ChangeDetails entity={entity} id={id} />
       ) : null}
     </>
   );
@@ -286,11 +257,9 @@ function DetailActivityContent({ entity, id }: { entity: Entity; id: string }) {
 function ChangeDetails({
   entity,
   id,
-  filter,
 }: {
   entity: AuditableEntity;
   id: string;
-  filter: ActivityFilter;
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -306,7 +275,6 @@ function ChangeDetails({
           <AuditLogList
             entityKind={entity}
             entityId={id}
-            filter={filter}
             showEntityLink={false}
           />
         </div>

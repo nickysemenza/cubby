@@ -1,6 +1,5 @@
 import { z } from "zod";
 
-import { auditChannelSchema } from "./context";
 import { entitySchema } from "./entity-core";
 import { entityGraphRootSchema } from "./entity-graph";
 import { imageUrlSummary } from "./image-summary";
@@ -35,8 +34,6 @@ export const detailActivityEventSchema = z.object({
   date: z.string().datetime(),
   /** A calendar-date field: `date` is UTC midnight and must not shift zones. */
   allDay: z.boolean(),
-  /** How the write entered the app; present only on change events. */
-  channel: auditChannelSchema.optional(),
   /** Present only for Expense records; dollars converted to integer cents. */
   amountCents: z.number().int().optional(),
   /**

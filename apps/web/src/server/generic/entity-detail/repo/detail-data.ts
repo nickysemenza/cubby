@@ -50,7 +50,6 @@ const activityRowSchema = z.object({
   date: z.string().datetime(),
   allDay: z.boolean(),
   amountCents: z.coerce.number().int().nullable(),
-  channel: detailActivityEventSchema.shape.channel.unwrap().nullable(),
 });
 
 function root(entity: Entity, shortcode: string) {
@@ -179,8 +178,7 @@ export async function getDetailActivity(
           ${target}::text AS entity, t."shortcode", ${await labelSql(target, "t")} AS title,
           NULL::text AS subtitle, ${date}::timestamp AS date,
           ${allDay}::boolean AS "allDay",
-          ${target === "expense" ? sql`t."costMinor"::float` : sql`NULL::float`} AS "amountCents",
-          NULL::text AS channel
+          ${target === "expense" ? sql`t."costMinor"::float` : sql`NULL::float`} AS "amountCents"
         FROM ${source.from} ${route.traversal.joins}
         WHERE ${source.where} AND ${date} IS NOT NULL
       `);
@@ -191,8 +189,7 @@ export async function getDetailActivity(
       SELECT 'change:' || a."id"::text AS id, ${detailActivityEventSchema.shape.kind.enum.change}::text AS kind,
         ${entityKind}::text AS entity, s."shortcode", a."action" AS title,
         (SELECT string_agg(key, ', ' ORDER BY key) FROM jsonb_object_keys(a."changes") key) AS subtitle,
-        a."createdAt" AS date, false AS "allDay", NULL::float AS "amountCents",
-        a."channel"::text AS channel
+        a."createdAt" AS date, false AS "allDay", NULL::float AS "amountCents"
       FROM ${source.from} JOIN "AuditLog" a ON a."entityId" = s."id" AND a."entityKind" = ${entityKind}
       WHERE ${source.where}
     `);
@@ -202,7 +199,7 @@ export async function getDetailActivity(
   const result = await unwrapDb(db).execute(
     sql`
     WITH events AS (${sql.join(queries, sql` UNION `)})
-    SELECT id, kind, entity, shortcode, title, subtitle, "allDay", "amountCents", channel,
+    SELECT id, kind, entity, shortcode, title, subtitle, "allDay", "amountCents",
       to_char(date, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS date FROM events
     ${cursor ? sql`WHERE (date, id) < (${cursor.date}::timestamptz AT TIME ZONE 'UTC', ${cursor.id})` : sql``}
     ORDER BY date DESC, id DESC LIMIT ${input.limit + 1}
@@ -215,7 +212,6 @@ export async function getDetailActivity(
     date: row.date,
     subtitle: row.subtitle ?? undefined,
     amountCents: row.amountCents ?? undefined,
-    channel: row.channel ?? undefined,
   }));
   const recordRefs = items.flatMap((item) => {
     if (item.kind !== "record" || !item.shortcode) return [];

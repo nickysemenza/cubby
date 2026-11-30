@@ -45,10 +45,13 @@ export type AuditStoredChanges =
   | Record<string, AuditFieldChange>
   | { sightings: Record<string, Record<string, AuditFieldChange>> };
 
+export const auditLogActionSchema = z.enum(["create", "update", "delete"]);
+
 export const auditLogListInput = z.object({
   entityKind: auditEntitySchema.optional(),
   entityId: auditableEntityIdSchema.optional(),
   channel: oneOrMany(auditChannelSchema).optional(),
+  action: oneOrMany(auditLogActionSchema).optional(),
   /** An OAuth client id (not a Cubby entity), e.g. the one Claude registered. */
   oauthClient: z.string().min(1).optional(),
   deviceId: deviceShortcode.optional(),
@@ -71,8 +74,6 @@ export const auditLogListInput = z.object({
       "Opaque nextCursor from the previous page; pass unchanged, not a UUID or timestamp",
     ),
 });
-
-export const auditLogActionSchema = z.enum(["create", "update", "delete"]);
 
 /**
  * A `changes.from`/`changes.to` value, narrowed from `z.unknown()`.

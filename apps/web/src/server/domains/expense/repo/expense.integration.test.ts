@@ -1101,11 +1101,13 @@ describe("expense repository — expenseAnalytics", () => {
       }),
     ).toBe(0);
     expect(await net({ projectId: [unknown, child.id] })).toBe(23);
+    // A soft-deleted parent no longer stands for its live descendants.
     await getDb(ctx.db)
       .update(projectTable)
       .set({ deletedAt: new Date() })
-      .where(eq(projectTable.shortcode, unrelated.id));
-    expect(await net({ projectId: unrelated.id })).toBe(0);
+      .where(eq(projectTable.shortcode, parent.id));
+    expect(await net({ projectId: parent.id })).toBe(0);
+    expect(await net({ projectId: child.id })).toBe(23);
   });
 
   // An award ticket's fees showed no trade while its fare read "travel".
