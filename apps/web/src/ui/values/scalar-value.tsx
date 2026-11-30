@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import { z } from "zod";
 
 import { formatCount } from "~/lib/number-format";
+import { useCellSurface } from "~/ui/data-table/cell-surface";
 import { Disclosure } from "~/ui/layout/disclosure";
 import {
   Popover,
@@ -48,10 +49,12 @@ export type ScalarDisplayValue =
  * In a table cell it reads in the mono figure face and size money uses.
  */
 export function NumberValue({ value }: { value: number }) {
+  const surface = useCellSurface();
   return (
     <span
       className={cn(
-        "tabular-nums in-data-[slot=table-cell]:font-mono in-data-[slot=table-cell]:text-xs",
+        "tabular-nums",
+        surface === "table" && "font-mono text-xs",
         value === 0 && "text-muted-foreground",
       )}
     >

@@ -1,6 +1,7 @@
 "use client";
 
 import { PencilIcon } from "@phosphor-icons/react/dist/csr/Pencil";
+import { cva } from "class-variance-authority";
 import { cn } from "cn";
 import * as React from "react";
 
@@ -15,6 +16,7 @@ import {
   type CellEditEventDetail,
   CellSelectionContext,
 } from "./cell-selection-context";
+import { useCellSurface } from "./cell-surface";
 import { useRowActive } from "./row-activity";
 
 interface CellEditTriggerProps<
@@ -29,9 +31,71 @@ interface CellEditTriggerProps<
   onStartEdit: (seedText?: string) => void;
   /** Register for cmd-C / cmd-V while this trigger is focused. */
   clipboard?: CellClipboardSpec<TSaved>;
-  /** Hide the trailing hover pencil (e.g. icon-only pencil triggers). */
+  /** The children are the whole control (an icon-only pencil trigger). */
   hidePencilIcon?: boolean;
 }
+
+const triggerVariants = cva(
+  // `select-none` replaces what <button> gave for free: double-click is the
+  // edit gesture in cell-selection mode, and on a selectable span it would
+  // paint a native word selection under the editor.
+  "group relative inline-flex max-w-full min-w-0 items-center gap-1 rounded-sm select-none",
+  {
+    variants: {
+      surface: {
+        inline: "hover:bg-muted",
+        ledger: "hover:bg-muted",
+        // A table shows no hover box; the pencil reveal marks the cell.
+        table: "",
+      },
+      content: { value: "text-left", icon: "" },
+    },
+    // A value starts on the same edge as the plain values and links beside
+    // it, so the trigger's own padding is pulled back out.
+    compoundVariants: [
+      { surface: "inline", content: "value", class: "px-2 py-1" },
+      {
+        surface: "ledger",
+        content: "value",
+        class: "-ms-2 max-w-[calc(100%+0.5rem)] px-2 py-0.5",
+      },
+      {
+        surface: "table",
+        content: "value",
+        class: "-mx-1 max-w-[calc(100%+0.5rem)] px-1 py-0.5",
+      },
+    ],
+  },
+);
+
+/** A ledger has room to wrap a long name; elsewhere a value is one line. */
+const valueVariants = cva("min-w-0", {
+  variants: {
+    surface: {
+      inline: "truncate",
+      ledger: "line-clamp-3 break-words",
+      table: "truncate",
+    },
+  },
+});
+
+/**
+ * The hover pencil of a value trigger: a sibling after the value, except in a
+ * table cell, where it overlays the value's trailing edge on hover. Touch has
+ * no hover, so there it is always shown in flow.
+ */
+const pencilVariants = cva(
+  "pointer-events-none flex size-5 shrink-0 items-center justify-center rounded-sm opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 pointer-coarse:opacity-100",
+  {
+    variants: {
+      surface: {
+        inline: "",
+        ledger: "",
+        table: "absolute inset-y-0 right-0.5 my-auto pointer-coarse:static",
+      },
+    },
+  },
+);
 
 function isRefCallback<T>(
   ref: React.Ref<T> | undefined,
@@ -124,23 +188,17 @@ export function CellEditTrigger<TSaved>({
   const gate = useHydrationGate(rest.disabled);
   // Idle table rows skip the hover pencil entirely; see row-activity.
   const rowActive = useRowActive();
+  const surface = useCellSurface();
   return (
     <button
       type="button"
       ref={setRef}
       data-cell-edit-trigger=""
       className={cn(
-        // `select-none` replaces what <button> gave for free: double-click is
-        // the edit gesture in cell-selection mode, and on a selectable span it
-        // would paint a native word selection under the editor.
-        "group relative inline-flex max-w-full min-w-0 items-center gap-1 rounded-sm px-2 py-1 text-left select-none hover:bg-muted",
-        // In a table cell the value must start on the cell's own padding like
-        // every plain cell, so values line up across columns. A table shows
-        // no hover box; the pencil reveal alone marks the editable cell.
-        "in-data-[slot=table-cell]:-mx-1 in-data-[slot=table-cell]:max-w-[calc(100%+0.5rem)] in-data-[slot=table-cell]:px-1 in-data-[slot=table-cell]:py-0.5 in-data-[slot=table-cell]:hover:bg-transparent",
-        // Same in a detail facts ledger: text starts on the value column's
-        // edge like the links and empty marks beside it.
-        "in-data-[slot=fact-value]:-ms-2 in-data-[slot=fact-value]:max-w-[calc(100%+0.5rem)] in-data-[slot=fact-value]:py-0.5",
+        triggerVariants({
+          surface,
+          content: hidePencilIcon ? "icon" : "value",
+        }),
         "focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
         "data-[clipboard-flash]:ring-2 data-[clipboard-flash]:ring-ring",
         className,
@@ -173,17 +231,12 @@ export function CellEditTrigger<TSaved>({
         children
       ) : (
         <>
-          {/* A ledger has room to wrap a long name; a table row stays one line. */}
-          <span className="min-w-0 truncate in-data-[slot=fact-value]:line-clamp-3 in-data-[slot=fact-value]:break-words in-data-[slot=fact-value]:whitespace-normal">
-            {children}
-          </span>
-          {/* Overlays the value's trailing edge on hover rather than reserving
-              width it only uses on hover; touch keeps it in flow. */}
+          <span className={valueVariants({ surface })}>{children}</span>
           {rowActive && (
             <span
               data-cell-edit-pencil
               aria-hidden
-              className="pointer-events-none absolute inset-y-0 right-0.5 my-auto flex size-5 items-center justify-center rounded-sm bg-muted opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 in-data-[slot=table-cell]:bg-transparent pointer-coarse:static pointer-coarse:bg-transparent pointer-coarse:opacity-100 pointer-coarse:shadow-none"
+              className={pencilVariants({ surface })}
             >
               <PencilIcon className="size-3 text-muted-foreground" />
             </span>
