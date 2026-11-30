@@ -968,7 +968,7 @@ describe("statement spending review and re-import", () => {
   it("writes no ledger rows when a kernel baseline disagrees with a revised statement", async () => {
     const setup = await fixture("kernel-baseline");
     await applyKernelCharge(setup);
-    const before = await ledgerRows();
+    const initial = await ledgerRows();
     const [occurrence] = await getDb(ctx.db).select().from(sourceOccurrence);
     await getDb(ctx.db)
       .insert(evidenceBinding)
@@ -976,7 +976,7 @@ describe("statement spending review and re-import", () => {
         {
           factKind: "sourceOccurrence",
           factId: occurrence!.id,
-          eventKey: before.transactions[0]!.id,
+          eventKey: initial.transactions[0]!.id,
           basis: "baseline",
           scopeKind: "bankEvent",
           scopeKey: occurrence!.id,
@@ -984,16 +984,16 @@ describe("statement spending review and re-import", () => {
         {
           factKind: "statementObservation",
           factId: occurrence!.currentObservationId!,
-          eventKey: before.purchases[0]!.id,
+          eventKey: initial.purchases[0]!.id,
           basis: "baseline",
           scopeKind: "purchaseEvent",
-          scopeKey: before.transactions[0]!.id,
+          scopeKey: initial.transactions[0]!.id,
         },
       ]);
     await householdWrite(ctx.db, async (tx) => {
       await getDb(tx)
         .update(sourceOccurrence)
-        .set({ acceptedTransactionId: before.transactions[0]!.id })
+        .set({ acceptedTransactionId: initial.transactions[0]!.id })
         .where(eq(sourceOccurrence.id, occurrence!.id));
       await emitWrites(tx, {
         table: sourceOccurrence,
@@ -1002,12 +1002,30 @@ describe("statement spending review and re-import", () => {
       });
     });
     const bankScope = { kind: "bankEvent", key: occurrence!.id };
+    const subject = `bank:${occurrence!.id}`;
+    await decide(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "none",
+        subject,
+        field: "transactionDate",
+      },
+    ]);
+    await reconcileNow(ctx.db, [bankScope]);
+    const before = await ledgerRows();
+    expect(before.transactions[0]?.transactionDate).toBeNull();
     await decide(ctx.db, ctx.actor, [
       {
         channel: "assignment",
         kind: "release",
-        subject: `bank:${occurrence!.id}`,
+        subject,
         field: "kind",
+      },
+      {
+        channel: "assignment",
+        kind: "release",
+        subject,
+        field: "transactionDate",
       },
     ]);
     const [unchanged] = await reconcileNow(ctx.db, [bankScope]);
@@ -1050,7 +1068,7 @@ describe("statement spending review and re-import", () => {
     });
     const result = await reconcileNow(ctx.db, [
       { kind: "bankEvent", key: occurrence!.id },
-      { kind: "purchaseEvent", key: before.transactions[0]!.id },
+      { kind: "purchaseEvent", key: initial.transactions[0]!.id },
     ]);
     expect(result.some((outcome) => outcome.error)).toBe(false);
     expect(await ledgerRows()).toEqual(before);

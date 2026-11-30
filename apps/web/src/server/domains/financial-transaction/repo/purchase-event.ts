@@ -1261,11 +1261,17 @@ export function createPurchaseEvent({
             (alias) => alias.trim().toLowerCase() === merchant.toLowerCase(),
           ),
       );
+      const historical =
+        !recorded.length && !chosen("book") && !decidedBooking(c, subject);
       const identityInput = rawVendors.length
         ? null
         : statementMerchantIdentityInput(spendingSubject);
       const identityAnswer = identityInput
-        ? c.answer(merchantIdentityAsk, merchantIdentityRequest(identityInput))
+        ? c.answer(
+            merchantIdentityAsk,
+            merchantIdentityRequest(identityInput),
+            { historical },
+          )
         : null;
       const identity =
         identityAnswer?.status === "answered"
@@ -1276,14 +1282,16 @@ export function createPurchaseEvent({
           ? statementMerchantSupportInput(identityInput, identity)
           : null;
       const support = supportInput
-        ? c.answer(merchantSupportAsk, supportRequest(supportInput))
+        ? c.answer(merchantSupportAsk, supportRequest(supportInput), {
+            historical,
+          })
         : null;
       const escrowInput = statementEscrowInput(
         spendingSubject,
         account.identity.kind === "loan",
       );
       const escrow = escrowInput
-        ? c.answer(escrowAsk, escrowRequest(escrowInput))
+        ? c.answer(escrowAsk, escrowRequest(escrowInput), { historical })
         : null;
       const storedAdvice = {
         vendorName: identity?.name ?? null,
@@ -1987,7 +1995,7 @@ export function createPurchaseEvent({
   return defineReconciler<Input | PaymentMatchInput>({
     scope: purchaseEvent.scope,
     lane: purchaseEvent.lane,
-    version: 2,
+    version: 3,
     after: [...purchaseEvent.after],
     reads: [...purchaseEvent.reads, ...paymentMatching.reads],
     writes: [...purchaseEvent.writes],

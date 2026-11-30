@@ -17,6 +17,7 @@ import {
   ledgerParty,
   sourceOccurrence,
   sourceTransactionRecord,
+  transactionImport,
   vendor,
 } from "~/server/db/schema";
 import {
@@ -129,6 +130,7 @@ type BankInput = {
   candidates: (typeof financialTransaction.$inferSelect)[];
   history: { id: string; kind: string | null }[];
   accepted: typeof financialTransaction.$inferSelect | null;
+  postedDateEvidence: boolean;
   /** Another bank event attaches, or another live occurrence accepts, this scope's transaction. */
   shared: boolean;
 };
@@ -241,7 +243,10 @@ export function createBankEvent({
       !accepted.deletedAt &&
       accepted.accountId === resolved.id &&
       accepted.amount === amount &&
-      accepted.transactionDate === observation.statementDate &&
+      (accepted.transactionDate === observation.statementDate ||
+        (accepted.transactionDate === null &&
+          input.postedDateEvidence &&
+          observation.providerStatus === "posted")) &&
       accepted.postedDate ===
         (observation.providerStatus === "posted"
           ? observation.statementDate
@@ -254,6 +259,7 @@ export function createBankEvent({
       return {
         ...values,
         kind: accepted.kind,
+        transactionDate: accepted.transactionDate,
         notes: accepted.notes,
         spendingCategoryId: accepted.spendingCategoryId,
         itemizationExpectation: accepted.itemizationExpectation,
@@ -405,10 +411,11 @@ export function createBankEvent({
   const bankEvent = defineReconciler<BankInput>({
     scope: "bankEvent",
     lane: "money",
-    version: 3,
+    version: 4,
     reads: [
       source.evidence(occurrenceEvidence),
       source.evidence(statementEvidence),
+      source.table(transactionImport, ["dateKind"]),
       source.evidence(manualTransactionEvidence),
       source.table(manualEntry, ["entity", "payload"], [manualHistory]),
       source.table(
@@ -581,6 +588,13 @@ export function createBankEvent({
                     acceptedId,
                   ) ?? null)
                 : null;
+            // A posted statement does not establish a separate transaction date.
+            const postedDateEvidence =
+              !!current &&
+              acceptedTransaction?.transactionDate === null &&
+              (await scoped.rows(transactionImport, [current.batchId])).get(
+                current.batchId,
+              )?.dateKind === "posted";
             return [
               key,
               {
@@ -591,6 +605,7 @@ export function createBankEvent({
                 accounts,
                 history,
                 accepted: acceptedTransaction,
+                postedDateEvidence,
                 shared:
                   !!own &&
                   (sharing.some(
