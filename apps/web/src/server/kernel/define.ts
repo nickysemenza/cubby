@@ -477,6 +477,8 @@ export interface Pure {
     options?: { decision?: string },
   ): void;
   bind(fact: FactRef, eventKey: string, basis?: "proven" | "decision"): void;
+  /** Keep this scope's exact accepted binding during an otherwise reviewed rewrite. */
+  keepBaselineBinding(fact: FactRef, eventKey: string): void;
   /** Merge existing ids or local natural keys through the declared policy; a member may name the survivor. */
   merge(
     target: ColumnRef,
@@ -532,6 +534,10 @@ export type Desired = {
     fact: FactRef;
     eventKey: string;
     basis: "proven" | "decision";
+  }[];
+  readonly keptBaselineBindings?: readonly {
+    fact: FactRef;
+    eventKey: string;
   }[];
   readonly merges: readonly {
     target: ColumnRef;

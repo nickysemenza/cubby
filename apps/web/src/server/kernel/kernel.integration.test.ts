@@ -69,6 +69,7 @@ import {
   retryRunAsks,
   createKernel,
   columnOwner,
+  bindingWrites,
   repointOwnedReference,
   defineModule,
   defineAsk,
@@ -4153,6 +4154,7 @@ describe("evidence-facts kernel", () => {
     });
     const scope = { kind: "fixture.reviewedAttach", key: seller.id };
     const target = writes(vendor, [], { entity: "vendor" });
+    const kept = { kind: "orderObservation", id: crypto.randomUUID() };
     let attach = false;
     const kernelAt = (version: number) =>
       createKernel([
@@ -4164,10 +4166,11 @@ describe("evidence-facts kernel", () => {
               lane: "money",
               version,
               reads: [source.table(vendor, ["name"])],
-              writes: [target],
+              writes: [target, bindingWrites],
               load: async (_reads, keys) =>
                 new Map(keys.map((key) => [key, key])),
               reconcile(key, c) {
+                c.keepBaselineBinding(kept, key);
                 if (attach) c.attach(target, "seller", key);
                 return c.done();
               },
@@ -4183,6 +4186,14 @@ describe("evidence-facts kernel", () => {
       discovers: [scope],
     });
     await settle(initial);
+    await repositoryQueries(ctx.db).insert(evidenceBinding).values({
+      factKind: kept.kind,
+      factId: kept.id,
+      eventKey: scope.key,
+      basis: "baseline",
+      scopeKind: scope.kind,
+      scopeKey: scope.key,
+    });
     const proposals = () =>
       repositoryQueries(ctx.db)
         .select()
@@ -4200,6 +4211,7 @@ describe("evidence-facts kernel", () => {
     expect(proposal?.difference).toMatchObject({
       inserts: [],
       updates: [],
+      bindings: { add: [], remove: [] },
       ownership: { add: [{ entityId: seller.id, minted: false }] },
     });
     expect(await owners()).toEqual([]);
@@ -4220,6 +4232,12 @@ describe("evidence-facts kernel", () => {
     expect(await owners()).toMatchObject([
       { entityId: seller.id, minted: false },
     ]);
+    expect(
+      await repositoryQueries(ctx.db)
+        .select()
+        .from(evidenceBinding)
+        .where(eq(evidenceBinding.factId, kept.id)),
+    ).toMatchObject([{ basis: "baseline", eventKey: scope.key }]);
   });
 
   it("turns a version change alone into a Drift proposal, not a record change", async () => {

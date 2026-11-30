@@ -765,6 +765,9 @@ function createPure(
   const patches: Desired["patches"][number][] = [];
   const retired: Desired["retired"][number][] = [];
   const bindings: Desired["bindings"][number][] = [];
+  const keptBaselineBindings: NonNullable<
+    Desired["keptBaselineBindings"]
+  >[number][] = [];
   const merges: Desired["merges"][number][] = [];
   const emits: ScopeRef[] = [];
   const changeFollowups: ScopeRef[] = [];
@@ -1130,6 +1133,13 @@ function createPure(
         );
       bindings.push({ fact, eventKey, basis });
     },
+    keepBaselineBinding(fact, eventKey) {
+      if (!writesBindings)
+        throw new KernelContractError(
+          `Reconciler ${reconciler.scope} keeps evidence without declaring bindingWrites`,
+        );
+      keptBaselineBindings.push({ fact, eventKey });
+    },
     merge(target, survivor, absorbed, basis, options) {
       const declared = requireTarget(target);
       if (!declared.merge)
@@ -1166,6 +1176,7 @@ function createPure(
       patches,
       retired,
       bindings,
+      keptBaselineBindings,
       merges,
       emits,
       changeFollowups,

@@ -966,9 +966,14 @@ without an ask while its basis and value are unchanged and no person has
 since ruled that value out on another record of the entity, so a
 correction's recheck asks again. The first sweep then proposes
 drift wherever the derivation without the baseline disagrees, files the asks
-for blank fields, and approving that drift releases the baseline for that
-scope. A scope with no stored
+for blank fields, and approving that drift releases the baseline bindings
+listed in the proposal. A scope with no stored
 records gets version 0 and an empty baseline.
+
+An order publication keeps its exact accepted binding when a payment scope
+already proves that order for the same live Purchase owner. The payment proof
+can change independently. Keeping the binding preserves accepted authority
+through a sweep and through approval of other changes on that scope.
 
 An input-triggered reconcile also protects accepted baselines, an empty
 cutover baseline included, so a scope's first booking under one waits on
