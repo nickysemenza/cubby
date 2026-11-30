@@ -5,6 +5,7 @@ import { z } from "zod";
 
 import { getDb } from "~/server/db/helpers/core";
 import { kernelPass } from "~/server/db/kernel-schema";
+import { setDataException } from "~/server/generic/data-quality/repo/exceptions";
 import {
   derivedSink,
   type DerivedComputes,
@@ -15,6 +16,7 @@ import {
   DERIVED_SNAPSHOT_PASS,
 } from "~/server/generic/derived/repo/snapshot-state";
 import { runSnapshotPage } from "~/server/generic/derived/snapshot.fixtures";
+import { storedQuality } from "~/server/testing/quality.fixtures";
 import {
   createProductIdentityFixture,
   makeProductInput,
@@ -171,12 +173,57 @@ describe("hourly deterministic snapshot Pass", () => {
       ),
     ).toEqual([{ value: 12 }]);
     await requestDerivedRebuild(ctx.db, { force: false });
-    expect((await readSnapshotState(ctx.db)).running).toBe(false);
-    await requestDerivedRebuild(ctx.db);
     expect(await readSnapshotState(ctx.db)).toMatchObject({
       running: true,
       error: null,
     });
+    expect(await requestDerivedRebuild(ctx.db)).toEqual({ existing: true });
+  });
+
+  it("publishes a waiver behind the saved cursor when the next work window opens", async () => {
+    const row = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic unbranded item", brandId: null }),
+      ctx.actor,
+    );
+    const computes = {
+      ...stubbed(),
+      "quality.product": derivedComputes["quality.product"]!,
+    };
+    await requestDerivedRebuild(ctx.db, { force: false });
+    await getDb(ctx.db)
+      .update(kernelPass)
+      .set({ cursor: { target: "product.dataQuality" } })
+      .where(eq(kernelPass.name, DERIVED_SNAPSHOT_PASS));
+    expect(await runSnapshotPage(ctx.db, computes)).toBe(true);
+    expect(
+      (await storedQuality(ctx.db, row.entityId))?.checks.product_brand,
+    ).toBe("gap");
+
+    const live = await setDataException(
+      ctx.db,
+      {
+        entityId: row.id,
+        check: "product_brand",
+        reason: "not_applicable",
+        note: "The synthetic item is unbranded.",
+      },
+      ctx.actor,
+    );
+    expect(live.gaps.map((gap) => gap.check)).not.toContain("product_brand");
+    const saved = await cursor();
+    await requestDerivedRebuild(ctx.db, { force: false });
+    await requestDerivedRebuild(ctx.db, { force: false });
+    expect(await cursor()).toMatchObject({
+      target: saved.target,
+      afterId: saved.afterId,
+      processedRecords: saved.processedRecords,
+    });
+    await complete(computes);
+    expect(
+      (await storedQuality(ctx.db, row.entityId))?.checks.product_brand,
+    ).toBe("waived");
+    expect((await readSnapshotState(ctx.db)).history).toHaveLength(2);
   });
 
   it("retries a dropped connection on the same cursor without counting a failure", async () => {

@@ -28,6 +28,12 @@ import {
 } from "~/server/kernel/pass-timing";
 
 const HISTORY_KEY = "history";
+const RESTART_KEY = "restartCursor";
+
+const nextCycleSql = (cursor: SQL) => sql`jsonb_build_object(
+  ${HISTORY_KEY}::text, coalesce(${cursor}->${HISTORY_KEY}::text, '[]'::jsonb),
+  'durationsMs', coalesce(${cursor}->'durationsMs', '[]'::jsonb),
+  'cleanAt', ${cursor}->'cleanAt', 'failures', coalesce(${cursor}->'failures', '0'::jsonb))`;
 
 const phases = ["facts", "quality", "search", "diagnostics"] as const;
 
@@ -155,12 +161,7 @@ export async function rebuildActive(db: Database): Promise<boolean> {
   return result.rows[0]?.active ?? false;
 }
 
-/**
- * A repair joins active work, which keeps its cursor and its place in the
- * claim order; the scheduled admission starts at most one new pass per hour. A forced rebuild is a member's or a repair's request: it
- * runs now, outside work windows, until its cycle completes; the next
- * scheduled cycle starts routine again.
- */
+/** A window opening owes a fresh cycle after any resumed cycle. Repairs promote the current cycle. */
 export async function requestDerivedRebuild(
   db: Database,
   options: { force?: boolean; runId?: string } = {},
@@ -175,9 +176,12 @@ export async function requestDerivedRebuild(
   await getDb(db).execute(sql`INSERT INTO "Pass" (name, key, "runId", cursor)
     VALUES (${DERIVED_SNAPSHOT_PASS}, ${DERIVED_SNAPSHOT_KEY}, ${options.runId ?? null}::uuid, ${promote(sql`'{}'::jsonb`)})
     ON CONFLICT (name, key) DO UPDATE SET
-      cursor = ${promote(sql`(CASE WHEN "Pass"."doneAt" IS NOT NULL OR "Pass"."cancelledAt" IS NOT NULL THEN jsonb_build_object(
-        ${HISTORY_KEY}::text, coalesce("Pass".cursor->${HISTORY_KEY}::text, '[]'::jsonb), 'durationsMs', coalesce("Pass".cursor->'durationsMs', '[]'::jsonb),
-        'cleanAt', "Pass".cursor->'cleanAt', 'failures', coalesce("Pass".cursor->'failures', '0'::jsonb)) ELSE "Pass".cursor END)`)},
+      cursor = ${promote(sql`(CASE
+        WHEN "Pass"."doneAt" IS NOT NULL OR "Pass"."cancelledAt" IS NOT NULL
+          THEN ${nextCycleSql(sql`"Pass".cursor`)}
+        WHEN NOT ${force} AND "Pass".cursor->>'startedAt' IS NOT NULL
+          THEN "Pass".cursor || jsonb_build_object(${RESTART_KEY}::text, '{}'::jsonb)
+        ELSE "Pass".cursor END)`)},
       "runId" = coalesce(excluded."runId", "Pass"."runId"), "doneAt" = NULL, "cancelledAt" = NULL,
       attempts = CASE WHEN ${keepsRetry} THEN "Pass".attempts ELSE 0 END,
       "transientFailures" = CASE WHEN ${keepsRetry} THEN "Pass"."transientFailures" ELSE 0 END,
@@ -185,9 +189,7 @@ export async function requestDerivedRebuild(
       "availableAt" = CASE WHEN ${keepsRetry} THEN "Pass"."availableAt"
         WHEN "Pass"."doneAt" IS NULL AND "Pass"."cancelledAt" IS NULL THEN least("Pass"."availableAt", now())
         ELSE now() END,
-      "updatedAt" = now()
-    WHERE ("Pass"."doneAt" IS NULL AND "Pass"."cancelledAt" IS NULL) OR ${force}
-      OR coalesce(("Pass".cursor->>'startedAt')::timestamp, 'epoch'::timestamp) < date_trunc('hour', now())`);
+      "updatedAt" = now()`);
   return { existing };
 }
 
@@ -204,12 +206,25 @@ export async function recordSnapshotCursor(
   await repositoryTransactionDatabase(db, async (tx) => {
     await claim.fence(tx);
     await getDb(tx)
-      // The kernel's promotion key survives the page's own cursor writes.
+      // Window admissions and promotions may arrive while a page prepares.
       .execute(sql`UPDATE "Pass" SET cursor = ${JSON.stringify(cursor)}::jsonb
-        || CASE WHEN cursor ? ${PASS_MEMBER_KEY}
-          THEN jsonb_build_object(${PASS_MEMBER_KEY}::text, cursor->${PASS_MEMBER_KEY}) ELSE '{}'::jsonb END
+        || jsonb_strip_nulls(jsonb_build_object(
+          ${PASS_MEMBER_KEY}::text, cursor->${PASS_MEMBER_KEY},
+          ${RESTART_KEY}::text, cursor->${RESTART_KEY}))
       WHERE name = ${DERIVED_SNAPSHOT_PASS} AND key = ${DERIVED_SNAPSHOT_KEY}`);
   });
+}
+
+/** Keep the just-finished cycle's coverage when the kernel installs a pending restart. */
+export async function carrySnapshotHistoryIntoRestart(
+  db: Database,
+  cursor: SnapshotCursor,
+): Promise<void> {
+  await getDb(db).execute(sql`UPDATE "Pass"
+    SET cursor = jsonb_set(cursor, ARRAY[${RESTART_KEY}]::text[],
+      ${nextCycleSql(sql`(${JSON.stringify(cursor)}::jsonb)`)})
+    WHERE name = ${DERIVED_SNAPSHOT_PASS} AND key = ${DERIVED_SNAPSHOT_KEY}
+      AND cursor ? ${RESTART_KEY}`);
 }
 
 /** Isolate failed publication and its queued effects in the page's savepoint. */

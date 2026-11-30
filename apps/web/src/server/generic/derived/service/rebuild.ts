@@ -10,6 +10,7 @@ import {
   type DerivedComputes,
 } from "~/server/generic/derived/repo/compute";
 import {
+  carrySnapshotHistoryIntoRestart,
   recordSnapshotCursor,
   publishSnapshotPage,
   enumerateSnapshotPage,
@@ -151,14 +152,16 @@ export async function rebuildSnapshotPage(
     cursor: output,
     done: next === null,
     async publish(tx) {
-      if (problem) return;
-      try {
-        // A failed sink rolls back its page and effects; later populations still progress.
-        await publishSnapshotPage(tx, publish);
-      } catch (error) {
-        if (classifyWorkFailure(error).kind === "transient") throw error;
-        Object.assign(output, advanced(diagnostic(error)));
+      if (!problem) {
+        try {
+          // A failed sink rolls back its page and effects; later populations still progress.
+          await publishSnapshotPage(tx, publish);
+        } catch (error) {
+          if (classifyWorkFailure(error).kind === "transient") throw error;
+          Object.assign(output, advanced(diagnostic(error)));
+        }
       }
+      if (!next) await carrySnapshotHistoryIntoRestart(tx, output);
     },
   };
 }
