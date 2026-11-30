@@ -427,6 +427,35 @@ completion. This reuses the production Google callback above; it does not
 require separate iOS or macOS OAuth clients. Local and preview environments
 keep password login.
 
+### Agentic OAuth clients and Workspace MCP
+
+Cubby calls no Google Workspace MCP server or Workspace CLI. Every Gmail read
+goes to the Gmail REST API (`purchase-import/repo/gmail/client.ts`) with the
+`Cubby production` client above, which stays unmarked as agentic, with its
+scopes and member grants unchanged:
+
+- Google Auth Platform's "Use this client for an AI-powered agent" setting gates
+  only Google Workspace MCP servers, which reject non-agentic clients from
+  November 11, 2026. Apps that only call Workspace REST APIs are not affected,
+  and the setting grants no scopes
+  ([Gmail release notes](https://developers.google.com/workspace/gmail/release-notes),
+  [Manage OAuth clients](https://support.google.com/cloud/answer/15549257)).
+- Clients left unmarked after November 12, 2026 stay non-agentic, and Google
+  requires a separate client per workflow. Adopting a Workspace MCP server
+  means creating a new agentic OAuth client for the agent path, never marking
+  or replacing the sign-in client.
+- From February 1, 2027, a tool that "is or is driven by an AI Agent" must use a
+  Google MCP server, and an AI agent calling Workspace REST APIs directly is
+  limited to Standard Tier quotas
+  ([Workspace AI Tools Addendum](https://workspace.google.com/terms/ai-tools),
+  [usage tiers](https://developers.google.com/workspace/tools-safety),
+  [Workspace Updates](https://workspaceupdates.googleblog.com/2026/11/mcp-servers-cli-standardized-usage-tiers-now-available.html)).
+  Scheduled Gmail discovery is not agent-driven, but the `mail` tool's live
+  Gmail calls (`purchase-import/operations/mail-tool.ts`) run for the Mail
+  import coordinator and member Claude/Codex sessions, so that path falls under
+  the addendum. These pages do not say whether consumer Gmail accounts
+  are covered.
+
 ## AI providers
 
 All billed application, live-evaluation, and integration-enabled development
