@@ -873,8 +873,7 @@ holds no Drift proposal under the current rules, the proposed effect is
 unchanged, and its evidence fact set is the one it was last deferred on; before
 its first run, its cutover state counts as that evidence. Reconciliation
 applies the same rule while those conditions hold; new evidence takes the
-ordinary path, which files the asks of a difference that changes nothing and
-holds any other difference for a member. A prompt or
+ordinary path, where the baseline holds the scope for a member. A prompt or
 model revision never lifts a deferral. Explicit acceptance and independently owed work
 follow the ordinary reconciliation path. An accepted posting date supported by a posted statement
 does not establish a separate transaction date.
@@ -887,17 +886,9 @@ Otherwise the shape of the baseline-released difference decides who acts
   A money lane fills nothing on accepted history without a proposal. The
   sweep dirties the scope; its normal run applies the fill and files those
   asks under the kept baseline.
-- **Asks only.** No record, ownership or binding change, and asks that are
-  not all `fill`. The scope advances to the current rules with every one of
-  those asks not already linked deferred: unfiled, unpriced and held for
-  nobody; a linked Ask keeps its stored gap. A rerun while nothing the scope
-  read has changed (`inputsHash`) files no required, non-fill question its
-  last publication did not link, so a rules revision alone or an explicit
-  rerun asks nothing; a run on changed inputs files them. A normal run under a
-  kept baseline treats asks alone this way only when the computation it
-  publishes adds no ownership, merge, record or binding change; it then
-  publishes only the scope's state, and any such change holds as a Member
-  hold.
+- **Asks only.** No record difference, only asks that are neither `fill`
+  nor deferred as optional or historical. The sweep files none of them; they
+  wait in a priced proposal a member approves, and approval files them.
 - **Rewrite.** A record change whose reconciler declares a money read-back,
   with no ownership change, merge or non-fill ask. Cubby approves it in the
   next routine window with a Decision citing the rule, only while the
@@ -948,16 +939,12 @@ leaves the baseline, owed answers and independently pending work intact; it
 adds no dirty work of its own.
 
 The `drift.reclassify` Pass (started by `machinery.reclassifyDrifts`) runs
-every stored proposal through these rules once, inside routine windows: a
-proposal that is now asks only or clean advances and clears, and every other
-proposal stays as stored, so it writes no record and files no ask. Only when
-asked to (`rerunMemberGaps`) does it then rerun every other scope with a
-member gap, which can file paid asks. A start while one runs with the other
-choice is refused, and a scan started without that choice never reruns them.
+every stored proposal through these rules once, then reruns every other scope
+with a member gap, inside routine windows.
 
-The sweep and the re-classification are deterministic and spend nothing: their
-pages queue for the write gate, and one claim publishes page after page, each
-with its cursor, until the claim nears its deadline or its window closes.
+The sweep is deterministic and spends nothing: its pages queue for the write
+gate, and one claim publishes page after page, each with its cursor, until the
+claim nears its deadline or its window closes.
 
 The sweep loads and computes a page outside any transaction, then publishes it
 with its cursor in the pass's fenced transaction: that transaction admits

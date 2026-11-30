@@ -7,12 +7,10 @@ import {
   imageProcessingCommand,
 } from "@cubby/schemas/image-processing";
 import type { ImageProcessingCommand } from "@cubby/schemas/image-processing";
-import { classifyFundingRefusal } from "@cubby/shared/ai/funding-refusal";
 import { providerFor } from "@cubby/shared/ai/models";
 
-import { describeErrorCauses, findErrorCause } from "~/lib/error-diagnostics";
+import { findErrorCause } from "~/lib/error-diagnostics";
 import type { UnparsedError } from "~/lib/error-utils";
-import { fundingResumeAt } from "~/server/ai/budget-window";
 import { IMAGE_DESCRIPTION_FEATURE } from "~/server/ai/policy/features";
 import {
   generatePresignedDownloadUrl,
@@ -28,7 +26,6 @@ import {
 import {
   assignImageProcessingExecutor,
   deferImageProcessingJob,
-  recordImageAttemptStart,
 } from "~/server/domains/image-processing/repo/image-processing-history";
 import { IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION } from "~/server/domains/image-processing/repo/processor-policy";
 import { getVerifiedImageRendition } from "~/server/domains/image/repo/image-identification";
@@ -96,9 +93,6 @@ export async function dispatchImageProcessingWakeup(
     ...(options.attemptId && { attemptId: options.attemptId }),
   });
   if (!claimed) return "skipped";
-  // Committed before anything can send: lease expiry trusts a missing
-  // request record only for an attempt that recorded this start.
-  await recordImageAttemptStart(db, claimed.attemptId);
   await options.onClaimed?.(claimed);
   // Stops the next paid request, and any fenced publication, once the row is lost.
   const fence = {
@@ -169,9 +163,6 @@ export async function dispatchImageProcessingWakeup(
         )
       )
         return "deferred";
-      // Settlement waits out a busy gate. One that still cannot commit
-      // leaves the attempt sent: lease expiry decides from its evidence
-      // whether it reached the provider.
       await completeImageProcessingJob(db, {
         result: {
           jobId: claimed.id,
@@ -202,11 +193,10 @@ export async function deferCloudAttemptForTypedWait(
   attempt: { jobId: ImageJobId; attemptId: string },
   error: UnparsedError,
 ): Promise<boolean> {
-  const deferred =
-    findErrorCause(
-      error,
-      (cause): cause is WorkDeferredError => cause instanceof WorkDeferredError,
-    ) ?? fundingWait(error);
+  const deferred = findErrorCause(
+    error,
+    (cause): cause is WorkDeferredError => cause instanceof WorkDeferredError,
+  );
   if (deferred) {
     await deferImageProcessingJob(db, {
       ...attempt,
@@ -217,26 +207,6 @@ export async function deferCloudAttemptForTypedWait(
     return true;
   }
   return false;
-}
-
-const FUNDING_SOURCES = ["paid", "openai_credit", "subscriber_credit"] as const;
-
-/**
- * A provider quota or credit refusal that reached the image path as an
- * ordinary failure (a stream's terminal message, say) is a funding wait,
- * never a failed attempt.
- */
-function fundingWait(error: UnparsedError): WorkDeferredError | null {
-  for (const { message } of describeErrorCauses(error).causes)
-    for (const funding of FUNDING_SOURCES) {
-      if (classifyFundingRefusal({ text: message, funding }))
-        return new WorkDeferredError(
-          safeImageProcessingError(error),
-          fundingResumeAt(),
-          executionWaitReason.enum.ai_funding_window,
-        );
-    }
-  return null;
 }
 
 /** Both transports mint exactly the same source/output capabilities. */

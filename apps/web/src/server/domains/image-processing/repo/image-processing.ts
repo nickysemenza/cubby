@@ -29,7 +29,6 @@ import type {
 } from "@cubby/schemas/image-processing";
 import type { ImageRepresentations } from "@cubby/schemas/image-summary";
 import { runStatus, VISIBLE_RUN_PURPOSES } from "@cubby/schemas/run-fields";
-import { sleep } from "@cubby/shared/retry";
 import {
   and,
   asc,
@@ -60,7 +59,6 @@ import {
 import {
   getDb,
   isTransaction,
-  parentTransactionDatabase,
   unwrapDb,
   withTransaction,
   withTransactionOn,
@@ -104,7 +102,6 @@ import { readConfirmedDescription } from "~/server/domains/image/repo/image-desc
 import { MAIL_ATTACHMENT_UPLOAD_REASON } from "~/server/domains/mail/repo/mail-attachment-uploads";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { findOrCreateWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
-import { classifyWorkFailure } from "~/server/kernel/failure";
 import { enterHouseholdGate } from "~/server/kernel/gate";
 import { wakeAfterCommit } from "~/server/kernel/wake";
 import { WorkSupersededError } from "~/server/kernel/work-errors";
@@ -2356,36 +2353,8 @@ export async function renewAssignedImageProcessingLease(
   });
 }
 
-/** Tries of a settlement that met a busy household gate or another transient failure. */
-const SETTLEMENT_TRIES = 4;
-
-/**
- * The device/cloud result crosses one kernel settlement boundary before
- * becoming Image evidence. Settlement takes the household gate; outside a
- * caller's transaction a busy gate is waited out here, since a settlement
- * that never commits leaves its Ask sent until the lease lapses.
- */
+/** The device/cloud result crosses one kernel settlement boundary before becoming Image evidence. */
 export async function completeImageProcessingJob(
-  db: Database,
-  reported: CompletionInput,
-): Promise<{ adopted: boolean; orphanKey: string | null }> {
-  if (parentTransactionDatabase(db))
-    return completeImageProcessingAttempt(db, reported);
-  for (let attempt = 1; ; attempt++) {
-    try {
-      return await completeImageProcessingAttempt(db, reported);
-    } catch (error) {
-      if (
-        attempt >= SETTLEMENT_TRIES ||
-        classifyWorkFailure(error).kind !== "transient"
-      )
-        throw error;
-      await sleep(attempt * 1_000);
-    }
-  }
-}
-
-async function completeImageProcessingAttempt(
   db: Database,
   reported: CompletionInput,
 ): Promise<{ adopted: boolean; orphanKey: string | null }> {

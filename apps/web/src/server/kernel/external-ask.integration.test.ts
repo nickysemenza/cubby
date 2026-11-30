@@ -39,62 +39,6 @@ const kind = defineAsk({
 
 describe("external Ask lifecycle", () => {
   const ctx = withTestDb();
-  it("releases a lapsed claim its executor proves unsent and keeps any other unknown", async () => {
-    const requested = new Set<string>();
-    const cloud = defineAsk({
-      feature: "synthetic.cloud",
-      producer: "image",
-      promptVersion: "1",
-      input: z.object({ revision: z.string() }),
-      output: z.object({ value: z.string() }),
-      // A claim whose request was recorded may have reached the provider.
-      unsent: async (_db, claims) =>
-        new Set(
-          claims
-            .filter((claim) => !requested.has(claim.token))
-            .map((claim) => claim.id),
-        ),
-    });
-    const kernel = createKernel([
-      defineModule({ name: "cloud", asks: [cloud] }),
-    ]);
-    const lapse = async (revision: string, sent: boolean) => {
-      const id = await queueAsk(
-        ctx.db,
-        cloud,
-        { revision },
-        { record: { entity: "image", id: crypto.randomUUID() } },
-      );
-      const claim = await claimExternalAsk(ctx.db, cloud, {
-        id,
-        executor: "cloud",
-        leaseMs: 60_000,
-      });
-      if (!claim) throw new Error("Expected cloud claim");
-      if (sent) requested.add(claim.token);
-      await repositoryQueries(ctx.db).execute(
-        sql`UPDATE "Ask" SET "claimDeadline" = now() - interval '1 minute' WHERE id = ${id}::uuid`,
-      );
-      return id;
-    };
-    const unsent = await lapse("never requested", false);
-    const sent = await lapse("requested", true);
-    await expireAsks(ctx.db, kernel.registry);
-    const states = await repositoryQueries(ctx.db).execute<{
-      id: string;
-      state: string;
-      attempts: number;
-    }>(
-      sql`SELECT id::text, state, attempts FROM "Ask" WHERE feature = ${cloud.feature}`,
-    );
-    expect(new Map(states.rows.map((row) => [row.id, row]))).toEqual(
-      new Map([
-        [unsent, { id: unsent, state: "queued", attempts: 0 }],
-        [sent, { id: sent, state: "unknown", attempts: 0 }],
-      ]),
-    );
-  });
-
   it("fences named executors, retains unknown late claims, replays once, and appends atomically", async () => {
     await resetFixtureTables(ctx.db);
     const kernel = createKernel([

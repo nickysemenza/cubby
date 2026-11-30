@@ -1033,9 +1033,7 @@ const LAPSED_SEND_ERROR = rawError(
 
 /**
  * Claim expiry for asks: a `sent` ask whose claim lapsed becomes `answered`
- * when its Answer committed; one its executor proves never reached a
- * provider (`AskKind.unsent`) is released for another attempt and wakes its
- * waiting passes; any other becomes `unknown` and its waiting scopes rerun.
+ * when its Answer committed, otherwise `unknown`; its waiting scopes rerun.
  */
 export async function expireAsks(
   db: Database,
@@ -1046,9 +1044,8 @@ export async function expireAsks(
     inputHash: string;
     feature: string;
     promptVersion: string;
-    token: string | null;
   }>(sql`
-    SELECT id, "inputHash", feature, "promptVersion", "claimToken" AS token FROM "Ask"
+    SELECT id, "inputHash", feature, "promptVersion" FROM "Ask"
     WHERE state = ${ASK.sent} AND "claimDeadline" <= now()`);
   for (const row of lapsed.rows) {
     const kind = registry.asks.get(row.feature);
@@ -1068,30 +1065,6 @@ export async function expireAsks(
   }
   return repositoryTransactionDatabase(db, async (tx) => {
     const q = repositoryQueries(tx);
-    const unsent: string[] = [];
-    for (const kind of registry.asks.values()) {
-      if (!kind.unsent) continue;
-      const claims = lapsed.rows.flatMap((row) =>
-        row.feature === kind.feature && row.token
-          ? [{ id: row.id, token: row.token }]
-          : [],
-      );
-      if (claims.length) unsent.push(...(await kind.unsent(tx, claims)));
-    }
-    const released = unsent.length
-      ? (
-          await q.execute<{ id: string }>(sql`
-            UPDATE "Ask" a SET state = ${ASK.queued}, "sentAt" = NULL, "claimToken" = NULL,
-              "claimDeadline" = NULL, "availableAt" = now()
-            WHERE a.id = ANY(${uuidArrayParam(unsent)}) AND a.state = ${ASK.sent}
-              AND a."claimDeadline" <= now() AND a."cancelledAt" IS NULL
-              AND NOT EXISTS (SELECT 1 FROM "Answer" WHERE "inputHash" = a."inputHash")
-            RETURNING a.id`)
-        ).rows
-      : [];
-    let woken = 0;
-    for (const row of released) woken += await wakeWaitingPasses(q, row.id);
-    if (woken) await wakeAfterCommit(tx);
     const result = await q.execute<{
       kind: string;
       key: string;
@@ -1122,7 +1095,7 @@ export async function expireAsks(
       ).count
     )
       await wakeAfterCommit(tx);
-    return new Set(result.rows.map((row) => row.id)).size + released.length;
+    return new Set(result.rows.map((row) => row.id)).size;
   });
 }
 

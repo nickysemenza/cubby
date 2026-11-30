@@ -51,9 +51,7 @@ attempts on a content rejection is settled: it is not Stuck, not a member gap
 and not unfinished work, a Run that waited on it counts it failed, and the
 record shows the provider's reason with an action to ask again. A sent Ask
 whose claim lapses is `unknown` with a lapse error that replaces any earlier
-attempt's error, unless its executor proves the claim never reached a
-provider: a cloud image attempt that recorded its start but no provider
-request and no usage returns to `queued` without spending an attempt. An Ask given up while still
+attempt's error. An Ask given up while still
 `queued` with no spent attempt sent nothing: it is not a member gap, and a
 scope that still needs it re-queues it for its next window. Any other given-up
 Ask is a member's decision: the record shows it with an action to ask again,
@@ -208,13 +206,6 @@ Cloud image Passes claim only their linked Ask generation. Ask settlement wakes
 the Pass and creates any retry generation in the same transaction. Pending
 attempts wait for the later of the image job and Ask deadlines. Sent paid
 attempts wait for the lease deadline without being reclaimed by a cloud Pass.
-An attempt records its start when claimed and its provider request just
-before sending, each committed. At lease expiry one with a start record, no
-request record and no usage row is released for another attempt; any other,
-including one claimed before start records existed, becomes `unknown`.
-Settlement waits out a busy household gate; one that still cannot commit
-leaves the attempt to that expiry rule. A provider quota or credit refusal is
-a funding wait, not a failed attempt.
 Rendition arrival and funding reset can advance eligible queued attempts
 before their deadlines. A due dispatch that loses its claim race rechecks in
 one minute. Unknown outcomes recheck hourly for terminal changes without a

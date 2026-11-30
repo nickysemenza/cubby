@@ -350,14 +350,12 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
       );
     return decideCluster(context.db, context.actorContext, party.id, input);
   },
-  reclassifyDrifts: async (context, input) => {
+  reclassifyDrifts: async (context) => {
     if (context.actorContext.runId || !(await context.currentParty()))
       throw createAppError(
         "HOUSEHOLD_MEMBER_REQUIRED",
         "A household member must start Drift re-classification.",
       );
-    return (await import("~/server/kernel/api")).reclassifyDrifts(context.db, {
-      rerunMemberGaps: input.rerunMemberGaps,
-    });
+    return (await import("~/server/kernel/api")).reclassifyDrifts(context.db);
   },
 });

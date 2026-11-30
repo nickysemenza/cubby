@@ -54,51 +54,6 @@ export async function recordImageProcessingEvent(
  FROM "ImageProcessingJob" WHERE (id = ${input.jobId}::uuid OR "askId"=${input.jobId}::uuid) ON CONFLICT DO NOTHING`);
 }
 
-/** One committed event of the attempt the job names now; outside any caller transaction. */
-async function recordAttemptEvent(
-  db: Database,
-  attemptId: string,
-  step: "start" | "request",
-) {
-  await unwrapDb(db)
-    .execute(sql`INSERT INTO "ImageProcessingEvent" ("jobId", "eventKey", event, level, source)
-    SELECT id, ${`${attemptId}:${step}`}, ${`dispatch.${step}`}, ${"info"}, ${"server"}
-    FROM "ImageProcessingJob" WHERE "attemptId" = ${attemptId}::uuid ON CONFLICT DO NOTHING`);
-}
-
-/**
- * Recorded as a cloud attempt is claimed, before anything can send: only an
- * attempt with this record can prove by a missing request that it sent nothing.
- */
-export const recordImageAttemptStart = (db: Database, attemptId: string) =>
-  recordAttemptEvent(db, attemptId, "start");
-
-/** Recorded, and committed, just before a cloud attempt's provider request leaves. */
-export const recordImageProviderRequest = (db: Database, attemptId: string) =>
-  recordAttemptEvent(db, attemptId, "request");
-
-/**
- * Lapsed cloud claims whose attempt provably sent nothing: the job still
- * names the attempt, which recorded its start and no provider request, and
- * has no usage. An attempt without a start record may have sent.
- */
-export async function unsentCloudAttempts(
-  db: Database,
-  claims: readonly { id: string; token: string }[],
-): Promise<Set<string>> {
-  if (!claims.length) return new Set();
-  const { rows } = await unwrapDb(db).execute<{ id: string }>(sql`
-    SELECT c.id::text AS id FROM jsonb_to_recordset(${JSON.stringify(claims)}::jsonb) AS c(id uuid, token uuid)
-    JOIN "ImageProcessingJob" j ON j."attemptId" = c.token
-    WHERE EXISTS (SELECT 1 FROM "ImageProcessingEvent" e
-        WHERE e."jobId" = j.id AND e."eventKey" = c.token::text || ${":start"})
-      AND NOT EXISTS (SELECT 1 FROM "ImageProcessingEvent" e
-        WHERE e."jobId" = j.id AND e."eventKey" = c.token::text || ${":request"})
-      AND NOT EXISTS (SELECT 1 FROM "AiUsage" u
-        WHERE u."jobKind" = ${"image_processing_attempt"} AND u."jobId" = c.token::text)`);
-  return new Set(rows.map((row) => row.id));
-}
-
 type ImageEventPruneCursor = { occurredAt: string; id: string };
 
 /** Walk the partial index and keep the timestamp's full precision in the cursor. */

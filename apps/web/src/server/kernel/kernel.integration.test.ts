@@ -4513,7 +4513,7 @@ describe("evidence-facts kernel", () => {
     ).toBe(2500);
   });
 
-  it("holds a first booking under an empty cutover baseline and files a deferred question on new evidence", async () => {
+  it("holds a first booking under an empty cutover baseline and lifts a historical deferral on new evidence", async () => {
     const emptyBaseline = (key: string) =>
       repositoryQueries(ctx.db)
         .insert(evidenceBinding)
@@ -4552,8 +4552,8 @@ describe("evidence-facts kernel", () => {
     ).toEqual([]);
     expect(await proposed("ORD-FIRST")).toBe(true);
 
-    // Its historical question stays deferred on the evidence it saw. New
-    // evidence that changes no record files the question and holds nothing.
+    // Its historical question stays deferred on the evidence it saw, and new
+    // evidence takes the ordinary path: a held proposal, not a silent defer.
     await emptyBaseline("ORD-LEGACY");
     const { kernel: legacy } = kernelWith({
       removeAll: () => true,
@@ -4565,8 +4565,8 @@ describe("evidence-facts kernel", () => {
     expect(await filed()).toBe(0);
     await legacy.append(ctx.db, [receipt("ORD-LEGACY", "Synthetic Grocer Co")]);
     await settle(legacy);
-    expect(await proposed("ORD-LEGACY")).toBe(false);
-    expect(await filed()).toBe(1);
+    expect(await proposed("ORD-LEGACY")).toBe(true);
+    expect(await filed()).toBe(0);
   });
 
   it("reruns a scope that already owns its attachment without inserting ownership again", async () => {
@@ -5136,151 +5136,11 @@ describe("evidence-facts kernel", () => {
     expect(remaining.size).toBe(5);
   });
 
-  it("holds an attachment a run would add even when the baseline-hidden proposal asks only", async () => {
-    const seller = await insertWithShortcode(ctx.db, "vendor", {
-      name: "Synthetic attached seller",
-    });
-    const scope = { kind: "fixture.attachOnAccepted", key: seller.id };
-    const owned = writes(vendor, [], { entity: "vendor" });
-    const question = defineAsk({
-      feature: "fixture.attachQuestion",
-      producer: "model",
-      promptVersion: "1",
-      input: z.object({ id: z.string() }),
-      output: z.object({ value: z.string() }),
-    });
-    const accepted = `accepted:${scope.key}`;
-    const kernel = createKernel([
-      defineModule({
-        name: "attachOnAccepted",
-        asks: [question],
-        reconcilers: [
-          defineReconciler<boolean>({
-            scope: scope.kind,
-            lane: "catalog",
-            version: 1,
-            reads: [source.bindings],
-            writes: [owned],
-            asks: [question],
-            async load(reads, keys) {
-              return new Map(
-                await Promise.all(
-                  keys.map(
-                    async (key) =>
-                      [
-                        key,
-                        (await reads.for(key).bindings({ events: [accepted] }))
-                          .length > 0,
-                      ] as const,
-                  ),
-                ),
-              );
-            },
-            reconcile(sees, c) {
-              // Only the accepted binding leads it to take the seller over.
-              if (sees) c.attach(owned, "seller", seller.id);
-              c.answer(question, { id: scope.key });
-              return c.done();
-            },
-          }),
-        ],
-      }),
-    ]);
-    await repositoryQueries(ctx.db).insert(evidenceBinding).values({
-      factKind: "manualEntry",
-      factId: crypto.randomUUID(),
-      eventKey: accepted,
-      basis: "baseline",
-      scopeKind: scope.kind,
-      scopeKey: scope.key,
-    });
-    await kernel.reconcileNow(ctx.db, [scope]);
-    const q = repositoryQueries(ctx.db);
-    expect(
-      (
-        await q.execute<{ id: string }>(
-          sql`SELECT "entityId" AS id FROM "RecordKey" WHERE "scopeKind" = ${scope.kind}`,
-        )
-      ).rows,
-    ).toEqual([]);
-    expect(
-      (
-        await q.execute<{ found: number }>(
-          sql`SELECT 1 AS found FROM "Drift" WHERE "scopeKind" = ${scope.kind}`,
-        )
-      ).rows,
-    ).toHaveLength(1);
-  });
-
-  it("keeps a deferred question unasked until the scope's inputs change", async () => {
-    const seller = await insertWithShortcode(ctx.db, "vendor", {
-      name: "Synthetic deferred seller",
-    });
-    const scope = { kind: "fixture.deferredQuestion", key: seller.id };
-    const question = defineAsk({
-      feature: "fixture.deferredQuestion",
-      producer: "model",
-      promptVersion: "1",
-      input: z.object({ name: z.string() }),
-      output: z.object({ value: z.string() }),
-    });
-    const module = (version: number) =>
-      defineModule({
-        name: "deferredQuestion",
-        asks: [question],
-        reconcilers: [
-          defineReconciler<string>({
-            scope: scope.kind,
-            lane: "catalog",
-            version,
-            reads: [source.table(vendor, ["name"])],
-            writes: [],
-            asks: [question],
-            async load(reads, keys) {
-              const rows = await Promise.all(
-                keys.map(async (key) =>
-                  (await reads.for(key).rows(vendor, [key])).get(key),
-                ),
-              );
-              return new Map(keys.map((key, i) => [key, rows[i]!.name]));
-            },
-            reconcile(name, c) {
-              // The second rules add a question; they change no record.
-              if (version > 1) c.answer(question, { name });
-              return c.done();
-            },
-          }),
-        ],
-      });
-    await createKernel([module(1)]).reconcileNow(ctx.db, [scope]);
-    const second = createKernel([module(2)]);
-    await settle(second);
-    const asked = async () =>
-      (
-        await repositoryQueries(ctx.db).execute<{ id: string }>(
-          sql`SELECT id FROM "Ask" WHERE feature = 'fixture.deferredQuestion'`,
-        )
-      ).rows.length;
-    expect(await asked()).toBe(0);
-    await second.reconcileNow(ctx.db, [scope]);
-    expect(await asked()).toBe(0);
-    await householdWrite(ctx.db, (tx) =>
-      withKernelApply(null, async () => {
-        await repositoryQueries(tx).execute(
-          sql`UPDATE "Vendor" SET name = 'Synthetic renamed seller' WHERE id = ${seller.id}::uuid`,
-        );
-      }),
-    );
-    await second.reconcileNow(ctx.db, [scope]);
-    expect(await asked()).toBe(1);
-  });
-
   it("prices a Drift proposal's asks from answer history and marks a missing history unknown", async () => {
     const seller = await insertWithShortcode(ctx.db, "vendor", {
       name: "Synthetic priced input",
     });
     const scope = { kind: "fixture.pricedDrift", key: seller.id };
-    const owned = writes(vendor, [], { entity: "vendor" });
     const ask = (feature: string) =>
       defineAsk({
         feature,
@@ -5302,7 +5162,7 @@ describe("evidence-facts kernel", () => {
             lane: "catalog",
             version,
             reads: [source.table(vendor, ["name"])],
-            writes: [owned],
+            writes: [],
             asks,
             async load(reads, keys) {
               await Promise.all(
@@ -5311,9 +5171,6 @@ describe("evidence-facts kernel", () => {
               return new Map(keys.map((key) => [key, null]));
             },
             reconcile(_input, c) {
-              // Rules 2 and 3 also take ownership of the seller, which holds.
-              if (version === 2 || version === 3)
-                c.attach(owned, "seller", seller.id);
               // Later rules need two answers that were never collected.
               if (version > 1)
                 for (const kind of asks)
@@ -5403,25 +5260,8 @@ describe("evidence-facts kernel", () => {
     );
     expect(pending.rows).toHaveLength(0);
 
-    // Asks alone hold nothing: the scope advances and files them only when
-    // its inputs next change.
     await settle(createKernel([module(4)]));
-    expect(await proposal()).toBeUndefined();
-    expect(
-      (
-        await repositoryQueries(ctx.db).execute<{ version: number }>(
-          sql`SELECT version FROM "ScopeState" WHERE "scopeKind" = ${scope.kind} AND "scopeKey" = ${scope.key}`,
-        )
-      ).rows,
-    ).toEqual([{ version: 4 }]);
-    expect(
-      (
-        await repositoryQueries(ctx.db).execute<{ id: string }>(
-          sql`SELECT id FROM "Ask" WHERE feature IN ('fixture.pricedA', 'fixture.pricedB')`,
-        )
-      ).rows,
-    ).toEqual([]);
-    expect(await readDirty()).toEqual([]);
+    expect(await proposal()).toMatchObject({ askCount: 2 });
 
     // A legacy scope's empty baseline records an unchanged absence of output.
     const marker = `baseline:empty:${scope.kind}:${scope.key}`;

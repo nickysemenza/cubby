@@ -186,10 +186,7 @@ export type Kernel = {
     proposalHash: string,
   ): Promise<Record<ApprovalOutcome, number>>;
   /** Start re-classifying every stored Drift proposal in routine windows. */
-  reclassifyDrifts(
-    db: Database,
-    options?: { rerunMemberGaps?: boolean },
-  ): Promise<{ proposals: number }>;
+  reclassifyDrifts(db: Database): Promise<{ proposals: number }>;
   /** Apply one offered gap action: a Drift approval, or the Decision it names. */
   applyGapAction(
     db: Database,
@@ -460,7 +457,7 @@ export function createKernel(modules: readonly DomainModule[]): Kernel {
       approveDrift(db, bound, actor, scope, proposalHash),
     approveDriftClass: (db, actor, kind, proposalHash) =>
       approveDriftClass(db, bound, actor, kind, proposalHash),
-    reclassifyDrifts: (db, options) => reclassifyDrifts(db, bound, options),
+    reclassifyDrifts: (db) => reclassifyDrifts(db, bound),
     applyGapAction: (db, actor, action, writers) =>
       applyGapAction(db, bound, actor, action, writers),
     recordPrecedent: (db, actor, clusterKey, template) =>
