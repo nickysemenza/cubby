@@ -209,6 +209,8 @@ and retain their behavior checks; passing the helper's own tests proves only tha
 - Purchase-agent proxy: `server/domains/purchase-import/service/agent-proxy.ts` forwards the
   caller's abort signal to its Durable Object request. Internal disconnects still
   propagate as failures; cancellation does not replace the Run's abort command.
+  It and the transcript reader refuse a Run outside the Run delegation rule
+  (`delegatedRunHolds`) before any Run control or dispatch.
 - Calendar days: `householdLocalDate`, `householdDateTime`, `householdDaysAgo`/
   `householdDaysFromNow`, `shiftPlainDate`, `plainDateDaysBetween`
   (`lib/household-date.ts`); `householdDaySql`, `householdDaySqlText`, and

@@ -9,6 +9,7 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import { setCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
 import { run as runTable } from "~/server/db/schema";
+import { proxyPurchaseAgentRequest } from "~/server/domains/purchase-import/service/agent-proxy";
 import { requireActor } from "~/server/http/request-context";
 import { createMcpServer } from "~/server/mcp/server";
 import { callMcpTool } from "~/server/testing/mcp-test-utils";
@@ -177,6 +178,25 @@ describe("member Run transcript through MCP", () => {
       nextCursor: null,
     });
     expect((await read(foreign.shortcode)).isError).toBe(true);
+    // The Run page's HTTP proxy holds the same fence for snapshot, stream,
+    // prompt and abort requests.
+    const memberParty = await mcpContext.currentParty();
+    if (!memberParty) throw new Error("Synthetic member party is missing");
+    for (const [method, suffix] of [
+      ["GET", ""],
+      ["GET", "stream"],
+      ["POST", ""],
+      ["POST", "abort"],
+    ] as const) {
+      const response = await proxyPurchaseAgentRequest({
+        request: new Request("https://example.invalid/agent", { method }),
+        publicId: foreign.shortcode,
+        suffix,
+        context: mcpContext,
+        party: memberParty,
+      });
+      expect(response.status).toBe(403);
+    }
     const photo = await read(foreignPhoto.shortcode);
     expect(photo.isError).not.toBe(true);
     expect(photo.structuredContent).toMatchObject({

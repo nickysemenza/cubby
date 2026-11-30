@@ -11,27 +11,19 @@ async function handler(input: {
   const context = requireActor(
     await createRequestContext({ headers: input.request.headers }),
   );
-  // Loaded on request: run-control reaches the AI SDK stack.
-  const { controlRun } = await import("~/server/domains/run/repo/run-control");
   const party = await context.currentParty();
   if (!party)
     return Response.json(
       { error: "Member identity is required" },
       { status: 403 },
     );
-  const suffix = input.params._splat ?? "";
-  if (input.request.method === "POST" && suffix === "abort")
-    await controlRun(context.db, context.actorContext, {
-      runPublicId: input.params.publicId,
-      action: "cancel",
-    });
   // Loaded on request: the proxy reaches run-control and the AI SDK stack.
   const { proxyPurchaseAgentRequest } =
     await import("~/server/domains/purchase-import/service/agent-proxy");
   return await proxyPurchaseAgentRequest({
     request: input.request,
     publicId: input.params.publicId,
-    suffix,
+    suffix: input.params._splat ?? "",
     context,
     party,
   });
