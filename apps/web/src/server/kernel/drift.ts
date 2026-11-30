@@ -42,7 +42,7 @@ import {
 import { markDirty, readGatedKeyRevs } from "./dirty";
 import { householdWrite } from "./gate";
 import { heldBaselineGap } from "./held-gap";
-import { driftSubject, hashCanonical } from "./keys";
+import { driftSubject, hashCanonical, scopeId } from "./keys";
 import type { KernelRegistry } from "./registry";
 import {
   scopeDependencyChanges,
@@ -107,6 +107,28 @@ const stale = (reconciler: Reconciler, differs: SQL = sql`<>`) => sql`
     WHERE p."scopeKind" = s."scopeKind" AND p."scopeKey" = s."scopeKey"
       AND p.rules = ${reconciler.rules})`;
 
+const historicalScope = (entry: Computed) =>
+  !entry.owned.length &&
+  entry.storedBindings.length === 1 &&
+  entry.storedBindings[0]?.basis === "baseline" &&
+  entry.storedBindings[0]?.fact.kind === "manualEntry" &&
+  entry.storedBindings[0]?.eventKey ===
+    `baseline:empty:${entry.scope.kind}:${entry.scope.key}` &&
+  entry.missing.some((missing) => missing.historical);
+
+/** An empty legacy baseline can keep its evidence without opening fresh work. */
+export async function historicalDeferrals(q: Q, computed: readonly Computed[]) {
+  const candidates = computed.filter(historicalScope).map(({ scope }) => scope);
+  if (!candidates.length) return new Set<string>();
+  const owed = await q.execute<{ kind: string; key: string }>(sql`
+    SELECT DISTINCT s."scopeKind" AS kind, s."scopeKey" AS key
+    FROM "AskScope" s JOIN jsonb_to_recordset(${JSON.stringify(candidates)}::jsonb)
+      AS h(kind text, key text) ON s."scopeKind" = h.kind AND s."scopeKey" = h.key`);
+  const deferred = new Set(candidates.map(scopeId));
+  for (const scope of owed.rows) deferred.delete(scopeId(scope));
+  return deferred;
+}
+
 /**
  * Fence one page's input revisions, then publish it: clean scopes advance with
  * their dependencies and stale proposals cleared; a scope whose only change is
@@ -121,26 +143,7 @@ async function proposeOrAdvance(
   computed: readonly Computed[],
 ): Promise<void> {
   const q = repositoryQueries(tx);
-  const historicalScope = (entry: Computed) =>
-    !entry.owned.length &&
-    entry.storedBindings.length === 1 &&
-    entry.storedBindings[0]?.basis === "baseline" &&
-    entry.storedBindings[0]?.fact.kind === "manualEntry" &&
-    entry.storedBindings[0]?.eventKey ===
-      `baseline:empty:${entry.scope.kind}:${entry.scope.key}` &&
-    entry.missing.some((missing) => missing.historical);
-  const historicalScopes = computed
-    .filter(historicalScope)
-    .map(({ scope }) => scope);
-  const owed = historicalScopes.length
-    ? await q.execute<{ kind: string; key: string }>(sql`
-      SELECT DISTINCT s."scopeKind" AS kind, s."scopeKey" AS key
-      FROM "AskScope" s JOIN jsonb_to_recordset(${JSON.stringify(historicalScopes)}::jsonb)
-        AS h(kind text, key text) ON s."scopeKind" = h.kind AND s."scopeKey" = h.key`)
-    : null;
-  const withOwedWork = new Set(
-    owed?.rows.map(({ kind, key }) => `${kind}:${key}`),
-  );
+  const historical = await historicalDeferrals(q, computed);
   const plans = computed.flatMap((entry) => {
     if (entry.error !== null || !entry.desired) return [];
     const diff = difference(entry, { releaseBaseline: true });
@@ -152,15 +155,13 @@ async function proposeOrAdvance(
       !entry.desired.changeFollowups.length;
     // A rules sweep can leave accepted values in place without re-asking for
     // enrichment. Blank fills still run through their reconciler.
-    const historical =
-      historicalScope(entry) &&
-      !withOwedWork.has(`${entry.scope.kind}:${entry.scope.key}`);
+    const deferHistorical = historical.has(scopeId(entry.scope));
     const deferred = new Set(
       entry.missing
         .filter(
           (missing) =>
             (missing.optional && !missing.fill) ||
-            (historical && missing.historical),
+            (deferHistorical && missing.historical),
         )
         .map((missing) => missing.inputHash),
     );

@@ -80,7 +80,7 @@ import type {
 } from "./define";
 import { difference, isEmptyDifference, type Difference } from "./diff";
 import { markDirty, readGatedKeyRevs } from "./dirty";
-import { recordDrifts } from "./drift";
+import { historicalDeferrals, recordDrifts } from "./drift";
 import {
   enterWriteTransaction,
   HouseholdWriteBusyError,
@@ -103,6 +103,7 @@ import {
   bindingFactKey,
   ownerKey,
   recordOwnerKeys,
+  scopeId,
   scopeOwnerKey,
   recordSubject,
   rowKey,
@@ -562,7 +563,6 @@ const emptyDifference = (): Difference => ({
   bindingsRemove: [],
   merges: [],
 });
-const scopeId = (scope: ScopeRef) => `${scope.kind}\u0000${scope.key}`;
 
 /** Output membership keys are known from the plan, before any dirty claim is locked. */
 function plannedKeys(
@@ -983,6 +983,12 @@ async function applyBatch(
       )),
     ];
   }
+  const historical = options.releaseBaseline
+    ? new Set<string>()
+    : await historicalDeferrals(
+        q,
+        fenced.active.map(({ computed }) => computed),
+      );
   for (const item of fenced.active) {
     if (isConflict(item.computed.error)) {
       await releaseClaims(q, [item.claim], "conflict");
@@ -1002,6 +1008,31 @@ async function applyBatch(
       continue;
     }
     const proposed = difference(item.computed, options);
+    const desired = item.computed.desired;
+    if (
+      desired &&
+      historical.has(scopeId(item.computed.scope)) &&
+      item.computed.missing.every((missing) => missing.historical) &&
+      isEmptyDifference(proposed) &&
+      !desired.disagreements.length &&
+      !desired.attachments?.length &&
+      !desired.emits.length &&
+      !desired.changeFollowups.length
+    ) {
+      const deferred = new Set(
+        item.computed.missing.map(({ inputHash }) => inputHash),
+      );
+      plans.push({
+        ...item,
+        computed: { ...item.computed, missing: [] },
+        diff: proposed,
+        heldBaseline: false,
+        gaps: desired.gaps.filter(
+          (gap) => gap.inputHash === null || !deferred.has(gap.inputHash),
+        ),
+      });
+      continue;
+    }
     const heldBaseline = holdsBaseline(item.computed, proposed, options);
     const diff = heldBaseline
       ? decisionUpdates(item.computed, proposed)

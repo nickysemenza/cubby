@@ -852,8 +852,9 @@ scope has no consequential change. The sweep keeps accepted values and
 bindings and retains dependencies so new evidence can trigger reconciliation.
 An empty cutover baseline can also advance when the reconciler marks missing
 inference as historical, the scope owns no records and owes no linked Ask,
-and the proposed effect is unchanged. Explicit acceptance follows the ordinary
-reconciliation path. An accepted posting date supported by a posted statement
+and the proposed effect is unchanged. Reconciliation applies the same rule
+while those conditions hold. Explicit acceptance and independently owed work
+follow the ordinary reconciliation path. An accepted posting date supported by a posted statement
 does not establish a separate transaction date.
 With no record difference and only missing answers that fill a value no
 accepted record holds (asks the reconciler marks `fill`, such as a blank

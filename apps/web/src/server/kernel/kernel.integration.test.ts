@@ -4179,7 +4179,11 @@ describe("evidence-facts kernel", () => {
       scopeKind: scope.kind,
       scopeKey: scope.key,
     });
-    await settle(createKernel([module(5)]));
+    const fifth = createKernel([module(5)]);
+    await settle(fifth);
+    expect(await proposal()).toBeUndefined();
+    const [replayed] = await fifth.reconcileNow(ctx.db, [scope]);
+    expect(replayed?.gaps).toEqual([]);
     expect(await proposal()).toBeUndefined();
     expect(await readDirty()).toEqual([]);
     expect(

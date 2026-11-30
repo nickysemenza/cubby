@@ -15,6 +15,9 @@ import { sha256Text } from "~/server/lib/sha256-text";
 
 import type { FactRef, Json, Key, ScopeRef } from "./define";
 
+/** An in-memory identity for a scope within a batch. */
+export const scopeId = (scope: ScopeRef) => `${scope.kind}\u0000${scope.key}`;
+
 /** A row of a declared table, read by id. */
 export const rowKey = (table: string, id: string): Key => `row:${table}:${id}`;
 /** Membership and values of a declared table, including empty predicate reads. */
