@@ -78,7 +78,12 @@ import type {
   Reconciler,
   ScopeRef,
 } from "./define";
-import { difference, isEmptyDifference, type Difference } from "./diff";
+import {
+  addedOwnership,
+  difference,
+  isEmptyDifference,
+  type Difference,
+} from "./diff";
 import { markDirty, readGatedKeyRevs } from "./dirty";
 import { historicalDeferrals, recordDrifts } from "./drift";
 import {
@@ -1075,28 +1080,7 @@ async function applyBatch(
     combined.merges.push(...plan.diff.merges);
   }
   const recordKeys = plans.flatMap((plan) =>
-    [
-      ...plan.diff.inserts
-        .filter((entry) => !entry.target.projection)
-        .map((entry) => ({ ...entry, minted: true })),
-      ...(plan.computed.desired!.attachments ?? []).map((entry) => ({
-        ...entry,
-        minted: false,
-      })),
-    ].map((entry) => ({
-      scopeKind: plan.computed.scope.kind,
-      scopeKey: plan.computed.scope.key,
-      entity: recordEntity(entry.target),
-      naturalKey: entry.naturalKey,
-      entityId: entry.id,
-      minted:
-        entry.minted &&
-        !plan.computed.desired!.records.find(
-          (record) =>
-            record.target.name === entry.target.name &&
-            record.naturalKey === entry.naturalKey,
-        )?.authored,
-    })),
+    addedOwnership(plan.computed, plan.diff),
   );
   const uniqueInserts = new Map<string, Difference["inserts"][number]>();
   for (const entry of combined.inserts) {

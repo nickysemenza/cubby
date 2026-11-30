@@ -281,6 +281,34 @@ export const isEmptyDifference = (diff: Difference) =>
   !diff.bindingsRemove.length &&
   !diff.merges.length;
 
+/** The ownership rows a publication adds for its new and attached records. */
+export function addedOwnership(computed: Computed, diff: Difference) {
+  const desired = computed.desired!;
+  return [
+    ...diff.inserts
+      .filter((entry) => !entry.target.projection)
+      .map((entry) => ({
+        ...entry,
+        minted: !desired.records.find(
+          (record) =>
+            record.target.name === entry.target.name &&
+            record.naturalKey === entry.naturalKey,
+        )?.authored,
+      })),
+    ...(desired.attachments ?? []).map((entry) => ({
+      ...entry,
+      minted: false,
+    })),
+  ].map((entry) => ({
+    scopeKind: computed.scope.kind,
+    scopeKey: computed.scope.key,
+    entity: entry.target.entity ?? entry.target.name,
+    naturalKey: entry.naturalKey,
+    entityId: entry.id,
+    minted: entry.minted,
+  }));
+}
+
 /** The exact difference as stored on a Drift proposal; inserts carry no minted ids. */
 export function describeDifference(diff: Difference): Json {
   return JSON.parse(

@@ -34,6 +34,7 @@ import {
   type ScopeRef,
 } from "./define";
 import {
+  addedOwnership,
   describeDifference,
   difference,
   isEmptyDifference,
@@ -267,11 +268,14 @@ async function proposalOf(computed: Computed, diff: Difference) {
   const proposal = {
     difference: Object.assign({}, describeDifference(diff), {
       disagreements: computed.desired?.disagreements ?? [],
-      attachments: (computed.desired?.attachments ?? []).map((entry) => ({
-        table: entry.target.name,
-        naturalKey: entry.naturalKey,
-        id: entry.id,
-      })),
+      ownership: {
+        add: addedOwnership(computed, diff),
+        remove: diff.removals.map((entry) => ({
+          scope: computed.scope,
+          entity: entry.target.entity ?? entry.target.name,
+          id: entry.id,
+        })),
+      },
       emits: computed.desired?.emits ?? [],
       followups: computed.desired?.changeFollowups ?? [],
       asks,
