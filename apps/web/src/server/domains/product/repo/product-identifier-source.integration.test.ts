@@ -5,11 +5,16 @@ import { describe, expect, it } from "vitest";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import { entityExternalId, externalSource } from "~/server/db/schema";
+import { updateProduct } from "~/server/domains/product/repo/crud";
+import { findProductExternalIdCollisions } from "~/server/domains/product/repo/external-id-collisions";
 import {
   lookupProductIdentifierSources,
   resolveProductIdentifierSource,
 } from "~/server/domains/product/repo/product-identifier-source";
-import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
+import {
+  findOrCreateVendor,
+  readVendor,
+} from "~/server/domains/vendor/repo/vendor";
 import { findProductIdentifiersOutsideIssuer } from "~/server/generic/problems/repo/detectors-product";
 
 // Registry ownership is a DB boundary: name-only registrations cannot authorize
@@ -264,6 +269,39 @@ describe("Product identifier issuer registry", () => {
         kinds: ["internet_number", "retailer_sku"],
       },
     ]);
+    // Agents read the issuer before writing and are refused elsewhere.
+    expect(await readVendor(ctx.db, issuer.shortcode)).toMatchObject({
+      identifierIssuer: "example-catalog",
+    });
+    const collisions = await findProductExternalIdCollisions(ctx.db, {
+      identifiers: ["example-orders", "example-catalog", "example-unowned"].map(
+        (source) => ({ source, kind: "retailer_sku", externalId: "111222" }),
+      ),
+    });
+    expect(collisions.results.map((result) => result.issuer)).toEqual([
+      "example-catalog",
+      "example-catalog",
+      null,
+    ]);
+    await expect(
+      updateProduct(
+        ctx.db,
+        owner.id,
+        {
+          externalIds: [
+            {
+              source: "example-orders",
+              kind: "retailer_sku",
+              externalId: "111222",
+              url: null,
+            },
+          ],
+        },
+        ctx.actor,
+      ),
+    ).rejects.toThrow(
+      `Source example-orders belongs to ${issuer.shortcode}, whose Product identifiers are written under its issuer source example-catalog.`,
+    );
   });
   it("refuses a new issuer beside owned sources that already hold Product identifiers", async () => {
     const issuer = await insertWithShortcode(ctx.db, "vendor", {

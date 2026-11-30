@@ -80,7 +80,10 @@ import {
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { reapUnreferencedImages } from "~/server/domains/image/repo/image";
 import { displayableImageSql } from "~/server/domains/image/repo/image-displayability";
-import { repointVendorIdentifierSources } from "~/server/domains/product/repo/product-identifier-source";
+import {
+  repointVendorIdentifierSources,
+  vendorIssuerSources,
+} from "~/server/domains/product/repo/product-identifier-source";
 import { readCompletedControlledSearches } from "~/server/domains/purchase-import/repo/controlled-mail-import";
 import { loadGmailCursor } from "~/server/domains/purchase-import/repo/gmail/persistence";
 import { listMemberMailboxes } from "~/server/domains/purchase-import/repo/gmail/targets";
@@ -377,6 +380,19 @@ export const vendorScaffold = listScaffold("vendor", vendor, {
         .fields(rawVendorOut.pick({ mailSearch: true }), (row, states) => ({
           mailSearch: states[row.id] ?? null,
         })),
+      bind
+        .ids(({ db, ids }) =>
+          vendorIssuerSources(
+            db,
+            ids.map((id) => parseEntityId("vendor", id)),
+          ),
+        )
+        .fields(
+          rawVendorOut.pick({ identifierIssuer: true }),
+          (row, issuers) => ({
+            identifierIssuer: issuers.get(row.id) ?? null,
+          }),
+        ),
       bind
         .ids(({ db, ids }) =>
           vendorStatementLabels(

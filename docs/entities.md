@@ -3260,7 +3260,10 @@ Two generic tables carry pure pairings and identifiers (ADR 0007):
   Ownership comes from explicit registration or a member action; `ensureExternalSources` registers
   slugs unowned, since a slug's spelling never names a Vendor. Merging two Vendors that each have an
   issuer is refused until one is reconciled, and Problems lists Product identifiers held under a
-  Vendor's non-issuer source.
+  Vendor's non-issuer source. Vendor reads expose `identifierIssuer` and Product identifier
+  collision results carry the owning Vendor's `issuer`. A new or moved Product identifier under a
+  Vendor-owned source other than its issuer is refused with a reason naming the issuer; rows already
+  stored there stay editable in place.
 
 Research belongs in ordinary editable `notes`: preserve links or shortcodes, relevant excerpts,
 field/variant context and observation dates as prose. Notes have no field-support or current/stale
