@@ -42,8 +42,18 @@ struct ReportChoiceView: View {
                         StatusChip(text: badge, tone: .neutral)
                     }
                     Spacer(minLength: FieldGuideTokens.Space.xs)
-                    Button(suggestion.label) {
+                    Button {
                         answers.pick(choice, optionID: suggestion.optionID, id: suggestion.recordID)
+                    } label: {
+                        HStack(alignment: .firstTextBaseline, spacing: FieldGuideTokens.Space.xs) {
+                            // Taking a suggestion links the existing record it names.
+                            Image(systemName: ActionOutcome.link.symbol)
+                                .imageScale(.small)
+                                .foregroundStyle(ActionOutcome.link.ink)
+                                .accessibilityHidden(true)
+                            Text(suggestion.label)
+                                .multilineTextAlignment(.leading)
+                        }
                     }
                     .buttonStyle(.bordered)
                     .disabled(disabled)
@@ -62,12 +72,19 @@ struct ReportChoiceView: View {
                 Button {
                     picking = true
                 } label: {
-                    LabeledContent(pick.label) {
+                    LabeledContent {
                         if let id = answers.answer(for: choice.id)?.pickID {
                             StoredRecordSelection(id: id, entity: entity)
                                 .foregroundStyle(FieldGuideTokens.graphite)
                         } else {
                             Text("None").foregroundStyle(.secondary)
+                        }
+                    } label: {
+                        Label {
+                            Text(pick.label)
+                        } icon: {
+                            Image(systemName: ActionOutcome.link.symbol)
+                                .foregroundStyle(ActionOutcome.link.ink)
                         }
                     }
                     .frame(minHeight: FieldGuideTokens.touchTarget)

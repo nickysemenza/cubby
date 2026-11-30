@@ -1,23 +1,31 @@
 import CubbyKit
 import SwiftUI
 
-/// The pinned header of one grouped-list section: its label, its count over the whole filtered
-/// set, and the server's totals for summed rail columns at the rail's own widths, so totals align
-/// with the values beneath them. When the grouped field declares a filter, tapping the header
-/// offers "Filter to this" (keep only this section) and "Hide" (keep the grouping, drop this
-/// section).
+/// The pinned header of one grouped-list section: a disclosure button with its label and its
+/// count over the whole filtered set, and the server's totals for summed rail columns at the
+/// rail's own widths, so totals align with the values beneath them. When the grouped field
+/// declares a filter, the ••• menu offers "Filter to this" (keep only this section) and "Hide"
+/// (keep the grouping, drop this section).
 struct EntityListSectionHeader: View {
-    /// Each action is present only when the Group by choice's filter can express it.
+    /// Each action is present only when the list can express it.
     struct Actions {
         var filter: (() -> Void)?
         var hide: (() -> Void)?
+        /// Collapses or expands the section; nil draws a header that cannot collapse.
+        var toggle: (() -> Void)?
+        var collapsed: Bool
 
-        init(filter: (() -> Void)? = nil, hide: (() -> Void)? = nil) {
+        init(
+            filter: (() -> Void)? = nil, hide: (() -> Void)? = nil, toggle: (() -> Void)? = nil,
+            collapsed: Bool = false
+        ) {
             self.filter = filter
             self.hide = hide
+            self.toggle = toggle
+            self.collapsed = collapsed
         }
 
-        var isEmpty: Bool { filter == nil && hide == nil }
+        var hasMenu: Bool { filter != nil || hide != nil }
     }
 
     let section: EntityListSection
@@ -25,47 +33,30 @@ struct EntityListSectionHeader: View {
     var actions = Actions()
     /// One cell per rail column; a column without a server total keeps its width blank.
     var totals: [RecordRailCell] = []
-    var body: some View {
-        Group {
-            if actions.isEmpty {
-                label(actionable: false)
-            } else {
-                Menu {
-                    if let filter = actions.filter {
-                        Button("Filter to this", systemImage: "line.3.horizontal.decrease", action: filter)
-                            .accessibilityIdentifier("browse.\(entity.rawValue).section.\(section.id).filter")
-                    }
-                    if let hide = actions.hide {
-                        Button("Hide", systemImage: "eye.slash", action: hide)
-                            .accessibilityIdentifier("browse.\(entity.rawValue).section.\(section.id).hide")
-                    }
-                } label: {
-                    label(actionable: true)
-                }
-                .menuStyle(.button)
-                .buttonStyle(.plain)
-                .menuIndicator(.hidden)
-                .accessibilityHint("Filters to or hides this \(section.label)")
-            }
-        }
-        .accessibilityIdentifier("browse.\(entity.rawValue).section.\(section.id)")
-    }
+    /// Wide enough for either chevron, so labels stay aligned as sections toggle.
+    @ScaledMetric(relativeTo: .caption) private var chevronWidth: CGFloat = 12
 
-    private func label(actionable: Bool) -> some View {
+    private var identifier: String { "browse.\(entity.rawValue).section.\(section.id)" }
+
+    var body: some View {
         HStack(spacing: FieldGuideTokens.Space.sm) {
-            Text(section.label)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.primary)
-            Text(ValueFormat.count(section.count))
-                .font(.caption)
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-            if actionable {
-                Image(systemName: "ellipsis")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
+            if let toggle = actions.toggle {
+                Button(action: toggle) {
+                    title.frame(minHeight: minHeight).contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityValue(actions.collapsed ? "Collapsed" : "Expanded")
+                .accessibilityHint(actions.collapsed ? "Expands the section" : "Collapses the section")
+                .accessibilityIdentifier(identifier)
+            } else {
+                title
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier(identifier)
             }
+            if actions.hasMenu { menu }
             Spacer(minLength: 0)
             RecordRailTotals(cells: totals)
         }
@@ -74,16 +65,62 @@ struct EntityListSectionHeader: View {
         .foregroundStyle(Color.primary)
         .padding(.horizontal, FieldGuideTokens.Space.md)
         .padding(.vertical, FieldGuideTokens.Space.xs)
-        // A compact 28-point header; one with actions keeps the 44-point phone target.
-        .frame(maxWidth: .infinity, minHeight: minHeight(actionable: actionable), alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: minHeight, alignment: .leading)
         .background(.bar)
+        // The rest of the band toggles too; its buttons keep their own taps.
         .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
+        .onTapGesture { actions.toggle?() }
     }
 
-    private func minHeight(actionable: Bool) -> CGFloat {
+    private var title: some View {
+        HStack(spacing: FieldGuideTokens.Space.sm) {
+            if actions.toggle != nil {
+                Image(systemName: actions.collapsed ? "chevron.right" : "chevron.down")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.secondary)
+                    .frame(width: chevronWidth)
+                    .accessibilityHidden(true)
+            }
+            Text(section.label)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color.primary)
+            Text(ValueFormat.count(section.count))
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(Color.secondary)
+        }
+    }
+
+    private var menu: some View {
+        Menu {
+            if let filter = actions.filter {
+                Button("Filter to this", systemImage: "line.3.horizontal.decrease", action: filter)
+                    .accessibilityIdentifier("\(identifier).filter")
+            }
+            if let hide = actions.hide {
+                Button("Hide", systemImage: "eye.slash", action: hide)
+                    .accessibilityIdentifier("\(identifier).hide")
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.caption)
+                .foregroundStyle(Color.secondary)
+                .frame(minWidth: minHeight, minHeight: minHeight)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.borderless)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel("Actions for \(section.label)")
+        .accessibilityHint("Filters to or hides this section")
+        .accessibilityIdentifier("\(identifier).actions")
+    }
+
+    /// A compact 28-point header; one with controls keeps the 44-point phone target.
+    private var minHeight: CGFloat {
         #if os(iOS)
-            actionable ? FieldGuideTokens.touchTarget : 28
+            actions.toggle != nil || actions.hasMenu ? FieldGuideTokens.touchTarget : 28
         #else
             28
         #endif
@@ -154,14 +191,17 @@ struct EntityListSummary: View {
     VStack(spacing: 0) {
         EntityListSectionHeader(
             section: EntityListSection(id: "PCT-OUTER", label: "Outerwear", count: 4, rows: []),
-            entity: .inventory, actions: .init(filter: {}, hide: {}),
+            entity: .inventory, actions: .init(filter: {}, hide: {}, toggle: {}),
             totals: [
                 RecordRailCell(id: "qty", label: "Qty", value: nil, sub: nil, width: 44),
                 RecordRailCell(id: "value", label: "Value", value: "$163.00", sub: nil, width: 72),
             ])
         EntityListSectionHeader(
+            section: EntityListSection(id: "PCT-KITCHEN", label: "Kitchen", count: 12, rows: []),
+            entity: .inventory, actions: .init(filter: {}, hide: {}, toggle: {}, collapsed: true))
+        EntityListSectionHeader(
             section: EntityListSection(
                 id: EntityListSection.noValueKey, label: "No placement", count: 2, rows: []),
-            entity: .inventory)
+            entity: .inventory, actions: .init(toggle: {}))
     }
 }
