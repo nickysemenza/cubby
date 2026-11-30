@@ -22,7 +22,7 @@ struct EntityShelfView: View {
     var subtitleOverride: ((EntityRow) -> String?)? = nil
     /// The list's Group by sections; each gets a header pinned while its cards scroll.
     var sections: [EntityListSection]? = nil
-    /// A section header's "Filter to this" and "Hide"; none when absent.
+    /// A section header's disclosure, "Filter to this" and "Hide"; none when absent.
     var sectionActions: ((EntityListSection) -> EntityListSectionHeader.Actions)? = nil
 
     @Environment(AppModel.self) private var appModel
@@ -70,12 +70,11 @@ struct EntityShelfView: View {
                 pinnedViews: [.sectionHeaders]
             ) {
                 ForEach(sections) { section in
+                    let actions = sectionActions?(section) ?? .init()
                     Section {
-                        cards(section.rows)
+                        if !actions.collapsed { cards(section.rows) }
                     } header: {
-                        EntityListSectionHeader(
-                            section: section, entity: descriptor.key,
-                            actions: sectionActions?(section) ?? .init())
+                        EntityListSectionHeader(section: section, entity: descriptor.key, actions: actions)
                     }
                 }
             }

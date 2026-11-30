@@ -368,7 +368,9 @@ struct EntityListView: View {
     /// The rows the visible list presents: search results while searching, else the base rows.
     private var visibleListRows: [EntityRow] {
         guard let model else { return [] }
-        return model.isSearching ? (model.searchModel?.rows ?? []) : model.rows
+        if model.isSearching { return model.searchModel?.rows ?? [] }
+        let hidden = model.collapsedRowIDs
+        return hidden.isEmpty ? model.rows : model.rows.filter { !hidden.contains($0.id) }
     }
 
     private var selectedRows: [EntityRow] {
@@ -651,14 +653,15 @@ struct EntityListView: View {
         }
     }
 
-    /// A section header's "Filter to this" and "Hide", each nil when the choice's filter cannot
-    /// express it for that section.
+    /// A section header's disclosure, and "Filter to this" and "Hide", each nil when the
+    /// choice's filter cannot express it for that section.
     private func sectionActions(
         _ model: GenericEntityListModel
     ) -> (EntityListSection) -> EntityListSectionHeader.Actions {
         { section in
-            guard let choice = model.groupChoice else { return .init() }
-            var actions = EntityListSectionHeader.Actions()
+            var actions = EntityListSectionHeader.Actions(
+                toggle: { toggle(section, model) }, collapsed: model.isCollapsed(section))
+            guard let choice = model.groupChoice else { return actions }
             if model.groupDimensions.count == 1
                 && descriptor.filtering(model.filters, to: section, of: choice) != nil
             {
@@ -670,6 +673,16 @@ struct EntityListView: View {
                 actions.hide = { Task { await model.hide(section) } }
             }
             return actions
+        }
+    }
+
+    /// Collapsing drops the rows it hides from the selection, so no bulk action reaches a record
+    /// that is out of sight.
+    private func toggle(_ section: EntityListSection, _ model: GenericEntityListModel) {
+        model.toggle(section: section)
+        let hidden = model.collapsedRowIDs
+        if !selection.selectedIDs.isDisjoint(with: hidden) {
+            selection.selectedIDs.subtract(hidden)
         }
     }
 
@@ -1352,8 +1365,11 @@ struct EntityListView: View {
                         ForEach(sections) { section in
                             Section {
                                 ForEach(
-                                    tableRows(
-                                        model, roots: section.rows, batches: model.rootBatches(in: section))
+                                    model.isCollapsed(section)
+                                        ? []
+                                        : tableRows(
+                                            model, roots: section.rows,
+                                            batches: model.rootBatches(in: section))
                                 ) { TableRow($0) }
                             } header: {
                                 EntityListSectionHeader(
@@ -1425,9 +1441,11 @@ struct EntityListView: View {
                         if let sections {
                             ForEach(sections) { section in
                                 Section {
-                                    regularTableRows(
-                                        model, roots: section.rows, batches: model.rootBatches(in: section),
-                                        fields: fields)
+                                    if !model.isCollapsed(section) {
+                                        regularTableRows(
+                                            model, roots: section.rows,
+                                            batches: model.rootBatches(in: section), fields: fields)
+                                    }
                                 } header: {
                                     EntityListSectionHeader(
                                         section: section, entity: key, actions: actions(section),
@@ -1727,7 +1745,9 @@ struct EntityListView: View {
             let actions = sectionActions(model)
             ForEach(sections) { section in
                 Section {
-                    sectionRows(model, roots: section.rows, batches: model.rootBatches(in: section))
+                    if !model.isCollapsed(section) {
+                        sectionRows(model, roots: section.rows, batches: model.rootBatches(in: section))
+                    }
                 } header: {
                     EntityListSectionHeader(
                         section: section, entity: key, actions: actions(section),
@@ -1977,4 +1997,71 @@ private struct EntityTablePreviewHost: View {
 #Preview("Generic table · accessibility") {
     EntityTablePreviewHost()
         .environment(\.dynamicTypeSize, .accessibility3)
+}
+
+/// A grouped list from synthetic page metadata, with its first section collapsed.
+@MainActor
+private struct CollapsedSectionPreviewHost: View {
+    @State private var appModel: AppModel
+    @State private var model: GenericEntityListModel
+    private let presentation: BrowsePresentation
+
+    init(presentation: BrowsePresentation = .list) {
+        let appModel = PreviewFixtures.signedInModel()
+        let descriptor = EntityCatalog[.product]
+        let rows = EntityScreenFixture.product.listPage.items
+        let split = (rows.count + 1) / 2
+        let groups = [("Kitchen", Array(rows.prefix(split))), ("Garage", Array(rows.dropFirst(split)))]
+        let meta: JSONValue = [
+            "pageIndex": 1, "pageSize": 50, "totalCount": .number(Double(rows.count + 3)),
+            "hasNextPage": false,
+            "groups": .array(
+                groups.map { label, members in
+                    [
+                        "key": .string(label), "path": [.string(label)], "label": .string(label),
+                        "count": .number(Double(members.count + 3)),
+                        "parentCount": .number(Double(rows.count + 6)), "fraction": .null,
+                        "overlapping": false,
+                    ]
+                }),
+            "memberships": .array(
+                groups.flatMap { label, members in
+                    members.map { ["id": .string($0.id), "path": [.string(label)]] }
+                }),
+        ]
+        let decoded = try? JSONDecoder().decode(ListPageMeta.self, from: JSONEncoder().encode(meta))
+        let page = ListPage(
+            items: rows,
+            meta: decoded
+                ?? ListPageMeta(pageIndex: 1, pageSize: 50, totalCount: rows.count, hasNextPage: false))
+        self.presentation = presentation
+        _appModel = State(initialValue: appModel)  // state-init-ok: constant synthetic preview fixture
+        _model = State(  // state-init-ok: constant synthetic preview fixture
+            initialValue: GenericEntityListModel(
+                descriptor: descriptor, client: appModel.client,
+                source: EntityListPageSource(id: "synthetic-collapsed-sections") { _ in page },
+                groupDimensions: descriptor.grouping.first { $0.reason == nil }.map { [.init(key: $0.id)] }
+                    ?? []))
+    }
+
+    var body: some View {
+        NavigationStack {
+            EntityListView(key: .product, model: model, presentation: presentation)
+        }
+        .environment(appModel)
+        .task {
+            await model.loadInitial()
+            if let first = model.sections?.first, !model.isCollapsed(first) {
+                model.toggle(section: first)
+            }
+        }
+    }
+}
+
+#Preview("Grouped list · collapsed section") {
+    CollapsedSectionPreviewHost()
+}
+
+#Preview("Grouped table · collapsed section") {
+    CollapsedSectionPreviewHost(presentation: .table)
 }
