@@ -346,7 +346,11 @@ const scopeEligibleAt = (d: SQL, window: WorkWindow | null): SQL =>
 export const runnerAsk = (a: SQL, features: readonly string[]): SQL =>
   sql`${a}.state = ${ASK.queued} AND NOT ${a}.hosted AND ${a}.executor IS NULL AND ${a}."cancelledAt" IS NULL
     AND ${a}.attempts < ${a}."maxAttempts" AND ${a}.feature = ANY(${textArrayParam(features)})
-    AND EXISTS (SELECT 1 FROM "AskScope" s WHERE s."askId" = ${a}.id AND s."cancelledAt" IS NULL)`;
+    AND ${askHasLiveWaiter(a)}`;
+
+/** A scope or Run still waits on the Ask: one link that is not cancelled. */
+export const askHasLiveWaiter = (a: SQL): SQL =>
+  sql`EXISTS (SELECT 1 FROM "AskScope" s WHERE s."askId" = ${a}.id AND s."cancelledAt" IS NULL)`;
 
 /** Unfinished Passes of these names with attempts left; exhausted ones wait for a member retry. */
 const runnerPass = (p: SQL, names: readonly string[]): SQL =>

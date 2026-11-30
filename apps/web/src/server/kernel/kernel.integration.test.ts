@@ -15,8 +15,10 @@ import type { Database } from "~/server/db/database";
 import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { withHouseholdWrite } from "~/server/db/helpers/core";
+import { withKernelApply } from "~/server/db/kernel-apply-context";
 import {
   answer,
+  ask as askTable,
   manualEntry,
   evidenceBinding,
   drift,
@@ -4190,6 +4192,94 @@ describe("evidence-facts kernel", () => {
       ),
     ).toEqual({ applied: 0, stale: 1, busy: 0, missing: 0 });
     expect(await dirtyCount(ctx.db)).toBe(beforeClass);
+  });
+
+  // A recompute that drops a scope's last link to a queued Ask deletes that
+  // Stranded Ask; a cancelled Run's link or a live claim keeps it.
+  it("deletes an Ask a recompute strands and keeps one a Run link or a claim holds", async () => {
+    const sellers = await Promise.all(
+      ["stranded", "run-linked", "claimed"].map((name) =>
+        insertWithShortcode(ctx.db, "vendor", { name: `Synthetic ${name}` }),
+      ),
+    );
+    const named = defineAsk({
+      feature: "fixture.strandedName",
+      producer: "model",
+      promptVersion: "1",
+      input: z.object({ name: z.string() }),
+      output: z.object({ value: z.string() }),
+      policy: { tier: "fast" },
+    });
+    const kernel = createKernel([
+      defineModule({
+        name: "strandedAsks",
+        asks: [named],
+        reconcilers: [
+          defineReconciler<string>({
+            scope: "fixture.strandedName",
+            lane: "catalog",
+            version: 1,
+            reads: [source.table(vendor, ["name"])],
+            writes: [],
+            asks: [named],
+            async load(reads, keys) {
+              const rows = await Promise.all(
+                keys.map(async (key) =>
+                  (await reads.for(key).rows(vendor, [key])).get(key),
+                ),
+              );
+              return new Map(keys.map((key, i) => [key, rows[i]!.name]));
+            },
+            reconcile(name, c) {
+              c.answer(named, { name });
+              return c.done();
+            },
+          }),
+        ],
+      }),
+    ]);
+    const scopes = sellers.map((seller) => ({
+      kind: "fixture.strandedName",
+      key: seller.id,
+    }));
+    await kernel.reconcileNow(ctx.db, scopes);
+    const asked = await repositoryQueries(ctx.db)
+      .select({ id: askTable.id, input: askTable.input })
+      .from(askTable)
+      .where(eq(askTable.feature, "fixture.strandedName"));
+    const askFor = (name: string) =>
+      asked.find((row) => JSON.stringify(row.input).includes(name))!.id;
+    const runLinked = askFor("Synthetic run-linked");
+    const claimed = askFor("Synthetic claimed");
+    await repositoryQueries(ctx.db).execute(sql`
+      INSERT INTO "AskScope" ("askId", "scopeKind", "scopeKey", "cancelledAt")
+      VALUES (${runLinked}::uuid, ${"run"}, ${crypto.randomUUID()}, now())`);
+    await repositoryQueries(ctx.db).execute(sql`
+      UPDATE "Ask" SET "claimToken" = gen_random_uuid(), "claimDeadline" = now() + interval '5 minutes'
+      WHERE id = ${claimed}::uuid`);
+    await householdWrite(ctx.db, (tx) =>
+      withKernelApply(null, async () => {
+        await repositoryQueries(tx).execute(
+          sql`UPDATE "Vendor" SET name = name || ' renamed' WHERE id IN (${sql.join(
+            sellers.map((row) => sql`${row.id}::uuid`),
+            sql`, `,
+          )})`,
+        );
+      }),
+    );
+    await kernel.reconcileNow(ctx.db, scopes);
+    const remaining = new Set(
+      (
+        await repositoryQueries(ctx.db)
+          .select({ id: askTable.id })
+          .from(askTable)
+          .where(eq(askTable.feature, "fixture.strandedName"))
+      ).map((row) => row.id),
+    );
+    expect(remaining.has(askFor("Synthetic stranded"))).toBe(false);
+    expect(remaining.has(runLinked)).toBe(true);
+    expect(remaining.has(claimed)).toBe(true);
+    expect(remaining.size).toBe(5);
   });
 
   it("prices a Drift proposal's asks from answer history and marks a missing history unknown", async () => {

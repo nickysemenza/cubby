@@ -106,7 +106,8 @@ a shared family/style code stays descriptive in `model`. An unclassified printed
 code stays in evidence until its meaning is established. Use lowercase kebab-case
 source slugs. A source/kind/
 external-ID tuple has one live owner; do not invent, relabel, or choose between
-variants. Preserve ambiguity as unresolved work with its competing candidates.
+variants. A fact with several plausible candidates keeps its gap open, with the
+candidates and their sources in the record's notes; it is never an exception.
 
 Connect the ordered item to the observed selected variant. Preserve useful
 links or Cubby record shortcodes, excerpts, field/variant context and observation
@@ -120,10 +121,14 @@ identifier kinds and issuer ownership. An identifier another Product owns
 requires review, never reassignment.
 
 Your writes are the member's: a supported value may replace an existing one, and
-preserve useful prior research in notes with enough context to distinguish it. When a fact cannot
-be established, set a `data_exception` on that gap (`reason: unavailable` with a
-note naming what you checked) so the Product leaves the Research queue until new
-evidence changes it; do not loop on unchanged failures. Promote a verified image
+preserve useful prior research in notes with enough context to distinguish it. A
+fact with no official source after searching gets a `data_exception` on that gap
+(`reason: unavailable`, its note naming what you searched: "searched, not
+available") so the record leaves the Research queue until new evidence changes
+it; do not loop on unchanged failures. The same rules cover a Vendor's website
+and logo gaps: the Vendor's own site and its own logo image, found by search,
+fill them; a Vendor with no official site found gets the exception, and several
+candidate sites keep the gap open with the candidates in its notes. Promote a verified image
 to cover only over a provisional import thumbnail, preserving own photos,
 member-selected gallery order and unknown historical cover intent;
 `source: catalog` alone never authorizes promotion.

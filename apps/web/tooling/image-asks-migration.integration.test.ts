@@ -133,3 +133,59 @@ it("preserves image receipts and results, queues unsent work, and never queues a
     ).toEqual([{ old: null }]);
   });
 });
+
+it("deletes only stranded runner Asks untouched for an hour, keeping one a request reused or linked", async () => {
+  await withMigrationDatabase(async (client) => {
+    const db = drizzle({ client, paramsInErrors: true });
+    await migrateDatabase(db, {
+      through: "20261129234622_trigram_gin_fastupdate",
+    });
+    const insert = (
+      inputHash: string,
+      ages: { created: string; updated: string },
+      kind: { hosted?: boolean; executor?: string } = {},
+    ) =>
+      client.query(
+        `INSERT INTO "Ask" ("inputHash", feature, producer, "promptVersion", input, "maxAttempts", hosted, executor, "createdAt", "updatedAt")
+        VALUES ($1, 'synthetic.feature', 'model', '1', '{}'::jsonb, 3, $2, $3, now() - $4::interval, now() - $5::interval)`,
+        [
+          inputHash,
+          kind.hosted ?? false,
+          kind.executor ?? null,
+          ages.created,
+          ages.updated,
+        ],
+      );
+    const old = { created: "2 hours", updated: "2 hours" };
+    await insert("synthetic-stranded", old);
+    await insert("synthetic-being-linked", {
+      created: "1 second",
+      updated: "1 second",
+    });
+    // An old Ask a request just reused, its waiter link still to come.
+    await insert("synthetic-reused", {
+      created: "2 hours",
+      updated: "1 second",
+    });
+    await insert("synthetic-hosted", old, { hosted: true });
+    await insert("synthetic-external", old, { executor: "external" });
+    await insert("synthetic-linked", old);
+    await client.query(
+      `INSERT INTO "AskScope" ("askId", "scopeKind", "scopeKey")
+      SELECT id, 'synthetic', 'synthetic:linked' FROM "Ask" WHERE "inputHash" = 'synthetic-linked'`,
+    );
+    await migrateDatabase(db, {
+      through: "20261130050426_delete_stranded_asks",
+    });
+    const left = await client.query<{ inputHash: string }>(
+      `SELECT "inputHash" FROM "Ask" ORDER BY "inputHash"`,
+    );
+    expect(left.rows.map((row) => row.inputHash)).toEqual([
+      "synthetic-being-linked",
+      "synthetic-external",
+      "synthetic-hosted",
+      "synthetic-linked",
+      "synthetic-reused",
+    ]);
+  });
+});

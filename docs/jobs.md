@@ -8,7 +8,14 @@ A dirty scope reconciles a record from its declared inputs. An Ask owns a
 producer request and its retained Answer. A Pass owns resumable work whose
 checkpoint does not belong to one record's reconciler. All three use a claim
 token and deadline, renewal, attempts, backoff, wait cause and cancellation.
-Publication requires the current live claim. A Pass claim lasts 90 seconds;
+Publication requires the current live claim. An Ask counts as work only while
+a scope or Run waits on it through a live `AskScope` link (hosted, external,
+exhausted and `unknown` Asks always count); diagnostics, health and Background Work use the
+runner's own waiter test. When a recompute drops a scope's last link to a
+queued Ask that nothing started or names by id (no Answer, no image job), the
+same statement deletes that Stranded Ask rather than cancelling it, which
+would read as a member's abandonment once it is filed again. Any remaining
+link, a cancelled Run's included, keeps the Ask. A Pass claim lasts 90 seconds;
 Run execution renews every 30 seconds; the kernel arranges a recovery wake at
 each claim deadline. Expired claims admit another worker. A funding or provider wait
 keeps its deadline and cause without spending a failure attempt.
@@ -187,7 +194,7 @@ recovery. Unknown outcomes await a member decision. Routine scope and retry
 eligibility resolves to a work window. The read creates no work. The page
 refreshes on open or demand and derives its observation age and countdown locally.
 
-The derived snapshot Pass walks views and typed snapshots in one scheduled bulk cycle. Reads use the last published page while the next snapshot waits for a work window. The cursor lives in Pass; current snapshot state is the derived progress read.
+The derived snapshot Pass walks views and typed snapshots in one scheduled bulk cycle. Reads use the last published page while the next snapshot waits for a work window; its page writes queue for the household write gate, so import Passes in the same window cannot starve the cycle. `machinery.gaps` re-evaluates its page's quality checks live without publishing, so a write that closes a gap drops the row before the next cycle. The cursor lives in Pass; current snapshot state is the derived progress read.
 
 Cloud image Passes claim only their linked Ask generation. Ask settlement wakes
 the Pass and creates any retry generation in the same transaction. Pending
