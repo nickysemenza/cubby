@@ -146,3 +146,103 @@ export function replacementAttributions(input: {
       a.partyCode.localeCompare(b.partyCode),
   );
 }
+
+type ExpenseAllocation = {
+  expenseId: string;
+  role: "beneficiary" | "funder";
+  ledgerPartyId: string | null;
+  allocationKey: string;
+  cents: bigint;
+};
+
+/**
+ * Whether several lines would share Expenses attributed to different parties.
+ * Which line belongs to whom is then unknown, so the replacement is held for
+ * review rather than laid over the lines in party-key order.
+ */
+export function ambiguousCorrespondence(
+  allocations: readonly ExpenseAllocation[],
+  lines: readonly { amountMinor: bigint | null }[],
+) {
+  const parties = new Map<string, Set<string>>();
+  for (const row of allocations.filter((item) => item.cents !== 0n)) {
+    const set = parties.get(row.expenseId) ?? new Set<string>();
+    set.add(`${row.role}:${row.allocationKey}`);
+    parties.set(row.expenseId, set);
+  }
+  return (
+    lines.filter((line) => line.amountMinor !== null && line.amountMinor !== 0n)
+      .length > 1 &&
+    new Set([...parties.values()].map((set) => [...set].sort().join(",")))
+      .size > 1
+  );
+}
+
+/**
+ * Replacement attributions that keep each reused Expense's parties on its own
+ * lines. A reused Expense whose bound lines conserve its cost splits only its
+ * own party cents across them; every other line shares the remaining
+ * Expenses' cents. Null when those remaining lines have no unambiguous
+ * correspondence ({@link ambiguousCorrespondence}).
+ */
+export function boundReplacementAttributions(input: {
+  expenses: readonly { expenseId: string; costMinor: bigint | null }[];
+  allocations: readonly ExpenseAllocation[];
+  lines: readonly { amountMinor: bigint | null; expenseId: string | null }[];
+}) {
+  const exact = new Set(
+    input.expenses
+      .filter((expense) => {
+        const bound = input.lines.filter(
+          (line) => line.expenseId === expense.expenseId,
+        );
+        return (
+          expense.costMinor !== null &&
+          bound.length > 0 &&
+          bound.every((line) => line.amountMinor !== null) &&
+          bound.reduce((sum, line) => sum + line.amountMinor!, 0n) ===
+            expense.costMinor
+        );
+      })
+      .map((expense) => expense.expenseId),
+  );
+  const rest = (expenseId: string | null) =>
+    expenseId === null || !exact.has(expenseId);
+  if (
+    ambiguousCorrespondence(
+      input.allocations.filter((row) => rest(row.expenseId)),
+      input.lines.filter((line) => rest(line.expenseId)),
+    )
+  )
+    return null;
+  const groups = [
+    ...[...exact].map((id) => (expenseId: string | null) => expenseId === id),
+    rest,
+  ];
+  return groups
+    .flatMap((member) => {
+      const lines = [...input.lines.entries()].filter(([, line]) =>
+        member(line.expenseId),
+      );
+      const totals = new Map<string, ExpenseAllocation>();
+      for (const row of input.allocations.filter((item) =>
+        member(item.expenseId),
+      )) {
+        const key = `${row.role}:${row.allocationKey}`;
+        totals.set(key, {
+          ...row,
+          cents: row.cents + (totals.get(key)?.cents ?? 0n),
+        });
+      }
+      return replacementAttributions({
+        allocations: [...totals.values()],
+        lines: lines.map(([, line]) => line),
+      }).map((row) => ({ ...row, lineIndex: lines[row.lineIndex]![0] }));
+    })
+    .sort(
+      (a, b) =>
+        a.lineIndex - b.lineIndex ||
+        a.role.localeCompare(b.role) ||
+        a.partyCode.localeCompare(b.partyCode),
+    );
+}

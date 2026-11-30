@@ -153,6 +153,13 @@ export async function readKernelDiagnostics(
   });
 }
 
+/**
+ * Not actively claimed: no token, or a token whose deadline passed or was
+ * cleared. An expired external Ask keeps its executor's token with no
+ * deadline, and is retryable like any other lapsed claim.
+ */
+const free = sql`("claimToken" IS NULL OR NOT coalesce("claimDeadline" > now(), false))`;
+
 /** One atomic refusal fence: completed or actively claimed work cannot be reset. */
 export async function retryKernelWork(
   db: Database,
@@ -162,7 +169,7 @@ export async function retryKernelWork(
   const q = repositoryQueries(db);
   if (target.type === "ask") {
     const result = await q.execute<{ inputHash: string; state: string }>(
-      sql`SELECT "inputHash", state FROM "Ask" WHERE id=${target.id}::uuid AND "cancelledAt" IS NULL AND state<>${ASK.answered} AND (attempts >= "maxAttempts" OR state=${ASK.unknown}) AND ("claimToken" IS NULL OR "claimDeadline"<=now())`,
+      sql`SELECT "inputHash", state FROM "Ask" WHERE id=${target.id}::uuid AND "cancelledAt" IS NULL AND state<>${ASK.answered} AND (attempts >= "maxAttempts" OR state=${ASK.unknown}) AND ${free}`,
     );
     const ask = result.rows[0];
     if (!ask) return { retried: false };
@@ -180,7 +187,6 @@ export async function retryKernelWork(
   }
   const common = sql`attempts=0, "availableAt"=now(), "lastError"=NULL, "waitCause"=NULL,
     "claimToken"=NULL, "claimDeadline"=NULL, "updatedAt"=now()`;
-  const free = sql`("claimToken" IS NULL OR "claimDeadline"<=now())`;
   const result =
     target.type === "scope"
       ? await q.execute<{ retried: number }>(

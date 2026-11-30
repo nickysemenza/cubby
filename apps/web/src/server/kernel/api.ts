@@ -99,6 +99,7 @@ export {
   registerUnknownAskWait,
   AskAbandonedError,
   AskExhaustedError,
+  AskRejectedError,
   AskUnknownError,
   type AskWaiters,
 } from "./ask";

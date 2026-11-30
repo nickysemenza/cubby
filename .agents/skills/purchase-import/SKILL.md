@@ -237,7 +237,13 @@ charge is not a settlement until the settlement checks establish the match.
    `_runExecution.run` to commit. Preserve the preparation revision and stable
    line ids. A retained Email source is `mail_message` with key
    `gmail:<mailboxId>:<messageId>` and the checksum `purchase_import_read.mail_read` returned;
-   committing it links the Email to the Purchase.
+   committing it links the Email to the Purchase. A member's own import
+   refuses an Email a Run still holds (`MAIL_SOURCE_HELD_BY_RUN`, naming the
+   Run). An Email an ended Mail import left unresolved moves to this import
+   when its commit reaches a Purchase, unless a member decision protects it.
+   When ownership changed after prepare, commit refuses with
+   `MAIL_EVIDENCE_STALE`: prepare again under a new operation id and new
+   `itemOperationId`s.
 4. Resolve every principal line. Prefer exact-variant identifiers: a
    per-variant retailer SKU, ASIN, UPC/GTIN, or exact manufacturer part number.
    A style, family, or model number shared by sizes or colors only ranks

@@ -36,6 +36,7 @@ import {
   coordinatedGatewayRequest,
   failedGatewaySend,
   receivedGatewayResponse,
+  recordedPlanInference,
 } from "~/server/ai/gateway-egress-client";
 import type {
   DispatchInput,
@@ -50,7 +51,6 @@ import {
   maintenanceResponse,
 } from "~/server/http/maintenance";
 import { withScopeWorkClass } from "~/server/kernel/context";
-import { markTransmitted } from "~/server/kernel/produce-ledger";
 import { withInvocationTrace } from "~/server/observability/tracing";
 import { workerSentryOptions } from "~/server/observability/worker-sentry";
 import { testDurationOverrideMs } from "~/server/testing/test-duration-override";
@@ -96,13 +96,15 @@ function purchaseAgentEnvironment(
     // Every transport the coordinator sends through records itself in the
     // model turn's produce ledger, so a refusal proves the turn unsent.
     chatGptInference: (body, options) =>
-      connectedChatGptInference(env.CHATGPT_PLAN.getByName("household"), body, {
-        ...options,
-        onSelected: () => {
-          markTransmitted();
-          options?.onSelected?.();
-        },
-      }),
+      recordedPlanInference(
+        (planOptions) =>
+          connectedChatGptInference(
+            env.CHATGPT_PLAN.getByName("household"),
+            body,
+            planOptions,
+          ),
+        options,
+      ),
     gateway: () => {
       const gateway = env.AI.gateway(aiGatewayId(gatewayEnvironment()));
       return {

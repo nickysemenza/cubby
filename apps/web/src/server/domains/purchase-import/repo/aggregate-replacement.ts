@@ -28,7 +28,11 @@ import {
   loadExpenseAllocations,
   type ExpenseAllocationRow,
 } from "~/server/domains/household-contribution/repo/allocation";
-import { replacementAttributions } from "~/server/domains/purchase-import/policy/replacement-attributions";
+import {
+  ambiguousCorrespondence,
+  boundReplacementAttributions,
+  replacementAttributions,
+} from "~/server/domains/purchase-import/policy/replacement-attributions";
 
 /** Split the two signed line totals into party margins, then intersect their
  * cumulative cent intervals. Both the per-line and per-party margins are exact;
@@ -40,13 +44,60 @@ export async function redistributeReplacementAttributions(
   >[],
   lines: readonly ExtractedPurchaseLine[],
 ) {
-  return z.array(replacementLineAttribution).parse(
+  return lineAttributions(
     replacementAttributions({
       allocations,
       lines: lines.map((line) => ({
         amountMinor: line.amount === null ? null : moneyToMinor(line.amount),
       })),
-    }).map(({ weightMinor, amountMinor, ...row }) => ({
+    }),
+  );
+}
+
+/**
+ * {@link redistributeReplacementAttributions} for lines that each reuse an
+ * original Expense: a reused Expense keeps its own parties on its lines.
+ * Reviewed `targets` for a changed total are laid over every line. Null when
+ * the lines' correspondence to differently attributed Expenses is ambiguous.
+ */
+export function redistributeBoundReplacementAttributions(input: {
+  expenses: readonly { shortcode: string; cost: number | null }[];
+  allocations: readonly Pick<
+    ExpenseAllocationRow,
+    "expenseShortcode" | "role" | "ledgerPartyId" | "allocationKey" | "cents"
+  >[];
+  lines: readonly (ExtractedPurchaseLine & { expenseId: string | null })[];
+  targets?: readonly Pick<
+    ExpenseAllocationRow,
+    "role" | "ledgerPartyId" | "allocationKey" | "cents"
+  >[];
+}) {
+  const allocations = input.allocations.map(({ expenseShortcode, ...row }) => ({
+    ...row,
+    expenseId: expenseShortcode,
+  }));
+  const lines = input.lines.map((line) => ({
+    expenseId: line.expenseId,
+    amountMinor: line.amount === null ? null : moneyToMinor(line.amount),
+  }));
+  const rows = input.targets
+    ? ambiguousCorrespondence(allocations, lines)
+      ? null
+      : replacementAttributions({ allocations: input.targets, lines })
+    : boundReplacementAttributions({
+        expenses: input.expenses.map((row) => ({
+          expenseId: row.shortcode,
+          costMinor: row.cost === null ? null : moneyToMinor(row.cost),
+        })),
+        allocations,
+        lines,
+      });
+  return rows && lineAttributions(rows);
+}
+
+function lineAttributions(rows: ReturnType<typeof replacementAttributions>) {
+  return z.array(replacementLineAttribution).parse(
+    rows.map(({ weightMinor, amountMinor, ...row }) => ({
       ...row,
       weight: Number(weightMinor),
       amount: minorToMoney(amountMinor),

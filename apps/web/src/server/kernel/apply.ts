@@ -20,7 +20,10 @@ import type { UnparsedError } from "~/lib/error-utils";
 import type { Database } from "~/server/db/database";
 import { withDatabaseOperationPhase } from "~/server/db/db-observability";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
-import { orderedTextArrayParam } from "~/server/db/helpers/array-param";
+import {
+  orderedTextArrayParam,
+  textArrayParam,
+} from "~/server/db/helpers/array-param";
 import { withKernelApply } from "~/server/db/kernel-apply-context";
 import {
   evidenceBinding,
@@ -117,6 +120,7 @@ import {
   scopeDependencyChanges,
   scopeDependencyPages,
 } from "./scope-dependencies";
+import { ASK } from "./vocab";
 import { wakeAfterCommit } from "./wake";
 
 type Q = Pick<
@@ -858,6 +862,16 @@ async function fileBatchAsks(q: Q, plans: readonly Plan[]) {
     SELECT coalesce(inserted.id, existing.id), wanted."scopeKind", wanted."scopeKey" FROM wanted
     LEFT JOIN inserted USING ("inputHash") LEFT JOIN "Ask" existing USING ("inputHash")
     ON CONFLICT DO NOTHING`);
+  // An Ask given up before anything was sent (a refusal before sending spends
+  // no attempt) charged nothing and decided nothing; a scope that still needs
+  // it re-queues it for its next eligible window rather than leaving it given up.
+  if (wanted.length)
+    await q.execute(sql`
+    UPDATE "Ask" SET "cancelledAt" = NULL, "lastError" = NULL,
+      "availableAt" = least("availableAt", now()), "wakeVersion" = "wakeVersion" + 1
+    WHERE "inputHash" = ANY(${textArrayParam([...new Set(wanted.map((row) => row.inputHash))])})
+      AND "cancelledAt" IS NOT NULL AND state = ${ASK.queued} AND attempts = 0
+      AND "claimToken" IS NULL`);
   await q.execute(sql`
     DELETE FROM "AskScope" links USING unnest(${orderedTextArrayParam(active.map((plan) => plan.computed.scope.kind))}, ${orderedTextArrayParam(active.map((plan) => plan.computed.scope.key))}) AS scopes(kind, key)
     WHERE links."scopeKind" = scopes.kind AND links."scopeKey" = scopes.key

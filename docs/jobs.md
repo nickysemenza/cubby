@@ -27,12 +27,22 @@ answered with a classified funding or configuration stop. That Ask returns to
 `queued` with its wait cause and no spent attempt, and a funding reset releases
 it. A producer that finds its input stale also returns the Ask to `queued`
 without spending an attempt and reruns its waiting scopes, which drop it when
-their inputs moved on. A provider's definite rejection (a 4xx other than 408,
-409 and 429, when no request of the call got any other response) returns the
-Ask to `queued` as a failed attempt with its error; the produce ledger owns
-that classification, and timeouts, aborts, 408, 409, 429, 5xx and malformed
-2xx responses stay `unknown`. A sent Ask whose claim lapses is `unknown`
-with a lapse error that replaces any earlier attempt's error. Only its in-line host produces a hosted Ask, so a
+their inputs moved on. A provider's definite rejection (400, 401, 403, 404,
+405, 413, 415 or 422, from the gateway or the connected ChatGPT plan, when no
+request of the call got any other response) returns the Ask to `queued` as a
+failed attempt with its error. A rejection of the request's content (400, 413,
+415 or 422, such as a password-protected attachment) spends every attempt and
+wakes its waiters, except on a hosted Ask, which spends one attempt and
+leaves the retry to its host's ladder (another rung may accept it); the call
+and every later one for that input raise a
+rejection carrying the provider's message, and a caller that can finish
+without the answer settles without it (mail relevance keeps the Email
+uncertain with that reason). The produce
+ledger owns that classification; timeouts, aborts, other 4xx, 5xx and
+malformed 2xx responses stay `unknown`. A sent Ask whose claim lapses is `unknown`
+with a lapse error that replaces any earlier attempt's error. An Ask given up
+while still `queued` with no spent attempt sent nothing: it is not a member
+gap, and a scope that still needs it re-queues it for its next window. Only its in-line host produces a hosted Ask, so a
 hosted Ask left `queued` after a failed try retires its waiters and no longer
 reads as owed work; the same request filed again restores them, and a retry
 after a funding wait still finds and claims it. An Answer's `costMicros` is the charged cost of the usage rows its produce
@@ -121,7 +131,7 @@ and its next page is due at once.
 
 A Run page that needs an Ask of unknown outcome pauses the Run with `ask_outcome` and checkpoints the Pass without a deadline or an attempt spend. The Run's machinery shows the Ask's retry and abandon decisions. A Run that had already failed on the Ask shows the same decisions; settling the Ask there leaves that Run failed until a member retries the Run. A member retry accepts a possible repeat charge. Settlement, including a late Answer, wakes the Pass to replay the retained page. A discovery pause frees its mailbox slot and announces the vacancy after commit. A parked automatic discovery page keeps ownership of its query cursor or the mailbox history cursor. Other automatic discovery scopes can use the vacancy. The woken discovery Pass goes through mailbox admission before it resumes. Abandoning mailbox triage leaves an uncertain verdict for relevance or the member to decide. Abandoning relevance preserves the uncertain verdict. Both allow the page to advance coverage.
 
-A mailbox-discovery Run that finds no free slot pauses as `mail_discovery_queued` and retains its frozen page, generation and FIFO demand. Its stored denial distinguishes capacity, a busy search cursor and a cursor parked on an unknown outcome. Routine Runs recover at the next work window. An immediate Run recovers after five minutes; repeated unchanged denials back off to 15, 30 and then 60 minutes. A changed denial, successful admission, explicit member launch or new member promotion resets recovery. A known queued owner whose Pass can end without a Run status transition keeps five-minute recovery instead.
+A mailbox-discovery Run that finds no free slot pauses as `mail_discovery_queued` and retains its frozen page, generation and FIFO demand. Its stored denial distinguishes capacity, a busy search cursor and a cursor parked on an unknown outcome. Routine Runs recover at the next work window. An immediate Run recovers after five minutes; repeated unchanged denials back off to 15, 30 and then 60 minutes. A changed denial, successful admission, explicit member launch or new member promotion resets recovery. The Pass waits on a plain deadline, so Background Work reports the Run's queue reason, never provider capacity. A routine discovery page that meets database backpressure, such as a lock wait timing out, queues its Run again and frees the mailbox slot under the admission lock; a member-requested Run retries in place.
 
 Vacancies wake eligible live waiters immediately in queue order and bump their wake versions, so a page still parking cannot overwrite the wake. A yield or authorization pause announces under the mailbox admission lock in the transaction that frees the slot. Completion, cancellation and exhausted-Run reconciliation hold the household gate first, so they record an immediate admission-release Pass in their transaction and use an after-commit fast announcement. A funding pause records that release before committing, independently of its frozen execution deadline. The release Pass belongs to the notification rather than the source Run, so funding, stopping and retirement cannot cancel or delay it. A failed fast announcement is reported while the committed release retries through the kernel; a crash after commit also leaves it durable. The release finishes after announcing and has no idle recheck. Waiters check and park under the same admission lock. Their bounded deadline also covers an unannounced queued-owner Pass ending or a failed delivery beyond the release's attempt budget. No recovery spends an attempt on the waiting Run, changes its funding or replays an unknown paid request.
 

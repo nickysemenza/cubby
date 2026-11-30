@@ -4,6 +4,7 @@ import {
   paidFundingRefusal,
 } from "@cubby/shared/ai/funding-refusal";
 import {
+  isSubscriptionRefusal,
   type GatewayControls,
   type GatewayFetchRequest,
 } from "@cubby/shared/ai/gateway-request";
@@ -20,6 +21,7 @@ import {
 import { WorkDeferredError } from "~/server/kernel/work-errors";
 
 import { fundingResumeAt } from "./budget-window";
+import type { ChatGptCallOptions } from "./chatgpt/client";
 import {
   AiWorkDeferredError,
   deferCooperativeAiWork,
@@ -163,4 +165,38 @@ export function failedGatewaySend(error: UnparsedError): never {
       "provider_capacity",
     ),
   );
+}
+
+/**
+ * Record a connected ChatGPT plan call in the produce ledger. Its response
+ * classifies as a gateway response does, so a plan's definite rejection is
+ * proven unbilled; a plan refusal the transport may recover from elsewhere
+ * records nothing. A call that fails or yields no response after the plan
+ * was selected may have left.
+ */
+export async function recordedPlanInference(
+  infer: (options: ChatGptCallOptions) => Promise<Response | null>,
+  options: ChatGptCallOptions = {},
+): Promise<Response | null> {
+  let selected = false;
+  let response: Response | null;
+  try {
+    response = await infer({
+      ...options,
+      onSelected: () => {
+        selected = true;
+        options.onSelected?.();
+      },
+    });
+  } catch (error) {
+    if (selected) markTransmitted();
+    throw error;
+  }
+  if (!response) {
+    if (selected) markTransmitted();
+    return null;
+  }
+  return !response.ok && (await isSubscriptionRefusal(response))
+    ? response
+    : receivedGatewayResponse(response);
 }

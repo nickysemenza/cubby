@@ -19,15 +19,13 @@ import type { GatewayProvider } from "@cubby/shared/ai/models";
 import { env } from "~/env";
 import { chatGptInference } from "~/server/ai/chatgpt/client";
 import { getTestAiGateway, getAiGatewayEgress } from "~/server/cf-env";
-import {
-  markTransmitted,
-  refusedBeforeSending,
-} from "~/server/kernel/produce-ledger";
+import { refusedBeforeSending } from "~/server/kernel/produce-ledger";
 
 import {
   coordinatedGatewayRequest,
   failedGatewaySend,
   receivedGatewayResponse,
+  recordedPlanInference,
 } from "./gateway-egress-client";
 
 /**
@@ -163,13 +161,10 @@ export function gatewayFetch(
     onTransport: opts.onTransport,
     requestTimeoutMs: opts.requestTimeoutMs,
     chatGpt: (body, options) =>
-      chatGptInference(body, {
-        ...options,
-        onSelected: () => {
-          markTransmitted();
-          options?.onSelected?.();
-        },
-      }),
+      recordedPlanInference(
+        (planOptions) => chatGptInference(body, planOptions),
+        options,
+      ),
     subscriptionRequired: opts.subscriptionRequired,
     subscriptionFallback: opts.subscriptionFallback,
     flex: opts.flex,

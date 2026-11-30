@@ -17,6 +17,7 @@ import {
   holdCancelledMailRunSources,
   importAttemptsExhausted,
   readMailRunRoster,
+  readMailSourceTransfers,
   releaseUnsettledMailRunSources,
   transferMailRunSources,
 } from "~/server/domains/purchase-import/repo/mail-run-membership";
@@ -40,11 +41,25 @@ async function mailRunTargets(
 ): Promise<RunTargetRow[]> {
   const mail = (await readMailRunRoster(client, runId)) ?? [];
   const receipts = await listRunTargetOutcomes(client, [runId]);
+  const transfers = await readMailSourceTransfers(client, runId);
+  // A checksum-matched transfer receipt ends this Run's responsibility; its
+  // destination is where the source went, whatever the Email reads now.
+  const transferOf = (
+    orderMailId: string,
+    checksum: string,
+    owned: boolean,
+  ) => {
+    const transfer = transfers.get(orderMailId);
+    return !owned && transfer?.checksum === checksum ? transfer : undefined;
+  };
   const ownerIds = [
     ...new Set(
-      mail.flatMap(({ email, owned }) =>
-        !owned && email.runId ? [email.runId] : [],
-      ),
+      mail.flatMap(({ email, orderMailId, checksum, owned }) => [
+        ...(!owned && email.runId ? [email.runId] : []),
+        ...(transferOf(orderMailId, checksum, owned)
+          ? [transferOf(orderMailId, checksum, owned)!.toRunId]
+          : []),
+      ]),
     ),
   ];
   const owners = ownerIds.length
@@ -53,7 +68,10 @@ async function mailRunTargets(
         .from(runTable)
         .where(inArray(runTable.id, ownerIds))
     : [];
+  const shortcodeOf = (id: string) =>
+    owners.find((owner) => owner.id === id)?.shortcode;
   return mail.map(({ email, orderMailId, checksum, position, owned }) => {
+    const transfer = transferOf(orderMailId, checksum, owned);
     const outcome = receipts
       .filter(
         (item) =>
@@ -83,25 +101,29 @@ async function mailRunTargets(
       sourceExternalKey: orderMailId,
       targetFingerprint: checksum,
       entityCode: parseShortcodeFor("email", email.shortcode),
-      state:
-        outcome?.state ??
-        (owned && email.status === "completed"
-          ? ("completed" as const)
-          : owned && email.status === "researching"
-            ? ("pending" as const)
-            : ("unresolved" as const)),
+      // The historical outcome stays; the state no longer asks this Run.
+      state: transfer
+        ? ("skipped" as const)
+        : (outcome?.state ??
+          (owned && email.status === "completed"
+            ? ("completed" as const)
+            : owned && email.status === "researching"
+              ? ("pending" as const)
+              : ("unresolved" as const))),
       outcome: outcome
         ? outcome.outcome
         : owned && email.status === "completed"
           ? ("verified" as const)
           : null,
-      warning: outcome
-        ? outcome.warning
-        : !owned
-          ? email.runId
-            ? `Moved to ${owners.find((owner) => owner.id === email.runId)?.shortcode ?? "another Run"}.`
-            : "Returned to Mail discovery after this Run ended."
-          : email.classificationReason,
+      warning: transfer
+        ? `Imported by ${shortcodeOf(transfer.toRunId) ?? "another Run"}.`
+        : outcome
+          ? outcome.warning
+          : !owned
+            ? email.runId
+              ? `Moved to ${shortcodeOf(email.runId) ?? "another Run"}.`
+              : "Returned to Mail discovery after this Run ended."
+            : email.classificationReason,
       diff: null,
       completedAt: outcome
         ? outcome.completedAt

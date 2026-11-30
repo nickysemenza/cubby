@@ -554,7 +554,9 @@ const subscriptionRefusal = z.union([
 ]);
 
 /** A complete HTTP plan refusal; streams use {@link admitSubscriptionStream}. */
-async function isSubscriptionRefusal(response: Response): Promise<boolean> {
+export async function isSubscriptionRefusal(
+  response: Response,
+): Promise<boolean> {
   if (response.status !== 429 && response.status !== 400) return false;
   const reader = response.clone().body?.getReader();
   if (!reader) return false;

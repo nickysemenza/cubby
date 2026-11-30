@@ -72,11 +72,14 @@ export const mailSourceTransferReceipt = z.strictObject({
   sources: mailResearchRunInput.shape.sources,
 });
 
-/** A completed transfer ends this Run's responsibility while retaining its original roster. */
+/**
+ * A completed transfer ends this Run's responsibility while retaining its
+ * original roster: each transferred source's checksum and destination Run.
+ */
 export async function readMailSourceTransfers(
   client: DrizzleClient | DrizzleTransaction,
   runId: RunId,
-): Promise<Map<string, string>> {
+): Promise<Map<string, { checksum: string; toRunId: RunId }>> {
   const rows = await client
     .select({ result: runOperation.result })
     .from(runOperation)
@@ -88,13 +91,16 @@ export async function readMailSourceTransfers(
       ),
     );
   return new Map(
-    rows.flatMap((row) =>
-      mailSourceTransferReceipt
-        .parse(row.result)
-        .sources.map(
-          (source) => [source.orderMailId, source.checksum] as const,
-        ),
-    ),
+    rows.flatMap((row) => {
+      const receipt = mailSourceTransferReceipt.parse(row.result);
+      return receipt.sources.map(
+        (source) =>
+          [
+            source.orderMailId,
+            { checksum: source.checksum, toRunId: receipt.toRunId },
+          ] as const,
+      );
+    }),
   );
 }
 

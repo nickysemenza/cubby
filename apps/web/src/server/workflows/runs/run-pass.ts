@@ -51,13 +51,17 @@ import {
 } from "~/server/kernel/api";
 import { classifyWorkFailure, type WorkFailure } from "~/server/kernel/failure";
 import { PASS_TRANSIENT_FAILURES_PER_ATTEMPT } from "~/server/kernel/pass-timing";
-import { WorkSupersededError } from "~/server/kernel/work-errors";
+import {
+  WorkDeferredError,
+  WorkSupersededError,
+} from "~/server/kernel/work-errors";
 
 import { withWorkflowExecution } from "./execution";
 import {
   announceMailDiscoveryVacancy,
   mailDiscoveryBackpressure,
   yieldClaimedMailDiscovery,
+  releaseRoutineMailDiscovery,
   resumeClaimedWorkflowRun,
 } from "./lifecycle";
 
@@ -175,18 +179,31 @@ async function advance(
   const before = await readRun(db, runId);
   if (!before || before.purpose !== cursor.purpose)
     return { cursor, done: true };
-  if (before.status === "paused" && before.failureCode === RUN_ASK_OUTCOME_WAIT)
-    await resumeClaimedWorkflowRun(db, params, "ask_outcome");
+  // A mail discovery Run denied admission waits on its mailbox, a plain
+  // deadline: the Run's own reason names the queue, never provider capacity.
+  const admissionWait = (at: Date | null): PassResult | null =>
+    at && { cursor, done: false, availableAt: at };
+  if (
+    before.status === "paused" &&
+    before.failureCode === RUN_ASK_OUTCOME_WAIT
+  ) {
+    const wait = admissionWait(
+      await resumeClaimedWorkflowRun(db, params, "ask_outcome"),
+    );
+    if (wait) return wait;
+  }
   if (cursor.purpose === "mail_discovery") {
-    if (before.status === "running")
-      await yieldClaimedMailDiscovery(db, params);
-    if (
-      before.status === "paused" &&
-      before.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT
-    )
-      await resumeClaimedWorkflowRun(db, params, "mail_admission");
-    if (before.status === "failed" && before.failureCode === "job_failed")
-      await resumeClaimedWorkflowRun(db, params);
+    const wait = admissionWait(
+      before.status === "running"
+        ? await yieldClaimedMailDiscovery(db, params)
+        : before.status === "paused" &&
+            before.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT
+          ? await resumeClaimedWorkflowRun(db, params, "mail_admission")
+          : before.status === "failed" && before.failureCode === "job_failed"
+            ? await resumeClaimedWorkflowRun(db, params)
+            : null,
+    );
+    if (wait) return wait;
   }
   if (
     before.status === "paused_auth" &&
@@ -199,7 +216,10 @@ async function advance(
       !fundingRelease.safeParse(before.progress).data?.fundingReleasedAt
     )
       return waitResult(cursor, pending, "ai_funding_window");
-    await resumeClaimedWorkflowRun(db, params, "funding_ready");
+    const wait = admissionWait(
+      await resumeClaimedWorkflowRun(db, params, "funding_ready"),
+    );
+    if (wait) return wait;
   }
   if (cursor.purpose === "mail_discovery") {
     const page = await (
@@ -352,7 +372,26 @@ export const runExecutePass = definePass({
           work,
         );
       const result = await withExecution(() =>
-        advance(db, claim, cursor),
+        advance(db, claim, cursor).catch(async (error: unknown) => {
+          const deferred =
+            cursor.purpose === "mail_discovery"
+              ? mailDiscoveryBackpressure(error)
+              : undefined;
+          if (!(deferred instanceof WorkDeferredError)) throw error;
+          await releaseRoutineMailDiscovery(db, {
+            runId,
+            attempt: cursor.generation,
+          }).catch(() => {
+            // SILENT: the Run keeps its slot and retries at the deadline;
+            // the release's own lock wait is the same backpressure.
+          });
+          const wait: PassResult = {
+            cursor,
+            done: false,
+            availableAt: deferred.until,
+          };
+          return wait;
+        }),
       ).catch((error: unknown) => {
         const ask = findErrorCause(
           error,

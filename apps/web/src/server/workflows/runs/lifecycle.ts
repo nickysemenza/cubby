@@ -28,7 +28,6 @@ import { run as runTable } from "~/server/db/retained-tables";
 import {
   lockMailDiscoveryRunAdmission,
   mailDiscoveryAdmission,
-  mailDiscoveryAdmissionRecovery,
   mailDiscoveryShouldYield,
   retainedMailDiscoveryScope,
 } from "~/server/domains/purchase-import/repo/gmail/discovery-admission";
@@ -65,10 +64,9 @@ const MAIL_ADMISSION_RECOVERY_MS = 5 * 60_000;
 
 /**
  * Vacancy writes release waiters directly or through a committed release
- * Pass. A queued owner's Pass can still end without changing its Run, so
- * that known dependency keeps five-minute recovery. Other repeated denials
- * back off to an hour; a new member promotion resets them. Routine admission
- * remains gated to the next work window regardless of the recovery count.
+ * Pass. Repeated denials back off to an hour; a new member promotion resets
+ * them. Routine admission remains gated to the next work window regardless of
+ * the recovery count.
  */
 const mailAdmissionRecoveryAt = async (
   tx: Database,
@@ -467,14 +465,18 @@ function currentRunClaim(params: WorkflowRunParams) {
   return current.generation === params.attempt ? current : null;
 }
 
-/** Yield only before new domain work, never while a provider request is in flight. */
+/**
+ * Yield only before new domain work, never while a provider request is in
+ * flight. Returns when the yielded Run next checks admission, or null when it
+ * keeps running.
+ */
 export async function yieldClaimedMailDiscovery(
   db: Database,
   params: WorkflowRunParams,
-): Promise<void> {
-  if (!currentRunClaim(params)) return;
+): Promise<Date | null> {
+  if (!currentRunClaim(params)) return null;
   const runId = runEntityId.parse(params.runId);
-  const recoverAt = await withTransactionDatabase(db, async (tx) => {
+  return withTransactionDatabase(db, async (tx) => {
     const mailbox = await lockMailDiscoveryRunAdmission(tx, runId);
     if (!mailbox) return null;
     const [owner] = await getDb(tx)
@@ -532,15 +534,58 @@ export async function yieldClaimedMailDiscovery(
   }).catch((error: unknown) => {
     throw mailDiscoveryBackpressure(error) ?? error;
   });
-  if (recoverAt)
-    throw new WorkDeferredError(
-      "Mail discovery yielded shared search capacity",
-      recoverAt,
-      "provider_capacity",
-    );
 }
 
-/** A recovered or woken Run Pass restores its own Run under its fence. */
+/**
+ * A routine discovery page that met database backpressure, such as a write
+ * lock timing out, queues its Run behind the mailbox again. Its Pass waits for
+ * a work window, and a Run left `running` meanwhile would hold the mailbox and
+ * strand every discovery queued behind it. A member-requested Run retries in
+ * place. True when the Run gave up the mailbox.
+ */
+export async function releaseRoutineMailDiscovery(
+  db: Database,
+  params: WorkflowRunParams,
+): Promise<boolean> {
+  if (!currentRunClaim(params)) return false;
+  const runId = runEntityId.parse(params.runId);
+  return withTransactionDatabase(db, async (tx) => {
+    if (await runPassMemberRequested(tx, runId)) return false;
+    const mailbox = await lockMailDiscoveryRunAdmission(tx, runId);
+    if (!mailbox) return false;
+    const successor = related(runTable, (next) =>
+      eq(next.predecessorRunId, outer(runTable.id)),
+    ).exists();
+    const [queued] = await getDb(tx)
+      .update(runTable)
+      .set({
+        status: "paused",
+        failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
+        dispatchError:
+          "Mail discovery is queued again after a database lock wait timed out",
+        progress: sql`${runTable.progress} || jsonb_build_object('admissionRequestedAt', ${new Date().toISOString()}::text)`,
+      })
+      .where(
+        and(
+          eq(runTable.id, runId),
+          eq(runTable.status, "running"),
+          isNull(runTable.deletedAt),
+          isNull(runTable.retiredAt),
+          not(successor),
+        ),
+      )
+      .returning({ id: runTable.id });
+    if (!queued) return false;
+    await assertWorkflowEffect(tx);
+    await releaseMailDiscoveryAdmission(tx, { ...mailbox, except: runId });
+    return true;
+  });
+}
+
+/**
+ * A recovered or woken Run Pass restores its own Run under its fence. Returns
+ * when a mail discovery Run denied admission next checks it, or null.
+ */
 export async function resumeClaimedWorkflowRun(
   db: Database,
   params: WorkflowRunParams,
@@ -549,9 +594,9 @@ export async function resumeClaimedWorkflowRun(
     | "funding_ready"
     | "mail_admission"
     | "ask_outcome" = "job_failed",
-): Promise<void> {
+): Promise<Date | null> {
   const current = currentRunClaim(params);
-  if (!current || (reason === "job_failed" && !current.recovered)) return;
+  if (!current || (reason === "job_failed" && !current.recovered)) return null;
   const runId = runEntityId.parse(params.runId);
   const [pausedStatus, failureCode] = (
     {
@@ -601,18 +646,16 @@ export async function resumeClaimedWorkflowRun(
         !mailOwner.retiredAt &&
         mailOwner.status === pausedStatus &&
         mailOwner.failureCode === failureCode;
-      const admission: Awaited<
-        ReturnType<typeof mailDiscoveryAdmissionRecovery>
-      > =
+      const admission: Awaited<ReturnType<typeof mailDiscoveryAdmission>> =
         eligible && mailbox && scope
-          ? await mailDiscoveryAdmissionRecovery(tx, {
+          ? await mailDiscoveryAdmission(tx, {
               ...mailbox,
               scope,
               runId,
               recovery,
             })
-          : { decision: "available", unsignalledQueueOwner: false };
-      const decision = admission.decision;
+          : "available";
+      const decision = admission;
       if (eligible && mailbox && scope && decision !== "available") {
         const progress = mailboxDiscoveryProgress.parse(mailOwner.progress);
         const previous =
@@ -623,7 +666,6 @@ export async function resumeClaimedWorkflowRun(
             ? { memberRequestedAt: mailOwner.admissionPromotionAt }
             : {}),
           checks:
-            !admission.unsignalledQueueOwner &&
             previous?.reason === decision &&
             previous.memberRequestedAt ===
               (mailOwner.admissionPromotionAt ?? undefined)
@@ -704,12 +746,7 @@ export async function resumeClaimedWorkflowRun(
       if (resumed) await assertWorkflowEffect(tx);
       return null;
     });
-    if (recoverAt)
-      throw new WorkDeferredError(
-        "Mail discovery is queued for shared search capacity",
-        recoverAt,
-        "provider_capacity",
-      );
+    return recoverAt;
   } catch (error) {
     const deferred = mailDiscoveryBackpressure(error);
     if (deferred) throw deferred;

@@ -440,7 +440,12 @@ describe("composed Work queue engine", () => {
     const household = await read([source]);
     expect(household.meta.totalCount).toBe(6);
     expect(household.meta.incompleteSources).toEqual([
-      { source: "owners", label: "Synthetic source checks", count: 6 },
+      {
+        source: "owners",
+        label: "Synthetic source checks",
+        count: 6,
+        message: expect.stringContaining("derived-data pass"),
+      },
     ]);
     expect(
       household.items
@@ -840,6 +845,7 @@ describe("composed Work queue engine", () => {
         source: "research:product",
         label: "Product quality checks",
         count: 1,
+        message: expect.stringContaining("derived-data pass"),
       },
     ]);
     const human = await readComposedQueue(ctx.db, {

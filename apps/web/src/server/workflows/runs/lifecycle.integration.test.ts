@@ -186,15 +186,11 @@ describe("Run Pass admission", () => {
     const read = async () =>
       (await getDb(ctx.db).select().from(run).where(eq(run.id, id)))[0]!;
     const deny = async (reason: string) => {
-      await expect(
-        claim.owned(() =>
+      expect(
+        await claim.owned(() =>
           resumeClaimedWorkflowRun(ctx.db, params, "mail_admission"),
         ),
-      ).rejects.toMatchObject({
-        constructor: WorkDeferredError,
-        reason: "provider_capacity",
-        until: expect.any(Date),
-      });
+      ).toEqual(expect.any(Date));
       const row = await read();
       const retained = mailboxDiscoveryProgress.parse(row.progress);
       expect(retained).toMatchObject({
@@ -208,15 +204,9 @@ describe("Run Pass admission", () => {
     };
     for (const [index, minutes] of [5, 15, 30, 60, 60].entries()) {
       const at = Date.now();
-      let until: Date | undefined;
-      try {
-        await claim.owned(() =>
-          resumeClaimedWorkflowRun(ctx.db, params, "mail_admission"),
-        );
-      } catch (error) {
-        if (!(error instanceof WorkDeferredError)) throw error;
-        until = error.until;
-      }
+      const until = await claim.owned(() =>
+        resumeClaimedWorkflowRun(ctx.db, params, "mail_admission"),
+      );
       expect(until?.getTime()).toBeGreaterThanOrEqual(at + minutes * 60_000);
       expect(until?.getTime()).toBeLessThanOrEqual(
         Date.now() + minutes * 60_000,
@@ -244,12 +234,13 @@ describe("Run Pass admission", () => {
         },
       })
       .where(eq(run.id, blocker));
+    // A queued owner does not hold recovery at five minutes.
     await deny("scope_busy");
     await deny("scope_busy");
     expect(
       mailboxDiscoveryProgress.parse((await read()).progress).admissionRecovery
         ?.checks,
-    ).toBe(1);
+    ).toBe(4);
     await getDb(ctx.db)
       .update(run)
       .set({ status: "running", failureCode: null })
