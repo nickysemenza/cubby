@@ -861,6 +861,12 @@ export const { definition, readSchemas } = defineEntityModel(
           currentMember: true,
           deriveSchema: true,
           derived: "effectiveOwner",
+          // No owner is the grouping's no-value section: Household, Unknown
+          // and an unpublished inherited owner.
+          nullable: {
+            field: "ownerLedgerPartyIdPresenceFilter",
+            label: "owner",
+          },
           sentinels: [
             { value: OWNER_FILTER_HOUSEHOLD, label: "Household" },
             { value: OWNER_FILTER_UNKNOWN, label: "Unknown" },

@@ -1063,6 +1063,16 @@ describe("inventory ownership mutations", () => {
         }),
       ]),
     );
+    // The no-owner section filters and excludes exactly its own rows.
+    const scoped = {
+      productIdFilter: [inherited.product.id, unassigned.product.id],
+    };
+    expect(
+      await names({ ...scoped, ownerLedgerPartyIdPresenceFilter: "none" }),
+    ).toEqual([expect.stringContaining("Filter unassigned product")]);
+    expect(
+      await names({ ...scoped, ownerLedgerPartyIdExclude: [FILTER_NONE] }),
+    ).toEqual([expect.stringContaining("Filter inherited product")]);
     const owned = await productIdsByOwner(ctx.db, [buyer.output.id]);
     expect(owned).toEqual(
       expect.arrayContaining([inherited.product.entityId, unstocked.entityId]),

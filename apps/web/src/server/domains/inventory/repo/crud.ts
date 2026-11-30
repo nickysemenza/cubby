@@ -15,7 +15,7 @@ import {
   rawInventoryDetail,
   rawInventoryList,
 } from "@cubby/schemas/inventory-raw-read";
-import { and, eq, inArray, not, sql } from "drizzle-orm";
+import { and, eq, inArray, not, or, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 
 import { inventoryRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.inventory.gen";
@@ -156,6 +156,9 @@ type InventoryReadRow = typeof inventoryEntry.$inferSelect & {
   readonly [key: string]: unknown;
 };
 
+// Resolve the filter's canonical identity to the UUID used by record projections.
+const ownerGroupKey = sql`(SELECT ${ledgerParty.id} FROM ${ledgerParty} WHERE ${ledgerParty.shortcode} = ${inventoryOwnerFilterSql()})`;
+
 /**
  * The Inventory read, stated once: list pages, selected projections, totals
  * and the single-record read all select through it. {@link liveProductAndLocation}
@@ -170,12 +173,17 @@ export const inventoryScaffold = listScaffold<
   readSchema: inventoryRepositoryReadSchema,
   population: liveProductAndLocation,
   derived: {
-    // Resolve the filter's canonical identity to the UUID used by record projections.
-    ownerLedgerPartyId: sql`(SELECT ${ledgerParty.id} FROM ${ledgerParty} WHERE ${ledgerParty.shortcode} = ${inventoryOwnerFilterSql()})`,
+    ownerLedgerPartyId: ownerGroupKey,
+    // No value matches the grouping's no-value section exactly.
     effectiveOwner: (value) =>
-      value.values.length === 0
-        ? sql`false`
-        : sql`${inventoryOwnerFilterSql()} = ANY(${textArrayParam(value.values)})`,
+      or(
+        value.values.length === 0
+          ? undefined
+          : sql`${inventoryOwnerFilterSql()} = ANY(${textArrayParam(value.values)})`,
+        value.presence === undefined
+          ? undefined
+          : sql`${ownerGroupKey} IS ${sql.raw(value.presence === "has" ? "NOT NULL" : "NULL")}`,
+      ) ?? sql`false`,
     locationRole: gapCondition(
       "inventory",
       "inventory_unknown_location",
