@@ -109,6 +109,10 @@ import {
 } from "~/server/domains/expense/repo/expense-inheritance";
 import { assertQuantitySignMatchesCost } from "~/server/domains/expense/repo/helpers";
 import {
+  validateProductPolicy,
+  validateLiveInheritedPolicies,
+} from "~/server/domains/expense/repo/inheritance-validation";
+import {
   requireLineRoleClassifier,
   type ExpenseLineRoleClassifier,
 } from "~/server/domains/expense/repo/line-role-classifier";
@@ -188,10 +192,6 @@ import {
   loadPurchaseDocumentEvidence,
   loadPurchaseExpenseEvidence,
 } from "~/server/generic/field-explanation/repo/field-explanation-evidence";
-import {
-  validateProductPolicy,
-  validateLiveInheritedPolicies,
-} from "~/server/generic/inheritance/repo/inheritance-validation";
 import { declaredRollup } from "~/server/generic/list/repo/field-compiler";
 import { listScaffold } from "~/server/generic/list/repo/list";
 import {
@@ -404,15 +404,20 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
       ELSE COALESCE((SELECT v."name" FROM "Vendor" v WHERE v."id" = "Purchase"."vendorId"), 'Unknown vendor')
     END) || COALESCE(' (' || NULLIF(${trimTextSql(purchase.displayLabel)}, '') || ')', '')`,
     search: purchaseSearch,
+    graphMetadata: (column) => ({
+      date: sql`${column(purchase.date.name)}::text`,
+    }),
     // Picker identity is computed from receipt facts, rather than the title.
     optionSearch: sql`concat_ws(' ', ${purchase.displayLabel}, ${purchase.orderId}, ${purchaseVendorName}, ${purchase.date})`,
-    optionDetail: [
-      { value: purchaseVendorName },
-      {
-        value: purchase.date,
-        format: (date) => formatCalendarDay(date, "dateShort"),
-      },
-    ],
+    optionDetail: {
+      entity: [
+        { value: purchaseVendorName },
+        {
+          value: purchase.date,
+          format: (date) => formatCalendarDay(date, "dateShort"),
+        },
+      ],
+    },
     evidence: {
       expenseCount: loadPurchaseExpenseEvidence,
       documentCount: loadPurchaseDocumentEvidence,

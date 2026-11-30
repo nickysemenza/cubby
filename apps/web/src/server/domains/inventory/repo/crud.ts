@@ -203,6 +203,11 @@ export const inventoryScaffold = listScaffold<
   read: {
     title: sql<string>`(SELECT p."name" || CASE WHEN l."name" IS NOT NULL THEN ' · ' || l."name" ELSE '' END FROM "Product" p INNER JOIN "Location" l ON l."id" = "InventoryEntry"."locationId" WHERE p."id" = "InventoryEntry"."productId")`,
     search: inventorySearch,
+    graphMetadata: (column) => ({
+      quantity: sql`${column(inventoryEntry.amountValue.name)}::text`,
+      unit: column(inventoryEntry.amountUnit.name),
+      placement: sql`${column(inventoryEntry.placement.name)}::text`,
+    }),
     columns: {
       productName: sql<string>`(SELECT p."name" FROM "Product" p WHERE p."id" = ${inventoryEntry.productId})`,
       locationName: sql<string>`(SELECT l."name" FROM "Location" l WHERE l."id" = ${inventoryEntry.locationId})`,

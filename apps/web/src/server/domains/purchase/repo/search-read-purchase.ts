@@ -17,6 +17,7 @@ import type {
   SearchableEntityText,
   SearchReadPort,
 } from "~/server/generic/search/repo/search-read-port";
+import { liveAliasSql } from "~/server/lib/live-row";
 
 async function loadEmbeddingText(
   db: Database | DrizzleTransaction,
@@ -56,6 +57,21 @@ async function loadEmbeddingText(
   }));
 }
 export const purchaseSearch = {
+  productGrouping: {
+    role: "activity",
+    productId: (candidateId) => sql`(
+            SELECT CASE
+              WHEN count(pp.id) = 1 AND count(p.id) = 1
+                THEN (array_agg(pp."toEntityId"))[1]
+            END
+            FROM "Purchase" purchase
+            LEFT JOIN "EntityLink" pp
+              ON pp."fromEntityId" = purchase.id AND ${liveAliasSql("pp")} AND pp."kind" = 'purchaseProduct'
+            LEFT JOIN "Product" p
+              ON p.id = pp."toEntityId" AND ${liveAliasSql("p")}
+            WHERE purchase.id = ${candidateId} AND ${liveAliasSql("purchase")}
+    )`,
+  },
   document: ({ types, requested, bounded }) => sql`
       SELECT ${entitySchema.enum.purchase}, pu."id"::text, pu."shortcode", COALESCE(NULLIF(pu."orderId", ''), concat_ws(' · ', v."name", pu."date"::text)), v."name", NULL, ARRAY[]::text[], ARRAY[pu."orderId", pu."displayLabel", pu."notes", v."name", v."website", pu."date"::text]::text[]
       FROM "Purchase" pu JOIN "Vendor" v ON v."id" = pu."vendorId" AND ${notDeleted(alias(searchTablevendor, "v"))}

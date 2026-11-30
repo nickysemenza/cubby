@@ -13,13 +13,11 @@ import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
  * is the only door, and the FKs on every `source` column hold it to that.
  */
 import type { EntityExternalIdKind } from "@cubby/schemas/external-id";
-import { parseEntityId } from "@cubby/schemas/identifiers";
 import { and, asc, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 
 import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { entityExternalId } from "~/server/db/external-identifier-tables";
-import { product } from "~/server/db/generated/identity-storage-tables.gen";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { requested, requestedRows } from "~/server/db/helpers/requested";
 import {
@@ -32,7 +30,7 @@ import { recordChange } from "~/server/generic/changes/repo/change";
 
 type Db = RepositoryQueryInput;
 
-/** Payload, then identity parent, then children: replacement and new IDs share one fence. */
+/** Lock identity parents before reading or replacing their external identifier rows. */
 export async function lockExternalIdentifierParents(
   tx: RepositoryQueryTransaction,
   owners: readonly Pick<
@@ -44,19 +42,6 @@ export async function lockExternalIdentifierParents(
     ...new Map(owners.map((owner) => [owner.entityId, owner])).values(),
   ].sort((left, right) => left.entityId.localeCompare(right.entityId));
   if (!uniqueOwners.length) return;
-  const productIds = uniqueOwners
-    .filter((owner) => owner.entityKind === "product")
-    .map((owner) => parseEntityId("product", owner.entityId));
-  if (productIds.length) {
-    const locked = await tx
-      .select({ id: product.id })
-      .from(product)
-      .where(and(inArray(product.id, productIds), notDeleted(product)))
-      .orderBy(asc(product.id))
-      .for("update");
-    if (locked.length !== productIds.length)
-      throw new Error("Product identifier owner is no longer live.");
-  }
   const parents = await tx
     .select({ id: entityIdentity.id })
     .from(entityIdentity)

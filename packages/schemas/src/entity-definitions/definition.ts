@@ -2614,6 +2614,10 @@ const buildMetadataSchemas = () => {
   const imagePolicyMetadataSchema = z
     .strictObject({
       storage: imageStorageMetadataSchema,
+      /** Attachment purpose omitted from the ranked display chain. */
+      excludedDisplayPurpose: orNull(z.literal("label")),
+      /** The domain-shaped gallery keeps its own attachment fields. */
+      preserveGalleryProjection: z.boolean().default(false),
       /**
        * Related records whose images stand in when this entity's own storage
        * holds none. Only an entity with image storage declares these; it has
@@ -2654,10 +2658,14 @@ const buildMetadataSchemas = () => {
         storage,
         displaySources,
         displaySourceOverrides,
+        excludedDisplayPurpose,
+        preserveGalleryProjection,
         ingress,
         routing,
       }) => ({
         storage,
+        excludedDisplayPurpose,
+        preserveGalleryProjection,
         displaySources: (displaySourceOverrides ?? displaySources ?? []).map(
           (source, index) => ({
             ...source,

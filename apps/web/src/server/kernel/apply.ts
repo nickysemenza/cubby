@@ -1176,6 +1176,7 @@ async function applyBatch(
         );
         await insertRows(q, entityIdentity, identities);
         for (const key of identityKeys(
+          registry,
           identities.map((row) => ({
             id: row.id,
             kind: row.kind,

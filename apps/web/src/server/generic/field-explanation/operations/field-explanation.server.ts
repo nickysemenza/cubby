@@ -28,7 +28,6 @@ import {
   projectAllocationsSchema,
   type FieldResolution,
 } from "@cubby/schemas/field-resolution";
-import { cookbookShortcode } from "@cubby/schemas/identifiers";
 import { imageProvenanceEvidence } from "@cubby/schemas/image-capture-fields";
 import { spendingCategoryAllocationsSchema } from "@cubby/schemas/spending-classification";
 import { parseShortcode } from "@cubby/shared";
@@ -39,7 +38,6 @@ import { fieldExplanationContract } from "~/contracts/field-explanation.contract
 import { fieldEnvelopeAtPath } from "~/entity/read-path";
 import { describeFieldOrigin } from "~/server/ai/fields/repo/field-origin";
 import { storedDerived } from "~/server/db/derived-declarations";
-import { readCookbook } from "~/server/domains/cookbook/repo/cookbook";
 import { RecipeCostingService } from "~/server/domains/recipe/repo/recipe-costing";
 import type {
   EntityKernelContext,
@@ -536,14 +534,6 @@ async function loadProjection(
   scope?: ExplainFieldInput["scope"],
   scopeFilter?: string,
 ): Promise<JsonRecord> {
-  if (entity === "cookbook") {
-    const item = await readCookbook(
-      context.db,
-      cookbookShortcode.parse(entityId),
-    );
-    if (!item) throw new Error("Entity was not found");
-    return asJsonRecord(item);
-  }
   if (entity === "usda-food") {
     if (!context.usdaService)
       throw new Error("USDA explanations are unavailable");

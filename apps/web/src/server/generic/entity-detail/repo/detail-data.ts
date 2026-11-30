@@ -13,9 +13,8 @@ import {
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import { entityManifest } from "@cubby/schemas/entity-manifest";
 import { entitySummary } from "@cubby/schemas/entity-summary";
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { ImageUrlSummary } from "@cubby/schemas/image-summary";
-import type { ExpenseFilters } from "@cubby/schemas/project";
+import { expenseFiltersSchema } from "@cubby/schemas/project";
 import {
   endOfMonth,
   format,
@@ -93,25 +92,19 @@ export async function getMonthlyExpenseSpend(
     throw new Error(
       `Monthly spend must target Expense: ${entityKind}.${chart.viewKey}`,
     );
-  if (entityKind === "productCategory" || entityKind === "spendingCategory") {
+  const { kernelScaffold } = await import("~/server/entity-kernel/scaffolds");
+  const scopedSpend = kernelScaffold(entityKind)?.monthlySpendScope?.(entityId);
+  if (scopedSpend) {
     const current = startOfMonth(parseISO(today));
     const months = Array.from({ length: 12 }, (_, index) =>
       format(subMonths(current, 11 - index), "yyyy-MM"),
     );
-    const filters: ExpenseFilters = {
+    const filters = expenseFiltersSchema.parse({
+      ...scopedSpend,
       future: false,
       dateFrom: format(subMonths(current, 11), "yyyy-MM-dd"),
       dateTo: format(endOfMonth(current), "yyyy-MM-dd"),
-      ...(entityKind === "productCategory"
-        ? {
-            productCategoryId: parseShortcodeFor("productCategory", entityId),
-            includeSubProductCategories: true,
-          }
-        : {
-            spendingCategoryId: parseShortcodeFor("spendingCategory", entityId),
-            includeSubSpendingCategories: true,
-          }),
-    };
+    });
     // Category charts group the same scoped shares as the Ledger, including
     // inherited purposes and shared charges; direct override edges are incomplete.
     const period = await expenseMonthlySummary(db, filters);
@@ -156,6 +149,7 @@ export async function getDetailActivity(
   rawInput: DetailActivityInput,
 ): Promise<DetailActivityPage> {
   const input = detailActivityInputSchema.parse(rawInput);
+  const { kernelScaffold } = await import("~/server/entity-kernel/scaffolds");
   const { entityKind, entityId } = input.source;
   const source = root(entityKind, entityId);
   const queries: SQL[] = [];
@@ -163,6 +157,10 @@ export async function getDetailActivity(
     const target = viewTarget(entityKind, `relation:${entry.relation}`);
     if (input.entity && input.entity !== target) continue;
     const date = sql`t.${sql.identifier(entry.dateField)}`;
+    const amountColumn = kernelScaffold(target)?.activityAmountColumn();
+    const amount = amountColumn
+      ? sql`t.${sql.identifier(amountColumn)}::float`
+      : sql`NULL::float`;
     // A calendar-date field reads back as UTC midnight; flag it so clients
     // format the day without a zone shift.
     const fields: readonly { key: string; kind: string }[] =
@@ -178,7 +176,7 @@ export async function getDetailActivity(
           ${target}::text AS entity, t."shortcode", ${await labelSql(target, "t")} AS title,
           NULL::text AS subtitle, ${date}::timestamp AS date,
           ${allDay}::boolean AS "allDay",
-          ${target === "expense" ? sql`t."costMinor"::float` : sql`NULL::float`} AS "amountCents"
+          ${amount} AS "amountCents"
         FROM ${source.from} ${route.traversal.joins}
         WHERE ${source.where} AND ${date} IS NOT NULL
       `);

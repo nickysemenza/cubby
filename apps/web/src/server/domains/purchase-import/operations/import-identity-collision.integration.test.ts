@@ -17,11 +17,11 @@ import {
   purchase,
   sourceOrderObservation,
 } from "~/server/db/schema";
+import * as identifierParents from "~/server/domains/product/repo/identifier-locks";
 import { listProductMatchRows } from "~/server/domains/product/repo/match/product-match-candidate";
 import { syncProductExternalIds } from "~/server/domains/product/repo/update-helpers";
 import { acceptedOrders } from "~/server/domains/purchase-import/repo/accepted-order-read";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
-import * as identifierParents from "~/server/generic/entity-links/repo/entity-external-ids";
 import {
   createProductFixture,
   createProductIdentityFixture,
@@ -326,9 +326,9 @@ describe("purchase import identifier collisions", () => {
     let changeSettled = false;
     let importOwnsIdentity = false;
     const releaseImport = Promise.withResolvers<void>();
-    const lockParents = identifierParents.lockExternalIdentifierParents;
+    const lockParents = identifierParents.lockProductIdentifierParents;
     const lock = vi
-      .spyOn(identifierParents, "lockExternalIdentifierParents")
+      .spyOn(identifierParents, "lockProductIdentifierParents")
       .mockImplementation(async (...args) => {
         await lockParents(...args);
         if (!importOwnsIdentity) {

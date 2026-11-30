@@ -32,6 +32,7 @@ import {
   type ExternalIdPair,
   type ProductHit,
 } from "~/server/domains/product/repo/find-by-external-ids";
+import { lockProductIdentifierParents } from "~/server/domains/product/repo/identifier-locks";
 import { upsertAgentProductMatch } from "~/server/domains/product/repo/match/product-match-candidate";
 import {
   lookupProductIdentifierSources,
@@ -55,10 +56,7 @@ import {
 } from "~/server/domains/purchase-import/repo/writer-decisions";
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
-import {
-  ensureExternalSources,
-  lockExternalIdentifierParents,
-} from "~/server/generic/entity-links/repo/entity-external-ids";
+import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { resolveForRead } from "~/server/kernel/api";
@@ -456,7 +454,7 @@ export function lineProductResolver(
     let primaries: ReadonlySet<string> = new Set();
     if (reviewed) {
       if (!locked.has(productId)) {
-        await lockExternalIdentifierParents(tx, [
+        await lockProductIdentifierParents(tx, [
           { entityId: productId, entityKind: "product" },
         ]);
         locked.add(productId);

@@ -1,5 +1,4 @@
 import { entityRefKey } from "@cubby/schemas/entity";
-import { parseEntityId } from "@cubby/schemas/identifiers";
 import {
   type RelatedSearchOut,
   type SearchableEntity,
@@ -8,18 +7,14 @@ import {
   type SemanticCoverageGap,
   searchHitSchema,
   searchableEntities,
-  searchableEntitySchema,
 } from "@cubby/schemas/search";
 import { getErrorMessage } from "@cubby/shared";
 import { createLogger } from "@cubby/worker-tracing";
-import { type SQL, sql, isNull } from "drizzle-orm";
+import { type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { normalizeSearchText } from "~/lib/search-normalization";
-import { wasmFormat } from "~/lib/wasm";
 import type { Database } from "~/server/db";
-import { loadLocationAncestors } from "~/server/domains/location/repo/tree";
-import { loadProductPlacementFacts } from "~/server/domains/product/repo/quantity-ledger";
 import { resolveEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
 import { loadRecordEmojiReferences } from "~/server/entity-kernel/repo/entity-emoji";
 import { findSemanticEntityCandidates } from "~/server/generic/embedding/repo/entity-embedding-search";
@@ -47,6 +42,10 @@ import {
   searchTerms,
   typoMatch,
 } from "~/server/generic/search/repo/search-lexical";
+import type {
+  SearchFactLoader,
+  SearchHitRef,
+} from "~/server/generic/search/repo/search-read-port";
 import { liveAliasSql } from "~/server/lib/live-row";
 import { textArrayMatchSql } from "~/server/lib/name-alias-match";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
@@ -113,97 +112,41 @@ async function hydrateThumbnails(
   );
 }
 
-const searchLocationSchema = z.object({
-  entityId: z.string(),
-  locationId: z.string(),
-  name: z.string(),
-});
-
-/** Location and inventory hits share one bounded location read and ancestor batch. */
-const loadHitPaths = async (
+const loadSearchFacts = async (
   db: Database,
   candidates: InternalSearchCandidate[],
 ) => {
-  const refs = candidates.filter(
-    (hit) => hit.entityKind === "location" || hit.entityKind === "inventory",
+  const { kernelScaffold } = await import("~/server/entity-kernel/scaffolds");
+  const batches = new Map<SearchFactLoader, SearchHitRef[]>();
+  for (const candidate of candidates) {
+    const load = kernelScaffold(candidate.entityKind)?.search?.facts;
+    if (!load) continue;
+    const batch = batches.get(load) ?? [];
+    batch.push(candidate);
+    batches.set(load, batch);
+  }
+  const results = await Promise.all(
+    Array.from(batches, ([load, refs]) => load(db, refs)),
   );
-  if (refs.length === 0) return new Map<string, string>();
-  const values = sql.join(
-    refs.map((hit) => sql`(${hit.entityKind}::text, ${hit.entityId}::uuid)`),
-    sql`, `,
-  );
-  const locations = await executeSearchDocumentSql(
-    db,
-    searchLocationSchema,
-    sql`
-    WITH refs(kind, id) AS (VALUES ${values})
-    SELECT refs.id::text AS "entityId", l.id::text AS "locationId", l.name
-    FROM refs
-    LEFT JOIN "InventoryEntry" i ON refs.kind = ${searchableEntitySchema.enum.inventory} AND i.id = refs.id AND ${isNull(sql`i."deletedAt"`)}
-    JOIN "Location" l ON l.id = CASE WHEN refs.kind = ${searchableEntitySchema.enum.location} THEN refs.id ELSE i."locationId" END
-      AND ${isNull(sql`l."deletedAt"`)}
-  `,
-  );
-  const paths = await loadLocationAncestors(
-    db,
-    locations.map((row) => parseEntityId("location", row.locationId)),
-  );
-  return new Map(
-    locations.map((row) => [
-      row.entityId,
-      [
-        ...(paths.get(parseEntityId("location", row.locationId)) ?? []).map(
-          (rung) => rung.name,
-        ),
-        row.name,
-      ].join(" › "),
-    ]),
-  );
+  return new Map(results.flatMap((result) => [...result]));
 };
 
 const hydrateHits = async (
   db: Database,
   candidates: InternalSearchCandidate[],
 ): Promise<InternalSearchHit[]> => {
-  const [emojis, images, paths, stock] = await Promise.all([
+  const [emojis, images, facts] = await Promise.all([
     loadRecordEmojiReferences(db, candidates),
     hydrateThumbnails(db, candidates),
-    loadHitPaths(db, candidates),
-    loadProductPlacementFacts(
-      db,
-      candidates
-        .filter((hit) => hit.entityKind === "product")
-        .map((hit) => parseEntityId("product", hit.entityId)),
-    ),
+    loadSearchFacts(db, candidates),
   ]);
   return candidates.map((candidate) => {
-    const { entityId } = candidate;
-    const placement =
-      candidate.entityKind === "product"
-        ? stock.get(parseEntityId("product", entityId))
-        : undefined;
-    const path = paths.get(entityId);
-    const facts =
-      candidate.entityKind === "product"
-        ? placement
-          ? [
-              placement.primaryPlacement.path,
-              ...(placement.onHandUnits === null
-                ? []
-                : [
-                    `${wasmFormat.format_number(placement.onHandUnits)} on hand`,
-                  ]),
-            ]
-          : []
-        : path
-          ? [path]
-          : [];
+    const key = entityRefKey(candidate.entityKind, candidate.entityId);
     return {
       ...candidate,
-      facts,
-      emoji: emojis.get(entityRefKey(candidate.entityKind, entityId)) ?? null,
-      imageUrl:
-        images.get(entityRefKey(candidate.entityKind, entityId)) ?? null,
+      facts: [...(facts.get(candidate.entityId) ?? [])],
+      emoji: emojis.get(key) ?? null,
+      imageUrl: images.get(key) ?? null,
     };
   });
 };

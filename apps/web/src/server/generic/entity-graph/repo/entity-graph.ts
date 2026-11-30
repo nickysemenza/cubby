@@ -134,19 +134,19 @@ const canonicalEdge = (
 };
 
 /** Small, universal display facts; relationship-specific views can enrich further. */
-const metadataFor = (entity: Entity, alias = "t") => {
+const metadataFor = async (entity: Entity, alias: string) => {
+  const { kernelScaffold } = await import("~/server/entity-kernel/scaffolds");
   const column = (name: string) =>
-    sql.raw(`${alias ? `${alias}.` : ""}"${name}"`);
-  switch (entity) {
-    case "expense":
-      return sql`jsonb_strip_nulls(jsonb_build_object('date', ${column("date")}::text, 'amount', (${column("costMinor")}::float8 / 100)::text))`;
-    case "purchase":
-      return sql`jsonb_strip_nulls(jsonb_build_object('date', ${column("date")}::text))`;
-    case "inventory":
-      return sql`jsonb_strip_nulls(jsonb_build_object('quantity', ${column("amountValue")}::text, 'unit', ${column("amountUnit")}, 'placement', ${column("placement")}::text))`;
-    default:
-      return sql`'{}'::jsonb`;
-  }
+    alias
+      ? sql`${sql.identifier(alias)}.${sql.identifier(name)}`
+      : sql`${sql.identifier(name)}`;
+  const metadata = kernelScaffold(entity)?.graphMetadata?.(column);
+  if (!metadata) return sql`'{}'::jsonb`;
+  const entries = Object.entries(metadata).flatMap(([key, value]) => [
+    sql`${key}::text`,
+    value,
+  ]);
+  return sql`jsonb_strip_nulls(jsonb_build_object(${sql.join(entries, sql`, `)}))`;
 };
 
 /**
@@ -178,7 +178,7 @@ export async function readEntityGraph(
     const rootRows = await unwrapDb(db).execute(
       sql`
       SELECT "id" AS "dbId", "shortcode" AS "id", ${countOnly ? sql`''` : await labelSql(rootEntity, "")} AS "label",
-        ${countOnly ? sql`'{}'::jsonb` : metadataFor(rootEntity, "")} AS "metadata"
+        ${countOnly ? sql`'{}'::jsonb` : await metadataFor(rootEntity, "")} AS "metadata"
       FROM ${sql.raw(`"${rootTable}"`)}
       WHERE "shortcode" = ANY(${textArrayParam(requestedRoots.map((root) => root.entityId))})
         ${entityManifest[rootEntity].softDelete ? sql`AND ${notDeleted(rootTable)}` : sql``}
@@ -247,7 +247,7 @@ export async function readEntityGraph(
             SELECT s."shortcode" AS "rootShortcode", ${relationship.key}::text AS "relationshipKey", ${relationship.target}::text AS "targetEntity",
               t."id"::text AS "targetId", t."shortcode" AS "targetShortcode",
               ${countOnly ? sql`''` : await labelSql(relationship.target, "t")} AS "label",
-              ${countOnly ? sql`'{}'::jsonb` : metadataFor(relationship.target)} AS "metadata", ${source.key}::text AS "sourceKey"
+              ${countOnly ? sql`'{}'::jsonb` : await metadataFor(relationship.target, "t")} AS "metadata", ${source.key}::text AS "sourceKey"
             FROM ${sql.raw(`"${traversal.rootTable}"`)} s
             ${traversal.joins}
             WHERE s."shortcode" = ANY(${textArrayParam(liveRoots.map((root) => root.ref.entityId))})

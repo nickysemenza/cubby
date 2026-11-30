@@ -10,6 +10,7 @@ import { minorToDollarsSql } from "~/server/db/computed/money";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { email, orderMail, orderMailEvent, purchase } from "~/server/db/schema";
+import { eligibleTargets } from "~/server/domains/connection/repo/eligible-targets";
 import {
   emailSuggestedEvidenceSql,
   foldPurchaseLinks,
@@ -17,7 +18,6 @@ import {
 } from "~/server/domains/email/repo/email-purchase-links";
 import { decideEmailPurchase } from "~/server/domains/purchase-import/repo/email-purchase-decision";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { eligibleTargets } from "~/server/generic/suggestions/repo/eligible-targets";
 import { enterHouseholdGate } from "~/server/kernel/gate";
 import { WorkEvidenceObsoleteError } from "~/server/kernel/work-errors";
 

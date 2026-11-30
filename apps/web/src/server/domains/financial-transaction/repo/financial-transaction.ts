@@ -186,8 +186,8 @@ export const financialTransactionScaffold = listScaffold(
           WHERE allocation."transactionId" = "FinancialTransaction"."id" AND ${notDeleted("allocation")}
           LIMIT 2
         ) link)`,
-        // Ordered by shortcode so the field is stable across reads rather than
-        // following whatever order the planner happens to produce.
+        // The settlement history keeps codes for soft-deleted Purchases.
+        // Order by shortcode so plan changes cannot reorder the public rows.
         allocationRows: sql<
           { purchaseId: string; amount: number; confirmsMerchant: boolean }[]
         >`COALESCE((

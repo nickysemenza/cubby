@@ -7,6 +7,9 @@ import type { PageFieldReadContexts } from "~/server/generic/derived/repo/read-c
 /** Declaration boundary: repository compilers do not follow the domain loader graph. */
 export async function repositoryReadBinding(entity: Entity): Promise<{
   title: () => SQL | undefined | Promise<SQL | undefined>;
+  suggestionInputSql: (
+    keys: readonly string[],
+  ) => Promise<readonly [string, SQL][]>;
   fieldReads: (
     db: RepositoryQueryInput,
     codes: readonly string[],
@@ -15,5 +18,21 @@ export async function repositoryReadBinding(entity: Entity): Promise<{
 }> {
   const bindings =
     await import("~/server/generated/entity-kernel-bindings.gen");
-  return bindings.repositoryReadBinding(entity);
+  const binding = bindings.repositoryReadBinding(entity);
+  return {
+    ...binding,
+    suggestionInputSql: async (keys) => {
+      const {
+        repository: { scaffold },
+      } = await binding.load();
+      return (scaffold?.fencedSuggestionInputs ?? [])
+        .filter((key) => keys.includes(key))
+        .map((key) => {
+          const value = scaffold?.valueSql(key);
+          if (!value)
+            throw new Error(`No suggestion input SQL for ${entity}.${key}`);
+          return [key, value];
+        });
+    },
+  };
 }
