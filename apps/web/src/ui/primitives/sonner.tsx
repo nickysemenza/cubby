@@ -5,10 +5,13 @@ import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
 import { WarningOctagonIcon } from "@phosphor-icons/react/dist/csr/WarningOctagon";
 import { CircleNotchIcon } from "@phosphor-icons/react/dist/csr/CircleNotch";
 
+import { useColorScheme } from "~/ui/hooks/use-appearance";
+
 const Toaster = ({ ...props }: ToasterProps) => {
+  const colorScheme = useColorScheme();
   return (
     <Sonner
-      theme="system"
+      theme={colorScheme}
       className="toaster group"
       icons={{
         success: <CheckCircleIcon className="size-4" />,

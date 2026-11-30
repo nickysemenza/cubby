@@ -39,6 +39,7 @@ import { useCellSpill } from "~/ui/data-table/use-cell-spill";
 import { ErrorDetailsDialogHost } from "~/ui/feedback/error-details-dialog";
 import { RouteErrorComponent } from "~/ui/feedback/route-error";
 import { RouteNotFound } from "~/ui/feedback/route-not-found";
+import { appearanceScript, useAppearanceSync } from "~/ui/hooks/use-appearance";
 import { useDebug } from "~/ui/hooks/use-debug";
 import { AppFooter } from "~/ui/layout/footer";
 import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
@@ -157,7 +158,8 @@ export const Route = createRootRouteWithContext<MyRouterContext>()({
       },
       {
         // Browser chrome matches the web canvas (`--brand-canvas` in styles.css)
-        // in each system appearance.
+        // in each system appearance; an explicit Light or Dark choice keeps
+        // the system's chrome colour.
         name: "theme-color",
         media: "(prefers-color-scheme: light)",
         content: "#ffffff",
@@ -191,6 +193,7 @@ export const Route = createRootRouteWithContext<MyRouterContext>()({
 
 function RootComponent() {
   useCellSpill();
+  useAppearanceSync();
   const nativeWorkspaceParam = Route.useSearch({
     select: (search) => search.nativeWorkspace,
   });
@@ -361,8 +364,14 @@ function RootDocument({ children }: { children: React.ReactNode }) {
     select: (search) => search.nativeWorkspace,
   });
   return (
-    <html lang="en" data-hosted-workspace={nativeWorkspace}>
+    // The appearance script sets `data-theme` before hydration.
+    <html
+      lang="en"
+      data-hosted-workspace={nativeWorkspace}
+      suppressHydrationWarning
+    >
       <head>
+        <script dangerouslySetInnerHTML={{ __html: appearanceScript }} />
         <HeadContent />
       </head>
       <body>

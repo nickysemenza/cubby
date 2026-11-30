@@ -2,6 +2,7 @@ import { purchaseAgentConnectionStatus } from "@cubby/schemas/purchase-import-de
 import { getErrorMessage } from "@cubby/shared";
 import { ArrowClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowClockwise";
 import { CalendarIcon } from "@phosphor-icons/react/dist/csr/Calendar";
+import { CircleHalfIcon } from "@phosphor-icons/react/dist/csr/CircleHalf";
 import { CoinsIcon } from "@phosphor-icons/react/dist/csr/Coins";
 import { CopyIcon } from "@phosphor-icons/react/dist/csr/Copy";
 import { EnvelopeIcon } from "@phosphor-icons/react/dist/csr/Envelope";
@@ -9,6 +10,7 @@ import { PlugsIcon } from "@phosphor-icons/react/dist/csr/Plugs";
 import { UsersIcon } from "@phosphor-icons/react/dist/csr/Users";
 import { WrenchIcon } from "@phosphor-icons/react/dist/csr/Wrench";
 import { useQueryClient, useMutation, useQuery } from "@tanstack/react-query";
+import { useSearch } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
@@ -20,6 +22,10 @@ import { buildRecordComboboxItem } from "~/entity/picker/combobox-builders";
 import { Picker } from "~/entity/picker/picker";
 import { authAccountsQuery } from "~/features/account/account-queries";
 import { AiFundingSettings } from "~/features/account/ai-funding";
+import {
+  AppearanceSettings,
+  useAppearanceDigest,
+} from "~/features/account/appearance-settings";
 import { ChatGptPlanSettings } from "~/features/account/chatgpt-plan-card";
 import { PurchaseImportAgentConnection } from "~/features/account/purchase-import-agent-connection";
 import { CalendarConnectDialog } from "~/features/calendar/calendar-connect-dialog";
@@ -53,12 +59,37 @@ export function SettingsPage({
 }: {
   purchaseAgent: z.infer<typeof purchaseAgentConnectionStatus> | undefined;
 }) {
+  // Hosted native workspaces always follow the system appearance.
+  const hosted = useSearch({
+    from: "__root__",
+    select: (search) => search.nativeWorkspace !== undefined,
+  });
+  const appearance = useAppearanceDigest();
   return (
     <Page variant="list" title="Settings" canvas>
       <IndexedSections
         layout="ledger"
         storageKey="cubby.settings-sections"
         groups={[
+          ...(hosted
+            ? []
+            : [
+                {
+                  id: "detail-group-browser",
+                  title: "This browser",
+                  sections: [
+                    {
+                      id: "appearance",
+                      title: "Appearance",
+                      icon: CircleHalfIcon,
+                      digest: appearance,
+                      description:
+                        "Light, dark, or follow this device's setting.",
+                      content: <AppearanceSettings />,
+                    },
+                  ],
+                },
+              ]),
           {
             id: "detail-group-connections",
             title: "Connections",

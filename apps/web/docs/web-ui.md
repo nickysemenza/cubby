@@ -15,7 +15,7 @@ heading for the surface you are changing.
   `theme-color` and chart-library fallbacks are the usual exceptions; this is a
   review rule, not a lint.
 - The web palette (Cool neutral) overrides the shared colors in `:root` of
-  `styles.css`, with a `prefers-color-scheme: dark` block that sets a dark value
+  `styles.css`, with a `:root[data-theme="dark"]` block that sets a dark value
   for every colour it sets; native keeps `tokens.json`. Colour carries meaning
   only. State tokens: `running` (the info hue), `done` and `failed` (the
   `positive` and `destructive` hues), `stalled`, `stalled-surface`,
