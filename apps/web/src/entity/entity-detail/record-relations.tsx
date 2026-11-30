@@ -57,7 +57,7 @@ const EntityRelations = lazy(() =>
 const PREVIEW_ROWS = 3;
 
 /** One compiled relation section of the record's declaration. */
-export type RecordRelationSection = Extract<
+type RecordRelationSection = Extract<
   CompiledEntityPresentation["detail"]["sections"][number],
   { kind: "relation" }
 >;

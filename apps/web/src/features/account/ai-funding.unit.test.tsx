@@ -81,7 +81,7 @@ describe("AI funding controls", () => {
     );
     expect(screen.getByText(CONSOLE_LIMIT)).toBeVisible();
     expect(screen.getByText("$0.40 of $")).toBeVisible();
-    expect(screen.getByLabelText("Paid budget per window")).toHaveValue(1);
+    expect(screen.getByLabelText("Paid budget per window")).toHaveValue("1");
     fireEvent.click(
       screen.getByRole("button", { name: "Retry Claude credit now" }),
     );

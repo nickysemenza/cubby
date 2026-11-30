@@ -135,7 +135,7 @@ export function ListRefLink(props: ListRefLinkProps) {
         limit={maxItems}
         className="gap-1"
         items={items.map((item, index) => ({
-          key: getKey(item, index),
+          key: String(getKey(item, index)),
           node: renderItem(item, index),
         }))}
       />

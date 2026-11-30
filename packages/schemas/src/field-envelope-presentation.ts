@@ -170,7 +170,9 @@ export function kernelActorLabel(actor: KernelActor): string {
 /**
  * @public The machinery panel's stage line.
  *
- * The stage line: `{Stage} · {waiting|working} for {input} from {actor}`,
+ * The stage line: `Waiting for {input} from {actor}` while waiting, `Your call ·
+ * {input}` when held for the member, else `{Stage} · {waiting|working} for
+ * {input} from {actor}`;
  * then queue position and ETA when the actor is a queue or time.
  */
 export function kernelStageLine(line: {
@@ -181,9 +183,14 @@ export function kernelStageLine(line: {
 }): string {
   const stage = kernelStageLabel(line.stage);
   if (!line.input || !line.actor) return stage;
-  const mode = line.stage === "working" ? "working" : "waiting";
-  const base = `${stage} · ${mode} for ${line.input} from ${kernelActorLabel(line.actor)}`;
-  if (!line.queue) return base;
+  const from = kernelActorLabel(line.actor);
+  const base =
+    line.stage === "needs_you" && line.actor === "you"
+      ? `Your call · ${line.input}`
+      : line.stage === "waiting"
+        ? `Waiting for ${line.input} from ${from}`
+        : `${stage} · ${line.stage === "working" ? "working" : "waiting"} for ${line.input} from ${from}`;
+  if (line.actor === "you" || !line.queue) return base;
   const position = `${line.queue.position} of ${line.queue.of} in line`;
   return line.queue.eta
     ? `${base} · ${position} · expected by ${line.queue.eta}`
