@@ -11,6 +11,7 @@ import {
   type MachineryCapability,
 } from "@cubby/schemas/kernel/capability";
 import type { Machinery } from "@cubby/schemas/kernel/machinery";
+import type { KernelGapAction } from "@cubby/schemas/kernel/stage";
 import type { NeedsYouPage, RunWork } from "@cubby/schemas/kernel/work";
 import { getTableName, inArray } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
@@ -46,6 +47,8 @@ import { markDirty, replaceFactKeys, type DirtiedScopes } from "./dirty";
 import {
   approveDrift,
   approveDriftClass,
+  driftReclassifyPass,
+  reclassifyDrifts,
   versionSweepPass,
   type ApprovalOutcome,
 } from "./drift";
@@ -60,6 +63,12 @@ import {
 import { rowKey, tableKey, columnKey } from "./keys";
 import { machinery } from "./machinery";
 import { startPass } from "./pass";
+import {
+  applyGapAction,
+  needsYouDecidePass,
+  recordPrecedent,
+  type ActionTemplate,
+} from "./precedent";
 import { loadMachineryRows, type MachineryListRow } from "./projection";
 import { idColumn } from "./reads";
 import { buildRegistry, ownedColumns, type KernelRegistry } from "./registry";
@@ -175,6 +184,22 @@ export type Kernel = {
     actor: ActorContext,
     kind: string,
   ): Promise<Record<ApprovalOutcome, number>>;
+  /** Start re-classifying every stored Drift proposal in routine windows. */
+  reclassifyDrifts(db: Database): Promise<{ proposals: number }>;
+  /** Apply one offered gap action: a Drift approval, or the Decision it names. */
+  applyGapAction(
+    db: Database,
+    actor: ActorContext,
+    action: KernelGapAction,
+    writers?: (tx: Database) => DecisionWriters,
+  ): Promise<ApprovalOutcome>;
+  /** Keep a member's cluster answer for later items of the cluster. */
+  recordPrecedent(
+    db: Database,
+    actor: ActorContext,
+    clusterKey: string,
+    template: ActionTemplate,
+  ): Promise<void>;
   startPass(
     db: Database,
     pass: Pass,
@@ -207,7 +232,11 @@ export function createKernel(modules: readonly DomainModule[]): Kernel {
   let registry: KernelRegistry | null = null;
   const kernelModule = defineModule({
     name: "kernel",
-    passes: [versionSweepPass(() => registry!)],
+    passes: [
+      versionSweepPass(() => registry!),
+      driftReclassifyPass(() => registry!),
+      needsYouDecidePass(() => registry!),
+    ],
   });
   registry = buildRegistry([kernelModule, ...modules]);
   const bound = registry;
@@ -427,6 +456,11 @@ export function createKernel(modules: readonly DomainModule[]): Kernel {
       approveDrift(db, bound, actor, scope, proposalHash),
     approveDriftClass: (db, actor, kind) =>
       approveDriftClass(db, bound, actor, kind),
+    reclassifyDrifts: (db) => reclassifyDrifts(db, bound),
+    applyGapAction: (db, actor, action, writers) =>
+      applyGapAction(db, bound, actor, action, writers),
+    recordPrecedent: (db, actor, clusterKey, template) =>
+      recordPrecedent(db, bound, actor, clusterKey, template),
     startPass,
     repointOwnedReference: (tx, request) =>
       [...bound.reconcilers.values()].some(

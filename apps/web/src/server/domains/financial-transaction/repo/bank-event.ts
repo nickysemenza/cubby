@@ -419,6 +419,17 @@ export function createBankEvent({
       source.table(recordKey, ["scopeKind", "scopeKey", "entity", "entityId"]),
     ],
     writes: [bankTransactionWrites],
+    // Descriptive text only: amount, dates, kind, status and account are money.
+    drift: {
+      fills: {
+        FinancialTransaction: [
+          "merchant",
+          "rawDescription",
+          "sourceCategory",
+          "notes",
+        ],
+      },
+    },
     asks: [statementKindAsk, counterpartyAsk],
     async load(reads, keys) {
       const [accountRows, parties, owned] = await Promise.all([

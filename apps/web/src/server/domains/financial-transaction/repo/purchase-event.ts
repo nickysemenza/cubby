@@ -97,6 +97,7 @@ import {
 } from "./money-read-indexes";
 import { loadOrderPurchaseInput } from "./order-purchase-input";
 import { partlyPaidPurchases } from "./purchase-candidate-index";
+import { purchaseMoneyFacts } from "./purchase-money-facts";
 
 type BankInput = Omit<
   Input,
@@ -383,6 +384,15 @@ export function createPurchaseEvent({
     ],
     writes: [...targets, bindingWrites],
     asks: [merchantIdentityAsk, merchantSupportAsk, escrowAsk],
+    // Cubby fills only descriptive text and approves a rewrite only when the
+    // Purchase's money reads back unchanged (ADR 0029 section 11).
+    drift: {
+      fills: {
+        Purchase: ["displayLabel", "notes"],
+        Expense: ["name", "url", "notes"],
+      },
+      conserved: purchaseMoneyFacts,
+    },
     async load(reads, keys) {
       const unique = <T extends { id: string }>(rows: T[]) => [
         ...new Map(rows.map((row) => [row.id, row])).values(),

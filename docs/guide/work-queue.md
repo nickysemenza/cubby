@@ -3,9 +3,13 @@
 Work is the household's operational entry point, the Work hub at `/work`. Its
 Overview tab shows the Kernel work
 health verdict and stuck records, followed by Needs you grouped by stage.
-Needs you reads public records with a member-supplied kernel gap. Home, Work,
-sidebar and MCP read that population directly; each item links its record and
-carries the offered actions. A failed read shows raw diagnostics and Retry.
+Needs you reads public records with a member-supplied kernel gap, one row per
+cluster (same entity, gap and offered actions) with its size and first records.
+Home, Work, sidebar and MCP read that population directly; each row links its
+oldest record and carries the offered actions, and an action on a cluster of
+several answers every record once (`machinery.decideCluster`) and is kept as a
+precedent Cubby applies to later records of the cluster. Needs you holds only
+Member holds: likely duplicates, settlement conflicts and identity ambiguity. A failed read shows raw diagnostics and Retry.
 Waiting never implies failure. A Run's scopes, asks and passes appear on that
 Run; record machinery holds the complete execution and evidence details.
 
@@ -296,8 +300,9 @@ second completed-task ledger.
 
 ### Work entry point
 
-Work's Needs you reads public records with a member-supplied kernel gap, grouped
-by stage, with affected-record navigation and the offered action. Automatic
+Work's Needs you reads public records with a member-supplied kernel gap, one row
+per cluster grouped by stage, with affected-record navigation and the offered
+action for the whole cluster. Automatic
 recovery and ordinary waits stay in each record's machinery; stopped work
 appears under Kernel work ([execution](../jobs.md#wakes-and-progress)).
 All Work queue executor views remain available at `/work/queue`.

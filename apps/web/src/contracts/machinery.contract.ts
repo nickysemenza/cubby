@@ -146,10 +146,12 @@ export const machineryContract = defineContract(
     needsYou: query({
       exposure: "capability",
       description:
-        "Records awaiting a member decision, oldest first, or counts by reason and record type.",
+        "Records with a gap supplied by a member, one row per cluster (same entity, gap and offered actions), oldest first; each row carries its cluster's key, size and first records. With `cluster`, that cluster's records instead; with `group`, one reason and record type's; with `summary`, counts by reason and record type. With `actor: agent`, the same read over gaps an agent supplies: research Cubby routes out of Needs you.",
       input: z.strictObject({
         limit: z.number().int().min(1).max(100).optional(),
         offset: z.number().int().nonnegative().optional(),
+        cluster: z.string().min(1).optional(),
+        actor: z.enum(["you", "agent"]).optional(),
         group: needsYouGroup.optional(),
         summary: z.literal(true).optional(),
       }),
@@ -199,6 +201,38 @@ export const machineryContract = defineContract(
       output: z.object({
         decisions: z.array(z.object({ id: z.string(), subject: z.string() })),
       }),
+      invalidates: DECISION_INVALIDATES,
+    }),
+    decideCluster: mutation({
+      description:
+        "Answer a Needs you cluster once: apply each current record's own action matching the chosen template (channel, kind, field and label), up to 50 per call, and keep the answer as a precedent Cubby applies to later records of the cluster in routine windows. Merges, rejections, identity answers and picks among more than two actions are never precedents; a pick among more than two is refused. Repeat while `remaining` is above zero. Releasing the precedent is `decide` with an assignment release on its subject.",
+      input: z.strictObject({
+        cluster: z.string().min(1),
+        action: z.strictObject({
+          channel: decisionChannel,
+          kind: decisionKind,
+          field: z.string().min(1).nullable(),
+          label: z.string().min(1),
+        }),
+        remember: z.boolean().default(true),
+      }),
+      output: z.object({
+        applied: z.number().int().nonnegative(),
+        stale: z.number().int().nonnegative(),
+        busy: z.number().int().nonnegative(),
+        missing: z.number().int().nonnegative(),
+        skipped: z.number().int().nonnegative(),
+        remaining: z.number().int().nonnegative(),
+        precedent: z.string().nullable(),
+      }),
+      invalidates: DECISION_INVALIDATES,
+    }),
+    reclassifyDrifts: mutation({
+      exposure: "capability",
+      description:
+        "Re-derive Needs you under the current Drift rules, once, in routine windows: every stored change proposal is classified again (Cubby advances asks-only and fill changes, approves money-conserving rewrites, and leaves the rest as Member holds), then every other record with a member gap runs again. Returns how many proposals were stored when it started.",
+      input: z.strictObject({}),
+      output: z.object({ proposals: z.number().int().nonnegative() }),
       invalidates: DECISION_INVALIDATES,
     }),
     approveDrift: mutation({

@@ -60,16 +60,20 @@ asked where they do not apply (a grocery asked which plant it grows).
    asks about open or Cubby-held fields and applies its owned columns. Declared
    prune reviews may propose removals from a person-held array and wait for
    that person's decision. A model,
-   prompt or policy revision alone places no asks: the version sweep proposes
-   drift for approval from retained answers. Page views schedule nothing.
+   prompt or policy revision alone places no asks: the version sweep advances
+   what retained answers already settle, applies fills and money-conserving
+   rewrites itself, and proposes the rest for a member (ADR 0029 section 11).
+   Page views schedule nothing.
    Edit forms ask live on their unsaved basis.
 7. **Only questions that apply are asked.** An unclassified record is not asked a
    field its classification refuses by default, and `growsPlantId` is asked only
    under the `planting` category feature.
 8. **One saved state on screen.** A value looks the same whoever set it. Guesses
-   live in the field's picker as "Cubby's guess"; Needs you holds only member
-   decisions (Disagreements, fields that need a member, merge, delete, money,
-   stock, contradiction, personal); agent work is the Agent view backlog; Changes by Cubby lists what Cubby
+   live in the field's picker as "Cubby's guess"; Needs you holds only Member
+   holds (likely duplicates, settlement conflicts, identity ambiguity), one
+   question per cluster whose answer becomes a precedent; a proposal below the
+   automatic bar, a line mapping or a missing fact is agent work or an Evidence
+   wait, never a member question; agent work is the Agent view backlog; Changes by Cubby lists what Cubby
    did. Tuning is an agent procedure (`decision-grading`), not a screen.
 
 ## Consequences

@@ -635,7 +635,28 @@ export function reconcileOrderPurchase(
       ),
   );
   if (lineMatch.decision.kind === "conflict" && !mapped) {
-    c.gap.decision("how the new source corresponds to recorded item spending");
+    // Equal totals leave only which recorded line each source line is: an
+    // agent maps them through line-record decisions. Unequal totals are a
+    // settlement conflict only a member resolves.
+    let recordedTotal: bigint | null = 0n;
+    for (const row of currentLines)
+      recordedTotal =
+        recordedTotal === null || row.cost === null
+          ? null
+          : recordedTotal + row.cost;
+    if (
+      accepted.totalMinor !== null &&
+      recordedTotal !== null &&
+      accepted.totalMinor === recordedTotal
+    )
+      c.gap.evidence(
+        "how the new source corresponds to recorded item spending",
+        "agent",
+      );
+    else
+      c.gap.decision(
+        "how the new source corresponds to recorded item spending",
+      );
     c.disagree("new source itemization contradicts recorded spending");
     return keep(c);
   }

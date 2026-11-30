@@ -910,8 +910,11 @@ export function fieldsReconciler(
           !vetoed.includes(valueKey(proposal.value)) &&
           valueKey(proposal.value) !== valueKey(current)
         )
-          c.gap.decision(
+          // A proposal below the automatic bar is research, not a member
+          // choice: an agent settles it with sources through the same actions.
+          c.gap.evidence(
             `Review ${entityFieldModels[plan.entity].fields.find((candidate) => candidate.key === field.key)?.label ?? "this value"}`,
+            "agent",
             {
               actions: [
                 {

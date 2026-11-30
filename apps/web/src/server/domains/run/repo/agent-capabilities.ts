@@ -139,6 +139,8 @@ const actionCapability = {
   "entity_graph.discover": "member_decision",
   "machinery.decide": "member_decision",
   "machinery.approve_drift": "member_decision",
+  "machinery.decide_cluster": "member_decision",
+  "machinery.reclassify_drifts": "member_decision",
 } as const satisfies Record<CubbyMcpMutationAction, RunCapability>;
 
 const isMutationAction = (action: string): action is CubbyMcpMutationAction =>

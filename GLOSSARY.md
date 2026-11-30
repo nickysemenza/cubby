@@ -28,3 +28,11 @@ _Avoid_: Local agent, local producer, burn-down session
 **Stranded Ask**:
 A queued Ask that no producer will ever answer because nothing waits on it any more.
 _Avoid_: Orphan, leaked Ask
+
+**Evidence wait**:
+An Email or record that stays open until a fact nobody has yet arrives, and reopens on its own when it does.
+_Avoid_: Hold, parked, deferred
+
+**Member hold**:
+An Email or record that stays open until a member makes a choice only they can make.
+_Avoid_: Hold, held for review

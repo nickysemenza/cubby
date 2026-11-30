@@ -80,13 +80,24 @@ import type {
 } from "./define";
 import { difference, isEmptyDifference, type Difference } from "./diff";
 import { markDirty, readGatedKeyRevs } from "./dirty";
-import { recordDrifts } from "./drift";
+import {
+  driftGaps,
+  proposalOf,
+  recordDrifts,
+  startCubbyDriftDecisions,
+} from "./drift";
+import {
+  driftRuling,
+  fillsEmpty,
+  newAttachments,
+  type DriftRuling,
+} from "./drift-ruling";
 import {
   enterWriteTransaction,
   HouseholdWriteBusyError,
   type WriteMode,
 } from "./gate";
-import { heldBaselineGap } from "./held-gap";
+import { disagreementGaps } from "./held-gap";
 import { mergeRecords, removeRecords } from "./identity";
 import { identityKeys } from "./identity-keys";
 import {
@@ -133,9 +144,28 @@ class KernelConflict extends Error {
   override name = "KernelConflict";
 }
 
+/**
+ * A guarded write the guard refused: the transaction rolls back like a lost
+ * race, so the claim is released and nothing it wrote survives.
+ */
+export class KernelRefusal extends KernelConflict {
+  override name = "KernelRefusal";
+}
+
+/**
+ * Runs inside the publication transaction before a plan's writes; the check
+ * it returns runs after them and throws {@link KernelRefusal} to roll back.
+ */
+export type ApplyGuard = (
+  tx: Database,
+  computed: Computed,
+  diff: Difference,
+) => Promise<() => Promise<void>>;
+
 export type ApplyOptions = {
   /** Drift approval: the scope's baseline bindings give way to the derivation. */
   releaseBaseline: boolean;
+  guard?: ApplyGuard;
 };
 
 /** Baseline-hidden computations of held scopes, by scope id. */
@@ -386,9 +416,12 @@ function holdsBaseline(
         ) ||
         proposed.merges.length > 0 ||
         proposed.rejections.length > 0 ||
-        computed.missing.length > 0 ||
+        newAttachments(computed).length > 0 ||
+        computed.missing.some((missing) => !missing.fill) ||
         proposed.updates.some((update) =>
           Object.keys(update.set).some((field) => {
+            // An empty value a fillable column gains is a fill, not a rewrite.
+            if (fillsEmpty(computed, update, field)) return false;
             const desiredRecord = desired.records.find(
               (record) =>
                 record.target.name === update.target.name &&
@@ -550,6 +583,8 @@ type Plan = {
   claim: ClaimedScope;
   diff: Difference;
   heldBaseline: boolean;
+  /** The publication settles the scope's Drift proposal. */
+  clearDrift: boolean;
   gaps: KernelGap[];
 };
 
@@ -961,7 +996,11 @@ async function applyBatch(
     ...(await mergeOutputKeys(q, computed, options)),
   ]);
   const plans: Plan[] = [];
-  const drifts: { computed: Computed; diff: Difference }[] = [];
+  const drifts: {
+    computed: Computed;
+    diff: Difference;
+    ruling: DriftRuling;
+  }[] = [];
   const outcomes = [...fenced.outcomes];
   const first = fenced.active[0]?.computed;
   if (
@@ -1004,33 +1043,82 @@ async function applyBatch(
     const diff = heldBaseline
       ? decisionUpdates(item.computed, proposed)
       : proposed;
-    plans.push({
-      ...item,
-      diff,
-      heldBaseline,
-      gaps: heldBaseline
-        ? [heldBaselineGap()]
-        : [...item.computed.desired.gaps],
-    });
+    const disagrees = item.computed.desired.disagreements.length > 0;
+    // Only asks that would re-ask accepted history: advance without filing
+    // them, keep the baseline, and settle any proposal (ADR 0028 item 6).
+    if (
+      heldBaseline &&
+      !disagrees &&
+      driftRuling(item.computed, proposed) === "asks"
+    ) {
+      const unfiled = new Set(
+        item.computed.missing.map((missing) => missing.inputHash),
+      );
+      plans.push({
+        ...item,
+        diff,
+        heldBaseline: true,
+        clearDrift: true,
+        gaps: item.computed.desired.gaps.filter(
+          (gap) => !gap.inputHash || !unfiled.has(gap.inputHash),
+        ),
+      });
+      continue;
+    }
     // A disagreement is shown as computed and cannot be approved. Otherwise
     // approval releases the baseline itself, and an input-triggered hold
     // shows the baseline-released computation approval applies, without the
     // decision changes this apply makes, or nothing it cannot apply.
-    const disagrees = item.computed.desired.disagreements.length > 0;
     const shown =
       options.releaseBaseline || disagrees
         ? item.computed
         : proposals.get(scopeId(item.computed.scope));
-    if (heldBaseline && shown?.desired && shown.error === null)
-      drifts.push({
-        computed: shown,
-        diff: disagrees
-          ? proposed
-          : withoutApplied(difference(shown, { releaseBaseline: true }), diff),
-      });
+    const drift =
+      heldBaseline && shown?.desired && shown.error === null
+        ? {
+            computed: shown,
+            diff: disagrees
+              ? proposed
+              : withoutApplied(
+                  difference(shown, { releaseBaseline: true }),
+                  diff,
+                ),
+          }
+        : null;
+    const ruling = drift
+      ? disagrees
+        ? "disagreement"
+        : driftRuling(drift.computed, drift.diff)
+      : null;
+    if (drift && ruling) drifts.push({ ...drift, ruling });
+    plans.push({
+      ...item,
+      diff,
+      heldBaseline,
+      clearDrift: !heldBaseline,
+      gaps: heldBaseline
+        ? drift && ruling
+          ? driftGaps(
+              drift.computed,
+              ruling,
+              (await proposalOf(drift.computed, drift.diff)).proposalHash,
+            )
+          : disagreementGaps(
+              item.computed.desired.gaps,
+              item.computed.desired.disagreements,
+            )
+        : [...item.computed.desired.gaps],
+    });
   }
   if (!plans.length) return outcomes;
   await withDatabaseOperationPhase("apply", () => recordDrifts(q, drifts));
+  if (drifts.some((entry) => entry.ruling === "rewrite"))
+    await startCubbyDriftDecisions(tx, registry);
+  const checks = options.guard
+    ? await Promise.all(
+        plans.map((plan) => options.guard!(tx, plan.computed, plan.diff)),
+      )
+    : [];
   const combined = emptyDifference();
   for (const plan of plans) {
     combined.inserts.push(...plan.diff.inserts);
@@ -1332,6 +1420,7 @@ async function applyBatch(
       "Joined predicate membership moved after its fence",
     );
   for (const key of relatedKeys) changed.add(key);
+  for (const check of checks) await check();
   await withDatabaseOperationPhase("dependencies", async () => {
     await fileBatchAsks(q, plans);
     const asks = await batchAsks(q, plans);
@@ -1412,7 +1501,7 @@ async function applyBatch(
       seq: plan.claim.seq,
       token: plan.claim.token,
       keys: [...plan.computed.keys.keys()],
-      clearDrift: !plan.heldBaseline,
+      clearDrift: plan.clearDrift,
     }));
     let start = 0;
     for (const page of scopeDependencyPages(metadata)) {

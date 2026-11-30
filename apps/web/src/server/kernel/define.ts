@@ -555,8 +555,34 @@ export type Reconciler<In = unknown> = {
   readonly asks: readonly AskKind[];
   /** The version and ask prompt versions a `ScopeState` was derived under. */
   readonly rules: string;
+  /** What Cubby may decide about this reconciler's Drift without a member. */
+  readonly drift?: DriftPolicy;
   load(reads: Reads, keys: readonly string[]): Promise<Map<string, In>>;
   reconcile(input: In, c: Pure): Desired;
+};
+
+/**
+ * Cubby's own Drift decisions (ADR 0029 section 11). Without a policy a money
+ * lane fills nothing and every rewrite of its accepted records waits on a
+ * member.
+ */
+export type DriftPolicy = {
+  /**
+   * Columns, by table name, whose empty stored value a newer derivation may
+   * fill under a kept baseline. A money lane fills only these; other lanes
+   * fill any declared column.
+   */
+  readonly fills?: Readonly<Record<string, readonly string[]>>;
+  /**
+   * The canonical money facts a Cubby-approved rewrite must keep, read inside
+   * the approval's write transaction before and after its writes from the
+   * rows the scope owns or would write. Unequal reads roll the approval back
+   * and leave it to a member.
+   */
+  conserved?(
+    tx: Database,
+    rows: readonly { table: string; id: string; values: ColumnValues }[],
+  ): Promise<Json>;
 };
 
 export function defineReconciler<In>(spec: {
@@ -567,6 +593,7 @@ export function defineReconciler<In>(spec: {
   reads: SourceRef[];
   writes: ColumnRef[];
   asks?: readonly AskKind[];
+  drift?: DriftPolicy;
   load(reads: Reads, keys: readonly string[]): Promise<Map<string, In>>;
   reconcile(input: In, c: Pure): Desired;
 }): Reconciler<In> {

@@ -119,6 +119,23 @@ async function decideForRecord(
         "MACHINERY_DECISION_NOT_OFFERED",
         `${decision.channel} ${decision.kind} is not offered for ${input.id}`,
       );
+  // A Member hold's offered approval applies its proposal, as approveDrift does.
+  const approval = input.decisions.find(
+    (decision) =>
+      decision.field === "approval" && decision.subject?.startsWith("drift:"),
+  );
+  if (approval && input.decisions.length === 1) {
+    const { applyGapAction } = await import("~/server/kernel/api");
+    await applyGapAction(db, viewer, {
+      channel: approval.channel,
+      kind: approval.kind,
+      subject: approval.subject!,
+      field: "approval",
+      value: approval.value ?? null,
+      label: "",
+    });
+    return { decisions: [] };
+  }
   const decisions = await householdWrite(db, (tx) =>
     decide(
       tx,
@@ -164,6 +181,54 @@ async function approveForRecord(
   return counts;
 }
 
+/** At most this many records take a cluster answer per call. */
+const CLUSTER_PAGE = 50;
+
+async function decideCluster(
+  db: Database,
+  viewer: ActorContext,
+  input: z.output<typeof machineryContract.ops.decideCluster.input>,
+) {
+  const kernel = await import("~/server/kernel/api");
+  const { clusterAction, rememberable } =
+    await import("~/server/kernel/precedent");
+  const page = await kernel.needsYou(db, {
+    cluster: input.cluster,
+    limit: CLUSTER_PAGE,
+  });
+  const counts = { applied: 0, stale: 0, busy: 0, missing: 0, skipped: 0 };
+  const writers = (tx: Database) => ({
+    field: authoredFieldWriter({
+      ...buildCrudServices(tx),
+      db: tx,
+      actorContext: viewer,
+    }),
+  });
+  let offered = false;
+  for (const item of page.items) {
+    const action = clusterAction(item.actions, input.action);
+    if (!action) {
+      counts.skipped += 1;
+      continue;
+    }
+    offered = true;
+    counts[await kernel.applyGapAction(db, viewer, action, writers)] += 1;
+  }
+  if (page.items.length && !offered)
+    throw createAppError(
+      "MACHINERY_DECISION_NOT_OFFERED",
+      "This cluster offers no single action matching that answer",
+    );
+  const remembered = input.remember && rememberable(input.action);
+  if (remembered)
+    await kernel.recordPrecedent(db, viewer, input.cluster, input.action);
+  return {
+    ...counts,
+    remaining: Math.max(0, page.count - counts.applied),
+    precedent: remembered ? `precedent:${input.cluster}` : null,
+  };
+}
+
 export const machineryHandlers = implementOperationDomain(machineryContract, {
   backgroundWork: (context, input) =>
     readBackgroundWork(context.db, context.actorContext, input),
@@ -190,7 +255,10 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
   needsYou: async (context, input) => {
     const kernel = await import("~/server/kernel/api");
     const memberPartyId = (await context.currentParty())?.id ?? null;
-    const records = await readMemberWorkRecords(context.db, memberPartyId);
+    const records =
+      input.actor === "agent"
+        ? []
+        : await readMemberWorkRecords(context.db, memberPartyId);
     return kernel.needsYou(context.db, {
       ...input,
       additional: records.map(({ entity, id, reason }) => ({
@@ -225,4 +293,20 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
     decideForRecord(context.db, context.actorContext, input),
   approveDrift: (context, input) =>
     approveForRecord(context.db, context.actorContext, input),
+  decideCluster: async (context, input) => {
+    if (context.actorContext.runId || !(await context.currentParty()))
+      throw createAppError(
+        "HOUSEHOLD_MEMBER_REQUIRED",
+        "A household member must answer a Needs you cluster.",
+      );
+    return decideCluster(context.db, context.actorContext, input);
+  },
+  reclassifyDrifts: async (context) => {
+    if (context.actorContext.runId || !(await context.currentParty()))
+      throw createAppError(
+        "HOUSEHOLD_MEMBER_REQUIRED",
+        "A household member must start Drift re-classification.",
+      );
+    return (await import("~/server/kernel/api")).reclassifyDrifts(context.db);
+  },
 });

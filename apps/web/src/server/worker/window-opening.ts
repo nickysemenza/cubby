@@ -2,7 +2,11 @@ import type { WorkWindow } from "@cubby/schemas/kernel/work-windows";
 
 import type { Database } from "~/server/db/database";
 import { requestDerivedRebuild } from "~/server/generic/derived/repo/rebuild";
-import { openWorkWindowOnce, startPass } from "~/server/kernel/api";
+import {
+  NEEDS_YOU_DECIDE,
+  openWorkWindowOnce,
+  startPass,
+} from "~/server/kernel/api";
 import {
   mailboxDiscoveryPass,
   purchaseDiscoveryPass,
@@ -17,6 +21,8 @@ export function startWindowPasses(
   return openWorkWindowOnce(db, window.occurrence, async (tx) => {
     for (const pass of [runsReconcilePass, retentionPass])
       await startPass(tx, pass, { revive: true });
+    // Cubby applies member precedents to Needs you items that arrived since.
+    await startPass(tx, NEEDS_YOU_DECIDE);
     // New mail: the census, Email suggestions and Gmail mailbox
     // planning. Spent discovery Passes resume through a member
     // retry in Work.

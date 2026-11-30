@@ -3771,7 +3771,10 @@ The `fields` reconciler reads the declared basis, field history and precedents,
 then uses the Answer whose complete producer envelope matches those inputs.
 An absent Answer owes an Ask; an unchanged input reuses its Answer. A prompt,
 model or output-schema revision changes the envelope. Reconciler rule changes
-use the kernel's version sweep and exact Drift proposals.
+use the kernel's version sweep, whose Drift rules decide by the change's shape
+([ADR 0029 section 11](adr/0029-evidence-facts-and-reconcilers.md#11-changes-that-would-rewrite-history)).
+A proposal below the automatic bar is an agent gap that offers the same
+"Use this value" and "Wrong" actions; it is research, not a Needs you item.
 
 #### Field decisions and automatic writes
 
@@ -3823,8 +3826,8 @@ stays visible as an unsupported field gap while unrelated fields publish. Renami
 changing the brand of an identity peer rechecks the gap against the retained Answer.
 
 A prompt or policy version change alone never dirties a scope or places a producer call.
-`version.sweep` computes from retained Answers and records exact Drift proposals when approval
-is needed. Member-started Sweeps remain Runs. Interactive form predictions use unsaved basis and
+`version.sweep` computes from retained Answers; it advances what they already settle and records
+exact Drift proposals only for changes Cubby's Drift rules leave to a member. Member-started Sweeps remain Runs. Interactive form predictions use unsaved basis and
 never schedule automatic writes.
 
 Field and connection review lists read undecided gaps from ScopeState, with

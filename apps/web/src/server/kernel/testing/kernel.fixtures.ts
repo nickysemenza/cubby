@@ -21,6 +21,7 @@ import {
   recordSubject,
   source,
   writes,
+  type DriftPolicy,
 } from "~/server/kernel/api";
 
 const fixture = pgSchema("kernel_fixture");
@@ -174,6 +175,11 @@ export type FixtureHooks = {
    * merchants and version 3 lower-cases them.
    */
   purchaseVersion?: number;
+  /**
+   * Declares the purchase reconciler's money read-back: the purchase amount,
+   * or the amount and merchant, so a merchant rewrite reads back changed.
+   */
+  conserved?: "amount" | "merchant";
 };
 
 const newestFirst = <T extends { createdAt: Date }>(rows: readonly T[]) =>
@@ -301,6 +307,33 @@ export function fixtureModule(hooks: FixtureHooks = {}) {
         ? [expenseWrites, allocationWrites]
         : []),
     ],
+    ...(hooks.conserved
+      ? {
+          drift: {
+            conserved: async (tx, rows) => {
+              const ids = rows
+                .filter((row) => row.table === PURCHASE_TABLE)
+                .map((row) => row.id);
+              const stored = ids.length
+                ? await repositoryQueries(tx)
+                    .select({
+                      id: fixturePurchase.id,
+                      amountMinor: fixturePurchase.amountMinor,
+                      merchant: fixturePurchase.merchant,
+                    })
+                    .from(fixturePurchase)
+                    .where(inArray(fixturePurchase.id, ids))
+                    .orderBy(fixturePurchase.id)
+                : [];
+              return stored.map((row) =>
+                hooks.conserved === "merchant"
+                  ? [row.id, row.amountMinor, row.merchant]
+                  : [row.id, row.amountMinor],
+              );
+            },
+          } satisfies DriftPolicy,
+        }
+      : {}),
     async load(reads, keys) {
       await hooks.onLoad?.(PURCHASE_SCOPE, keys);
       const entries = await Promise.all(
