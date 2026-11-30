@@ -577,6 +577,7 @@ describe("MCP catalog schemas", () => {
       },
       attachments: [],
       boundToRun: false,
+      heldBy: null,
       purchaseIds: [],
       purchaseAssociations: [],
       acceptedSourceOrders: [],

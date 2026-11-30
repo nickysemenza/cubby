@@ -407,14 +407,13 @@ async function linkByExactEvidence(
     });
   }
   const day = input.receivedAt ? householdLocalDate(input.receivedAt) : null;
-  const [orderKey, ...otherOrderKeys] = input.keys.orderKeys;
+  const [orderKey] = input.keys.orderKeys;
   if (
     !proposals.length &&
     !input.candidates.length &&
     event !== "confirmation" &&
     input.senderVendorId &&
     orderKey &&
-    !otherOrderKeys.length &&
     numbers.length === 1 &&
     day
   )
@@ -656,7 +655,14 @@ async function settleByRule(
   });
   // A later page or omitted evidence may reverse an apparent lifecycle notice.
   // The coordinator can page the read; a deterministic link cannot assume it.
-  if (content.truncated || content.nextByteOffset !== null)
+  // An Email printing more than one recognised order is the coordinator's
+  // too: a rule settling the one order Cubby holds would complete the Email
+  // and drop the others.
+  if (
+    content.truncated ||
+    content.nextByteOffset !== null ||
+    new Set(keys.orderKeys).size > 1
+  )
     return {
       known: await knownForCoordinator(),
       attemptContext,

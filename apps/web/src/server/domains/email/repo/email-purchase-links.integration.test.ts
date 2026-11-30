@@ -229,6 +229,31 @@ describe("Email Purchase link decisions", () => {
       await getDb(ctx.db).select().from(financialTransactionAllocation),
     ).toEqual([]);
   });
+  // A Member session's or Pi's link is Cubby's work; only a member's own
+  // review reads as a member decision.
+  it("labels an agent link as agent work and a member's link as the member's", async () => {
+    const f = await fixture();
+    await publishEmailLinkDecision(
+      ctx.db,
+      {
+        eventId: f.event.id,
+        purchaseId: f.purchase.id,
+        decision: "linked",
+        evidenceChecksum: f.checksum,
+        decidedByUserId: ctx.actor.userId,
+        proposedBy: "agent",
+      },
+      "automatic",
+    );
+    const link = { purchaseId: f.purchase.shortcode, state: "linked" };
+    expect(await facts(f.mail.id)).toMatchObject({
+      purchaseLinks: [{ ...link, proposedBy: "agent" }],
+    });
+    await decideEmailPurchase(ctx.db, command(f, "linked"), ctx.actor);
+    expect(await facts(f.mail.id)).toMatchObject({
+      purchaseLinks: [{ ...link, proposedBy: "member" }],
+    });
+  });
   it("keeps a dismissal when exact matching evidence reruns, and allows a later member link", async () => {
     const f = await fixture();
     await decideEmailPurchase(ctx.db, command(f, "dismissed"), ctx.actor);

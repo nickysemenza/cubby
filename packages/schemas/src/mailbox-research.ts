@@ -713,7 +713,7 @@ const mailResolveDisposition = z.discriminatedUnion("kind", [
 ]);
 /**
  * An Email's state as a caller read it: status, derived import outcome (null
- * before Cubby derives one), the Run holding it, and the revision of its
+ * before Cubby derives one), the Run it is stamped with, and the revision of its
  * newest recorded outcome, so a change within one outcome (a wait that now
  * names other evidence) also reads as changed.
  */
@@ -736,7 +736,7 @@ export const mailResolveInput = mailMessageRef.extend({
   _runExecution: purchaseImportRunExecution
     .optional()
     .describe(
-      "operationId: one stable id per intended outcome; a retry with it replays the recorded result and a changed request under it refuses. Required from a member session, which may name the Run its preparation returned as run; otherwise Cubby keeps the receipt on its own Run (purchase_import_read.operation_status reads it back by operationId alone).",
+      "operationId: one stable id per intended outcome; a retry with it replays the recorded result and a changed request under it refuses. Required from a member session. run: the Run this batch already has, the runId an earlier resolve or a preparation returned; every resolve of one batch names it, so the batch keeps one Run. Without run Cubby opens a Run for this operation id (purchase_import_read.operation_status then reads it back by operationId alone; with run, name it there too).",
     ),
 });
 export type MailResolveInput = z.infer<typeof mailResolveInput>;
@@ -784,6 +784,17 @@ const mailPurchaseAssociation = z.object({
   kind: z.enum(["accepted", "linked"]),
 });
 
+/**
+ * The live Run processing an Email: running, queued or paused, never retired
+ * or deleted. A Run that ended (completed, failed or needs review) holds
+ * nothing, and `purchase_import.mail_resolve` accepts the Email it left. The
+ * Email's Run stamp, live or ended, stays `state.runId`.
+ */
+const mailHolder = z
+  .object({ run: runShortcode, status: z.string() })
+  .nullable()
+  .default(null);
+
 export const mailReadOut = mailMessageRef.extend({
   /** The Email's EML- code: what purchase_import.email_import and purchase_import.email_purchase_decide take. */
   id: emailShortcode,
@@ -806,6 +817,7 @@ export const mailReadOut = mailMessageRef.extend({
   boundToRun: z.boolean(),
   /** What a member session's `purchase_import.mail_resolve` names as `expected`. */
   state: mailState.optional(),
+  heldBy: mailHolder,
   purchaseIds: z.array(purchaseShortcode).default([]),
   purchaseAssociations: z.array(mailPurchaseAssociation).default([]),
   acceptedSourceOrders: z
@@ -836,14 +848,8 @@ export const mailSearchOut = z.object({
       sender: z.string().nullable(),
       subject: z.string().nullable(),
       receivedAt: z.iso.datetime().nullable(),
-      /**
-       * The Run processing this Email, if any. Another live Run's Email cannot be
-       * admitted here; name the holder instead of calling it "not admitted".
-       */
-      heldBy: z
-        .object({ run: runShortcode, status: z.string() })
-        .nullable()
-        .default(null),
+      /** Name the holder instead of calling its Email "not admitted". */
+      heldBy: mailHolder,
     }),
   ),
   /** Matches whose evidence write lost a contention race; search again to retry. */

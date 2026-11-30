@@ -1188,16 +1188,22 @@ describe("public mail tool", () => {
         accountId: null,
       },
     });
-    await resolveMail(
-      ctx.db,
-      {
-        ...ref(open),
-        disposition: wait(4_000, "Waiting on the $40 charge."),
-        expected: (await readMail(ctx.db, ref(open), session)).state,
-        _runExecution: { operationId: "session:wait-40" },
-      },
-      session,
-    );
+    // Later resolves of one batch name its Run instead of opening one each.
+    const runs = async () => (await getDb(ctx.db).select().from(run)).length;
+    const opened = await runs();
+    const batch = { run: first.runId };
+    await expect(
+      resolveMail(
+        ctx.db,
+        {
+          ...ref(open),
+          disposition: wait(4_000, "Waiting on the $40 charge."),
+          expected: (await readMail(ctx.db, ref(open), session)).state,
+          _runExecution: { ...batch, operationId: "session:wait-40" },
+        },
+        session,
+      ),
+    ).resolves.toMatchObject({ runId: first.runId });
     const stale = (await readMail(ctx.db, ref(open), session)).state;
     await resolveMail(
       ctx.db,
@@ -1205,10 +1211,11 @@ describe("public mail tool", () => {
         ...ref(open),
         disposition: wait(4_500, "Waiting on the $45 charge."),
         expected: stale,
-        _runExecution: { operationId: "session:wait-45" },
+        _runExecution: { ...batch, operationId: "session:wait-45" },
       },
       session,
     );
+    expect(await runs()).toBe(opened);
     await expect(
       resolveMail(
         ctx.db,
@@ -1609,6 +1616,31 @@ describe("public mail tool", () => {
             heldBy: { run: holder?.shortcode, status: holder?.status },
           },
         ],
+      });
+      // A Run that ended holds nothing, as mail_resolve already treats it.
+      const [pi] = await getDb(ctx.db)
+        .select()
+        .from(run)
+        .where(eq(run.id, f.actor.runId));
+      if (!pi) throw new Error("Synthetic Run missing");
+      const reviewed = await insertWithShortcode(ctx.db, "run", {
+        purpose: "mail_import",
+        status: "needs_review",
+        trigger: "manual",
+        ledgerPartyId: pi.ledgerPartyId,
+        actorUserId: pi.actorUserId,
+        actorName: pi.actorName,
+        actorEmail: pi.actorEmail,
+        actorLedgerPartyShortcode: pi.actorLedgerPartyShortcode,
+        actorLedgerPartyName: pi.actorLedgerPartyName,
+        actorLedgerPartyKind: pi.actorLedgerPartyKind,
+      });
+      await getDb(ctx.db)
+        .update(emailTable)
+        .set({ runId: reviewed.id })
+        .where(eq(emailTable.messageId, "synthetic-first"));
+      expect(await searchMail(ctx.db, f.input, f.actor)).toMatchObject({
+        messages: [{ messageId: "synthetic-first", heldBy: null }],
       });
     });
 
