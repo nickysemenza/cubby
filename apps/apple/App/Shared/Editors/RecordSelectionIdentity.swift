@@ -6,6 +6,10 @@ import SwiftUI
 @MainActor
 @Observable
 final class RecordSelectionResolver {
+    /// Rows any resolver has read or a picker has chosen, so a just-picked record and the same
+    /// selection on another surface name themselves without another read.
+    private static var known: [String: EntityRow] = [:]
+
     private(set) var rows: [String: EntityRow] = [:]
     private(set) var missing: Set<String> = []
     private(set) var errors: [String: String] = [:]
@@ -22,6 +26,7 @@ final class RecordSelectionResolver {
     }
 
     func remember(_ row: EntityRow) {
+        Self.known[row.id] = row
         rows[row.id] = row
         missing.remove(row.id)
         errors[row.id] = nil
@@ -30,9 +35,13 @@ final class RecordSelectionResolver {
     func resolve(_ ids: [String], descriptor: EntityDescriptor, client: CubbyClient, retry: Bool = false)
         async
     {
-        for id in ids {
+        let unread = ids.filter { id in
+            if !retry, rows[id] == nil, let known = Self.known[id] { remember(known) }
+            // A failed read is read again whenever its surface re-runs this task.
+            return retry || (rows[id] == nil && !missing.contains(id))
+        }
+        for id in unread {
             guard !Task.isCancelled else { return }
-            if !retry && (rows[id] != nil || missing.contains(id) || errors[id] != nil) { continue }
             errors[id] = nil
             do {
                 let row = try await client.row(descriptor, id: id)
@@ -97,8 +106,7 @@ struct StoredRecordSelection: View {
             RecordSelectionIdentity(id: id, descriptor: descriptor, resolver: resolver)
         }
         .task(id: id) {
-            await resolver.resolve(
-                [id], descriptor: descriptor, client: appModel.client, retry: resolver.errors[id] != nil)
+            await resolver.resolve([id], descriptor: descriptor, client: appModel.client)
         }
     }
 }

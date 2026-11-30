@@ -23,10 +23,16 @@ struct EntityImageBlock: View {
             guard let id = attachment["id"]?.stringValue else { continue }
             map[ImageCode(id)] = (
                 attachment.recordValue("url")?.stringValue.flatMap(URL.init(string:)),
-                attachment["filename"]?.stringValue ?? "Photo"
+                attachment["filename"]?.stringValue ?? ""
             )
         }
         return map
+    }
+
+    /// An attachment's filename, or nil when it has none, so unnamed rows read by position.
+    private func name(of id: ImageCode, in existing: [ImageCode: (url: URL?, filename: String)]) -> String? {
+        guard let filename = existing[id]?.filename, !filename.isEmpty else { return nil }
+        return filename
     }
 
     var body: some View {
@@ -35,7 +41,7 @@ struct EntityImageBlock: View {
             ForEach(model.imageOrder, id: \.rawValue) { id in
                 HStack(spacing: FieldGuideTokens.Space.md) {
                     Thumb(url: existing[id]?.url, size: 48)
-                    Text(existing[id]?.filename ?? "Photo").lineLimit(1)
+                    Text(name(of: id, in: existing) ?? "Photo").lineLimit(1)
                     Spacer()
                 }
                 .frame(minHeight: FieldGuideTokens.touchTarget)
@@ -46,7 +52,7 @@ struct EntityImageBlock: View {
                     Button("Remove", role: .destructive) { remove(id) }
                 }
                 .accessibilityLabel(
-                    existing[id].map { "Photo \($0.filename)" }
+                    name(of: id, in: existing).map { "Photo \($0)" }
                         ?? "Photo \((model.imageOrder.firstIndex(of: id) ?? 0) + 1)"
                 )
                 .accessibilityHint("Drag to reorder; swipe to remove")

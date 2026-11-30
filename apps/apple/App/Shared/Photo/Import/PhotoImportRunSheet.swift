@@ -453,7 +453,6 @@ struct PhotoImportRunSheet: View {
 
     @Environment(AppModel.self) private var appModel
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.scenePhase) private var scenePhase
     @State private var pickingOwner = false
     @State private var pickingLocation = false
 
@@ -477,8 +476,7 @@ struct PhotoImportRunSheet: View {
         }
         .nativeSheet(.photoImport)
         .task { await flow.loadOpenRuns(client: appModel.client) }
-        // Re-read on every activation, so a change made in System Settings shows on return.
-        .task(id: scenePhase) { await flow.refreshNotificationPermission() }
+        .onAppActivation { await flow.refreshNotificationPermission() }
         .sheet(isPresented: $pickingOwner) {
             EntityPickerSheet(
                 target: .ledgerParty, selected: [flow.selectedOwnerID].compactMap { $0 }

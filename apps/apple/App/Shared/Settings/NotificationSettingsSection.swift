@@ -9,6 +9,30 @@ import UserNotifications
     import AppKit
 #endif
 
+/// Runs `action` when the view appears and whenever the app becomes active again, so a change
+/// made in System Settings shows on return. A Mac app regaining focus keeps its scene phase, so
+/// macOS also listens for app activation.
+private struct AppActivationTask: ViewModifier {
+    let action: @MainActor () async -> Void
+    @Environment(\.scenePhase) private var scenePhase
+
+    func body(content: Content) -> some View {
+        content
+            .task(id: scenePhase) { await action() }
+            #if os(macOS)
+                .onReceive(
+                    NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
+                ) { _ in Task { await action() } }
+            #endif
+    }
+}
+
+extension View {
+    func onAppActivation(_ action: @escaping @MainActor () async -> Void) -> some View {
+        modifier(AppActivationTask(action: action))
+    }
+}
+
 /// The system's notification permission, as both notification surfaces read, word and open it.
 @MainActor
 enum NotificationSystemPermission {
@@ -42,7 +66,6 @@ enum NotificationSystemPermission {
 }
 
 struct NotificationSettingsSection: View {
-    @Environment(\.scenePhase) private var scenePhase
     @State private var permission: UNAuthorizationStatus?
     @State private var requestingPermission = false
     @State private var permissionError: String?
@@ -100,7 +123,7 @@ struct NotificationSettingsSection: View {
                 Text("Live Activities show ongoing progress and are controlled in system settings.")
             #endif
         }
-        .task(id: scenePhase) { await refreshPermissions() }
+        .onAppActivation { await refreshPermissions() }
     }
 
     private var sectionTitle: String {
