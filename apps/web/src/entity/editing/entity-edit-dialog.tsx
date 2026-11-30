@@ -54,6 +54,11 @@ export interface EntityEditDialogProps<E extends EditableEntity> {
   onSubmitOverride?: (values: EntityEditValueBag) => Promise<void>;
   /** A local command adapter for a surface whose remote transport is unavailable. */
   mutationPort?: EntityMutationPort;
+  /**
+   * The row a one-field (`fieldScope`) editor belongs to: the editor opens as
+   * a popover beside it instead of a dialog over the page.
+   */
+  anchor?: Element | null;
 }
 
 export function EntityEditDialog<E extends EditableEntity>(
@@ -63,13 +68,15 @@ export function EntityEditDialog<E extends EditableEntity>(
   return (
     <Suspense
       fallback={
-        <Overlay
-          open={props.open}
-          onOpenChange={props.onOpenChange}
-          title="Loading editor…"
-        >
-          <output>Loading editor…</output>
-        </Overlay>
+        props.anchor !== undefined ? null : (
+          <Overlay
+            open={props.open}
+            onOpenChange={props.onOpenChange}
+            title="Loading editor…"
+          >
+            <output>Loading editor…</output>
+          </Overlay>
+        )
       }
     >
       <OpenEntityEditDialog {...props} />

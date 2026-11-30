@@ -33,6 +33,7 @@ import { toastMutationWarnings } from "~/lib/recompute-summary";
 import { showErrorToast } from "~/ui/feedback/error-details";
 import { FormWrapper } from "~/ui/forms/form-utils";
 import { Overlay } from "~/ui/overlays/overlay";
+import { Popover, PopoverContent } from "~/ui/primitives/popover";
 
 import {
   type EntityEditorPresentation,
@@ -306,6 +307,7 @@ export function EntityEditDialogContent<E extends EditableEntity>({
   onSubmitOverride,
   evidence,
   baseline,
+  anchor,
 }: EntityEditDialogProps<E> & { baseline?: EntityEditRecord }) {
   const queryClient = useQueryClient();
   const sessionRequest = useMemo<RuntimeEntityEditRequest<E>>(
@@ -386,15 +388,138 @@ export function EntityEditDialogContent<E extends EditableEntity>({
     onOpenChange(false);
   };
 
+  const anchored = anchor !== undefined;
+  const title = presentation.title({ context, record });
+  const requestOpenChange = (next: boolean) => {
+    if (!next && pending) return;
+    if (!next) session.reset();
+    onOpenChange(next);
+  };
+  const form = (
+    <FormWrapper
+      form={session.form}
+      id={formId}
+      hideActions={!anchored}
+      onSubmittingChange={setIsSubmitting}
+      onSubmit={async () => {
+        setShellError(null);
+        if (onSubmitOverride) {
+          try {
+            if (!(await session.form.trigger())) return;
+            await onSubmitOverride(
+              entityEditValueBagSchema.parse(session.form.getValues()),
+            );
+            close();
+          } catch (error) {
+            setShellError(getErrorMessage(error));
+          }
+          return;
+        }
+        await session
+          .submit()
+          .then(async (result) => {
+            if (!result.ok) return;
+            await onSubmitted?.();
+            if (!result.changed) {
+              close();
+              return;
+            }
+            if (!result.result) {
+              throw new Error(
+                `${request.entity} ${request.operation} returned no entity result.`,
+              );
+            }
+            toast.success(presentation.successMessage(result.result));
+            toastMutationWarnings(result.result.sideEffects);
+            // Success before close: a create-from-picker caller resolves its
+            // pending selection in `onSuccess`, and closing first rejects
+            // that pending selection as a cancel.
+            try {
+              await onSuccess?.(result.result);
+            } catch (error) {
+              showErrorToast(error, "Saved, but follow-up work failed");
+            }
+            close();
+          })
+          .catch((error: UnparsedError) =>
+            setShellError(getErrorMessage(error)),
+          );
+      }}
+      isPending={pending}
+      error={error}
+      onCancel={() => {
+        if (!pending) close();
+      }}
+      submitButtonText={presentation.submitLabel ?? "Create"}
+      footerMode={anchored ? "inline" : "dialog"}
+      fieldLayout="ledger"
+    >
+      {evidence}
+      <FieldSuggestionProvider
+        entity={suggestionEntity}
+        mode={request.operation === "create" ? "create" : "edit"}
+        fieldKeys={intentFields}
+        staticBasis={staticBasis}
+        record={record}
+        scopeKey={JSON.stringify([
+          request.entity,
+          request.operation,
+          request.intent,
+          "dialog",
+        ])}
+      >
+        <EntityEditFieldScopeProvider fieldScope={request.fieldScope}>
+          {request.fieldScope ? (
+            <EntityIntentFields
+              entity={request.entity}
+              intent={request.intent}
+              mode="edit"
+              record={record}
+            />
+          ) : (
+            <presentation.Fields
+              form={session.form}
+              context={context}
+              record={record}
+            />
+          )}
+        </EntityEditFieldScopeProvider>
+      </FieldSuggestionProvider>
+      {showPendingImageUpload && (
+        <EntityEditorImages
+          entity={request.entity}
+          operation={request.operation}
+          presentation={presentation}
+          session={session}
+          record={record}
+          withRemoval={showImageRemoval}
+          withReorder={showImageReorder}
+          withPurposes={showImagePurposes}
+        />
+      )}
+    </FormWrapper>
+  );
+  // One field edited in place: the editor opens beside its row, and the page
+  // stays readable and scrollable behind it.
+  if (anchored)
+    return (
+      <Popover open={open} onOpenChange={requestOpenChange}>
+        <PopoverContent
+          anchor={anchor}
+          side="left"
+          align="start"
+          aria-label={typeof title === "string" ? title : undefined}
+          className="max-h-[min(36rem,var(--available-height))] w-[min(24rem,calc(100vw-1rem))] overflow-y-auto"
+        >
+          {form}
+        </PopoverContent>
+      </Popover>
+    );
   return (
     <Overlay
       open={open}
-      onOpenChange={(next) => {
-        if (!next && pending) return;
-        if (!next) session.reset();
-        onOpenChange(next);
-      }}
-      title={presentation.title({ context, record })}
+      onOpenChange={requestOpenChange}
+      title={title}
       description={dialogDescription(
         request.operation === "update"
           ? recordIdentityLine(queryClient, request.entity, record)
@@ -411,108 +536,7 @@ export function EntityEditDialogContent<E extends EditableEntity>({
       }}
       onCancel={close}
     >
-      <FormWrapper
-        form={session.form}
-        id={formId}
-        hideActions
-        onSubmittingChange={setIsSubmitting}
-        onSubmit={async () => {
-          setShellError(null);
-          if (onSubmitOverride) {
-            try {
-              if (!(await session.form.trigger())) return;
-              await onSubmitOverride(
-                entityEditValueBagSchema.parse(session.form.getValues()),
-              );
-              close();
-            } catch (error) {
-              setShellError(getErrorMessage(error));
-            }
-            return;
-          }
-          await session
-            .submit()
-            .then(async (result) => {
-              if (!result.ok) return;
-              await onSubmitted?.();
-              if (!result.changed) {
-                close();
-                return;
-              }
-              if (!result.result) {
-                throw new Error(
-                  `${request.entity} ${request.operation} returned no entity result.`,
-                );
-              }
-              toast.success(presentation.successMessage(result.result));
-              toastMutationWarnings(result.result.sideEffects);
-              // Success before close: a create-from-picker caller resolves its
-              // pending selection in `onSuccess`, and closing first rejects
-              // that pending selection as a cancel.
-              try {
-                await onSuccess?.(result.result);
-              } catch (error) {
-                showErrorToast(error, "Saved, but follow-up work failed");
-              }
-              close();
-            })
-            .catch((error: UnparsedError) =>
-              setShellError(getErrorMessage(error)),
-            );
-        }}
-        isPending={pending}
-        error={error}
-        onCancel={() => {
-          if (!pending) close();
-        }}
-        submitButtonText={presentation.submitLabel ?? "Create"}
-        footerMode="dialog"
-        fieldLayout="ledger"
-      >
-        {evidence}
-        <FieldSuggestionProvider
-          entity={suggestionEntity}
-          mode={request.operation === "create" ? "create" : "edit"}
-          fieldKeys={intentFields}
-          staticBasis={staticBasis}
-          record={record}
-          scopeKey={JSON.stringify([
-            request.entity,
-            request.operation,
-            request.intent,
-            "dialog",
-          ])}
-        >
-          <EntityEditFieldScopeProvider fieldScope={request.fieldScope}>
-            {request.fieldScope ? (
-              <EntityIntentFields
-                entity={request.entity}
-                intent={request.intent}
-                mode="edit"
-                record={record}
-              />
-            ) : (
-              <presentation.Fields
-                form={session.form}
-                context={context}
-                record={record}
-              />
-            )}
-          </EntityEditFieldScopeProvider>
-        </FieldSuggestionProvider>
-        {showPendingImageUpload && (
-          <EntityEditorImages
-            entity={request.entity}
-            operation={request.operation}
-            presentation={presentation}
-            session={session}
-            record={record}
-            withRemoval={showImageRemoval}
-            withReorder={showImageReorder}
-            withPurposes={showImagePurposes}
-          />
-        )}
-      </FormWrapper>
+      {form}
     </Overlay>
   );
 }

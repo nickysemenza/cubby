@@ -246,21 +246,18 @@ const SectionPlaceholder = ({ id }: { id: string }) => (
 );
 
 /**
- * One section with its heading: on a record page a card whose heading folds
+ * One section with its heading: on a record page a band whose heading folds
  * it, elsewhere an open section in the page's column.
  */
 function SectionCard({
   section,
   className,
   unfolded = false,
-  card = false,
 }: {
   section: IndexedSection;
   className?: string;
   /** The member asked for this folded section by name or by link. */
   unfolded?: boolean;
-  /** A record card: its own bordered box. */
-  card?: boolean;
 }) {
   const hash = useLocation({ select: (location) => location.hash });
   const [open, setOpen] = useState(
@@ -291,7 +288,6 @@ function SectionCard({
       }}
       data-empty={report.empty || undefined}
       data-detail-section
-      data-record-card={card || undefined}
       data-section-title={section.title}
       data-folded={closed || undefined}
       hidden={report.folded}
@@ -301,7 +297,6 @@ function SectionCard({
         section.overflowVisible || controls !== null
           ? "overflow-visible"
           : "[contain-intrinsic-size:auto_320px] [content-visibility:auto]",
-        card && "record-card",
         className,
       )}
       aria-label={section.bare ? section.title : undefined}
@@ -446,28 +441,63 @@ function LedgerSectionRow({
   );
 }
 
-/** Sections in order: open sections, or record cards. */
+/** Sections in order, each open under its own heading. */
 export function SectionStack({
   sections,
   unfolded,
-  card = false,
 }: {
   sections: IndexedSection[];
   unfolded?: ReadonlySet<string>;
-  card?: boolean;
 }) {
   return sections.map((section) => (
     <SectionCard
       key={section.id}
       section={section}
-      card={card}
       unfolded={unfolded?.has(section.id)}
     />
   ));
 }
 
 /**
- * A card of one-line sections ("More on this record", a Settings group): each
+ * Sections as one-line rows (chevron, name, digest, count) that open in
+ * place, closed by the "Nothing recorded" line naming the known-empty ones: a
+ * record's Evidence band and each ledger card.
+ */
+export function SectionRows({
+  sections,
+  folded,
+  pending,
+  unfolded,
+  onUnfold,
+}: {
+  sections: IndexedSection[];
+  /** Known-empty sections, named on the closing line. */
+  folded: IndexedSection[];
+  /** Sections still waiting on their batched count. */
+  pending: number;
+  unfolded?: ReadonlySet<string>;
+  onUnfold: (id: string) => void;
+}) {
+  return (
+    <div className="record-ledger">
+      {sections.map((section) => (
+        <LedgerSectionRow
+          key={section.id}
+          section={section}
+          unfolded={unfolded?.has(section.id)}
+        />
+      ))}
+      <FoldedSectionsLine
+        sections={folded}
+        pending={pending}
+        onUnfold={onUnfold}
+      />
+    </div>
+  );
+}
+
+/**
+ * A card of one-line sections (a Settings group, a Work queue reason): each
  * row opens in place, and the known-empty ones close the card as one "Nothing
  * recorded" line.
  */
@@ -509,20 +539,13 @@ export function LedgerCard({
           <p className="text-xs/4.5 text-muted-foreground">{caption}</p>
         ) : null}
       </div>
-      <div className="record-ledger">
-        {sections.map((section) => (
-          <LedgerSectionRow
-            key={section.id}
-            section={section}
-            unfolded={unfolded?.has(section.id)}
-          />
-        ))}
-        <FoldedSectionsLine
-          sections={folded}
-          pending={pending}
-          onUnfold={onUnfold}
-        />
-      </div>
+      <SectionRows
+        sections={sections}
+        folded={folded}
+        pending={pending}
+        unfolded={unfolded}
+        onUnfold={onUnfold}
+      />
     </section>
   );
 }
@@ -627,7 +650,7 @@ const sectionMarkerId = (
 };
 
 /** The narrow page's contents: one "Jump to" menu naming the current section. */
-function SectionJumpMenu({
+export function SectionJumpMenu({
   groups,
   sectionStates,
   activeId,

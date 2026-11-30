@@ -32,7 +32,6 @@ import { DateDisplay } from "~/ui/values/date-display";
 
 import { readPathValue } from "../read-path";
 import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";
-import { detailSlotsFor } from "./detail-slots";
 import { recordStateOf } from "./record-header";
 import { ReportRowText, ReportTimeDisplay } from "./records-ledger";
 import {
@@ -40,11 +39,10 @@ import {
   ReportBlocks,
   reportBlockKey,
 } from "./report-slot";
-import { MonthlySpendChart } from "./spend-chart";
 
 type Field = EntityFieldModel["fields"][number];
 
-/** Every field the declared `fields` summary cells name, in order: the facts card leads with them. */
+/** Every field the declared `fields` glance cells name, in order. */
 export function summaryFieldKeys(
   queryClient: QueryClient,
   entity: GenericDetailEntity,
@@ -185,62 +183,6 @@ export function railFieldKeys<E extends GenericDetailEntity>(
     (key) =>
       !placed.has(key) && !(titled && key === titleField) && !repeatsState(key),
   );
-}
-
-/** The field a `relation:<key>` view follows directly (`Task.projectId`), if any. */
-function referenceFieldOf(
-  queryClient: QueryClient,
-  entity: GenericDetailEntity,
-  viewKey: string,
-): string | undefined {
-  if (!viewKey.startsWith("relation:")) return undefined;
-  const relationship = entityMetadata(
-    queryClient,
-    entity,
-  ).descriptor.relationships.find(
-    (candidate) => candidate.key === viewKey.slice("relation:".length),
-  );
-  const provenance = relationship?.provenance;
-  if (provenance?.kind !== "local-path" || provenance.steps.length !== 1)
-    return undefined;
-  const [step] = provenance.steps;
-  return step?.direction === "outgoing" ? step.edge.split(".")[1] : undefined;
-}
-
-/**
- * Whether a signals-bar report or records cell repeats a section the page
- * draws: a report slot named `<entity>.<section id>`, a records cell over a
- * relation a section lists, or one over a reference field a fields section
- * shows. The section keeps the whole content.
- */
-function repeatsSection<E extends GenericDetailEntity>(
-  queryClient: QueryClient,
-  entity: E,
-  record: DetailRecordOf<E>,
-  slot: DetailSummarySlot,
-): boolean {
-  if (slot.kind !== "report" && slot.kind !== "records") return false;
-  const slots = detailSlotsFor(entity);
-  const relationField =
-    slot.kind === "records"
-      ? referenceFieldOf(queryClient, entity, slot.viewKey)
-      : undefined;
-  const sections: CompiledEntityPresentation["detail"]["sections"] =
-    entityMetadata(queryClient, entity).summary.detail.sections;
-  return sections.some((section) => {
-    if (!onDetailSurface(section, "web")) return false;
-    if (slot.kind === "records")
-      return section.kind === "relation"
-        ? slot.viewKey === `relation:${section.relation}`
-        : section.kind === "fields" &&
-            relationField !== undefined &&
-            section.fields.includes(relationField);
-    if (section.kind !== "slot" || slot.slot !== `${entity}.${section.id}`)
-      return false;
-    const fill = slots?.[section.id];
-    // SAFETY: `detailSlotsFor` hands back this entity's own slots.
-    return fill !== undefined && fill.applies?.(record as never) !== false;
-  });
 }
 
 function isRoutedReportEntity(
@@ -451,29 +393,7 @@ export function CompactSummaryReport({
   );
 }
 
-/**
- * The chart, report and record cells the record's summary card offers: a
- * cell that repeats a section the page draws leaves, and the facts card lists
- * the field cells.
- */
-export function signalSlots<E extends GenericDetailEntity>(
-  queryClient: QueryClient,
-  entity: E,
-  record: DetailRecordOf<E>,
-): DetailSummarySlot[] {
-  const declared: readonly DetailSummarySlot[] = entityMetadata(
-    queryClient,
-    entity,
-  ).summary.detail.summary;
-  return declared.filter(
-    (slot) =>
-      slot.kind !== "fields" &&
-      onDetailSurface(slot, "web") &&
-      !repeatsSection(queryClient, entity, record, slot),
-  );
-}
-
-/** One chart, report or records cell's body, behind its own loading boundary. */
+/** A report or records cell's whole body, behind its own loading boundary. */
 export function SummarySlotBody({
   entity,
   id,
@@ -482,7 +402,7 @@ export function SummarySlotBody({
 }: {
   entity: GenericDetailEntity;
   id: string;
-  slot: Exclude<DetailSummarySlot, { kind: "fields" }>;
+  slot: Extract<DetailSummarySlot, { kind: "report" | "records" }>;
   /** Every report slot the surface reads, so they share one batched read. */
   reportSlots: ReportSlot[];
 }) {
@@ -492,14 +412,7 @@ export function SummarySlotBody({
       resetKey={`${id}:${slot.id}`}
       fallback={<Skeleton className="h-12 w-full" />}
     >
-      {slot.kind === "chart" ? (
-        <MonthlySpendChart
-          entity={entity}
-          id={id}
-          viewKey={slot.viewKey}
-          compact
-        />
-      ) : slot.kind === "report" ? (
+      {slot.kind === "report" ? (
         <SummaryReport id={id} slot={slot} slots={reportSlots} />
       ) : (
         <SummaryRecords entity={entity} id={id} slot={slot} />

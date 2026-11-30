@@ -1,23 +1,33 @@
 import { classificationFieldRefusal } from "@cubby/schemas/classification-field-policy";
 import type { EntityFieldModel } from "@cubby/schemas/entity-fields";
 import { fieldDecisionOf } from "@cubby/schemas/field-envelope";
+import { PencilIcon } from "@phosphor-icons/react/dist/csr/Pencil";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { type ReactNode, useMemo, useRef, useState } from "react";
 
 import { detailFieldRenderersFor } from "~/entity/display/detail-field-renderers";
 import {
   editableFieldOverrides,
   EntityBasicInfo,
+  renderDetailFieldValue,
   type DetailFieldRenderer,
 } from "~/entity/display/entity-display";
+import { detailEditRequest } from "~/entity/editing/editor-requests";
+import {
+  EntityEditDialog,
+  type EntityEditDialogRequest,
+} from "~/entity/editing/entity-edit-dialog";
+import type { EditableEntity } from "~/entity/editing/types";
 import { isGeneratedBrowserCrudEntity } from "~/entity/entity-contracts";
 import { fieldResolutionFor } from "~/entity/fields/field-resolution";
 import { useEntityFieldSave } from "~/entity/hooks/use-update-mutation";
 import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
 import { isReferencePickerEntity } from "~/ui/combobox/reference-picker-entities";
+import { Button } from "~/ui/primitives/button";
 import { FoldedFacts } from "~/ui/records/facts";
 
 import { readPathValue } from "../read-path";
+import { detailEditOverrideFor } from "./detail-edit-overrides";
 import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";
 import { qualityCheckedFields } from "./record-quality";
 
@@ -37,7 +47,8 @@ const INLINE_EDITABLE_CONTROLS = new Set([
 /**
  * The field keys of one `fields` section that the record's update contract
  * edits through a scalar control or a supported single-reference picker.
- * Structured and multiple-reference values use the complete editor.
+ * Structured and multiple-reference values open their own control beside the
+ * row (`RowEditor`).
  */
 function inlineEditableKeys(
   queryClient: QueryClient,
@@ -87,6 +98,94 @@ function useInlineFieldOverrides(
   );
 }
 
+/**
+ * The fields the update contract edits through a control the inline cell does
+ * not draw: structured values and multiple references. An entity with its own
+ * record editor keeps that editor as the only way in.
+ */
+function rowEditorKeys(
+  queryClient: QueryClient,
+  entity: GenericDetailEntity,
+  fields: readonly string[],
+  inline: readonly string[],
+): string[] {
+  if (
+    !isGeneratedBrowserCrudEntity(entity) ||
+    detailEditOverrideFor(entity) !== undefined
+  )
+    return [];
+  const model: EntityFieldModel = entityMetadata(queryClient, entity).fields;
+  const updateRoster: readonly string[] = model.update;
+  return fields.filter((key) => {
+    const field = model.fields.find((candidate) => candidate.key === key);
+    return (
+      field !== undefined &&
+      !inline.includes(key) &&
+      field.display.detail &&
+      field.control !== null &&
+      updateRoster.includes(key)
+    );
+  });
+}
+
+/**
+ * A property whose value needs more than a cell: the value as it reads, and a
+ * pencil that opens the field's own editor beside the row. The record's other
+ * fields are untouched; the field saves on its own.
+ */
+function RowEditor<E extends GenericDetailEntity>({
+  entity,
+  record,
+  field,
+  children,
+}: {
+  entity: E;
+  record: DetailRecordOf<E>;
+  field: Field;
+  children: ReactNode;
+}) {
+  const queryClient = useQueryClient();
+  const host = useRef<HTMLSpanElement>(null);
+  const [open, setOpen] = useState(false);
+  return (
+    <span
+      ref={host}
+      data-row-editor
+      className="group/row-editor flex min-w-0 flex-1 items-start gap-1.5"
+    >
+      <span className="min-w-0 flex-1">{children}</span>
+      <Button
+        variant="ghost"
+        size="icon-xs"
+        aria-label={`Edit ${field.label}`}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => setOpen(true)}
+        className="shrink-0 opacity-0 group-hover/row-editor:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100 pointer-coarse:opacity-100"
+      >
+        <PencilIcon />
+      </Button>
+      {open ? (
+        <EntityEditDialog<EditableEntity>
+          open
+          onOpenChange={setOpen}
+          anchor={host.current?.closest(".ledger-row") ?? host.current}
+          request={
+            // SAFETY: `rowEditorKeys` proved the entity owns the generated
+            // `update:full` contract this one-field request narrows.
+            detailEditRequest(
+              queryClient,
+              entity as EditableEntity,
+              record as never,
+              field.key,
+            ) as EntityEditDialogRequest<EditableEntity>
+          }
+        />
+      ) : null}
+    </span>
+  );
+}
+
 const hasValue = (value: unknown) =>
   value != null &&
   value !== "" &&
@@ -98,7 +197,7 @@ const hasValue = (value: unknown) =>
  * drawn by its renderer and always counts. A list field reads its display
  * items.
  */
-function fieldRecorded<E extends GenericDetailEntity>(
+export function fieldRecorded<E extends GenericDetailEntity>(
   entity: E,
   record: DetailRecordOf<E>,
   field: Field,
@@ -140,12 +239,37 @@ function useDetailFieldOverrides<E extends GenericDetailEntity>(
     // renderers, each typed against the record this page received.
     overrides[key] = () => render(record as never, queryClient);
   }
+  const model: readonly Field[] = entityMetadata(queryClient, entity).fields
+    .fields;
+  for (const key of rowEditorKeys(
+    queryClient,
+    entity,
+    fields,
+    Object.keys(inline),
+  )) {
+    const field = model.find((candidate) => candidate.key === key);
+    if (!field) continue;
+    const drawn = overrides[key];
+    overrides[key] = (row, client) => {
+      const fact = drawn?.(row, client) ?? {
+        value: renderDetailFieldValue(queryClient, entity, record, field),
+      };
+      return {
+        ...fact,
+        value: (
+          <RowEditor entity={entity} record={record} field={field}>
+            {fact.value}
+          </RowEditor>
+        ),
+      };
+    };
+  }
   return overrides;
 }
 
 /**
- * A field section: recorded facts as rows, and the absent ones folded into one
- * "N fields not recorded" line whose body keeps their Add controls. A field a
+ * A property group: recorded facts as rows, and the absent ones folded into
+ * one "+ N not recorded" line whose body keeps their Add controls. A field a
  * declared quality check is placed on, or one its record requires, stays a
  * visible row. The split reads only the record and declarations: a fact that
  * moved between the rows and the fold would remount its open editor.

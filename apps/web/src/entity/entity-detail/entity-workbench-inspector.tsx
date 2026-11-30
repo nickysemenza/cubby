@@ -89,8 +89,10 @@ function EntityWorkbenchInspectorContent({
   const [resolvedRecord, setResolvedRecord] = useState<
     EntityActionRow | undefined
   >();
-  const hasRelations = supportsEntityGraph(entity);
-  const hasActivity = isAuditableEntity(entity);
+  // A record with a sheet carries its Relations and Activity bands itself.
+  const sheet = isDetailEntity(entity);
+  const hasRelations = !sheet && supportsEntityGraph(entity);
+  const hasActivity = !sheet && isAuditableEntity(entity);
   const handleNameResolved = useCallback((name: string) => {
     setResolvedName((current) => (current === name ? current : name));
   }, []);
