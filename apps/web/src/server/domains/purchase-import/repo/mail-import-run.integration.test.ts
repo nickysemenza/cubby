@@ -100,6 +100,7 @@ import * as gmailProvider from "./gmail/provider";
 import {
   admitMailImport,
   importPendingEmails,
+  recheckSatisfiedWaits,
   startMailImport,
 } from "./mail-import-run";
 import {
@@ -117,6 +118,13 @@ import { readSenderAttributions } from "./sender-attribution-read";
 
 // Admission must bind original sources without a known Vendor, order, or Mac;
 // replay cannot create a second Run, and stale/foreign sources cannot enter it.
+/** A discovery cycle: retained admission, then the Evidence wait recheck. */
+const discover = async (db: Parameters<typeof importPendingEmails>[0]) => {
+  const pending = await importPendingEmails(db);
+  const waits = await recheckSatisfiedWaits(db);
+  return { errors: [...pending.errors, ...waits.errors] };
+};
+
 describe("mail research admission", () => {
   const ctx = withTestDb();
   const dispatches = () => readPasses(ctx.db, { name: "purchase.dispatch" });
@@ -456,13 +464,13 @@ describe("mail research admission", () => {
           .from(emailTable)
           .where(eq(emailTable.orderMailId, mail.id))
       )[0]?.runId;
-    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+    expect((await discover(ctx.db)).errors).toEqual([]);
     expect(await owner()).toBe(holder.row.id);
     await createPurchaseEventRecord(ctx.db, "purchase", {
       vendorId: sellerRow.id,
       orderId: "#syn-wait-7",
     });
-    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+    expect((await discover(ctx.db)).errors).toEqual([]);
     const successor = await owner();
     expect(successor).not.toBe(holder.row.id);
     // The same settlement readmits once.
@@ -483,7 +491,7 @@ describe("mail research admission", () => {
       .update(run)
       .set({ status: "completed", endedAt: new Date() })
       .where(eq(run.id, successor));
-    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+    expect((await discover(ctx.db)).errors).toEqual([]);
     expect(await owner()).toBe(successor);
   });
   // A wait written while its order's Purchase already existed is satisfied
@@ -551,12 +559,12 @@ describe("mail research admission", () => {
           .from(emailTable)
           .where(eq(emailTable.orderMailId, mail.id))
       )[0]?.runId;
-    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+    expect((await discover(ctx.db)).errors).toEqual([]);
     const successor = await owner();
     if (!successor || successor === holder.row.id)
       throw new Error("The existing Purchase must re-admit the wait");
     await wait(successor);
-    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+    expect((await discover(ctx.db)).errors).toEqual([]);
     expect(await owner()).toBe(successor);
   });
   // An Evidence wait is no member or agent item; the bank charge it names
@@ -618,7 +626,7 @@ describe("mail research admission", () => {
         (row) => row.entity === "email",
       ),
     ).toEqual([]);
-    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+    expect((await discover(ctx.db)).errors).toEqual([]);
     expect(await owner()).toBe(holder.row.id);
 
     const card = await insertWithShortcode(ctx.db, "financialAccount", {
@@ -645,7 +653,7 @@ describe("mail research admission", () => {
       identityProof: {},
       acceptedTransactionId: charge.id,
     });
-    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+    expect((await discover(ctx.db)).errors).toEqual([]);
     const successor = await owner();
     if (!successor || successor === holder.row.id)
       throw new Error("The accepted charge must re-admit the wait");
@@ -654,7 +662,7 @@ describe("mail research admission", () => {
       .update(run)
       .set({ status: "completed", endedAt: new Date() })
       .where(eq(run.id, successor));
-    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+    expect((await discover(ctx.db)).errors).toEqual([]);
     expect(await owner()).toBe(successor);
   });
   // A Member session's wait lives on its receipt Run, never the Email's Run
@@ -756,7 +764,7 @@ describe("mail research admission", () => {
       identityProof: {},
       acceptedTransactionId: charge.id,
     });
-    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+    expect((await discover(ctx.db)).errors).toEqual([]);
     const successor = await owner();
     expect(successor).not.toBe(holder.row.id);
     expect(successor).not.toBe(receipt.id);

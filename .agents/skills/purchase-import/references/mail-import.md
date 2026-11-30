@@ -47,9 +47,11 @@ researches it later through the Research queue.
      settle), `{"kind":"receipt","vendorId","on","totalMinor"}`, `{"kind":"order",
      "orderId","vendorId"}` or `{"kind":"email","emailId"}`. Every wait names
      what it waits for. Omitted, Cubby names the one order the Email prints;
-     a wait that names nothing refuses. Evidence that already exists when the
-     wait is written satisfies it too: an order wait whose Purchase exists
-     reopens in the next routine window, and Cubby links the notice itself.
+     a wait that names nothing refuses. A wait reopens when its evidence
+     arrives. An order wait naming its order id and Vendor also reopens on a
+     Purchase that already held that order when the wait was written, and
+     Cubby links the notice itself. Routine windows reopen at most 50 waits
+     each, oldest first.
    - `identity_ambiguity` (who bought it, or whether it is a likely duplicate)
      and `member_decision` (a settlement conflict) are the only **Member
      holds**: decisions only a member can make. After commit refuses
@@ -247,10 +249,11 @@ researches it later through the Research queue.
    database fault automatically (escalated, at most three attempts); a
    deterministic failure such as a validation loop is not retried and leaves one
    finding on the Run.
-   Lifecycle notices whose exact evidence (a Shipment the Email already
-   sourced, a tracking number, or the proven sender's order number) names one
-   Purchase are linked at claim time with their single package recorded, and
-   never reach you. Conflicting evidence, several packages, an unknown carrier
+   Lifecycle notices that print at most one order number and whose exact
+   evidence (a Shipment the Email already sourced, a tracking number, or the
+   proven sender's order number) names one Purchase are linked at claim time
+   with their single package recorded, and never reach you. A notice naming
+   several orders always reaches you. Conflicting evidence, several packages, an unknown carrier
    or an unrecognised tracking reference still reach you: extract every package
    through `shipments.record`.
 

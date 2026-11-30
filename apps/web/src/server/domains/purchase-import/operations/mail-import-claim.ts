@@ -224,6 +224,14 @@ const OBSERVED_KIND = {
  * one transaction (`createNoticePurchase`); the confirmation later itemizes it.
  */
 /**
+ * An Email naming more than one recognised order is the coordinator's: a
+ * rule linking the one order that has a Purchase would complete the Email
+ * and drop the others.
+ */
+const namesSeveralOrders = (orderKeys: readonly string[]) =>
+  new Set(orderKeys).size > 1;
+
+/**
  * A lifecycle notice already linked by review to exactly one live Purchase
  * settles as that link without a coordinator, which would only repeat it.
  * Accepted import sources are excluded: their accepted bytes may differ from
@@ -238,10 +246,11 @@ async function settleExistingLink(
     subject: string | null;
     text: string;
     tracked: boolean;
+    orderKeys: readonly string[];
     actor: ActorContext;
   },
 ) {
-  if (input.tracked) return false;
+  if (input.tracked || namesSeveralOrders(input.orderKeys)) return false;
   const event = mailLifecycleEvent(input.subject, input.text);
   if (!event) return false;
   const live = (
@@ -292,7 +301,7 @@ async function linkByExactEvidence(
   },
 ) {
   const event = mailLifecycleEvent(input.subject, input.text);
-  if (!event) return false;
+  if (!event || namesSeveralOrders(input.keys.orderKeys)) return false;
   // The link records package evidence only for references Cubby recognised.
   // An unknown carrier, an unrecognised tracking reference, or more than one
   // package (whose individual states the subject cannot prove) needs the
@@ -407,14 +416,13 @@ async function linkByExactEvidence(
     });
   }
   const day = input.receivedAt ? householdLocalDate(input.receivedAt) : null;
-  const [orderKey, ...otherOrderKeys] = input.keys.orderKeys;
+  const [orderKey] = input.keys.orderKeys;
   if (
     !proposals.length &&
     !input.candidates.length &&
     event !== "confirmation" &&
     input.senderVendorId &&
     orderKey &&
-    !otherOrderKeys.length &&
     numbers.length === 1 &&
     day
   )
@@ -698,6 +706,7 @@ async function settleByRule(
         subject: mail.subject,
         text,
         tracked: keys.trackingKeys.length > 0,
+        orderKeys: keys.orderKeys,
         actor,
       }))
     )

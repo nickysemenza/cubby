@@ -60,7 +60,7 @@ import {
   withTransaction,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { uuidArrayParam } from "~/server/db/helpers/query";
+import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
 import { requestedRows } from "~/server/db/helpers/requested";
 import {
   ledgerParty,
@@ -1418,6 +1418,8 @@ const noLiveMailImportHolder = sql`NOT EXISTS (SELECT 1 FROM "Run" holder
  */
 const waitRevisionSql = (outcomeId: SQL) =>
   sql`encode(sha256(convert_to('["waiting-on",' || coalesce(to_json(${outcomeId})::text, 'null') || ',' || to_json(settled.evidence)::text || ']', 'UTF8')), 'hex')`;
+const waitingOn = (field: string) =>
+  sql.raw(`newest.result #>> '{mailOutcome,judgment,waitingOn,${field}}'`);
 const waitEvidenceNewer = sql`settled.at > newest."completedAt"`;
 /** No earlier wait outcome of this Email was already rechecked with this evidence. */
 const evidenceNotRecheckedSql = sql`NOT EXISTS (SELECT 1 FROM "RunOperation" earlier
@@ -1426,23 +1428,20 @@ const evidenceNotRecheckedSql = sql`NOT EXISTS (SELECT 1 FROM "RunOperation" ear
     AND earlier.result #>> '{mailOutcome,checksum}' = ${emailTable.checksum}
     AND NOT ${unattemptedSenderMapping(waitRevisionSql(sql`earlier.result #>> '{mailOutcome,id}'`))})`;
 /**
- * Evidence that settles what a wait names reopens it, whether it arrived
- * after the wait or already existed when the wait was written (a Purchase
- * holding the awaited order, a posted charge, a receipt or an Email
- * outcome). Older evidence reopens the Email once: never after it already
- * re-admitted an earlier wait. A Purchase wait still needs a newer accepted
- * source or allocation: it names a Purchase that already existed.
+ * Evidence that settles what a wait names reopens it once it arrives after
+ * the wait. An order wait naming its order id and Vendor also reopens on a
+ * Purchase that already held that order when the wait was written, once per
+ * Email: never after that Purchase already re-admitted an earlier wait.
  */
-const waitSatisfiedSql = sql`(${waitEvidenceNewer} OR (newest.result #>> '{mailOutcome,judgment,waitingOn,kind}' <> ${"purchase"} AND ${evidenceNotRecheckedSql}))`;
+const waitSatisfiedSql = sql`(${waitEvidenceNewer} OR (${waitingOn("kind")} = ${"order"}
+  AND ${waitingOn("orderId")} IS NOT NULL AND ${waitingOn("vendorId")} IS NOT NULL
+  AND ${evidenceNotRecheckedSql}))`;
 /** The wait outcome a recheck is keyed by; null for evidence older than the wait. */
 const waitRecheckOutcomeSql = sql`CASE WHEN ${waitEvidenceNewer} THEN newest.result #>> '{mailOutcome,id}' END`;
 /** The instant the evidence counts from: never before the wait it satisfies. */
 const waitEvidenceAtSql = sql`greatest(settled.at, newest."completedAt" + interval '1 millisecond')`;
 /** Each piece of evidence at each revision re-admits a wait once. */
 const waitRecheckRevisionSql = waitRevisionSql(waitRecheckOutcomeSql);
-
-const waitingOn = (field: string) =>
-  sql.raw(`newest.result #>> '{mailOutcome,judgment,waitingOn,${field}}'`);
 
 /**
  * The newest evidence that settles what an unresolved outcome waits on, with
@@ -1516,6 +1515,197 @@ export const retainedAdmissionCursor = z.object({
   finished: z.array(z.string()),
   timedOut: z.array(z.string()).default([]),
 });
+
+/** Where the wait recheck resumes, and what this routine window admitted. */
+export const waitRecheckCursor = z.object({
+  /** The routine window occurrence `admitted` counts against. */
+  window: z.string(),
+  admitted: z.number().int().min(0),
+  /** The last wait examined, oldest first; null starts at the oldest. */
+  after: z.object({ completedAt: z.string(), emailId: z.uuid() }).nullable(),
+});
+/**
+ * Re-admitted Emails per routine window across every page and cycle, so an
+ * old backlog of satisfied waits cannot open a Run each at once.
+ */
+export const WAIT_RECHECKS_PER_WINDOW = 50;
+const WAIT_RECHECK_PAGE = 50;
+
+/**
+ * One page of Evidence waits, oldest wait first: each wait whose evidence
+ * settled re-admits its Email to a Mail import Run, at most `budget` of them.
+ * `after` resumes past the last wait examined, and is null once the page
+ * reached the newest wait.
+ */
+export async function recheckSatisfiedWaits(
+  db: Database,
+  options: {
+    after?: z.infer<typeof waitRecheckCursor>["after"];
+    budget?: number;
+    claim?: Pick<Claim, "deadline">;
+  } = {},
+) {
+  const { listMemberMailboxes } =
+    await import("~/server/domains/purchase-import/repo/gmail/targets");
+  const { mailImportEnabled } =
+    await import("~/server/domains/purchase-import/repo/mail-import-settings");
+  const { retainedEmailImportContentCondition } =
+    await import("~/server/domains/purchase-import/repo/email-content");
+  const transaction: PassPageTransaction = (work) =>
+    withPassPageTransaction(
+      db,
+      work,
+      options.claim,
+      RETAINED_STATEMENT_MS,
+      RETAINED_PAGE_TRANSACTION_MS,
+    );
+  const errors: unknown[] = [];
+  const after = options.after ?? null;
+  const budget = options.budget ?? WAIT_RECHECKS_PER_WINDOW;
+  if (budget <= 0) return { errors, admitted: 0, after };
+  const targets: {
+    ledgerPartyId: LedgerPartyId;
+    mailboxId: string;
+    userId: string;
+  }[] = [];
+  for (const target of await transaction(listMemberMailboxes)) {
+    const ledgerPartyId = parseEntityId("ledgerParty", target.ledgerPartyId);
+    if (
+      target.userId &&
+      (await transaction((tx) => mailImportEnabled(tx, target.mailboxId))) &&
+      !(await transaction((tx) => mailImportHeldBack(tx, ledgerPartyId)))
+    )
+      targets.push({
+        ledgerPartyId,
+        mailboxId: target.mailboxId,
+        userId: target.userId,
+      });
+  }
+  if (!targets.length) return { errors, admitted: 0, after: null };
+  // The Run that recorded the wait: an ended Mail import, or a Member
+  // session's receipt Run.
+  const held = and(
+    sql`(${emailTable.ledgerPartyId}, ${emailTable.mailboxId}) IN (SELECT * FROM unnest(${uuidArrayParam(targets.map((target) => target.ledgerPartyId))}, ${textArrayParam(targets.map((target) => target.mailboxId))}))`,
+    heldUnsettledSql(),
+    eq(emailTable.classification, "related"),
+    inArray(run.purpose, ["mail_import", "file_import"]),
+    inArray(run.status, ENDED_MAIL_IMPORT_STATUSES),
+    notDeleted(run),
+    noLiveMailImportHolder,
+    notDeleted(emailTable),
+    retainedEmailImportContentCondition(),
+  );
+  const page = await transaction((tx) =>
+    getDb(tx)
+      .select({
+        id: emailTable.id,
+        completedAt: sql<string>`newest."completedAt"::text`.as("completedAt"),
+      })
+      .from(emailTable)
+      .innerJoin(
+        orderMail,
+        and(
+          eq(orderMail.id, emailTable.orderMailId),
+          eq(orderMail.rawChecksum, emailTable.checksum),
+        ),
+      )
+      .innerJoin(sql`LATERAL (${newestWaitOutcome}) newest`, sql`true`)
+      .innerJoin(run, sql`${run.id} = newest."runId"`)
+      .where(
+        and(
+          held,
+          after
+            ? sql`(newest."completedAt", ${emailTable.id}) > (${after.completedAt}::timestamp, ${after.emailId}::uuid)`
+            : undefined,
+        ),
+      )
+      .orderBy(sql`newest."completedAt"`, asc(emailTable.id))
+      .limit(WAIT_RECHECK_PAGE),
+  );
+  if (!page.length) return { errors, admitted: 0, after: null };
+  const satisfied = await transaction((tx) =>
+    getDb(tx)
+      .select({
+        emailId: emailTable.id,
+        ledgerPartyId: emailTable.ledgerPartyId,
+        mailboxId: emailTable.mailboxId,
+        id: orderMail.id,
+        rawChecksum: orderMail.rawChecksum,
+        outcomeId: sql<string | null>`${waitRecheckOutcomeSql}`.as("outcomeId"),
+        settledAt: sql<string>`(${waitEvidenceAtSql})::text`.as("settledAt"),
+        evidence: sql<string>`settled.evidence`.as("evidence"),
+      })
+      .from(emailTable)
+      .innerJoin(
+        orderMail,
+        and(
+          eq(orderMail.id, emailTable.orderMailId),
+          eq(orderMail.rawChecksum, emailTable.checksum),
+        ),
+      )
+      .innerJoin(sql`LATERAL (${newestWaitOutcome}) newest`, sql`true`)
+      .innerJoin(run, sql`${run.id} = newest."runId"`)
+      .innerJoin(sql`LATERAL (${waitedSourceSettledSql}) settled`, sql`true`)
+      .where(
+        and(
+          inArray(
+            emailTable.id,
+            page.map((row) => row.id),
+          ),
+          held,
+          waitSatisfiedSql,
+          // Admission's own eligibility: without it, a row admission refuses
+          // is re-admitted on every pass.
+          untouchedAutomaticUnresolved(false, waitEvidenceAtSql),
+          unattemptedSenderMapping(waitRecheckRevisionSql),
+        ),
+      ),
+  );
+  let admitted = 0;
+  let last = after;
+  for (const row of page) {
+    if (admitted >= budget) break;
+    last = { completedAt: row.completedAt, emailId: row.id };
+    const wait = satisfied.find((candidate) => candidate.emailId === row.id);
+    const target =
+      wait &&
+      targets.find(
+        (candidate) =>
+          candidate.ledgerPartyId === wait.ledgerPartyId &&
+          candidate.mailboxId === wait.mailboxId,
+      );
+    if (!wait || !target) continue;
+    try {
+      checkPassPageTime(options.claim);
+      const runs = await admitMailImport(
+        db,
+        {
+          ledgerPartyId: target.ledgerPartyId,
+          userId: target.userId,
+          mailboxId: target.mailboxId,
+          automatic: true,
+          messageIds: [wait.id],
+          expectedChecksums: [
+            { orderMailId: wait.id, checksum: wait.rawChecksum },
+          ],
+          waitRecheck: {
+            outcomeId: wait.outcomeId,
+            settledAt: new Date(wait.settledAt.replace(" ", "T") + "Z"),
+            evidence: wait.evidence,
+          },
+        },
+        options.claim,
+      );
+      if (runs.some((admission) => admission.created)) admitted += 1;
+    } catch (error) {
+      rethrowPassPageControl(error);
+      errors.push(error);
+    }
+  }
+  const reachedNewest =
+    page.length < WAIT_RECHECK_PAGE && last?.emailId === page.at(-1)?.id;
+  return { errors, admitted, after: reachedNewest ? null : last };
+}
 
 export async function importPendingEmails(
   db: Database,
@@ -1793,78 +1983,6 @@ export async function importPendingEmails(
         );
       });
       await runStage(2, async () => {
-        const waiting = await transaction((tx) =>
-          getDb(tx)
-            .select({
-              id: orderMail.id,
-              rawChecksum: orderMail.rawChecksum,
-              outcomeId: sql<string | null>`${waitRecheckOutcomeSql}`.as(
-                "outcomeId",
-              ),
-              settledAt: sql<string>`(${waitEvidenceAtSql})::text`.as(
-                "settledAt",
-              ),
-              evidence: sql<string>`settled.evidence`.as("evidence"),
-            })
-            .from(emailTable)
-            .innerJoin(
-              orderMail,
-              and(
-                eq(orderMail.id, emailTable.orderMailId),
-                eq(orderMail.rawChecksum, emailTable.checksum),
-              ),
-            )
-            .innerJoin(sql`LATERAL (${newestWaitOutcome}) newest`, sql`true`)
-            // The Run that recorded the wait: an ended Mail import, or a
-            // Member session's receipt Run.
-            .innerJoin(run, sql`${run.id} = newest."runId"`)
-            .innerJoin(
-              sql`LATERAL (${waitedSourceSettledSql}) settled`,
-              sql`true`,
-            )
-            .where(
-              and(
-                pageIds,
-                eq(
-                  emailTable.ledgerPartyId,
-                  parseEntityId("ledgerParty", target.ledgerPartyId),
-                ),
-                eq(emailTable.mailboxId, target.mailboxId),
-                heldUnsettledSql(),
-                eq(emailTable.classification, "related"),
-                inArray(run.purpose, ["mail_import", "file_import"]),
-                inArray(run.status, ENDED_MAIL_IMPORT_STATUSES),
-                notDeleted(run),
-                noLiveMailImportHolder,
-                notDeleted(emailTable),
-                retainedEmailImportContentCondition(),
-                waitSatisfiedSql,
-                // Admission's own eligibility: without it, a row admission refuses
-                // is re-admitted on every discovery pass.
-                untouchedAutomaticUnresolved(false, waitEvidenceAtSql),
-                unattemptedSenderMapping(waitRecheckRevisionSql),
-              ),
-            )
-            .orderBy(asc(emailTable.createdAt), asc(emailTable.id)),
-        );
-        for (const row of waiting)
-          await admitBatch([row], () =>
-            admit({
-              ledgerPartyId: target.ledgerPartyId,
-              userId: actorId,
-              mailboxId: target.mailboxId,
-              automatic: true,
-              messageIds: [row.id],
-              expectedChecksums: [
-                { orderMailId: row.id, checksum: row.rawChecksum },
-              ],
-              waitRecheck: {
-                outcomeId: row.outcomeId,
-                settledAt: new Date(row.settledAt.replace(" ", "T") + "Z"),
-                evidence: row.evidence,
-              },
-            }),
-          );
         // A member's purchaser answer reopens the identity hold it settles,
         // once per answer.
         const answered = await transaction((tx) =>

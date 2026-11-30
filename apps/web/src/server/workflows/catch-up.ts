@@ -3,6 +3,7 @@ import type { KernelJson } from "@cubby/schemas/kernel/machinery";
 import { createLogger } from "@cubby/worker-tracing";
 import { z } from "zod";
 
+import { householdLocalDate } from "~/lib/household-date";
 import {
   getPurchaseImportRunAgentNamespace,
   isCloudflareRuntime,
@@ -13,6 +14,7 @@ import {
   type Claim,
   type PassResult,
 } from "~/server/kernel/api";
+import { admittingWorkWindow } from "~/server/kernel/work-window";
 
 const log = createLogger("catch-up");
 
@@ -72,16 +74,67 @@ export async function discoverPurchases(
     log.info("Gmail discovery skipped: Google OAuth is not configured");
     return { cursor: raw, done: true };
   }
-  const { importPendingEmails, retainedAdmissionCursor } =
-    await import("~/server/domains/purchase-import/repo/mail-import-run");
+  const {
+    importPendingEmails,
+    recheckSatisfiedWaits,
+    retainedAdmissionCursor,
+    WAIT_RECHECKS_PER_WINDOW,
+    waitRecheckCursor,
+  } = await import("~/server/domains/purchase-import/repo/mail-import-run");
   const cursor = z
     .object({
       emailAfter: z.uuid().nullable().default(null),
       shipmentAfter: z.uuid().nullable().default(null),
       retained: retainedAdmissionCursor.nullable().default(null),
+      // Kept across cycles and windows: the waits' position and this
+      // window's admissions. `waitsChecked` marks this cycle's recheck done.
+      waits: waitRecheckCursor.nullable().default(null),
+      waitsChecked: z.boolean().default(false),
     })
     .parse(raw ?? {});
+  const window =
+    (await admittingWorkWindow())?.occurrence ??
+    `day:${householdLocalDate(new Date())}`;
+  const waits =
+    cursor.waits?.window === window
+      ? cursor.waits
+      : { window, admitted: 0, after: cursor.waits?.after ?? null };
   try {
+    if (
+      !cursor.waitsChecked &&
+      !cursor.emailAfter &&
+      !cursor.retained &&
+      !cursor.shipmentAfter
+    ) {
+      const page = await recheckSatisfiedWaits(db, {
+        after: waits.after,
+        budget: WAIT_RECHECKS_PER_WINDOW - waits.admitted,
+        claim,
+      });
+      const next = {
+        window,
+        admitted: waits.admitted + page.admitted,
+        after: page.after,
+      };
+      return {
+        cursor: {
+          ...cursor,
+          waits: next,
+          waitsChecked:
+            page.after === null || next.admitted >= WAIT_RECHECKS_PER_WINDOW,
+        },
+        done: false,
+        ...(page.errors.length
+          ? {
+              itemError: new AggregateError(
+                page.errors,
+                "Evidence wait recheck failed.",
+              ),
+            }
+          : {}),
+      };
+    }
+    const carried = { waits, waitsChecked: true };
     if (!cursor.emailAfter && !cursor.retained) {
       const { linkShipmentsByOrderIdPage } =
         await import("~/server/domains/shipment/repo/evidence");
@@ -93,7 +146,10 @@ export async function discoverPurchases(
         claim,
       );
       if (shipmentAfter)
-        return { cursor: { emailAfter: null, shipmentAfter }, done: false };
+        return {
+          cursor: { emailAfter: null, shipmentAfter, ...carried },
+          done: false,
+        };
     }
     const pending = await importPendingEmails(db, {
       after: cursor.emailAfter,
@@ -101,13 +157,17 @@ export async function discoverPurchases(
       resume: cursor.retained,
       claim,
     });
+    const done = !pending.after && !pending.resume;
     return {
       cursor: {
         emailAfter: pending.after,
         shipmentAfter: null,
         ...(pending.resume ? { retained: pending.resume } : {}),
+        // The next cycle rechecks waits again, under this window's budget.
+        waits,
+        waitsChecked: !done,
       },
-      done: !pending.after && !pending.resume,
+      done,
       ...(pending.errors.length
         ? {
             itemError: new AggregateError(
