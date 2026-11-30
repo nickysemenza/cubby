@@ -64,7 +64,10 @@ describe("settlement allocations — write path", () => {
       })
     ).output;
 
-  const mkPurchase = async (orderId: string | null = null) => {
+  const mkPurchase = async (
+    orderId: string | null = null,
+    statedTotal?: number,
+  ) => {
     const vendorId = await findOrCreateVendor(ctx.db, "Home Depot");
     const vendor = await readVendorById(ctx.db, vendorId);
     return (
@@ -72,6 +75,7 @@ describe("settlement allocations — write path", () => {
         vendorId: vendor.id,
         date: "2026-08-10",
         orderId,
+        statedTotal,
       })
     ).output;
   };
@@ -333,7 +337,7 @@ describe("settlement allocations — write path", () => {
     const account = await mkAccount();
     // Sequential: concurrent findOrCreateVendor calls can create two vendors.
     const a = await mkPurchase();
-    const b = await mkPurchase();
+    const b = await mkPurchase(null, 16.76);
     const txn = await mkTransaction(account.id);
     await update(txn.id, {
       allocations: [
@@ -355,7 +359,7 @@ describe("settlement allocations — write path", () => {
   it("moves a non-colliding slice onto the survivor", async () => {
     const account = await mkAccount();
     // Sequential: concurrent findOrCreateVendor calls can create two vendors.
-    const a = await mkPurchase();
+    const a = await mkPurchase(null, 25);
     const b = await mkPurchase();
     const txn = await mkTransaction(account.id, {
       purchaseId: a.id,

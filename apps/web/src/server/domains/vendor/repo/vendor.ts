@@ -26,6 +26,7 @@ import {
 } from "@cubby/schemas/mailbox-research";
 import { itemizationExpectation } from "@cubby/schemas/purchase-evidence-policy";
 import type {
+  VendorMergePreviewOut,
   VendorMergeSummaryOut,
   VendorOptionsOut,
 } from "@cubby/schemas/vendor";
@@ -43,7 +44,7 @@ import {
   isNull,
   sql,
 } from "drizzle-orm";
-import { uniqBy } from "es-toolkit";
+import { uniq, uniqBy } from "es-toolkit";
 import { z } from "zod";
 
 import { vendorRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.vendor.gen";
@@ -53,7 +54,7 @@ import {
   vendorWebsiteDomain,
 } from "~/lib/vendor/domains";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
-import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
+import type { Database, DrizzleTransaction } from "~/server/db";
 import { externalSource } from "~/server/db/external-identifier-tables";
 import { DECLARED_EDGE_MERGE_POLICIES } from "~/server/db/generated/declared-edges.gen";
 import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/db/generated/declared-edges.gen";
@@ -67,6 +68,7 @@ import {
   isTransaction,
   unwrapDb,
   withTransaction,
+  withTransactionDatabase,
   withTransactionOn,
   withHouseholdWrite,
 } from "~/server/db/helpers/core";
@@ -96,6 +98,14 @@ import { vendorSearchTerms } from "~/server/domains/purchase-import/repo/gmail/v
 import { vendorMailQueries } from "~/server/domains/purchase-import/repo/gmail/vendor-mail-scope";
 import { lockSenderAttributionAddress } from "~/server/domains/purchase-import/repo/sender-attribution";
 import { readSenderAttributions } from "~/server/domains/purchase-import/repo/sender-attribution-read";
+import {
+  assertBookingFolds,
+  bookingFoldBlockers,
+  bookingSum,
+  planBookingFolds,
+  readPurchaseBookings,
+  type BookingFold,
+} from "~/server/domains/purchase/repo/booking-fold";
 import { foldChargeInto } from "~/server/domains/purchase/repo/purchase";
 import {
   effectivePurchaseItemizationExpectationSql,
@@ -958,17 +968,16 @@ type VendorMergePlan = {
   deletedIds: VendorShortcode[];
   repointed: Array<{ id: PurchaseId; vendorId: VendorId }>;
   folded: Array<{
-    deadId: PurchaseId;
-    survivorId: PurchaseId;
-    vendorId: VendorId;
+    booking: BookingFold;
     notes: string | null;
+    orderId: string;
   }>;
   carried: { website?: string; notes?: string; logoImageId?: ImageId };
 };
 
 /** Plan same-order folds before repointing through the partial unique index. */
 const planVendorMerge = async (
-  dbClient: DrizzleClient | DrizzleTransaction,
+  dbClient: DrizzleTransaction,
   keepId: VendorId,
   losers: VendorId[],
 ): Promise<VendorMergePlan> => {
@@ -1022,7 +1031,21 @@ const planVendorMerge = async (
     if (found !== undefined) carried.logoImageId = found;
   }
 
-  const allPurchases = await dbClient
+  const { folded, repointed } = await planVendorPurchaseFolds(
+    dbClient,
+    keepId,
+    losers,
+  );
+
+  return { deletedIds, repointed, folded, carried };
+};
+
+async function planVendorPurchaseFolds(
+  db: Database | DrizzleTransaction,
+  keepId: VendorId,
+  losers: VendorId[],
+) {
+  const allPurchases = await unwrapDb(db)
     .select({
       id: purchase.id,
       vendorId: purchase.vendorId,
@@ -1036,15 +1059,105 @@ const planVendorMerge = async (
         notDeleted(purchase),
       ),
     );
+  const slots = vendorPurchaseFolds(keepId, losers, allPurchases);
+  const ids = allPurchases.map((row) => row.id);
+  const bookings = await readPurchaseBookings(db, ids);
+  const folds = planBookingFolds(bookings, slots.folded);
+  const folded = slots.folded.map((slot, index) => {
+    const booking = folds[index];
+    if (!booking) throw new Error("Missing Purchase fold plan");
+    return { booking, notes: slot.notes, orderId: slot.orderId };
+  });
+  return { allPurchases, bookings, folded, repointed: slots.repointed };
+}
 
-  const { folded, repointed } = vendorPurchaseFolds(
-    keepId,
-    losers,
-    allPurchases,
+export async function previewVendorMerge(
+  db: Database,
+  input: { keepId: VendorShortcode; mergeIds: VendorShortcode[] },
+): Promise<VendorMergePreviewOut> {
+  return withTransactionDatabase(
+    db,
+    async (snapshot) => {
+      const { keepId, loserIds } = await resolveMergeTargets(snapshot, {
+        entity: "vendor",
+        ...input,
+      });
+      const { allPurchases, bookings, folded } = await planVendorPurchaseFolds(
+        snapshot,
+        keepId,
+        loserIds,
+      );
+      const blockers = bookingFoldBlockers(folded.map((fold) => fold.booking));
+      const spend = new Map<VendorId, bigint>();
+      for (const { id, vendorId } of allPurchases) {
+        const booking = bookings.get(id);
+        if (booking)
+          spend.set(
+            vendorId,
+            (spend.get(vendorId) ?? 0n) + bookingSum(booking.lines),
+          );
+      }
+      const dollars = (minor: bigint) => Number(minor) / 100;
+      const loserCodes = uniq(input.mergeIds);
+      const spendBefore = [
+        { vendorId: input.keepId, spend: dollars(spend.get(keepId) ?? 0n) },
+        ...loserIds.map((id, i) => ({
+          vendorId: loserCodes[i]!,
+          spend: dollars(spend.get(id) ?? 0n),
+        })),
+      ];
+      const combinedSpend = [...spend.values()].reduce(
+        (total, value) => total + value,
+        0n,
+      );
+      const retiredSpend = folded.reduce(
+        (total, { booking }) =>
+          booking.rule === "c"
+            ? total
+            : total +
+              bookingSum(booking.survivor.lines) +
+              bookingSum(booking.absorbed.lines) -
+              bookingSum(booking.after.lines),
+        0n,
+      );
+      const describe = (booking: BookingFold["survivor"]) => ({
+        purchaseId: booking.shortcode,
+        lineCount: booking.lines.length,
+        signedSum: dollars(bookingSum(booking.lines)),
+        statedTotal:
+          booking.statedTotal === null ? null : dollars(booking.statedTotal),
+        allocations: booking.allocations.map(
+          ({ transactionId, amountMinor }) => ({
+            transactionId,
+            amount: dollars(amountMinor),
+          }),
+        ),
+      });
+      return {
+        keepId: input.keepId,
+        folds: folded.map(({ orderId, booking }) => ({
+          orderId,
+          survivor: describe(booking.survivor),
+          absorbed: describe(booking.absorbed),
+          ...(booking.rule === "c"
+            ? { rule: booking.rule, after: null, reason: booking.reason }
+            : { rule: booking.rule, after: describe(booking.after) }),
+        })),
+        blockers,
+        spendBefore,
+        spendAfter: blockers.length
+          ? spendBefore
+          : [
+              {
+                vendorId: input.keepId,
+                spend: dollars(combinedSpend - retiredSpend),
+              },
+            ],
+      };
+    },
+    { isolationLevel: "repeatable read", accessMode: "read only" },
   );
-
-  return { deletedIds, repointed, folded, carried };
-};
+}
 
 /**
  * Folds same-order charges before repointing vendors. Null order IDs never
@@ -1097,6 +1210,7 @@ export const mergeVendors = async (
       .orderBy(purchase.id)
       .for("update");
     const plan = await planVendorMerge(tx, keepId, losers);
+    assertBookingFolds(plan.folded.map((fold) => fold.booking));
     planSummary = {
       deletedIds: plan.deletedIds,
       merged: 0,
@@ -1265,7 +1379,7 @@ export const mergeVendors = async (
     if (plan.folded.length > 0) {
       survivorChanges.foldedCharges = {
         from: null,
-        to: plan.folded.map((entry) => entry.deadId),
+        to: plan.folded.map((entry) => entry.booking.absorbed.id),
       };
     }
 
@@ -1326,10 +1440,19 @@ export const vendorMergeEdgeHandlers = (context: VendorMergeEdgeContext) => {
   } = context;
   return {
     foldPurchases: async () => {
-      for (const fold of plan.folded)
-        await foldChargeInto(tx, fold.deadId, fold.survivorId, actor, {
-          notes: fold.notes,
-        });
+      for (const { booking, notes } of plan.folded) {
+        if (booking.rule === "c") continue;
+        await foldChargeInto(
+          tx,
+          booking.absorbed.id,
+          booking.survivor.id,
+          actor,
+          {
+            notes,
+            retireExpenseIds: booking.retireExpenseIds,
+          },
+        );
+      }
       // Everything still live moves to the keeper. The doomed charges are
       // already soft-deleted, so `liveOnly` keeps this from re-introducing
       // the collision the fold just resolved.

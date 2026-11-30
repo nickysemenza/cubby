@@ -15,6 +15,8 @@ const purchaseEntity = sqlEnumConstant(
   entitySchema.enum.purchase,
 );
 
+// A merged baseline remains owned by its original scope. Its RecordKey points
+// to the survivor even though the scope no longer publishes a Purchase.
 const acceptedOrderProjection = (observationScope?: SQL) => sql`(
   SELECT observation.*, owner."entityId" AS "acceptedPurchaseId",
     CASE WHEN owner."rejectedAt" IS NULL THEN live_owner.id END AS "boundPurchaseId"
@@ -26,7 +28,13 @@ const acceptedOrderProjection = (observationScope?: SQL) => sql`(
   ) binding ON true
   LEFT JOIN "RecordKey" owner ON owner.entity=${purchaseEntity} AND owner."scopeKind"='purchaseEvent'
     AND owner."scopeKey"=CASE WHEN binding.basis=${sqlEnumConstant(bindingBasis, bindingBasis.enum.baseline)} AND binding."scopeKind"='purchaseEvent'
-      THEN binding."scopeKey" ELSE binding."eventKey" END AND owner."mergedAt" IS NULL
+      THEN binding."scopeKey" ELSE binding."eventKey" END
+    AND (owner."mergedAt" IS NULL OR (
+      binding.basis=${sqlEnumConstant(bindingBasis, bindingBasis.enum.baseline)}
+      AND NOT EXISTS (SELECT 1 FROM "RecordKey" active_owner
+        WHERE active_owner.entity=owner.entity AND active_owner."scopeKind"=owner."scopeKind"
+          AND active_owner."scopeKey"=owner."scopeKey" AND active_owner."mergedAt" IS NULL)
+    ))
   LEFT JOIN "Purchase" live_owner ON live_owner.id=owner."entityId" AND ${notDeleted("live_owner")}
   ${observationScope ? sql`WHERE ${observationScope}` : sql``}
 )`;
@@ -58,7 +66,11 @@ export const acceptedOrdersBoundToSql = (
       AND (candidate."eventKey"=candidate_owner."scopeKey"
         OR (candidate."scopeKind"='purchaseEvent' AND candidate."scopeKey"=candidate_owner."scopeKey"))
     WHERE candidate_owner.entity=${purchaseEntity} AND candidate_owner."scopeKind"='purchaseEvent'
-      AND candidate_owner."mergedAt" IS NULL AND candidate_owner."rejectedAt" IS NULL
+      AND (candidate_owner."mergedAt" IS NULL OR (
+        candidate.basis=${sqlEnumConstant(bindingBasis, bindingBasis.enum.baseline)}
+        AND candidate."scopeKind"='purchaseEvent' AND candidate."scopeKey"=candidate_owner."scopeKey"
+      ))
+      AND candidate_owner."rejectedAt" IS NULL
       AND ${bound(sql`candidate_owner."entityId"`)}
   )`)} bound_order
   WHERE ${bound(sql`bound_order."boundPurchaseId"`)}

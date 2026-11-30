@@ -25,10 +25,13 @@ export function vendorPurchaseFolds<
   return {
     folded: slotted.absorb.flatMap(({ into, rows: donors }) => {
       const notes = mergeNotes(into.notes, ...donors.map((row) => row.notes));
+      const orderId = into.orderId;
+      if (orderId === null)
+        throw new Error("A Purchase fold requires an order ID");
       return donors.map((row) => ({
         deadId: row.id,
         survivorId: into.id,
-        vendorId: row.vendorId,
+        orderId,
         notes,
       }));
     }),

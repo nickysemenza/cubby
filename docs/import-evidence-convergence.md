@@ -368,10 +368,32 @@ order id (or a lump of its printed total) is not named in
 bounded list. A targeted order is not checked against other candidates. Candidates select review; they never merge. A target
 with identical lines replays as no change, different lines file a
 reconciliation finding, and a statement lump of the same total files the
-reviewed aggregate replacement. A Purchase merge refuses two Purchases with the same order identity that
-each still hold lines; an order already imported twice converges through
-`purchase_import.converge_duplicate_source_order`
-([duplicates](../.agents/skills/purchase-import/references/duplicates.md)).
+reviewed aggregate replacement.
+
+Explicit Purchase merges within a Vendor and same-order folds during a Vendor
+merge retain one booking. An empty side contributes evidence and the other
+side's live Expenses survive. Two booked sides must each sum to the same stated
+total and have equal line amounts, or one must be a lump and the other its
+itemization. The itemization wins, with settlement retained on the surviving
+Purchase. Duplicate Expenses retire through the ledger's rejection path.
+Emails, documents, shipments and accepted source observations stay attached
+to the surviving Purchase, with original captures intact. The separate
+`purchase_import.converge_duplicate_source_order` action uses reviewed source
+and line identities ([duplicates](../.agents/skills/purchase-import/references/duplicates.md)).
+
+A conflicting stated total, ambiguous line set, unmatched refund, different
+bank transactions on both sides, or pending Drift proposal refuses the merge.
+Bank allocations to the same transaction collapse to one slice only when they
+fit the retained charge and preserve the bank transaction's allocation total.
+
+For a Vendor merge, sessions first call `entity_read.preview` with
+`operation: { action: "merge", entity: "vendor", data: { keepId, mergeIds } }`.
+It lists each fold's Purchase codes, Expense count and signed sum, stated
+totals, allocations, and the predicted booking under rule `a` (empty side),
+`b` (equivalent booking), or `c` (refused). It also reports Vendor spend
+before and after and lists every booking refusal. A refusal leaves both
+Vendors and their Purchases in place. The merge recomputes the plan in its
+write transaction.
 
 ## Shipments
 

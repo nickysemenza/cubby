@@ -59,6 +59,50 @@ export const mergeVendorsInput = z.object({
   mergeIds: z.array(vendorShortcode).min(1),
 });
 
+const purchaseBookingPreview = z.object({
+  purchaseId: z.string(),
+  lineCount: z.number().int().nonnegative(),
+  signedSum: z.number(),
+  statedTotal: z.number().nullable(),
+  allocations: z.array(
+    z.object({ transactionId: z.string(), amount: z.number() }),
+  ),
+});
+
+const vendorMergeSpend = z.array(
+  z.object({ vendorId: z.string(), spend: z.number() }),
+);
+
+export const vendorMergePreviewOut = z.object({
+  keepId: vendorShortcode,
+  folds: z.array(
+    z
+      .object({
+        orderId: z.string(),
+        survivor: purchaseBookingPreview,
+        absorbed: purchaseBookingPreview,
+      })
+      .and(
+        z.discriminatedUnion("rule", [
+          z.object({
+            rule: z.literal(["a", "b"]),
+            after: purchaseBookingPreview,
+          }),
+          z.object({
+            rule: z.literal("c"),
+            after: z.null(),
+            reason: z.string(),
+          }),
+        ]),
+      ),
+  ),
+  blockers: z.array(z.string()),
+  spendBefore: vendorMergeSpend,
+  spendAfter: vendorMergeSpend,
+});
+
+export type VendorMergePreviewOut = z.infer<typeof vendorMergePreviewOut>;
+
 /**
  * What a vendor merge actually moved or carried — populated straight from the
  * merge's own `VendorMergePlan` (`repo/vendor.ts`'s `planVendorMerge`), never

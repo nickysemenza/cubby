@@ -632,23 +632,26 @@ describe("purchase repository — mergePurchases", () => {
     );
   });
 
-  it("re-points expenses, moves documents, and soft-deletes the loser", async () => {
+  it("keeps one booking when merging an id-less duplicate into its order", async () => {
     const vendorId = await vendorShortcodeByName(ctx.db, "Merge Vendor");
     const { output: keeper } = await createRepoEntity(ctx, "purchase", {
       vendorId,
       date: "2024-01-01",
+      orderId: "SYN-DIRECT-MERGE",
+      statedTotal: 30,
     });
     const { output: loser } = await createRepoEntity(ctx, "purchase", {
       vendorId,
       date: "2024-01-02",
+      statedTotal: 30,
     });
 
-    const { output: keeperLine } = await createRepoEntity(
+    const { output: lump } = await createRepoEntity(
       ctx,
       "expense",
       makeExpenseInput({
-        name: "keeper line",
-        cost: 10,
+        name: "Synthetic order total",
+        cost: 30,
         purchaseId: keeper.id,
       }),
     );
@@ -656,8 +659,17 @@ describe("purchase repository — mergePurchases", () => {
       ctx,
       "expense",
       makeExpenseInput({
-        name: "loser line",
+        name: "Synthetic second item",
         cost: 20,
+        purchaseId: loser.id,
+      }),
+    );
+    const { output: firstItem } = await createRepoEntity(
+      ctx,
+      "expense",
+      makeExpenseInput({
+        name: "Synthetic first item",
+        cost: 10,
         purchaseId: loser.id,
       }),
     );
@@ -674,7 +686,7 @@ describe("purchase repository — mergePurchases", () => {
 
     const lines = await getPurchaseExpenses(ctx.db, keeperUuid);
     expect(lines.map((l) => l.id).sort()).toEqual(
-      [keeperLine.id, loserLine.id].sort(),
+      [firstItem.id, loserLine.id].sort(),
     );
 
     // Documents follow their charge: a new join row against the keeper, and the
@@ -704,17 +716,18 @@ describe("purchase repository — mergePurchases", () => {
     // resolves to nothing rather than throwing a uuid-keyed NOT_FOUND.
     expect(await readPurchase(ctx.db, loser.id)).toBeNull();
 
-    // The keeper's rollup now covers both sides' money.
+    expect(await readExpense(ctx.db, lump.id)).toBeNull();
     expect(merged.purchase.expenseCount).toBe(2);
     expect(merged.purchase.expenseTotal).toBe(30);
   });
 
-  it("previews settlement movement and audits each absorbed purchase once", async () => {
+  it("moves a settlement and audits each absorbed Purchase once", async () => {
     const vendorId = await vendorShortcodeByName(ctx.db, "Settlement Merge");
     const createCharge = (date: string) =>
-      createRepoEntity(ctx, "purchase", { vendorId, date });
+      createRepoEntity(ctx, "purchase", { vendorId, date, statedTotal: 3 });
     const { output: keeper } = await createCharge("2024-02-01");
-    const { output: loserA } = await createCharge("2024-02-02");
+    const { output: loserA, entityId: settledPurchaseId } =
+      await createCharge("2024-02-02");
     const { output: loserB } = await createCharge("2024-02-03");
     const loserIds = await Promise.all(
       [loserA.id, loserB.id].map((id) => purchaseUuid(ctx.db, id)),
@@ -739,21 +752,16 @@ describe("purchase repository — mergePurchases", () => {
       sourceAliases: [],
       notes: null,
     });
-    for (const [index, purchaseId] of loserIds.entries()) {
-      await insertSettlementTransaction(ctx.db, {
-        accountId: account.id,
-        purchaseId,
-        kind: "purchase",
-        status: "posted",
-        amount: index + 1,
-        transactionDate: `2024-02-0${index + 2}`,
-        postedDate: `2024-02-0${index + 3}`,
-        merchant: "Settlement Merge",
-        rawDescription: null,
-        sourceCategory: null,
-        notes: null,
-      });
-    }
+    await insertSettlementTransaction(ctx.db, {
+      accountId: account.id,
+      purchaseId: settledPurchaseId,
+      kind: "purchase",
+      status: "posted",
+      amount: 3,
+      transactionDate: "2024-02-02",
+      postedDate: "2024-02-03",
+      merchant: "Synthetic settlement merchant",
+    });
 
     await mergePurchases(
       ctx.db,

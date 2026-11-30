@@ -223,7 +223,6 @@ describe("not_allowed product expectation", () => {
       spendingCategoryOrigin: "manual",
       defaultTrade: "other",
     });
-    await line(meal.shortcode, null);
     await expect(
       mergePurchases(
         ctx.db,
