@@ -201,17 +201,26 @@ export function scopeEvidence(
 }
 
 export function hasNewEmits(computed: Computed, state: DriftState | undefined) {
+  return hasUncoveredEmits(
+    computed.scope,
+    computed.desired?.emits ?? [],
+    state,
+  );
+}
+
+export function hasUncoveredEmits(
+  source: ScopeRef,
+  emits: readonly ScopeRef[],
+  state: DriftState | undefined,
+) {
   const published = new Set(
     (state?.reconciliationBasis?.emits ?? state?.legacyCoveredEmits)?.map(
       scopeId,
     ),
   );
-  return (
-    computed.desired?.emits.some(
-      (scope) =>
-        scopeId(scope) !== scopeId(computed.scope) &&
-        !published.has(scopeId(scope)),
-    ) ?? false
+  return emits.some(
+    (scope) =>
+      scopeId(scope) !== scopeId(source) && !published.has(scopeId(scope)),
   );
 }
 
@@ -345,12 +354,40 @@ export function allMissing(visible: Computed, hidden: Computed | undefined) {
   ];
 }
 
-/** Both views must agree there is no publishable effect and no independent gap. */
+/** Both views must agree on the independent Evidence waits in their stored order. */
+export function preservesIndependentWaits(
+  visible: Computed,
+  hidden: Computed,
+  state: DriftState | undefined,
+) {
+  const independent = (gaps: readonly KernelGap[]) =>
+    nonDriftGaps(gaps).filter((gap) => gap.inputHash === null);
+  const stored = independent(state?.gaps ?? []);
+  if (
+    !stored.length ||
+    stored.some(
+      (gap) =>
+        gap.kind !== "evidence" ||
+        (gap.actor !== "agent" && !gap.actor.startsWith("source:")),
+    )
+  )
+    return false;
+  // Recording time belongs to the stored wait. Compare the obligation itself.
+  const obligation = (gaps: readonly KernelGap[]) =>
+    canonicalJson(independent(gaps).map((gap) => ({ ...gap, since: null })));
+  const expected = obligation(stored);
+  return [visible, hidden].every(
+    (view) => obligation(view.desired?.gaps ?? []) === expected,
+  );
+}
+
+/** Both views must agree there is no publishable effect or new independent gap. */
 export function noChangeAsks(
   visible: Computed,
   hidden: Computed,
   state: DriftState | undefined,
   evidence: Evidence,
+  preserveIndependent = false,
 ) {
   if (hasNewEmits(visible, state) || hasNewEmits(hidden, state)) return null;
   if (!noChangeDrift(visible, hidden)) return null;
@@ -364,8 +401,10 @@ export function noChangeAsks(
     ...missing.map((ask) => ask.inputHash),
   ]);
   if (
-    nonDriftGaps(gaps).some(
-      (gap) => !gap.inputHash || !knownAsks.has(gap.inputHash),
+    nonDriftGaps(gaps).some((gap) =>
+      gap.inputHash === null
+        ? !preserveIndependent
+        : !knownAsks.has(gap.inputHash),
     )
   )
     return null;
@@ -383,13 +422,14 @@ export function hasIndependentGap(gaps: readonly KernelGap[]) {
 export function canDeferDriftAsks(
   state: DriftState | undefined,
   evidence: Evidence,
+  preserveIndependent = false,
 ) {
   const basis = state?.reconciliationBasis;
   return (
     (!basis ||
       (basis.evidence !== null &&
         !evidenceChanged(basis.evidence, evidence))) &&
-    !hasIndependentGap(state?.gaps ?? [])
+    (preserveIndependent || !hasIndependentGap(state?.gaps ?? []))
   );
 }
 

@@ -1,6 +1,7 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { MACHINERY_RAW_ERROR_BYTES } from "@cubby/schemas/kernel/machinery";
 import { askProducer, kernelWaitCause } from "@cubby/schemas/kernel/machinery";
+import { sourceActor } from "@cubby/schemas/kernel/stage";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -25,6 +26,8 @@ import {
   drift,
   keyRev,
   recordKey,
+  scopeDep,
+  scopeDirty,
   scopeState,
 } from "~/server/db/kernel-schema";
 import { registerOwnedColumns } from "~/server/db/owned-columns";
@@ -39,6 +42,8 @@ import {
   vendor,
   financialTransaction,
   expense,
+  sourceOrderObservation,
+  purchase,
 } from "~/server/db/schema";
 import { manualTransactionEvidence } from "~/server/domains/financial-transaction/repo/manual-evidence";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
@@ -113,7 +118,7 @@ import {
   scopeClaimOrder,
 } from "./claim";
 import * as kernelClaim from "./claim";
-import { computeBatch } from "./compute";
+import { computeBatch, usedInputs } from "./compute";
 import { withScopeWorkClass, isRoutineScopeWork } from "./context";
 import type { Reconciler } from "./define";
 import { markDirty } from "./dirty";
@@ -5191,7 +5196,7 @@ describe("evidence-facts kernel", () => {
   });
 
   describe("no-change Drift deferrals", () => {
-    const scope = { kind: "fixture.deferredAsk", key: "ORD-DEFER" };
+    const scope = { kind: "purchaseEvent", key: "ORD-DEFER" };
     const referenceScope = { kind: scope.kind, key: "ORD-REFERENCE" };
     const member = { kind: scope.kind, key: "ORD-MEMBER-GAP" };
     const target = writes(vendor, [], { entity: "vendor" });
@@ -5215,6 +5220,8 @@ describe("evidence-facts kernel", () => {
       readShared?: boolean;
       retireAsk?: boolean;
       independentGap?: boolean;
+      orderFact?: string;
+      releasedWaits?: "reverse" | "drop" | "duplicate";
     }) => {
       const ask = question(options.prompt ?? "1");
       return createKernel([
@@ -5269,6 +5276,29 @@ describe("evidence-facts kernel", () => {
                   const seesBaseline = bindings.some(
                     (binding) => binding.basis === "baseline",
                   );
+                  if (options.orderFact) {
+                    c.keepBaselineBinding(
+                      { kind: "orderObservation", id: options.orderFact },
+                      key,
+                    );
+                    const mode = seesBaseline
+                      ? undefined
+                      : options.releasedWaits;
+                    const agent = () =>
+                      c.gap.evidence("Synthetic order details", "agent");
+                    const bank = () =>
+                      c.gap.evidence(
+                        "Synthetic bank charge",
+                        sourceActor("synthetic bank"),
+                      );
+                    if (mode === "reverse") bank();
+                    agent();
+                    if (mode !== "reverse" && mode !== "drop") bank();
+                    if (mode === "duplicate")
+                      c.gap.decision(
+                        "whether these order records are the same",
+                      );
+                  }
                   if (
                     options.effect === "attach" &&
                     options.owner &&
@@ -5365,6 +5395,395 @@ describe("evidence-facts kernel", () => {
       while (await runOnePass(ctx.db, registry));
     };
 
+    it("retires a neutral order Drift and preserves the evidence and ordered waits", async () => {
+      await startFirst();
+      await addBaseline();
+      await seedOldDrift();
+      const q = repositoryQueries(ctx.db);
+      const seller = await insertWithShortcode(ctx.db, "vendor", {
+        name: "Synthetic orders",
+      });
+      const accepted = await createPurchaseEventRecord(ctx.db, "purchase", {
+        vendorId: seller.id,
+      });
+      const other = await createPurchaseEventRecord(ctx.db, "purchase", {
+        vendorId: seller.id,
+      });
+      const [observation] = await q
+        .insert(sourceOrderObservation)
+        .values({
+          orderKey: scope.key,
+          vendorId: seller.id,
+          purchaseId: accepted.id,
+          checksum: "a".repeat(64),
+          contentFingerprint: "b".repeat(64),
+          extraction: {
+            status: "unreadable",
+            detail: "Synthetic order evidence",
+          },
+          productBindings: [],
+        })
+        .returning({ id: sourceOrderObservation.id });
+      const fact = { kind: "orderObservation", id: observation!.id };
+      const baseline = { fact, eventKey: scope.key, basis: "baseline" };
+      await q.insert(evidenceBinding).values({
+        factKind: fact.kind,
+        factId: fact.id,
+        eventKey: scope.key,
+        basis: "baseline",
+        scopeKind: scope.kind,
+        scopeKey: scope.key,
+      });
+      const [acceptedOwner] = await q
+        .update(recordKey)
+        .set({ scopeKey: scope.key })
+        .where(eq(recordKey.entityId, accepted.id))
+        .returning();
+      const [otherOwner] = await q
+        .select()
+        .from(recordKey)
+        .where(eq(recordKey.entityId, other.id));
+      const wait = {
+        kind: "evidence",
+        since: "2026-01-01T00:00:00.000Z",
+        until: null,
+        actions: [],
+        inputHash: null,
+      } as const;
+      const gaps = [
+        {
+          ...wait,
+          input: "Synthetic order details",
+          actor: "agent",
+          actions: [],
+        },
+        {
+          ...wait,
+          input: "Synthetic bank charge",
+          actor: sourceActor("synthetic bank"),
+          actions: [],
+        },
+      ];
+      const initial = (await state())!;
+      const basis = {
+        evidence: initial.reconciliationBasis!.evidence,
+        emits: [member],
+      };
+      const storedGaps = [
+        heldBaselineGap(scope, "synthetic-old-proposal"),
+        ...gaps,
+      ];
+      await q
+        .update(scopeState)
+        .set({
+          reconciliationBasis: null,
+          gaps: storedGaps,
+          inputs: [],
+        })
+        .where(eq(scopeState.scopeKey, scope.key));
+      const neutral = {
+        inserts: [],
+        updates: [],
+        removals: [],
+        merges: [],
+        rejections: [],
+        disagreements: [],
+        ownership: { add: [], remove: [] },
+        bindings: { add: [], remove: [baseline] },
+        emits: [member],
+      };
+      const updateProposal = (
+        difference: typeof drift.$inferInsert.difference,
+        askCount = 0,
+      ) =>
+        q
+          .update(drift)
+          .set({ difference, askCount })
+          .where(eq(drift.scopeKey, scope.key));
+      await updateProposal(neutral);
+      const nextOptions = {
+        version: 2,
+        orderFact: fact.id,
+        emit: true,
+        readShared: true,
+      };
+      const next = build({ ...nextOptions, retireAsk: true });
+      const classify = async (kernel = next) => {
+        await kernel.reclassifyDrifts(ctx.db);
+        await reclassify(kernel);
+      };
+      const emitTarget = {
+        scopeKind: member.kind,
+        scopeKey: member.key,
+        lane: "catalog",
+        reason: "synthetic covered emit",
+      } as const;
+      const coverEmit = () => q.insert(scopeDirty).values(emitTarget);
+      await coverEmit();
+      await classify();
+      expect(await proposal(), "lost order resolution").toBeDefined();
+      await q.insert(evidenceBinding).values({
+        factKind: fact.kind,
+        factId: fact.id,
+        eventKey: otherOwner!.scopeKey,
+        basis: "proven",
+        scopeKind: scope.kind,
+        scopeKey: "payment:synthetic",
+      });
+      await classify();
+      expect(await proposal(), "redirected order resolution").toBeDefined();
+      await q
+        .update(evidenceBinding)
+        .set({ eventKey: scope.key })
+        .where(
+          and(
+            eq(evidenceBinding.factId, fact.id),
+            eq(evidenceBinding.basis, "proven"),
+          ),
+        );
+      const deletePurchase = (deletedAt: Date | null) =>
+        q
+          .update(purchase)
+          .set({ deletedAt })
+          .where(eq(purchase.id, accepted.id));
+      await deletePurchase(new Date("2026-01-02T00:00:00.000Z"));
+      await classify();
+      expect(await proposal(), "deleted Purchase").toBeDefined();
+      await deletePurchase(null);
+      for (const releasedWaits of ["reverse", "drop", "duplicate"] as const) {
+        await classify(
+          build({ ...nextOptions, retireAsk: true, releasedWaits }),
+        );
+        expect(await proposal()).toBeDefined();
+      }
+      const naturalKey = acceptedOwner!.naturalKey;
+      const acceptedRow = { table: "Purchase", id: accepted.id, naturalKey };
+      const proven = { ...baseline, basis: "proven" };
+      for (const effect of [
+        {
+          inserts: [
+            {
+              table: "Purchase",
+              naturalKey: "purchase:synthetic-new",
+              values: { vendorId: seller.id, orderId: "SYNTHETIC-NEW" },
+            },
+          ],
+        },
+        {
+          updates: [
+            {
+              ...acceptedRow,
+              from: { orderId: null },
+              to: { orderId: "SYNTHETIC-CHANGED" },
+            },
+          ],
+        },
+        { removals: [acceptedRow] },
+        {
+          merges: [
+            {
+              table: "Purchase",
+              survivor: accepted.id,
+              absorbed: other.id,
+              basis: "proof",
+            },
+          ],
+        },
+        { rejections: [{ table: "Purchase", id: accepted.id }] },
+        { disagreements: ["Synthetic conflict between observations"] },
+        {
+          ownership: {
+            add: [
+              {
+                scopeKind: scope.kind,
+                scopeKey: scope.key,
+                entity: "purchase",
+                naturalKey: otherOwner!.naturalKey,
+                entityId: other.id,
+                minted: false,
+              },
+            ],
+            remove: [],
+          },
+        },
+        {
+          ownership: {
+            add: [],
+            remove: [{ scope, entity: "purchase", id: accepted.id }],
+          },
+        },
+        {
+          bindings: {
+            add: [{ ...proven, eventKey: otherOwner!.scopeKey }],
+            remove: [baseline],
+          },
+        },
+        { bindings: { add: [], remove: [baseline, proven] } },
+      ]) {
+        await updateProposal({ ...neutral, ...effect });
+        await classify();
+        expect(await proposal()).toBeDefined();
+      }
+      const askHash = await inputHashOf(
+        askEnvelope(question("1"), { key: scope.key, rules: "1" }),
+      );
+      await updateProposal(
+        {
+          ...neutral,
+          asks: [{ feature: question("1").feature, inputHash: askHash }],
+        },
+        1,
+      );
+      await classify();
+      expect(await proposal(), "stored Ask").toBeDefined();
+      await updateProposal({
+        ...neutral,
+        emits: [member, { ...member, key: "SYNTHETIC-UNCOVERED" }],
+      });
+      await classify();
+      expect(await proposal(), "uncovered stored target").toBeDefined();
+      await updateProposal(neutral);
+      const setBasis = (
+        reconciliationBasis: typeof scopeState.$inferInsert.reconciliationBasis,
+      ) =>
+        q
+          .update(scopeState)
+          .set({ reconciliationBasis })
+          .where(eq(scopeState.scopeKey, scope.key));
+      const nextWithAsk = build(nextOptions);
+      await setBasis({
+        ...basis,
+        evidence:
+          basis.evidence?.map(([key]) => [key, "synthetic-prior-evidence"]) ??
+          [],
+      });
+      await classify(nextWithAsk);
+      expect(await proposal(), "changed evidence basis").toBeDefined();
+      await setBasis({ ...basis, evidence: null });
+      await classify(nextWithAsk);
+      expect(
+        await proposal(),
+        "missing Ask without an evidence basis",
+      ).toBeDefined();
+      await setBasis(null);
+      await q.insert(scopeDirty).values({
+        scopeKind: scope.kind,
+        scopeKey: scope.key,
+        lane: "catalog",
+        reason: "synthetic input change",
+      });
+      await classify();
+      expect(await proposal(), "dirty scope").toBeDefined();
+      await q.delete(scopeDirty).where(eq(scopeDirty.scopeKey, scope.key));
+      const acceptedRows = async () => ({
+        bindings: await q
+          .select()
+          .from(evidenceBinding)
+          .orderBy(
+            evidenceBinding.factKind,
+            evidenceBinding.factId,
+            evidenceBinding.basis,
+          ),
+        ownership: await q
+          .select()
+          .from(recordKey)
+          .orderBy(
+            recordKey.scopeKind,
+            recordKey.scopeKey,
+            recordKey.entity,
+            recordKey.naturalKey,
+          ),
+        purchases: await q.select().from(purchase).orderBy(purchase.id),
+      });
+      const dependencies = async () =>
+        (
+          await q
+            .select()
+            .from(scopeDep)
+            .where(eq(scopeDep.scopeKey, scope.key))
+        )
+          .map(({ key }) => key)
+          .sort();
+      const reconciler = next.registry.reconcilers.get(scope.kind)!;
+      const compute = (hideBaseline: boolean) =>
+        computeBatch(q, next.registry, reconciler, [scope], {
+          db: ctx.db,
+          locked: false,
+          hideBaseline,
+        });
+      const [[visible], [hidden]] = await Promise.all([
+        compute(false),
+        compute(true),
+      ]);
+      const keys = [
+        ...new Set([...visible!.keys.keys(), ...hidden!.keys.keys()]),
+      ].sort();
+      expect(await dependencies()).not.toEqual(keys);
+      expect(usedInputs(visible!)).not.toEqual([]);
+      const acceptedBefore = await acceptedRows();
+      await classify();
+      expect(await proposal()).toBeUndefined();
+      expect(await state()).toMatchObject({
+        version: reconciler.version,
+        rules: reconciler.rules,
+        gaps,
+        inputs: usedInputs(visible!),
+        inputsHash: visible!.inputsHash,
+        reconciliationBasis: {
+          evidence: expect.any(Array),
+          emits: neutral.emits,
+        },
+        deferredAsks: null,
+      });
+      expect(await acceptedRows()).toEqual(acceptedBefore);
+      expect(await dependencies()).toEqual(keys);
+      expect((await dirty()).rows).toEqual([{ key: member.key }]);
+
+      const verifiedBasis = (await state())!.reconciliationBasis!;
+      await seedOldDrift();
+      await updateProposal(neutral);
+      await setBasis({ ...verifiedBasis, evidence: null });
+      const setGaps = (gaps: typeof scopeState.$inferInsert.gaps) =>
+        q
+          .update(scopeState)
+          .set({ gaps })
+          .where(eq(scopeState.scopeKey, scope.key));
+      await setGaps(storedGaps);
+      await classify();
+      expect(
+        await proposal(),
+        "no missing Ask after a held rerun",
+      ).toBeUndefined();
+      expect((await state())?.reconciliationBasis).toEqual(verifiedBasis);
+
+      await seedOldDrift();
+      await updateProposal(neutral);
+      await setGaps([
+        ...storedGaps,
+        {
+          ...wait,
+          kind: "answer",
+          input: question("1").label,
+          actor: "cubby",
+          actions: [],
+          inputHash: askHash,
+        },
+      ]);
+      await classify(nextWithAsk);
+      expect(
+        await proposal(),
+        "matching evidence can defer an Ask",
+      ).toBeUndefined();
+      expect(await state()).toMatchObject({
+        gaps,
+        deferredAsks: [
+          { feature: question("1").feature, evidence: verifiedBasis.evidence },
+        ],
+      });
+      expect(await filed()).toEqual([]);
+      expect((await dirty()).rows).toEqual([{ key: member.key }]);
+    });
+
     it("advances an old no-change Drift with only scope bookkeeping", async () => {
       await startFirst();
       await addBaseline();
@@ -5392,7 +5811,7 @@ describe("evidence-facts kernel", () => {
       expect((await dirty()).rows).toEqual([]);
     });
 
-    it("reclassifies a clean proposal and keeps independent gaps", async () => {
+    it("keeps the Drift while an unaccounted Ask or independent member gap remains", async () => {
       await startFirst();
       await addBaseline();
       await seedOldDrift();
@@ -5452,13 +5871,10 @@ describe("evidence-facts kernel", () => {
         .where(eq(scopeState.scopeKey, scope.key));
       await next.reclassifyDrifts(ctx.db);
       await reclassify(next);
-      expect(await proposal()).toBeUndefined();
+      expect(await proposal()).toBeDefined();
       expect(await state()).toMatchObject({
-        version: 2,
-        gaps: [
-          { actor: "agent", input: "Synthetic bank evidence is still owed" },
-          prior,
-        ],
+        version: 1,
+        gaps: [heldBaselineGap(scope, "synthetic-old-proposal"), prior],
       });
       expect(await filed()).toEqual([]);
       expect(await q.select().from(evidenceBinding)).toEqual(bindings);

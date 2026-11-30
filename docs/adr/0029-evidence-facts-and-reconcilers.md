@@ -963,11 +963,24 @@ leaves the baseline, owed answers and independently pending work intact; it
 adds no dirty work of its own.
 
 The `drift.reclassify` Pass advances only eligible no-change scopes with stored
-Drifts inside routine windows. It can retire an approval while preserving
-independent gaps when both baseline views agree there is nothing to publish
-and there is no new downstream work. A stored gap must still be raised by the
-reconciler, backed by a linked Ask, or resolved by deferring that exact Ask.
-Its optional `rerunMemberGaps` phase dirties
+Drifts inside routine windows. Both baseline views must have no record,
+ownership, attachment or effective binding change and no disagreement, and
+their exact downstream targets must be covered. Missing Asks follow the
+no-change deferral rule. The scope must pass the dirty and revision fences
+and retain its recorded evidence basis.
+
+When independent Evidence waits remain, the stored proposal may only release
+baseline snapshots or order bindings. Each released order must resolve to the
+same single live Purchase with its baseline kept or released. The stored
+proposal's downstream targets must also be covered. The same agent and source
+waits must appear in both views in their stored order. The advance keeps the
+stored waits and any recorded evidence basis, records the current inputs, and
+refreshes dependencies from both views. A scope without an evidence basis
+can advance with no missing Asks and records the observed evidence and verified
+emit coverage. The advance deletes the Drift without releasing Evidence
+bindings or publishing downstream work.
+
+The optional `rerunMemberGaps` phase dirties
 other member-gap scopes and can create paid work through their ordinary
 reconcilers. The flag defaults to false and is fixed for the active scan.
 
