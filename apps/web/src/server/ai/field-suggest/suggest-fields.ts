@@ -428,11 +428,13 @@ function skipped(
  */
 async function failedDecision(error: UnparsedError): Promise<TargetResolution> {
   if (insideProduce()) throw error;
-  const { AskUnknownError } = await import("~/server/kernel/api");
+  const { AskAbandonedError, AskUnknownError } =
+    await import("~/server/kernel/api");
+  // A member giving up on a stuck question fails only that target too.
   const reason =
     error instanceof DecisionChoiceViolationError
       ? "invalid_choice"
-      : error instanceof AskUnknownError
+      : error instanceof AskUnknownError || error instanceof AskAbandonedError
         ? "unknown_outcome"
         : null;
   if (!reason) throw error;

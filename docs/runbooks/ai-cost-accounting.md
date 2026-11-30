@@ -36,7 +36,8 @@ usage-based estimates.
 Application replays have zero incremental charge and an unknown comparison
 unless equivalent inference evidence was retained. A response-cache entry
 retains the token usage of every call that produced its answer (a batched
-decision question keeps its even share of the shared call); a hit prices that
+decision question keeps its even share of the shared call, and a decision
+retried after an off-roster answer keeps both calls); a hit prices that
 avoided usage at the current catalog rate when it is recorded and keeps it in
 `costEvidence.avoidedUsage`, while the hit's own token columns stay zero.
 Entries and caller caches without token evidence keep the comparison

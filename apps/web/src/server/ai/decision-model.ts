@@ -723,8 +723,15 @@ async function runDecisionChoiceInternal(
       questionUsage ??= response.usage;
       let read = readChoice(response, input);
       if ("violation" in read) {
+        // A retried answer's entry keeps the usage of both calls.
+        if (questionUsage)
+          recordUsage({
+            inputTokens: questionUsage.input_tokens ?? null,
+            outputTokens: questionUsage.output_tokens ?? null,
+          });
         // The same roster, alone, past the gateway cache that holds the first
-        // answer.
+        // answer. A retry that fails for another reason (a budget refusal, a
+        // timeout) propagates unchanged so the kernel can wait or retry it.
         const retried = await (args.port
           ? args.port(input)
           : requestDecision(
