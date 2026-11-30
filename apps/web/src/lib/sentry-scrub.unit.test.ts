@@ -111,6 +111,17 @@ describe("scrubSentryEvent", () => {
     ]);
   });
 
+  it("classifies the URL query and query_string together", () => {
+    const event = scrubSentryEvent({
+      request: {
+        url: "/return?code=synthetic-code",
+        query_string: { state: "s" },
+      },
+    });
+    expect(event.request.url).toContain("?code=[REDACTED]");
+    expect(event.request.query_string).toEqual({ state: "[REDACTED]" });
+  });
+
   it("keeps a code parameter outside an OAuth callback", () => {
     const event = scrubSentryEvent({
       request: {

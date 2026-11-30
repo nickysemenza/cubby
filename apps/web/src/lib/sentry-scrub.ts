@@ -14,7 +14,10 @@ import {
   isCredentialQueryName,
   isOAuthQuery,
   queryNames,
+  queryStringNames,
   redactQueryString,
+  redactUrlQueryParts,
+  splitUrl,
   scrubErrorMessage,
 } from "@cubby/worker-tracing/scrub-error-message";
 import { z } from "zod";
@@ -32,29 +35,12 @@ function redactPath(path: string): string {
   }
 }
 
-function redactUrl(url: string): string {
-  // Split off the query string manually — the URL may be relative (no origin),
-  // which `new URL(url)` would reject.
-  const hashIdx = url.indexOf("#");
-  const rawFragment = hashIdx >= 0 ? url.slice(hashIdx + 1) : undefined;
-  const withoutFragment = hashIdx >= 0 ? url.slice(0, hashIdx) : url;
-
-  const queryIdx = withoutFragment.indexOf("?");
-  const rawPath =
-    queryIdx >= 0 ? withoutFragment.slice(0, queryIdx) : withoutFragment;
-  const path = redactPath(rawPath);
-  // The raw path, not its template, identifies an OAuth callback. An implicit
-  // flow returns its parameters in the fragment; an ordinary anchor stays.
-  const fragment =
-    rawFragment === undefined
-      ? ""
-      : `#${rawFragment.includes("=") ? redactQueryString(rawFragment, rawPath) : rawFragment}`;
-  if (queryIdx < 0) return `${path}${fragment}`;
-  const scrubbed = redactQueryString(
-    withoutFragment.slice(queryIdx + 1),
-    rawPath,
-  );
-  return scrubbed ? `${path}?${scrubbed}${fragment}` : `${path}${fragment}`;
+function redactUrl(url: string, contextNames: ReadonlySet<string>): string {
+  // The URL may be relative (no origin), which `new URL(url)` would reject. The
+  // raw path, not its template, identifies an OAuth callback; an implicit flow
+  // returns its parameters in the fragment, while an ordinary anchor stays.
+  const { path, query, fragment } = redactUrlQueryParts(url, contextNames);
+  return `${redactPath(path)}${query ? `?${query}` : ""}${fragment === undefined ? "" : `#${fragment}`}`;
 }
 
 /** Sentry's request `query_string` may be a string, an object or key/value pairs. */
@@ -63,16 +49,17 @@ const queryPairs = z.union([
   z.array(z.tuple([z.string(), z.string()])),
 ]);
 
+function pairEntries(query: z.infer<typeof queryPairs>) {
+  return Array.isArray(query) ? query : Object.entries(query);
+}
+
 function redactQueryPairs(
   query: z.infer<typeof queryPairs>,
   path: string | undefined,
-  urlNames: ReadonlySet<string>,
+  names: ReadonlySet<string>,
 ) {
-  const entries = Array.isArray(query) ? query : Object.entries(query);
-  const oauth = isOAuthQuery(
-    new Set([...urlNames, ...queryNames(entries.map(([name]) => name))]),
-    path,
-  );
+  const entries = pairEntries(query);
+  const oauth = isOAuthQuery(names, path);
   const redacted = entries.map(([name, value]): [string, string] => [
     name,
     isCredentialQueryName(name, oauth) ? "[REDACTED]" : value,
@@ -106,28 +93,29 @@ export function scrubSentryEvent<
   const request = event.request;
   if (!request) return event;
 
-  const rawPath = request.url?.split(/[?#]/u, 1)[0];
-  const urlQuery = request.url?.split("#", 1)[0]?.split("?")[1] ?? "";
-  const urlNames = queryNames(
-    urlQuery.split(/&(?:amp;)?/u).map((pair) => pair.split("=", 1)[0] ?? ""),
-  );
+  // Both request fields describe one request, so their names classify together.
+  const url = request.url === undefined ? undefined : splitUrl(request.url);
+  const queryString = z.string().safeParse(request.query_string);
+  const pairs = queryPairs.safeParse(request.query_string);
+  const names = new Set([
+    ...(url?.query === undefined ? [] : queryStringNames(url.query)),
+    ...(queryString.success ? queryStringNames(queryString.data) : []),
+    ...(pairs.success
+      ? queryNames(pairEntries(pairs.data).map(([name]) => name))
+      : []),
+  ]);
   if (request.url !== undefined) {
     event.environment = sentryEnvironment(request.url, event.environment);
-    request.url = redactUrl(request.url);
+    request.url = redactUrl(request.url, names);
   }
-
-  const queryString = z.string().safeParse(request.query_string);
-  if (queryString.success) {
+  if (queryString.success)
     request.query_string = redactQueryString(
       queryString.data,
-      rawPath,
-      urlNames,
+      url?.path,
+      names,
     );
-  } else {
-    const pairs = queryPairs.safeParse(request.query_string);
-    if (pairs.success)
-      request.query_string = redactQueryPairs(pairs.data, rawPath, urlNames);
-  }
+  else if (pairs.success)
+    request.query_string = redactQueryPairs(pairs.data, url?.path, names);
 
   return event;
 }

@@ -111,6 +111,10 @@ describe("scrubCredentialValues", () => {
     for (const url of [
       "/api/import/agent/oauth/callback#code=synthetic-code&state=synthetic-state",
       "/api/import/agent/oauth/callback/.?code=synthetic-code",
+      "/api/import/agent/oauth/callback/%2e?code=synthetic-code",
+      "/api/import/agent/oauth/callback/sub/..?code=synthetic-code",
+      "/api/auth/callback/google?return=/search?q=a#code=synthetic-code",
+      `/api/auth/callback/google?${"x=1&".repeat(80)}#code=synthetic-code`,
     ])
       expect(scrub(url)).not.toMatch(/synthetic-(?:code|state)/u);
     for (const query of [
@@ -127,6 +131,9 @@ describe("scrubCredentialValues", () => {
     for (const ordinary of [
       "https://shop.invalid/cart?code=SAVE10&page=2",
       "/products?code=SAVE10&scope=household",
+      "/products?error=invalid_coupon&code=SAVE10",
+      "/products#code=javascript&state=expanded",
+      "/products?code=SAVE10#state=expanded",
       "/places?state=CA",
       "/docs#section-2",
       "why?token",
