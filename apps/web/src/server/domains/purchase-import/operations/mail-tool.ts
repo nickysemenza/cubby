@@ -303,12 +303,24 @@ async function readMailState(db: Database, emailId: EmailId) {
     .limit(1);
   if (!row)
     throw createAppError("EMAIL_NOT_FOUND", "The Email no longer exists.");
+  const [newest] = await getDb(db)
+    .select({ id: runOperation.id })
+    .from(runOperation)
+    .where(
+      and(
+        eq(runOperation.kind, "target_outcome"),
+        sql`${runOperation.result} #>> '{target,entityId}' = ${emailId}::text`,
+      ),
+    )
+    .orderBy(desc(runOperation.completedAt), desc(runOperation.id))
+    .limit(1);
   return mailState.parse({
     status: row.status,
     outcome:
       (await loadEmailImportOutcomes(db, [{ id: emailId }])).get(emailId)
         ?.outcome ?? null,
     runId: row.run,
+    revision: newest?.id ?? null,
   });
 }
 
@@ -1908,7 +1920,8 @@ async function assertStandaloneResolvable(
     input.expected &&
     (input.expected.status !== current.status ||
       input.expected.outcome !== current.outcome ||
-      input.expected.runId !== current.runId)
+      input.expected.runId !== current.runId ||
+      input.expected.revision !== current.revision)
   )
     throw createAppError(
       "MAIL_EVIDENCE_STALE",

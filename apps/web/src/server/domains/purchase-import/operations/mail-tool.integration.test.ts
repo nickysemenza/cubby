@@ -1109,7 +1109,12 @@ describe("public mail tool", () => {
         {
           ...ref(imported),
           disposition: unresolved,
-          expected: { status: "pending", outcome: null, runId: null },
+          expected: {
+            status: "pending",
+            outcome: null,
+            runId: null,
+            revision: null,
+          },
           _runExecution: { operationId: "session:stale" },
         },
         session,
@@ -1168,6 +1173,54 @@ describe("public mail tool", () => {
         session,
       ),
     ).rejects.toMatchObject({ reason: "RUN_OPERATION_REPLAY_CONFLICT" });
+
+    // Two waits read the same; a stale caller must not replace the newer one.
+    const wait = (amountMinor: number, reason: string) => ({
+      kind: "unresolved" as const,
+      category: "missing_evidence" as const,
+      reason,
+      waitingOn: {
+        kind: "payment" as const,
+        amountMinor,
+        currency: "USD",
+        on: "2026-10-02",
+        vendorId: null,
+        accountId: null,
+      },
+    });
+    await resolveMail(
+      ctx.db,
+      {
+        ...ref(open),
+        disposition: wait(4_000, "Waiting on the $40 charge."),
+        expected: (await readMail(ctx.db, ref(open), session)).state,
+        _runExecution: { operationId: "session:wait-40" },
+      },
+      session,
+    );
+    const stale = (await readMail(ctx.db, ref(open), session)).state;
+    await resolveMail(
+      ctx.db,
+      {
+        ...ref(open),
+        disposition: wait(4_500, "Waiting on the $45 charge."),
+        expected: stale,
+        _runExecution: { operationId: "session:wait-45" },
+      },
+      session,
+    );
+    await expect(
+      resolveMail(
+        ctx.db,
+        {
+          ...ref(open),
+          disposition: wait(5_000, "Waiting on the $50 charge."),
+          expected: stale,
+          _runExecution: { operationId: "session:wait-stale" },
+        },
+        session,
+      ),
+    ).rejects.toMatchObject({ reason: "MAIL_EVIDENCE_STALE" });
   });
 
   it("keeps a deleted imported Purchase in its Email's history and imports the source again", async () => {

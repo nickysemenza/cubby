@@ -387,8 +387,9 @@ adds the Email dispositions (`purchase_import.mail_resolve`: a lifecycle `linked
 `unresolved` with its gap, or `unrelated`). A member's session resolves an
 Email the same way, with one stable `_runExecution.operationId` per intended
 outcome (naming the `run` its preparation returned, when it has one) and
-`expected`: the Email's `state` from `purchase_import_read.mail_read`. A
-changed state refuses `MAIL_EVIDENCE_STALE`, an Email a live Mail import Run
+`expected`: the Email's `state` from `purchase_import_read.mail_read`,
+including its outcome `revision`. A changed state, even a wait that now names
+other evidence, refuses `MAIL_EVIDENCE_STALE`, an Email a live Mail import Run
 holds refuses `MAIL_SOURCE_HELD_BY_RUN`, and an imported or linked Email never
 goes back to unresolved or unrelated. A retry with the same id and request
 replays; after a timeout read the receipt back with

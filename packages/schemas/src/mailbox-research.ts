@@ -707,12 +707,15 @@ const mailResolveDisposition = z.discriminatedUnion("kind", [
 ]);
 /**
  * An Email's state as a caller read it: status, derived import outcome (null
- * before Cubby derives one) and the Run holding it.
+ * before Cubby derives one), the Run holding it, and the revision of its
+ * newest recorded outcome, so a change within one outcome (a wait that now
+ * names other evidence) also reads as changed.
  */
 export const mailState = z.strictObject({
   status: emailStatus,
   outcome: emailImportOutcome.nullable(),
   runId: runShortcode.nullable(),
+  revision: z.string().nullable(),
 });
 export const mailResolveInput = mailMessageRef.extend({
   checksum: sha256.describe(
