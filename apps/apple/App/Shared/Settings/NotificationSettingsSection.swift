@@ -9,8 +9,63 @@ import UserNotifications
     import AppKit
 #endif
 
-struct NotificationSettingsSection: View {
+/// Runs `action` when the view appears and whenever the app becomes active again, so a change
+/// made in System Settings shows on return. A Mac app regaining focus keeps its scene phase, so
+/// macOS also listens for app activation.
+private struct AppActivationTask: ViewModifier {
+    let action: @MainActor () async -> Void
     @Environment(\.scenePhase) private var scenePhase
+
+    func body(content: Content) -> some View {
+        content
+            .task(id: scenePhase) { await action() }
+            #if os(macOS)
+                .onReceive(
+                    NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
+                ) { _ in Task { await action() } }
+            #endif
+    }
+}
+
+extension View {
+    func onAppActivation(_ action: @escaping @MainActor () async -> Void) -> some View {
+        modifier(AppActivationTask(action: action))
+    }
+}
+
+/// The system's notification permission, as both notification surfaces read, word and open it.
+@MainActor
+enum NotificationSystemPermission {
+    static func status() async -> UNAuthorizationStatus {
+        await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+    }
+
+    static func label(_ status: UNAuthorizationStatus?) -> String {
+        switch status {
+        case .authorized: "Allowed"
+        case .denied: "Disabled in system settings"
+        case .notDetermined: "Not requested"
+        case .provisional: "Quiet delivery"
+        case .ephemeral: "Allowed temporarily"
+        case nil: "Checking…"
+        @unknown default: "Unknown"
+        }
+    }
+
+    static func openSystemSettings() {
+        #if os(iOS)
+            if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+        #else
+            if let url = NSWorkspace.shared.urlForApplication(
+                withBundleIdentifier: "com.apple.systempreferences")
+            {
+                NSWorkspace.shared.open(url)
+            }
+        #endif
+    }
+}
+
+struct NotificationSettingsSection: View {
     @State private var permission: UNAuthorizationStatus?
     @State private var requestingPermission = false
     @State private var permissionError: String?
@@ -21,7 +76,7 @@ struct NotificationSettingsSection: View {
     var body: some View {
         let preferences = NotificationPreferences.shared
         Section {
-            LabeledContent("Notifications", value: permissionLabel)
+            LabeledContent("Notifications", value: NotificationSystemPermission.label(permission))
             Toggle(
                 "Import notifications",
                 isOn: Binding(
@@ -51,8 +106,10 @@ struct NotificationSettingsSection: View {
                     value: systemActivitiesEnabled.map { $0 ? "Allowed" : "Disabled in system settings" }
                         ?? "Checking…")
             #endif
-            Button("Open System Settings", systemImage: "arrow.up.forward.app", action: openSystemSettings)
-                .accessibilityIdentifier("settings.notificationSystemSettings")
+            Button("Open System Settings", systemImage: "arrow.up.forward.app") {
+                NotificationSystemPermission.openSystemSettings()
+            }
+            .accessibilityIdentifier("settings.notificationSystemSettings")
         } header: {
             SettingsSectionHeader(sectionTitle)
         } footer: {
@@ -66,7 +123,7 @@ struct NotificationSettingsSection: View {
                 Text("Live Activities show ongoing progress and are controlled in system settings.")
             #endif
         }
-        .task(id: scenePhase) { await refreshPermissions() }
+        .onAppActivation { await refreshPermissions() }
     }
 
     private var sectionTitle: String {
@@ -75,18 +132,6 @@ struct NotificationSettingsSection: View {
         #else
             "Notifications"
         #endif
-    }
-
-    private var permissionLabel: String {
-        switch permission {
-        case .authorized: "Allowed"
-        case .denied: "Disabled in system settings"
-        case .notDetermined: "Not requested"
-        case .provisional: "Quiet delivery"
-        case .ephemeral: "Allowed temporarily"
-        case nil: "Checking…"
-        @unknown default: "Unknown"
-        }
     }
 
     private func setImportNotifications(_ enabled: Bool) {
@@ -130,22 +175,10 @@ struct NotificationSettingsSection: View {
     }
 
     private func refreshPermissions() async {
-        permission = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        permission = await NotificationSystemPermission.status()
         await PhotoImportNotificationCoordinator.shared.refreshRegistration()
         #if os(iOS)
             systemActivitiesEnabled = ActivityAuthorizationInfo().areActivitiesEnabled
-        #endif
-    }
-
-    private func openSystemSettings() {
-        #if os(iOS)
-            if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
-        #else
-            if let url = NSWorkspace.shared.urlForApplication(
-                withBundleIdentifier: "com.apple.systempreferences")
-            {
-                NSWorkspace.shared.open(url)
-            }
         #endif
     }
 }

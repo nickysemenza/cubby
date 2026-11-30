@@ -19,16 +19,10 @@ struct StraysView: View {
                 }
                 ForEach(session.strays) { stray in
                     VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
-                        HStack(alignment: .firstTextBaseline, spacing: FieldGuideTokens.Space.sm) {
-                            Text(stray.productName)
-                                .font(.fieldGuideTitle)
-                                .foregroundStyle(FieldGuideTokens.graphite)
-                                .lineLimit(2)
-                            Spacer(minLength: FieldGuideTokens.Space.sm)
-                            Text(stray.productID.rawValue)
-                                .font(.fieldGuideCode)
-                                .foregroundStyle(FieldGuideTokens.graphiteSecondary)
-                        }
+                        Text(stray.productName)
+                            .font(.fieldGuideTitle)
+                            .foregroundStyle(FieldGuideTokens.graphite)
+                            .lineLimit(2)
                         ForEach(stray.rows) { row in
                             HStack(spacing: FieldGuideTokens.Space.sm) {
                                 DomainMark(.location)

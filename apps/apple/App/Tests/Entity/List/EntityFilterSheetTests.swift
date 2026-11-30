@@ -10,6 +10,8 @@ import Testing
 struct EntityFilterSheetTests {
     private let inventory = EntityCatalog[.inventory]
 
+    private static func recordName(_: EntityKey, _ id: String) -> String { "Named \(id)" }
+
     @Test func eachKindWritesItsWireParameters() throws {
         var draft = EntityFilterDraft()
 
@@ -98,8 +100,9 @@ struct EntityFilterSheetTests {
         #expect(draft.state["categoryFilter"] == nil)
         #expect(draft.state[presence] == ["none"])
         #expect(
-            EntityFilterDraft.excludedSummary(category, in: inventory, state: draft.state)
-                == "Category is not CAT-2345 or CAT-1357 or CAT-6789")
+            EntityFilterDraft.excludedSummary(
+                category, in: inventory, state: draft.state, recordName: Self.recordName)
+                == "Category is not Named CAT-2345 or Named CAT-1357 or Named CAT-6789")
 
         draft.clearExcluded(category)
         #expect(draft.state == EntityFilterState([presence: ["none"]]))
@@ -125,12 +128,13 @@ struct EntityFilterSheetTests {
         draft.set("installed", true, for: placement)
         draft.setRange(.init(from: "@today-30d"), for: verified)
 
-        let chips = EntityFilterDraft.chips(in: inventory, state: draft.state)
+        let chips = EntityFilterDraft.chips(
+            in: inventory, state: draft.state, recordName: Self.recordName)
         let labels = Dictionary(uniqueKeysWithValues: chips.map { ($0.id, $0.label) })
         #expect(chips.count == 5)
         #expect(labels["product.include"] == "Product: skillet")
-        #expect(labels["category.include"] == "Category is CAT-2345 or No value")
-        #expect(labels["category.exclude"] == "Category is not CAT-6789")
+        #expect(labels["category.include"] == "Category is Named CAT-2345 or No value")
+        #expect(labels["category.exclude"] == "Category is not Named CAT-6789")
         #expect(labels["placement.include"] == "Placement is Installed")
         #expect(labels["verifiedAt.include"] == "Verified at from today − 30 days")
 
@@ -143,7 +147,9 @@ struct EntityFilterSheetTests {
         let excludedChip = try #require(chips.first { $0.id == "category.exclude" })
         draft.remove(excludedChip, in: inventory)
         #expect(!draft.isActive(category))
-        #expect(EntityFilterDraft.chips(in: inventory, state: draft.state).count == 3)
+        #expect(
+            EntityFilterDraft.chips(in: inventory, state: draft.state, recordName: Self.recordName).count
+                == 3)
     }
 
     /// Match all is offered only where declared and writes `all`; Match any removes it.
@@ -181,7 +187,9 @@ struct EntityFilterSheetTests {
         let owner = try #require(inventory.filters.first { $0.sentinels != nil })
         let tokens = EntityFilterDraft.tokens(owner)
         #expect(tokens.map(\.value) == ["@me", "@household", "@unknown"])
-        #expect(EntityFilterDraft.displayName(forFilterValue: "@household", in: owner) == "Household")
+        #expect(
+            EntityFilterDraft.displayName(
+                forFilterValue: "@household", in: owner, recordName: Self.recordName) == "Household")
 
         let json = #"""
             {"columnId": "payerId", "urlKey": "payer", "kind": "idMulti", "placeholder": "",

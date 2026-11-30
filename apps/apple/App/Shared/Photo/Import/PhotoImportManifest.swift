@@ -718,8 +718,7 @@ final class PhotoImportManifest {
             else { continue }
             suggestedSourceTypes[decision.photoID] = candidate.option.route.source
             suggestedSourceRecords[decision.photoID] = candidate.row
-            suggestions[decision.photoID] =
-                "\(candidate.row.title) · \(candidate.row.id) · \(decision.explanation)"
+            suggestions[decision.photoID] = "\(candidate.row.title) · \(decision.explanation)"
             await stageAutomaticSuggestion(
                 candidate, photoID: decision.photoID, explanation: decision.explanation,
                 generation: generation, client: client)
@@ -910,7 +909,7 @@ final class PhotoImportManifest {
             let draft = PhotoCreateDraft(
                 id: "\(option.id):\(source.id):\(draftDay)", route: option.route,
                 source: EntityRef(entity: option.route.source, id: source.id), body: dayBody,
-                title: "\(source.title) · \(source.id)",
+                title: source.title,
                 captureDate: group.compactMap(\.capturedAt).first)
             let assignment = PhotoDestinationAssignment(
                 route: option.route, source: draft.source, sourceRow: source, recordID: nil,

@@ -235,7 +235,6 @@ struct LocationPhotoPassView: View {
                                     .font(.fieldGuideLabel)
                                     .foregroundStyle(FieldGuideTokens.graphiteSecondary)
                             }
-                            Text(stop.id.rawValue).font(.fieldGuideCode)
                             NavigationLink(value: Route.entityDetail(.location, id: stop.id.rawValue)) {
                                 Label("Open location", systemImage: "arrow.up.right.square")
                             }

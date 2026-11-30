@@ -6,8 +6,9 @@ import SwiftUI
 struct LedgerAttributionsControl: View {
     let field: FieldDescriptor
     @Bindable var model: GenericEntityEditModel
-    @Binding var pickedTitles: [String: String]
 
+    @Environment(AppModel.self) private var appModel
+    @State private var resolution = RecordSelectionResolver()
     @State private var pickerTarget: PartyPickerTarget?
     @State private var attributionError: String?
 
@@ -54,7 +55,7 @@ struct LedgerAttributionsControl: View {
                 Button("Choose ledger party…") {
                     pickerTarget = PartyPickerTarget(index: nil)
                 }
-                Button("Add unattributed share") { append(partyID: nil, name: nil) }
+                Button("Add unattributed share") { append(partyID: nil) }
                     .disabled(attributions.indices.contains { partyID(at: $0) == nil })
             } label: {
                 Label("Add \(roleNoun)", systemImage: "plus")
@@ -66,6 +67,9 @@ struct LedgerAttributionsControl: View {
                     .font(.caption)
                     .foregroundStyle(FieldGuideTokens.destructive)
             }
+        }
+        .task(id: partyIDs) {
+            await resolution.resolve(partyIDs, descriptor: partyDescriptor, client: appModel.client)
         }
         .sheet(item: $pickerTarget) { target in
             EntityPickerSheet(
@@ -84,7 +88,7 @@ struct LedgerAttributionsControl: View {
                 Button {
                     pickerTarget = PartyPickerTarget(index: index)
                 } label: {
-                    LabeledContent(roleLabel, value: partyLabel(at: index))
+                    LabeledContent(roleLabel) { partyIdentity(at: index) }
                         .frame(minHeight: FieldGuideTokens.touchTarget)
                         .contentShape(Rectangle())
                 }
@@ -96,6 +100,13 @@ struct LedgerAttributionsControl: View {
                 .foregroundStyle(FieldGuideTokens.destructive)
                 .buttonStyle(.borderless)
                 .accessibilityLabel("Remove \(partyLabel(at: index))")
+            }
+
+            if let id = partyID(at: index), let message = resolution.errors[id] {
+                InlineLoadFailure(message: message) {
+                    await resolution.resolve(
+                        [id], descriptor: partyDescriptor, client: appModel.client, retry: true)
+                }
             }
 
             // One visible Weight label; the field and stepper name their party for VoiceOver.
@@ -126,9 +137,22 @@ struct LedgerAttributionsControl: View {
         return attributions[index]["partyId"]?.stringValue
     }
 
+    private var partyDescriptor: EntityDescriptor { EntityCatalog[.ledgerParty] }
+
+    private var partyIDs: [String] { attributions.indices.compactMap { partyID(at: $0) } }
+
     private func partyLabel(at index: Int) -> String {
         guard let partyID = partyID(at: index) else { return "Unattributed" }
-        return pickedTitles[partyID] ?? partyID
+        return resolution.title(partyID, descriptor: partyDescriptor)
+    }
+
+    @ViewBuilder
+    private func partyIdentity(at index: Int) -> some View {
+        if let id = partyID(at: index) {
+            RecordSelectionIdentity(id: id, descriptor: partyDescriptor, resolver: resolution)
+        } else {
+            Text(partyLabel(at: index))
+        }
     }
 
     private func weight(at index: Int) -> Int {
@@ -150,26 +174,23 @@ struct LedgerAttributionsControl: View {
         if let duplicateIndex = attributions.indices.first(where: {
             $0 != index && self.partyID(at: $0) == partyID
         }) {
-            attributionError =
-                "\(pickedTitles[partyID] ?? name) is already listed at row \(duplicateIndex + 1)."
+            attributionError = "\(name) is already listed at row \(duplicateIndex + 1)."
             return
         }
         attributionError = nil
-        pickedTitles[partyID] = name
         if let index {
             replace(at: index, partyID: partyID, weight: weight(at: index))
         } else {
-            append(partyID: partyID, name: name)
+            append(partyID: partyID)
         }
     }
 
-    private func append(partyID: String?, name: String?) {
+    private func append(partyID: String?) {
         if partyID == nil, attributions.indices.contains(where: { self.partyID(at: $0) == nil }) {
             attributionError = "An unattributed share is already listed."
             return
         }
         attributionError = nil
-        if let partyID, let name { pickedTitles[partyID] = name }
         var updated = attributions
         updated.append(encoded(partyID: partyID, weight: 1))
         model.draft[field.key] = .array(updated)
@@ -207,7 +228,6 @@ private struct PartyPickerTarget: Identifiable {
 }
 
 #Preview("Expense beneficiaries") {
-    @Previewable @State var pickedTitles = ["LPY-1234": "Alex"]
     let model = GenericEntityEditModel(
         descriptor: EntityCatalog[.expense], mode: .create(prefill: [:]),
         client: PreviewFixtures.signedInModel().client)
@@ -217,8 +237,7 @@ private struct PartyPickerTarget: Identifiable {
     ]
     return Form {
         LedgerAttributionsControl(
-            field: EntityCatalog[.expense].field("beneficiaries")!, model: model,
-            pickedTitles: $pickedTitles)
+            field: EntityCatalog[.expense].field("beneficiaries")!, model: model)
     }
     .environment(PreviewFixtures.signedInModel())
 }

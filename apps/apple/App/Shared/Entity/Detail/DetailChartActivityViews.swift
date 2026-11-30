@@ -159,12 +159,10 @@ struct DetailActivitySection: View {
             symbol: entity.sfSymbol,
             thumbnailSize: 22
         ) {
-            if isRecord, let shortcode = event.shortcode {
-                Text("\(entity.singular) · \(shortcode)")
-            } else if let subtitle {
-                Text(subtitle)
+            if isRecord {
+                Text([entity.singular, subtitle].compactMap { $0 }.joined(separator: " · "))
             } else {
-                Text(entity.singular)
+                Text(subtitle ?? entity.singular)
             }
         } rail: {
             if let cents = event.amountCents {

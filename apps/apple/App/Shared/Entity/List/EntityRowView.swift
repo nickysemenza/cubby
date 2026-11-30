@@ -253,7 +253,6 @@ struct EntityRowView: View {
             let value = date.dateValue.flatMap { DatePresentation.value($0)?.text } ?? date.spokenValue
             parts.append("\(label(date.id)): \(value)")
         }
-        if photoMode { parts.append(layout.presentation.shortcode) }
         return parts.joined(separator: ", ")
     }
 }

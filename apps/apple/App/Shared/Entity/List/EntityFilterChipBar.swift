@@ -11,8 +11,11 @@ struct EntityFilterChipBar: View {
     var onEdit: (() -> Void)? = nil
     let apply: (EntityFilterState) -> Void
 
+    @Environment(AppModel.self) private var appModel
+    @State private var names = RecordSelectionResolver()
+
     var body: some View {
-        let chips = EntityFilterDraft.chips(in: descriptor, state: filters)
+        let chips = EntityFilterDraft.chips(in: descriptor, state: filters, recordName: names.name)
         if !chips.isEmpty {
             ScrollView(.horizontal) {
                 HStack(spacing: FieldGuideTokens.Space.xs) {
@@ -58,10 +61,14 @@ struct EntityFilterChipBar: View {
             .scrollIndicators(.hidden)
             .background(.background)
             .overlay(alignment: .bottom) { Divider() }
+            .task(id: filters) {
+                await names.resolve(filters: filters, of: descriptor, client: appModel.client)
+            }
         }
     }
 }
 
 #Preview("Filter chips") {
     EntityFilterChipBar(descriptor: EntityCatalog[.task], filters: EntityFilterState()) { _ in }
+        .environment(PreviewFixtures.signedInModel())
 }

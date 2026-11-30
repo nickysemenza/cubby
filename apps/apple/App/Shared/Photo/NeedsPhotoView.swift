@@ -109,9 +109,6 @@ struct NeedsPhotoView: View {
                             .font(.fieldGuideBody)
                             .foregroundStyle(FieldGuideTokens.graphiteSecondary)
                     }
-                    Text(row.id)
-                        .font(.fieldGuideData)
-                        .foregroundStyle(FieldGuideTokens.graphiteSecondary)
                 }
                 Spacer(minLength: 0)
             }

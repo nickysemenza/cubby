@@ -13,7 +13,6 @@ struct HeroActionSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var confirming = false
     @State private var pickingLocation = false
-    @State private var pickedLocationTitle: String?
     @State private var draftDismissal = DraftDismissalState()
 
     private var isDestructive: Bool { model.plan.confirmation == .destructive }
@@ -68,7 +67,6 @@ struct HeroActionSheet: View {
                 EntityPickerSheet(target: .location) { picks in
                     guard let pick = picks.first else { return }
                     model.setValue("location", .string(pick.id))
-                    pickedLocationTitle = pick.title
                 }
                 .environment(appModel)
             }
@@ -180,7 +178,13 @@ struct HeroActionSheet: View {
             Button {
                 pickingLocation = true
             } label: {
-                LabeledContent(field.label, value: pickedLocationTitle ?? "Choose a location")
+                LabeledContent(field.label) {
+                    if let id = model.values["location"]?.stringValue, !id.isEmpty {
+                        StoredRecordSelection(id: id, entity: .location)
+                    } else {
+                        Text("Choose a location")
+                    }
+                }
             }
         case .amount:
             if let existing = model.existingStock {

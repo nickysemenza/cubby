@@ -538,7 +538,8 @@ struct FieldsSectionView: View {
         } else if let reference = EntityFieldValue.reference(in: row.raw, field: field) {
             VStack(alignment: .leading, spacing: 2) {
                 NavigationLink(value: Route.entityDetail(reference.entity, id: reference.id)) {
-                    Text(reference.name ?? reference.id).foregroundStyle(.tint)
+                    Text(reference.name ?? EntityCatalog[reference.entity].linkedRecordLabel)
+                        .foregroundStyle(.tint)
                 }
                 .buttonStyle(.plain)
             }
@@ -692,7 +693,7 @@ struct FieldsSectionView: View {
             ResolvedListRows(
                 field: field, subject: EntityRef(entity: descriptor.key, id: row.id), items: items)
         } else if let reference = EntityFieldValue.reference(in: row.raw, field: field) {
-            let value = reference.name ?? reference.id
+            let value = reference.name ?? EntityCatalog[reference.entity].linkedRecordLabel
             LabeledContent {
                 VStack(alignment: .trailing, spacing: FieldGuideTokens.Space.xs) {
                     NavigationLink(value: Route.entityDetail(reference.entity, id: reference.id)) {
@@ -1352,7 +1353,7 @@ private struct RecordReferenceList: View {
                                     if let emoji = item["emoji"]?.stringValue {
                                         Text(emoji).accessibilityHidden(true)
                                     }
-                                    Text(item["name"]?.stringValue ?? id)
+                                    Text(item["name"]?.stringValue ?? EntityCatalog[target].linkedRecordLabel)
                                         .multilineTextAlignment(.trailing)
                                         .fixedSize(horizontal: false, vertical: true)
                                 }

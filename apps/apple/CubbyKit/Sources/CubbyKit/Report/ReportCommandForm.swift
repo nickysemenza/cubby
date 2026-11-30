@@ -34,7 +34,6 @@ public struct ReportCommandForm: Equatable, Sendable {
     /// What was typed into a number field, kept as typed so "1." survives until "1.5".
     private var numberTexts: [String: String] = [:]
     private var texts: [String: String] = [:]
-    private var titles: [String: String] = [:]
 
     public init(command: ReportCommand) {
         var fields: [Field] = []
@@ -70,14 +69,11 @@ public struct ReportCommandForm: Equatable, Sendable {
         numbers = seeding?.numbers ?? [:]
         numberTexts = seeding?.numberTexts ?? [:]
         texts = seeding?.texts ?? [:]
-        titles = seeding?.titles ?? [:]
     }
 
     public func number(_ key: String) -> Double? { numbers[key] }
     /// The picked record's id, the chosen option's value, or the written text.
     public func text(_ key: String) -> String? { texts[key] }
-    /// What to show for a picked record.
-    public func title(_ key: String) -> String? { titles[key] }
 
     public mutating func setNumber(_ key: String, _ value: Double?) {
         numbers[key] = value
@@ -93,10 +89,7 @@ public struct ReportCommandForm: Equatable, Sendable {
         numbers[key] = Double(text.trimmingCharacters(in: .whitespaces))
     }
 
-    public mutating func setRecord(_ key: String, id: String?, title: String?) {
-        texts[key] = id
-        titles[key] = title
-    }
+    public mutating func setRecord(_ key: String, id: String?) { texts[key] = id }
 
     public mutating func setChoice(_ key: String, _ value: String?) { texts[key] = value }
 
