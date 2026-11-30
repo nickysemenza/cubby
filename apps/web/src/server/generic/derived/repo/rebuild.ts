@@ -156,8 +156,8 @@ export async function rebuildActive(db: Database): Promise<boolean> {
 }
 
 /**
- * A repair joins active work; the scheduled admission starts at most one new
- * pass per hour. A forced rebuild is a member's or a repair's request: it
+ * A repair joins active work, which keeps its cursor and its place in the
+ * claim order; the scheduled admission starts at most one new pass per hour. A forced rebuild is a member's or a repair's request: it
  * runs now, outside work windows, until its cycle completes; the next
  * scheduled cycle starts routine again.
  */
@@ -182,19 +182,27 @@ export async function requestDerivedRebuild(
       attempts = CASE WHEN ${keepsRetry} THEN "Pass".attempts ELSE 0 END,
       "transientFailures" = CASE WHEN ${keepsRetry} THEN "Pass"."transientFailures" ELSE 0 END,
       "lastError" = CASE WHEN ${keepsRetry} THEN "Pass"."lastError" END,
-      "availableAt" = CASE WHEN ${keepsRetry} THEN "Pass"."availableAt" ELSE now() END,
+      "availableAt" = CASE WHEN ${keepsRetry} THEN "Pass"."availableAt"
+        WHEN "Pass"."doneAt" IS NULL AND "Pass"."cancelledAt" IS NULL THEN least("Pass"."availableAt", now())
+        ELSE now() END,
       "updatedAt" = now()
     WHERE ("Pass"."doneAt" IS NULL AND "Pass"."cancelledAt" IS NULL) OR ${force}
       OR coalesce(("Pass".cursor->>'startedAt')::timestamp, 'epoch'::timestamp) < date_trunc('hour', now())`);
   return { existing };
 }
 
-/** Save preparation attempts under the live Pass so isolate deaths remain resumable. */
+/**
+ * Save preparation attempts under the live Pass so isolate deaths remain
+ * resumable. It writes only the Pass row, so it fences the claim without the
+ * household write gate.
+ */
 export async function recordSnapshotCursor(
-  fenced: (work: (tx: Database) => Promise<void>) => Promise<void>,
+  db: Database,
+  claim: { fence(tx: Database): Promise<void> },
   cursor: SnapshotCursor,
 ): Promise<void> {
-  await fenced(async (tx) => {
+  await repositoryTransactionDatabase(db, async (tx) => {
+    await claim.fence(tx);
     await getDb(tx)
       // The kernel's promotion key survives the page's own cursor writes.
       .execute(sql`UPDATE "Pass" SET cursor = ${JSON.stringify(cursor)}::jsonb

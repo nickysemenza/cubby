@@ -17,6 +17,7 @@ import {
   repositoryTransactionDatabase,
   type RepositoryQueryClient,
 } from "~/server/db/repository-access.boundary";
+import { askRejectedSql } from "~/server/kernel/ask-rejection";
 import { isoText } from "~/server/kernel/sql-time";
 
 import { passOrder } from "./claim";
@@ -105,8 +106,9 @@ export async function readNeedsYou(
   const offset = Math.max(0, Math.floor(options.offset ?? 0));
   const actor = options.actor ?? "you";
   // Literal text keeps the containment probe on the gaps index; `actor` is one of two constants.
+  // A given-up Ask is a member's decision, not work, wherever a gap names it.
   const memberGap = sql.raw(
-    `jsonb_path_query_first(s.gaps, '$[*] ? (@.actor == "${actor}")')`,
+    `jsonb_path_query_first(s.gaps, '$[*] ? (@.actor == "${actor}" && !(@.askState == "abandoned"))')`,
   );
   const memberActor = sql.raw(`s.gaps @> '[{"actor":"${actor}"}]'::jsonb`);
   const additional = actor === "you" ? (options.additional ?? []) : [];
@@ -365,6 +367,7 @@ export async function readRunWork(
              AND ${notDeleted(publicEntity)} AND e."mergedIntoId" IS NULL ORDER BY e.shortcode LIMIT 1) AS record, ${isoText(sql`a."sentAt"`)} AS "sentAt", ${isoText(sql`a."answeredAt"`)} AS "answeredAt", a."lastError", CASE WHEN a."cancelledAt" IS NOT NULL THEN ${"abandoned"} ELSE a.state END AS state,
           CASE WHEN a."cancelledAt" IS NOT NULL THEN ${STAGE.ended}
             WHEN a.state = ${ASK.answered} THEN ${STAGE.done}
+            WHEN ${askRejectedSql(sql`a`)} THEN ${STAGE.ended}
             WHEN a.state = ${ASK.unknown} OR a.attempts >= a."maxAttempts" THEN ${STAGE.stuck}
             WHEN a."claimToken" IS NOT NULL AND a."claimDeadline" > now() THEN ${STAGE.working}
             ELSE ${STAGE.waiting} END AS stage, a."waitCause", ${isoText(sql`a."availableAt"`)} AS "availableAt",

@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import type { UnparsedError } from "~/lib/error-utils";
+import { REJECTED_CONTENT } from "~/server/kernel/ask-rejection";
 
 /**
  * What one producer call did on the wire (ADR 0029 section 8). The kernel
@@ -57,27 +58,9 @@ class ProviderRejectedError extends Error {
   }
 }
 
-/**
- * Rejections of the request's own content (malformed, too large, an
- * unsupported or unreadable attachment such as a password-protected PDF).
- * The same input is rejected again, so retrying it spends nothing useful.
- */
-const REJECTED_CONTENT = new Set([400, 413, 415, 422]);
-
 /** A definite rejection that the same input would meet again. */
 export const rejectsContent = (error: UnparsedError | null): boolean =>
   error instanceof ProviderRejectedError && REJECTED_CONTENT.has(error.status);
-
-/** {@link rejectsContent} for a stored raw error's causes (`rawError`): the rejection's message. */
-export const storedContentRejection = (
-  causes: readonly { name?: string; status?: number; message?: string }[],
-): string | null =>
-  causes.find(
-    (cause) =>
-      cause.name === "ProviderRejectedError" &&
-      cause.status !== undefined &&
-      REJECTED_CONTENT.has(cause.status),
-  )?.message ?? null;
 
 /**
  * Client errors a provider returns before running the model. Any other 4xx

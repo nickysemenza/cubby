@@ -33,6 +33,7 @@ import {
   type RepositoryQueryClient,
 } from "~/server/db/repository-access.boundary";
 import { findPgError } from "~/server/errors/db-errors";
+import { storedContentRejection } from "~/server/kernel/ask-rejection";
 import { PASS_ANSWER_WAKE_FLOOR_MS } from "~/server/kernel/pass-timing";
 import { isoText } from "~/server/kernel/sql-time";
 import {
@@ -59,11 +60,7 @@ import { markDirty } from "./dirty";
 import { askEnvelope, inputHashOf, type AskEnvelope } from "./envelope";
 import { enterHouseholdGate } from "./gate";
 import { answerKey } from "./keys";
-import {
-  rejectsContent,
-  runProduce,
-  storedContentRejection,
-} from "./produce-ledger";
+import { rejectsContent, runProduce } from "./produce-ledger";
 import { KernelContractError } from "./reads";
 import type { KernelRegistry } from "./registry";
 import { ASK, PASS_WAITER, RECORD_WAITER, RUN_WAITER } from "./vocab";
@@ -97,28 +94,6 @@ export class AskExhaustedError extends Error {
 export class AskRejectedError extends AskExhaustedError {
   override name = "AskRejectedError";
 }
-
-/** The provider's message when an Ask's stored last error rejected its content. */
-const rejectedContent = (raw: string | null): string | null => {
-  if (!raw) return null;
-  try {
-    const parsed = z
-      .object({
-        causes: z.array(
-          z.object({
-            name: z.string().optional(),
-            status: z.number().optional(),
-            message: z.string().optional(),
-          }),
-        ),
-      })
-      .safeParse(JSON.parse(raw));
-    return parsed.success ? storedContentRejection(parsed.data.causes) : null;
-  } catch {
-    // SILENT: an unparseable stored error is no proven rejection.
-    return null;
-  }
-};
 
 const IN_FLIGHT_WAIT_MS = 15_000;
 const RENEW_EVERY_MS = 20_000;
@@ -925,7 +900,7 @@ export async function withAsk<I, O>(
       );
     const rejection =
       row.attempts >= row.maxAttempts && !kind.hosted
-        ? rejectedContent(row.lastError)
+        ? storedContentRejection(row.lastError)
         : null;
     if (rejection)
       throw new AskRejectedError(

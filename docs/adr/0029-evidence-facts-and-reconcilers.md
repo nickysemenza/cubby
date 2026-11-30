@@ -561,12 +561,18 @@ for all three: a claim token, a deadline with renewal, an attempt count,
 `availableAt` backoff, a wait cause, cancellation, and the single failure
 classifier. Scopes that share a transient failure release their claims and
 store the error in one statement under the same claim tokens. They keep their
-attempt counts and use their own retry delays. A claim that outlives its
+attempt counts and use their own retry delays. The fence reads the wall
+clock at publication, after any gate wait. A claim that outlives its
 deadline cannot publish. A Pass page with a publish callback takes the gate,
 fences its claim and commits the callback with its cursor and completion.
 A page without a callback fences its claim and settles only its own Pass row
 in a transaction without the gate. Settlement appends any duration sample
-and keeps the latest twelve on the Pass row. The wake version governs cursor
+and keeps the latest twelve on the Pass row. Pass names take turns: a member's
+Run first, then each due name after the one served last, and within a name
+rows claim oldest first, so one name's backlog cannot hold the others back. A
+bulk Pass may run several pages in one claim, each published with its cursor
+in its own fenced transaction, until the claim nears its deadline or its
+window closes; the kernel settles the last page. The wake version governs cursor
 and completion updates in both cases. Queue permits wake eligible work. The scheduled window opening recovers routine work (ADR 0030). A
 permit is sent only for claimable work: runner-claimable work that is due now
 or falls due at a known time. The next wake is the least time a runner claim
@@ -935,6 +941,10 @@ adds no dirty work of its own.
 The `drift.reclassify` Pass (started by `machinery.reclassifyDrifts`) runs
 every stored proposal through these rules once, then reruns every other scope
 with a member gap, inside routine windows.
+
+The sweep is deterministic and spends nothing: its pages queue for the write
+gate, and one claim publishes page after page, each with its cursor, until the
+claim nears its deadline or its window closes.
 
 The sweep loads and computes a page outside any transaction, then publishes it
 with its cursor in the pass's fenced transaction: that transaction admits

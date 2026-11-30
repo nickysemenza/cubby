@@ -640,6 +640,12 @@ export type Claim = {
    * loops past its step checkpoints and returns, resuming next window.
    */
   windowClosed?(): boolean;
+  /**
+   * Store a Pass page's cursor inside a `fenced` transaction, keeping the
+   * kernel's own cursor keys, so the next page of the same claim resumes
+   * from it ({@link runClaimedPages}).
+   */
+  checkpoint?(tx: Database, cursor: Json | null): Promise<void>;
 };
 
 export type PassResult = {

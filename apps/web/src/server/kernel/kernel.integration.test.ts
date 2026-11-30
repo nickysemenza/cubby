@@ -51,7 +51,11 @@ import { readKernelDiagnostics } from "~/server/domains/work/repo/kernel-diagnos
 import { readWorkStatus } from "~/server/domains/work/service/work-status";
 import { findPgError } from "~/server/errors/db-errors";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
-import { refusedBeforeSending } from "~/server/kernel/produce-ledger";
+import { askRejectedSql, askStuckSql } from "~/server/kernel/ask-rejection";
+import {
+  recordProviderResponse,
+  refusedBeforeSending,
+} from "~/server/kernel/produce-ledger";
 import {
   WorkDeferredError,
   WorkEvidenceObsoleteError,
@@ -114,7 +118,7 @@ import { approveByCubby, versionSweepPass } from "./drift";
 import { askEnvelope, inputHashOf } from "./envelope";
 import { enterWriteTransaction, householdWrite } from "./gate";
 import { answerKey, scopeOwnerKey } from "./keys";
-import { runOnePass, startPass } from "./pass";
+import { runClaimedPages, runOnePass, startPass } from "./pass";
 import { claimPassFixture, seedPass } from "./pass.fixtures";
 import { machineryActorSql, machineryStageSql } from "./projection";
 import { publishTransaction } from "./publication";
@@ -2405,6 +2409,71 @@ describe("evidence-facts kernel", () => {
     expect(await runOnePass(ctx.db, kernel.registry)).toBe(false);
   });
 
+  it("gives every due Pass name a turn whatever another name's backlog", async () => {
+    const ran: string[] = [];
+    const page = (label: string) =>
+      definePass({
+        name: `fixture.${label}`,
+        async run(_db, cursor) {
+          ran.push(label);
+          return { cursor, done: true };
+        },
+      });
+    const bulk = page("bulk");
+    const snapshot = page("snapshot");
+    const kernel = createKernel([
+      defineModule({ name: "turns", passes: [bulk, snapshot] }),
+    ]);
+    // An import backlog due long before the snapshot started.
+    for (const key of ["a", "b", "c"])
+      await seedPass(ctx.db, {
+        name: bulk.name,
+        key,
+        availableAt: new Date(Date.now() - 86_400_000),
+      });
+    await kernel.startPass(ctx.db, snapshot);
+    expect(await runOnePass(ctx.db, kernel.registry)).toBe(true);
+    expect(await runOnePass(ctx.db, kernel.registry)).toBe(true);
+    expect(ran).toContain("snapshot");
+  });
+
+  it("runs a bulk Pass's pages in one claim, each with its cursor", async () => {
+    const seen: unknown[] = [];
+    const published: number[] = [];
+    const pass = definePass({
+      name: "fixture.pages",
+      run: (_db, cursor, claim) =>
+        runClaimedPages(claim, cursor, async (at) => {
+          const page = z.object({ page: z.number() }).nullable().parse(at);
+          const next = (page?.page ?? 0) + 1;
+          seen.push(at);
+          return {
+            cursor: { page: next },
+            done: next === 3,
+            publish: async () => {
+              published.push(next);
+            },
+          };
+        }),
+    });
+    const kernel = createKernel([
+      defineModule({ name: "pages", passes: [pass] }),
+    ]);
+    await kernel.startPass(ctx.db, pass);
+    expect(await runOnePass(ctx.db, kernel.registry)).toBe(true);
+    expect(seen).toEqual([null, { page: 1 }, { page: 2 }]);
+    expect(published).toEqual([1, 2, 3]);
+    const [row] = (
+      await repositoryQueries(ctx.db).execute<{
+        cursor: unknown;
+        done: boolean;
+      }>(
+        sql`SELECT cursor, "doneAt" IS NOT NULL AS done FROM "Pass" WHERE name = ${pass.name}`,
+      )
+    ).rows;
+    expect(row).toEqual({ cursor: { page: 3 }, done: true });
+  });
+
   it("a scheduled start revives a pass that spent its attempts", async () => {
     const seen: unknown[] = [];
     const pass = definePass({
@@ -3712,6 +3781,77 @@ describe("evidence-facts kernel", () => {
       ),
     ).toEqual({ category: "Groceries" });
     expect(calls).toBe(2);
+  });
+
+  it("settles an Ask the provider rejected for its content without Stuck or a member gap", async () => {
+    let calls = 0;
+    const { kernel } = kernelWith({
+      removeAll: () => true,
+      historicalAsk: true,
+      categorize: async () => {
+        calls += 1;
+        recordProviderResponse(400, "Synthetic attachment is encrypted");
+        throw new Error("synthetic rejected request");
+      },
+    });
+    await kernel.append(ctx.db, [
+      receipt("ORD-REJECTED", "Synthetic Locked Seller"),
+    ]);
+    await settle(kernel);
+    const q = repositoryQueries(ctx.db);
+    expect(calls).toBe(1);
+    expect(
+      (
+        await q.execute<{ rejected: boolean; stuck: boolean }>(sql`
+          SELECT ${askRejectedSql(sql`a`)} AS rejected, ${askStuckSql(sql`a`)} AS stuck
+          FROM "Ask" a WHERE feature = 'fixture.categorize'`)
+      ).rows,
+    ).toEqual([{ rejected: true, stuck: false }]);
+    expect(
+      (
+        await q.execute<{ stage: string; nextActor: string | null }>(sql`
+          SELECT stage, "nextActor" FROM "ScopeState"
+          WHERE "scopeKind" = ${PURCHASE_SCOPE} AND "scopeKey" = 'ORD-REJECTED'`)
+      ).rows,
+    ).toEqual([{ stage: "done", nextActor: null }]);
+  });
+
+  it("keeps an Ask a member gave up off the record's member gaps", async () => {
+    const { kernel } = kernelWith({
+      removeAll: () => true,
+      historicalAsk: true,
+      categorize: async () => {
+        throw new Error("synthetic provider timeout");
+      },
+    });
+    await kernel.append(ctx.db, [
+      receipt("ORD-GIVEN-UP", "Synthetic Quiet Seller"),
+    ]);
+    await settle(kernel);
+    const q = repositoryQueries(ctx.db);
+    const state = async () =>
+      (
+        await q.execute<{ nextActor: string | null; gaps: unknown }>(sql`
+          SELECT "nextActor", gaps FROM "ScopeState"
+          WHERE "scopeKind" = ${PURCHASE_SCOPE} AND "scopeKey" = 'ORD-GIVEN-UP'`)
+      ).rows[0];
+    expect(await state()).toMatchObject({ nextActor: "you" });
+    const [ask] = (
+      await q.execute<{ inputHash: string }>(
+        sql`SELECT "inputHash" FROM "Ask" WHERE feature = 'fixture.categorize'`,
+      )
+    ).rows;
+    await kernel.decide(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "set",
+        subject: `ask:${ask!.inputHash}`,
+        field: "outcome",
+        value: "abandoned",
+      },
+    ]);
+    await settle(kernel);
+    expect(await state()).toEqual({ nextActor: null, gaps: [] });
   });
 
   it("fences a shared decision first requested by another scope in an earlier round", async () => {

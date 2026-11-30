@@ -88,6 +88,7 @@ export {
   limitPassPageTransaction,
   PassPageBudgetError,
   rethrowPassPageControl,
+  runClaimedPages,
   withPassPageTransaction,
   openWorkWindowOnce,
   type PassPageTransaction,

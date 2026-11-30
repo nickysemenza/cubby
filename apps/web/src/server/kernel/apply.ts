@@ -48,6 +48,7 @@ import {
   askGapState,
   askIsStuck,
   askMemberGap,
+  askSettled,
   type AskCondition,
 } from "./ask-gap";
 import { auditApply } from "./audit";
@@ -989,7 +990,8 @@ async function batchAsks(q: Q, plans: readonly Plan[]) {
   const result = await q.execute<
     AskCondition & { kind: string; key: string }
   >(sql`
-    SELECT s."scopeKind" AS kind, s."scopeKey" AS key, a."inputHash", a.state, a.attempts, a."maxAttempts", a."cancelledAt" IS NOT NULL AS cancelled
+    SELECT s."scopeKind" AS kind, s."scopeKey" AS key, a."inputHash", a.state, a.attempts, a."maxAttempts", a."cancelledAt" IS NOT NULL AS cancelled,
+      a.hosted, a."lastError"
     FROM "AskScope" s JOIN "Ask" a ON a.id = s."askId"
     JOIN unnest(${orderedTextArrayParam(pending.map((plan) => plan.computed.scope.kind))}, ${orderedTextArrayParam(pending.map((plan) => plan.computed.scope.key))}) AS wanted(kind, key)
       ON s."scopeKind" = wanted.kind AND s."scopeKey" = wanted.key`);
@@ -1524,13 +1526,16 @@ async function applyBatch(
           .filter((entry) => entry.optional)
           .map((entry) => entry.inputHash),
       );
+      // A settled ask (given up, or rejected for its content) is no gap:
+      // the record shows it with its reason, and nothing waits on it.
       const gaps = plan.gaps.flatMap((gap) => {
         const ask = gap.inputHash
           ? pending.find((entry) => entry.inputHash === gap.inputHash)
           : undefined;
-        const member = ask ? askMemberGap(ask, gap.input, gap.since) : null;
         if (!ask) return [gap];
+        if (askSettled(ask)) return [];
         if (ask.cancelled && optionalAsks.has(ask.inputHash)) return [];
+        const member = askMemberGap(ask, gap.input, gap.since);
         return [member ?? { ...gap, askState: askGapState(ask) }];
       });
       return {

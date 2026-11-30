@@ -74,7 +74,7 @@ import {
   recordSubject,
   scopeId,
 } from "./keys";
-import { startPass } from "./pass";
+import { runClaimedPages, startPass } from "./pass";
 import { KernelContractError } from "./reads";
 import type { KernelRegistry } from "./registry";
 import {
@@ -592,21 +592,28 @@ async function sweepPage(
   return null;
 }
 
-/** The kernel's own pass: visit every scope derived under older rules. */
+/**
+ * The kernel's own pass: visit every scope derived under older rules. Its
+ * pages are deterministic and spend nothing, so like the derived snapshot
+ * they queue for the write gate and one claim runs many of them.
+ */
 export function versionSweepPass(registry: () => KernelRegistry): Pass {
   return definePass({
     name: VERSION_SWEEP,
     window: "routine",
-    run: async (db, cursor) =>
-      (await sweepPage(
-        db,
-        registry(),
-        (reconciler) => stale(reconciler),
+    gate: "queued",
+    run: (db, cursor, claim) =>
+      runClaimedPages(
+        claim,
         cursor,
-      )) ?? {
-        cursor: null,
-        done: true,
-      },
+        async (page) =>
+          (await sweepPage(
+            db,
+            registry(),
+            (reconciler) => stale(reconciler),
+            page,
+          )) ?? { cursor: null, done: true },
+      ),
   });
 }
 

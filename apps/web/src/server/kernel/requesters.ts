@@ -4,6 +4,7 @@ import { sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { askRejectedSql } from "~/server/kernel/ask-rejection";
 
 import { ASK, PASS_WAITER } from "./vocab";
 import { wakeAfterCommit } from "./wake";
@@ -17,7 +18,7 @@ export async function cancelRunAsks(db: Database, runId: string) {
 
 /**
  * Explicit Run retry revives its demand and exhausted unsent calls, never
- * unknown calls. Revived Asks are due now while the Run's Pass may keep a
+ * unknown calls or calls the provider rejected for their content. Revived Asks are due now while the Run's Pass may keep a
  * later funding deadline, so the relaunch transaction asks for a commit wake
  * here. A caller that revives ahead of the relaunch asks for none: a consumer
  * woken before the Run is running would execute its Asks without their Run.
@@ -34,6 +35,7 @@ export async function retryRunAsks(
   await q.execute(sql`
     UPDATE "Ask" a SET attempts = 0, "availableAt" = now(), "lastError" = NULL
     WHERE a.state = ${askState.enum.queued} AND a.attempts >= a."maxAttempts"
+      AND NOT ${askRejectedSql(sql`a`)}
       AND EXISTS (SELECT 1 FROM "AskScope" s WHERE s."askId" = a.id AND s."runId" = ${runId}::uuid)`);
   if (options.wake) await wakeAfterCommit(db);
 }
