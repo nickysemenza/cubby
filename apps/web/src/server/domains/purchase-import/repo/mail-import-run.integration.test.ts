@@ -1648,13 +1648,15 @@ describe("mail research admission", () => {
       const connection = new URL(ctx.databaseUrl);
       connection.searchParams.set("options", "-c transaction_timeout=2000");
       expect(
-        await withInvocationDb(connection.toString(), () =>
-          withErrorReporting(
+        await withInvocationDb(connection.toString(), async () => {
+          // The cycle's first page rechecks Evidence waits.
+          await runOnePass(invocationDb, kernel.registry);
+          return withErrorReporting(
             () => runOnePass(invocationDb, kernel.registry),
             undefined,
             capture,
-          ),
-        ),
+          );
+        }),
       ).toBe(true);
       expect(
         (await readPasses(ctx.db, { name: purchaseDiscoveryPass.name }))[0],
