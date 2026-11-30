@@ -1,5 +1,13 @@
-import { type RefObject, useEffect } from "react";
+import { useEffect } from "react";
 
+/**
+ * A container opts in by naming its spill cells in this attribute: a selector
+ * for the elements inside it that spill, or empty when the container itself
+ * is the one cell.
+ */
+const ROOT = "data-spill-root";
+/** The spill cells of an interactive table. */
+export const TABLE_SPILL_CELLS = "td[data-column-id], th[data-column-id]";
 const SPILL_DELAY_MS = 250;
 const SPILL_MAX_PX = 480;
 const EDGE_PX = 4;
@@ -219,20 +227,33 @@ function railCopy(
 }
 
 /**
- * Lifts a clipped table value over its neighbours at the same row height
- * while the pointer (after a short delay) or keyboard focus is on its cell,
- * so a narrow column never hides a value. The whole overlay belongs to the
- * source cell: presses forward there, and its copied rail forwards to the
- * real controls. Leaving both the cell and overlay removes it. Near the pane's
- * end edge it grows toward the start.
+ * The opted-in cell under `target` and its root, or null. `data-cell-spill-off`
+ * exempts a control.
  */
-export function useCellSpill(
-  pane: RefObject<HTMLElement | null>,
-  enabled = true,
-) {
+function spillCellOf(target: EventTarget | null) {
+  if (!(target instanceof Element) || target.closest("[data-cell-spill-off]"))
+    return null;
+  const root = target.closest<HTMLElement>(`[${ROOT}]`);
+  if (!root) return null;
+  const selector = root.getAttribute(ROOT);
+  if (!selector) return { cell: root, root };
+  const cell = target.closest<HTMLElement>(selector);
+  return cell && root.contains(cell) ? { cell, root } : null;
+}
+
+/**
+ * Lifts a clipped value over its neighbours while the pointer (after a short
+ * delay) or keyboard focus is on its cell, so a narrow column or row never
+ * hides a value. One overlay serves every container that opts in through
+ * {@link ROOT}; the app mounts it once.
+ *
+ * A table cell's overlay stands in for the cell: presses forward there, its
+ * copied rail forwards to the real controls, it grows no further than the
+ * table pane, and leaving both removes it. Anywhere else the overlay is only
+ * the full name: the pointer passes through it to the control underneath.
+ */
+export function useCellSpill() {
   useEffect(() => {
-    const root = pane.current;
-    if (!enabled || !root) return;
     let timer = 0;
     let current: HTMLElement | null = null;
     let overlay: HTMLElement | null = null;
@@ -244,12 +265,14 @@ export function useCellSpill(
       current = null;
     };
 
-    const show = (cell: HTMLElement) => {
+    const show = (cell: HTMLElement, root: HTMLElement) => {
       const source = clippedSource(cell);
       const copy = source && unclippedClone(source);
       if (!source || !copy) return;
+      const standsIn = cell.matches("td, th");
       const cellBox = cell.getBoundingClientRect();
       const sourceBox = source.getBoundingClientRect();
+      const rowBox = standsIn ? cellBox : sourceBox;
       const typography = getComputedStyle(source);
       const element = document.createElement("div");
       element.dataset.cellSpillOverlay = "";
@@ -261,10 +284,11 @@ export function useCellSpill(
         );
       Object.assign(element.style, {
         position: "fixed",
-        zIndex: "60",
-        top: `${cellBox.top}px`,
+        // Above picker popups (z-200), which host spill cells themselves.
+        zIndex: standsIn ? "60" : "210",
+        top: `${rowBox.top}px`,
         left: `${sourceBox.left - EDGE_PX}px`,
-        height: `${cellBox.height}px`,
+        height: `${rowBox.height}px`,
         maxWidth: `${SPILL_MAX_PX}px`,
         display: "flex",
         alignItems: "center",
@@ -272,7 +296,7 @@ export function useCellSpill(
         overflow: "hidden",
         whiteSpace: "nowrap",
         boxSizing: "border-box",
-        pointerEvents: "auto",
+        pointerEvents: standsIn ? "auto" : "none",
         background: "var(--popover, var(--card))",
         borderRadius: "4px",
         boxShadow:
@@ -291,129 +315,121 @@ export function useCellSpill(
       element.append(copy.clone);
       document.body.append(element);
       const limit =
-        Math.min(root.getBoundingClientRect().right, window.innerWidth) -
-        EDGE_PX;
+        Math.min(
+          standsIn ? root.getBoundingClientRect().right : window.innerWidth,
+          window.innerWidth,
+        ) - EDGE_PX;
       const box = element.getBoundingClientRect();
       if (box.right > limit)
         element.style.left = `${Math.max(EDGE_PX, limit - box.width)}px`;
       if (rail) railCopy(rail, start, element, hide);
-      // Presses replay on the original under the copied element, so a
-      // clipped link, suggestion accept or edit trigger acts, and selection
-      // (the cell's mousedown) moves, even where the spill paints over a
-      // neighbouring cell; blank overlay space stands for the cell. The real
-      // pointerdown is left uncancelled so the browser still sends the
-      // mousedown that selection listens for.
-      const originalOf = (target: EventTarget | null) => {
-        for (
-          let node = target instanceof Element ? target : null;
-          node && node !== element;
-          node = node.parentElement
-        ) {
-          const original = copy.originals.get(node);
-          if (original) return original;
-        }
-        return cell;
-      };
-      for (const type of FORWARDED_EVENTS) {
-        element.addEventListener(type, (event) => {
-          if (
-            event.target instanceof Element &&
-            event.target.closest(
-              "[data-cell-spill-rail] button, [data-cell-spill-rail] a",
-            )
-          )
-            return;
-          if (type !== "pointerdown") event.preventDefault();
-          event.stopPropagation();
-          const target = originalOf(event.target);
-          const EventClass = type.startsWith("pointer")
-            ? PointerEvent
-            : MouseEvent;
-          target.dispatchEvent(new EventClass(type, event));
-          // Held through a plain click so a double-click can still open the
-          // editor; a control's click or a double-click ends the spill.
-          // Removing it on press would retarget the click beneath it.
-          if (
-            type === "dblclick" ||
-            (type === "click" &&
-              target.closest("a, button, [data-cell-edit-trigger]"))
-          )
-            hide();
-        });
-      }
-      element.addEventListener("pointerleave", (event) => {
-        if (
-          !(
-            event.relatedTarget instanceof Node &&
-            cell.contains(event.relatedTarget)
-          )
-        )
-          hide();
-      });
       overlay = element;
+      if (standsIn) forwardPresses(element, cell, copy.originals, hide);
     };
 
-    const schedule = (cell: HTMLElement) => {
+    const schedule = (target: EventTarget | null) => {
+      const found = spillCellOf(target);
+      if (!found) return hide();
+      const { cell, root } = found;
       if (cell === current) return;
       hide();
       current = cell;
       timer = window.setTimeout(() => {
-        if (current === cell && cell.isConnected) show(cell);
+        if (current === cell && cell.isConnected) show(cell, root);
       }, SPILL_DELAY_MS);
     };
 
-    // Regression: a header's spill (its start-edge source ⓘ copy) covered the
-    // column's reorder grip, so pressing after resting on the grip hit the
-    // overlay and never started the drag.
-    const cellOf = (target: EventTarget | null) =>
-      target instanceof Element && !target.closest("[data-cell-spill-off]")
-        ? target.closest<HTMLElement>("td[data-column-id], th[data-column-id]")
-        : null;
+    const inOverlay = (target: EventTarget | null) =>
+      target instanceof Node && overlay?.contains(target) === true;
 
     const onPointerOver = (event: PointerEvent) => {
-      if (event.pointerType === "touch") return;
-      const cell = cellOf(event.target);
-      if (cell && root.contains(cell)) schedule(cell);
-      else hide();
+      if (event.pointerType === "touch" || inOverlay(event.target)) return;
+      schedule(event.target);
     };
-    const onFocusIn = (event: FocusEvent) => {
-      const cell = cellOf(event.target);
-      if (cell) schedule(cell);
-      else hide();
-    };
-
-    // A real press elsewhere in the pane ends the spill; presses the overlay
-    // forwards to its source cell are synthetic and keep it until the click.
+    const onFocusIn = (event: FocusEvent) => schedule(event.target);
+    // A real press ends the spill; presses the overlay forwards to its source
+    // cell are synthetic and keep it until the click.
     const onPointerDown = (event: PointerEvent) => {
-      if (event.isTrusted) hide();
+      if (event.isTrusted && !inOverlay(event.target)) hide();
     };
 
-    // The rail copy sits outside the pane; reaching it keeps the overlay.
-    const onPointerLeave = (event: PointerEvent) => {
-      if (
-        event.relatedTarget instanceof Node &&
-        overlay?.contains(event.relatedTarget)
-      )
-        return;
-      hide();
-    };
-
-    root.addEventListener("pointerover", onPointerOver);
-    root.addEventListener("pointerleave", onPointerLeave);
-    root.addEventListener("focusin", onFocusIn);
-    root.addEventListener("focusout", hide);
-    root.addEventListener("pointerdown", onPointerDown);
+    const page = document.documentElement;
+    document.addEventListener("pointerover", onPointerOver);
+    page.addEventListener("pointerleave", hide);
+    document.addEventListener("focusin", onFocusIn);
+    document.addEventListener("focusout", hide);
+    document.addEventListener("pointerdown", onPointerDown, true);
     window.addEventListener("scroll", hide, true);
     window.addEventListener("wheel", hide, { passive: true });
     return () => {
       hide();
-      root.removeEventListener("pointerover", onPointerOver);
-      root.removeEventListener("pointerleave", onPointerLeave);
-      root.removeEventListener("focusin", onFocusIn);
-      root.removeEventListener("focusout", hide);
-      root.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("pointerover", onPointerOver);
+      page.removeEventListener("pointerleave", hide);
+      document.removeEventListener("focusin", onFocusIn);
+      document.removeEventListener("focusout", hide);
+      document.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("scroll", hide, true);
       window.removeEventListener("wheel", hide);
     };
-  }, [pane, enabled]);
+  }, []);
+}
+
+/**
+ * Presses replay on the original under the copied element, so a clipped link,
+ * suggestion accept or edit trigger acts, and selection (the cell's mousedown)
+ * moves, even where the spill paints over a neighbouring cell; blank overlay
+ * space stands for the cell. The real pointerdown is left uncancelled so the
+ * browser still sends the mousedown that selection listens for.
+ */
+function forwardPresses(
+  overlay: HTMLElement,
+  cell: HTMLElement,
+  originals: WeakMap<Element, HTMLElement>,
+  done: () => void,
+) {
+  const originalOf = (target: EventTarget | null) => {
+    for (
+      let node = target instanceof Element ? target : null;
+      node && node !== overlay;
+      node = node.parentElement
+    ) {
+      const original = originals.get(node);
+      if (original) return original;
+    }
+    return cell;
+  };
+  for (const type of FORWARDED_EVENTS) {
+    overlay.addEventListener(type, (event) => {
+      if (
+        event.target instanceof Element &&
+        event.target.closest(
+          "[data-cell-spill-rail] button, [data-cell-spill-rail] a",
+        )
+      )
+        return;
+      if (type !== "pointerdown") event.preventDefault();
+      event.stopPropagation();
+      const target = originalOf(event.target);
+      const EventClass = type.startsWith("pointer") ? PointerEvent : MouseEvent;
+      target.dispatchEvent(new EventClass(type, event));
+      // Held through a plain click so a double-click can still open the
+      // editor; a control's click or a double-click ends the spill. Removing
+      // it on press would retarget the click beneath it.
+      if (
+        type === "dblclick" ||
+        (type === "click" &&
+          target.closest("a, button, [data-cell-edit-trigger]"))
+      )
+        done();
+    });
+  }
+  overlay.addEventListener("pointerleave", (event) => {
+    if (
+      !(
+        event.relatedTarget instanceof Node &&
+        cell.contains(event.relatedTarget)
+      )
+    )
+      done();
+  });
 }

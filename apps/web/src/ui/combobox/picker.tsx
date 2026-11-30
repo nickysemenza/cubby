@@ -1033,6 +1033,7 @@ function SearchPickerPopup<TId extends string>({
             ref={listRef}
             className={listClass}
             onScroll={paging.onScroll}
+            data-spill-root='[role="option"]'
           >
             {orderedItems.map((item, index) => (
               <React.Fragment key={item.id}>
@@ -1125,7 +1126,10 @@ const pickerItemsEqual = (item: ComboboxItem, selected: ComboboxItem) =>
 function SelectionChip({ item }: { item: ComboboxItem }) {
   const name = item.pending ? "Loading…" : item.name;
   return (
-    <ComboboxPrimitive.Chip className="inline-flex h-5 max-w-40 shrink-0 items-center gap-1 rounded-[3px] bg-muted pr-0.5 pl-1 text-xs outline-none data-highlighted:bg-accent">
+    <ComboboxPrimitive.Chip
+      data-spill-root=""
+      className="inline-flex h-5 max-w-40 shrink-0 items-center gap-1 rounded-[3px] bg-muted pr-0.5 pl-1 text-xs outline-none data-highlighted:bg-accent"
+    >
       <PickerVisual item={item} size={16} />
       <span className="min-w-0 truncate">{name}</span>
       <ComboboxPrimitive.ChipRemove
@@ -1596,6 +1600,7 @@ function InlinePicker<TId extends string>({
         />
       )}
       <ComboboxPrimitive.List
+        data-spill-root='[role="option"]'
         onScroll={paging.onScroll}
         className="max-h-64 overflow-y-auto overscroll-contain rounded-sm outline-none [input:focus-visible+&]:ring-2 [input:focus-visible+&]:ring-ring"
       >
@@ -1764,6 +1769,7 @@ function ChoosePicker<TId extends string>({
           className={fieldFrameClass(compact)}
         >
           <SelectPrimitive.Trigger
+            data-spill-root=""
             id={inputId}
             ref={inputRef}
             aria-label={ariaLabel}
@@ -1822,7 +1828,10 @@ function ChoosePicker<TId extends string>({
                   {header}
                 </div>
               ) : null}
-              <SelectPrimitive.List className={listClass}>
+              <SelectPrimitive.List
+                className={listClass}
+                data-spill-root='[role="option"]'
+              >
                 {orderedItems.map((item, index) => (
                   <React.Fragment key={item.id}>
                     <PickerRowPreamble

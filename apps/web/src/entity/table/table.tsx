@@ -21,6 +21,7 @@ import {
   StaticTable,
   type StaticTableColumn,
 } from "~/ui/data-table/static-table";
+import { TABLE_SPILL_CELLS } from "~/ui/data-table/use-cell-spill";
 import { ValueChangeScope } from "~/ui/derived/value-change";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { QueryRefreshStatus } from "~/ui/feedback/query-refresh-status";
@@ -1114,6 +1115,7 @@ function DesktopTableView<TItem extends RowData>({
             tabIndex={0}
             ref={tableContainerRef}
             data-scroll-restoration-id={scrollRestorationId}
+            data-spill-root={TABLE_SPILL_CELLS}
             // Cells that step down on a narrow pane (the title's kind tag)
             // read this instead of measuring.
             data-table-narrow={
