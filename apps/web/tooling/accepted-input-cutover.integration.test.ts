@@ -470,6 +470,24 @@ it("runs the registered scopes without changing accepted money and proposes the 
       through: "20261113113834_model_evaluation_asks",
     });
     await seedCutoverPredecessor(client);
+    const category = cutoverId(126);
+    const deletedTransaction = cutoverId(127);
+    await client.query(
+      `INSERT INTO "Entity" (id,kind,shortcode,"deletedAt") VALUES ($1,'spendingCategory','SPC-CUT2',null),($2,'financialTransaction','FTX-CUT3','2026-02-04')`,
+      [category, deletedTransaction],
+    );
+    await client.query(
+      `INSERT INTO "SpendingCategory" (id,shortcode,name) VALUES ($1,'SPC-CUT2','Synthetic legacy category')`,
+      [category],
+    );
+    await client.query(
+      `UPDATE "FinancialTransaction" SET "spendingCategoryId"=$1 WHERE id=$2`,
+      [category, cutoverId(56)],
+    );
+    await client.query(
+      `INSERT INTO "FinancialTransaction" (id,shortcode,"accountId",kind,status,"amountMinor","transactionDate","postedDate","deletedAt") VALUES ($1,'FTX-CUT3',$2,'purchase','posted',3000,'2026-02-02','2026-02-03','2026-02-04')`,
+      [deletedTransaction, cutoverId(2)],
+    );
     await migrateDatabase(db);
     const { relationalSchema } = await import("../src/server/db/schema");
     const { createDatabase } =
@@ -569,6 +587,14 @@ it("runs the registered scopes without changing accepted money and proposes the 
       expect(outcomes).toHaveLength(scopes.length);
       expect(outcomes.filter((o) => o.status === "failed")).toEqual([]);
       expect((await client.query(money)).rows[0].value).toEqual(before);
+      expect(
+        (
+          await client.query(
+            `SELECT "scopeKey" FROM "Drift" WHERE "scopeKind"='bankEvent' AND "scopeKey" IN ($1,$2)`,
+            [`manual:${cutoverId(56)}`, `manual:${deletedTransaction}`],
+          )
+        ).rows,
+      ).toEqual([]);
       expect(
         (
           await client.query(

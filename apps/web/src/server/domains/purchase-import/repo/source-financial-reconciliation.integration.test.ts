@@ -1107,7 +1107,11 @@ describe("accepted source financial reconciliation", () => {
     const finding = await propose(
       "retained-payment-correction",
       "a".repeat(64),
-      candidate,
+      {
+        ...candidate,
+        merchant: "SYNTHETIC WORKSHOP",
+        lines: [{ ...candidate.lines[0]!, title: "WORKSHOP   ADMISSION" }],
+      },
     );
     const review = await prepareSourceOrderReconciliation(
       ctx.db,
@@ -1149,8 +1153,19 @@ describe("accepted source financial reconciliation", () => {
         row.orderObservationId === after.orders[0]?.acceptedObservationId,
     );
     expect(acceptedPayment?.amountMinor).toBe(4000n);
+    expect(after.purchase?.displayLabel).toBe(initial.purchase?.displayLabel);
     expect(after.expenses).toEqual(initial.expenses);
     expect(after.allocations).toEqual(initial.allocations);
+
+    const sourceOrderId = acceptedPayment?.orderObservationId;
+    if (!sourceOrderId || review.resolution.kind !== "attach_only")
+      throw new Error("Synthetic accepted item review missing");
+    const productReview = await prepareSourceOrderReconciliation(
+      ctx.db,
+      { sourceOrderId, resolution: review.resolution },
+      ctx.actor,
+    );
+    expect(productReview.sourceOrderId).toBe(sourceOrderId);
   });
 
   it("refuses accepted payment changes that disagree with a statement allocation", async () => {

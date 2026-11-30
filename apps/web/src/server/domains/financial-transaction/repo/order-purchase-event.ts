@@ -17,6 +17,7 @@ import {
   retainPurchaseValue,
 } from "~/server/domains/financial-transaction/repo/purchase-record";
 import { planLineMatch } from "~/server/domains/purchase-import/policy/accepted-source";
+import { sameLineTitle } from "~/server/domains/purchase-import/policy/import-lines";
 import {
   canonicalOrderId,
   normalizeOrderKey,
@@ -335,7 +336,17 @@ export function reconcileOrderPurchase(
             ? headerValue("vendorAccountId", null)
             : null),
         orderId,
-        displayLabel: candidate.merchant,
+        displayLabel:
+          existingPurchase &&
+          existingPurchase.vendorId === accepted.observation.vendorId &&
+          input.expenses.some(
+            (row) =>
+              row.purchaseId === existingPurchase.id &&
+              !row.deletedAt &&
+              row.lineBasis === "item_line",
+          )
+            ? existingPurchase.displayLabel
+            : candidate.merchant,
         date: accepted.date ?? existingPurchase?.date ?? null,
         statedTotal:
           accepted.totalMinor ?? existingPurchase?.statedTotal ?? null,
@@ -883,7 +894,10 @@ export function reconcileOrderPurchase(
         expenseRecords,
         key,
         {
-          name: line.title,
+          name:
+            prior && sameLineTitle(prior.name, line.title)
+              ? prior.name
+              : line.title,
           cost: order.policy.unpriced
             ? (prior?.cost ?? null)
             : line.amountMinor,
