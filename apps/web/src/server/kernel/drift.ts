@@ -24,6 +24,7 @@ import {
   repositoryQueries,
   type RepositoryQueryClient,
 } from "~/server/db/repository-access.boundary";
+import { unchangedOrderPurchasesSql } from "~/server/domains/purchase-import/repo/accepted-order-read";
 import { fromIso, isoText } from "~/server/kernel/sql-time";
 
 import { applyComputed, KernelRefusal, type ApplyGuard } from "./apply";
@@ -52,13 +53,17 @@ import {
   canReclassifyStoredGaps,
   coverLegacyEmits,
   driftStates,
+  evidenceChanged,
   hasNewEmits,
+  hasUncoveredEmits,
   noChangeAsks,
   keptGaps,
   keepsStuckAsk,
   nonDriftGaps,
+  preservesIndependentWaits,
   pruneDeferrals,
   scopeEvidence,
+  type DriftState,
 } from "./drift-deferral";
 import {
   driftPlan,
@@ -192,6 +197,98 @@ export async function historicalDeferrals(q: Q, computed: readonly Computed[]) {
 
 type DriftPair = { visible: Computed; hidden: Computed };
 
+const noWrites = z.array(z.unknown()).length(0);
+const observationId = z.uuid();
+const bookkeepingDifference = z.object({
+  inserts: noWrites,
+  updates: noWrites,
+  removals: noWrites,
+  merges: noWrites,
+  rejections: noWrites,
+  disagreements: noWrites,
+  ownership: z.object({ add: noWrites, remove: noWrites }),
+  bindings: z.object({
+    add: noWrites,
+    remove: z.array(
+      z.object({
+        basis: z.literal("baseline"),
+        fact: z.object({ kind: z.string(), id: z.string() }),
+        eventKey: z.string(),
+      }),
+    ),
+  }),
+  emits: z.array(z.object({ kind: z.string(), key: z.string() })),
+  followups: noWrites.optional(),
+});
+
+/** A stored baseline release is neutral only while its order still resolves to the same live owner. */
+async function neutralProposals(
+  q: Q,
+  scopes: readonly ScopeRef[],
+  states: ReadonlyMap<string, DriftState>,
+) {
+  if (!scopes.length) return new Set<string>();
+  const proposals = await q.execute<ScopeRef & { difference: Json }>(sql`
+    SELECT s.kind, s.key, p.difference
+    FROM jsonb_to_recordset(${JSON.stringify(scopes)}::jsonb) AS s(kind text, key text)
+    JOIN "Drift" p ON p."scopeKind" = s.kind AND p."scopeKey" = s.key`);
+  const candidates = [];
+  for (const proposal of proposals.rows) {
+    const id = scopeId(proposal);
+    const parsed = bookkeepingDifference.safeParse(proposal.difference);
+    if (
+      !parsed.success ||
+      hasUncoveredEmits(proposal, parsed.data.emits, states.get(id))
+    )
+      continue;
+    const releases = parsed.data.bindings.remove;
+    if (
+      releases.some(
+        ({ fact, eventKey }) =>
+          fact.kind !== "manualEntry" &&
+          fact.kind !== "orderObservation" &&
+          !eventKey.startsWith("baseline:empty:") &&
+          !eventKey.startsWith("baseline:snapshot:"),
+      )
+    )
+      continue;
+    const orders = releases.filter(
+      ({ fact }) => fact.kind === "orderObservation",
+    );
+    if (
+      orders.length &&
+      (proposal.kind !== "purchaseEvent" ||
+        orders.some(({ fact }) => !observationId.safeParse(fact.id).success))
+    )
+      continue;
+    candidates.push({ scope: proposal, orders });
+  }
+  const ids = [
+    ...new Set(
+      candidates.flatMap(({ orders }) => orders.map(({ fact }) => fact.id)),
+    ),
+  ];
+  const unchanged = new Map(
+    ids.length
+      ? (
+          await q.execute<{ id: string; scopeKey: string; eventKey: string }>(
+            unchangedOrderPurchasesSql(ids),
+          )
+        ).rows.map((order) => [order.id, order])
+      : [],
+  );
+  return new Set(
+    candidates
+      .filter(({ scope, orders }) =>
+        orders.every(({ fact, eventKey }) => {
+          const proof = unchanged.get(fact.id);
+          return proof?.scopeKey === scope.key && proof.eventKey === eventKey;
+        }),
+      )
+      .map(({ scope }) => scopeId(scope)),
+  );
+}
+
 async function computeDriftPairs(
   db: Database,
   registry: KernelRegistry,
@@ -217,12 +314,113 @@ async function computeDriftPairs(
   }));
 }
 
+type DriftMode = "sweep" | "refresh" | "reclassify";
+
+function scopeAdvance({
+  visible,
+  hidden,
+  state,
+  mode,
+  historical,
+  decisionRevision,
+  ruling,
+}: DriftPair & {
+  state: DriftState | undefined;
+  mode: DriftMode;
+  historical: boolean;
+  decisionRevision: number;
+  ruling: DriftRuling;
+}) {
+  const scope = visible.scope;
+  const evidence = scopeEvidence(visible, decisionRevision);
+  const newEmits = hasNewEmits(visible, state) || hasNewEmits(hidden, state);
+  const preserveWaits =
+    mode === "reclassify" && preservesIndependentWaits(visible, hidden, state);
+  const deferred = noChangeAsks(
+    visible,
+    hidden,
+    state,
+    evidence,
+    preserveWaits,
+  );
+  if (!canReclassifyStoredGaps(mode, visible, state, deferred?.deferred))
+    return null;
+  const basis = state?.reconciliationBasis;
+  const defer =
+    deferred &&
+    !deferred.lifted.size &&
+    canDeferDriftAsks(state, evidence, preserveWaits) &&
+    (!preserveWaits ||
+      !basis?.evidence ||
+      (canonicalJson(basis.evidence) === canonicalJson(evidence) &&
+        !evidenceChanged(
+          basis.evidence,
+          scopeEvidence(hidden, decisionRevision),
+        )));
+  const historicalClean =
+    noChangeDrift(visible, hidden) &&
+    historical &&
+    hidden.missing.every((ask) => ask.historical);
+  const staysClean =
+    !visible.missing.length && !hidden.missing.length && ruling === "clean";
+  if (
+    !defer &&
+    (mode === "reclassify" || newEmits || (!historicalClean && !staysClean))
+  )
+    return null;
+  const kept = preserveWaits
+    ? nonDriftGaps(state?.gaps ?? [])
+    : mode === "reclassify" || (defer && deferred.missing.length)
+      ? nonDriftGaps(state?.gaps ?? []).filter(
+          (gap) => !gap.inputHash || !deferred?.deferred.has(gap.inputHash),
+        )
+      : keptGaps(
+          state,
+          visible.desired!.gaps.filter(
+            (gap) =>
+              !historicalClean ||
+              !gap.inputHash ||
+              !hidden.missing.some((ask) => ask.inputHash === gap.inputHash),
+          ),
+          true,
+        );
+  return {
+    ...scope,
+    version: visible.reconciler.version,
+    rules: visible.reconciler.rules,
+    gaps: kept,
+    inputs: preserveWaits ? null : usedInputs(visible),
+    stage: resolveStage({
+      ended: false,
+      stuck: keepsStuckAsk(state, kept),
+      working: false,
+      gaps: kept,
+    }),
+    nextActor: nextActor(kept),
+    firstGap: kept[0]?.input ?? null,
+    inputsHash: visible.inputsHash,
+    durationMs: Math.round(visible.durationMs),
+    keys: preserveWaits
+      ? []
+      : [...new Set([...visible.keys.keys(), ...hidden.keys.keys()])],
+    preserveWaits,
+    deferredAsks: defer
+      ? deferred.added
+      : pruneDeferrals(state, allMissing(visible, hidden)),
+    reconciliationBasis: (preserveWaits && basis) || {
+      evidence,
+      emits:
+        state?.reconciliationBasis?.emits ?? state?.legacyCoveredEmits ?? [],
+    },
+  };
+}
+
 /** Classify one page under the write gate. The default reclassification only retires no-change proposals. */
 async function proposeOrAdvance(
   tx: Database,
   registry: KernelRegistry,
   pairs: readonly DriftPair[],
-  mode: "sweep" | "refresh" | "reclassify" = "sweep",
+  mode: DriftMode = "sweep",
 ) {
   const q = repositoryQueries(tx);
   const ready = pairs.filter(
@@ -263,72 +461,17 @@ async function proposeOrAdvance(
     const scope = visible.scope;
     const state = states.get(scopeId(scope));
     const plan = driftPlan(visible, hidden);
-    const evidence = scopeEvidence(
+    const advance = scopeAdvance({
       visible,
-      revisions.get(scopeDecisionKey(scope)) ?? 0,
-    );
-    const newEmits = hasNewEmits(visible, state) || hasNewEmits(hidden, state);
-    const deferred = noChangeAsks(visible, hidden, state, evidence);
-    if (!canReclassifyStoredGaps(mode, visible, state, deferred?.deferred))
-      continue;
-    const defer =
-      deferred && !deferred.lifted.size && canDeferDriftAsks(state, evidence);
-    const historicalClean =
-      noChangeDrift(visible, hidden) &&
-      historical.has(scopeId(scope)) &&
-      hidden.missing.every((ask) => ask.historical);
-    const staysClean =
-      !visible.missing.length &&
-      !hidden.missing.length &&
-      (mode === "reclassify"
-        ? noChangeDrift(visible, hidden)
-        : plan.ruling === "clean");
-    if (defer || (!newEmits && (historicalClean || staysClean))) {
-      const kept =
-        defer && (mode === "reclassify" || deferred.missing.length)
-          ? nonDriftGaps(state?.gaps ?? []).filter(
-              (gap) => !gap.inputHash || !deferred.deferred.has(gap.inputHash),
-            )
-          : keptGaps(
-              state,
-              visible.desired!.gaps.filter(
-                (gap) =>
-                  !historicalClean ||
-                  !gap.inputHash ||
-                  !hidden.missing.some(
-                    (ask) => ask.inputHash === gap.inputHash,
-                  ),
-              ),
-              true,
-            );
-      clean.push({
-        ...scope,
-        version: visible.reconciler.version,
-        rules: visible.reconciler.rules,
-        gaps: kept,
-        inputs: usedInputs(visible),
-        stage: resolveStage({
-          ended: false,
-          stuck: keepsStuckAsk(state, kept),
-          working: false,
-          gaps: kept,
-        }),
-        nextActor: nextActor(kept),
-        firstGap: kept[0]?.input ?? null,
-        inputsHash: visible.inputsHash,
-        durationMs: Math.round(visible.durationMs),
-        keys: [...new Set([...visible.keys.keys(), ...hidden.keys.keys()])],
-        deferredAsks: defer
-          ? deferred.added
-          : pruneDeferrals(state, allMissing(visible, hidden)),
-        reconciliationBasis: {
-          evidence,
-          emits:
-            state?.reconciliationBasis?.emits ??
-            state?.legacyCoveredEmits ??
-            [],
-        },
-      });
+      hidden,
+      state,
+      mode,
+      historical: historical.has(scopeId(scope)),
+      decisionRevision: revisions.get(scopeDecisionKey(scope)) ?? 0,
+      ruling: plan.ruling,
+    });
+    if (advance) {
+      clean.push(advance);
     } else if (
       mode === "sweep" &&
       (plan.ruling === "fill" ||
@@ -353,16 +496,25 @@ async function proposeOrAdvance(
   // A scope that went dirty keeps its version, dependencies and proposal.
   // Dependencies are replaced by difference so the delete and insert touch
   // disjoint rows within the one statement.
+  const neutral = await neutralProposals(
+    q,
+    clean
+      .filter(({ preserveWaits }) => preserveWaits)
+      .map(({ kind, key }) => ({ kind, key })),
+    states,
+  );
   let retired = 0;
-  for (const page of scopeDependencyPages(clean)) {
+  for (const page of scopeDependencyPages(
+    clean.filter((row) => !row.preserveWaits || neutral.has(scopeId(row))),
+  )) {
     const result = await q.execute<{ retired: number }>(sql`
       WITH incoming AS (
         SELECT * FROM jsonb_to_recordset(${JSON.stringify(page)}::jsonb) AS incoming(
           kind text, key text, version int, rules text, gaps jsonb, inputs jsonb, stage text,
-          "nextActor" text, "firstGap" text, "inputsHash" text, "durationMs" int, keys jsonb, "deferredAsks" jsonb, "reconciliationBasis" jsonb)
+          "nextActor" text, "firstGap" text, "inputsHash" text, "durationMs" int, keys jsonb, "deferredAsks" jsonb, "reconciliationBasis" jsonb, "preserveWaits" bool)
       ), advanced AS (
         UPDATE "ScopeState" s SET version = incoming.version, rules = incoming.rules,
-          gaps = incoming.gaps, inputs = incoming.inputs, stage = incoming.stage,
+          gaps = incoming.gaps, inputs = coalesce(incoming.inputs, s.inputs), stage = incoming.stage,
           "deferredAsks" = nullif(incoming."deferredAsks", '[]'::jsonb),
           "reconciliationBasis" = incoming."reconciliationBasis",
           "nextActor" = incoming."nextActor", "firstGap" = incoming."firstGap",
@@ -372,7 +524,8 @@ async function proposeOrAdvance(
         WHERE s."scopeKind" = incoming.kind AND s."scopeKey" = incoming.key
           AND s."mergedIntoKey" IS NULL
           AND NOT EXISTS (SELECT 1 FROM "ScopeDirty" d WHERE d."scopeKind" = s."scopeKind" AND d."scopeKey" = s."scopeKey")
-        RETURNING s."scopeKind" AS kind, s."scopeKey" AS key, incoming.keys
+        RETURNING s."scopeKind" AS kind, s."scopeKey" AS key,
+          CASE WHEN incoming."preserveWaits" THEN NULL ELSE incoming.keys END AS keys
       ), ${scopeDependencyChanges("advanced")}
       DELETE FROM "Drift" p USING advanced
       WHERE p."scopeKind" = advanced.kind AND p."scopeKey" = advanced.key

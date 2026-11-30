@@ -33,6 +33,7 @@ export function scopeDependencyChanges(roster: "wanted" | "advanced") {
           SELECT w.kind, w.key, d.key AS dependency
           FROM ${scopes} w JOIN "ScopeDep" d
             ON d."scopeKind" = w.kind AND d."scopeKey" = w.key
+          WHERE w.keys IS NOT NULL
         ), obsolete_dependencies AS (
           SELECT kind, key, dependency FROM current_dependencies
           EXCEPT SELECT kind, key, dependency FROM dependencies
