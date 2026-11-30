@@ -963,7 +963,11 @@ leaves the baseline, owed answers and independently pending work intact; it
 adds no dirty work of its own.
 
 The `drift.reclassify` Pass advances only eligible no-change scopes with stored
-Drifts inside routine windows. Its optional `rerunMemberGaps` phase dirties
+Drifts inside routine windows. It can retire an approval while preserving
+independent gaps when both baseline views agree there is nothing to publish
+and there is no new downstream work. A stored gap must still be raised by the
+reconciler, backed by a linked Ask, or resolved by deferring that exact Ask.
+Its optional `rerunMemberGaps` phase dirties
 other member-gap scopes and can create paid work through their ordinary
 reconcilers. The flag defaults to false and is fixed for the active scan.
 
@@ -996,9 +1000,12 @@ listed in the proposal. A scope with no stored
 records gets version 0 and an empty baseline.
 
 An order publication keeps its exact accepted binding when a payment scope
-already proves that order for the same live Purchase owner. The payment proof
-can change independently. Keeping the binding preserves accepted authority
-through a sweep and through approval of other changes on that scope.
+already proves that order for the same live Purchase owner. It also keeps an
+accepted payment binding when the payment scope independently proves the same
+whole bank movement and a live allocation still settles that amount to the
+owned Purchase. The payment proof can change independently. Keeping the
+bindings preserves accepted authority through a sweep and through approval of
+other changes on that scope.
 
 An input-triggered reconcile also protects accepted baselines, an empty
 cutover baseline included, so a scope's first booking under one waits on

@@ -48,10 +48,10 @@ import { addedOwnership, describeDifference, type Difference } from "./diff";
 import { markDirty } from "./dirty";
 import {
   allMissing,
+  canDeferDriftAsks,
+  canReclassifyStoredGaps,
   coverLegacyEmits,
   driftStates,
-  evidenceChanged,
-  hasIndependentGap,
   hasNewEmits,
   noChangeAsks,
   keptGaps,
@@ -269,13 +269,10 @@ async function proposeOrAdvance(
     );
     const newEmits = hasNewEmits(visible, state) || hasNewEmits(hidden, state);
     const deferred = noChangeAsks(visible, hidden, state, evidence);
+    if (!canReclassifyStoredGaps(mode, visible, state, deferred?.deferred))
+      continue;
     const defer =
-      deferred &&
-      !deferred.lifted.size &&
-      (!state?.reconciliationBasis ||
-        (state.reconciliationBasis.evidence !== null &&
-          !evidenceChanged(state.reconciliationBasis.evidence, evidence))) &&
-      !hasIndependentGap(state?.gaps ?? []);
+      deferred && !deferred.lifted.size && canDeferDriftAsks(state, evidence);
     const historicalClean =
       noChangeDrift(visible, hidden) &&
       historical.has(scopeId(scope)) &&
@@ -283,16 +280,14 @@ async function proposeOrAdvance(
     const staysClean =
       !visible.missing.length &&
       !hidden.missing.length &&
-      plan.ruling === "clean" &&
-      !visible.desired!.disagreements.length;
-    if (
-      defer ||
-      (mode !== "reclassify" && !newEmits && (historicalClean || staysClean))
-    ) {
+      (mode === "reclassify"
+        ? noChangeDrift(visible, hidden)
+        : plan.ruling === "clean");
+    if (defer || (!newEmits && (historicalClean || staysClean))) {
       const kept =
-        mode === "reclassify" || (defer && deferred.missing.length)
+        defer && (mode === "reclassify" || deferred.missing.length)
           ? nonDriftGaps(state?.gaps ?? []).filter(
-              (gap) => !gap.inputHash || !deferred?.deferred.has(gap.inputHash),
+              (gap) => !gap.inputHash || !deferred.deferred.has(gap.inputHash),
             )
           : keptGaps(
               state,

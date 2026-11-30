@@ -274,11 +274,11 @@ export function reconcileOrderPurchase(
   const existingPurchase = input.purchases.find(
     (row) => row.id === purchaseIdentity.id && !row.deletedAt,
   );
-  if (
+  const ownsLivePurchase =
     existingPurchase &&
     c.existing(purchaseRecords).includes(purchaseKey) &&
-    c.reference("purchase", existingPurchase.id) === existingPurchase.id
-  ) {
+    c.reference("purchase", existingPurchase.id) === existingPurchase.id;
+  if (ownsLivePurchase) {
     // The payment scope already proved this order for our live Purchase.
     // Its proof can change independently, so keep our accepted authority.
     for (const { observation } of ownOrders) {
@@ -1050,6 +1050,30 @@ export function reconcileOrderPurchase(
       return c.done();
     }
     matched.set(transactionId, amount);
+    // A separate payment scope proves the same whole movement and the
+    // existing allocation still settles it to our live Purchase.
+    if (
+      ownsLivePurchase &&
+      !combined &&
+      amount === transaction.amount &&
+      bindings.some(
+        (proof) =>
+          proof.fact.kind === "retainedPayment" &&
+          proof.fact.id === payment.id &&
+          proof.eventKey === binding.eventKey &&
+          proof.basis === "proven" &&
+          proof.scope.kind === "purchaseEvent" &&
+          proof.scope.key.startsWith("payment:"),
+      ) &&
+      input.allocations.some(
+        (row) =>
+          !row.deletedAt &&
+          row.purchaseId === purchaseId &&
+          row.transactionId === transactionId &&
+          row.amountMinor === amount,
+      )
+    )
+      c.keepBaselineBinding(binding.fact, binding.eventKey);
   }
   for (const seed of manualAllocations) {
     const id = seed.values.transactionId;

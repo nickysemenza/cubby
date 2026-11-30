@@ -718,14 +718,55 @@ describe("import order convergence", { timeout: 30_000 }, () => {
       if (!proof) throw new Error("The settled order has no payment proof");
       const scope = { kind: "purchaseEvent", key: proof.eventKey };
       const fact = { kind: "orderObservation", id: proof.factId };
-      await q.insert(evidenceBinding).values({
-        factKind: fact.kind,
-        factId: fact.id,
-        basis: "baseline",
-        eventKey: scope.key,
+      const [allocation] = await q
+        .select()
+        .from(schema.financialTransactionAllocation)
+        .where(
+          eq(
+            schema.financialTransactionAllocation.purchaseId,
+            result.purchase.id,
+          ),
+        );
+      if (!allocation) throw new Error("The settled order has no allocation");
+      const [paymentEvidence] = await q
+        .insert(schema.purchasePaymentEvidence)
+        .values({
+          purchaseId: result.purchase.id,
+          orderObservationId: proof.factId,
+          evidenceIndex: 0,
+          amountMinor: allocation.amountMinor,
+        })
+        .returning({ id: schema.purchasePaymentEvidence.id });
+      if (!paymentEvidence)
+        throw new Error("The payment evidence was not seeded");
+      const payment = {
+        factKind: "retainedPayment",
+        factId: paymentEvidence.id,
+        eventKey: `bank:${allocation.transactionId}`,
         scopeKind: scope.kind,
-        scopeKey: scope.key,
-      });
+        scopeKey: `payment:amount:USD:${allocation.amountMinor}`,
+      };
+      const paymentFact = { kind: payment.factKind, id: payment.factId };
+      await q.insert(evidenceBinding).values([
+        {
+          factKind: fact.kind,
+          factId: fact.id,
+          basis: "baseline",
+          eventKey: scope.key,
+          scopeKind: scope.kind,
+          scopeKey: scope.key,
+        },
+        {
+          factKind: payment.factKind,
+          factId: payment.factId,
+          basis: "baseline",
+          eventKey: payment.eventKey,
+          scopeKind: scope.kind,
+          scopeKey: scope.key,
+        },
+        { ...payment, basis: "proven" },
+        { ...payment, basis: "decision" },
+      ]);
       const { registry } = await productionKernel();
       const [preview] = await computeBatch(
         q,
@@ -742,6 +783,46 @@ describe("import order convergence", { timeout: 30_000 }, () => {
       expect(
         difference(preview, { releaseBaseline: true }).bindingsRemove,
       ).not.toContainEqual({ fact, eventKey: scope.key, basis: "baseline" });
+      expect(preview.desired.keptBaselineBindings).toContainEqual({
+        fact: paymentFact,
+        eventKey: payment.eventKey,
+      });
+      await q
+        .update(evidenceBinding)
+        .set({ eventKey: `bank:${crypto.randomUUID()}` })
+        .where(
+          and(
+            eq(evidenceBinding.factKind, payment.factKind),
+            eq(evidenceBinding.factId, payment.factId),
+            eq(evidenceBinding.basis, "decision"),
+          ),
+        );
+      const [differentMovement] = await computeBatch(
+        q,
+        registry,
+        registry.reconcilers.get(scope.kind)!,
+        [scope],
+        { db: ctx.db, locked: false, hideBaseline: true },
+      );
+      expect(differentMovement?.desired?.keptBaselineBindings).toContainEqual({
+        fact,
+        eventKey: scope.key,
+      });
+      expect(
+        differentMovement?.desired?.keptBaselineBindings,
+      ).not.toContainEqual({
+        fact: paymentFact,
+        eventKey: payment.eventKey,
+      });
+      await q
+        .delete(evidenceBinding)
+        .where(
+          and(
+            eq(evidenceBinding.factKind, payment.factKind),
+            eq(evidenceBinding.factId, payment.factId),
+            eq(evidenceBinding.basis, "decision"),
+          ),
+        );
       await q
         .update(evidenceBinding)
         .set({ eventKey: "order:synthetic:different-owner" })

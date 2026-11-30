@@ -72,6 +72,30 @@ export async function driftStates(
 export const nonDriftGaps = (gaps: readonly KernelGap[]) =>
   gaps.filter((gap) => !isDriftGap(gap));
 
+/** A targeted scan leaves gaps it cannot account for to ordinary reconciliation. */
+export function canReclassifyStoredGaps(
+  mode: "sweep" | "refresh" | "reclassify",
+  visible: Computed,
+  state: DriftState | undefined,
+  deferrals: ReadonlySet<string> | undefined,
+) {
+  if (mode !== "reclassify") return true;
+  const currentGaps = visible.desired?.gaps ?? [];
+  return nonDriftGaps(state?.gaps ?? []).every(
+    (old) =>
+      (old.inputHash !== null &&
+        (state?.links.includes(old.inputHash) ||
+          deferrals?.has(old.inputHash))) ||
+      currentGaps.some(
+        (current) =>
+          current.inputHash === old.inputHash &&
+          current.input === old.input &&
+          current.actor === old.actor &&
+          current.kind === old.kind,
+      ),
+  );
+}
+
 /** The stored gap for a linked Ask owns its retry actions and its outcome. */
 export function keptGaps(
   state: DriftState | undefined,
@@ -354,6 +378,19 @@ export function noChangeAsks(
 
 export function hasIndependentGap(gaps: readonly KernelGap[]) {
   return nonDriftGaps(gaps).some((gap) => gap.inputHash === null);
+}
+
+export function canDeferDriftAsks(
+  state: DriftState | undefined,
+  evidence: Evidence,
+) {
+  const basis = state?.reconciliationBasis;
+  return (
+    (!basis ||
+      (basis.evidence !== null &&
+        !evidenceChanged(basis.evidence, evidence))) &&
+    !hasIndependentGap(state?.gaps ?? [])
+  );
 }
 
 /** The new filings and their gaps, after the full plan has cleared holds. */
