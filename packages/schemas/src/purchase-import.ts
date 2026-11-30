@@ -955,10 +955,24 @@ const preparedImportOrderInput = z
           .describe(
             "Reviewed vendorCandidates this seller is not, each with a Source showing the difference.",
           ),
+        website: z
+          .url()
+          .max(DISTINCT_FROM_URL_MAX)
+          .optional()
+          .describe(
+            "The seller's official website as identity research found it (a research_web or browser source). Cubby reuses the one Vendor with the same registrable website domain, and a new Vendor stores it. Never a marketplace, storefront or payment page.",
+          ),
+        sources: z
+          .array(distinctFromSource)
+          .max(5)
+          .optional()
+          .describe(
+            "Identity research sources for a new Vendor (official name, website, marketplace or not); Cubby keeps them in its notes.",
+          ),
       })
       .optional()
       .describe(
-        "The seller as the source names it. Cubby reuses the Vendor its exact sender proves, the one Vendor whose website domain sent the Email (shared mail, storefront, payment and relay domains never count), or an exact name/alias; a new Vendor beside a similar-name or same-domain candidate needs distinctFrom.",
+        "The seller as the source names it, never the platform that sent the Email. Cubby reuses the Vendor its exact sender proves, the one Vendor whose website domain sent the Email (shared mail, storefront, payment and relay domains never count), an exact name/alias, or the one Vendor with the researched website's domain or the same normalized spelling (learning this name as an alias); a new Vendor beside a similar-name or same-domain candidate needs distinctFrom.",
       ),
     targetPurchaseId: purchaseShortcode.nullable().optional(),
     distinctFromPurchases: z

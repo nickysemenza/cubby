@@ -16,12 +16,14 @@ import {
   product,
   purchase,
   sourceOrderObservation,
+  vendor as vendorTable,
 } from "~/server/db/schema";
 import { listProductMatchRows } from "~/server/domains/product/repo/match/product-match-candidate";
 import { syncProductExternalIds } from "~/server/domains/product/repo/update-helpers";
 import { acceptedOrders } from "~/server/domains/purchase-import/repo/accepted-order-read";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
 import * as identifierParents from "~/server/generic/entity-links/repo/entity-external-ids";
+import { findDuplicateVendors } from "~/server/generic/problems/repo/detectors-label-variants";
 import {
   createProductFixture,
   createProductIdentityFixture,
@@ -496,5 +498,107 @@ describe("purchase import identifier collisions", () => {
     );
     expect(lines.reduce((total, row) => total + Number(row.cost), 0)).toBe(48);
     expect(await getDb(ctx.db).select().from(inventoryEntry)).toEqual([]);
+  });
+
+  // Failure: a seller printed under another spelling becomes a second Vendor,
+  // or a Vendor a preparation created books an order after it became the
+  // duplicate of an older Vendor.
+  it("reuses the Vendor a researched website names and refuses a created Vendor that became a duplicate", async () => {
+    await memberImportWorld(ctx.db, ctx.actor);
+    const receipt = (
+      key: string,
+      digit: string,
+      vendor: MemberImportOrder["vendor"],
+    ) =>
+      ({
+        stableOrderId: key,
+        vendor,
+        source: {
+          kind: "receipt_photo" as const,
+          externalKey: `receipt:${key}`,
+          checksum: checksum(digit),
+        },
+        extraction: {
+          status: "ready" as const,
+          candidate: {
+            orderId: null,
+            orderedAt: "2026-09-20T12:00:00.000Z",
+            merchant: vendor?.name ?? "Acme Co",
+            currency: "USD",
+            printedGrandTotal: 12,
+            lines: [
+              {
+                title: "Synthetic widget",
+                amount: 12,
+                lineKind: "principal" as const,
+              },
+            ],
+            payments: [],
+            allShipmentsDelivered: false,
+          },
+        },
+      }) satisfies MemberImportOrder;
+    const globex = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Globex Corporation",
+      website: "https://globex.test",
+    });
+    await memberImport(ctx.db, ctx.actor, {
+      key: "globex",
+      orders: [
+        receipt("globex", "1", {
+          name: "Globex Corp",
+          website: "https://www.globex.test/about",
+        }),
+      ],
+      defaultTrade: "other",
+    });
+    const [learned] = await getDb(ctx.db)
+      .select({ aliases: vendorTable.aliases })
+      .from(vendorTable)
+      .where(eq(vendorTable.id, globex.id));
+    expect(learned?.aliases).toEqual(["Globex Corp"]);
+    expect(
+      await getDb(ctx.db)
+        .select({ vendorId: purchase.vendorId })
+        .from(purchase),
+    ).toEqual([{ vendorId: globex.id }]);
+
+    const acme = await insertWithShortcode(ctx.db, "vendor", {
+      name: "ACME Company",
+    });
+    const preparation = await prepareMemberImport(ctx.db, ctx.actor, {
+      key: "acme",
+      orders: [
+        receipt("acme", "2", { name: "Acme Co", website: "https://acme.test" }),
+      ],
+      defaultTrade: "other",
+    });
+    // The older Vendor's website is recorded before the commit.
+    await getDb(ctx.db)
+      .update(vendorTable)
+      .set({ website: "https://www.acme.test/" })
+      .where(eq(vendorTable.id, acme.id));
+    await expect(preparation.commit()).rejects.toMatchObject({
+      reason: "VENDOR_IDENTITY_CHANGED",
+      message: expect.stringContaining(acme.shortcode),
+    });
+    expect(await getDb(ctx.db).select().from(purchase)).toHaveLength(1);
+    await memberImport(ctx.db, ctx.actor, {
+      key: "acme-again",
+      orders: [
+        {
+          ...receipt("acme-again", "2", undefined),
+          vendorId: parseShortcodeFor("vendor", acme.shortcode),
+        },
+      ],
+      defaultTrade: "other",
+    });
+    // The orphan the preparation created surfaces in duplicate review.
+    expect(await findDuplicateVendors(ctx.db)).toEqual([
+      expect.objectContaining({
+        value: "Acme Co",
+        canonicalSampleId: acme.shortcode,
+      }),
+    ]);
   });
 });

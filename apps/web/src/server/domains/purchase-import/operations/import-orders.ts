@@ -130,6 +130,7 @@ import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 import { linkExactOrderEmails } from "../repo/email-purchase-decision";
 import { readExistingOrderCandidates } from "../repo/existing-order-candidates";
 import {
+  assertCreatedVendorIdentity,
   importVendorCandidates,
   resolveImportVendor,
 } from "../repo/import-vendor";
@@ -218,6 +219,8 @@ async function preparedOrderVendor(
         sender: mail?.sender ?? null,
         evidence: mail ? order.source.externalKey : null,
         distinctFrom: order.vendor.distinctFrom,
+        website: order.vendor.website ?? null,
+        sources: order.vendor.sources,
       }
     : null;
   const vendorCandidateRows = seller
@@ -241,7 +244,13 @@ async function preparedOrderVendor(
     vendorId !== scope.vendorId
   )
     throw new Error("This Mail import is limited to its selected Vendor.");
-  return { vendorId, vendorCandidates };
+  const [created] = await getDb(db)
+    .select({
+      now: sql<boolean>`${vendor.createdAt} >= transaction_timestamp()`,
+    })
+    .from(vendor)
+    .where(eq(vendor.id, vendorId));
+  return { vendorId, vendorCandidates, createdVendor: created?.now === true };
 }
 
 /**
@@ -684,23 +693,25 @@ const sourceOwnerObservation = z.object({
 });
 const SOURCE_OWNER_OBSERVATIONS = "sourceOwnerObservations";
 /**
- * Purchaser evidence prepare saw for each order, for commit's binding check:
- * the checksum-bound attribution label judged for its Email, and a member
- * session's signed-in order page. Kept like the owner observations.
+ * What prepare saw for each order, for commit's checks, kept like the owner
+ * observations: the checksum-bound attribution label judged for its Email and
+ * a member session's signed-in order page (the purchaser check), and whether
+ * this preparation created its Vendor (the Vendor identity recheck).
  */
-const purchaserObservation = z.object({
+const orderObservation = z.object({
   stableOrderId: z.string(),
   judgment: z.enum(mailAttributionChoices).nullable(),
   authenticated: authenticatedPurchaserEvidence.nullable(),
+  createdVendor: z.boolean().default(false),
 });
-const PURCHASER_OBSERVATIONS = "purchaserObservations";
+const ORDER_OBSERVATIONS = "orderObservations";
 const PRIVATE_PREPARATION_KEYS = new Set<string>([
   SOURCE_OWNER_OBSERVATIONS,
-  PURCHASER_OBSERVATIONS,
+  ORDER_OBSERVATIONS,
 ]);
 const recordedPreparation = preparePurchaseImportOut.extend({
   [SOURCE_OWNER_OBSERVATIONS]: z.array(sourceOwnerObservation).optional(),
-  [PURCHASER_OBSERVATIONS]: z.array(purchaserObservation).optional(),
+  [ORDER_OBSERVATIONS]: z.array(orderObservation).optional(),
 });
 
 /**
@@ -875,14 +886,18 @@ async function prepareInRun(
 
         const outputOrders = [];
         const sourceOrders = new Set<string>();
+        /** Orders whose Vendor this preparation created. */
+        const createdVendors = new Set<string>();
         for (const order of input.orders) {
-          const { vendorId, vendorCandidates } = await preparedOrderVendor(
-            transactionDb,
-            order,
-            scope,
-            retainedMail.get(order),
-            actor,
-          );
+          const { vendorId, vendorCandidates, createdVendor } =
+            await preparedOrderVendor(
+              transactionDb,
+              order,
+              scope,
+              retainedMail.get(order),
+              actor,
+            );
+          if (createdVendor) createdVendors.add(order.stableOrderId);
           claimDistinctSourceOrder(sourceOrders, order, vendorId);
           const primaryDocumentImageId = order.primaryDocumentImageId
             ? await resolveOrThrow(
@@ -1095,7 +1110,7 @@ async function prepareInRun(
               checksum: fence.checksum,
               holder: fence.holder,
             })),
-            [PURCHASER_OBSERVATIONS]: input.orders.map((order) => {
+            [ORDER_OBSERVATIONS]: input.orders.map((order) => {
               const mail = retainedMail.get(order);
               return {
                 stableOrderId: order.stableOrderId,
@@ -1103,6 +1118,7 @@ async function prepareInRun(
                   admissions.find((row) => mail && row.mail.id === mail.id)
                     ?.judgment?.label ?? null,
                 authenticated: order.purchaser ?? null,
+                createdVendor: createdVendors.has(order.stableOrderId),
               };
             }),
           }),
@@ -1412,8 +1428,7 @@ export async function commitPurchaseImport(
         );
         const recordedPrivate = recordedPreparation.parse(recorded.result);
         const observedOwners = recordedPrivate[SOURCE_OWNER_OBSERVATIONS];
-        const observedPurchasers =
-          recordedPrivate[PURCHASER_OBSERVATIONS] ?? [];
+        const observedOrders = recordedPrivate[ORDER_OBSERVATIONS] ?? [];
         /** Emails this commit takes over from the ended Run that held them. */
         const takeovers = new Map<
           string,
@@ -1498,6 +1513,12 @@ export async function commitPurchaseImport(
                 "The prepared order's Vendor was deleted or merged; prepare it again.",
               );
             if (
+              observedOrders.find(
+                (row) => row.stableOrderId === order.stableOrderId,
+              )?.createdVendor
+            )
+              await assertCreatedVendorIdentity(database, vendorId);
+            if (
               scope.purpose === "mail_import" &&
               scope.vendorId &&
               vendorId !== scope.vendorId
@@ -1541,7 +1562,7 @@ export async function commitPurchaseImport(
               );
             // Mail binds only the member its evidence proves bought the
             // order; a Run-supplied account must be that member's.
-            const purchaser = observedPurchasers.find(
+            const purchaser = observedOrders.find(
               (row) => row.stableOrderId === order.stableOrderId,
             );
             const binding = mail
