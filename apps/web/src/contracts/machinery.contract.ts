@@ -11,6 +11,7 @@ import {
   postgresStorage,
 } from "@cubby/schemas/kernel/storage-inventory";
 import {
+  needsYouGroup,
   needsYouPage,
   recordGapsPage,
   runWork,
@@ -144,10 +145,13 @@ export const machineryContract = defineContract(
     }),
     needsYou: query({
       exposure: "capability",
-      description: "Records with a gap supplied by a member, oldest first.",
+      description:
+        "Records awaiting a member decision, oldest first, or counts by reason and record type.",
       input: z.strictObject({
         limit: z.number().int().min(1).max(100).optional(),
         offset: z.number().int().nonnegative().optional(),
+        group: needsYouGroup.optional(),
+        summary: z.literal(true).optional(),
       }),
       output: needsYouPage,
       cache: { tags: ENTITY_ROOT_TAGS, profile: "live-status" },

@@ -621,7 +621,12 @@ details beside the affected evidence.
   unknown paid call. There is no bulk retry.
 - Queue by kind is a content-sized static table of waiting, due and running
   work with the oldest waiting date.
-- Needs you reads `machinery.needsYou`, the kernel’s gaps whose actor is a member. The loaded page groups into one line per gap and record kind with its count; a line opens in place to named record links, each with an inline decision when the gap has exactly one action. Stage subheadings appear only when the page spans more than one stage. Page controls retain the full count; empty reads say `Nothing needs you.` Loading uses skeletons and failures show raw diagnostics and Retry. Home and sidebar use the same member-gap population. The health verdict remains independent.
+- Needs you reads counts for the full member-gap population, grouped by decision
+  reason and record type. Opening a group loads its own page of named records.
+  Records show a different stage when applicable and an inline decision when
+  the gap has exactly one action. Empty reads say `Nothing needs you.` Loading
+  uses skeletons and failures show raw diagnostics and Retry. Home and sidebar
+  use the same member-gap population. The health verdict remains independent.
 - The sidebar Work row shows the needs-you count and, only when something is
   stuck or the count is behind, a static warning glyph; the collapsed rail shows
   one dot with the same label. On the hub row, Overview carries the count and
