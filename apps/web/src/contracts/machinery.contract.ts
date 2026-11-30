@@ -18,6 +18,8 @@ import {
 } from "@cubby/schemas/kernel/work";
 import {
   editWorkScheduleSchema,
+  openWorkWindowInputSchema,
+  openWorkWindowResultSchema,
   workScheduleSchema,
 } from "@cubby/schemas/kernel/work-windows";
 import { z } from "zod";
@@ -109,6 +111,14 @@ export const machineryContract = defineContract(
       description: "Save the household’s routine work windows in Pacific time.",
       input: editWorkScheduleSchema,
       output: workScheduleSchema,
+      invalidates: [],
+    }),
+    openWorkWindow: mutation({
+      exposure: "capability",
+      description:
+        "Open one bounded routine work window now (at most 40 minutes, `mail.new` by default) for this household, without changing the daily schedule. Refused for an agent inside a Run; reports `opened: false` when a window already admits routine work.",
+      input: openWorkWindowInputSchema,
+      output: openWorkWindowResultSchema,
       invalidates: [],
     }),
     storagePostgres: query({

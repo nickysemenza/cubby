@@ -252,6 +252,11 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
       input,
     );
   },
+  openWorkWindow: async (context, input) =>
+    (await import("~/server/kernel/work-schedule")).openWorkWindowNow(
+      context,
+      input,
+    ),
   needsYou: async (context, input) => {
     const kernel = await import("~/server/kernel/api");
     const memberPartyId = (await context.currentParty())?.id ?? null;

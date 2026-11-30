@@ -506,7 +506,7 @@ describe("mail research admission", () => {
       automatic: true,
     });
     if (!holder) throw new Error("Synthetic holder missing");
-    const wait = (runId: string) =>
+    const wait = (runId: typeof holder.row.id) =>
       settleMail(ctx.db, {
         mail,
         importRunId: runId,
