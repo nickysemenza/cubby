@@ -1461,6 +1461,20 @@ export const { definition, readSchemas } = defineEntityModel(
             },
           },
           {
+            id: "wardrobe-cutouts",
+            label: "Wardrobe without cutouts",
+            description:
+              "Your clothes and accessories whose photos need a cutout",
+            filters: [
+              { id: "ownerLedgerPartyId", value: [CURRENT_MEMBER_FILTER] },
+              { id: "categoryFeature", value: ["apparel"] },
+              { id: "dataGaps", value: ["product_cutout"] },
+            ],
+            layout: {
+              columnVisibility: { categoryFeature: true, image: true },
+            },
+          },
+          {
             id: "research-queue",
             label: "Research queue",
             description:
@@ -4783,6 +4797,32 @@ Rules:
             where: { kind: "purchaseProduct" },
           },
           { table: "ProductCategory", match: { id: "categoryId" } },
+          // A cutout counts only for the current bytes of an attached photo.
+          {
+            table: "Image",
+            match: { id: "id" },
+            columns: ["sha256"],
+            path: [
+              {
+                table: "EntityAttachment",
+                from: "imageId",
+                to: "entityId",
+                where: { entityKind: "product" },
+              },
+            ],
+          },
+          {
+            table: "ImageDerivative",
+            match: { imageId: "id" },
+            path: [
+              {
+                table: "EntityAttachment",
+                from: "imageId",
+                to: "entityId",
+                where: { entityKind: "product" },
+              },
+            ],
+          },
         ],
         exceptions: true,
         listOrder: 7,
@@ -4847,6 +4887,14 @@ Rules:
             facet: "provenance",
             label: "No image (stocked)",
             message: "No product image is attached.",
+          },
+          {
+            id: "product_cutout",
+            satisfiedLabel: "Cutout available",
+            placement: { section: "images" },
+            facet: "provenance",
+            label: "No cutout",
+            message: "No product photo has a transparent cutout.",
           },
           {
             id: "amazon_asin",

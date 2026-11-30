@@ -21,6 +21,11 @@ export const IMAGE_CLOUD_ASK_FEATURE = "image.cloud";
 
 // Cloud eligibility no longer gates Apple subject lifting; prior skipped work can be rescheduled.
 export const IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION = 2;
+// Revision 2 changes eligibility, not the cutout format or algorithm.
+export const compatibleSubjectLiftOutputs = [
+  1,
+  IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION,
+];
 
 /**
  * Jobs are unique by an integer revision. Derive that revision from every

@@ -43,8 +43,12 @@ export const displayableImageWhere = displayableImagePredicate(
  * the no-image backfill selections, and the UPC-gap detector — hand-copied
  * variants omitted the Image soft-delete or the `label` exclusion, so a
  * product could be "imageless" in one worklist and "imaged" in another.
+ * `matching` narrows which of those photos count.
  */
-export const productHasDisplayableImageSql = (productId: SQLWrapper): SQL =>
+export const productHasDisplayableImageSql = (
+  productId: SQLWrapper,
+  matching?: (image: { id: SQL; sha256: SQL }) => SQL,
+): SQL =>
   sql`EXISTS (
     SELECT 1 FROM "EntityAttachment" dimg_att
     JOIN "Image" dimg_img
@@ -53,4 +57,12 @@ export const productHasDisplayableImageSql = (productId: SQLWrapper): SQL =>
       AND ${notDeleted("dimg_att")}
       AND dimg_att."purpose" IS DISTINCT FROM ${labelPurpose}
       AND ${displayableImageSql("dimg_img")}
+      ${
+        matching
+          ? sql`AND ${matching({
+              id: sql`dimg_img."id"`,
+              sha256: sql`dimg_img."sha256"`,
+            })}`
+          : sql``
+      }
   )`;
