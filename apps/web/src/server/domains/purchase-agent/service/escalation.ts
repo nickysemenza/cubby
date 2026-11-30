@@ -51,6 +51,25 @@ const answeredQuestions = z.array(
 );
 const legacyConfiguration = z.object({ model: z.string() });
 
+/**
+ * The work item a claim returned: its Email, else that claim call. Per-Email
+ * budgets key on it, so re-claiming the same Email keeps what it spent.
+ */
+export function claimedWorkItem(
+  call: Pick<ToolCall, "id">,
+  result: ToolExecutionResult,
+): string {
+  const text = result.output?.find((part) => part.type === "text");
+  let claimed: unknown;
+  try {
+    claimed = text && "text" in text ? JSON.parse(text.text) : undefined;
+  } catch {
+    // SILENT: an unparseable claim result keys the item by its call.
+  }
+  const email = claimedEmail.safeParse(claimed).data?.email;
+  return email ? `email:${email.mailboxId}:${email.messageId}` : call.id;
+}
+
 /** The stronger model's reply to one escalated question. */
 export type EscalationAnswer =
   | { answered: true; model: SupportedChatModel; answer: string }
@@ -167,17 +186,7 @@ export function coordinatorEscalation(input: {
           JSON.stringify({ model: primary }),
         );
       }
-      const text = result.output?.find((part) => part.type === "text");
-      let claimed: unknown;
-      try {
-        claimed = text && "text" in text ? JSON.parse(text.text) : undefined;
-      } catch {
-        // SILENT: an unparseable claim result keys the item by its call.
-      }
-      const email = claimedEmail.safeParse(claimed).data?.email;
-      const key = email
-        ? `email:${email.mailboxId}:${email.messageId}`
-        : call.id;
+      const key = claimedWorkItem(call, result);
       if (item() !== key) store.write(KEYS.item, key);
       return undefined;
     },

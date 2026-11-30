@@ -272,9 +272,9 @@ export async function promoteMailDiscovery(
           ledgerParty.userId,
           actor.userId,
         ),
-        hasSuccessor: sql<boolean>`${related(runTable, (next) =>
+        hasSuccessor: related(runTable, (next) =>
           eq(next.predecessorRunId, outer(runTable.id)),
-        ).exists()}`,
+        ).exists(),
       })
       .from(runTable)
       .leftJoin(ledgerParty, eq(ledgerParty.id, runTable.ledgerPartyId))
