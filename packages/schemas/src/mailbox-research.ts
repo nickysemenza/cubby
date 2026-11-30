@@ -692,6 +692,12 @@ const mailResolveDisposition = z.discriminatedUnion("kind", [
         .describe(
           "What an Evidence wait (missing_evidence) or a held source proves when it arrives, by public code: the bank charge (payment), the Purchase it would itemize or settle, the receipt identity, the order, or the Email. When omitted Cubby names the one order the Email prints; a missing_evidence wait that names nothing refuses.",
         ),
+      question: z
+        .enum(["purchaser"])
+        .optional()
+        .describe(
+          "purchaser: with identity_ambiguity, after commit refused PURCHASER_EVIDENCE_REQUIRED absent=ambiguous. Needs you asks the member which member bought it, once per sender; the answer re-admits the Email.",
+        ),
     })
     .describe(
       "An order Email whose Purchase cannot be established yet; the reason names the gap.",

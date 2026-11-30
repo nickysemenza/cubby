@@ -184,9 +184,41 @@ async function approveForRecord(
 /** At most this many records take a cluster answer per call. */
 const CLUSTER_PAGE = 50;
 
+/**
+ * The member's Work queue rows Needs you shows beside kernel gaps; a
+ * purchaser question carries one answer per member.
+ */
+async function memberNeedsYouAdditional(
+  db: Database,
+  memberPartyId: Parameters<typeof readMemberWorkRecords>[1],
+) {
+  const records = await readMemberWorkRecords(db, memberPartyId);
+  const { PURCHASER_QUESTION_REASON } =
+    await import("~/server/domains/email/repo/work-sources");
+  const { purchaserQuestionActions } =
+    await import("~/server/domains/purchase-import/repo/purchaser-evidence");
+  const actions = await purchaserQuestionActions(
+    db,
+    records
+      .filter(
+        (row) =>
+          row.entity === "email" &&
+          row.reason.startsWith(PURCHASER_QUESTION_REASON),
+      )
+      .map((row) => row.id),
+  );
+  return records.map(({ entity, id, reason }) => ({
+    entity,
+    shortcode: id,
+    firstGap: reason,
+    ...(actions.has(id) ? { actions: actions.get(id) } : {}),
+  }));
+}
+
 async function decideCluster(
   db: Database,
   viewer: ActorContext,
+  memberPartyId: Parameters<typeof readMemberWorkRecords>[1],
   input: z.output<typeof machineryContract.ops.decideCluster.input>,
 ) {
   const kernel = await import("~/server/kernel/api");
@@ -205,6 +237,7 @@ async function decideCluster(
   const page = await kernel.needsYou(db, {
     cluster: input.cluster,
     limit: CLUSTER_PAGE,
+    additional: await memberNeedsYouAdditional(db, memberPartyId),
   });
   const counts = { applied: 0, stale: 0, busy: 0, missing: 0, skipped: 0 };
   const writers = (tx: Database) => ({
@@ -273,17 +306,12 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
   needsYou: async (context, input) => {
     const kernel = await import("~/server/kernel/api");
     const memberPartyId = (await context.currentParty())?.id ?? null;
-    const records =
-      input.actor === "agent"
-        ? []
-        : await readMemberWorkRecords(context.db, memberPartyId);
     return kernel.needsYou(context.db, {
       ...input,
-      additional: records.map(({ entity, id, reason }) => ({
-        entity,
-        shortcode: id,
-        firstGap: reason,
-      })),
+      additional:
+        input.actor === "agent"
+          ? []
+          : await memberNeedsYouAdditional(context.db, memberPartyId),
     });
   },
   gaps: async (context, input) =>
@@ -312,12 +340,15 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
   approveDrift: (context, input) =>
     approveForRecord(context.db, context.actorContext, input),
   decideCluster: async (context, input) => {
-    if (context.actorContext.runId || !(await context.currentParty()))
+    const party = context.actorContext.runId
+      ? null
+      : await context.currentParty();
+    if (!party)
       throw createAppError(
         "HOUSEHOLD_MEMBER_REQUIRED",
         "A household member must answer a Needs you cluster.",
       );
-    return decideCluster(context.db, context.actorContext, input);
+    return decideCluster(context.db, context.actorContext, party.id, input);
   },
   reclassifyDrifts: async (context) => {
     if (context.actorContext.runId || !(await context.currentParty()))

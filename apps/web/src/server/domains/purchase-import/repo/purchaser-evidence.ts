@@ -15,7 +15,9 @@ import {
   type VendorId,
 } from "@cubby/schemas/identifiers";
 import { decisionChannel } from "@cubby/schemas/kernel/stage";
-import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
+import type { KernelGapAction } from "@cubby/schemas/kernel/stage";
+import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { z } from "zod";
 
 import {
   distinctSenderDomain,
@@ -29,6 +31,7 @@ import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { decision } from "~/server/db/kernel-schema";
 import {
+  email,
   ledgerParty,
   purchase,
   vendor,
@@ -45,12 +48,18 @@ import {
 } from "../policy/purchaser-evidence";
 import { ensureMailVendorAccount } from "./gmail/mail-account";
 
-/** The Decision slot a member's purchaser answer for one Email checksum holds. */
-const purchaserDecisionSlot = (checksum: string) => `purchaser:${checksum}`;
+/** The Decision field a member's purchaser answer for one Email holds. */
+export const PURCHASER_DECISION_FIELD = "purchaser";
+const purchaserAnswer = z.object({
+  partyId: ledgerPartyId,
+  checksum: z.string(),
+});
 
 /**
- * P1: the newest purchaser assignment for this Email at this checksum, when a
- * member made it. A Member session's or agent's call never counts (ADR 0031).
+ * P1: the newest purchaser assignment for this Email, when a member made it
+ * for its current checksum. An answer covers only the Email it names: it is
+ * never a precedent for another Email. A Member session's or agent's call
+ * never counts (ADR 0031).
  */
 async function readPurchaserDecision(
   db: Database,
@@ -67,27 +76,18 @@ async function readPurchaserDecision(
       and(
         eq(decision.subject, recordSubject("email", email.emailId)),
         eq(decision.channel, decisionChannel.enum.assignment),
-        eq(decision.slot, purchaserDecisionSlot(email.checksum)),
+        eq(decision.slot, PURCHASER_DECISION_FIELD),
       ),
     )
     .orderBy(desc(decision.at), desc(decision.id))
     .limit(1);
-  const partyId = ledgerPartyId.safeParse(row?.value);
-  return row?.kind === "set" && row.actorKind === "member" && partyId.success
-    ? { partyId: partyId.data }
-    : purchaserPrecedent(email);
-}
-
-/**
- * TODO(sub-lane β): a member's cluster precedent (`precedent:<clusterKey>`,
- * recorded by `machinery.decideCluster`) covering this Email's
- * `(vendor, sender class)` cluster also counts as P1. Absent until that lands.
- */
-function purchaserPrecedent(_email: {
-  emailId: EmailId;
-  checksum: string;
-}): { partyId: LedgerPartyId } | null {
-  return null;
+  const answer = purchaserAnswer.safeParse(row?.value);
+  return row?.kind === "set" &&
+    row.actorKind === "member" &&
+    answer.success &&
+    answer.data.checksum === email.checksum
+    ? { partyId: answer.data.partyId }
+    : null;
 }
 
 const purchaserEvidenceRequired = (
@@ -99,7 +99,7 @@ const purchaserEvidenceRequired = (
     `absent=${absent}: ${detail} ${
       absent === "household_forward"
         ? "Resolve the Email unresolved, category missing_evidence, waiting on the order: the other member's Mail import imports the original."
-        : "Resolve the Email unresolved, category identity_ambiguity, for the member to name the purchaser."
+        : "Resolve the Email unresolved, category identity_ambiguity, question purchaser, for the member to name the purchaser."
     }`,
   );
 
@@ -118,12 +118,16 @@ export async function readPurchaserProof(
     email: { emailId: EmailId; checksum: string } | null;
   },
 ): Promise<PurchaserProof> {
-  const { senderProofVendor } = await import("./import-vendor");
+  const { readSenderAttributions } = await import("./sender-attribution-read");
   const [seller] = await getDb(tx)
-    .select({ website: vendor.website })
+    .select({ website: vendor.website, shortcode: vendor.shortcode })
     .from(vendor)
     .where(eq(vendor.id, input.vendorId))
     .limit(1);
+  const address = senderAddress(input.mail?.sender ?? null);
+  const [attribution] = address
+    ? await readSenderAttributions(tx, [address])
+    : [];
   const site = vendorWebsiteDomain(seller?.website ?? null);
   const sessionSite = input.session
     ? vendorWebsiteDomain(input.session.url)
@@ -138,16 +142,17 @@ export async function readPurchaserProof(
             !!site && sessionSite === site && !SHARED_SENDER_DOMAINS.has(site),
         }
       : null,
-    // Seller-bound: the sender proves this Vendor, or writes from the
-    // Vendor's own website domain.
-    sellerSender: input.mail
-      ? (!!site &&
-          !SHARED_SENDER_DOMAINS.has(site) &&
-          distinctSenderDomain(senderAddress(input.mail.sender) ?? "") ===
-            site) ||
-        (await senderProofVendor(tx, input.mail.sender))?.vendor.id ===
-          input.vendorId
-      : false,
+    // Seller-bound: the sender writes from the Vendor's own website domain,
+    // or a member confirmed it as the Vendor's sender. A learned sender is
+    // not: an earlier import may have taught a relay's address.
+    sellerSender:
+      !!address &&
+      ((!!site &&
+        !SHARED_SENDER_DOMAINS.has(site) &&
+        distinctSenderDomain(address) === site) ||
+        (attribution?.state === "verified" &&
+          attribution.origin === "member" &&
+          attribution.vendorId === seller?.shortcode)),
     decision: input.email ? await readPurchaserDecision(tx, input.email) : null,
   });
 }
@@ -317,4 +322,53 @@ export async function runVendorAccountFor(
     .for("share")
     .limit(1);
   return account?.id ?? null;
+}
+
+/**
+ * Needs you's answers to a purchaser question: one per live household member
+ * with a user, each recording that member's purchaser decision for the Email
+ * at its current checksum. Two members make two actions, so a cluster of one
+ * sender's Emails takes one answer.
+ */
+export async function purchaserQuestionActions(
+  db: Database,
+  shortcodes: readonly string[],
+): Promise<Map<string, KernelGapAction[]>> {
+  if (!shortcodes.length) return new Map();
+  const database = getDb(db);
+  const [emails, members] = await Promise.all([
+    database
+      .select({
+        id: email.id,
+        shortcode: email.shortcode,
+        checksum: email.checksum,
+      })
+      .from(email)
+      .where(and(inArray(email.shortcode, [...shortcodes]), notDeleted(email))),
+    database
+      .select({ id: ledgerParty.id, name: ledgerParty.name })
+      .from(ledgerParty)
+      .innerJoin(user, eq(user.id, ledgerParty.userId))
+      .where(and(eq(ledgerParty.kind, "member"), notDeleted(ledgerParty)))
+      .orderBy(ledgerParty.name, ledgerParty.id),
+  ]);
+  return new Map(
+    emails.flatMap((row) =>
+      row.checksum
+        ? [
+            [
+              row.shortcode,
+              members.map((member) => ({
+                channel: decisionChannel.enum.assignment,
+                kind: "set" as const,
+                subject: recordSubject("email", row.id),
+                field: PURCHASER_DECISION_FIELD,
+                value: { partyId: member.id, checksum: row.checksum },
+                label: `Bought by ${member.name}`,
+              })),
+            ] as const,
+          ]
+        : [],
+    ),
+  );
 }

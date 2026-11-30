@@ -83,12 +83,14 @@ export const isDriftApproval = (template: { field: string | null }) =>
 /**
  * Whether a cluster answer may stand for later items: never a merge, a
  * rejection or an identity answer, whose evidence differs per pair
- * (ADR 0029 section 9), and never a Drift approval, which approves only the
- * exact proposals a member saw.
+ * (ADR 0029 section 9), never a Drift approval, which approves only the
+ * exact proposals a member saw, and never a purchaser answer.
  */
 export const rememberable = (template: ActionTemplate) =>
   (template.channel === "assignment" || template.channel === "veto") &&
-  !isDriftApproval(template);
+  !isDriftApproval(template) &&
+  // Who bought an order is evidence about that Email alone.
+  template.field !== "purchaser";
 
 const driftScope = (subject: string): ScopeRef | null => {
   const match = /^drift:([^:]+):(.+)$/u.exec(subject);

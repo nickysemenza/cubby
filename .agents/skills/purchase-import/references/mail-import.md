@@ -49,7 +49,11 @@ researches it later through the Research queue.
      names the one order the Email prints; a wait that names nothing refuses.
    - `identity_ambiguity` (who bought it, or whether it is a likely duplicate)
      and `member_decision` (a settlement conflict) are the only **Member
-     holds**: decisions only a member can make.
+     holds**: decisions only a member can make. After commit refuses
+     `PURCHASER_EVIDENCE_REQUIRED` `absent=ambiguous`, add `"question":
+     "purchaser"`: Needs you asks which member bought it once per sender, and
+     the answer, recorded for each current Email and never kept as a
+     precedent, re-admits the Email and proves its purchaser.
    - `source_held` and `transient_failure` wait automatically;
      `invalid_extraction`, `attempt_limit` and `unknown` are agent work.
      `disposition` is always an object, never a bare word:

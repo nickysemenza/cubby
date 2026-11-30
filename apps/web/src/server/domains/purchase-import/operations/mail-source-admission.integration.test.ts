@@ -170,6 +170,7 @@ describe("Mail import source admission", () => {
       mailboxId?: string;
       threadId?: string;
       headers?: Record<string, string>;
+      sender?: string;
     } = {},
   ) {
     return retainedMailFixture(ctx.db, {
@@ -178,7 +179,7 @@ describe("Mail import source admission", () => {
       messageId,
       threadId: overrides.threadId,
       checksum: await sha256Hex(`${messageId}:${body}`),
-      sender: "orders@kettle.example.test",
+      sender: overrides.sender ?? "orders@kettle.example.test",
       content: {
         snippet: null,
         bodyText: body,
@@ -504,6 +505,90 @@ describe("Mail import source admission", () => {
       port,
     );
     expect(await ownAccounts()).toEqual([]);
+  });
+
+  // A member's purchaser answer settles the Email it names and binds that
+  // member; it never covers another Email or stands as a precedent.
+  it("binds the member a purchaser answer names, for that Email only", async () => {
+    const { party, vendor } = await world();
+    const [recipient] = await getDb(ctx.db)
+      .select({ email: user.email })
+      .from(user)
+      .where(eq(user.id, ctx.actor.userId));
+    const resent = (messageId: string, orderId: string) =>
+      retain(
+        party.id,
+        messageId,
+        `Order ${orderId} Synthetic kettle USD 24.00`,
+        {
+          sender: "Receipt Relay <relay@resend.example>",
+          headers: {
+            from: "Receipt Relay <relay@resend.example>",
+            to: recipient!.email,
+            subject: `Your order ${orderId}`,
+          },
+        },
+      );
+    const answered = await resent("answered-resend", "SYN-31");
+    const unanswered = await resent("unanswered-resend", "SYN-32");
+    const { id, actor } = await mailRun(
+      party,
+      [answered, unanswered],
+      "discovery",
+    );
+    const port = decisions({ attribution: "recipient" });
+    const commit = async (key: string, mail: RetainedMail, orderId: string) => {
+      await preparePurchaseImport(
+        ctx.db,
+        prepareInput(id, key, vendor.shortcode, mail, orderId),
+        actor,
+        port,
+      );
+      return commitPurchaseImport(
+        ctx.db,
+        {
+          _runExecution: { runId: id, operationId: `commit:${key}` },
+          prepareOperationId: `prepare:${key}`,
+          defaultTrade: "other",
+          resolutions: [
+            {
+              stableOrderId: key,
+              stableLineId: `${key}:line-1`,
+              resolution: { kind: "expense_only" },
+            },
+          ],
+        },
+        actor,
+        port,
+      );
+    };
+    await expect(commit("before", answered, "SYN-31")).rejects.toMatchObject({
+      reason: "PURCHASER_EVIDENCE_REQUIRED",
+    });
+    const [row] = await getDb(ctx.db)
+      .select({ shortcode: emailTable.shortcode })
+      .from(emailTable)
+      .where(eq(emailTable.orderMailId, answered.id));
+    const { purchaserQuestionActions } =
+      await import("~/server/domains/purchase-import/repo/purchaser-evidence");
+    const offered = (
+      await purchaserQuestionActions(ctx.db, [row!.shortcode])
+    ).get(row!.shortcode)!;
+    const mine = offered.find((action) => action.label.endsWith(party.name))!;
+    const { rememberable } = await import("~/server/kernel/precedent");
+    expect(rememberable(mine)).toBe(false);
+    const { applyGapAction } = await import("~/server/kernel/api");
+    await applyGapAction(ctx.db, ctx.actor, mine);
+    await commit("after", answered, "SYN-31");
+    expect(
+      await getDb(ctx.db)
+        .select({ partyId: vendorAccount.ledgerPartyId })
+        .from(vendorAccount)
+        .where(notDeleted(vendorAccount)),
+    ).toEqual([{ partyId: party.id }]);
+    await expect(commit("other", unanswered, "SYN-32")).rejects.toMatchObject({
+      reason: "PURCHASER_EVIDENCE_REQUIRED",
+    });
   });
 
   async function ownInvoice(

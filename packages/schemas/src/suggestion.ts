@@ -182,6 +182,8 @@ export const mailImportOutcome = z.discriminatedUnion("kind", [
     category: mailImportGapCategory.default("unknown"),
     /** The source a `source_held` gap waits on; its settlement re-admits this Email. */
     waitingOn: mailImportWaitingOn.nullable().default(null),
+    /** `purchaser`: an identity hold only a member's purchaser answer settles. */
+    question: z.enum(["purchaser"]).optional(),
   }),
 ]);
 export const suggestionJudgments = {

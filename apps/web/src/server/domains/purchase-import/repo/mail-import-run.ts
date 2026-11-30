@@ -794,7 +794,7 @@ async function partitionOwnership(
         .innerJoin(
           run,
           waitOutcome
-            ? sql`${run.id} = coalesce((SELECT wait."runId" FROM (${newestWaitOutcome}) wait), ${emailTable.runId})`
+            ? sql`${run.id} = coalesce((SELECT wait."runId" FROM (${newestUnresolvedAnyRun}) wait), ${emailTable.runId})`
             : eq(run.id, emailTable.runId),
         )
         .where(
@@ -1359,19 +1359,40 @@ const newestUnresolvedOutcome = sql`SELECT o.result, o."completedAt" FROM "RunOp
  * current checksum: a Mail import's, or a Member session's recorded on its
  * receipt Run, which never takes the Email's Run stamp.
  */
-const newestWaitOutcome = sql`SELECT o."runId", o.result, o."completedAt" FROM "RunOperation" o
+const newestUnresolvedOf = (
+  narrow: SQL,
+) => sql`SELECT o."runId", o.result, o."completedAt" FROM "RunOperation" o
   WHERE o.kind = ${"target_outcome"} AND o.state = ${runStatus.enum.completed}
     AND (o.result->'mailOutcome') IS NOT NULL
     AND o.result #>> '{target,entityId}' = ${emailTable.id}::text
     AND o.result #>> '{mailOutcome,checksum}' = ${emailTable.checksum}
     AND o.result #>> '{mailOutcome,judgment,kind}' = ${"unresolved"}
-    AND (o.result #> '{mailOutcome,judgment,waitingOn}') IS NOT NULL
-    AND jsonb_typeof(o.result #> '{mailOutcome,judgment,waitingOn}') = 'object'
+    AND ${narrow}
     AND NOT EXISTS (SELECT 1 FROM "RunOperation" newer
       WHERE newer.kind = o.kind AND newer.state = ${runStatus.enum.completed}
         AND newer.result #>> '{target,entityId}' = ${emailTable.id}::text
         AND newer."completedAt" > o."completedAt")
   ORDER BY o."completedAt" DESC, o.id DESC LIMIT 1`;
+const newestWaitOutcome = newestUnresolvedOf(
+  sql`jsonb_typeof(o.result #> '{mailOutcome,judgment,waitingOn}') = 'object'`,
+);
+/** The Email's newest outcome from any Run, when it asks who bought it. */
+const newestPurchaserQuestion = newestUnresolvedOf(
+  sql`o.result #>> '{mailOutcome,judgment,question}' = ${"purchaser"}`,
+);
+/** The newest unresolved outcome from any Run: the one a recheck reopens. */
+const newestUnresolvedAnyRun = newestUnresolvedOf(sql`true`);
+
+/**
+ * A member's purchaser answer for the Email at its current checksum, as
+ * wait evidence: `purchaser:<decision id>`, at the answer's time.
+ */
+const purchaserAnsweredSql = sql`SELECT d.at, 'purchaser:' || d.id::text AS evidence
+  FROM "Decision" d
+  WHERE d.subject = 'email:' || ${emailTable.id}::text AND d.channel = ${"assignment"}
+    AND d.slot = ${"purchaser"} AND d.kind = ${"set"} AND d."actorKind" = ${"member"}
+    AND d.value->>'checksum' = ${emailTable.checksum}
+  ORDER BY d.at DESC, d.id DESC LIMIT 1`;
 
 /** No live Mail import holds the Email: its stamp names none, or an ended one. */
 const noLiveMailImportHolder = sql`NOT EXISTS (SELECT 1 FROM "Run" holder
@@ -1794,6 +1815,76 @@ export async function importPendingEmails(
             .orderBy(asc(emailTable.createdAt), asc(emailTable.id)),
         );
         for (const row of waiting)
+          await admitBatch([row], () =>
+            admit({
+              ledgerPartyId: target.ledgerPartyId,
+              userId: actorId,
+              mailboxId: target.mailboxId,
+              automatic: true,
+              messageIds: [row.id],
+              expectedChecksums: [
+                { orderMailId: row.id, checksum: row.rawChecksum },
+              ],
+              waitRecheck: {
+                outcomeId: row.outcomeId,
+                settledAt: new Date(row.settledAt.replace(" ", "T") + "Z"),
+                evidence: row.evidence,
+              },
+            }),
+          );
+        // A member's purchaser answer reopens the identity hold it settles,
+        // once per answer.
+        const answered = await transaction((tx) =>
+          getDb(tx)
+            .select({
+              id: orderMail.id,
+              rawChecksum: orderMail.rawChecksum,
+              outcomeId: sql<string>`newest.result #>> '{mailOutcome,id}'`.as(
+                "outcomeId",
+              ),
+              settledAt: sql<string>`settled.at::text`.as("settledAt"),
+              evidence: sql<string>`settled.evidence`.as("evidence"),
+            })
+            .from(emailTable)
+            .innerJoin(
+              orderMail,
+              and(
+                eq(orderMail.id, emailTable.orderMailId),
+                eq(orderMail.rawChecksum, emailTable.checksum),
+              ),
+            )
+            .innerJoin(
+              sql`LATERAL (${newestPurchaserQuestion}) newest`,
+              sql`true`,
+            )
+            .innerJoin(run, sql`${run.id} = newest."runId"`)
+            .innerJoin(
+              sql`LATERAL (${purchaserAnsweredSql}) settled`,
+              sql`true`,
+            )
+            .where(
+              and(
+                pageIds,
+                eq(
+                  emailTable.ledgerPartyId,
+                  parseEntityId("ledgerParty", target.ledgerPartyId),
+                ),
+                eq(emailTable.mailboxId, target.mailboxId),
+                heldUnsettledSql(),
+                eq(emailTable.classification, "related"),
+                inArray(run.purpose, ["mail_import", "file_import"]),
+                inArray(run.status, ENDED_MAIL_IMPORT_STATUSES),
+                notDeleted(run),
+                noLiveMailImportHolder,
+                notDeleted(emailTable),
+                retainedEmailImportContentCondition(),
+                sql`settled.at > newest."completedAt"`,
+                unattemptedSenderMapping(waitRecheckRevisionSql),
+              ),
+            )
+            .orderBy(asc(emailTable.createdAt), asc(emailTable.id)),
+        );
+        for (const row of answered)
           await admitBatch([row], () =>
             admit({
               ledgerPartyId: target.ledgerPartyId,

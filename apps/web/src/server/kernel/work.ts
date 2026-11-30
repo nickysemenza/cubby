@@ -32,7 +32,7 @@ type Q = Pick<RepositoryQueryClient, "execute">;
 type NeedsYouSupplement = Pick<
   NeedsYouPage["items"][number],
   "entity" | "shortcode" | "firstGap"
->;
+> & { actions?: NeedsYouPage["items"][number]["actions"] };
 
 export type NeedsYouOptions = {
   limit?: number;
@@ -189,12 +189,12 @@ export async function readNeedsYou(
       ) ranked
       ORDER BY entity, shortcode, since NULLS LAST, "scopeKind", "scopeKey"
     ), combined AS (
-      SELECT *, 0::bigint AS ordinal FROM eligible
+      SELECT *, 0::bigint AS ordinal, NULL::jsonb AS "extraActions" FROM eligible
       UNION ALL
       SELECT extra.item->>'entity', extra.item->>${"shortcode"}, NULL::uuid,
         NULL::text, NULL::text, NULL::text, 3,
         md5(jsonb_build_array(extra.item->>'entity', NULL, NULL, extra.item->>'firstGap', '[]'::jsonb)::text),
-        extra.item->>'firstGap', extra.ordinal
+        extra.item->>'firstGap', extra.ordinal, coalesce(extra.item->'actions', '[]'::jsonb)
       FROM jsonb_array_elements(${JSON.stringify(additional)}::jsonb)
         WITH ORDINALITY AS extra(item, ordinal)
       WHERE NOT EXISTS (
@@ -266,7 +266,7 @@ export async function readNeedsYou(
             WHEN 3 THEN ${STAGE.needsYou} WHEN 4 THEN ${STAGE.waiting} ELSE ${STAGE.done} END,
           'since', page.since,
           'firstGap', page."firstGap",
-          'actions', CASE WHEN page.ordinal = 0 THEN detail.gap->'actions' ELSE '[]'::jsonb END,
+          'actions', CASE WHEN page.ordinal = 0 THEN detail.gap->'actions' ELSE page."extraActions" END,
           'cluster', jsonb_build_object('key', page.cluster, ${"count"}::text, page.cluster_count, 'sample', samples.sample)
         ) ORDER BY (page.ordinal > 0), page.since NULLS LAST, page.ordinal, page.entity, page.shortcode)
         FROM page LEFT JOIN sibling_severity USING (id)
