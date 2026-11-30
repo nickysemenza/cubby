@@ -874,10 +874,12 @@ Otherwise the shape of the baseline-released difference decides who acts
   with no ownership change, merge or non-fill ask. Cubby approves it in the
   next routine window with a Decision citing the rule. The approval reads the
   money facts of every record the scope owns or would write inside its write
-  transaction before and after its writes (for a Purchase: signed Expense
-  cost per date, each party's beneficiary and funder cents, and every bank
-  allocation's transaction and amount); unequal reads, or a removed or
-  rewritten record a member's current Decision holds, roll it back.
+  transaction before and after its writes (for a Purchase: its date, stated
+  total, Vendor and purchaser; each surviving Expense by id with its signed
+  cost, date and each party's beneficiary and funder cents; and every bank
+  allocation by id with its transaction and amount). Unequal reads, including
+  a split or replaced Expense, or a removed or rewritten record a member's
+  current Decision holds, roll it back.
 - **Member hold.** Anything else, including a rewrite Cubby tried and rolled
   back, and every ownership write (attaching an existing record, a
   rejection) or merge. The proposal names ownership writes so an approval

@@ -33,10 +33,14 @@ function touched(rows: Parameters<NonNullable<DriftPolicy["conserved"]>>[1]) {
 }
 
 /**
- * The money facts a Cubby-approved purchase rewrite keeps, per Purchase: the
- * signed Expense cost on each date, each party's beneficiary and funder cents
- * as reports allocate them, and every bank allocation's transaction and
- * amount. Read inside the approval's write transaction.
+ * The money and identity facts a Cubby-approved purchase rewrite keeps, per
+ * Purchase: its header (date, stated total, Vendor and purchaser, the Vendor
+ * Account's party), each surviving Expense by id with its signed cost, date
+ * and every party's beneficiary and funder cents, and every bank allocation
+ * by id with its transaction and amount. A rewrite that splits,
+ * replaces or re-dates an Expense reads back changed, so only a member or a
+ * reviewed correspondence approves it. Read inside the approval's write
+ * transaction.
  */
 export const purchaseMoneyFacts: NonNullable<DriftPolicy["conserved"]> = async (
   tx: Database,
@@ -52,77 +56,101 @@ export const purchaseMoneyFacts: NonNullable<DriftPolicy["conserved"]> = async (
     ) ids ORDER BY 1`);
   const ids = purchases.rows.map((row) => row.id);
   if (!ids.length) return { purchases: [] };
-  const [expenses, attributions, allocations, parties] = await Promise.all([
-    q.execute<{
-      id: string;
-      purchaseId: string;
-      date: string | null;
-      cost: string | null;
-    }>(sql`
-      SELECT ${expense.id}::text AS id, ${expense.purchaseId}::text AS "purchaseId",
-        ${expense.date}::text AS date, ${expense.cost}::text AS cost
-      FROM ${expense}
-      WHERE ${expense.purchaseId}::text = ANY(${textArrayParam(ids)}) AND ${notDeleted(expense)}`),
-    q.execute<{
-      expenseId: string;
-      role: "beneficiary" | "funder";
-      ledgerPartyId: string | null;
-      weight: number;
-    }>(sql`
-      SELECT ${expenseAttribution.expenseId}::text AS "expenseId", ${expenseAttribution.role} AS role,
-        ${expenseAttribution.ledgerPartyId}::text AS "ledgerPartyId", ${expenseAttribution.weight}::float8 AS weight
-      FROM ${expenseAttribution} JOIN ${expense} ON ${expense.id} = ${expenseAttribution.expenseId}
-      WHERE ${expense.purchaseId}::text = ANY(${textArrayParam(ids)})
-        AND ${notDeleted(expense)} AND ${notDeleted(expenseAttribution)}`),
-    q.execute<{ purchaseId: string; transactionId: string; amount: string }>(
-      sql`
-      SELECT ${financialTransactionAllocation.purchaseId}::text AS "purchaseId",
-        ${financialTransactionAllocation.transactionId}::text AS "transactionId",
-        ${financialTransactionAllocation.amountMinor}::text AS amount
-      FROM ${financialTransactionAllocation}
-      WHERE ${financialTransactionAllocation.purchaseId}::text = ANY(${textArrayParam(ids)})
-        AND ${notDeleted(financialTransactionAllocation)}
-      ORDER BY 1, 2, 3`,
-    ),
-    q.execute<{ id: string; shortcode: string }>(
-      sql`SELECT id::text, shortcode FROM "LedgerParty"`,
-    ),
-  ]);
+  const [headers, expenses, attributions, allocations, parties] =
+    await Promise.all([
+      q.execute<{
+        id: string;
+        date: string | null;
+        statedTotal: string | null;
+        vendorId: string | null;
+        purchaser: string | null;
+        deleted: boolean;
+      }>(sql`
+        SELECT p.id::text, p.date::text AS date, p."statedTotalMinor"::text AS "statedTotal",
+          p."vendorId"::text AS "vendorId",
+          coalesce(p."purchaserOverrideId", a."ledgerPartyId")::text AS purchaser,
+          p."deletedAt" IS NOT NULL AS deleted
+        FROM "Purchase" p LEFT JOIN "VendorAccount" a ON a.id = p."vendorAccountId"
+        WHERE p.id::text = ANY(${textArrayParam(ids)})`),
+      q.execute<{
+        id: string;
+        purchaseId: string;
+        date: string | null;
+        cost: string | null;
+      }>(sql`
+        SELECT ${expense.id}::text AS id, ${expense.purchaseId}::text AS "purchaseId",
+          ${expense.date}::text AS date, ${expense.cost}::text AS cost
+        FROM ${expense}
+        WHERE ${expense.purchaseId}::text = ANY(${textArrayParam(ids)}) AND ${notDeleted(expense)}
+        ORDER BY 1`),
+      q.execute<{
+        expenseId: string;
+        role: "beneficiary" | "funder";
+        ledgerPartyId: string | null;
+        weight: number;
+      }>(sql`
+        SELECT ${expenseAttribution.expenseId}::text AS "expenseId", ${expenseAttribution.role} AS role,
+          ${expenseAttribution.ledgerPartyId}::text AS "ledgerPartyId", ${expenseAttribution.weight}::float8 AS weight
+        FROM ${expenseAttribution} JOIN ${expense} ON ${expense.id} = ${expenseAttribution.expenseId}
+        WHERE ${expense.purchaseId}::text = ANY(${textArrayParam(ids)})
+          AND ${notDeleted(expense)} AND ${notDeleted(expenseAttribution)}`),
+      q.execute<{
+        id: string;
+        purchaseId: string;
+        transactionId: string;
+        amount: string;
+      }>(sql`
+        SELECT ${financialTransactionAllocation.id}::text AS id,
+          ${financialTransactionAllocation.purchaseId}::text AS "purchaseId",
+          ${financialTransactionAllocation.transactionId}::text AS "transactionId",
+          ${financialTransactionAllocation.amountMinor}::text AS amount
+        FROM ${financialTransactionAllocation}
+        WHERE ${financialTransactionAllocation.purchaseId}::text = ANY(${textArrayParam(ids)})
+          AND ${notDeleted(financialTransactionAllocation)}
+        ORDER BY 1`),
+      q.execute<{ id: string; shortcode: string }>(
+        sql`SELECT id::text, shortcode FROM "LedgerParty"`,
+      ),
+    ]);
+  const margins = recordedAttributionMargins({
+    expenses: expenses.rows.map((row) => ({
+      id: row.id,
+      cost: row.cost === null ? null : BigInt(row.cost),
+    })),
+    attributions: attributions.rows.map((row) => ({ ...row, deletedAt: null })),
+    parties: parties.rows,
+  });
   return {
     purchases: ids.map((purchaseId) => {
-      const own = expenses.rows.filter((row) => row.purchaseId === purchaseId);
-      const costByDate = new Map<string, bigint>();
-      for (const row of own)
-        costByDate.set(
-          row.date ?? "",
-          (costByDate.get(row.date ?? "") ?? 0n) + BigInt(row.cost ?? "0"),
-        );
-      const cents = new Map<string, bigint>();
-      for (const share of recordedAttributionMargins({
-        expenses: own.map((row) => ({
-          id: row.id,
-          cost: row.cost === null ? null : BigInt(row.cost),
-        })),
-        attributions: attributions.rows.map((row) => ({
-          ...row,
-          deletedAt: null,
-        })),
-        parties: parties.rows,
-      })) {
-        const slot = `${share.role}:${share.ledgerPartyId ?? ""}`;
-        cents.set(slot, (cents.get(slot) ?? 0n) + share.cents);
-      }
+      const header = headers.rows.find((row) => row.id === purchaseId);
       return {
         id: purchaseId,
-        costByDate: [...costByDate]
-          .sort(([a], [b]) => a.localeCompare(b))
-          .map(([date, cost]) => [date, cost.toString()]),
-        parties: [...cents]
-          .sort(([a], [b]) => a.localeCompare(b))
-          .map(([slot, total]) => [slot, total.toString()]),
+        header: header
+          ? [
+              header.date,
+              header.statedTotal,
+              header.vendorId,
+              header.purchaser,
+              header.deleted,
+            ]
+          : null,
+        expenses: expenses.rows
+          .filter((row) => row.purchaseId === purchaseId)
+          .map((row) => [
+            row.id,
+            row.cost,
+            row.date,
+            margins
+              .filter((share) => share.expenseId === row.id)
+              .map(
+                (share) =>
+                  `${share.role}:${share.ledgerPartyId ?? ""}:${share.cents}`,
+              )
+              .sort(),
+          ]),
         allocations: allocations.rows
           .filter((row) => row.purchaseId === purchaseId)
-          .map((row) => [row.transactionId, row.amount]),
+          .map((row) => [row.id, row.transactionId, row.amount]),
       };
     }),
   };
