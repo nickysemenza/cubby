@@ -34,7 +34,7 @@ Every enum roster explicitly declares a role, a named color token, and a glyph p
 
 ### Action
 
-Action color marks the outcome of a pending decision: create is blue, link/attach is neutral graphite and inset, change is muted ochre, and remove uses destructive. This third channel never substitutes for navigation identity or condition ("what state?"). Primary buttons use the primary blue; action color belongs on chips, glyphs and step marks, and the create hue is that same blue.
+Action color marks the outcome of a pending decision: create is blue, link/attach is neutral graphite and inset, change is muted ochre, and remove uses destructive. This third channel never substitutes for navigation identity or condition ("what state?"). Primary buttons use the primary blue; action color belongs on chips, glyphs and step marks, and the create hue is that same blue. `ActionChip` and `ActionGlyph` (`ui/text/action-chip.tsx`) draw it: bulk edit, move and reparent mark their pending values as change, delete and discard mark their rows as remove, attach dialogs mark the selection as link, and a merge decision is change (fill) or link (merge both, merge unique), with keep left unmarked.
 
 ### Neutral
 

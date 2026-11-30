@@ -80,6 +80,7 @@ export function DeleteEntityDialog({
       items={[...items]}
       itemNoun={label}
       action="Delete"
+      outcome="remove"
       variant="destructive"
       pendingLabel="Deleting..."
       description={description ?? deleteDescription(label, items.length)}

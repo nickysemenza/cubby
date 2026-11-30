@@ -5,6 +5,11 @@ import type { ReactNode } from "react";
 import { z } from "zod";
 
 import { Overlay } from "~/ui/overlays/overlay";
+import {
+  ActionChip,
+  ActionGlyph,
+  type ActionOutcome,
+} from "~/ui/text/action-chip";
 
 /**
  * What the pending write would do to one row, as opposed to which row it is.
@@ -34,6 +39,8 @@ interface BulkActionDialogProps<T extends { id: string }> {
   onOpenChange: (open: boolean) => void;
   items: T[];
   action: string;
+  /** What confirming does to each row; marks the rows in the action colour. */
+  outcome: ActionOutcome;
   actionLabel?: string;
   pendingLabel?: string;
   description: string;
@@ -67,6 +74,7 @@ export function BulkActionDialog<T extends { id: string }>({
   onOpenChange,
   items,
   action,
+  outcome,
   actionLabel,
   pendingLabel,
   description,
@@ -164,14 +172,26 @@ export function BulkActionDialog<T extends { id: string }>({
                           <span className="sr-only">changes to</span>
                         </>
                       )}
-                      <span className="min-w-0 truncate font-medium text-foreground">
-                        {itemEffect.to}
-                      </span>
+                      {itemEffect.unchanged ? (
+                        <span className="min-w-0 truncate">
+                          {itemEffect.to}
+                        </span>
+                      ) : (
+                        <ActionChip outcome={outcome}>
+                          {itemEffect.to}
+                        </ActionChip>
+                      )}
                     </span>
                   )}
                 </div>
-              ) : (
+              ) : effect ? (
+                // A projection with nothing to show yet marks no outcome.
                 rendered
+              ) : (
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <ActionGlyph outcome={outcome} />
+                  <span className="min-w-0 flex-1 break-words">{rendered}</span>
+                </span>
               )}
             </li>
           ))}
