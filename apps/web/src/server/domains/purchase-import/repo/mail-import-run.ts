@@ -279,7 +279,7 @@ type MailImportAdmission = {
   /** A retained original changed after an automatic unresolved outcome. */
   sourceRecheck?: true;
   /** The source an unresolved outcome waits on settled after that outcome. */
-  waitRecheck?: { outcomeId: string; settledAt: Date };
+  waitRecheck?: { outcomeId: string; settledAt: Date; evidence: string };
   /** An agent-routed gap was recorded under an older importer revision. */
   capabilityRecheck?: true;
 };
@@ -1005,7 +1005,11 @@ export async function admitMailImport(
             )
           : input.waitRecheck
             ? await sha256Hex(
-                JSON.stringify(["waiting-on", input.waitRecheck.outcomeId]),
+                JSON.stringify([
+                  "waiting-on",
+                  input.waitRecheck.outcomeId,
+                  input.waitRecheck.evidence,
+                ]),
               )
             : input.capabilityRecheck
               ? await sha256Hex(
@@ -1314,10 +1318,18 @@ const claimedWithSenderVendor = (vendorShortcode: SQL) => sql`EXISTS (
     AND claim.result #>> '{known,senderVendor,id}' = ${vendorShortcode}
 )`;
 
-/** Gaps an agent settles: an importer that learns more may settle them itself. */
+/**
+ * Gaps an agent settles, and Evidence waits that name nothing to wait on: an
+ * importer that learns more may settle them itself.
+ */
 const AGENT_GAP_CATEGORIES = Object.entries(MAIL_IMPORT_GAP_EXECUTOR).flatMap(
   ([category, executor]) => (executor === "agent" ? [category] : []),
 );
+const recheckedGapSql = sql`(coalesce(newest.result #>> '{mailOutcome,judgment,category}', ${"unknown"}) IN (${sql.join(
+  AGENT_GAP_CATEGORIES.map((category) => sql`${category}`),
+  sql`, `,
+)}) OR (newest.result #>> '{mailOutcome,judgment,category}' = ${"missing_evidence"}
+  AND jsonb_typeof(newest.result #> '{mailOutcome,judgment,waitingOn}') IS DISTINCT FROM 'object'))`;
 const capabilityRevision = () =>
   sha256Hex(JSON.stringify(["importer", MAIL_IMPORT_SKILL_REVISION]));
 
@@ -1349,33 +1361,73 @@ const newestHolderOutcome = sql`SELECT o.result, o."completedAt" FROM "RunOperat
         AND newer."completedAt" > o."completedAt")
   ORDER BY o."completedAt" DESC, o.id DESC LIMIT 1`;
 
-/** `sha256Hex(JSON.stringify(["waiting-on", outcomeId]))`, admission's waitRecheck revision. */
-const waitRecheckRevisionSql = sql`encode(sha256(convert_to('["waiting-on",' || to_json(newest.result #>> '{mailOutcome,id}')::text || ']', 'UTF8')), 'hex')`;
+/**
+ * `sha256Hex(JSON.stringify(["waiting-on", outcomeId, evidence]))`,
+ * admission's waitRecheck revision: each piece of evidence at each revision
+ * re-admits a wait once.
+ */
+const waitRecheckRevisionSql = sql`encode(sha256(convert_to('["waiting-on",' || to_json(newest.result #>> '{mailOutcome,id}')::text || ',' || to_json(settled.evidence)::text || ']', 'UTF8')), 'hex')`;
+
+const waitingOn = (field: string) =>
+  sql.raw(`newest.result #>> '{mailOutcome,judgment,waitingOn,${field}}'`);
 
 /**
- * When the source an unresolved outcome waits on last settled: a live,
- * owner-eligible Purchase holding the awaited order (at the awaited Vendor
- * when known) was created or gained an accepted source, or the awaited Email
- * was imported or linked. Null while it has not.
+ * The newest evidence that settles what an unresolved outcome waits on, with
+ * when it settled and its identity at that revision: a live, owner-eligible
+ * Purchase holding the awaited order (at the awaited Vendor when known) was
+ * created or gained an accepted source; the awaited Email was imported or
+ * linked; a live accepted bank transaction of the awaited signed amount (on
+ * the awaited account when named) posted within 14 days of the awaited date;
+ * the awaited Purchase gained an accepted source or a bank allocation; or a
+ * live Purchase at the awaited Vendor and date with the awaited total was
+ * created or gained an accepted source. No row while none has.
  */
-const waitedSourceSettledSql = sql`SELECT max(at) AS at FROM (
-  SELECT greatest(p."createdAt", (SELECT max(accepted."createdAt") FROM ${acceptedOrdersBoundToSql((id) => sql`${id} = p.id`)} accepted)) AS at
+const waitedSourceSettledSql = sql`SELECT at, evidence FROM (
+  SELECT greatest(p."createdAt", (SELECT max(accepted."createdAt") FROM ${acceptedOrdersBoundToSql((id) => sql`${id} = p.id`)} accepted)) AS at,
+    'purchase:' || p.id::text AS evidence
   FROM ${purchase} p
   LEFT JOIN ${vendorAccount} account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
-  WHERE newest.result #>> '{mailOutcome,judgment,waitingOn,kind}' = ${"order"}
+  WHERE ${waitingOn("kind")} = ${"order"}
     AND ${notDeleted("p")}
-    AND ${matchingOrderIdSql(sql`p."orderId"`, sql`newest.result #>> '{mailOutcome,judgment,waitingOn,orderId}'`)}
-    AND (newest.result #>> '{mailOutcome,judgment,waitingOn,vendorId}' IS NULL
-      OR p."vendorId"::text = newest.result #>> '{mailOutcome,judgment,waitingOn,vendorId}')
+    AND ${matchingOrderIdSql(sql`p."orderId"`, waitingOn("orderId"))}
+    AND (${waitingOn("vendorId")} IS NULL OR p."vendorId"::text = ${waitingOn("vendorId")})
     AND (account."ledgerPartyId" IS NULL OR account."ledgerPartyId" = ${emailTable.ledgerPartyId})
   UNION ALL
-  SELECT awaited."completedAt" FROM "RunOperation" awaited
-  WHERE newest.result #>> '{mailOutcome,judgment,waitingOn,kind}' = ${"email"}
+  SELECT awaited."completedAt", 'email-outcome:' || awaited.id::text FROM "RunOperation" awaited
+  WHERE ${waitingOn("kind")} = ${"email"}
     AND awaited.kind = ${"target_outcome"} AND awaited.state = ${runStatus.enum.completed}
     AND (awaited.result->'mailOutcome') IS NOT NULL
-    AND awaited.result #>> '{target,entityId}' = newest.result #>> '{mailOutcome,judgment,waitingOn,emailId}'
+    AND awaited.result #>> '{target,entityId}' = ${waitingOn("emailId")}
     AND awaited.result #>> '{mailOutcome,judgment,kind}' IN (${"imported"}, ${"linked"})
-) source`;
+  UNION ALL
+  SELECT t."createdAt", 'transaction:' || t.id::text || ':' || coalesce(o."currentObservationId"::text, '')
+  FROM "FinancialTransaction" t
+  JOIN "SourceOccurrence" o ON o."acceptedTransactionId" = t.id AND o."withdrawnAt" IS NULL AND ${notDeleted("o")}
+  WHERE ${waitingOn("kind")} = ${"payment"}
+    AND ${notDeleted("t")}
+    AND t."amountMinor" = (${waitingOn("amountMinor")})::bigint
+    AND coalesce(t."postedDate", t."transactionDate") BETWEEN (${waitingOn("on")})::date - 14 AND (${waitingOn("on")})::date + 14
+    AND (${waitingOn("accountId")} IS NULL OR t."accountId"::text = ${waitingOn("accountId")})
+  UNION ALL
+  SELECT greatest(
+      (SELECT max(accepted."createdAt") FROM ${acceptedOrdersBoundToSql((id) => sql`${id} = p.id`)} accepted),
+      (SELECT max(allocation."createdAt") FROM "FinancialTransactionAllocation" allocation
+        WHERE allocation."purchaseId" = p.id AND ${notDeleted("allocation")})),
+    'purchase:' || p.id::text
+  FROM ${purchase} p
+  WHERE ${waitingOn("kind")} = ${"purchase"}
+    AND ${notDeleted("p")} AND p.id::text = ${waitingOn("purchaseId")}
+  UNION ALL
+  SELECT greatest(p."createdAt", (SELECT max(accepted."createdAt") FROM ${acceptedOrdersBoundToSql((id) => sql`${id} = p.id`)} accepted)),
+    'purchase:' || p.id::text
+  FROM ${purchase} p
+  WHERE ${waitingOn("kind")} = ${"receipt"}
+    AND ${notDeleted("p")}
+    AND p."vendorId"::text = ${waitingOn("vendorId")}
+    AND p.date = (${waitingOn("on")})::date
+    AND coalesce(p."statedTotalMinor", (SELECT sum(line."costMinor") FROM "Expense" line
+      WHERE line."purchaseId" = p.id AND ${notDeleted("line")})) = (${waitingOn("totalMinor")})::bigint
+) source WHERE at IS NOT NULL ORDER BY at DESC, evidence LIMIT 1`;
 
 export const retainedAdmissionCursor = z.object({
   through: z.uuid(),
@@ -1670,6 +1722,7 @@ export async function importPendingEmails(
                 "outcomeId",
               ),
               settledAt: sql<string>`settled.at::text`.as("settledAt"),
+              evidence: sql<string>`settled.evidence`.as("evidence"),
             })
             .from(emailTable)
             .innerJoin(
@@ -1723,6 +1776,7 @@ export async function importPendingEmails(
               waitRecheck: {
                 outcomeId: row.outcomeId,
                 settledAt: new Date(row.settledAt.replace(" ", "T") + "Z"),
+                evidence: row.evidence,
               },
             }),
           );
@@ -1760,10 +1814,7 @@ export async function importPendingEmails(
                 notDeleted(run),
                 notDeleted(emailTable),
                 retainedEmailImportContentCondition(),
-                sql`coalesce(newest.result #>> '{mailOutcome,judgment,category}', ${"unknown"}) IN (${sql.join(
-                  AGENT_GAP_CATEGORIES.map((category) => sql`${category}`),
-                  sql`, `,
-                )})`,
+                recheckedGapSql,
                 unattemptedSenderMapping(sql`${importerRevision}`),
               ),
             )
