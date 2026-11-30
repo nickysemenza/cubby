@@ -76,6 +76,9 @@ export function askMemberGap(
     inputHash: ask.inputHash,
     askState: askGapState(ask),
   });
+  // Nothing was sent: Cubby re-queues it while a scope still needs it.
+  if (ask.cancelled && ask.state === "queued" && ask.attempts === 0)
+    return null;
   if (ask.cancelled)
     return gap(`${label}, which was given up`, [
       action(

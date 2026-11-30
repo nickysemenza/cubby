@@ -38,7 +38,9 @@ without the answer settles without it (mail relevance keeps the Email
 uncertain with that reason). The produce
 ledger owns that classification; timeouts, aborts, other 4xx, 5xx and
 malformed 2xx responses stay `unknown`. A sent Ask whose claim lapses is `unknown`
-with a lapse error that replaces any earlier attempt's error. Only its in-line host produces a hosted Ask, so a
+with a lapse error that replaces any earlier attempt's error. An Ask given up
+while still `queued` with no spent attempt sent nothing: it is not a member
+gap, and a scope that still needs it re-queues it for its next window. Only its in-line host produces a hosted Ask, so a
 hosted Ask left `queued` after a failed try retires its waiters and no longer
 reads as owed work; the same request filed again restores them, and a retry
 after a funding wait still finds and claims it. An Answer's `costMicros` is the charged cost of the usage rows its produce
