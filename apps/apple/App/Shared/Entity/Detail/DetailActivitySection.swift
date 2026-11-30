@@ -12,11 +12,8 @@ enum DetailActivityDate {
 }
 
 extension DetailActivityEvent {
-    /// Whether Cubby, not a member, made this change.
-    ///
-    /// TODO: the detail activity read carries no actor, so no change can be attributed to Cubby
-    /// and nothing folds until `detailActivityEventSchema` reports one.
-    var madeByCubby: Bool { false }
+    /// Whether Cubby (an agent or system write), not a member, made this change.
+    var madeByCubby: Bool { actor == .cubby }
 }
 
 /// A record's activity as list rows: day headings over the day's events, newest first. A run of
