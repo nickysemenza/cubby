@@ -50,6 +50,7 @@ import { Row } from "~/ui/layout/row";
 import { Section } from "~/ui/layout/section";
 import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
+import { Spinner } from "~/ui/primitives/spinner";
 import { Description } from "~/ui/text/description";
 import { StatusText } from "~/ui/text/status-text";
 import { DateDisplay } from "~/ui/values/date-display";
@@ -425,9 +426,11 @@ function CalendarFeedInspectorCard() {
             onClick={() => void refetch()}
             disabled={isFetching}
           >
-            <ArrowClockwiseIcon
-              className={`size-3 ${isFetching ? "animate-spin" : ""}`}
-            />
+            {isFetching ? (
+              <Spinner size="sm" />
+            ) : (
+              <ArrowClockwiseIcon className="size-3" />
+            )}
             {isFetching ? "Reading…" : "Refresh"}
           </Button>
           <Button

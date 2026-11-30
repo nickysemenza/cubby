@@ -69,13 +69,13 @@ test("preserves residual allocations and saves a reviewed split without booking 
     dialog.getByRole("textbox", { name: "Purchase code 1", exact: true }),
   ).toHaveValue(seed.second.shortcode);
   await expect(
-    dialog.getByRole("spinbutton", { name: "Amount 1", exact: true }),
+    dialog.getByRole("textbox", { name: "Amount 1", exact: true }),
   ).toHaveValue("15.00");
   await expect(
     dialog.getByRole("textbox", { name: "Purchase code 2", exact: true }),
   ).toHaveValue(seed.first.shortcode);
   await expect(
-    dialog.getByRole("spinbutton", { name: "Amount 2", exact: true }),
+    dialog.getByRole("textbox", { name: "Amount 2", exact: true }),
   ).toHaveValue("42.50");
   expect(await acceptedAllocations()).toEqual(acceptedBefore);
   const allocationsBeforeApproval = await getDb(db).execute(

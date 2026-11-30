@@ -1,5 +1,7 @@
 import { cn } from "cn";
 
+import { Avatar, AvatarFallback } from "~/ui/primitives/avatar";
+
 /** Literal classes so Tailwind emits every category surface. */
 const AVATAR_TONES = [
   "bg-category-1",
@@ -48,17 +50,21 @@ export function PersonAvatar({
   className?: string;
 }) {
   return (
-    <span
+    <Avatar
       aria-hidden
-      data-person-avatar={avatarToneIndex(id) + 1}
-      className={cn(
-        "inline-flex size-4 shrink-0 items-center justify-center rounded-full text-3xs leading-none font-semibold tracking-tight text-primary-foreground",
-        AVATAR_TONES[avatarToneIndex(id)],
-        className,
-      )}
+      className={cn("inline-flex size-4 rounded-full after:hidden", className)}
     >
-      {personInitials(name)}
-    </span>
+      <AvatarFallback
+        aria-hidden
+        data-person-avatar={avatarToneIndex(id) + 1}
+        className={cn(
+          "rounded-full text-3xs leading-none font-semibold tracking-tight text-primary-foreground",
+          AVATAR_TONES[avatarToneIndex(id)],
+        )}
+      >
+        {personInitials(name)}
+      </AvatarFallback>
+    </Avatar>
   );
 }
 

@@ -15,6 +15,7 @@ import {
   type StaticTableColumn,
 } from "~/ui/data-table/static-table";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
+import { NumberInput } from "~/ui/forms/number-input";
 import { useDisplayNow } from "~/ui/hooks/use-display-now";
 import { Section } from "~/ui/layout/section";
 import { Button } from "~/ui/primitives/button";
@@ -340,20 +341,21 @@ function ScheduleEditor({
             className="flex w-28 flex-col gap-1"
           >
             Minutes
-            <Input
+            <NumberInput
               id={`window-duration-${window.editorId}`}
-              type="number"
               min={2}
               max={1440}
+              step={1}
+              inputMode="numeric"
               required
               value={window.durationMinutes}
-              onChange={(event) =>
+              onValueChange={(value) =>
                 setWindows(
                   windows.map((entry, position) =>
                     position === index
                       ? {
                           ...entry,
-                          durationMinutes: event.target.valueAsNumber,
+                          durationMinutes: value ?? Number.NaN,
                         }
                       : entry,
                   ),

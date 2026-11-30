@@ -3,7 +3,6 @@ import { ArrowClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowClockwis
 import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { cn } from "cn";
 import { useMemo, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -24,6 +23,7 @@ import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
 import { SidePanel, useTableRowStep } from "~/ui/overlays/side-panel";
 import { Button } from "~/ui/primitives/button";
+import { Spinner } from "~/ui/primitives/spinner";
 import {
   Tooltip,
   TooltipContent,
@@ -114,9 +114,7 @@ export function EquivalencesReport() {
           onClick={() => refetch()}
           disabled={isFetching}
         >
-          <ArrowClockwiseIcon
-            className={cn("size-4", isFetching && "animate-spin")}
-          />
+          {isFetching ? <Spinner /> : <ArrowClockwiseIcon className="size-4" />}
           {isFetching ? "Scanning…" : "Rescan"}
         </Button>
         {data &&

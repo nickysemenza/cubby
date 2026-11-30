@@ -3,15 +3,55 @@ import { CaretDoubleRightIcon } from "@phosphor-icons/react/dist/csr/CaretDouble
 import { CaretLeftIcon } from "@phosphor-icons/react/dist/csr/CaretLeft";
 import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
 import type { RowData } from "@tanstack/react-table";
+import { cn } from "cn";
 
 import { formatCount, formatCurrency } from "~/lib/number-format";
 import { type QueryTiming, QueryTimingIndicator } from "~/lib/query-timing";
+import { Picker } from "~/ui/combobox/picker";
 import { Row } from "~/ui/layout/row";
 import { Button } from "~/ui/primitives/button";
 
 import { getCellSelectionStats } from "./cell-selection-stats";
-import { RowsPerPageSelect } from "./rows-per-page-select";
 import type { CubbyTable as Table } from "./table-features";
+
+/** Page-size options offered across the data-table chrome. */
+const PAGE_SIZES = [25, 50, 100, 250, 500];
+
+/** Compact rows-per-page selector for the pagination bar. */
+function RowsPerPageSelect<TData extends RowData>({
+  table,
+  className,
+}: {
+  table: Table<TData>;
+  className?: string;
+}) {
+  // Several tables set a bespoke page size (a detail-page section's 10, a
+  // recipe's ingredient count). The combobox renders its *matching item's*
+  // label, so an off-scale size with no item shows a blank box — fold the
+  // current size into the options so the control always reads its real value.
+  const current = table.state.pagination.pageSize;
+  const pageSizes = table.options.meta?.pageSizeOptions ?? PAGE_SIZES;
+  const sizes = pageSizes.includes(current)
+    ? pageSizes
+    : [...pageSizes, current].sort((a, b) => a - b);
+
+  return (
+    <Picker
+      mode="choose"
+      label="Rows per page"
+      options={sizes.map((pageSize) => ({
+        value: `${pageSize}`,
+        label: `${pageSize}`,
+      }))}
+      value={`${current}`}
+      onValueChange={(value) => {
+        if (value) table.setPageSize(Number(value));
+      }}
+      compact
+      className={cn("w-20", className)}
+    />
+  );
+}
 
 interface DataTablePaginationProps<TData extends RowData> {
   table: Table<TData>;

@@ -55,6 +55,7 @@ import { formatCount } from "~/lib/number-format";
 import { Picker } from "~/ui/combobox/picker";
 import { pickerOptionItem } from "~/ui/combobox/picker-option";
 import { PickerVisual } from "~/ui/combobox/picker-visual";
+import { DatePickerInput } from "~/ui/dates/date-picker-input";
 import { RemoveButton } from "~/ui/forms/remove-button";
 import { focusOnMount } from "~/ui/hooks/focus-on-mount";
 import { Overlay } from "~/ui/overlays/overlay";
@@ -320,12 +321,11 @@ function DateBound({
         }}
       />
       {mode === "date" && (
-        <Input
-          type="date"
+        <DatePickerInput
           aria-label={`${label} date`}
-          value={bound !== undefined && days === undefined ? bound : ""}
-          onChange={(event) => {
-            if (event.target.value) onChange(event.target.value);
+          value={bound !== undefined && days === undefined ? bound : null}
+          onChange={(date) => {
+            if (date) onChange(date);
           }}
         />
       )}

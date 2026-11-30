@@ -35,6 +35,7 @@ import { Stack } from "~/ui/layout/stack";
 import { Overlay } from "~/ui/overlays/overlay";
 import { Button } from "~/ui/primitives/button";
 import { Skeleton } from "~/ui/primitives/skeleton";
+import { Spinner } from "~/ui/primitives/spinner";
 import { Textarea } from "~/ui/primitives/textarea";
 import {
   Alert,
@@ -146,7 +147,7 @@ function FlowStatus({
     <>
       {stale ? (
         <Alert className="border-x-0 border-t-0">
-          <ArrowClockwiseIcon className={generating ? "animate-spin" : ""} />
+          {generating ? <Spinner /> : <ArrowClockwiseIcon />}
           <AlertTitle>Recipe changed</AlertTitle>
           <AlertDescription>
             {generating

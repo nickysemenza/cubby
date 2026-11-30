@@ -6,7 +6,9 @@ import {
   noHandParsedCreateInputRule,
   noHandRolledRecordListRule,
   noKernelActionGuardRule,
+  noNativeNumberDateInputRule,
   noNativeSelectRule,
+  noRawDetailsRule,
   noRawValueControlRule,
   noRawConsoleRule,
   noRawTableRule,
@@ -34,6 +36,8 @@ import {
   noArbitraryFontSizeRule,
   noHandRolledPanelRule,
   noRawKbdRule,
+  noHandRolledChipRule,
+  noRawSpinnerRule,
 } from "./rules/visual-conventions.ts";
 
 /** Cubby-specific Oxlint rules ported from one-off `scripts/check-*.ts` gates. */
@@ -45,6 +49,8 @@ const cubbyPlugin = eslintCompatPlugin({
     "no-shadow-utility": noShadowUtilityRule,
     "no-arbitrary-font-size": noArbitraryFontSizeRule,
     "no-hand-rolled-panel": noHandRolledPanelRule,
+    "no-hand-rolled-chip": noHandRolledChipRule,
+    "no-raw-spinner": noRawSpinnerRule,
     "no-raw-kbd": noRawKbdRule,
     "no-ordinary-dialog-bypass": noOrdinaryDialogBypassRule,
     "domain-layers": domainLayersRule,
@@ -58,6 +64,8 @@ const cubbyPlugin = eslintCompatPlugin({
     "no-hand-rolled-record-list": noHandRolledRecordListRule,
     "no-kernel-action-guard": noKernelActionGuardRule,
     "no-native-select": noNativeSelectRule,
+    "no-native-number-date-input": noNativeNumberDateInputRule,
+    "no-raw-details": noRawDetailsRule,
     "no-raw-value-control": noRawValueControlRule,
     "no-raw-console": noRawConsoleRule,
     "no-raw-deleted-at-predicate": noRawDeletedAtPredicateRule,

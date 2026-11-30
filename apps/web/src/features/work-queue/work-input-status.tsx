@@ -1,6 +1,8 @@
 import type { WorkQueueOut } from "@cubby/schemas/work-queue";
 import { countLabel } from "@cubby/shared/pluralize";
 
+import { Disclosure } from "~/ui/layout/disclosure";
+
 type WorkInputMeta = Pick<
   WorkQueueOut["meta"],
   "incompleteProjectIds" | "incompleteDiagnosticSources" | "incompleteSources"
@@ -56,12 +58,11 @@ export function WorkInputStatus({ meta }: { meta: WorkInputMeta | undefined }) {
   ];
   if (!items.length) return null;
   return (
-    <details className="px-3.5 pt-2 text-xs text-muted-foreground md:px-4">
-      <summary className="cursor-pointer">
-        Counts cover known work only while {countLabel(items.length, "check")}{" "}
-        {items.length === 1 ? "finishes" : "finish"} updating.
-      </summary>
-      <ul className="mt-1 space-y-0.5">
+    <Disclosure
+      summary={`Counts cover known work only while ${countLabel(items.length, "check")} ${items.length === 1 ? "finishes" : "finish"} updating.`}
+      className="px-3.5 pt-2 text-muted-foreground md:px-4"
+    >
+      <ul className="mt-1 space-y-0.5 text-xs text-muted-foreground">
         {items.map((item) => (
           <li key={item.key} className="flex min-w-0 justify-between gap-3">
             <span className="min-w-0 truncate">{item.label}</span>
@@ -69,7 +70,7 @@ export function WorkInputStatus({ meta }: { meta: WorkInputMeta | undefined }) {
           </li>
         ))}
       </ul>
-      {error && <p className="mt-1 font-mono break-all">{error}</p>}
-    </details>
+      {error && <p className="mt-1 font-mono text-xs break-all">{error}</p>}
+    </Disclosure>
   );
 }

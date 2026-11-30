@@ -1,6 +1,6 @@
 import type { UnitMappingInput } from "@cubby/schemas/unitmapping";
 import { useQuery } from "@tanstack/react-query";
-import { type ComponentProps, useState } from "react";
+import { useState } from "react";
 import { toast } from "sonner";
 import { match } from "ts-pattern";
 
@@ -9,23 +9,16 @@ import { entityDetailFor } from "~/entity/entity-detail";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import type { EntityDetailByEntity } from "~/entity/model/detail-contracts";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
+import { draftNumber, NumberInput, numberDraft } from "~/ui/forms/number-input";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
-import { Input } from "~/ui/primitives/input";
 import { Description } from "~/ui/text/description";
 
 import type { UnitCoverageItem } from "./unit-coverage-items";
 
 type ProductDetail = NonNullable<EntityDetailByEntity["product"]>;
 const updateProduct = entityMutationOptionsFactory("product", "update");
-
-/** The recurring number input in these fixes, with its shared defaults. */
-function NumberInput({ step = "any", ...props }: ComponentProps<typeof Input>) {
-  return (
-    <Input type="number" inputMode="decimal" min="0" step={step} {...props} />
-  );
-}
 
 /** Parse a text input as a positive number, or null if blank/invalid. */
 const parsePositive = (raw: string): number | null => {
@@ -146,9 +139,10 @@ function TitleSizeFix({
       <Row align="center" gap="sm" className="text-sm">
         <span>1 each =</span>
         <NumberInput
-          step="0.01"
-          value={value}
-          onChange={(e) => setValue(e.target.value)}
+          min={0}
+          step={0.01}
+          value={draftNumber(value)}
+          onValueChange={(next) => setValue(numberDraft(next))}
           className="w-24"
         />
         <span className="font-mono">{proposed.unit}</span>
@@ -184,10 +178,11 @@ function PriceFix({ id, close }: { id: string; close: () => void }) {
       <Row align="center" gap="sm" className="text-sm">
         <span>1 each = $</span>
         <NumberInput
-          step="0.01"
+          min={0}
+          step={0.01}
           placeholder="0.00"
-          value={price}
-          onChange={(e) => setPrice(e.target.value)}
+          value={draftNumber(price)}
+          onValueChange={(next) => setPrice(numberDraft(next))}
           className="w-24"
         />
         <Button size="sm" onClick={save} disabled={update.isPending}>
@@ -272,10 +267,14 @@ function DisconnectedFix({
         >
           <span>1 {b.from} =</span>
           <NumberInput
+            min={0}
+            step="any"
             placeholder="?"
-            value={values[i] ?? ""}
-            onChange={(e) =>
-              setValues((v) => v.map((x, j) => (j === i ? e.target.value : x)))
+            value={draftNumber(values[i] ?? "")}
+            onValueChange={(next) =>
+              setValues((v) =>
+                v.map((x, j) => (j === i ? numberDraft(next) : x)),
+              )
             }
             className="w-20"
           />

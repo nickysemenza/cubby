@@ -7,6 +7,7 @@ import {
   type NetworkChartNode,
   type NetworkChartLink,
 } from "~/ui/charts/network-chart";
+import { Disclosure } from "~/ui/layout/disclosure";
 import { Row } from "~/ui/layout/row";
 
 const KIND_COLOR = {
@@ -122,9 +123,11 @@ export function UnitMappingGraph({
         />
       )}
       {links.length > 0 && (
-        <details className="border-t border-border p-2 text-xs">
-          <summary className="cursor-pointer">Conversion connections</summary>
-          <ul className="max-h-64 overflow-auto py-2">
+        <Disclosure
+          summary="Conversion connections"
+          className="border-t border-border p-2"
+        >
+          <ul className="max-h-64 overflow-auto py-2 text-xs">
             {links.map((link, index) => (
               // oxlint-disable-next-line react/no-array-index-key -- Conversion rows can share endpoints; the list has no per-row state.
               <li key={index}>
@@ -133,7 +136,7 @@ export function UnitMappingGraph({
               </li>
             ))}
           </ul>
-        </details>
+        </Disclosure>
       )}
     </div>
   );

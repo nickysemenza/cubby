@@ -17,6 +17,7 @@ import {
   DisclosureRoot,
   DisclosureTrigger,
 } from "~/ui/layout/disclosure";
+import { IconTile } from "~/ui/media/icon-tile";
 import { Button } from "~/ui/primitives/button";
 import { Kbd } from "~/ui/primitives/kbd";
 import { Sheet, SheetContent, SheetTitle } from "~/ui/primitives/sheet";
@@ -380,12 +381,9 @@ export function SidePanel({
 /** The 28px neutral tile a panel header leads with. */
 export function SidePanelIconTile({ children }: { children: ReactNode }) {
   return (
-    <span
-      aria-hidden
-      className="flex size-7 items-center justify-center rounded-lg bg-muted text-muted-foreground [&_svg]:size-3.5"
-    >
+    <IconTile aria-hidden size="sm">
       {children}
-    </span>
+    </IconTile>
   );
 }
 

@@ -56,18 +56,18 @@ test.describe("split and attach, with the server's rules", () => {
         "Item or service",
       );
     }
-    await dialog.getByRole("spinbutton", { name: "Part 1 cost" }).fill("10");
+    await dialog.getByRole("textbox", { name: "Part 1 cost" }).fill("10");
     await dialog
       .getByRole("textbox", { name: "Part 2 name" })
       .fill(`Synthetic blade ${stamp}`);
     // A cent short: the server's check refuses, and the button stays off.
-    await dialog.getByRole("spinbutton", { name: "Part 2 cost" }).fill("19.99");
+    await dialog.getByRole("textbox", { name: "Part 2 cost" }).fill("19.99");
     await expect(dialog.getByText(/\$0\.01 under the original/)).toBeVisible();
     await expect(
       dialog.getByRole("button", { name: "Split into 2" }),
     ).toBeDisabled();
 
-    await dialog.getByRole("spinbutton", { name: "Part 2 cost" }).fill("20");
+    await dialog.getByRole("textbox", { name: "Part 2 cost" }).fill("20");
     await expect(
       dialog.getByText("Parts add up to the original cost."),
     ).toBeVisible();

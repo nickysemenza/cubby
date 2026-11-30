@@ -956,9 +956,9 @@ function CommitInput({
             id={inputId}
             data-photo-unsaved={state.drafts.has(inputId) || undefined}
             aria-describedby={options ? hintId : undefined}
-            type={type}
-            min={type === "number" ? 1 : undefined}
-            step={type === "number" ? 1 : undefined}
+            // Text with a numeric keyboard: the draft is validated as a
+            // positive whole number below, so partial entry stays visible.
+            inputMode={type === "number" ? "numeric" : undefined}
             aria-invalid={
               (type === "number" && !/^[1-9]\d*$/.test(draft)) ||
               (required && !draft.trim())

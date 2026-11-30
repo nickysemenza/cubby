@@ -298,6 +298,77 @@ export const noNativeSelectRule = defineRule({
   },
 });
 
+/** A JSX attribute's string literal value, if it has one. */
+function jsxStringAttribute(
+  node: ESTree.JSXOpeningElement,
+  name: string,
+): string | undefined {
+  for (const attribute of node.attributes) {
+    if (
+      attribute.type !== "JSXAttribute" ||
+      attribute.name.type !== "JSXIdentifier" ||
+      attribute.name.name !== name ||
+      !attribute.value
+    )
+      continue;
+    const value =
+      attribute.value.type === "JSXExpressionContainer"
+        ? attribute.value.expression
+        : attribute.value;
+    if (value.type === "Literal" && typeof value.value === "string")
+      return value.value;
+  }
+  return undefined;
+}
+
+/** Native number and date inputs: typed entry goes through the shared controls. */
+export const noNativeNumberDateInputRule = defineRule({
+  meta: {
+    type: "suggestion",
+    docs: {
+      description:
+        "Enter numbers and dates through NumberInput and DatePickerInput.",
+    },
+    messages: {
+      number: `Use NumberInput (ui/forms/number-input) instead of a type="number" input; it owns parsing, steppers and the hydration gate. ${CATALOG}`,
+      date: `Use DatePickerInput (ui/dates/date-picker-input) instead of a type="date" input; it offers typed entry and the shared calendar. ${CATALOG}`,
+    },
+  },
+  createOnce(context) {
+    return {
+      JSXOpeningElement(node) {
+        if (
+          node.name.type !== "JSXIdentifier" ||
+          (node.name.name !== "input" && node.name.name !== "Input")
+        )
+          return;
+        const type = jsxStringAttribute(node, "type");
+        if (type === "number" || type === "date")
+          context.report({ node, messageId: type });
+      },
+    };
+  },
+});
+
+/** Raw `<details>`: collapsible detail renders through the one Disclosure. */
+export const noRawDetailsRule = defineRule({
+  meta: {
+    type: "suggestion",
+    docs: { description: "Collapse detail through Disclosure." },
+    messages: {
+      details: `Use Disclosure (ui/layout/disclosure) instead of a raw <details>; it owns the chevron, focus ring and lazy body. ${CATALOG}`,
+    },
+  },
+  createOnce(context) {
+    return {
+      JSXOpeningElement(node) {
+        if (node.name.type === "JSXIdentifier" && node.name.name === "details")
+          context.report({ node, messageId: "details" });
+      },
+    };
+  },
+});
+
 /** Class builders carry classes in their arguments, including standalone .ts recipes. */
 export function isClassBuilder(
   node: ESTree.Node,

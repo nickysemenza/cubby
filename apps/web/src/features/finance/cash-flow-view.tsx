@@ -27,6 +27,8 @@ import { formatCurrency } from "~/lib/number-format";
 import { Picker } from "~/ui/combobox/picker";
 import { IndexedSections } from "~/ui/data-table/indexed-sections";
 import { StaticTable } from "~/ui/data-table/static-table";
+import { DatePickerInput } from "~/ui/dates/date-picker-input";
+import { draftNumber, NumberInput, numberDraft } from "~/ui/forms/number-input";
 import { RemoveButton } from "~/ui/forms/remove-button";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
 import { Row } from "~/ui/layout/row";
@@ -210,14 +212,11 @@ function ScenarioEditor({
           className="flex flex-col gap-1 text-xs"
         >
           Date
-          <Input
+          <DatePickerInput
             id={`${fieldId}-date`}
-            type="date"
             className="w-36"
-            value={draft.date}
-            onChange={(event) =>
-              setDraft({ ...draft, date: event.target.value })
-            }
+            value={draft.date || null}
+            onChange={(date) => setDraft({ ...draft, date: date ?? "" })}
           />
         </label>
         <label
@@ -225,16 +224,14 @@ function ScenarioEditor({
           className="flex flex-col gap-1 text-xs"
         >
           Amount
-          <Input
+          <NumberInput
             id={`${fieldId}-amount`}
-            type="number"
-            inputMode="decimal"
-            min="0.01"
-            step="0.01"
+            min={0.01}
+            step={0.01}
             className="w-28 tabular-nums"
-            value={draft.amount}
-            onChange={(event) =>
-              setDraft({ ...draft, amount: event.target.value })
+            value={draftNumber(draft.amount)}
+            onValueChange={(value) =>
+              setDraft({ ...draft, amount: numberDraft(value) })
             }
           />
         </label>
@@ -262,14 +259,12 @@ function ScenarioEditor({
             className="flex flex-col gap-1 text-xs"
           >
             Until (optional)
-            <Input
+            <DatePickerInput
               id={`${fieldId}-until`}
-              type="date"
               className="w-36"
-              value={draft.until}
-              onChange={(event) =>
-                setDraft({ ...draft, until: event.target.value })
-              }
+              value={draft.until || null}
+              onChange={(until) => setDraft({ ...draft, until: until ?? "" })}
+              clearable
             />
           </label>
         ) : null}

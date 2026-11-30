@@ -26,13 +26,12 @@ import { UnitMappingGraph } from "~/features/units/unit-mapping-graph";
 import { UnitMappingsTable } from "~/features/units/unitmappingstable";
 import { BASE_KINDS } from "~/lib/conversion-coverage";
 import { savedWithBackgroundWork } from "~/lib/recompute-summary";
-import { NumberInput } from "~/ui/forms/number-input";
+import { draftNumber, NumberInput, numberDraft } from "~/ui/forms/number-input";
 import { RemoveButton } from "~/ui/forms/remove-button";
 import { Disclosure } from "~/ui/layout/disclosure";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
 import { Checkbox } from "~/ui/primitives/checkbox";
-import { Input } from "~/ui/primitives/input";
 import { Description } from "~/ui/text/description";
 
 import type { EquivalenceDraft } from "./equivalence-workbench-link";
@@ -127,12 +126,12 @@ function ConversionRowsField({
       </p>
       {rows.map((c) => (
         <Row key={c.id} align="center" gap="sm" className="text-sm">
-          <Input
-            type="number"
-            inputMode="decimal"
-            min="0"
-            value={c.fromQty}
-            onChange={(e) => onPatch(c.id, { fromQty: e.target.value })}
+          <NumberInput
+            min={0}
+            value={draftNumber(c.fromQty)}
+            onValueChange={(value) =>
+              onPatch(c.id, { fromQty: numberDraft(value) })
+            }
             className="w-12"
             aria-label="From quantity"
           />
@@ -143,12 +142,12 @@ function ConversionRowsField({
             ariaLabel="From unit"
           />
           <span>=</span>
-          <Input
-            type="number"
-            inputMode="decimal"
-            min="0"
-            value={c.toQty}
-            onChange={(e) => onPatch(c.id, { toQty: e.target.value })}
+          <NumberInput
+            min={0}
+            value={draftNumber(c.toQty)}
+            onValueChange={(value) =>
+              onPatch(c.id, { toQty: numberDraft(value) })
+            }
             className="w-14"
             aria-label="To quantity"
           />
