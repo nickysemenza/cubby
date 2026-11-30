@@ -115,14 +115,20 @@ const versionSweepCursor = z.union([
     phase: z.literal("member"),
     at: sweepCursor,
     resume: sweepCursor,
+    rules: z.string(),
   }),
-  z.object({ phase: z.literal("all"), at: sweepCursor }),
-  sweepCursor.transform((resume) => ({
-    phase: "member" as const,
-    at: null,
-    resume,
+  z.object({ phase: z.literal("all"), at: sweepCursor, rules: z.string() }),
+  sweepCursor.transform((at) => ({
+    phase: "all" as const,
+    at,
+    rules: null,
   })),
 ]);
+
+const rulesVector = (reconcilers: Iterable<Reconciler>) =>
+  Object.fromEntries(
+    Array.from(reconcilers, ({ scope, rules }) => [scope, rules]),
+  );
 
 /**
  * The stale-scope predicate the sweep and its trigger share. The trigger asks
@@ -847,16 +853,25 @@ export function versionSweepPass(registry: () => KernelRegistry): Pass {
     name: VERSION_SWEEP,
     window: "routine",
     gate: "queued",
-    run: (db, cursor, claim) =>
-      runClaimedPages(claim, cursor, async (cursor) => {
-        const current = registry();
-        const position = versionSweepCursor.parse(cursor);
+    async run(db, cursor, claim) {
+      const current = registry();
+      const rules = await hashCanonical(
+        rulesVector(current.reconcilers.values()),
+      );
+      return runClaimedPages(claim, cursor, async (cursor) => {
+        const saved = versionSweepCursor.parse(cursor);
+        const resume = saved.phase === "member" ? saved.resume : saved.at;
+        const position =
+          saved.rules === rules
+            ? saved
+            : { phase: "member" as const, at: null, resume, rules };
         if (position.phase === "member") {
           const page = await sweepPage(
             db,
             current,
             (reconciler) => sql`${stale(reconciler)}
               AND s."mergedIntoKey" IS NULL
+              AND s.gaps @> '[{"actor":"you"}]'::jsonb
               AND jsonb_path_exists(s.gaps, ${MEMBER_WORK_GAP_PATH}::jsonpath)`,
             position.at,
           );
@@ -867,12 +882,13 @@ export function versionSweepPass(registry: () => KernelRegistry): Pass {
           db,
           current,
           (reconciler) => stale(reconciler),
-          position.phase === "member" ? position.resume : position.at,
+          resume,
         );
         return page
-          ? { ...page, cursor: { phase: "all", at: page.cursor } }
+          ? { ...page, cursor: { phase: "all", at: page.cursor, rules } }
           : { cursor: null, done: true };
-      }),
+      });
+    },
   });
 }
 
@@ -993,9 +1009,7 @@ export async function hasStaleScopes(
   const reconcilers = [...registry.reconcilers.values()];
   if (!reconcilers.length) return false;
   const q = repositoryQueries(db);
-  const rules = JSON.stringify(
-    Object.fromEntries(reconcilers.map(({ scope, rules }) => [scope, rules])),
-  );
+  const rules = JSON.stringify(rulesVector(reconcilers));
   const token = crypto.randomUUID();
   const check = await q.execute<{ scan: boolean }>(sql`
     SELECT CASE WHEN EXISTS (

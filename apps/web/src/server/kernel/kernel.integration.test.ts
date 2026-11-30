@@ -4155,66 +4155,70 @@ describe("evidence-facts kernel", () => {
     );
   });
 
-  it("revisits a stale member hold before resuming an older sweep checkpoint", async () => {
-    const scopeKind = "fixture.sweepPriority";
-    const module = (version: number) =>
-      defineModule({
-        name: "sweepPriority",
-        reconcilers: [
-          defineReconciler<string>({
-            scope: scopeKind,
-            lane: "money",
-            version,
-            reads: [source.table(vendor, ["name"])],
-            writes: [],
-            async load(_reads, keys) {
-              return new Map(keys.map((key) => [key, key]));
-            },
-            reconcile(key, c) {
-              if (version === 1 && key === "a-member")
-                c.gap.decision("a synthetic member choice");
-              return c.done();
-            },
-          }),
-        ],
+  it.each(["legacy", "older rules"])(
+    "revisits a stale member hold before resuming a %s sweep checkpoint",
+    async (format) => {
+      const scopeKind = "fixture.sweepPriority";
+      const module = (version: number) =>
+        defineModule({
+          name: "sweepPriority",
+          reconcilers: [
+            defineReconciler<string>({
+              scope: scopeKind,
+              lane: "money",
+              version,
+              reads: [source.table(vendor, ["name"])],
+              writes: [],
+              async load(_reads, keys) {
+                return new Map(keys.map((key) => [key, key]));
+              },
+              reconcile(key, c) {
+                if (version === 1 && key === "a-member")
+                  c.gap.decision("a synthetic member choice");
+                return c.done();
+              },
+            }),
+          ],
+        });
+      const first = createKernel([module(1)]);
+      await first.emitWrites(ctx.db, {
+        table: vendor,
+        ids: [],
+        columns: ["name"],
+        discovers: ["a-member", "b-cold-behind", "d-cold-ahead"].map((key) => ({
+          kind: scopeKind,
+          key,
+        })),
       });
-    const first = createKernel([module(1)]);
-    await first.emitWrites(ctx.db, {
-      table: vendor,
-      ids: [],
-      columns: ["name"],
-      discovers: ["a-member", "b-cold-behind", "d-cold-ahead"].map((key) => ({
-        kind: scopeKind,
-        key,
-      })),
-    });
-    await settle(first);
+      await settle(first);
 
-    const next = createKernel([module(2)]);
-    const sweep = versionSweepPass(() => next.registry);
-    await startPass(ctx.db, sweep, {
-      cursor: { kind: scopeKind, after: "c-checkpoint" },
-    });
-    const sweepOnly = {
-      ...next.registry,
-      passes: new Map([[sweep.name, sweep]]),
-    };
-    while (await runOnePass(ctx.db, sweepOnly));
+      const next = createKernel([module(2)]);
+      const sweep = versionSweepPass(() => next.registry);
+      const at = { kind: scopeKind, after: "c-checkpoint" };
+      await startPass(ctx.db, sweep, {
+        cursor: format === "legacy" ? at : { phase: "all", at, rules: "old" },
+      });
+      const sweepOnly = {
+        ...next.registry,
+        passes: new Map([[sweep.name, sweep]]),
+      };
+      while (await runOnePass(ctx.db, sweepOnly));
 
-    const result = await repositoryQueries(ctx.db).execute<{
-      scopeKey: string;
-      version: number;
-      stage: string;
-    }>(sql`
+      const result = await repositoryQueries(ctx.db).execute<{
+        scopeKey: string;
+        version: number;
+        stage: string;
+      }>(sql`
       SELECT "scopeKey", version, stage FROM "ScopeState"
       WHERE "scopeKind" = ${scopeKind}
       ORDER BY "reconciledAt", "scopeKey"`);
-    expect(result.rows).toEqual([
-      { scopeKey: "b-cold-behind", version: 1, stage: "done" },
-      { scopeKey: "a-member", version: 2, stage: "done" },
-      { scopeKey: "d-cold-ahead", version: 2, stage: "done" },
-    ]);
-  });
+      expect(result.rows).toEqual([
+        { scopeKey: "b-cold-behind", version: 1, stage: "done" },
+        { scopeKey: "a-member", version: 2, stage: "done" },
+        { scopeKey: "d-cold-ahead", version: 2, stage: "done" },
+      ]);
+    },
+  );
 
   it("previews an ownership-only attach and retires it when the evidence no longer calls for it", async () => {
     const seller = await insertWithShortcode(ctx.db, "vendor", {
