@@ -22,6 +22,7 @@ import { isoText } from "~/server/kernel/sql-time";
 
 import { passOrder } from "./claim";
 import { machineryErrorText } from "./error-presentation";
+import { MEMBER_WORK_GAP_PATH } from "./held-gap";
 import { clusterKeySql } from "./precedent";
 import type { KernelRegistry } from "./registry";
 import { ASK, STAGE } from "./vocab";
@@ -105,11 +106,12 @@ export async function readNeedsYou(
   const limit = Math.max(1, Math.min(100, Math.floor(options.limit ?? 50)));
   const offset = Math.max(0, Math.floor(options.offset ?? 0));
   const actor = options.actor ?? "you";
-  // Literal text keeps the containment probe on the gaps index; `actor` is one of two constants.
-  // A given-up Ask is a member's decision, not work, wherever a gap names it.
-  const memberGap = sql.raw(
-    `jsonb_path_query_first(s.gaps, '$[*] ? (@.actor == "${actor}" && !(@.askState == "abandoned"))')`,
-  );
+  const gapPath =
+    actor === "you"
+      ? MEMBER_WORK_GAP_PATH
+      : '$[*] ? (@.actor == "agent" && !(@.askState == "abandoned"))';
+  const memberGap = sql`jsonb_path_query_first(s.gaps, ${gapPath}::jsonpath)`;
+  // Literal text keeps the containment probe on the gaps index.
   const memberActor = sql.raw(`s.gaps @> '[{"actor":"${actor}"}]'::jsonb`);
   const additional = actor === "you" ? (options.additional ?? []) : [];
   const actionTokens = (gap: SQL) => sql`ARRAY(

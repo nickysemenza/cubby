@@ -519,16 +519,11 @@ export function driftGaps(
   ruling: DriftRuling,
   proposalHash: string,
 ): KernelGap[] {
-  // A disagreement leads with the gaps that resolve it; its hold follows
-  // with nothing to approve, since approval cannot bypass it.
   if (ruling === "disagreement")
-    return [
-      ...disagreementGaps(
-        computed.desired?.gaps ?? [],
-        computed.desired?.disagreements ?? [],
-      ),
-      { ...heldBaselineGap(computed.scope, proposalHash), actions: [] },
-    ];
+    return disagreementGaps(
+      computed.desired?.gaps ?? [],
+      computed.desired?.disagreements ?? [],
+    );
   if (ruling === "rewrite") return [cubbyDriftCheckGap()];
   return [heldBaselineGap(computed.scope, proposalHash)];
 }

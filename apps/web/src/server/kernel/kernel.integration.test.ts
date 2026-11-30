@@ -1,7 +1,7 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { MACHINERY_RAW_ERROR_BYTES } from "@cubby/schemas/kernel/machinery";
 import { askProducer, kernelWaitCause } from "@cubby/schemas/kernel/machinery";
-import { eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 /**
@@ -4895,13 +4895,10 @@ describe("evidence-facts kernel", () => {
         "approval of the change to accepted records",
       ].includes(gap.input),
     );
-    expect(own).toEqual([
-      expect.objectContaining({
-        input: "approval of the change to accepted records",
-        actor: "you",
-        actions: [],
-      }),
-    ]);
+    expect(own).toEqual([]);
+    expect(refreshed!.gaps).toContainEqual(
+      expect.objectContaining({ input: contradiction, actor: "you" }),
+    );
   });
 
   it("keeps the agent wait a settled scope's refresh to an itemization disagreement computes", async () => {
@@ -4948,26 +4945,12 @@ describe("evidence-facts kernel", () => {
     ).resolves.toBe("stale");
     const refreshed = await stored();
     expect(refreshed?.hash).not.toBe(held!.hash);
-    // The computed decision leads; the hold follows with nothing to approve.
-    expect(refreshed?.gaps[0]).toMatchObject({
-      input: contradiction,
-      actor: "you",
-    });
-    expect(refreshed?.gaps).toContainEqual(
+    expect(refreshed?.gaps).toEqual([
       expect.objectContaining({
         input: "the line correspondence",
         actor: "agent",
       }),
-    );
-    const own = refreshed!.gaps.filter(
-      (gap) => gap.input === "approval of the change to accepted records",
-    );
-    expect(own).toEqual([expect.objectContaining({ actions: [] })]);
-    expect(refreshed!.gaps.indexOf(own[0]!)).toBeGreaterThan(
-      refreshed!.gaps.findIndex(
-        (gap) => gap.input === "the line correspondence",
-      ),
-    );
+    ]);
   });
 
   it("never lets Cubby approve a refreshed proposal that now needs a member", async () => {
@@ -5082,6 +5065,22 @@ describe("evidence-facts kernel", () => {
     expect(held?.actions).toEqual([
       expect.objectContaining({ field: "approval" }),
     ]);
+    const q = repositoryQueries(ctx.db);
+    const selectedScope = and(
+      eq(scopeState.scopeKind, PURCHASE_SCOPE),
+      eq(scopeState.scopeKey, orderRef),
+    );
+    const [state] = await q
+      .select({ gaps: scopeState.gaps })
+      .from(scopeState)
+      .where(selectedScope);
+    await q
+      .update(scopeState)
+      .set({ gaps: state!.gaps.map((gap) => ({ ...gap, actions: [] })) })
+      .where(selectedScope);
+    expect((await later.needsYou(ctx.db, {})).items).toEqual([]);
+    await q.update(scopeState).set({ gaps: state!.gaps }).where(selectedScope);
+
     // A member's remembered approval for this cluster, as an earlier
     // harmless correction would have left it.
     await later.recordPrecedent(ctx.db, ctx.actor, held!.cluster.key, {

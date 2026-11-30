@@ -1390,10 +1390,9 @@ full proposal and original graph; changed proposals or edited originals fail.
 An itemized Purchase keeps its display label when the source resolves to its
 existing Vendor. A matched Expense keeps its title when only case or whitespace
 differs. The receipt retains its original text.
-The review's Run finding is a Work item only while the Purchase's own
-`purchaseEvent` scope still holds a Drift proposal or asks a member; once
-that settles (approved, reclassified by the Drift rules, or answered) the
-finding leaves Needs you with it.
+The review's Run finding stays in Needs you while the owning
+`purchaseEvent` asks a member for a decision. Evidence research and automatic
+checks keep their owning work while the finding and its evidence remain readable.
 Stored `replace_aggregate_line` approvals remain applicable through their
 reviewed-snapshot consumer. Photo groups remain editable and require approval
 before Product and inventory writes. Imported source claims alone do not

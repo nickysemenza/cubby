@@ -5,6 +5,9 @@ import { driftSubject } from "./keys";
 
 /** The member-facing input of a held change; Needs you clusters on it. */
 const HELD_BASELINE_INPUT = "approval of the change to accepted records";
+
+/** Only a member-owned gap with a decision to make enters Needs you. */
+export const MEMBER_WORK_GAP_PATH = `$[*] ? (@.actor == "you" && !(@.askState == "abandoned") && !(@.input == ${JSON.stringify(HELD_BASELINE_INPUT)} && @.actions.size() == 0))`;
 /** The input of a rewrite Cubby is approving under its money read-back. */
 export const CUBBY_DRIFT_CHECK_INPUT =
   "Cubby's check that the change keeps recorded money";
