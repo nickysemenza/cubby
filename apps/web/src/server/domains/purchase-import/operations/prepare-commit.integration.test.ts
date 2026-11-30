@@ -711,7 +711,7 @@ describe("caller-driven purchase import", () => {
   // that order a second time.
   it("imports a no-order-id Email into the one Purchase it is already linked to", async () => {
     const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor, {
-      vendor: { name: "Synthetic seed shop", website: "https://seed.example" },
+      vendor: { name: "Synthetic seed shop", website: "https://shop.example" },
     });
     const existing = await createPurchaseEventRecord(ctx.db, "purchase", {
       vendorId: parseEntityId("vendor", vendor.id),

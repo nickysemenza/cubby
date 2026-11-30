@@ -14,6 +14,7 @@ import {
   type RunId,
   runShortcode,
   type UserId,
+  type VendorId,
 } from "@cubby/schemas/identifiers";
 import {
   mailImportOutcomesInput,
@@ -750,7 +751,7 @@ async function linkOrderMail(
       shortcode: purchase.shortcode,
       orderId: purchase.orderId,
       vendorId: purchase.vendorId,
-      accountPartyId: vendorAccount.ledgerPartyId,
+      accountPartyId: sql<LedgerPartyId | null>`coalesce(${purchase.purchaserOverrideId}, ${vendorAccount.ledgerPartyId})`,
     })
     .from(purchase)
     .leftJoin(
@@ -775,8 +776,8 @@ async function linkOrderMail(
     );
   if (
     chosen.accountPartyId &&
-    chosen.accountPartyId !== input.mail.ledgerPartyId &&
-    chosen.accountPartyId !== input.purchaserPartyId
+    chosen.accountPartyId !==
+      (input.purchaserPartyId ?? input.mail.ledgerPartyId)
   )
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
@@ -1268,11 +1269,15 @@ async function readLinkPurchasers(
   db: Database,
   input: {
     mail: RetainedMail;
-    targets: readonly { id: string; orderId: string | null }[];
+    targets: readonly {
+      id: string;
+      vendorId: VendorId;
+      orderId: string | null;
+    }[];
     judgment: Parameters<typeof readPurchaserProof>[1]["judgment"];
     context: { owner: MailOwnerContext; htmlText: string | null } | undefined;
     /** A member session's signed-in order page; never Pi's. */
-    session: { quote: string } | undefined;
+    session: { url: string; quote: string } | undefined;
   },
 ) {
   const { mail } = input;
@@ -1284,13 +1289,18 @@ async function readLinkPurchasers(
     proofs.set(
       target.id,
       await readPurchaserProof(db, {
+        vendorId: target.vendorId,
         sourcePartyId: mail.ledgerPartyId,
         mail,
         htmlText: input.context?.htmlText ?? null,
         owner: input.context?.owner ?? null,
         judgment: input.judgment,
         session: input.session
-          ? { partyId: mail.ledgerPartyId, quote: input.session.quote }
+          ? {
+              partyId: mail.ledgerPartyId,
+              url: input.session.url,
+              quote: input.session.quote,
+            }
           : null,
         orderId: target.orderId,
         email: { emailId: mail.emailId, checksum: mail.rawChecksum },
@@ -1544,7 +1554,7 @@ export async function resolveMail(
           id: purchase.id,
           vendorId: purchase.vendorId,
           orderId: purchase.orderId,
-          accountPartyId: vendorAccount.ledgerPartyId,
+          accountPartyId: sql<LedgerPartyId | null>`coalesce(${purchase.purchaserOverrideId}, ${vendorAccount.ledgerPartyId})`,
         })
         .from(purchase)
         .leftJoin(
@@ -1587,13 +1597,13 @@ export async function resolveMail(
         return proof && "partyId" in proof ? proof.partyId : null;
       };
       // A copy may evidence another member's Purchase only when its own
-      // evidence proves that member bought it.
+      // evidence proves that member bought it, and a proof naming one member
+      // never links to another member's Purchase.
       if (
         targets.some(
           (row) =>
             row.accountPartyId &&
-            row.accountPartyId !== mail.ledgerPartyId &&
-            row.accountPartyId !== provenParty(row.id),
+            row.accountPartyId !== (provenParty(row.id) ?? mail.ledgerPartyId),
         )
       )
         throw createAppError(

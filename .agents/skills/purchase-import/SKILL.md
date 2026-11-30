@@ -208,17 +208,21 @@ same outcome without prescribing an agent runtime.
   Every automatic Vendor Account binding (commit, a link, a Run's own account)
   needs purchaser evidence, checked in the writer's transaction: a member's
   own purchaser decision for that Email, the order page of a vendor account
-  signed in in the calling member's own browser (prepare's or a linked
-  resolution's `purchaser`, quoting the order id; never the Pi), or vendor
-  mail addressed directly to the mailbox owner and no other member. Forwards,
-  Cc copies, household senders, the member's own selection and a
-  `recipient` attribution never do. Without it commit refuses
+  signed in in the calling member's own browser on the Vendor's own website
+  (prepare's or a linked resolution's `purchaser`, quoting the order id, so
+  an order without an id never qualifies; never the Pi), or the seller's own
+  mail (its sender proves the Vendor or writes from the Vendor's website
+  domain) addressed directly to the mailbox owner and no other member.
+  Forwards, a third party's resend, Cc copies, household senders, the
+  member's own selection and a `recipient` attribution never do. A proof
+  naming one member never lands on a Purchase another member owns. Without it commit refuses
   `PURCHASER_EVIDENCE_REQUIRED` (`absent=household_forward`: an Evidence wait
   on the order, which the other member's Mail import supplies;
   `absent=ambiguous`: a Member hold for identity ambiguity), and a link to an
   existing Purchase binds nothing. With it Cubby always binds that member's
   account. Funding by another member's card is a separate settlement
-  decision.
+  decision: a purchaser other than the mailbox owner pays only through an
+  explicit same-charge decision, never an amount-and-date match.
 - Public identifiers are shortcodes. Never expose private UUIDs to the user.
 - A source row is replay-safe only when its kind, external key, and checksum are
   stable. If the same source key changes, stop on the conflict.

@@ -400,7 +400,9 @@ function paymentChoices(
     const explicit: ChargeMatchRead[] = [];
     let purchaseId: string | null | undefined;
     // Only the purchaser's own card pays; funding by another member is a
-    // separate settlement decision.
+    // separate settlement decision. A purchaser other than the source's own
+    // member pays only through an explicit same-charge decision, never by
+    // amount and date.
     const purchaser =
       input.purchasers.get(orderEventKey(order)) ?? order.ledgerPartyId;
     for (const movement of roster) {
@@ -408,6 +410,7 @@ function paymentChoices(
       const { transaction } = movement;
       const decision = decisions.get(movement.subject);
       if (decision === "distinct") continue;
+      if (purchaser !== order.ledgerPartyId && decision !== "same") continue;
       if (
         decision !== "same" &&
         movement.vendors.size &&

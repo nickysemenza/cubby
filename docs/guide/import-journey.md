@@ -20,8 +20,9 @@ logos go to research through the shared queue. A Vendor Account records a
 member's relationship with a Vendor, not proof of a login. Importing or linking
 purchase evidence creates or reuses it only for the member that evidence proves
 bought the order: the member's own purchaser decision, the order page of a
-vendor account signed in in that member's browser, or vendor mail addressed
-directly to that member's mailbox and no other member's. Holding the mailbox,
+vendor account signed in in that member's browser on the Vendor's own site and
+naming the order id, or the seller's own mail addressed directly to that
+member's mailbox and no other member's. Holding the mailbox,
 the Run or the Email never proves it. Without that proof an import waits for
 the other member's original (when their Mail import runs) or asks the member
 who bought it; payment matching then uses the bound member's cards. Cubby

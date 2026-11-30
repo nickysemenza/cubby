@@ -154,6 +154,7 @@ import {
 } from "../repo/order-identity";
 import {
   assertPurchaserBinding,
+  assertTargetOwnedBy,
   readPurchaserProof,
   runVendorAccountFor,
 } from "../repo/purchaser-evidence";
@@ -1624,6 +1625,7 @@ export async function commitPurchaseImport(
                   actorUserId: actor.userId,
                   accountId: scope.vendorAccountId,
                   proof: await readPurchaserProof(database, {
+                    vendorId,
                     sourcePartyId: scope.ledgerPartyId,
                     mail,
                     htmlText: purchaserHtml.get(mail.id) ?? null,
@@ -1633,6 +1635,7 @@ export async function commitPurchaseImport(
                       purchaser?.authenticated && !actor.runId
                         ? {
                             partyId: scope.ledgerPartyId,
+                            url: purchaser.authenticated.url,
                             quote: purchaser.authenticated.quote,
                           }
                         : null,
@@ -1644,7 +1647,15 @@ export async function commitPurchaseImport(
                   }),
                 })
               : null;
-            if (binding) purchaserParties.set(order.id, binding.partyId);
+            if (binding) {
+              await assertTargetOwnedBy(database, {
+                vendorId,
+                orderId: extraction.candidate.orderId,
+                targetPurchaseId: order.targetPurchaseId,
+                partyId: binding.partyId,
+              });
+              purchaserParties.set(order.id, binding.partyId);
+            }
             const vendorAccountId = binding
               ? binding.accountId
               : scope.vendorAccountId

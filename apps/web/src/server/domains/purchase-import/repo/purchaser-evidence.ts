@@ -9,22 +9,35 @@ import {
   type EmailId,
   type LedgerPartyId,
   ledgerPartyId,
+  parseEntityId,
   type UserId,
   type VendorAccountId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
 import { decisionChannel } from "@cubby/schemas/kernel/stage";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
 
+import {
+  distinctSenderDomain,
+  senderAddress,
+  SHARED_SENDER_DOMAINS,
+  vendorWebsiteDomain,
+} from "~/lib/vendor/domains";
 import type { Database } from "~/server/db";
 import { user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { decision } from "~/server/db/kernel-schema";
-import { ledgerParty, vendorAccount } from "~/server/db/schema";
+import {
+  ledgerParty,
+  purchase,
+  vendor,
+  vendorAccount,
+} from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import { recordSubject, resolveForWrite } from "~/server/kernel/api";
 
+import { normalizeOrderKey } from "../policy/order-identity";
 import {
   purchaserProof,
   type PurchaserEvidenceInput,
@@ -96,12 +109,45 @@ const purchaserEvidenceRequired = (
  */
 export async function readPurchaserProof(
   tx: Database,
-  input: Omit<PurchaserEvidenceInput, "decision"> & {
+  input: Omit<
+    PurchaserEvidenceInput,
+    "decision" | "session" | "sellerSender"
+  > & {
+    vendorId: VendorId;
+    session: { partyId: LedgerPartyId; url: string; quote: string } | null;
     email: { emailId: EmailId; checksum: string } | null;
   },
 ): Promise<PurchaserProof> {
+  const { senderProofVendor } = await import("./import-vendor");
+  const [seller] = await getDb(tx)
+    .select({ website: vendor.website })
+    .from(vendor)
+    .where(eq(vendor.id, input.vendorId))
+    .limit(1);
+  const site = vendorWebsiteDomain(seller?.website ?? null);
+  const sessionSite = input.session
+    ? vendorWebsiteDomain(input.session.url)
+    : null;
   return purchaserProof({
     ...input,
+    session: input.session
+      ? {
+          partyId: input.session.partyId,
+          quote: input.session.quote,
+          sellerSite:
+            !!site && sessionSite === site && !SHARED_SENDER_DOMAINS.has(site),
+        }
+      : null,
+    // Seller-bound: the sender proves this Vendor, or writes from the
+    // Vendor's own website domain.
+    sellerSender: input.mail
+      ? (!!site &&
+          !SHARED_SENDER_DOMAINS.has(site) &&
+          distinctSenderDomain(senderAddress(input.mail.sender) ?? "") ===
+            site) ||
+        (await senderProofVendor(tx, input.mail.sender))?.vendor.id ===
+          input.vendorId
+      : false,
     decision: input.email ? await readPurchaserDecision(tx, input.email) : null,
   });
 }
@@ -187,6 +233,61 @@ export async function assertPurchaserBinding(
     ledgerPartyId: party.id,
   });
   return { accountId: account.id, partyId: party.id };
+}
+
+/**
+ * A proven purchaser's evidence never lands on another member's Purchase:
+ * the named target, or the live Purchase holding this order id at the
+ * Vendor, must be unowned or effectively owned (purchaser override, else
+ * Vendor Account member) by the proven purchaser.
+ */
+export async function assertTargetOwnedBy(
+  tx: Database,
+  input: {
+    vendorId: VendorId;
+    orderId: string | null;
+    targetPurchaseId: string | null;
+    partyId: LedgerPartyId;
+  },
+): Promise<void> {
+  if (!input.targetPurchaseId && !input.orderId) return;
+  const rows = await getDb(tx)
+    .select({
+      owner: sql<
+        string | null
+      >`coalesce(${purchase.purchaserOverrideId}, ${vendorAccount.ledgerPartyId})`,
+      orderId: purchase.orderId,
+    })
+    .from(purchase)
+    .leftJoin(
+      vendorAccount,
+      and(
+        eq(vendorAccount.id, purchase.vendorAccountId),
+        notDeleted(vendorAccount),
+      ),
+    )
+    .where(
+      and(
+        notDeleted(purchase),
+        input.targetPurchaseId
+          ? eq(purchase.id, parseEntityId("purchase", input.targetPurchaseId))
+          : and(
+              eq(purchase.vendorId, input.vendorId),
+              isNotNull(purchase.orderId),
+            ),
+      ),
+    );
+  const key = input.orderId ? normalizeOrderKey(input.orderId) : null;
+  const targets = input.targetPurchaseId
+    ? rows
+    : rows.filter(
+        (row) => row.orderId && normalizeOrderKey(row.orderId) === key,
+      );
+  if (targets.some((row) => row.owner && row.owner !== input.partyId))
+    throw purchaserEvidenceRequired(
+      "ambiguous",
+      "The order's existing Purchase belongs to another member than the one its evidence names.",
+    );
 }
 
 /**

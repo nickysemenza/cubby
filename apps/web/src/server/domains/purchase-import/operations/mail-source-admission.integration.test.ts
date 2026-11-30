@@ -154,7 +154,10 @@ describe("Mail import source admission", () => {
 
   async function world() {
     const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor, {
-      vendor: { name: "Synthetic kettle shop" },
+      vendor: {
+        name: "Synthetic kettle shop",
+        website: "https://kettle.example.test",
+      },
     });
     return { party, vendor };
   }

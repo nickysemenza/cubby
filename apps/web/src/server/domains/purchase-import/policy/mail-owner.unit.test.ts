@@ -1,9 +1,14 @@
+import type { LedgerPartyId } from "@cubby/schemas/identifiers";
 import { mailAttributionHeaders } from "@cubby/schemas/mailbox-research";
 import { describe, expect, it } from "vitest";
 
-import type { MailOwnerEvidence } from "~/server/domains/purchase-import/repo/mail-owner-types";
+import type {
+  MailOwnerContext,
+  MailOwnerEvidence,
+} from "~/server/domains/purchase-import/repo/mail-owner-types";
 
 import { normalizeMailAddress, isOwnMail } from "./mail-owner";
+import { purchaserProof } from "./purchaser-evidence";
 
 const evidence: MailOwnerEvidence = {
   owner: {
@@ -196,5 +201,60 @@ describe("isOwnMail", () => {
 
   it("decides nothing without owner evidence", () => {
     expect(isOwnMail(mail(vendorToOwner), null, null)).toBe(false);
+  });
+});
+
+// Only seller- and order-bound evidence names the purchaser: a third party's
+// resend of member B's receipt to member A, or a signed-in page quoting no
+// order id, must not bind A's Vendor Account.
+describe("purchaserProof", () => {
+  const owner: MailOwnerContext = {
+    evidence,
+    warnings: [],
+    members: [
+      {
+        name: "Alex Example",
+        addresses: ["alex@home.example.test"],
+        partyId: "LPY-ALEX" as LedgerPartyId,
+        mailImport: false,
+      },
+    ],
+  };
+  const base = {
+    sourcePartyId: "LPY-SAM" as LedgerPartyId,
+    htmlText: null,
+    owner,
+    judgment: null,
+    orderId: "SYN-100",
+  };
+
+  it("refuses a third-party resend and an id-less signed-in quote", () => {
+    const resend = mail({
+      from: "Receipt Relay <relay@resend.example>",
+      to: "samexample@gmail.com",
+    });
+    expect(
+      purchaserProof({ ...base, mail: resend, sellerSender: false }),
+    ).toEqual({ absent: "ambiguous" });
+    expect(
+      purchaserProof({
+        ...base,
+        mail: mail(vendorToOwner),
+        sellerSender: true,
+      }),
+    ).toEqual({ partyId: "LPY-SAM", basis: "direct_mail" });
+    expect(
+      purchaserProof({
+        ...base,
+        orderId: null,
+        mail: mail(vendorToOwner),
+        sellerSender: true,
+        session: {
+          partyId: "LPY-SAM" as LedgerPartyId,
+          quote: "Order placed",
+          sellerSite: true,
+        },
+      }),
+    ).toEqual({ absent: "ambiguous" });
   });
 });

@@ -56,8 +56,10 @@ export async function memberImportWorld(
     kind: "member",
     userId: actor.userId,
   });
+  // The default retained-mail sender (orders@shop.example) proves this Vendor.
   const seller = await insertWithShortcode(db, "vendor", {
     name: "Synthetic service merchant",
+    website: "https://shop.example",
     ...input.vendor,
   });
   return { party, vendor: seller };

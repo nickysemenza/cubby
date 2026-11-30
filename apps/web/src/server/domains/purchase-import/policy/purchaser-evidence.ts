@@ -44,8 +44,17 @@ export type PurchaserEvidenceInput = {
   judgment?: (typeof mailAttributionChoices)[number] | null;
   /** P1: a member's current purchaser assignment for this Email and checksum. */
   decision?: { partyId: LedgerPartyId } | null;
-  /** P2: the calling member's own signed-in order page; never Pi's. */
-  session?: { partyId: LedgerPartyId; quote: string } | null;
+  /**
+   * P2: the calling member's own signed-in order page; never Pi's.
+   * `sellerSite`: the page is on the order Vendor's own website.
+   */
+  session?: {
+    partyId: LedgerPartyId;
+    quote: string;
+    sellerSite: boolean;
+  } | null;
+  /** The sender proves the order's Vendor (terminology "Sender proof"). */
+  sellerSender: boolean;
   orderId: string | null;
 };
 
@@ -82,24 +91,33 @@ function householdSender(
   );
 }
 
+/** Whether `text` names the order id; an id-less order is never named. */
+const namesOrder = (orderId: string | null, text: string) => {
+  const id = orderId ? compact(orderId) : "";
+  return id.length > 0 && compact(text).includes(id);
+};
+
 /**
- * The first proof present decides: P1 a member decision, P2 the calling
- * member's authenticated vendor account, P3 vendor mail addressed directly to
- * the mailbox owner and to no other member, not confidently a third party's.
+ * The first proof present decides: P1 a member decision; P2 the calling
+ * member's authenticated account on the Vendor's own site, quoting the order
+ * id; P3 the seller's own mail (its sender proves the Vendor), addressed
+ * directly to the mailbox owner and to no other member, not confidently a
+ * third party's. Only the seller's own evidence names the purchaser: a
+ * third party's resend, or a signed-in page naming no order, proves nobody.
  */
 export function purchaserProof(input: PurchaserEvidenceInput): PurchaserProof {
   if (input.decision)
     return { partyId: input.decision.partyId, basis: "decision" };
   if (
-    input.session &&
-    (!input.orderId ||
-      compact(input.session.quote).includes(compact(input.orderId)))
+    input.session?.sellerSite &&
+    namesOrder(input.orderId, input.session.quote)
   )
     return { partyId: input.session.partyId, basis: "authenticated_account" };
   const { mail } = input;
   if (!mail) return { absent: "ambiguous" };
   const members = input.owner?.members ?? [];
   if (
+    input.sellerSender &&
     isOwnMail(mail, input.owner?.evidence ?? null, input.htmlText) &&
     !addressesOtherMember(mail, members) &&
     input.judgment !== "third_party"
