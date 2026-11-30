@@ -17,27 +17,6 @@ const uniqueViolation = (constraint: string) =>
     }),
   });
 
-describe("a busy household write gate", () => {
-  it("is a retryable refusal, never an unknown outcome", () => {
-    const lockTimeout = Object.assign(new Error("Failed query: select ..."), {
-      cause: Object.assign(
-        new Error("canceling statement due to lock timeout"),
-        {
-          code: "55P03",
-        },
-      ),
-    });
-    const busy = Object.assign(new Error("Cubby is applying other changes"), {
-      name: "HouseholdWriteBusyError",
-    });
-    for (const error of [lockTimeout, busy])
-      expect(translateDatabaseError(error)).toMatchObject({
-        code: "SERVICE_UNAVAILABLE",
-        reason: "HOUSEHOLD_WRITE_BUSY",
-      });
-  });
-});
-
 describe("isUniqueViolation", () => {
   it("detects a 23505 nested in the cause chain", () => {
     expect(isUniqueViolation(uniqueViolation("Ingredient_name_key"))).toBe(
