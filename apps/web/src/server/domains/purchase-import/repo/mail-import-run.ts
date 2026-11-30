@@ -556,7 +556,8 @@ async function classifyMailSourceHolder(
   if (
     !owner ||
     owner.retiredAt ||
-    CLASSIFICATION_RUN_PURPOSES.includes(owner.purpose)
+    CLASSIFICATION_RUN_PURPOSES.includes(owner.purpose) ||
+    (!owner.live && owner.purpose !== "mail_import")
   )
     return { class: "unowned" };
   return {
@@ -806,7 +807,7 @@ async function partitionOwnership(
         eligible &&
         intent.status === "captured" &&
         intent.feedbackIds.length === 0 &&
-        !(await hasLiveRunPassClaim(tx, owner.id))
+        !owner.live
       ) {
         // A retired coordinator holds nothing to transfer; admit it afresh.
         if (owner.retiredAt) fresh.push(source);

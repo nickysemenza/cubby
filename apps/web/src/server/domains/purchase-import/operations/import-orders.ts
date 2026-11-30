@@ -112,6 +112,7 @@ import {
   modelStyleTokens,
   sharesModelWithinManufacturer,
 } from "~/server/domains/purchase-import/repo/manufacturer-identity";
+import { PAYMENT_REVIEW_QUESTIONS } from "~/server/domains/purchase-import/repo/payment-match";
 import {
   resolveImportSourceOrder,
   recordRetainedImportAcceptance,
@@ -2473,9 +2474,8 @@ export async function commitPurchaseImport(
             relatedOutcomes.some(
               (row) => row.status === "failed" || row.status === "conflict",
             );
-          // An independent payment decision can stay open after the canonical
-          // order booked its Expenses. An existing Purchase binding alone
-          // also covers held proposals and never proves that their money booked.
+          // Choosing among bank charges can wait after the order books its
+          // Expenses. Ownership disputes still block source acceptance.
           const bookedWithReview =
             saved &&
             needsDecision &&
@@ -2490,12 +2490,15 @@ export async function commitPurchaseImport(
               (row) =>
                 row.status !== "failed" &&
                 row.status !== "conflict" &&
-                ((row.scope.key !== key &&
-                  row.scope.key !== orderEventKey(observation)) ||
-                  !row.gaps.some(
-                    (gap) =>
-                      gap.kind === "decision" || gap.kind === "unsupported",
-                  )),
+                row.gaps.every(
+                  (gap) =>
+                    (gap.kind !== "decision" && gap.kind !== "unsupported") ||
+                    (row.scope.key.startsWith("payment:") &&
+                      row.scope.key !== key &&
+                      row.scope.key !== orderEventKey(observation) &&
+                      gap.kind === "decision" &&
+                      gap.input === PAYMENT_REVIEW_QUESTIONS.chargeChoice),
+                ),
             );
           const acceptedReplay =
             !!saved &&
@@ -2519,7 +2522,11 @@ export async function commitPurchaseImport(
               (disagrees && !decisionGaps.length))
           )
             sourceReviews.add(observation.id);
-          if (!acceptedReplay && needsDecision)
+          if (
+            scope.purpose !== "mail_import" &&
+            !acceptedReplay &&
+            needsDecision
+          )
             gapReviews.set(observation.id, [
               ...new Set([
                 ...decisionGaps.map((gap) => gap.input),

@@ -394,10 +394,11 @@ outcome (naming as `run` the Run its batch already has: the `runId` its
 first resolve or preparation returned) and
 `expected`: the Email's `state` from `purchase_import_read.mail_read`,
 including its outcome `revision`. A changed state, even a wait that now names
-other evidence, refuses `MAIL_EVIDENCE_STALE`, an Email a live Mail import Run
-holds refuses `MAIL_SOURCE_HELD_BY_RUN` (an ended Run holds only while an
-execution claim is still live), and an
-imported or linked Email never goes back to unresolved or unrelated. A retry with the same id and request
+other evidence, refuses `MAIL_EVIDENCE_STALE`. The member's import and
+`mail_resolve` refuse `MAIL_SOURCE_HELD_BY_RUN` for the live holder reported by
+the Email reads. [Mail admission](references/mail-import.md) also covers
+automatic retries and supporting-source assignments. An imported or linked
+Email stays settled. A retry with the same id and request
 replays; after a timeout read the receipt back with
 `purchase_import_read.operation_status` and that operation id.
 

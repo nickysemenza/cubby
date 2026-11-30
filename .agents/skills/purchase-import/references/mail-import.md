@@ -243,12 +243,15 @@ researches it later through the Research queue.
    admits it to this Run only when its decisions establish the same purchase
    and the recipient's own transaction, within the Run's limits; otherwise
    the call refuses with a CONFLICT naming the missing link.
-   A `mail_search` or `mail_read` `heldBy` names the live Run processing
-   that Email. An ended Run holds only while a live execution claim remains.
-   A member's own import can transfer an unchanged, unsettled Email from their
-   ended Run after checking for a protecting member decision.
-   Another live Run's Email cannot join yours,
-   so say "held by RUN-…" in the unresolved reason, never "not admitted".
+   `mail_search` and `mail_read` report the same live holder that a member's
+   own import or `mail_resolve` checks. An ended Run holds only while an
+   execution claim is live. A member's own import can transfer an unchanged,
+   unsettled Email from their ended Run after checking for a protecting member
+   decision. Automatic admission also uses ended Mail import assignments and
+   prior outcomes to bound repeat work at the same evidence revision.
+   Supporting-source admission requires an eligible Email without a retained
+   assignment to a non-retired Run. Use the member's import or review flow for
+   a prior assignment, and name any live holder in an unresolved reason.
    `retryableMessageIds` lost a contention race: search again before treating
    them as missing.
 5. Extraction has a durable budget per checksum-bound original: two primary
