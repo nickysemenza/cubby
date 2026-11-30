@@ -128,6 +128,7 @@ type BankInput = {
   accounts: Account[];
   candidates: (typeof financialTransaction.$inferSelect)[];
   history: { id: string; kind: string | null }[];
+  accepted: typeof financialTransaction.$inferSelect | null;
   /** Another bank event attaches, or another live occurrence accepts, this scope's transaction. */
   shared: boolean;
 };
@@ -210,6 +211,51 @@ export function createBankEvent({
     }
     const amount =
       movement?.effectiveAmountMinor ?? moneyToMinor(manual!.amount);
+    const values = {
+      accountId: resolved.id,
+      amount,
+      kind: manual?.kind ?? "other",
+      status: manual?.status ?? observation?.providerStatus ?? "observed",
+      transactionDate:
+        manual?.transactionDate ?? observation?.statementDate ?? null,
+      postedDate:
+        manual?.postedDate ??
+        (observation?.providerStatus === "posted"
+          ? observation.statementDate
+          : null),
+      merchant: manual?.merchant ?? observation?.merchant ?? null,
+      rawDescription:
+        manual?.rawDescription ?? observation?.rawDescription ?? null,
+      sourceCategory:
+        manual?.sourceCategory ?? observation?.sourceCategory ?? null,
+      notes: manual?.notes ?? null,
+      spendingCategoryId: null,
+      itemizationExpectation: manual?.itemizationExpectation ?? null,
+    };
+    const accepted = input.accepted;
+    if (
+      accepted &&
+      observation &&
+      !accepted.deletedAt &&
+      accepted.accountId === resolved.id &&
+      accepted.amount === amount &&
+      accepted.transactionDate === observation.statementDate &&
+      accepted.postedDate ===
+        (observation.providerStatus === "posted"
+          ? observation.statementDate
+          : null) &&
+      accepted.status === (observation.providerStatus ?? "observed") &&
+      accepted.merchant === observation.merchant &&
+      accepted.rawDescription === observation.rawDescription &&
+      accepted.sourceCategory === observation.sourceCategory
+    )
+      return {
+        ...values,
+        kind: accepted.kind,
+        notes: accepted.notes,
+        spendingCategoryId: accepted.spendingCategoryId,
+        itemizationExpectation: accepted.itemizationExpectation,
+      };
     const rule = observation
       ? statementTransactionKind({
           amountMinor: amount,
@@ -348,34 +394,14 @@ export function createBankEvent({
         return null;
       }
     }
-    const values = {
-      accountId: resolved.id,
-      amount,
-      kind,
-      status: manual?.status ?? observation?.providerStatus ?? "observed",
-      transactionDate:
-        manual?.transactionDate ?? observation?.statementDate ?? null,
-      postedDate:
-        manual?.postedDate ??
-        (observation?.providerStatus === "posted"
-          ? observation.statementDate
-          : null),
-      merchant: manual?.merchant ?? observation?.merchant ?? null,
-      rawDescription:
-        manual?.rawDescription ?? observation?.rawDescription ?? null,
-      sourceCategory:
-        manual?.sourceCategory ?? observation?.sourceCategory ?? null,
-      notes: manual?.notes ?? null,
-      spendingCategoryId: null,
-      itemizationExpectation: manual?.itemizationExpectation ?? null,
-    };
+    values.kind = kind;
     return values;
   }
 
   const bankEvent = defineReconciler<BankInput>({
     scope: "bankEvent",
     lane: "money",
-    version: 1,
+    version: 2,
     reads: [
       source.evidence(occurrenceEvidence),
       source.evidence(statementEvidence),
@@ -388,6 +414,9 @@ export function createBankEvent({
           "amount",
           "kind",
           "merchant",
+          "rawDescription",
+          "sourceCategory",
+          "status",
           "transactionDate",
           "postedDate",
           "deletedAt",
@@ -541,6 +570,13 @@ export function createBankEvent({
               candidates.map((row) => row.id),
             );
             const own = owned.find((row) => row.scopeKey === key)?.entityId;
+            const acceptedId = occurrence?.acceptedTransactionId;
+            const acceptedTransaction =
+              acceptedId && own === acceptedId
+                ? ((await scoped.rows(financialTransaction, [acceptedId])).get(
+                    acceptedId,
+                  ) ?? null)
+                : null;
             return [
               key,
               {
@@ -550,6 +586,7 @@ export function createBankEvent({
                 manual: manuals.get(`manual:${manualId}`)?.[0] ?? null,
                 accounts,
                 history,
+                accepted: acceptedTransaction,
                 shared:
                   !!own &&
                   (sharing.some(

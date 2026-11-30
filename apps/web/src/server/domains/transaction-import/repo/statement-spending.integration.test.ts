@@ -990,6 +990,38 @@ describe("statement spending review and re-import", () => {
           scopeKey: before.transactions[0]!.id,
         },
       ]);
+    await householdWrite(ctx.db, async (tx) => {
+      await getDb(tx)
+        .update(sourceOccurrence)
+        .set({ acceptedTransactionId: before.transactions[0]!.id })
+        .where(eq(sourceOccurrence.id, occurrence!.id));
+      await emitWrites(tx, {
+        table: sourceOccurrence,
+        ids: [occurrence!.id],
+        columns: ["acceptedTransactionId"],
+      });
+    });
+    const bankScope = { kind: "bankEvent", key: occurrence!.id };
+    await decide(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "release",
+        subject: `bank:${occurrence!.id}`,
+        field: "kind",
+      },
+    ]);
+    const [unchanged] = await reconcileNow(ctx.db, [bankScope]);
+    expect(unchanged?.gaps).toEqual([]);
+    expect(await ledgerRows()).toEqual(before);
+    await decide(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "set",
+        subject: `bank:${occurrence!.id}`,
+        field: "kind",
+        value: "purchase",
+      },
+    ]);
     await recordSourceTransactionRecords(
       ctx.db,
       recordSourceTransactionRecordsInput.parse({
