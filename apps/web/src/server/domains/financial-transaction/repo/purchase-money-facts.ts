@@ -59,8 +59,10 @@ export const purchaseMoneyFacts: NonNullable<DriftPolicy["conserved"]> = async (
       date: string | null;
       cost: string | null;
     }>(sql`
-      SELECT id::text, "purchaseId"::text, date::text, cost::text FROM ${expense}
-      WHERE "purchaseId"::text = ANY(${textArrayParam(ids)}) AND ${notDeleted(expense)}`),
+      SELECT ${expense.id}::text AS id, ${expense.purchaseId}::text AS "purchaseId",
+        ${expense.date}::text AS date, ${expense.cost}::text AS cost
+      FROM ${expense}
+      WHERE ${expense.purchaseId}::text = ANY(${textArrayParam(ids)}) AND ${notDeleted(expense)}`),
     q.execute<{
       expenseId: string;
       role: "beneficiary" | "funder";
@@ -74,11 +76,13 @@ export const purchaseMoneyFacts: NonNullable<DriftPolicy["conserved"]> = async (
         AND ${notDeleted(expense)} AND ${notDeleted(expenseAttribution)}`),
     q.execute<{ purchaseId: string; transactionId: string; amount: string }>(
       sql`
-      SELECT "purchaseId"::text, "transactionId"::text, "amountMinor"::text AS amount
+      SELECT ${financialTransactionAllocation.purchaseId}::text AS "purchaseId",
+        ${financialTransactionAllocation.transactionId}::text AS "transactionId",
+        ${financialTransactionAllocation.amountMinor}::text AS amount
       FROM ${financialTransactionAllocation}
-      WHERE "purchaseId"::text = ANY(${textArrayParam(ids)})
+      WHERE ${financialTransactionAllocation.purchaseId}::text = ANY(${textArrayParam(ids)})
         AND ${notDeleted(financialTransactionAllocation)}
-      ORDER BY "purchaseId", "transactionId", "amountMinor"`,
+      ORDER BY 1, 2, 3`,
     ),
     q.execute<{ id: string; shortcode: string }>(
       sql`SELECT id::text, shortcode FROM "LedgerParty"`,
