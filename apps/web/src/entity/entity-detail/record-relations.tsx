@@ -289,7 +289,7 @@ function AllLink({
   search,
 }: {
   count: number;
-  search: { source: GenericDetailEntity; id: string; view: string };
+  search: { source: RelationSectionPlan["source"]; id: string; view: string };
 }) {
   return (
     <Link

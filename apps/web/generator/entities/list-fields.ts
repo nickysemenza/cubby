@@ -175,6 +175,12 @@ const pascal = (text: string) =>
 const pluralOf = (entity: CompiledEntity) =>
   entity.inspector.plural ?? `${entity.inspector.singular}s`;
 
+/** A plural for filter keys, from the entity key so a relabel keeps its URL contract. */
+const keyPlural = (entity: CompiledEntity) => {
+  const name = pascal(entity.key);
+  return name.endsWith("y") ? `${name.slice(0, -1)}ies` : `${name}s`;
+};
+
 const titleColumn = (entity: CompiledEntity): string | null =>
   entity.fieldModel.storage.find(
     (stored) => stored.key === entity.inspector.titleField,
@@ -788,7 +794,7 @@ const toggleDescriptor = (
   const key =
     owner.subtree ??
     (defaultValue
-      ? `includeSub${pascal(pluralOf(target))}`
+      ? `includeSub${keyPlural(target)}`
       : `${owner.field ?? owner.columnId}IncludeDescendants`);
   const label = `Include sub-${pluralOf(target).toLowerCase()}`;
   return {
