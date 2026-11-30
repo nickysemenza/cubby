@@ -156,19 +156,6 @@ export const Route = createRootRouteWithContext<MyRouterContext>()({
         content:
           "A private household workspace for inventory, purchases, projects, recipes, and meal planning.",
       },
-      {
-        // Browser chrome matches the web canvas (`--brand-canvas` in styles.css)
-        // in each system appearance; an explicit Light or Dark choice keeps
-        // the system's chrome colour.
-        name: "theme-color",
-        media: "(prefers-color-scheme: light)",
-        content: "#ffffff",
-      },
-      {
-        name: "theme-color",
-        media: "(prefers-color-scheme: dark)",
-        content: "#0d1117",
-      },
     ],
     links: [
       {
@@ -364,7 +351,8 @@ function RootDocument({ children }: { children: React.ReactNode }) {
     select: (search) => search.nativeWorkspace,
   });
   return (
-    // The appearance script sets `data-theme` before hydration.
+    // The appearance script sets `data-theme` and the browser chrome tint
+    // before hydration.
     <html
       lang="en"
       data-hosted-workspace={nativeWorkspace}

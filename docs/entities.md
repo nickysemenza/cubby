@@ -2488,9 +2488,11 @@ so a failed page cannot leave partial values or effects.
 
 The last three pass summaries keep processed-record and failed-page counts and duration.
 `finishedAt` records completion even with errors; `cleanAt` advances only for a pass with no
-failures. Interrupted passes resume their committed cursor across work windows. Completed passes, failed ones included, wait for the next
-opening, and only a healthy pass clears failures. A requested new pass clears the previous error first;
-a manual request never resets an active cursor. Queue continuations and the window opening enter the
+failures. Interrupted passes resume their committed cursor across work windows. An opening that
+resumes a started cycle also requests one fresh cycle, so records behind the saved cursor are
+revisited. Further openings coalesce until that cycle starts. A completed pass with no requested
+cycle waits for the next opening. Only a healthy cycle clears failures. A manual request joins an
+active cycle without resetting its cursor. Queue continuations and the window opening enter the
 kernel; an interrupted isolate's duplicate delivery waits out the shared claim.
 Pass errors schedule a retry without blocking purchase dispatch reconciliation. Search
 publication uses a sorted upsert, retires missing documents in the same transaction, and re-marks
@@ -2805,13 +2807,13 @@ once by entity id, kind and key, keeping missing-publication and fresh record-re
 rollups and complete reason membership under negative filters.
 
 Each scored entity's `dataQuality` block declares the rows its evaluator reads beyond its own row;
-waivers, attachments and attached images' integrity are inputs of every scored entity. A change to a
-declared input marks the record's stored quality for recompute; the scheduled pass revisits the full
-declared population, so a rules-version change republishes every record without a migration and catches
-undeclared reads. Old publications stay readable until republished. Tombstoning removes stored
-quality. Reads never repair it. Exception mutation responses evaluate the saved decision live
-without publishing. Compact entity facts, including board cards, use the shared quality value and
-lazy explanation, never a field count.
+waivers, attachments and attached images' integrity are inputs of every scored entity. The scheduled
+pass reads current inputs for the full declared population, covering edits from any writer and
+rules-version changes. An opening after an input edit requests a fresh cycle even when it has to
+resume a cycle that already visited the record. `computedAt` dates the last change to the check
+states or rules version. Old publications stay readable until republished. Tombstoning removes
+stored quality. Reads never repair it. Exception mutation responses evaluate the saved decision
+live. Compact entity facts, including board cards, use the shared quality value and lazy explanation.
 
 Blank text uses the ECMAScript whitespace set owned by `apps/web/src/lib/text-whitespace.ts`; stored
 checks and SQL blank tests compile that set (tabs, nonbreaking spaces, Unicode separators; a

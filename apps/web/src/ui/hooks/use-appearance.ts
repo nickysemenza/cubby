@@ -13,9 +13,17 @@ type ColorScheme = "light" | "dark";
 
 const darkQuery = "(prefers-color-scheme: dark)";
 
-/** Same resolution as `resolveColorScheme`, inlined into <head> so a stored
+/** Browser chrome tint per scheme: the web canvas (`--brand-canvas`). */
+const themeColors = { light: "#ffffff", dark: "#0d1117" } as const;
+
+// The browser chrome tint follows the resolved scheme. Route `head` meta
+// cannot carry it: TanStack keeps one meta per name, so a light/dark media
+// pair renders only one of them.
+const chromeMetaAttribute = "data-appearance-theme-color";
+
+/** Same resolution as `applyAppearance`, inlined into <head> so a stored
  * choice applies before first paint. */
-export const appearanceScript = `(function(){var d=document.documentElement,s="system";try{if(!d.hasAttribute("data-hosted-workspace")){var v=JSON.parse(localStorage.getItem(${JSON.stringify(appearanceKey)}));if(v==="light"||v==="dark")s=v}}catch(e){}d.dataset.theme=s==="system"?(matchMedia(${JSON.stringify(darkQuery)}).matches?"dark":"light"):s})()`;
+export const appearanceScript = `(function(){var d=document.documentElement,s="system";try{if(!d.hasAttribute("data-hosted-workspace")){var v=JSON.parse(localStorage.getItem(${JSON.stringify(appearanceKey)}));if(v==="light"||v==="dark")s=v}}catch(e){}var r=s==="system"?(matchMedia(${JSON.stringify(darkQuery)}).matches?"dark":"light"):s;d.dataset.theme=r;var m=document.createElement("meta");m.name="theme-color";m.setAttribute(${JSON.stringify(chromeMetaAttribute)},"");m.content=${JSON.stringify(themeColors)}[r];document.head.appendChild(m)})()`;
 
 function storedSetting(): AppearanceSetting {
   if (document.documentElement.hasAttribute("data-hosted-workspace")) {
@@ -65,13 +73,26 @@ export function useColorScheme(): ColorScheme {
   );
 }
 
-/** Keeps `data-theme` current after a choice or system change. */
+function applyAppearance() {
+  const scheme = resolveColorScheme();
+  document.documentElement.dataset.theme = scheme;
+  let meta = document.head.querySelector<HTMLMetaElement>(
+    `meta[${chromeMetaAttribute}]`,
+  );
+  if (!meta) {
+    meta = document.createElement("meta");
+    meta.name = "theme-color";
+    meta.setAttribute(chromeMetaAttribute, "");
+    document.head.append(meta);
+  }
+  meta.content = themeColors[scheme];
+}
+
+/** Keeps `data-theme` and the chrome tint current after a choice or system
+ * change. */
 export function useAppearanceSync() {
   useEffect(() => {
-    const apply = () => {
-      document.documentElement.dataset.theme = resolveColorScheme();
-    };
-    apply();
-    return subscribe(apply);
+    applyAppearance();
+    return subscribe(applyAppearance);
   }, []);
 }
