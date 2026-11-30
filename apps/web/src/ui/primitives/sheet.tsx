@@ -6,6 +6,7 @@ import { cn } from "cn";
 import { popoverElevationClassName } from "~/ui/overlays/popover-elevation";
 import { Button } from "~/ui/primitives/button";
 import { XIcon } from "@phosphor-icons/react/dist/csr/X";
+import { CellSurfaceProvider } from "~/ui/data-table/cell-surface";
 
 function Sheet({ ...props }: SheetPrimitive.Root.Props) {
   return <SheetPrimitive.Root data-slot="sheet" {...props} />;
@@ -41,6 +42,7 @@ function SheetContent({
   closeDisabled?: boolean;
 }) {
   return (
+    <CellSurfaceProvider value="inline">
     <SheetPortal>
       <SheetOverlay />
       <SheetPrimitive.Popup
@@ -74,6 +76,7 @@ function SheetContent({
         )}
       </SheetPrimitive.Popup>
     </SheetPortal>
+    </CellSurfaceProvider>
   );
 }
 

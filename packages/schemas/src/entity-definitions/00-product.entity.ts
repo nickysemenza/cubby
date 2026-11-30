@@ -4920,6 +4920,8 @@ Rules:
       },
       images: {
         storage: "gallery",
+        excludedDisplayPurpose: "label",
+        preserveGalleryProjection: true,
         displaySources: [{ relationPath: ["brand"] }],
         ingress: [
           { kind: "self", routeId: "product-self" },

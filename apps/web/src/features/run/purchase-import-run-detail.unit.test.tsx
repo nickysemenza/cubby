@@ -114,7 +114,7 @@ beforeEach(() => {
   restoreDispatch = overrideOperationDispatch(async (operation, input) => {
     operationCalls.push({ operation, input });
     if (operation === "run.work") return { ok: true, data: detailRun };
-    // The transcript and system log are server-composed report slots.
+    // The transcript is a server-composed report slot.
     if (operation === "entityReport.getMany")
       return {
         ok: true,
@@ -496,11 +496,8 @@ it("shows durable progress and diagnostics alongside photo group review", async 
     await screen.findByRole("heading", { name: "Photo review" }),
   ).toBeInTheDocument();
   expect(screen.queryByText("Run progress")).not.toBeInTheDocument();
-  fireEvent.click(
-    screen.getByRole("button", { name: "Timeline and system log" }),
-  );
+  fireEvent.click(screen.getByRole("button", { name: "Durable transcript" }));
   expect(await screen.findByText("group-1")).toBeInTheDocument();
-  expect(screen.getByText("System log")).toBeInTheDocument();
   expect(await screen.findByText("Work at a glance")).toBeInTheDocument();
   expect(screen.getByRole("list", { name: "Run steps" })).toBeInTheDocument();
   expect(screen.getByText("Total run wall time")).toBeInTheDocument();

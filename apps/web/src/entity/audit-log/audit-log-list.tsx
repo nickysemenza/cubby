@@ -1,11 +1,11 @@
-import type { AuditEntityKind } from "@cubby/schemas/audit";
+import type { AuditEntityKind, AuditLogListOut } from "@cubby/schemas/audit";
 import type { AuditChannel } from "@cubby/schemas/context";
 import { getErrorMessage } from "@cubby/shared";
 import { PulseIcon } from "@phosphor-icons/react/dist/csr/Pulse";
 import { WarningCircleIcon } from "@phosphor-icons/react/dist/csr/WarningCircle";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { uniqBy } from "es-toolkit";
-import { Fragment, useMemo } from "react";
+import { Fragment, type ReactNode, useMemo } from "react";
 
 import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
 import { auditLog } from "~/integrations/tanstack-query/generated/domains/auditLog.gen";
@@ -47,7 +47,23 @@ const productionOperations: AuditLogListOperations = {
   list: auditLog.list,
 };
 
+/** A dated row from another source, merged into the timeline by time. */
+export interface ActivityExtraRow {
+  id: string;
+  at: Date;
+  node: ReactNode;
+}
+
+type TimelineItem =
+  | { key: string; at: Date; group: AuditLogListOut["entries"] }
+  | { key: string; at: Date; node: ReactNode };
+
 interface AuditLogListProps {
+  /**
+   * Rows interleaved with the changes. They carry no action or writer, so a
+   * filtered list leaves them out.
+   */
+  extra?: { rows: readonly ActivityExtraRow[]; pending: boolean };
   cubbyChanges?: boolean;
   entityKind?: AuditEntityKind;
   entityId?: string;
@@ -64,6 +80,7 @@ interface AuditLogListProps {
 }
 
 export function AuditLogList({
+  extra,
   cubbyChanges = false,
   entityKind,
   entityId,
@@ -116,17 +133,34 @@ export function AuditLogList({
       ),
     [data],
   );
+  const filtered = isActivityFiltered(filter);
+  const extraRows = filtered ? undefined : extra?.rows;
+  const extraPending = !filtered && (extra?.pending ?? false);
   // The household day prints once as a heading; rows print only their time.
   const days = useMemo(() => {
-    const result: { label: string; groups: (typeof entries)[] }[] = [];
-    for (const group of foldAuditEntries(entries)) {
-      const label = householdLocalDate(new Date(group[0]!.createdAt));
+    const changes = foldAuditEntries(entries).map((group) => ({
+      key: group[0]!.entryKey,
+      at: new Date(group[0]!.createdAt),
+      group,
+    }));
+    // Changes page newest first: a row older than the oldest loaded one waits,
+    // so it never sits above history that has not loaded.
+    const loadedTo = hasNextPage ? changes.at(-1)?.at : undefined;
+    const items: TimelineItem[] = [
+      ...changes,
+      ...(extraRows ?? [])
+        .filter((row) => !loadedTo || row.at >= loadedTo)
+        .map((row) => ({ key: row.id, at: row.at, node: row.node })),
+    ].sort((a, b) => b.at.getTime() - a.at.getTime());
+    const result: { label: string; items: TimelineItem[] }[] = [];
+    for (const item of items) {
+      const label = householdLocalDate(item.at);
       const day = result.at(-1);
-      if (day?.label === label) day.groups.push(group);
-      else result.push({ label, groups: [group] });
+      if (day?.label === label) day.items.push(item);
+      else result.push({ label, items: [item] });
     }
     return result;
-  }, [entries]);
+  }, [entries, extraRows, hasNextPage]);
   useSectionDigest(
     entries.length
       ? `${entries.length}${hasNextPage ? "+" : ""} ${entries.length === 1 ? "change" : "changes"}`
@@ -138,7 +172,9 @@ export function AuditLogList({
       !isLoading &&
       !session.isPending &&
       entries.length === 0 &&
-      !isActivityFiltered(filter),
+      !extraPending &&
+      !extraRows?.length &&
+      !filtered,
   );
 
   // Pre-hydration renders the empty state on both sides; isPending only
@@ -178,7 +214,13 @@ export function AuditLogList({
     );
   }
 
-  if (entries.length === 0 && !isActivityFiltered(filter)) {
+  if (days.length === 0 && !filtered) {
+    if (extraPending)
+      return (
+        <Row align="center" justify="center" className="py-6">
+          <Spinner size="md" className="text-muted-foreground" />
+        </Row>
+      );
     return (
       <EmptyState
         size="page"
@@ -214,16 +256,23 @@ export function AuditLogList({
       {days.map((day) => (
         <Fragment key={day.label}>
           <RecordHeading label={<DateDisplay start={day.label} />} />
-          {day.groups.map((group) => (
-            <Fragment key={group[0]?.entryKey}>
-              <AuditRecordRow group={group} showEntityLink={showEntityLink} />
-              {cubbyChanges
-                ? group.map((entry) => (
-                    <CubbyFieldActions key={entry.entryKey} entry={entry} />
-                  ))
-                : null}
-            </Fragment>
-          ))}
+          {day.items.map((item) =>
+            "group" in item ? (
+              <Fragment key={item.key}>
+                <AuditRecordRow
+                  group={item.group}
+                  showEntityLink={showEntityLink}
+                />
+                {cubbyChanges
+                  ? item.group.map((entry) => (
+                      <CubbyFieldActions key={entry.entryKey} entry={entry} />
+                    ))
+                  : null}
+              </Fragment>
+            ) : (
+              <Fragment key={item.key}>{item.node}</Fragment>
+            ),
+          )}
         </Fragment>
       ))}
     </RecordList>
@@ -236,7 +285,7 @@ export function AuditLogList({
         onChange={setFilter}
         writers={channel === undefined}
       />
-      {days.length === 0 && isActivityFiltered(filter) ? (
+      {days.length === 0 && filtered ? (
         <p className="text-xs/5 text-muted-foreground">No changes match.</p>
       ) : (
         list

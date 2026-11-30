@@ -28,9 +28,22 @@ type SearchDocumentContext = {
   };
 };
 
+export type SearchHitRef = { entityKind: SearchableEntity; entityId: string };
+export type SearchFactLoader = (
+  db: Database,
+  refs: readonly SearchHitRef[],
+) => Promise<ReadonlyMap<string, readonly string[]>>;
+
 export type SearchReadPort = {
   document: (context: SearchDocumentContext) => SQL;
   prefix?: (context: SearchDocumentContext) => SQL;
+  facts?: SearchFactLoader;
+  placeIntent?: true;
+  productGrouping?: {
+    role: "anchor" | "activity";
+    productId: (candidateId: SQL) => SQL;
+  };
+  normalizeKeywords?: (keywords: readonly string[]) => string[];
   embedding: (
     db: Database | DrizzleTransaction,
     options?: EmbeddingLoadOptions,

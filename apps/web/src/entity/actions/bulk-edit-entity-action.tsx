@@ -553,6 +553,7 @@ export function BulkEditDialogBody({
         onOpenChange={onOpenChange}
         items={[...items]}
         action="Bulk edit"
+        outcome="change"
         actionLabel="Update"
         pendingLabel="Updating..."
         itemNoun={entityLabel(entity)}

@@ -368,7 +368,9 @@ struct EntityListView: View {
     /// The rows the visible list presents: search results while searching, else the base rows.
     private var visibleListRows: [EntityRow] {
         guard let model else { return [] }
-        return model.isSearching ? (model.searchModel?.rows ?? []) : model.rows
+        if model.isSearching { return model.searchModel?.rows ?? [] }
+        let hidden = model.collapsedRowIDs
+        return hidden.isEmpty ? model.rows : model.rows.filter { !hidden.contains($0.id) }
     }
 
     private var selectedRows: [EntityRow] {
@@ -651,14 +653,15 @@ struct EntityListView: View {
         }
     }
 
-    /// A section header's "Filter to this" and "Hide", each nil when the choice's filter cannot
-    /// express it for that section.
+    /// A section header's disclosure, and "Filter to this" and "Hide", each nil when the
+    /// choice's filter cannot express it for that section.
     private func sectionActions(
         _ model: GenericEntityListModel
     ) -> (EntityListSection) -> EntityListSectionHeader.Actions {
         { section in
-            guard let choice = model.groupChoice else { return .init() }
-            var actions = EntityListSectionHeader.Actions()
+            var actions = EntityListSectionHeader.Actions(
+                toggle: { toggle(section, model) }, collapsed: model.isCollapsed(section))
+            guard let choice = model.groupChoice else { return actions }
             if model.groupDimensions.count == 1
                 && descriptor.filtering(model.filters, to: section, of: choice) != nil
             {
@@ -670,6 +673,16 @@ struct EntityListView: View {
                 actions.hide = { Task { await model.hide(section) } }
             }
             return actions
+        }
+    }
+
+    /// Collapsing drops the rows it hides from the selection, so no bulk action reaches a record
+    /// that is out of sight.
+    private func toggle(_ section: EntityListSection, _ model: GenericEntityListModel) {
+        model.toggle(section: section)
+        let hidden = model.collapsedRowIDs
+        if !selection.selectedIDs.isDisjoint(with: hidden) {
+            selection.selectedIDs.subtract(hidden)
         }
     }
 
@@ -1352,8 +1365,11 @@ struct EntityListView: View {
                         ForEach(sections) { section in
                             Section {
                                 ForEach(
-                                    tableRows(
-                                        model, roots: section.rows, batches: model.rootBatches(in: section))
+                                    model.isCollapsed(section)
+                                        ? []
+                                        : tableRows(
+                                            model, roots: section.rows,
+                                            batches: model.rootBatches(in: section))
                                 ) { TableRow($0) }
                             } header: {
                                 EntityListSectionHeader(
@@ -1425,9 +1441,11 @@ struct EntityListView: View {
                         if let sections {
                             ForEach(sections) { section in
                                 Section {
-                                    regularTableRows(
-                                        model, roots: section.rows, batches: model.rootBatches(in: section),
-                                        fields: fields)
+                                    if !model.isCollapsed(section) {
+                                        regularTableRows(
+                                            model, roots: section.rows,
+                                            batches: model.rootBatches(in: section), fields: fields)
+                                    }
                                 } header: {
                                     EntityListSectionHeader(
                                         section: section, entity: key, actions: actions(section),
@@ -1727,7 +1745,9 @@ struct EntityListView: View {
             let actions = sectionActions(model)
             ForEach(sections) { section in
                 Section {
-                    sectionRows(model, roots: section.rows, batches: model.rootBatches(in: section))
+                    if !model.isCollapsed(section) {
+                        sectionRows(model, roots: section.rows, batches: model.rootBatches(in: section))
+                    }
                 } header: {
                     EntityListSectionHeader(
                         section: section, entity: key, actions: actions(section),

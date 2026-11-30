@@ -118,6 +118,7 @@ export function MoveInventoryDialog({
       onOpenChange={handleOpenChange}
       items={items}
       action="Move"
+      outcome="change"
       pendingLabel="Moving..."
       description={`Select a destination location for the selected inventory ${pluralize("item", items.length)}.`}
       renderItem={(item) =>

@@ -329,6 +329,22 @@ export const LIST_PHASE_LABELS = {
  * `ListPhase`, from the state field's declared option phases and `stalled`.
  */
 export const PHASE_GROUPING_KEY = "phase";
+/**
+ * Every `resolution.inherit` field compiles one filter over whether the
+ * row's own value decides (`set`) or its sources do (`inherited`).
+ */
+export const INHERITANCE_SOURCE_LABELS = {
+  inherited: "Inherited",
+  set: "Set here",
+} as const;
+export const INHERITANCE_SOURCES = [
+  "inherited",
+  "set",
+] as const satisfies readonly (keyof typeof INHERITANCE_SOURCE_LABELS)[];
+export const inheritanceSource = z.enum(INHERITANCE_SOURCES);
+/** The filter key an inherited field compiles: `assigneeId` → `assigneeSource`. */
+export const inheritanceSourceKey = (field: string): string =>
+  `${field.replace(/Id$/, "")}Source`;
 export const optionPhase = (option: {
   readonly phase?: EntityPhase;
   readonly closed?: true;
@@ -2598,6 +2614,10 @@ const buildMetadataSchemas = () => {
   const imagePolicyMetadataSchema = z
     .strictObject({
       storage: imageStorageMetadataSchema,
+      /** Attachment purpose omitted from the ranked display chain. */
+      excludedDisplayPurpose: orNull(z.literal("label")),
+      /** The domain-shaped gallery keeps its own attachment fields. */
+      preserveGalleryProjection: z.boolean().default(false),
       /**
        * Related records whose images stand in when this entity's own storage
        * holds none. Only an entity with image storage declares these; it has
@@ -2638,10 +2658,14 @@ const buildMetadataSchemas = () => {
         storage,
         displaySources,
         displaySourceOverrides,
+        excludedDisplayPurpose,
+        preserveGalleryProjection,
         ingress,
         routing,
       }) => ({
         storage,
+        excludedDisplayPurpose,
+        preserveGalleryProjection,
         displaySources: (displaySourceOverrides ?? displaySources ?? []).map(
           (source, index) => ({
             ...source,

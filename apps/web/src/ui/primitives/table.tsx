@@ -3,6 +3,8 @@ import * as React from "react";
 
 import { cn } from "cn";
 
+import { CellSurfaceProvider } from "~/ui/data-table/cell-surface";
+
 type TableProps = React.ComponentProps<"table"> & {
   containerClassName?: string;
 };
@@ -95,7 +97,11 @@ function TableHead({ className, ...props }: React.ComponentProps<"th">) {
   );
 }
 
-function TableCell({ className, ...props }: React.ComponentProps<"td">) {
+function TableCell({
+  className,
+  children,
+  ...props
+}: React.ComponentProps<"td">) {
   return (
     <td
       data-slot="table-cell"
@@ -104,7 +110,9 @@ function TableCell({ className, ...props }: React.ComponentProps<"td">) {
         className,
       )}
       {...props}
-    />
+    >
+      <CellSurfaceProvider value="table">{children}</CellSurfaceProvider>
+    </td>
   );
 }
 

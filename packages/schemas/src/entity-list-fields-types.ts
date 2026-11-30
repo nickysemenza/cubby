@@ -7,6 +7,7 @@ export type GeneratedDerivedValueKey<E extends Entity> = {
     | { shape: "value"; rollup: object }
     | { shape: "value"; fromResult: object }
     | { shape: "value"; phase: object }
+    | { shape: "value"; inheritance: object }
     ? never
     : DerivedOf<E>[K] extends { shape: "value" }
       ? K

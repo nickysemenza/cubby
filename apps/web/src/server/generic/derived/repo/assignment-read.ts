@@ -8,10 +8,9 @@ import { getTableColumns, sql, type AnyColumn } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
-import { minorToDollarsSql } from "~/server/db/computed/money";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { uuidArrayParam } from "~/server/db/helpers/query";
-import { amountJsonSql } from "~/server/db/helpers/transform";
+import { storedScalarSql } from "~/server/db/helpers/transform";
 import {
   repositoryQueries,
   type RepositoryQueryInput,
@@ -57,27 +56,12 @@ export async function loadCurrentAssignmentFacts(
     .filter((key) => requested === undefined || requested.includes(key))
     .flatMap((key) => {
       const storage = model.storage.find((field) => field.key === key);
-      if (storage?.specialized === "amount-columns") {
-        const value = storedColumns[`${key}Value`];
-        const unit = storedColumns[`${key}Unit`];
-        if (!value || !unit)
-          throw new Error(
-            `Current ${entity}.${key} requires its declared amount columns`,
-          );
-        return [{ key, value: amountJsonSql(value, unit) }];
-      }
-      const column = storedColumns[key];
-      return column
-        ? [
-            {
-              key,
-              value:
-                storage?.specialized === "minor-unit-money"
-                  ? minorToDollarsSql(column, "numeric")
-                  : sql`${column}`,
-            },
-          ]
-        : [];
+      const value = storedScalarSql(storedColumns, key, storage?.specialized);
+      if (!value && storage?.specialized === "amount-columns")
+        throw new Error(
+          `Current ${entity}.${key} requires its declared amount columns`,
+        );
+      return value ? [{ key, value }] : [];
     });
   if (!ids.length) return new Map();
   const columns = slots.flatMap(({ key, value }) => [sql`${key}::text`, value]);

@@ -4,6 +4,7 @@ import { sql, and, inArray } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { alias } from "drizzle-orm/pg-core";
 
+import { wasm, wasmFormat } from "~/lib/wasm";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
 import { categorySummarySql } from "~/server/db/computed/product-category-sql";
@@ -15,6 +16,7 @@ import {
   product as searchTableproduct,
 } from "~/server/db/schema";
 import { product } from "~/server/db/schema";
+import { loadProductPlacementFacts } from "~/server/domains/product/repo/quantity-ledger";
 import { withOptionalLimit } from "~/server/generic/embedding/repo/embedding-load-options";
 import { buildProductEmbeddingText } from "~/server/generic/embedding/repo/semantic/text";
 import type {
@@ -22,6 +24,7 @@ import type {
   SearchableEntityText,
   SearchReadPort,
 } from "~/server/generic/search/repo/search-read-port";
+import { liveAliasSql } from "~/server/lib/live-row";
 
 async function loadEmbeddingText(
   db: Database | DrizzleTransaction,
@@ -77,7 +80,38 @@ async function loadEmbeddingText(
     embeddingText: buildProductEmbeddingText(row),
   }));
 }
+export const productCodeKeywords = (keywords: readonly string[]): string[] => [
+  ...new Set(
+    keywords.flatMap((keyword) => wasm.product_code_search_terms(keyword)),
+  ),
+];
+
 export const productSearch = {
+  productGrouping: {
+    role: "anchor",
+    productId: (candidateId) => sql`(
+            SELECT p.id FROM "Product" p
+            WHERE p.id = ${candidateId} AND ${liveAliasSql("p")}
+    )`,
+  },
+  facts: async (db, refs) => {
+    const stock = await loadProductPlacementFacts(
+      db,
+      refs.map(({ entityId }) => parseEntityId("product", entityId)),
+    );
+    return new Map(
+      Array.from(stock, ([id, placement]) => [
+        id,
+        [
+          placement.primaryPlacement.path,
+          ...(placement.onHandUnits === null
+            ? []
+            : [`${wasmFormat.format_number(placement.onHandUnits)} on hand`]),
+        ],
+      ]),
+    );
+  },
+  normalizeKeywords: productCodeKeywords,
   document: ({ types, requested, bounded }) => sql`
       SELECT ${entitySchema.enum.product}::text AS "entityKind", p."id"::text AS "entityId", p."shortcode",
         p."name" AS title, ${productBrandNameSql(sql`p."brandId"`)} AS subtitle, ${categorySummarySql(sql`p."categoryId"`)}->>${"name"} AS "typeHint",

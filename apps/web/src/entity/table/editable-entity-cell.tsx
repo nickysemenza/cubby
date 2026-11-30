@@ -24,9 +24,12 @@ import { CellEditorOverlay } from "../../ui/data-table/cell-editor-overlay";
 import {
   CellFrame,
   CELL_RAIL_BUTTON_CLASS,
-  CELL_EDIT_GROUP_CLASS,
-  CELL_EDIT_PENCIL_CLASS,
 } from "../../ui/data-table/cell-frame";
+import {
+  cellEditGroup,
+  cellEditPencil,
+  useCellSurface,
+} from "../../ui/data-table/cell-surface";
 import { useRowActive } from "../../ui/data-table/row-activity";
 import type { SearchProviderProps } from "../picker/with-search-hook";
 import { useCellEditState, useEditorCommit } from "./editable-cell";
@@ -87,6 +90,7 @@ export function EditableEntityCell<TId extends string>({
   const edit = useCellEditState(clipboard);
   const rowActive = useRowActive();
   const dense = useDenseCell();
+  const surface = useCellSurface();
 
   const editor = edit.isEditing && (
     <CellEditorOverlay
@@ -120,7 +124,7 @@ export function EditableEntityCell<TId extends string>({
               clipboard={edit.clipboard}
               hidePencilIcon
               aria-label={`Edit ${entityLabel(label).toLowerCase()}`}
-              className={cn(CELL_RAIL_BUTTON_CLASS, "p-0")}
+              className={cn(CELL_RAIL_BUTTON_CLASS, "justify-center p-0")}
             >
               <PencilIcon className="size-3 text-muted-foreground" />
             </CellEditTrigger>
@@ -135,7 +139,7 @@ export function EditableEntityCell<TId extends string>({
 
   if (trigger === "pencil") {
     return (
-      <span className={CELL_EDIT_GROUP_CLASS}>
+      <span className={cellEditGroup({ surface })}>
         <span className="min-w-0 truncate">{renderValue(displayValue)}</span>
         <CellEditTrigger
           ref={edit.triggerRef}
@@ -143,7 +147,7 @@ export function EditableEntityCell<TId extends string>({
           clipboard={edit.clipboard}
           hidePencilIcon
           aria-label={`Edit ${entityLabel(label).toLowerCase()}`}
-          className={CELL_EDIT_PENCIL_CLASS}
+          className={cellEditPencil({ surface })}
         >
           {/* Idle rows keep the trigger (editor anchor, clipboard) but not its glyph. */}
           {rowActive && <PencilIcon className="size-3 text-muted-foreground" />}

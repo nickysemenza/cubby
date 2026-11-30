@@ -70,12 +70,14 @@ import {
   productUnitMappings,
   task,
 } from "~/server/db/schema";
+import { validateLiveInheritedPolicies } from "~/server/domains/expense/repo/inheritance-validation";
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import {
   getCategoryFeature,
   resolveProductCategory,
 } from "~/server/domains/product-category/repo/product-category";
 import { markProductConversionCoverageInputStale } from "~/server/domains/product/repo/conversion-coverage";
+import { lockProductIdentifierParents } from "~/server/domains/product/repo/identifier-locks";
 import { repointProductMatchCandidatesTx } from "~/server/domains/product/repo/match/product-match-candidate";
 import { historicalConflictInputsChanged } from "~/server/domains/product/repo/product-variant-evidence";
 import { unitMappingSides } from "~/server/domains/product/repo/unit-mappings";
@@ -89,14 +91,12 @@ import {
   type AuditEntryInput,
   logAuditEntries,
 } from "~/server/generic/audit-log/repo/audit-log";
-import { lockExternalIdentifierParents } from "~/server/generic/entity-links/repo/entity-external-ids";
 import {
   assertLiveLinkEndpoints,
   linkQuantity,
   liveLinks,
   repointLinkEnd,
 } from "~/server/generic/entity-links/repo/entity-links";
-import { validateLiveInheritedPolicies } from "~/server/generic/inheritance/repo/inheritance-validation";
 import {
   foldAssociation,
   planSlotCollisions,
@@ -1318,7 +1318,7 @@ export const mergeProducts = async (
       [keepId, ...loserIds],
       "Product",
     );
-    await lockExternalIdentifierParents(
+    await lockProductIdentifierParents(
       tx,
       [keepId, ...loserIds].map((entityId) => ({
         entityId,

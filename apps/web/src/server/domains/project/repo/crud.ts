@@ -27,6 +27,7 @@ import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { expense, project, task } from "~/server/db/schema";
 import { effectiveExpenseProjectSql } from "~/server/domains/expense/repo/expense-inheritance";
+import { validateLiveEffectiveTrades } from "~/server/domains/expense/repo/inheritance-validation";
 import { resolveMemberAssignee } from "~/server/domains/ledger-party/repo/ledger-party-reference";
 import {
   projectExternalUrlColumns,
@@ -48,7 +49,6 @@ import {
   logAuditEntry,
 } from "~/server/generic/audit-log/repo/audit-log";
 import { replaceDependencyEdges } from "~/server/generic/entity-links/repo/dependency-edges";
-import { validateLiveEffectiveTrades } from "~/server/generic/inheritance/repo/inheritance-validation";
 /**
  * Project CRUD operations.
  *

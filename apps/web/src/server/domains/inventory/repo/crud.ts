@@ -15,7 +15,7 @@ import {
   rawInventoryDetail,
   rawInventoryList,
 } from "@cubby/schemas/inventory-raw-read";
-import { and, eq, inArray, not, sql } from "drizzle-orm";
+import { and, eq, inArray, not, or, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 
 import { inventoryRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.inventory.gen";
@@ -156,6 +156,9 @@ type InventoryReadRow = typeof inventoryEntry.$inferSelect & {
   readonly [key: string]: unknown;
 };
 
+// Resolve the filter's canonical identity to the UUID used by record projections.
+const ownerGroupKey = sql`(SELECT ${ledgerParty.id} FROM ${ledgerParty} WHERE ${ledgerParty.shortcode} = ${inventoryOwnerFilterSql()})`;
+
 /**
  * The Inventory read, stated once: list pages, selected projections, totals
  * and the single-record read all select through it. {@link liveProductAndLocation}
@@ -170,12 +173,17 @@ export const inventoryScaffold = listScaffold<
   readSchema: inventoryRepositoryReadSchema,
   population: liveProductAndLocation,
   derived: {
-    // Resolve the filter's canonical identity to the UUID used by record projections.
-    ownerLedgerPartyId: sql`(SELECT ${ledgerParty.id} FROM ${ledgerParty} WHERE ${ledgerParty.shortcode} = ${inventoryOwnerFilterSql()})`,
+    ownerLedgerPartyId: ownerGroupKey,
+    // No value matches the grouping's no-value section exactly.
     effectiveOwner: (value) =>
-      value.values.length === 0
-        ? sql`false`
-        : sql`${inventoryOwnerFilterSql()} = ANY(${textArrayParam(value.values)})`,
+      or(
+        value.values.length === 0
+          ? undefined
+          : sql`${inventoryOwnerFilterSql()} = ANY(${textArrayParam(value.values)})`,
+        value.presence === undefined
+          ? undefined
+          : sql`${ownerGroupKey} IS ${sql.raw(value.presence === "has" ? "NOT NULL" : "NULL")}`,
+      ) ?? sql`false`,
     locationRole: gapCondition(
       "inventory",
       "inventory_unknown_location",
@@ -195,6 +203,11 @@ export const inventoryScaffold = listScaffold<
   read: {
     title: sql<string>`(SELECT p."name" || CASE WHEN l."name" IS NOT NULL THEN ' · ' || l."name" ELSE '' END FROM "Product" p INNER JOIN "Location" l ON l."id" = "InventoryEntry"."locationId" WHERE p."id" = "InventoryEntry"."productId")`,
     search: inventorySearch,
+    graphMetadata: (column) => ({
+      quantity: sql`${column(inventoryEntry.amountValue.name)}::text`,
+      unit: column(inventoryEntry.amountUnit.name),
+      placement: sql`${column(inventoryEntry.placement.name)}::text`,
+    }),
     columns: {
       productName: sql<string>`(SELECT p."name" FROM "Product" p WHERE p."id" = ${inventoryEntry.productId})`,
       locationName: sql<string>`(SELECT l."name" FROM "Location" l WHERE l."id" = ${inventoryEntry.locationId})`,

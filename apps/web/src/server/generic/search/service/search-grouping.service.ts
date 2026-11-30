@@ -16,6 +16,7 @@ import { z } from "zod";
 import type { Database } from "~/server/db";
 import { inventoryScaffold } from "~/server/domains/inventory/repo/crud";
 import { resolveEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
+import { kernelScaffold } from "~/server/entity-kernel/scaffolds";
 import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
 import {
   executeSearchDocumentSql,
@@ -32,7 +33,10 @@ import {
 import { liveAliasSql } from "~/server/lib/live-row";
 
 const MAX_GROUP_CANDIDATES = 200;
-const ACTIVITY_TYPES = new Set(["expense", "purchase", "task"]);
+const grouping = (entity: InternalSearchCandidate["entityKind"]) =>
+  kernelScaffold(entity)?.search?.productGrouping;
+const isPlace = (candidate: InternalSearchCandidate) =>
+  kernelScaffold(candidate.entityKind)?.search?.placeIntent === true;
 
 const candidateRelationSchema = z.object({
   entityKind: searchableEntitySchema,
@@ -79,49 +83,26 @@ async function loadCandidateRelations(
     { entityKind: "text", entityId: "uuid", ordinal: "int" },
     "refs",
   );
+  const arms = [
+    ...new Set(candidates.map((candidate) => candidate.entityKind)),
+  ].flatMap((entity) => {
+    const rule = grouping(entity);
+    return rule
+      ? [
+          sql`WHEN ${searchEntitySql(entity)} THEN ${rule.productId(sql`refs."entityId"`)}`,
+        ]
+      : [];
+  });
+  const productId = arms.length
+    ? sql`CASE refs."entityKind" ${sql.join(arms, sql` `)} ELSE NULL END`
+    : sql`NULL`;
   return executeSearchDocumentSql(
     db,
     candidateRelationSchema,
     sql`
       WITH refs AS (SELECT * FROM ${refs.from})
       SELECT refs."entityKind", refs."entityId"::text AS "entityId", refs.ordinal,
-        CASE refs."entityKind"
-          WHEN ${searchEntitySql("product")} THEN (
-            SELECT p.id FROM "Product" p
-            WHERE p.id = refs."entityId" AND ${liveAliasSql("p")}
-          )
-          WHEN ${searchEntitySql("inventory")} THEN (
-            SELECT ie."productId"
-            FROM "InventoryEntry" ie
-            JOIN "Product" p ON p.id = ie."productId" AND ${liveAliasSql("p")}
-            WHERE ie.id = refs."entityId" AND ${liveAliasSql("ie")}
-          )
-          WHEN ${searchEntitySql("expense")} THEN (
-            SELECT e."productId"
-            FROM "Expense" e
-            JOIN "Product" p ON p.id = e."productId" AND ${liveAliasSql("p")}
-            WHERE e.id = refs."entityId" AND ${liveAliasSql("e")}
-          )
-          WHEN ${searchEntitySql("task")} THEN (
-            SELECT t."subjectProductId"
-            FROM "Task" t
-            JOIN "Product" p ON p.id = t."subjectProductId" AND ${liveAliasSql("p")}
-            WHERE t.id = refs."entityId" AND ${liveAliasSql("t")}
-          )
-          WHEN ${searchEntitySql("purchase")} THEN (
-            SELECT CASE
-              WHEN count(pp.id) = 1 AND count(p.id) = 1
-                THEN (array_agg(pp."toEntityId"))[1]
-            END
-            FROM "Purchase" purchase
-            LEFT JOIN "EntityLink" pp
-              ON pp."fromEntityId" = purchase.id AND ${liveAliasSql("pp")} AND pp."kind" = 'purchaseProduct'
-            LEFT JOIN "Product" p
-              ON p.id = pp."toEntityId" AND ${liveAliasSql("p")}
-            WHERE purchase.id = refs."entityId" AND ${liveAliasSql("purchase")}
-          )
-          ELSE NULL
-        END::text AS "productId"
+        (${productId})::text AS "productId"
       FROM refs
       ORDER BY refs.ordinal
     `,
@@ -307,7 +288,7 @@ interface MutableEntityGroup {
 type MutableGroup = MutableProductGroup | MutableEntityGroup;
 
 const isProductCandidate = (candidate: InternalSearchCandidate) =>
-  candidate.entityKind === "product" || candidate.entityKind === "inventory";
+  grouping(candidate.entityKind)?.role === "anchor";
 
 function mergeProductCandidate(
   group: MutableProductGroup,
@@ -372,7 +353,7 @@ function collectMutableGroups(
     if (
       groupingEnabled &&
       productGroup &&
-      ACTIVITY_TYPES.has(candidate.entityKind)
+      grouping(candidate.entityKind)?.role === "activity"
     ) {
       mergeActivityCandidate(productGroup, candidate, ordinal);
       continue;
@@ -383,7 +364,7 @@ function collectMutableGroups(
       candidate,
       ordinal,
       linkedProductId:
-        ACTIVITY_TYPES.has(candidate.entityKind) && productId
+        grouping(candidate.entityKind)?.role === "activity" && productId
           ? productId
           : null,
     });
@@ -395,15 +376,10 @@ const mutableGroupHit = (group: MutableGroup) =>
   group.kind === "product" ? group.bestCandidate : group.candidate;
 
 function groupPriority(group: MutableGroup, placeIntent: boolean) {
-  if (
-    placeIntent &&
-    group.kind === "entity" &&
-    group.candidate.entityKind === "location"
-  )
+  if (placeIntent && group.kind === "entity" && isPlace(group.candidate))
     return 0;
   if (group.kind === "product") return placeIntent ? 1 : 0;
-  if (group.kind === "entity" && group.candidate.entityKind === "location")
-    return 1;
+  if (group.kind === "entity" && isPlace(group.candidate)) return 1;
   return 2;
 }
 
@@ -413,7 +389,7 @@ function sortMutableGroups(
 ) {
   const placeIntent = candidates.some(
     (candidate) =>
-      candidate.entityKind === "location" &&
+      isPlace(candidate) &&
       (candidate.matchKind === "exact" || candidate.matchKind === "prefix") &&
       (candidate.matchField === "title" || candidate.matchField === "alias"),
   );

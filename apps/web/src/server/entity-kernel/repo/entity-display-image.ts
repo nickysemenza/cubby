@@ -14,6 +14,7 @@ import {
   allEntities,
   entityManifest,
   imageDisplayBindings,
+  imageDisplayPolicy,
   localRelationshipByKey,
   shortcodeEntities,
 } from "@cubby/schemas/entity-manifest";
@@ -45,7 +46,6 @@ import { z } from "zod";
 
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { sourceTransactionSettlementsForRecords } from "~/server/db/computed/source-transaction-settlement-sql";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -65,7 +65,7 @@ import {
 } from "~/server/domains/image-processing/repo/processor-policy";
 import { displayableImageSql } from "~/server/domains/image/repo/image-displayability";
 import { hydrateImageReadProjection } from "~/server/domains/image/repo/image-read-projection";
-import { suggestedMerchantVendorCandidatesSql } from "~/server/domains/vendor/repo/merchant-vendor-inference";
+import { sourceTransactionDisplayImages } from "~/server/domains/transaction-import/repo/display-image-source";
 import {
   compileTraversal,
   renderJoins,
@@ -77,10 +77,6 @@ import { resolveLiveShortcodes } from "~/server/generic/shortcode/repo/shortcode
 import { withRecordEmoji } from "./entity-emoji";
 
 const imageEntity = sqlEnumConstant(entitySchema, entitySchema.enum.image);
-const labelPurpose = sqlEnumConstant(
-  productImagePurpose,
-  productImagePurpose.enum.label,
-);
 const principalLine = sqlEnumConstant(
   expenseLineKindSchema,
   expenseLineKindSchema.enum.principal,
@@ -301,11 +297,12 @@ const rootLiveCondition = (entity: Entity, alias: string): SQL =>
 const aliasColumn = (alias: string, column: string): SQL =>
   sql.raw(`${alias}."${column}"`);
 
-/** Nutrition/package labels are evidence on a Product, never its cover. */
-const displayAttachmentCondition = (target: Entity, alias: string): SQL =>
-  target === "product"
-    ? sql`${aliasColumn(alias, "purpose")} <> ${labelPurpose}`
-    : sql`TRUE`;
+const displayAttachmentCondition = (target: Entity, alias: string): SQL => {
+  const purpose = imageDisplayPolicy[target].excludedDisplayPurpose;
+  return purpose === null
+    ? sql`TRUE`
+    : sql`${aliasColumn(alias, "purpose")} <> ${sqlEnumConstant(productImagePurpose, purpose)}`;
+};
 
 /** Binds a branch's root rows `s` to the requested `refs` row. */
 type BranchRoot = (entity: Entity) => SQL;
@@ -476,20 +473,6 @@ const displaySourceBranch = (
 
 let compiledDisplayBranches: readonly DisplayBranch[] | undefined;
 
-/**
- * A Source record borrows image candidates and their dependencies through
- * every transaction its accepted evidence settles. Keep the settled set a root
- * predicate: joining it around the transaction branch exceeds
- * join_collapse_limit, and the planner then hashes every product image instead
- * of following indexes from the page's few settled transactions.
- */
-const acceptedTransactionRoot: BranchRoot =
-  () => sql`refs."entityKind" = ${entitySchema.enum.sourceTransactionRecord}
-          AND s.id = ANY(ARRAY(
-            SELECT accepted."transaction" FROM source_display_settlements accepted
-            WHERE accepted."record" = refs."entityId"
-          ))`;
-
 /** Compile SQL after the module graph initializes: traversal and list filters
  * can import each other while repository declarations are being constructed. */
 function displayBranches(): readonly DisplayBranch[] {
@@ -523,40 +506,28 @@ const declaredBranches = (
 ];
 
 function compileDisplayBranches(): readonly DisplayBranch[] {
-  // Accepted evidence wins; a uniquely supported merchant logo is a later visual fallback.
   return [
     ...declaredBranches(() => true, requestedRoot),
-    ...declaredBranches(
-      (entity) => entity === "financialTransaction",
-      acceptedTransactionRoot,
-    ).map((transactionBranch): DisplayBranch => ({
-      ...transactionBranch,
-      entity: "sourceTransactionRecord",
-      sharedProject: undefined,
-    })),
-    {
-      entity: "sourceTransactionRecord",
-      expenseProjectRefs: null,
-      inheritedRelations: [],
-      branch: sql`
-      SELECT candidate.key, candidate.shortcode,
-             ${DISPLAY_SOURCES.length + 1}::integer AS priority,
-             ${displayGroupColumns([])}, candidate."sortOrder", candidate."createdAt", candidate."imageId"
-      FROM "SourceTransactionRecord" record
-      JOIN source_merchant_vendors merchant
-        ON merchant."merchantKey" = btrim(regexp_replace(lower(record.merchant), '\\s+', ' ', 'g'))
-      JOIN "Vendor" seller ON seller.shortcode = merchant."vendorShortcode" AND ${notDeleted("seller")}
-      JOIN LATERAL (
-        SELECT ${entitySchema.enum.vendor}::text AS "entityKind", seller.id AS "entityId"
-      ) vendor_ref ON true
-      JOIN LATERAL (
-        SELECT candidate.*
-        FROM (SELECT vendor_ref.*) refs
-        JOIN LATERAL (${directStorageBranch("vendor")}) candidate ON true
-      ) candidate ON true
-      WHERE refs."entityKind" = ${entitySchema.enum.sourceTransactionRecord}
-        AND record.id = refs."entityId" AND ${notDeleted("record")}`,
-    },
+    ...supplementalSources.flatMap((source) => [
+      ...declaredBranches(
+        (entity) => entity === source.borrowFrom,
+        source.borrowRoot,
+      ).map((branch): DisplayBranch => ({
+        ...branch,
+        entity: source.entity,
+        sharedProject: undefined,
+      })),
+      {
+        entity: source.entity,
+        expenseProjectRefs: null,
+        inheritedRelations: [],
+        branch: source.fallback(
+          DISPLAY_SOURCES.length + 1,
+          displayGroupColumns([]),
+          directStorageBranch,
+        ),
+      },
+    ]),
   ];
 }
 
@@ -598,30 +569,15 @@ const sharedProjectMediaSql = (selected: readonly DisplayBranch[]) => {
   };
 };
 
-/** Reuse one page-scoped transaction reach across every source image branch. */
-const sourceDisplaySettlementsSql = (enabled: boolean): SQL =>
-  enabled
-    ? sql`, source_display_settlements AS MATERIALIZED (
-        ${sourceTransactionSettlementsForRecords(sql`
-          SELECT refs."entityId" FROM refs
-          WHERE refs."entityKind"=${entitySchema.enum.sourceTransactionRecord}
-        `)}
-      )`
-    : sql``;
+const supplementalSources = [sourceTransactionDisplayImages];
 
-/** One history scan for all source-record merchants requested by this image batch. */
-const sourceMerchantImagesSql = (enabled: boolean): SQL => {
-  if (!enabled) return sql``;
-  const merchantKeys = sql`
-    SELECT btrim(regexp_replace(lower(record.merchant), '\\s+', ' ', 'g'))
-    FROM "SourceTransactionRecord" record
-    JOIN refs ON refs."entityId" = record.id
-      AND refs."entityKind" = ${entitySchema.enum.sourceTransactionRecord}
-    WHERE ${notDeleted("record")} AND record.merchant IS NOT NULL`;
-  return sql`, source_merchant_vendors AS MATERIALIZED (
-    ${suggestedMerchantVendorCandidatesSql(merchantKeys)}
-  )`;
-};
+const supplementalDisplayCtes = (include: (entity: Entity) => boolean): SQL =>
+  sql.join(
+    supplementalSources
+      .filter((source) => include(source.entity))
+      .map((source) => source.dependencies()),
+    sql``,
+  );
 
 /** Filter/order mixed lists by the same direct and borrowed media as thumbnails. */
 export const entityDisplayImagePresenceSql = (entity: Entity, id: SQL): SQL => {
@@ -647,9 +603,8 @@ export const entityDisplayImagePresenceSql = (entity: Entity, id: SQL): SQL => {
   if (branches.length === 0) return sql`false`;
   return sql`EXISTS (
     WITH refs AS (SELECT ${entity}::text AS "entityKind", ${id} AS "entityId")
-    ${sourceDisplaySettlementsSql(entity === "sourceTransactionRecord")}
+    ${supplementalDisplayCtes((owner) => owner === entity)}
     ${expenseRelation}
-    ${sourceMerchantImagesSql(entity === "sourceTransactionRecord")}
     ${inheritedRelations}
     SELECT 1 FROM refs JOIN LATERAL (
       ${sql.join(branches, sql` UNION ALL `)}
@@ -864,10 +819,9 @@ async function resolveRankedDisplayMedia(
   const result = await unwrapDb(db).execute(
     sql`
     WITH ${refsSql}
-    ${sourceDisplaySettlementsSql(sourceTypes.has("sourceTransactionRecord"))}
+    ${supplementalDisplayCtes((owner) => sourceTypes.has(owner))}
     ${inheritedRelationsSql(selectedBranches)}
     ${expenseProjectRelation}
-    ${sourceMerchantImagesSql(sourceTypes.has("sourceTransactionRecord"))}
     ${sharedProjectMedia.ctes}
     SELECT refs."entityKind", refs."entityId"::text AS "entityId", refs."refKey",
     ${selectedMedia} ${
@@ -1223,8 +1177,7 @@ export async function withUniversalEntityMedia<
       // Purchase documents and Product item/label galleries retain attachment
       // metadata in their specialized projections. Generic attachments still
       // expose every file without replacing those domain-shaped galleries.
-      return entityKind !== "purchase" &&
-        entityKind !== "product" &&
+      return !imageDisplayPolicy[entityKind].preserveGalleryProjection &&
         "images" in row
         ? { ...projected, images: projected.attachments }
         : projected;

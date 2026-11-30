@@ -103,6 +103,7 @@ export function BulkReparentLocationsDialog({
         onOpenChange={handleOpenChange}
         items={locations}
         action="Move"
+        outcome="change"
         actionLabel="Move locations"
         pendingLabel="Moving..."
         itemNoun="Location"

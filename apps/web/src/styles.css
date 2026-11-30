@@ -611,12 +611,6 @@
     background: color-mix(in oklab, var(--link) 8%, var(--table-row-surface));
   }
 
-  /* Amounts in table cells read in mono so columns of money align by digit. */
-  [data-slot="table-cell"] .money {
-    font-family: var(--font-mono);
-    font-size: var(--text-xs);
-  }
-
   /* Active nav gets a crisp cobalt route line. */
   .nav-link-animated {
     @apply relative;

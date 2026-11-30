@@ -9,7 +9,7 @@ import {
   type PaginationState,
   type SortingState,
 } from "@tanstack/react-table";
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 import { z } from "zod";
 
 import {
@@ -17,17 +17,24 @@ import {
   entityRecordSchema,
   type EntityRecordsInput,
 } from "~/contracts/entity-records.schema";
+import { VerbMenuItem, verbBulkAction } from "~/entity/actions/action-verb-ui";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { DataQualityValue } from "~/entity/display/data-quality-value";
 import {
+  browserEntityDetailLink,
   entities,
   EntityIcon,
   entityLabel,
   isBrowserRoutedEntity,
 } from "~/entity/entities";
+import { useEntityPreview } from "~/entity/hooks/use-entity-preview";
+import { createActionsColumnBase } from "~/entity/table/column-helpers";
 import { ImageThumbnail } from "~/entity/table/image-thumbnail";
 import RTable from "~/entity/table/table";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
+import { copyShortcodes } from "~/lib/clipboard";
+import type { BulkActionsConfig } from "~/ui/data-table/bulk-actions.types";
+import { BulkActionBar } from "~/ui/data-table/bulk/bulk-action-bar";
 import {
   numberCellData,
   textCellData,
@@ -40,11 +47,17 @@ import {
   type FilterBarField,
 } from "~/ui/data-table/filter-bar-core";
 import {
+  buildSelectColumn,
+  reconcileRowSelection,
+} from "~/ui/data-table/row-selection";
+import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
+  type CubbyRow,
   useCubbyTable,
 } from "~/ui/data-table/table-features";
 import { attachCubbyColumnMeta } from "~/ui/data-table/table-meta";
+import { useBulkActions } from "~/ui/data-table/use-bulk-actions";
 import { useFilterBarDraft } from "~/ui/data-table/use-filter-bar-draft";
 import { Stack } from "~/ui/layout/stack";
 import { Description } from "~/ui/text/description";
@@ -55,7 +68,30 @@ type EntityRecord = z.infer<typeof entityRecordSchema>;
 
 const EMPTY_ROWS: EntityRecord[] = [];
 const helper = createCubbyColumnHelper<EntityRecord>();
+
+/**
+ * Rows of different types share no mutation, so the roster offers only what
+ * reads them: inspect, select and copy. Batch edit and delete stay on the
+ * single-entity lists.
+ */
+const COPY_ACTIONS: BulkActionsConfig<EntityRecord> = {
+  actions: [
+    verbBulkAction<EntityRecord>("copyCodes", {
+      id: "copy-shortcodes",
+      preserveSelection: true,
+      onExecute: async (rows) => ({
+        success: await copyShortcodes(rows.map((row) => row.original.id)),
+      }),
+    }),
+  ],
+};
+const previewRow = ({ id, original }: CubbyRow<EntityRecord>) => ({
+  id,
+  original: { ...original, entityKind: original.kind },
+});
+
 const columns = createCubbyColumnCollection<EntityRecord>((add) => {
+  add(buildSelectColumn<EntityRecord>());
   add(
     helper.accessor((row) => row.hasImage, {
       id: "hasImage",
@@ -89,12 +125,15 @@ const columns = createCubbyColumnCollection<EntityRecord>((add) => {
       }),
       cell: ({ row }) =>
         isBrowserRoutedEntity(row.original.kind) ? (
-          <EntityRefLink
-            entity={row.original.kind}
-            id={row.original.id}
-            name={row.original.name}
-            bare
-          />
+          // Marks the identity so a plain click inspects instead of navigating.
+          <span data-record-identity-link className="contents">
+            <EntityRefLink
+              entity={row.original.kind}
+              id={row.original.id}
+              name={row.original.name}
+              bare
+            />
+          </span>
         ) : (
           row.original.name
         ),
@@ -181,6 +220,21 @@ const columns = createCubbyColumnCollection<EntityRecord>((add) => {
       }),
     );
   }
+  add(
+    createActionsColumnBase(
+      helper,
+      (row) =>
+        isBrowserRoutedEntity(row.kind)
+          ? browserEntityDetailLink(row.kind, row.id)
+          : null,
+      (row) => (
+        <VerbMenuItem
+          verb="copyCodes"
+          onSelect={() => void copyShortcodes([row.id])}
+        />
+      ),
+    ),
+  );
 });
 
 const FILTER_KEYS = [
@@ -295,6 +349,16 @@ export function EntityRecordsTab({
     },
     [onChange, pagination],
   );
+  const inspection = useEntityPreview(undefined, { responsiveInspector: true });
+  const selection = useBulkActions({ config: COPY_ACTIONS });
+  const { onRowSelectionChange } = selection;
+  // A selection never outlives the rows it was made on.
+  useEffect(() => {
+    if (query.isPlaceholderData) return;
+    onRowSelectionChange((current) =>
+      reconcileRowSelection(current, new Set(data.map((row) => row.id))),
+    );
+  }, [data, query.isPlaceholderData, onRowSelectionChange]);
   const { columns: normalizedColumns, defaultLayout } = useTableColumnLayout({
     columns,
   });
@@ -303,7 +367,8 @@ export function EntityRecordsTab({
     columns: normalizedColumns,
     getRowId: (row) => row.id,
     initialState: { ...defaultLayout },
-    state: { sorting, pagination },
+    state: { sorting, pagination, rowSelection: selection.rowSelection },
+    onRowSelectionChange,
     onSortingChange,
     onPaginationChange,
     rowCount: query.data?.totalCount ?? 0,
@@ -312,7 +377,7 @@ export function EntityRecordsTab({
     manualPagination: true,
     enableMultiSort: false,
     enableSortingRemoval: false,
-    enableRowSelection: false,
+    enableRowSelection: true,
     meta: {
       defaultLayout,
       scrollRestorationId: "entity-records",
@@ -363,6 +428,7 @@ export function EntityRecordsTab({
     fields: filterFields,
     commit,
   });
+  const selectedRows = table.getFilteredSelectedRowModel().rows;
   return (
     <Stack gap="md">
       <Description>Records across all entity types.</Description>
@@ -392,12 +458,33 @@ export function EntityRecordsTab({
         showColumnMenu
         isLoading={query.isPending || query.isPlaceholderData}
         error={query.error}
+        currentRowId={inspection.preview?.rowKey}
+        onRowClick={(row) => inspection.inspectRow(previewRow(row))}
+        onRowHover={(row) => inspection.onRowHover(previewRow(row))}
+        onRowHoverEnd={(row) => inspection.onRowHoverEnd(previewRow(row))}
+        inspector={{
+          content: inspection.dockedInspector,
+          title: "Record inspector",
+          onClose: inspection.closePreview,
+        }}
+        bulkActionBar={
+          <BulkActionBar
+            selectedCount={selectedRows.length}
+            selectedRows={selectedRows}
+            actions={selection.getAvailableActions(selectedRows)}
+            onExecute={selection.executeAction}
+            onClearSelection={selection.clearSelection}
+            isExecuting={selection.isExecuting}
+            currentAction={selection.currentAction}
+          />
+        }
         getMobileDetailsHref={(row) =>
           isBrowserRoutedEntity(row.kind)
             ? `/${entities[row.kind].basePath}/${row.id}`
             : undefined
         }
       />
+      <inspection.PreviewSheet />
     </Stack>
   );
 }

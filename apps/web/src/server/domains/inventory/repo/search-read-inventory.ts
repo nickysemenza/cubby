@@ -16,7 +16,9 @@ import {
 } from "~/server/db/schema";
 import { inventoryEntry, location, product } from "~/server/db/schema";
 import { inventoryAmountSql } from "~/server/domains/inventory/repo/helpers";
+import { loadLocationSearchFacts } from "~/server/domains/location/repo/search-read-location";
 import { loadAllGtins } from "~/server/domains/product/repo/gtin";
+import { productCodeKeywords } from "~/server/domains/product/repo/search-read-product";
 import {
   buildInventoryEmbeddingText,
   buildProductEmbeddingText,
@@ -26,6 +28,7 @@ import type {
   SearchableEntityText,
   SearchReadPort,
 } from "~/server/generic/search/repo/search-read-port";
+import { liveAliasSql } from "~/server/lib/live-row";
 
 async function loadEmbeddingText(
   db: Database | DrizzleTransaction,
@@ -88,6 +91,17 @@ async function loadEmbeddingText(
   }));
 }
 export const inventorySearch = {
+  productGrouping: {
+    role: "anchor",
+    productId: (candidateId) => sql`(
+            SELECT ie."productId"
+            FROM "InventoryEntry" ie
+            JOIN "Product" p ON p.id = ie."productId" AND ${liveAliasSql("p")}
+            WHERE ie.id = ${candidateId} AND ${liveAliasSql("ie")}
+    )`,
+  },
+  facts: loadLocationSearchFacts,
+  normalizeKeywords: productCodeKeywords,
   document: ({ types, requested, bounded }) => sql`
       SELECT ${entitySchema.enum.inventory}, ie."id"::text, ie."shortcode", p."name", l."name", ${categorySummarySql(sql`p."categoryId"`)}->>${"name"}, p."aliases",
         ARRAY[l."name", l."type", ${productBrandNameSql(sql`p."brandId"`)}]::text[] ||

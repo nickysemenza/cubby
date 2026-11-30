@@ -3,7 +3,7 @@ import { sourceTransactionRecordUpdateData } from "@cubby/schemas/entities/sourc
 import { sourceTransactionRecordRawOut as rawSourceTransactionRecordOut } from "@cubby/schemas/entity-contracts/sourceTransactionRecord";
 import type { ShortcodeFor } from "@cubby/schemas/identifiers";
 import { minorToMoney } from "@cubby/shared";
-import { getTableColumns, inArray, sql } from "drizzle-orm";
+import { getTableColumns, inArray, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
@@ -50,23 +50,33 @@ type SourceRow = Pick<
 
 const initialFingerprint = sql`(SELECT i.fingerprint FROM "TransactionImport" i WHERE i.id = "SourceTransactionRecord"."batchId")`;
 
+/**
+ * The reconciliation reference shortcodes over a record's facts. List reads
+ * bind them to the selected record's lateral facts; write receipts to the
+ * record's own facts. Their `public` references need no per-page lookup.
+ */
+const reconciliationShortcodes = (
+  fact: (key: "accountId" | "supersededByRowId") => SQL,
+) => ({
+  accountId: sql`(-- includes-deleted: explicit source decisions retain their referenced account.
+    SELECT account.shortcode FROM "FinancialAccount" account WHERE account.id = ${fact("accountId")})`,
+  supersededByRowId: sql`(-- includes-deleted: retained replacement proof remains explainable.
+    SELECT observation.shortcode FROM "SourceTransactionRecord" observation WHERE observation.id = ${fact("supersededByRowId")})`,
+});
+
 const sourceRead = {
   media: true,
   references: {
     source: { kind: "public" },
     occurrenceId: { kind: "lookup", missing: "null", includeDeleted: true },
-    accountId: { kind: "lookup", missing: "null", includeDeleted: true },
+    accountId: { kind: "public" },
     batchId: { kind: "lookup", missing: "error", includeDeleted: true },
     withdrawalImportId: {
       kind: "lookup",
       missing: "null",
       includeDeleted: true,
     },
-    supersededByRowId: {
-      kind: "lookup",
-      missing: "null",
-      includeDeleted: true,
-    },
+    supersededByRowId: { kind: "public" },
   },
   bindings: (bind) => {
     const state = bind.batch(async ({ db, rows }) => {
@@ -221,14 +231,9 @@ export const sourceTransactionRecordScaffold = listScaffold<
   },
   read: {
     ...sourceRead,
-    // Write receipts select these shortcodes. The custom `load` reads the same
-    // facts as ids for the `lookup` references, so list reads never select them.
-    columns: {
-      accountId: sql`(-- includes-deleted: explicit source decisions retain their referenced account.
-        SELECT account.shortcode FROM "FinancialAccount" account WHERE account.id = ${sourceObservationField("accountId")})`,
-      supersededByRowId: sql`(-- includes-deleted: retained replacement proof remains explainable.
-        SELECT observation.shortcode FROM "SourceTransactionRecord" observation WHERE observation.id = ${sourceObservationField("supersededByRowId")})`,
-    },
+    // Write receipts select these; the custom `load` selects the same
+    // shortcodes over its lateral facts.
+    columns: reconciliationShortcodes(sourceObservationField),
     // Bind facts to one selected record; flattening can scan the whole population.
     // Raw timestamps and minor-unit money keep the plain reader's decoders.
     load: async (db, where) =>
@@ -254,9 +259,10 @@ export const sourceTransactionRecordScaffold = listScaffold<
           dispositionNote: sql`source_read_facts."dispositionNote"`,
           disposition: sql`source_read_facts."disposition"`,
           dispositionReason: sql`source_read_facts."dispositionReason"`,
-          accountId: sql`source_read_facts."accountId"`,
           withdrawalImportId: sql`source_read_facts."withdrawalImportId"`,
-          supersededByRowId: sql`source_read_facts."supersededByRowId"`,
+          ...reconciliationShortcodes(
+            (key) => sql`source_read_facts.${sql.identifier(key)}`,
+          ),
         })
         .from(sourceTransactionRecord)
         .leftJoinLateral(

@@ -148,6 +148,7 @@ export const repositoryOwners = [
 
   "src/server/generic/entity-links/repo/entity-external-ids.ts",
   "src/server/domains/product/repo/gtin.ts",
+  "src/server/domains/product/repo/identifier-locks.ts",
   "src/server/domains/product/repo/find-by-external-ids.ts",
   "src/server/domains/product/repo/external-id-collisions.ts",
   "src/server/domains/product/repo/external-id-types.ts",

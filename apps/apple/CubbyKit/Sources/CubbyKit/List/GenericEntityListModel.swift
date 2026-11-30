@@ -84,7 +84,11 @@ public final class GenericEntityListModel {
     }
     /// The selected declared view; `select(view:)` loads the timeline when it is `.timeline`.
     public private(set) var view: ListView
-    public private(set) var groupDimensions: [ListGroupDimension] = []
+    public private(set) var groupDimensions: [ListGroupDimension] = [] {
+        didSet { if groupDimensions != oldValue { collapsedSections = [] } }
+    }
+    /// Collapsed sections by `EntityListSection.path`, kept until the grouping changes.
+    public private(set) var collapsedSections: Set<[String]> = []
     /// The existing native menu edits the opening dimension; supplied views retain the full path.
     public var groupBy: String? { groupDimensions.first?.key }
     public var groupLevel: Int? { groupDimensions.first?.level }
@@ -200,6 +204,31 @@ public final class GenericEntityListModel {
                 uniquingKeysWith: { first, _ in first }))
     }
 
+    public func isCollapsed(_ section: EntityListSection) -> Bool {
+        collapsedSections.contains(section.path)
+    }
+
+    /// Collapses or expands a section. Only its rows are hidden: the loaded pages, the section's
+    /// count and the query stay as they are.
+    public func toggle(section: EntityListSection) {
+        if collapsedSections.remove(section.path) == nil { collapsedSections.insert(section.path) }
+    }
+
+    /// The loaded record ids that collapsing hides: those no expanded section also shows.
+    public var collapsedRowIDs: Set<String> {
+        guard !collapsedSections.isEmpty, let sections else { return [] }
+        var hidden = Set<String>()
+        var shown = Set<String>()
+        for section in sections {
+            let ids =
+                nests
+                ? treeNodes(roots: section.rows, batches: rootBatches(in: section)).map(\.id)
+                : section.rows.map(\.id)
+            if isCollapsed(section) { hidden.formUnion(ids) } else { shown.formUnion(ids) }
+        }
+        return hidden.subtracting(shown)
+    }
+
     public var activeSavedView: SavedView? {
         descriptor.presentation.savedViews.first { savedView in
             filters == savedView.filterState && sort == savedView.sortParameter
@@ -279,6 +308,7 @@ public final class GenericEntityListModel {
         self.filters = EntityFilterState()
         self.view = view
         self.nested = false
+        self.groupDimensions = []
         self.source = source
         self.searchModel = source.searchPage.map {
             EntityListSearchModel(debounceNanoseconds: searchDebounceNanoseconds, loader: $0)

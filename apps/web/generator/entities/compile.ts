@@ -24,6 +24,9 @@ import { parseRangeBounds } from "@cubby/shared/filter";
 import { compileEnumOptions } from "@cubby/shared/enum-palette";
 import {
   FILTER_KINDS,
+  INHERITANCE_SOURCE_LABELS,
+  INHERITANCE_SOURCES,
+  inheritanceSourceKey,
   LIST_PHASE_LABELS,
   LIST_PHASES,
   PHASE_GROUPING_KEY,
@@ -2284,6 +2287,54 @@ const suggestionFilterDescriptors = (
 };
 
 /**
+ * The Inherited / Set here filter each `resolution.inherit` field implies;
+ * its derived value is compiled in `compileListFields`.
+ */
+const inheritanceFilterDescriptors = (
+  fields: readonly EntityField[],
+): FilterDescriptor[] =>
+  fields.flatMap((field) => {
+    if (!field.resolution?.inherit) return [];
+    const key = inheritanceSourceKey(field.key);
+    return [
+      {
+        columnId: key,
+        field: null,
+        urlKey: key,
+        kind: "multiselect",
+        placeholder: `Filter ${field.label.toLowerCase()} source...`,
+        options: INHERITANCE_SOURCES.map((value) => ({
+          value,
+          label: INHERITANCE_SOURCE_LABELS[value],
+        })),
+        optionsRef: null,
+        optionsKey: null,
+        label: `${field.label} source`,
+        schemaDescription: `inherited: the ${field.label.toLowerCase()} comes from its sources; set: this record decides it, including an explicit none`,
+        deriveSchema: true,
+        schemaFromRead: false,
+        brandRef: null,
+        expandRef: null,
+        schemaRef: null,
+        stored: null,
+        anyOf: null,
+        derived: key,
+        range: null,
+        nullable: null,
+        sentinels: null,
+        match: null,
+        exclude: null,
+        subtree: null,
+        currentMember: false,
+        singleValue: null,
+        exclusiveGroup: null,
+        aliasOf: null,
+        wire: { kind: "param", name: key },
+      },
+    ];
+  });
+
+/**
  * The `PHASE_GROUPING_KEY` filter `presentation.state` implies; its derived
  * value is compiled in `compileListFields`. Without `recentBy` the finished
  * phase is unbounded, so there is no `older`.
@@ -2686,6 +2737,7 @@ export const compileEntity = (
     ...filterDescriptors,
     ...suggestionFilterDescriptors(declaredFieldModel.fields),
     ...phaseFilterDescriptors(declaration.presentation.state),
+    ...inheritanceFilterDescriptors(declaredFieldModel.fields),
     ...auditDescriptors,
   ];
   const descriptorUrlKeys = filterDescriptorsWithAudit.map(

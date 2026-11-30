@@ -11,6 +11,7 @@ import {
   buildFiltersFromManifest,
   filterGetterFromColumnFilters,
 } from "@cubby/schemas/entity-definitions/list-filters";
+import type { DetailBreadcrumb } from "@cubby/schemas/entity-detail-summary";
 import {
   generatedEntityListFields,
   type GeneratedListScopeKey,
@@ -142,6 +143,7 @@ import {
   derivedPrepare,
   derivedValueMatch,
   declaredRollup,
+  declaredInheritanceSources,
   declaredRollups,
   declaredResultProjections,
   derivedSelectSql,
@@ -467,8 +469,24 @@ type ListReadDeclaration<Row> = ListReadOptions<Row> & {
   optionKind?: PgColumn;
   /** Text a picker option is searched and ordered by, in place of the title. */
   optionSearch?: SQL;
-  /** A picker option's secondary line: its non-empty parts joined with " · ". */
-  optionDetail?: readonly OptionDetailPart[];
+  /** Secondary picker text for each request source, joined with " · ". */
+  optionDetail?: Partial<
+    Record<"kind" | "entity", readonly OptionDetailPart[]>
+  >;
+  /** Use the declared rail money field for the activity amount in minor units. */
+  activityRailAmount?: true;
+  /** Filters for an allocation-scoped spend chart on this record. */
+  monthlySpendScope?: (shortcode: string) => object;
+  /** Computed read columns captured by the suggestion input fence. */
+  fencedSuggestionInputs?: readonly string[];
+  breadcrumb?: {
+    reference?: (db: Database, shortcode: string) => Promise<DetailBreadcrumb>;
+    value?: (db: Database, value: unknown) => Promise<DetailBreadcrumb>;
+  };
+  /** Public graph metadata keys over the selected record's columns. */
+  graphMetadata?: (
+    column: (name: string) => SQL,
+  ) => Readonly<Record<string, SQL>>;
   /** Each option shortcode's date window, for the `dates` projection. */
   optionDates?: (
     db: Database,
@@ -569,7 +587,10 @@ export function listScaffold<
   // the remaining value and predicate SQL.
   const rollups = declaredRollups(entity, table);
   const projections = declaredResultProjections(entity, table.id);
-  const derivedSql: CompiledDerivedSql = { ...rollups };
+  const derivedSql: CompiledDerivedSql = {
+    ...rollups,
+    ...declaredInheritanceSources(entity, table),
+  };
   const machineryCapability = listPrepare(async () =>
     (await import("~/server/kernel/api")).machineryCapability(entity),
   );
@@ -2463,6 +2484,22 @@ export function listScaffold<
     optionKind: readDeclaration.optionKind,
     optionSearch: readDeclaration.optionSearch,
     optionDetail: readDeclaration.optionDetail,
+    graphMetadata: readDeclaration.graphMetadata,
+    monthlySpendScope: readDeclaration.monthlySpendScope,
+    fencedSuggestionInputs: readDeclaration.fencedSuggestionInputs,
+    breadcrumb: readDeclaration.breadcrumb,
+    activityAmountColumn(): string | undefined {
+      if (!readDeclaration.activityRailAmount) return undefined;
+      const rail = entitySummary[entity].list.rail;
+      const money = fieldModel?.storage.find(
+        (slot) =>
+          slot.specialized === "minor-unit-money" &&
+          rail?.some((entry) => entry.field === slot.key),
+      );
+      if (!money?.column)
+        throw new Error(`No stored rail money field for ${entity} activity`);
+      return money.column;
+    },
     optionDates: readDeclaration.optionDates,
     search: readDeclaration.search,
     title(): SQL | undefined {

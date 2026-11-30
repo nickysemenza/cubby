@@ -11,6 +11,7 @@ import { type AnyColumn, type SQL, sql } from "drizzle-orm";
 import type { z } from "zod";
 
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
+import { minorToDollarsSql } from "~/server/db/computed/money";
 import { parseWithContext } from "~/server/lib/zod-utils";
 
 import { isNotDeleted } from "./query";
@@ -221,6 +222,28 @@ export const amountJsonSql = (
   sql<
     z.infer<typeof amount>
   >`CASE WHEN ${value} IS NULL THEN NULL ELSE jsonb_build_object('value', ${value}, 'unit', ${unit}) END`;
+
+/**
+ * A stored field's saved scalar from its table's columns: an amount pair as
+ * JSON, minor units as dollars, else the column itself. Undefined when the
+ * table holds no column for `key`. The stored value, never an inherited one.
+ */
+export const storedScalarSql = (
+  columns: Readonly<Record<string, AnyColumn | undefined>>,
+  key: string,
+  specialized: string | null | undefined,
+): SQL | undefined => {
+  if (specialized === "amount-columns") {
+    const value = columns[`${key}Value`];
+    const unit = columns[`${key}Unit`];
+    return value && unit ? amountJsonSql(value, unit) : undefined;
+  }
+  const column = columns[key];
+  if (!column) return undefined;
+  return specialized === "minor-unit-money"
+    ? minorToDollarsSql(column, "numeric")
+    : sql`${column}`;
+};
 
 /**
  * Parse an inventory entry's amount with consistent error context.

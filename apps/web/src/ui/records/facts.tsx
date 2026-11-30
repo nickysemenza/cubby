@@ -8,6 +8,7 @@ import {
   useContext,
 } from "react";
 
+import { CellSurfaceProvider } from "~/ui/data-table/cell-surface";
 import { Button } from "~/ui/primitives/button";
 import {
   Popover,
@@ -255,21 +256,23 @@ function FactRow({ fact }: { fact: Fact }) {
         {fact.label}
       </LedgerCell>
       <LedgerCell as="dd" slot="secondary" data-slot="fact-value">
-        <div
-          className={cn(
-            "flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 break-words [&>*]:max-w-full [&>*]:min-w-0",
-            fact.tone && TONE_TEXT[fact.tone],
-            fact.className,
-          )}
-        >
-          {fact.value}
-          {fact.caption && (
-            <span className="min-w-0 text-xs text-muted-foreground">
-              {fact.caption}
-            </span>
-          )}
-          {fact.quality}
-        </div>
+        <CellSurfaceProvider value="ledger">
+          <div
+            className={cn(
+              "flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 break-words [&>*]:max-w-full [&>*]:min-w-0",
+              fact.tone && TONE_TEXT[fact.tone],
+              fact.className,
+            )}
+          >
+            {fact.value}
+            {fact.caption && (
+              <span className="min-w-0 text-xs text-muted-foreground">
+                {fact.caption}
+              </span>
+            )}
+            {fact.quality}
+          </div>
+        </CellSurfaceProvider>
       </LedgerCell>
       {(fact.filterAction || fact.explanation) && (
         <LedgerCell as="dd" slot="actions">
