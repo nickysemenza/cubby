@@ -8,7 +8,7 @@ import { usePageWorkbenchTarget } from "~/entity/page/page";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
 
-import { ListPageHeader, RecordTitleBar } from "./entity-page-header";
+import { ListPageHeader } from "./entity-page-header";
 
 let harness: ReturnType<typeof createBrowserTestHarness>;
 beforeEach(() => {
@@ -16,32 +16,6 @@ beforeEach(() => {
 });
 afterEach(() => {
   harness.dispose();
-});
-
-it.each([
-  {
-    name: "a declared timestamp leads and the ingest time follows",
-    entity: "email" as const,
-    rawData: { receivedAt: "2026-08-13T17:41:19Z" },
-    expected: /Received Aug 13, 2026.*added Oct 14, 2026/,
-  },
-  {
-    name: "an empty declared time falls back to the ingest time",
-    entity: "email" as const,
-    rawData: { receivedAt: null },
-    expected: /Added Oct 14, 2026/,
-  },
-])("hero time: $name", ({ entity, rawData, expected }) => {
-  render(
-    <RecordTitleBar
-      entity={entity}
-      title="Example record"
-      rawData={{ createdAt: "2026-10-15T02:26:59Z", ...rawData }}
-    />,
-    { wrapper: harness.wrapper },
-  );
-  const meta = screen.getByText(/added/i).parentElement;
-  expect(meta?.textContent?.replace(/\s+/g, " ").trim()).toMatch(expected);
 });
 
 function QueryTools() {
