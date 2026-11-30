@@ -19,7 +19,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { requestedRows } from "~/server/db/helpers/requested";
 import { entityAttachment, image, project } from "~/server/db/schema";
 import { displayableImageWhere } from "~/server/domains/image/repo/image-displayability";
-import { withProjectExternalUrls } from "~/server/domains/project/repo/external-links";
+import { projectExternalUrlColumns } from "~/server/domains/project/repo/external-links";
 import { projectSearch } from "~/server/domains/project/repo/search-read-project";
 import { storedDerivedSql } from "~/server/generic/derived/repo/read";
 import { listPrepare } from "~/server/generic/list/repo/field-compiler";
@@ -115,6 +115,7 @@ export const projectScaffold = listScaffold("project", project, {
   read: {
     search: projectSearch,
     media: true,
+    columns: projectExternalUrlColumns,
     bindings: (bind) => {
       const hierarchy = bind.batch(({ db }) =>
         loadProjectTree(projectReadDatabase(db)),
@@ -133,14 +134,6 @@ export const projectScaffold = listScaffold("project", project, {
           projectReadDatabase(db),
           rows.map((row) => row.id),
         ),
-      );
-      const urls = bind.batch(
-        async ({ db, rows }) =>
-          new Map(
-            (await withProjectExternalUrls(projectReadDatabase(db), rows)).map(
-              (row) => [row.id, row],
-            ),
-          ),
       );
       return [
         settings.fields(
@@ -221,21 +214,6 @@ export const projectScaffold = listScaffold("project", project, {
               ),
             }),
           ),
-        urls.fields(
-          rawProjectListItemOut.pick({
-            googleDriveFolderUrl: true,
-            notionPageUrl: true,
-          }),
-          (row, loaded) => {
-            const value = loaded.get(row.id);
-            if (!value)
-              throw new Error("Project external links were not loaded");
-            return {
-              googleDriveFolderUrl: value.googleDriveFolderUrl,
-              notionPageUrl: value.notionPageUrl,
-            };
-          },
-        ),
       ];
     },
   },

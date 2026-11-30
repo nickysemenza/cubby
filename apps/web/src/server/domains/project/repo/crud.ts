@@ -29,8 +29,8 @@ import { expense, project, task } from "~/server/db/schema";
 import { effectiveExpenseProjectSql } from "~/server/domains/expense/repo/expense-inheritance";
 import { resolveMemberAssignee } from "~/server/domains/ledger-party/repo/ledger-party-reference";
 import {
+  projectExternalUrlColumns,
   setProjectExternalUrls,
-  withProjectExternalUrls,
 } from "~/server/domains/project/repo/external-links";
 import {
   type MutationReceipt,
@@ -338,7 +338,7 @@ export const updateProject = defineMutationWriter({
         emoji: data.emoji,
         notes: data.notes,
       });
-      const [beforeWithUrls] = await withProjectExternalUrls(tx, [before]);
+      const beforeWithUrls = { ...before, ...(await projectUrls(tx, id)) };
       await fields.lock(tx, id);
       const updatedRow = await updateLiveAndReturn(
         tx,
@@ -351,7 +351,7 @@ export const updateProject = defineMutationWriter({
         googleDriveFolderUrl: data.googleDriveFolderUrl,
         notionPageUrl: data.notionPageUrl,
       });
-      const [updated] = await withProjectExternalUrls(tx, [updatedRow]);
+      const updated = { ...updatedRow, ...(await projectUrls(tx, id)) };
       if (["defaultTrade", "parentProjectId"].some((key) => key in data))
         await validateLiveEffectiveTrades(tx, { kind: "project", ids: [id] });
 
@@ -369,15 +369,15 @@ export const updateProject = defineMutationWriter({
       const changes: AuditChangeMap = {
         ...computeChanges(
           {
-            ...beforeWithUrls!,
+            ...beforeWithUrls,
             dates: dateRangeFromDates(
-              beforeWithUrls!.startDate,
-              beforeWithUrls!.endDate,
+              beforeWithUrls.startDate,
+              beforeWithUrls.endDate,
             ),
           },
           {
-            ...updated!,
-            dates: dateRangeFromDates(updated!.startDate, updated!.endDate),
+            ...updated,
+            dates: dateRangeFromDates(updated.startDate, updated.endDate),
           },
           [...entityFieldModels.project.audit],
         ),
@@ -411,6 +411,15 @@ type ProjectQueryClient = DrizzleClient | DrizzleTransaction;
 /**
  * Live tasks under `ids`. Used by the delete's PROJECT_HAS_TASKS guard.
  */
+/** A project's Notion and Drive URLs, through the columns list reads declare. */
+const projectUrls = async (dbc: ProjectQueryClient, id: ProjectId) => {
+  const [urls] = await dbc
+    .select(projectExternalUrlColumns)
+    .from(project)
+    .where(eq(project.id, id));
+  return urls ?? { googleDriveFolderUrl: null, notionPageUrl: null };
+};
+
 const fetchLiveProjectTasks = (dbc: ProjectQueryClient, ids: ProjectId[]) =>
   dbc
     .select({

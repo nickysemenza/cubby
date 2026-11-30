@@ -221,6 +221,14 @@ export const sourceTransactionRecordScaffold = listScaffold<
   },
   read: {
     ...sourceRead,
+    // Write receipts select these shortcodes. The custom `load` reads the same
+    // facts as ids for the `lookup` references, so list reads never select them.
+    columns: {
+      accountId: sql`(-- includes-deleted: explicit source decisions retain their referenced account.
+        SELECT account.shortcode FROM "FinancialAccount" account WHERE account.id = ${sourceObservationField("accountId")})`,
+      supersededByRowId: sql`(-- includes-deleted: retained replacement proof remains explainable.
+        SELECT observation.shortcode FROM "SourceTransactionRecord" observation WHERE observation.id = ${sourceObservationField("supersededByRowId")})`,
+    },
     // Bind facts to one selected record; flattening can scan the whole population.
     // Raw timestamps and minor-unit money keep the plain reader's decoders.
     load: async (db, where) =>

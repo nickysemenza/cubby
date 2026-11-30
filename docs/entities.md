@@ -1875,7 +1875,10 @@ Create/update responses are bounded receipts across browser, native and MCP, inc
 fields, `appliedFields` and bounded warnings. Collection fields are acknowledged by name; the
 response never reloads collections, dependent records, quality or recipe coverage, and
 result-detail requests never turn a write into an expanded read. One generated receipt schema owns
-every entity. Relational collection patches use repository collection adapters: the kernel owns
+every entity. A submitted scalar with no stored column reads the SQL its entity's list scaffold
+declares for that key (`read.columns` or a single-expression `derived` value), so a list read and
+a receipt share one owner; the kernel names no entity or key. That SQL names the row by its table
+name and returns the value in the read schema's shape. Relational collection patches use repository collection adapters: the kernel owns
 declared identity and patch preconditions, adapters read only submitted keys and apply audited
 member deltas, and member lookups need matching indexes. Decoding an existing JSON column still costs
 its size but never justifies a relational detail read or rewriting untouched child rows. Required

@@ -288,6 +288,7 @@ const buildUpdateOperation = <
             binding.entity,
             updated.entityId,
             validated.submittedFields,
+            { scaffold: binding.repository.scaffold },
           );
           return {
             ...updated,
@@ -553,6 +554,7 @@ const buildEntityOperations = <
               binding.entity,
               created.entityId,
               validated.submittedFields,
+              { scaffold: binding.repository.scaffold },
             );
             return {
               ...created,

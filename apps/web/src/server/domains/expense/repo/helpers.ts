@@ -561,7 +561,6 @@ export const expenseRelationFields = (row: ExpenseRow) => {
       purchaseRow?.vendor != null
         ? parseShortcodeFor("vendor", purchaseRow.vendor.shortcode)
         : null,
-    vendor: purchaseRow ? resolveLiveJoinName(purchaseRow.vendor) : null,
     ...expenseAuditChildren(row),
     projectAllocations: expenseProjectAllocations(row),
     spendingCategoryAllocations: row.spendingCategoryAllocations?.map(
@@ -591,7 +590,6 @@ export const expenseDerivedFields = (row: ExpenseComputationRow) => {
     trade: effectiveTrade,
     purchaseDate: purchaseRow?.date ?? null,
     purchaseDisplayLabel: purchaseRow?.displayLabel ?? null,
-    orderId: purchaseRow?.orderId ?? null,
     orderUrl:
       purchaseRow?.vendor?.deletedAt === null
         ? purchaseOrderUrl({

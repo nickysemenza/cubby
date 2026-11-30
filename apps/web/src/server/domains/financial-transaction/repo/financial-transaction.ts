@@ -176,6 +176,16 @@ export const financialTransactionScaffold = listScaffold(
           string | null
         >`(SELECT shortcode FROM "SpendingCategory" WHERE id = "FinancialTransaction"."spendingCategoryId" AND ${notDeleted("SpendingCategory")})`,
         accountShortcode: sql<string>`(SELECT fa.shortcode FROM "FinancialAccount" fa WHERE fa.id = "FinancialTransaction"."accountId")`,
+        // Derived mirror, also the write receipt's value: the sole live
+        // Purchase this transaction settles, NULL for none or several.
+        purchaseId: sql<
+          string | null
+        >`(SELECT CASE WHEN count(*) = 1 THEN min(link.shortcode) END FROM (
+          SELECT purchase.shortcode FROM "FinancialTransactionAllocation" allocation
+          JOIN "Purchase" purchase ON purchase.id = allocation."purchaseId" AND ${notDeleted("purchase")}
+          WHERE allocation."transactionId" = "FinancialTransaction"."id" AND ${notDeleted("allocation")}
+          LIMIT 2
+        ) link)`,
         // Ordered by shortcode so the field is stable across reads rather than
         // following whatever order the planner happens to produce.
         allocationRows: sql<
@@ -298,7 +308,6 @@ export const financialTransactionScaffold = listScaffold(
             transactionFields.pick({
               allocations: true,
               allocationItems: true,
-              purchaseId: true,
               ledgerTransferId: true,
             }),
             (row) => {
@@ -311,10 +320,6 @@ export const financialTransactionScaffold = listScaffold(
               return {
                 allocations,
                 allocationItems: financialAllocationItems(allocations),
-                // DERIVED, not stored: the sole Purchase this transaction
-                // settled, or null when it settled none or several.
-                purchaseId:
-                  allocations.length === 1 ? allocations[0]!.purchaseId : null,
                 ledgerTransferId: values.ledgerTransferShortcode
                   ? parseShortcodeFor(
                       "ledgerTransfer",

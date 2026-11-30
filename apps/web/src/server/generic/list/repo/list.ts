@@ -2451,6 +2451,20 @@ export function listScaffold<
       );
       return column ? sql`(${column})::text` : undefined;
     },
+    /**
+     * A read key's row SQL against the table's own name: its declared column
+     * or single-expression derived value. Write receipts select it for a key
+     * with no stored column, so a list read and a receipt share one owner.
+     */
+    valueSql(key: string): SQL | undefined {
+      const column = readDeclaration.columns?.[key];
+      if (typeof column === "function") return column(ListContext.empty);
+      if (column instanceof SQL) return column;
+      return (
+        derivedSelectSql(entity, derivedSql, key, ListContext.empty) ??
+        undefined
+      );
+    },
     /** The keys a page and a single-record read load by default. */
     get fields() {
       return readPlan().fields;
