@@ -389,7 +389,9 @@ export function fundedCubbyPiProviders(
     message: AssistantMessage,
     attempt: RefusedAttempt,
   ) => Promise<void>,
-  policy: { paid: boolean; pinned?: boolean } = { paid: true },
+  policy: { paid: boolean; pinned?: boolean; planAndPaidOnly?: boolean } = {
+    paid: true,
+  },
 ): Provider[] {
   const base = cubbyPiProviders(fetchFor);
   return base.map((provider): Provider => {
@@ -409,6 +411,11 @@ export function fundedCubbyPiProviders(
           tier && !policy.pinned
             ? { tier, paid: policy.paid }
             : { model: requested, paid: policy.paid },
+        ).filter(
+          ({ funding }) =>
+            !policy.planAndPaidOnly ||
+            funding === "subscription" ||
+            funding === "paid",
         );
         for (const [index, attempt] of attempts.entries()) {
           let refused = false;

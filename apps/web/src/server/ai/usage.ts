@@ -24,8 +24,19 @@ const log = createLogger("ai-usage");
 
 export interface AiUsagePort {
   emit: typeof emitTelemetry;
+  beforeReturn?: boolean;
   snapshot?: typeof snapshotAiUsagePrice;
 }
+
+/** Serial budgeted work needs its own spend visible before admitting the next call. */
+export const inlineBudgetUsage: AiUsagePort = {
+  beforeReturn: true,
+  emit: async (db, event) => {
+    const { persistTelemetryMessages } =
+      await import("~/server/observability/telemetry-repo");
+    await persistTelemetryMessages(db, [event]);
+  },
+};
 
 const productionAiUsagePort: AiUsagePort = {
   emit: emitTelemetry,
@@ -168,7 +179,7 @@ async function usageBilling(
 }
 
 /**
- * The answer never waits on its usage row: pricing and the queue send run
+ * Ordinarily the answer returns while pricing and the queue send run
  * after the response inside a Worker request. Inside an Ask's producer the
  * row is priced at once and its charged cost becomes part of the Answer.
  */
@@ -181,7 +192,9 @@ export async function recordAiUsage(
     ? usageBilling(input, port.snapshot ?? snapshotAiUsagePrice)
     : undefined;
   if (billing) recordProducedCost(billing.then((row) => row.chargedCost));
-  await afterResponse(emitAiUsage(db, input, port, billing));
+  const write = emitAiUsage(db, input, port, billing);
+  if (port.beforeReturn) await write;
+  else await afterResponse(write);
 }
 
 async function emitAiUsage(
@@ -224,6 +237,7 @@ async function emitAiUsage(
         usageBilling(input, port.snapshot ?? snapshotAiUsagePrice))),
     });
   } catch (error) {
+    if (port.beforeReturn) throw error;
     log.error("failed to record usage", {
       error: getErrorMessage(error),
     });

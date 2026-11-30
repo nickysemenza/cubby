@@ -255,6 +255,29 @@ export const STATEMENT_TRANSACTION_KIND_FEATURE = defineFeature({
   collectPayload: false,
 });
 
+/** A single funded answer supplies both independent votes for accepted bank history. */
+export const STATEMENT_HISTORY_FEATURE = defineFeature({
+  feature: "statement-history-classification",
+  promptVersion: "1",
+  tier: "fast",
+  effort: "low",
+  maxTokens: 512,
+  cache: true,
+  collectPayload: false,
+  request: (subject: string): AiChatRequest => ({
+    systemPrompts: [
+      statementTransactionKindPrompt("").rules,
+      statementCounterpartyPrompt("").rules,
+      "Return null for any kind or counterparty the evidence does not support confidently.",
+    ],
+    messages: [{ role: "user", content: subject }],
+  }),
+  schema: z.object({
+    kind: z.enum(statementTransactionKindChoices).nullable(),
+    counterparty: z.enum(statementCounterpartyChoices).nullable(),
+  }),
+});
+
 export const LOAN_ESCROW_DISBURSEMENT_FEATURE = defineFeature({
   feature: "loan-escrow-disbursement",
   promptVersion: STATEMENT_ANSWER_VERSIONS.escrow,
@@ -636,6 +659,7 @@ export const AI_FEATURES = [
   MAIL_SOURCE_RELATION_FEATURE,
   MAIL_FINANCIAL_EVENT_FEATURE,
   STATEMENT_TRANSACTION_KIND_FEATURE,
+  STATEMENT_HISTORY_FEATURE,
   LOAN_ESCROW_DISBURSEMENT_FEATURE,
   STATEMENT_COUNTERPARTY_FEATURE,
   UPC_OFFER_COMPARABILITY_FEATURE,

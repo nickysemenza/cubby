@@ -1101,6 +1101,25 @@ is not grounds to rewrite accepted transaction identity or an old observation.
 
 ### Acceptance and corrections
 
+A Member session can submit `finance.apply` with `history.accountId` set to a
+Financial Account shortcode or `history.accounts` set to `all`, and optional inclusive `from` and `to`
+statement dates. Each page scans up to 32 retained occurrences. The operation
+returns counts and a continuation key when more remain. Submit
+`history.continuation` to read the cumulative counts through completion. Continuations
+use the original retention cutoff and recheck the selected head under the money
+gate. Each eligible head receives its own bank acceptance and routine
+classification Pass. Background Work links waiting classifications to their source
+occurrences and reports window and funding waits.
+
+One fast-tier Answer supplies both the kind and counterparty. Only routine
+windows admit these calls, one at a time, with at most 32 new classification
+Asks per window. Plan and paid admission applies before filing and again
+before sending. Each model attempt writes its usage to the household ledger
+before the next history classification can start. Unsupported votes keep the transaction unbooked. A first
+booking may attach a uniquely paired source copy. A competing transaction
+without proof of identity opens the same-or-distinct member decision. The
+acceptance covers the first booking on that observation and account.
+
 Acceptance and ordinary financial edits reserve command keys, then lock sorted
 occurrences before settlement-party, Purchase, FinancialTransaction and Expense
 rows. The source owner and money effects commit together. Graph expansion or

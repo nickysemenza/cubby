@@ -54,12 +54,13 @@ export function semanticallyEmpty(diff: Difference): boolean {
 }
 
 /**
- * Existing records the scope would take ownership of. Publication writes
- * their `RecordKey` rows outside the difference, so they are a change.
+ * New attachments without a current decision authorizing ownership. Their
+ * RecordKey writes fall outside the field difference and need a separate ruling.
  */
 export function newAttachments(computed: Computed) {
   return (computed.desired?.attachments ?? []).filter(
     (entry) =>
+      !computed.decisions.some((decision) => decision.id === entry.decision) &&
       !computed.owned.some(
         (record) =>
           record.target.name === entry.target.name &&
@@ -120,8 +121,8 @@ function onlyFills(computed: Computed, diff: Difference) {
 
 /**
  * Who decides a baseline-released derivation against what the scope owns.
- * Ownership writes (new attachments, rejections) and merges always wait on a
- * member: neither the conservation read nor a fill covers them.
+ * Attachments without current member authority, rejections and merges need
+ * their own ruling. Conservation and a blank fill cannot authorize ownership.
  */
 export function driftRuling(computed: Computed, diff: Difference): DriftRuling {
   const desired = computed.desired!;

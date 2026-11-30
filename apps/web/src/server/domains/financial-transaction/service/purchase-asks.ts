@@ -10,6 +10,7 @@ import {
 } from "~/server/ai/model-asks";
 import {
   STATEMENT_TRANSACTION_KIND_FEATURE,
+  STATEMENT_HISTORY_FEATURE,
   STATEMENT_COUNTERPARTY_FEATURE,
   MERCHANT_IDENTITY_FEATURE,
   MERCHANT_IDENTITY_SUPPORT_FEATURE,
@@ -80,7 +81,39 @@ const escrowAnswer = (output: ModelOutput) =>
   choiceAnswer(output, LOAN_ESCROW_DISBURSEMENT_FEATURE.choices) ===
   "escrow_disbursement";
 
+/** The immutable bank facts sent by the history Pass and read by its reconciler. */
+function historyClassificationInput(
+  row: {
+    rawDescription: string | null;
+    merchant: string | null;
+    sourceCategory: string | null;
+    statementDate: string;
+    providerStatus: string | null;
+    providerAmount: bigint;
+  },
+  accountKind: string,
+) {
+  return structuredModelInput(
+    STATEMENT_HISTORY_FEATURE,
+    STATEMENT_HISTORY_FEATURE.request(
+      JSON.stringify({
+        descriptor: row.rawDescription,
+        merchant: row.merchant,
+        category: row.sourceCategory,
+        date: row.statementDate,
+        status: row.providerStatus,
+        amount: Number(-row.providerAmount) / 100,
+        accountKind,
+      }),
+    ),
+  );
+}
+
 export const statementAsks = {
+  historyAsk: modelAskFor(STATEMENT_HISTORY_FEATURE),
+  historyInput: historyClassificationInput,
+  historyAnswer: (output: ModelOutput) =>
+    STATEMENT_HISTORY_FEATURE.schema.parse(output.value),
   statementKindAsk: modelAskFor(STATEMENT_TRANSACTION_KIND_FEATURE),
   counterpartyAsk: modelAskFor(STATEMENT_COUNTERPARTY_FEATURE),
   choiceRequest,

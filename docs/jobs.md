@@ -104,6 +104,11 @@ Pass error.
 
 The kernel also registers its version sweep. The window opening starts it when scopes sit on older rules; queue deliveries do not check. Model, embedding and image calls are Asks. External image/device producers and a Member session's `field-research` Answers use `queueAsk`, `claimExternalAsk`, `renewExternalAsk`, `releaseExternalAsk`, `cancelExternalAsk` and `settleExternalAsk`; accepted results become retained Answers. Inline model calls use `withAsk` with their Run and Pass requester. Hosted agent Asks retain each turn's answer while the coordinator owns its transcript and tools.
 
+`statement.accept-history` continues a member's retained statement selection.
+`statement.classify-history` runs for each accepted occurrence, shares one
+household slot and hosts its funded classification Ask. Both use routine
+windows. The bank scope reads the Answer and owns the ledger write.
+
 ## Waits and limits
 
 A finished Run (completed, failed or stopped for review) retires its hosted

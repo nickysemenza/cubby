@@ -9,7 +9,10 @@ import {
 import {
   statementDecisionInput,
   statementDecisionOut,
+  statementHistoryInput,
+  statementHistoryOut,
 } from "@cubby/schemas/statement-decision";
+import { z } from "zod";
 
 import { defineContract, mutation, query } from "~/contracts/define";
 
@@ -18,9 +21,9 @@ export const sourceTransactionRecordContract = defineContract(
   {
     apply: mutation({
       description:
-        "Apply, attach, book or void the current statement observation by recording decisions. Evidence is retained; ambiguous identity and missing order details remain visible in machinery. Attach names a reviewed live transaction; fields explicitly select the movement, posting date or status to copy. Reconcile an existing split before changing its movement.",
-      input: statementDecisionInput,
-      output: statementDecisionOut,
+        "Apply, attach, book or void the current statement observation by recording decisions. Evidence is retained; ambiguous identity and missing order details remain visible in machinery. Attach names a reviewed live transaction; fields explicitly select the movement, posting date or status to copy. Reconcile an existing split before changing its movement. A Member session can instead submit history with accountId (Financial Account shortcode) or accounts set to all and optional inclusive from/to statement dates. It accepts current retained observations for first booking. Counts cover the scanned pages. A routine Pass accepts remaining pages. Submit history.continuation to read cumulative counts until continuation is null. Classification uses the household AI budget.",
+      input: z.union([statementDecisionInput, statementHistoryInput]),
+      output: z.union([statementDecisionOut, statementHistoryOut]),
       invalidates: [
         "sourceTransactionRecord",
         "financialTransaction",

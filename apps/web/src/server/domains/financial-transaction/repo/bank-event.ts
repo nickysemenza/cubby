@@ -56,7 +56,7 @@ import {
   writes,
 } from "~/server/kernel/api";
 import type { Pure } from "~/server/kernel/api";
-import { columnKey, recordIdentity } from "~/server/kernel/keys";
+import { columnKey, recordIdentity, scopeOwnerKey } from "~/server/kernel/keys";
 
 import { manualTransactionEvidence } from "./manual-evidence";
 import {
@@ -125,6 +125,19 @@ const manualHistory = defineReadIndex(manualEntry, {
       AND ${merchantNameCandidatesSql(sql`${manualEntry.payload}->>'merchant'`, values)}`,
 });
 
+const observationAmounts = defineReadIndex(sourceTransactionRecord, {
+  name: "observation.amountDay",
+  values: (row) => [amountDayValue(row.providerAmount, row.statementDate)],
+  where: (
+    values,
+  ) => sql`EXISTS (SELECT 1 FROM jsonb_to_recordset(${JSON.stringify(
+    values.map((value) => {
+      const [amount, date] = value.split(":");
+      return { amount, date };
+    }),
+  )}::jsonb) AS v(amount bigint,date date) WHERE ${sourceTransactionRecord.statementDate}=v.date
+    AND ${sourceTransactionRecord.providerAmount} IN (v.amount,-v.amount))`,
+});
 const transferAliasKey = "transfer-roster";
 const externalAlias = (source: string, id: string) =>
   JSON.stringify(["external", source, id]);
@@ -179,6 +192,13 @@ type BankInput = {
   aliasAccounts: Account[];
   transferAliases: Map<string, string[]>;
   candidates: (typeof financialTransaction.$inferSelect)[];
+  acceptedCandidates: Set<string>;
+  peers: {
+    inBatch: boolean;
+    owner: typeof sourceOccurrence.$inferSelect;
+    observation: typeof sourceTransactionRecord.$inferSelect;
+    transactionId: string | null;
+  }[];
   history: { id: string; kind: string | null }[];
   accepted: typeof financialTransaction.$inferSelect | null;
   postedDateEvidence: boolean;
@@ -254,6 +274,9 @@ const retained = (c: Pure) => {
 export function createBankEvent({
   statementKindAsk,
   counterpartyAsk,
+  historyAsk,
+  historyInput,
+  historyAnswer,
   choiceRequest,
   choiceAnswer,
 }: typeof statementAsks) {
@@ -266,6 +289,7 @@ export function createBankEvent({
     kindAssigned,
     historical,
     acceptedAccountOnly,
+    bulk,
     fill,
     c,
   }: {
@@ -275,6 +299,7 @@ export function createBankEvent({
     resolved: Account;
     kindAssigned: boolean;
     historical: boolean;
+    bulk: boolean;
     acceptedAccountOnly: boolean;
     /** No transaction of this scope exists yet, so answers only fill new values. */
     fill: boolean;
@@ -299,7 +324,10 @@ export function createBankEvent({
         })
       : null;
     if (movement?.reviewReason) {
-      if (!acceptedAccountOnly) c.gap.decision(movement.reviewReason);
+      if (!acceptedAccountOnly) {
+        if (bulk) c.gap.evidence(movement.reviewReason, "agent");
+        else c.gap.decision(movement.reviewReason);
+      }
       return null;
     }
     const amount =
@@ -363,7 +391,7 @@ export function createBankEvent({
         })
       : null;
     let kind = manual?.kind ?? rule?.kind ?? "other";
-    if (observation && !kindAssigned) {
+    if (observation && (!kindAssigned || bulk)) {
       const question = {
         descriptor: observation.rawDescription,
         merchant: observation.merchant,
@@ -373,33 +401,57 @@ export function createBankEvent({
         status: observation.providerStatus,
         accountKind: resolved.identity.kind,
       };
-      const answer = c.answer(
-        statementKindAsk,
-        choiceRequest(
-          STATEMENT_TRANSACTION_KIND_FEATURE,
-          JSON.stringify(question),
-        ),
-        { historical, fill },
-      );
-      const counterpartyAnswer = c.answer(
-        counterpartyAsk,
-        choiceRequest(STATEMENT_COUNTERPARTY_FEATURE, JSON.stringify(question)),
-        { historical, fill },
-      );
-      // An outstanding Ask owns the gap until its evidence is available.
-      if (
-        answer.status === "missing" ||
-        counterpartyAnswer.status === "missing"
-      )
+      const votes = () => {
+        if (bulk) {
+          // Only the routine Pass may file and send this funded Ask.
+          const answer = c.answer(
+            historyAsk,
+            historyInput(observation, resolved.identity.kind),
+            { request: false },
+          );
+          return answer.status === "answered"
+            ? historyAnswer(answer.output)
+            : null;
+        }
+        const answer = c.answer(
+          statementKindAsk,
+          choiceRequest(
+            STATEMENT_TRANSACTION_KIND_FEATURE,
+            JSON.stringify(question),
+          ),
+          { historical, fill },
+        );
+        const counterparty = c.answer(
+          counterpartyAsk,
+          choiceRequest(
+            STATEMENT_COUNTERPARTY_FEATURE,
+            JSON.stringify(question),
+          ),
+          { historical, fill },
+        );
+        if (answer.status === "missing" || counterparty.status === "missing")
+          return null;
+        return {
+          kind: choiceAnswer(
+            answer.output,
+            STATEMENT_TRANSACTION_KIND_FEATURE.choices,
+          ),
+          counterparty: choiceAnswer(
+            counterparty.output,
+            STATEMENT_COUNTERPARTY_FEATURE.choices,
+          ),
+        };
+      };
+      const result = votes();
+      if (!result) return null;
+      const { kind: label, counterparty: party } = result;
+      if (bulk && (!label || !party || party === "insufficient_evidence")) {
+        c.gap.evidence(
+          "Statement evidence supporting the kind and counterparty",
+          "agent",
+        );
         return null;
-      const label = choiceAnswer(
-        answer.output,
-        STATEMENT_TRANSACTION_KIND_FEATURE.choices,
-      );
-      const party = choiceAnswer(
-        counterpartyAnswer.output,
-        STATEMENT_COUNTERPARTY_FEATURE.choices,
-      );
+      }
       const resolvedHistory = input.history.flatMap((row) => {
         const id =
           c.reference("financialTransaction", row.id) ??
@@ -488,9 +540,15 @@ export function createBankEvent({
           transfer,
         )
       ) {
-        c.gap.decision(
-          `the statement transaction kind (${kind}); the votes and counterparty require review`,
-        );
+        if (bulk)
+          c.gap.evidence(
+            "Statement evidence supporting the classification votes",
+            "agent",
+          );
+        else
+          c.gap.decision(
+            `the statement transaction kind (${kind}); the votes and counterparty require review`,
+          );
         return null;
       }
     }
@@ -501,7 +559,7 @@ export function createBankEvent({
   const bankEvent = defineReconciler<BankInput>({
     scope: "bankEvent",
     lane: "money",
-    version: 8,
+    version: 9,
     reads: [
       source.evidence(occurrenceEvidence),
       source.evidence(statementEvidence),
@@ -545,14 +603,14 @@ export function createBankEvent({
       source.table(
         sourceTransactionRecord,
         [],
-        [acceptedDescriptorObservations],
+        [acceptedDescriptorObservations, observationAmounts],
       ),
       source.table(ledgerParty, ["kind", "deletedAt"]),
       source.table(vendor, ["name", "aliases", "deletedAt"]),
       source.table(recordKey, ["scopeKind", "scopeKey", "entity", "entityId"]),
     ],
     writes: [bankTransactionWrites],
-    asks: [statementKindAsk, counterpartyAsk],
+    asks: [statementKindAsk, counterpartyAsk, historyAsk],
     async load(reads, keys) {
       const [accountRows, parties, owned] = await Promise.all([
         reads.select(
@@ -736,6 +794,7 @@ export function createBankEvent({
               );
               return match.kind === "none" && match.learnable;
             })();
+          const peers: BankInput["peers"] = [];
           return [
             key,
             {
@@ -768,14 +827,13 @@ export function createBankEvent({
                       !row.withdrawnAt &&
                       !row.supersededByOccurrenceId,
                   )),
-              candidates: candidates.filter(
-                (row) =>
-                  !accepted.some(
-                    (owner) =>
-                      owner.acceptedTransactionId === row.id &&
-                      !owner.deletedAt,
-                  ),
+              candidates,
+              acceptedCandidates: new Set(
+                accepted
+                  .filter((row) => !row.deletedAt)
+                  .map((row) => String(row.acceptedTransactionId)),
               ),
+              peers,
             },
             learnable
               ? {
@@ -785,6 +843,73 @@ export function createBankEvent({
                 }
               : null,
           ] as const;
+        }),
+      );
+      // Also inspect unbooked siblings in a mixed-source publication. Two scopes
+      // computed from the same snapshot must not both become the first booking.
+      const sources = new Set(
+        loaded.map(([, input]) => input.occurrence?.source),
+      );
+      await Promise.all(
+        loaded.map(async ([key, input]) => {
+          const head = input.observations.find(
+            (row) => row.id === input.occurrence?.currentObservationId,
+          );
+          if (
+            !head ||
+            owned.some((row) => row.scopeKey === key) ||
+            input.occurrence?.acceptedTransactionId ||
+            (!input.candidates.length && sources.size < 2)
+          )
+            return;
+          const scoped = reads.for(key);
+          const nearby = await scoped.lookup(
+            sourceTransactionRecord,
+            observationAmounts,
+            Array.from({ length: POSTING_WINDOW_DAYS * 2 + 1 }, (_, i) =>
+              amountDayValue(
+                head.providerAmount,
+                shiftPlainDate(head.statementDate, i - POSTING_WINDOW_DAYS),
+              ),
+            ),
+          );
+          const owners = await scoped.rows(
+            sourceOccurrence,
+            nearby.map((row) => row.occurrenceId),
+          );
+          const others = nearby.filter(
+            (row) =>
+              row.occurrenceId !== key &&
+              owners.get(row.occurrenceId)?.currentObservationId === row.id &&
+              !row.deletedAt,
+          );
+          const booked = others.length
+            ? await scoped.select(
+                recordKey,
+                others.map((row) =>
+                  scopeOwnerKey({ kind: "bankEvent", key: row.occurrenceId }),
+                ),
+                sql`${recordKey.scopeKind}='bankEvent' AND ${recordKey.entity}=${"financialTransaction"} AND ${recordKey.scopeKey}=ANY(${textArrayParam(others.map((row) => row.occurrenceId))})`,
+              )
+            : [];
+          for (const row of others) {
+            const owner = owners.get(row.occurrenceId)!;
+            if (
+              !owner.deletedAt &&
+              !owner.withdrawnAt &&
+              !owner.supersededByOccurrenceId &&
+              owner.disposition !== "ignored"
+            )
+              input.peers.push({
+                inBatch: keys.includes(owner.id),
+                owner,
+                observation: row,
+                transactionId:
+                  owner.acceptedTransactionId ??
+                  booked.find((b) => b.scopeKey === owner.id)?.entityId ??
+                  null,
+              });
+          }
         }),
       );
       // One read per descriptor, recorded only for the scopes that learn from
@@ -969,6 +1094,13 @@ export function createBankEvent({
             (manual ? c.reference("financialAccount", manual.accountId) : null),
         );
       const acceptance = c.decision("assignment", subject, "accept");
+      const history = acceptance?.value;
+      const bulk =
+        !!history && typeof history === "object" && !Array.isArray(history);
+      if (bulk && history.observationId !== observation?.id) {
+        if (existing) c.disagree("The accepted statement observation changed.");
+        return retained(c);
+      }
       const derive = (resolved: Account, acceptedAccountOnly: boolean) =>
         deriveBankValues({
           input,
@@ -976,6 +1108,7 @@ export function createBankEvent({
           manual,
           resolved,
           kindAssigned: assigned("kind") !== null,
+          bulk,
           historical: !existing && !owner?.acceptedTransactionId && !acceptance,
           acceptedAccountOnly,
           fill: !existing,
@@ -1025,6 +1158,18 @@ export function createBankEvent({
         });
         return retained(c);
       };
+      if (bulk && resolved?.id !== history.accountId) {
+        if (existing)
+          c.disagree(
+            "The account of the accepted statement observation changed.",
+          );
+        else
+          c.gap.evidence(
+            "The account reviewed for this statement observation",
+            "agent",
+          );
+        return retained(c);
+      }
       if (!resolved) return accountGap();
       if (!observation && !manual)
         return accountGap("the current source observation");
@@ -1049,7 +1194,7 @@ export function createBankEvent({
       }
       // A member's explicit acceptance covers every value of the transaction
       // it creates; it never authorizes later changes to an existing one.
-      if (!existing && acceptance?.value === true)
+      if (!existing && acceptance && (acceptance.value === true || bulk))
         for (const field of Object.keys(values))
           provenance[field] ??= acceptance.id;
       if (!existing && owner && !owner.acceptedTransactionId) {
@@ -1066,6 +1211,33 @@ export function createBankEvent({
               (row.transactionDate ?? row.postedDate)!,
             ),
         );
+        const peers = input.peers.filter(
+          ({ owner: peer, observation: row, transactionId }) => {
+            if (
+              transactionId &&
+              candidates.some((candidate) => candidate.id === transactionId)
+            )
+              return true;
+            if (row.providerAmount !== observation?.providerAmount)
+              return false;
+            const assigned = c.decision(
+              "assignment",
+              `bank:${peer.id}`,
+              "accountId",
+            );
+            if (assigned)
+              return (
+                typeof assigned.value !== "string" ||
+                c.reference("financialAccount", assigned.value) === resolved.id
+              );
+            if (peer.accountId) return peer.accountId === resolved.id;
+            const match = matchStatementAccount(
+              statementRow(row),
+              input.accounts,
+            );
+            return match.kind !== "matched" || match.account.id === resolved.id;
+          },
+        );
         const same = candidates.filter(
           (row) =>
             c.decision(
@@ -1080,16 +1252,64 @@ export function createBankEvent({
               "identity",
               subject,
               recordSubject("financialTransaction", row.id),
-            )?.kind !== "distinct",
+            )?.kind !== "distinct" &&
+            (bulk ||
+              !input.acceptedCandidates.has(row.id) ||
+              peers.some(
+                (p) =>
+                  p.transactionId === row.id && p.owner.source !== owner.source,
+              )),
         );
-        if (same.length === 1) {
+        // A unique occurrence per source on this account and one accepted
+        // transaction prove the documented one-to-one copy. Equal money alone does not.
+        const copy =
+          bulk &&
+          unresolved.length === 1 &&
+          peers.some((p) => p.transactionId === unresolved[0]!.id) &&
+          peers.every(
+            (p) =>
+              p.owner.reviewState === "ready" &&
+              p.observation.providerAmount === observation?.providerAmount &&
+              (p.transactionId === null ||
+                p.transactionId === unresolved[0]!.id) &&
+              p.owner.source !== owner.source,
+          ) &&
+          new Set(peers.map((p) => p.owner.source)).size === peers.length
+            ? unresolved[0]
+            : undefined;
+        const target = same.length === 1 ? same[0] : copy;
+        if (target) {
           c.attach(
             bankTransactionWrites,
-            `accepted:${same[0]!.id}`,
-            same[0]!.id,
+            `accepted:${target.id}`,
+            target.id,
+            bulk ? { decision: acceptance!.id } : undefined,
           );
-          c.emit({ kind: "purchaseEvent", key: same[0]!.id });
+          c.emit({ kind: "purchaseEvent", key: target.id });
           return c.done();
+        }
+        if (
+          !candidates.length &&
+          peers.some((p) => !p.transactionId && p.owner.source !== owner.source)
+        ) {
+          const participating = peers.filter(
+            (p) =>
+              !p.transactionId &&
+              p.owner.source !== owner.source &&
+              (p.inBatch ||
+                (bulk &&
+                  c.decision("assignment", `bank:${p.owner.id}`, "accept")
+                    ?.value)),
+          );
+          if (participating.some((p) => p.owner.id < owner.id)) {
+            c.gap.evidence(
+              "The other accepted source occurrence's first booking",
+              "cubby",
+            );
+            return retained(c);
+          }
+          for (const p of participating)
+            c.emit({ kind: "bankEvent", key: p.owner.id }, { when: "changed" });
         }
         if (unresolved.length) {
           c.gap.decision(

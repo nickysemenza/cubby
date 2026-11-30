@@ -11,11 +11,13 @@ import { createRepoIdentity } from "tooling/factories/repo";
 import { buildKernelContext } from "tooling/scenarios/context";
 import { expectStatementBudget } from "tooling/statement-budget";
 import { withTestDb } from "tooling/test-setup";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { shiftPlainDate } from "~/lib/household-date";
+import { setAiBudget } from "~/server/ai/budget";
 import { modelInput } from "~/server/ai/model-asks";
 import { MERCHANT_IDENTITY_SUPPORT_FEATURE } from "~/server/ai/policy/features";
+import { recordFeatureUsage } from "~/server/ai/run-feature";
 import {
   withDatabaseOperationMetrics,
   withDatabaseOperationPhase,
@@ -25,6 +27,7 @@ import { getDb } from "~/server/db/helpers/core";
 import { withKernelApply } from "~/server/db/kernel-apply-context";
 import {
   evidenceBinding,
+  kernelPass,
   manualEntry,
   drift,
   ask,
@@ -35,6 +38,7 @@ import {
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   expense,
+  aiUsage,
   financialTransaction,
   financialAccount,
   financialTransactionAllocation,
@@ -51,11 +55,15 @@ import { seedBankTransaction } from "~/server/domains/financial-transaction/repo
 import { updateFinancialTransaction } from "~/server/domains/financial-transaction/repo/financial-transaction";
 import { manualTransactionEvidence } from "~/server/domains/financial-transaction/repo/manual-evidence";
 import { expenseRecords } from "~/server/domains/financial-transaction/repo/purchase-event-records";
-import { purchaseAsks } from "~/server/domains/financial-transaction/service/purchase-asks";
+import {
+  purchaseAsks,
+  statementAsks,
+} from "~/server/domains/financial-transaction/service/purchase-asks";
 import { readExistingOrderCandidates } from "~/server/domains/purchase-import/repo/existing-order-candidates";
 import { deletePurchases } from "~/server/domains/purchase/repo/purchase";
 import { purchaseWorkFacts } from "~/server/domains/purchase/repo/work-facts";
 import { decideStatement } from "~/server/domains/transaction-import/repo/statement-decisions";
+import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
 import {
   insertManyWithShortcode,
   insertWithShortcode,
@@ -66,9 +74,15 @@ import { append, evidenceRow } from "~/server/kernel/api";
 import { runQueuedAsks } from "~/server/kernel/ask";
 import { askEnvelope, inputHashOf } from "~/server/kernel/envelope";
 import { productionKernel } from "~/server/kernel/kernel";
+import { runOnePass } from "~/server/kernel/pass";
 import { createReads, KeyLedger } from "~/server/kernel/reads";
 
 import { recordSourceTransactionRecords } from "./source-transaction-record";
+import {
+  acceptStatementHistory,
+  CLASSIFY_HISTORY,
+  historyScanPass,
+} from "./statement-history";
 
 // Failure modes: a clean accept writes only settlement evidence; a matched
 // charge disappears before its spending is booked; unchanged re-import skips
@@ -80,6 +94,7 @@ describe("statement spending review and re-import", () => {
     ownerKind: "member" | "household" = "member",
     amount = 42.5,
     knownVendor = true,
+    rawDescription = "SYNTHETIC ORCHARD",
   ) {
     const owner = await createRepoIdentity(ctx, "ledgerParty", {
       name: "Synthetic statement member",
@@ -122,7 +137,7 @@ describe("statement spending review and re-import", () => {
           statementDate: "2026-05-04",
           providerAmount: -amount,
           merchant: "Synthetic Orchard",
-          rawDescription: "SYNTHETIC ORCHARD",
+          rawDescription,
           sourceCategory: "Groceries",
           providerTransactionId,
           ...(providerTransactionId
@@ -405,6 +420,398 @@ describe("statement spending review and re-import", () => {
     expect(called).toContain("merchant-identity");
     await expectFixedPoint();
   });
+  async function retainedHistory(
+    scenario: string,
+    count = 1,
+    providerId: string | null = null,
+  ) {
+    const setup = await fixture(
+      providerId,
+      "member",
+      42.5,
+      true,
+      `Synthetic Orchard ${scenario}`,
+    );
+    if (providerId)
+      await decide(
+        ctx.db,
+        ctx.actor,
+        (await getDb(ctx.db).select().from(sourceOccurrence)).map((row) => ({
+          channel: "assignment",
+          kind: "set",
+          subject: `bank:${row.id}`,
+          field: "accountId",
+          value: setup.account.output.id,
+        })),
+      );
+    if (count > 1)
+      await recordSourceTransactionRecords(
+        ctx.db,
+        {
+          ...setup.input,
+          import: {
+            ...setup.input.import,
+            fingerprint: "synthetic-history-page",
+          },
+          rows: Array.from({ length: count - 1 }, (_, i) => ({
+            ...setup.input.rows[0]!,
+            merchant: `Synthetic history shop ${i}`,
+            providerAmount: -10 - i,
+            rowPosition: i + 1,
+          })),
+        },
+        ctx.actor,
+      );
+    const rows = await getDb(ctx.db).select().from(sourceOccurrence);
+    await getDb(ctx.db)
+      .insert(evidenceBinding)
+      .values(
+        rows.map((row): typeof evidenceBinding.$inferInsert => ({
+          factKind: "manualEntry",
+          factId: crypto.randomUUID(),
+          basis: "baseline",
+          scopeKind: "bankEvent",
+          scopeKey: row.id,
+          eventKey: `baseline:empty:bankEvent:${row.id}`,
+        })),
+      );
+    await reconcileNow(
+      ctx.db,
+      rows.map((row) => ({ kind: "bankEvent", key: row.id })),
+    );
+    const kernel = await productionKernel();
+    const registry = {
+      ...kernel.registry,
+      passes: new Map([
+        [CLASSIFY_HISTORY, kernel.registry.passes.get(CLASSIFY_HISTORY)!],
+      ]),
+    };
+    return {
+      setup,
+      rows,
+      accept: () =>
+        acceptStatementHistory(ctx.db, ctx.actor, {
+          accountId: setup.account.output.id,
+          from: "2026-05-04",
+          to: "2026-05-04",
+        }),
+      page: () => runOnePass(ctx.db, registry),
+    };
+  }
+  const answerHistory = (
+    counterparty: "business" | "person" | null = "business",
+  ) =>
+    vi.spyOn(statementAsks.historyAsk, "produce").mockResolvedValue({
+      output: {
+        value: { kind: "purchase", counterparty },
+        model: "synthetic",
+      },
+    });
+  it("paces retained bank history over routine windows and stops filing classifications when funding is spent", async () => {
+    const history = await retainedHistory("pacing", 2);
+    const clock = Symbol.for("cubby.kernel.work-window");
+    const call = answerHistory().mockImplementation(async () => {
+      await recordFeatureUsage(
+        { model: "gpt-6-luna", feature: statementAsks.historyAsk.feature },
+        { db: ctx.db, operation: "synthetic", planAndPaidOnly: true },
+        {
+          transport: "gateway",
+          durationMs: 1,
+          standardCost: 0.1,
+          chargedCost: 0.1,
+        },
+      );
+      return {
+        output: {
+          value: { kind: "purchase", counterparty: "business" },
+          model: "synthetic",
+        },
+      };
+    });
+    try {
+      vi.stubGlobal(clock, () => null);
+      await setAiBudget(ctx.db, { planLimitUsd: 0, paidLimitUsd: 0.1 });
+      expect(await history.accept()).toMatchObject({ accepted: 2 });
+      expect(await history.page()).toBe(false);
+      await reconcileNow(
+        ctx.db,
+        history.rows.map((row) => ({ kind: "bankEvent", key: row.id })),
+      );
+      expect(await getDb(ctx.db).select().from(ask)).toHaveLength(0);
+      expect((await ledgerRows()).transactions).toHaveLength(0);
+      vi.unstubAllGlobals();
+      expect(await history.page()).toBe(true);
+      expect(await history.page()).toBe(true);
+      expect(call).toHaveBeenCalledTimes(1);
+      expect(await getDb(ctx.db).select().from(ask)).toHaveLength(1);
+      expect((await ledgerRows()).transactions.map((t) => t.kind)).toEqual([
+        "purchase",
+      ]);
+      const work = await readBackgroundWork(ctx.db, ctx.actor, {});
+      expect(work.groups).toContainEqual(
+        expect.objectContaining({
+          reason: "Waiting for funding",
+          samples: [
+            expect.objectContaining({
+              record: {
+                entity: "sourceOccurrence",
+                id: expect.stringMatching(/^.+$/),
+              },
+            }),
+          ],
+          workClass: "routine",
+        }),
+      );
+      // Move the synthetic usage and its wait into the previous funding period.
+      await getDb(ctx.db)
+        .update(aiUsage)
+        .set({ createdAt: new Date("2000-01-01T00:00:00Z") });
+      await getDb(ctx.db).execute(
+        sql`UPDATE "Pass" SET "availableAt"=now() WHERE name=${CLASSIFY_HISTORY} AND "waitCause"=${"funding"}`,
+      );
+      vi.stubGlobal(clock, () => null);
+      expect(await history.page()).toBe(false);
+      vi.unstubAllGlobals();
+      expect(await history.page()).toBe(true);
+      while (await history.page()) {
+        /* Drain admitted Pass continuations. */
+      }
+      expect(call).toHaveBeenCalledTimes(2);
+      expect(await history.accept()).toMatchObject({
+        accepted: 0,
+        alreadyBooked: 2,
+      });
+      expect((await ledgerRows()).transactions.map((t) => t.kind)).toEqual([
+        "purchase",
+        "purchase",
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+      call.mockRestore();
+    }
+  });
+  it("accepts a retained head only once and requires both funded votes", async () => {
+    const history = await retainedHistory("abstention", 33);
+    const call = answerHistory(null);
+    try {
+      const all = { accounts: "all" } as const;
+      expect(
+        await acceptStatementHistory(ctx.db, ctx.actor, {
+          ...all,
+          to: "2026-05-03",
+        }),
+      ).toMatchObject({ accepted: 0, continuation: null });
+      const first = await history.accept();
+      expect(first).toMatchObject({
+        accepted: 32,
+        continuation: expect.any(String),
+      });
+      const kernel = await productionKernel();
+      const scans = {
+        ...kernel.registry,
+        passes: new Map([[historyScanPass.name, historyScanPass]]),
+      };
+      expect(await runOnePass(ctx.db, scans)).toBe(true);
+      expect(
+        await acceptStatementHistory(ctx.db, ctx.actor, {
+          continuation: first.continuation!,
+        }),
+      ).toEqual({
+        accepted: 33,
+        alreadyBooked: 0,
+        skipped: {},
+        continuation: null,
+      });
+      const repeat = await history.accept();
+      expect(repeat).toMatchObject({
+        accepted: 0,
+        skipped: { already_accepted: 32 },
+      });
+      expect(await runOnePass(ctx.db, scans)).toBe(true);
+      expect(
+        await acceptStatementHistory(ctx.db, ctx.actor, {
+          continuation: repeat.continuation!,
+        }),
+      ).toEqual({
+        accepted: 0,
+        alreadyBooked: 0,
+        skipped: { already_accepted: 33 },
+        continuation: null,
+      });
+      while (await history.page()) {
+        // The last classification waits for the next window.
+      }
+      expect(call).toHaveBeenCalledTimes(32);
+      expect((await ledgerRows()).transactions).toHaveLength(0);
+      expect(
+        await getDb(ctx.db)
+          .select()
+          .from(kernelPass)
+          .where(eq(kernelPass.name, CLASSIFY_HISTORY)),
+      ).toHaveLength(33);
+    } finally {
+      call.mockRestore();
+    }
+  });
+  it("files the two immediate Asks for a single member acceptance outside a routine window", async () => {
+    const history = await retainedHistory("single-member");
+    const [observation] = await getDb(ctx.db)
+      .select()
+      .from(sourceTransactionRecord);
+    vi.stubGlobal(Symbol.for("cubby.kernel.work-window"), () => null);
+    try {
+      const result = await decideStatement(
+        ctx.db,
+        ctx.actor,
+        statementDecisionInput.parse({
+          observationId: observation!.shortcode,
+          accountId: history.setup.account.output.id,
+          application: { action: "create" },
+        }),
+      );
+      expect(result.status).toBe("waiting");
+      expect(
+        (await getDb(ctx.db).select().from(ask))
+          .map((row) => row.feature)
+          .sort(),
+      ).toEqual(
+        [
+          statementAsks.counterpartyAsk.feature,
+          statementAsks.statementKindAsk.feature,
+        ].sort(),
+      );
+      expect((await ledgerRows()).transactions).toHaveLength(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+  it("attaches a bulk-accepted copy to the transaction already booked by another source", async () => {
+    const history = await retainedHistory("cross-source");
+    const { setup } = history;
+    await recordSourceTransactionRecords(
+      ctx.db,
+      {
+        ...setup.input,
+        import: {
+          ...setup.input.import,
+          source: "mint",
+          fingerprint: "synthetic-history-copy",
+        },
+      },
+      ctx.actor,
+    );
+    const [other] = await getDb(ctx.db)
+      .select()
+      .from(sourceTransactionRecord)
+      .where(eq(sourceTransactionRecord.source, "mint"));
+    await decideStatement(
+      ctx.db,
+      ctx.actor,
+      statementDecisionInput.parse({
+        observationId: other!.shortcode,
+        accountId: setup.account.output.id,
+        application: { action: "create", kindOverride: "purchase" },
+      }),
+    );
+    const [existing] = (await ledgerRows()).transactions;
+    const call = answerHistory();
+    try {
+      expect(await history.accept()).toMatchObject({ accepted: 1 });
+      await history.page();
+      expect((await ledgerRows()).transactions.map((t) => t.id)).toEqual([
+        existing!.id,
+      ]);
+      expect(
+        await getDb(ctx.db)
+          .select()
+          .from(recordKey)
+          .where(eq(recordKey.scopeKey, history.rows[0]!.id)),
+      ).toContainEqual(
+        expect.objectContaining({ entityId: existing!.id, minted: false }),
+      );
+    } finally {
+      call.mockRestore();
+    }
+  });
+  it("holds ambiguous candidates for a member before the bulk-accepted head creates money", async () => {
+    const history = await retainedHistory("ambiguous");
+    await createRepoIdentity(ctx, "financialTransaction", {
+      accountId: history.setup.account.output.id,
+      amount: 42.5,
+      kind: "purchase",
+      status: "posted",
+      postedDate: "2026-05-05",
+      transactionDate: "2026-05-05",
+      merchant: "Synthetic possible copy",
+    });
+    const call = answerHistory();
+    try {
+      await history.accept();
+      await history.page();
+      const [observed] = await reconcileNow(ctx.db, [
+        { kind: "bankEvent", key: history.rows[0]!.id },
+      ]);
+      expect(observed?.gaps).toContainEqual(
+        expect.objectContaining({
+          actor: "you",
+          actions: expect.arrayContaining([
+            expect.objectContaining({ kind: "same" }),
+          ]),
+        }),
+      );
+      expect((await ledgerRows()).transactions).toHaveLength(1);
+    } finally {
+      call.mockRestore();
+    }
+  });
+  it("holds changed money after the first bulk-authorized booking", async () => {
+    const history = await retainedHistory(
+      "revision",
+      1,
+      "synthetic-history-revision",
+    );
+    const call = answerHistory();
+    try {
+      await history.accept();
+      await history.page();
+      const first = (await ledgerRows()).transactions[0]!;
+      expect(first).toBeDefined();
+      const scope = { kind: "bankEvent", key: history.rows[0]!.id };
+      const input = history.setup.input;
+      await recordSourceTransactionRecords(
+        ctx.db,
+        {
+          ...input,
+          import: { ...input.import, fingerprint: "synthetic-revised-history" },
+          rows: input.rows.map((r) => ({ ...r, providerAmount: -99 })),
+        },
+        ctx.actor,
+      );
+      const [revision] = await getDb(ctx.db)
+        .select()
+        .from(sourceTransactionRecord)
+        .where(eq(sourceTransactionRecord.providerAmount, -9900n));
+      // A synthetic provider revision selects the new immutable head on the same occurrence.
+      await getDb(ctx.db)
+        .update(sourceOccurrence)
+        .set({ currentObservationId: revision!.id, reviewState: "ready" })
+        .where(eq(sourceOccurrence.id, history.rows[0]!.id));
+      await reconcileNow(ctx.db, [scope]);
+      expect(
+        (await ledgerRows()).transactions.find((t) => t.id === first.id)
+          ?.amount,
+      ).toBe(4250n);
+      expect(
+        await getDb(ctx.db)
+          .select()
+          .from(drift)
+          .where(eq(drift.scopeKey, scope.key)),
+      ).toHaveLength(1);
+    } finally {
+      call.mockRestore();
+    }
+  });
+
   it("lets a newer finance apply kind override supersede a member edit", async () => {
     const setup = await fixture("synthetic-kind-override");
     const [observation] = await getDb(ctx.db)

@@ -194,32 +194,48 @@ describe("a ladder that keeps the requested tier on every source", () => {
   // A harness override measures the model it names: never a tier substitute,
   // and an Anthropic model outside the tier table still runs.
   it.each([
-    ["gpt-6-luna", ["openai:openai_credit:gpt-6-luna"]],
-    ["claude-sonnet-5-5", ["anthropic:subscriber_credit:claude-sonnet-5-5"]],
-  ] as const)("keeps a pinned %s on its own route", async (pinned, sent) => {
-    const attempts: string[] = [];
-    const models = createModels();
-    for (const provider of fundedCubbyPiProviders(
-      (route, _unbilled, funding) => async (_input, init) => {
-        const body = z
-          .object({ model: z.string() })
-          .parse(JSON.parse(String(init?.body)));
-        attempts.push(`${route}:${funding}:${body.model}`);
-        return route === "anthropic"
-          ? anthropicStream(anthropicDone)
-          : openAiCompleted();
-      },
-      undefined,
+    [
+      "gpt-6-luna",
       { paid: false, pinned: true },
-    ))
-      models.setProvider(provider);
-    const route = pinned.startsWith("claude") ? "anthropic" : "openai";
-    const model = models.getModel(route, pinned);
-    if (!model) throw new Error(`Missing ${pinned}`);
-    const response = await models.completeSimple(model, { messages: [] });
-    expect(response.errorMessage).toBeUndefined();
-    expect(attempts).toEqual(sent);
-  });
+      ["openai:openai_credit:gpt-6-luna"],
+    ],
+    [
+      "claude-sonnet-5-5",
+      { paid: false, pinned: true },
+      ["anthropic:subscriber_credit:claude-sonnet-5-5"],
+    ],
+    [
+      "gpt-6-luna",
+      { paid: true, planAndPaidOnly: true },
+      ["openai:subscription:gpt-6-luna"],
+    ],
+  ] as const)(
+    "routes %s within its funding policy %o",
+    async (requested, policy, sent) => {
+      const attempts: string[] = [];
+      const models = createModels();
+      for (const provider of fundedCubbyPiProviders(
+        (route, _unbilled, funding) => async (_input, init) => {
+          const body = z
+            .object({ model: z.string() })
+            .parse(JSON.parse(String(init?.body)));
+          attempts.push(`${route}:${funding}:${body.model}`);
+          return route === "anthropic"
+            ? anthropicStream(anthropicDone)
+            : openAiCompleted();
+        },
+        undefined,
+        policy,
+      ))
+        models.setProvider(provider);
+      const route = requested.startsWith("claude") ? "anthropic" : "openai";
+      const model = models.getModel(route, requested);
+      if (!model) throw new Error(`Missing ${requested}`);
+      const response = await models.completeSimple(model, { messages: [] });
+      expect(response.errorMessage).toBeUndefined();
+      expect(attempts).toEqual(sent);
+    },
+  );
 });
 
 /** The paid step answers on the plan's model through the gateway. */

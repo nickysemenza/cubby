@@ -759,8 +759,12 @@ function createPure(
   },
 ): Pure {
   const records: DesiredRecord[] = [];
-  const attachments: { target: ColumnRef; naturalKey: string; id: string }[] =
-    [];
+  const attachments: {
+    target: ColumnRef;
+    naturalKey: string;
+    id: string;
+    decision?: string;
+  }[] = [];
   const disagreements: string[] = [];
   const patches: Desired["patches"][number][] = [];
   const retired: Desired["retired"][number][] = [];
@@ -1036,7 +1040,7 @@ function createPure(
         )?.stored ?? null
       );
     },
-    attach(target, naturalKey, id) {
+    attach(target, naturalKey, id, options) {
       const declared = requireTarget(target);
       state.tracked.references.add(id);
       if (!state.entityReferences.has(id)) return;
@@ -1050,7 +1054,7 @@ function createPure(
         throw new KernelContractError(
           "Attach requires a live canonical entity identity",
         );
-      attachments.push({ target: declared, naturalKey, id });
+      attachments.push({ target: declared, naturalKey, id, ...options });
     },
     patch(target, id, values, options) {
       const declared = requireTarget(target);

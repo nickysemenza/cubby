@@ -123,6 +123,18 @@ Keep existing actionable account/identity/correction review visible. Missing sou
   empty collection as an explicit empty window, rather than silently skipping
   it. If the live schema cannot express required scope/proof, report that gap.
 
+### Accept retained history
+
+On a member's explicit instruction to book retained history, use `finance`
+with `action: "apply"` and `history: { accounts: "all" }`, or set
+`history.accountId` to the resolved Financial Account shortcode. Optional
+`from` and `to` are inclusive statement dates. Read the accepted, already-booked
+and skipped counts. Submit `history: { continuation }` to follow the totals
+until the returned continuation is null.
+Background Work shows the continuation and the routine classification of accepted
+rows. Existing acceptances are safe to replay. Inspect likely duplicates through
+the bank-event identity actions. Leave unresolved evidence for its owning rule.
+
 ### Withdrawals
 
 `confirmedWithdrawals` requires **both** an exhaustive complete window in the

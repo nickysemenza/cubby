@@ -31,3 +31,29 @@ export const statementDecisionOut = z.object({
   gaps: z.array(z.string()),
 });
 export type StatementDecisionOut = z.infer<typeof statementDecisionOut>;
+
+const historyDates = {
+  from: z.iso.date().optional(),
+  to: z.iso.date().optional(),
+};
+export const statementHistorySelector = z
+  .union([
+    z.strictObject({ accountId: financialAccountShortcode, ...historyDates }),
+    z.strictObject({ accounts: z.literal("all"), ...historyDates }),
+  ])
+  .refine(
+    ({ from, to }) => !from || !to || from <= to,
+    "The start date must precede the end date.",
+  );
+export const statementHistoryInput = z.strictObject({
+  history: z.union([
+    statementHistorySelector,
+    z.strictObject({ continuation: z.uuid() }),
+  ]),
+});
+export const statementHistoryOut = z.object({
+  accepted: z.number().int(),
+  alreadyBooked: z.number().int(),
+  skipped: z.record(z.string(), z.number().int()),
+  continuation: z.string().nullable(),
+});
