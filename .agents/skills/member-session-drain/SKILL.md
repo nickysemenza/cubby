@@ -13,6 +13,12 @@ session runs. A **lead** agent plans and verifies; about six **workers** each
 research a disjoint set of records. Every result is Cubby's suggestion with its
 sources, never a member decision.
 
+Use the [Work guide](../../../docs/guide/work-queue.md#shared-work-different-ways-to-complete-it)
+for routing. Apply exact, authorized evidence through its domain command. A
+repeated account descriptor calls for research. A conflict between accepted
+payment links calls for one evidence-backed decision covering the shared
+conflict. Read back the owning record before marking any item resolved.
+
 ## 1. Lead: page the worklist
 
 Page `machinery_read.gaps` to its end before any worker writes (writes shrink

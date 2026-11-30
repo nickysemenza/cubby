@@ -80,7 +80,7 @@ import {
 } from "./research";
 
 /** The version of the rules below; a change is swept, never re-asked (ADR 0029 section 11). */
-const FIELDS_VERSION = 2;
+const FIELDS_VERSION = 4;
 
 type Row = FieldsRow;
 
@@ -696,7 +696,7 @@ function fieldDependenciesReady(
   c: Pure,
   preparation: PreparedFieldQuestions | undefined,
   held: boolean,
-  options: { request: boolean; fill: boolean },
+  options: { request: boolean; fill: boolean; optional: boolean },
 ): boolean {
   if (held) return false;
   let ready = true;
@@ -793,7 +793,8 @@ export function fieldsReconciler(
         for (const key of c.existing(target)) c.retire(target, key, "keep");
       const row = input.row;
       if (!row) return c.done();
-      if (input.analysis) c.answer(analysisAsk(input.entity), input.analysis);
+      if (input.analysis)
+        c.answer(analysisAsk(input.entity), input.analysis, { optional: true });
       const subject = recordSubject(input.entity, input.id);
       const changedFields = new Set<string>();
       for (const field of plan.fields) {
@@ -853,6 +854,7 @@ export function fieldsReconciler(
           const options = {
             request: field.apply !== "offer",
             fill: currentUndecided && !prune,
+            optional: !prune,
           };
           const research = researchAnswer(c, input, field, row);
           const answer =
@@ -903,13 +905,7 @@ export function fieldsReconciler(
           }
           c.patch(target, input.id, { [field.key]: verdict.value });
           changedFields.add(field.key);
-        } else if (
-          proposal &&
-          field.apply !== "offer" &&
-          (!assignment || prune) &&
-          !vetoed.includes(valueKey(proposal.value)) &&
-          valueKey(proposal.value) !== valueKey(current)
-        )
+        } else if (verdict.kind === "review")
           c.gap.decision(
             `Review ${entityFieldModels[plan.entity].fields.find((candidate) => candidate.key === field.key)?.label ?? "this value"}`,
             {
@@ -919,7 +915,7 @@ export function fieldsReconciler(
                   kind: "set",
                   subject,
                   field: field.key,
-                  value: proposal.value,
+                  value: verdict.proposal.value,
                   label: "Use this value",
                 },
                 {
@@ -927,7 +923,7 @@ export function fieldsReconciler(
                   kind: "veto",
                   subject,
                   field: field.key,
-                  value: proposal.value,
+                  value: verdict.proposal.value,
                   label: "Wrong",
                 },
               ],

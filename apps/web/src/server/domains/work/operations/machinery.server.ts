@@ -157,7 +157,7 @@ async function approveForRecord(
   }
   const scope = read.drift.scope;
   if (input.scope === "class") {
-    return approveDriftClass(db, viewer, scope.kind);
+    return approveDriftClass(db, viewer, scope.kind, input.proposalHash);
   }
   const outcome = await approveDrift(db, viewer, scope, input.proposalHash);
   counts[outcome] += 1;

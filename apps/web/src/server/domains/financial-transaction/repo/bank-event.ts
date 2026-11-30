@@ -17,6 +17,7 @@ import {
   ledgerParty,
   sourceOccurrence,
   sourceTransactionRecord,
+  transactionImport,
   vendor,
 } from "~/server/db/schema";
 import {
@@ -27,6 +28,7 @@ import { mergeBankEvents } from "~/server/domains/financial-transaction/repo/ban
 import { isTransferPairKind } from "~/server/domains/ledger-transfer/policy/transfer-kind";
 import { paymentAmountKey } from "~/server/domains/purchase-import/policy/payment-keys";
 import {
+  normalizeStatementAccount,
   statementEffectiveMovement,
   statementLoanInput,
 } from "~/server/domains/transaction-import/policy/statement-effective-movement";
@@ -35,6 +37,7 @@ import {
   decideStatementKind,
   kindAgreed,
   ownAccountNamed,
+  statementMayNameOwnAccount,
 } from "~/server/domains/transaction-import/policy/statement-transaction-kind";
 import {
   occurrenceEvidence,
@@ -49,7 +52,7 @@ import {
   writes,
 } from "~/server/kernel/api";
 import type { Pure } from "~/server/kernel/api";
-import { recordIdentity } from "~/server/kernel/keys";
+import { columnKey, recordIdentity } from "~/server/kernel/keys";
 
 import { manualTransactionEvidence } from "./manual-evidence";
 import {
@@ -115,6 +118,42 @@ const manualHistory = defineReadIndex(manualEntry, {
       AND ${merchantNameCandidatesSql(sql`${manualEntry.payload}->>'merchant'`, values)}`,
 });
 
+const transferAliasKey = "transfer-roster";
+const externalAlias = (source: string, id: string) =>
+  JSON.stringify(["external", source, id]);
+const descriptionAlias = (source: string, label: string) =>
+  JSON.stringify(["descriptor", source, normalizeStatementAccount(label)]);
+
+const accountAliases = defineReadIndex(financialAccount, {
+  name: "financialAccount.statementAlias",
+  values: (account) =>
+    account.deletedAt
+      ? []
+      : [
+          ...(account.identity.kind === "bank_account" ||
+          account.identity.kind === "stored_value"
+            ? [transferAliasKey]
+            : []),
+          ...account.sourceAliases.flatMap((alias) => [
+            descriptionAlias(alias.source, alias.alias),
+            ...(alias.externalAccountId
+              ? [externalAlias(alias.source, alias.externalAccountId)]
+              : []),
+          ]),
+        ],
+  // The live account roster is small. One coalesced read uses the same
+  // normalization for membership at read time and write time.
+  where: () => notDeleted(financialAccount),
+});
+
+const accountRosterColumns = [
+  "name",
+  "identity",
+  "providerVendorId",
+  "ledgerPartyId",
+  "deletedAt",
+] as const;
+
 type Account = typeof financialAccount.$inferSelect & {
   ledgerParty: typeof ledgerParty.$inferSelect | null;
   vendorName: string | null;
@@ -126,8 +165,12 @@ type BankInput = {
   observations: (typeof sourceTransactionRecord.$inferSelect)[];
   manual: typeof manualEntry.$inferSelect | null;
   accounts: Account[];
+  aliasAccounts: Account[];
+  transferAliases: Map<string, string[]>;
   candidates: (typeof financialTransaction.$inferSelect)[];
   history: { id: string; kind: string | null }[];
+  accepted: typeof financialTransaction.$inferSelect | null;
+  postedDateEvidence: boolean;
   /** Another bank event attaches, or another live occurrence accepts, this scope's transaction. */
   shared: boolean;
 };
@@ -177,6 +220,8 @@ export function createBankEvent({
     manual,
     resolved,
     kindAssigned,
+    historical,
+    acceptedAccountOnly,
     c,
   }: {
     input: BankInput;
@@ -184,6 +229,8 @@ export function createBankEvent({
     manual: FinancialTransactionCreateInput | null;
     resolved: Account;
     kindAssigned: boolean;
+    historical: boolean;
+    acceptedAccountOnly: boolean;
     c: Pure;
   }) {
     const movement = observation
@@ -199,17 +246,67 @@ export function createBankEvent({
               providerAccountId: observation.providerAccountId,
             },
             resolved,
-            input.accounts,
+            input.aliasAccounts,
             input.observations,
           ),
         })
       : null;
     if (movement?.reviewReason) {
-      c.gap.decision(movement.reviewReason);
+      if (!acceptedAccountOnly) c.gap.decision(movement.reviewReason);
       return null;
     }
     const amount =
       movement?.effectiveAmountMinor ?? moneyToMinor(manual!.amount);
+    const values = {
+      accountId: resolved.id,
+      amount,
+      kind: manual?.kind ?? "other",
+      status: manual?.status ?? observation?.providerStatus ?? "observed",
+      transactionDate:
+        manual?.transactionDate ?? observation?.statementDate ?? null,
+      postedDate:
+        manual?.postedDate ??
+        (observation?.providerStatus === "posted"
+          ? observation.statementDate
+          : null),
+      merchant: manual?.merchant ?? observation?.merchant ?? null,
+      rawDescription:
+        manual?.rawDescription ?? observation?.rawDescription ?? null,
+      sourceCategory:
+        manual?.sourceCategory ?? observation?.sourceCategory ?? null,
+      notes: manual?.notes ?? null,
+      spendingCategoryId: null,
+      itemizationExpectation: manual?.itemizationExpectation ?? null,
+    };
+    const accepted = input.accepted;
+    if (
+      accepted &&
+      observation &&
+      !accepted.deletedAt &&
+      accepted.accountId === resolved.id &&
+      accepted.amount === amount &&
+      (accepted.transactionDate === observation.statementDate ||
+        (accepted.transactionDate === null &&
+          input.postedDateEvidence &&
+          observation.providerStatus === "posted")) &&
+      accepted.postedDate ===
+        (observation.providerStatus === "posted"
+          ? observation.statementDate
+          : null) &&
+      accepted.status === (observation.providerStatus ?? "observed") &&
+      accepted.merchant === observation.merchant &&
+      accepted.rawDescription === observation.rawDescription &&
+      accepted.sourceCategory === observation.sourceCategory
+    )
+      return {
+        ...values,
+        kind: accepted.kind,
+        transactionDate: accepted.transactionDate,
+        notes: accepted.notes,
+        spendingCategoryId: accepted.spendingCategoryId,
+        itemizationExpectation: accepted.itemizationExpectation,
+      };
+    if (acceptedAccountOnly) return null;
     const rule = observation
       ? statementTransactionKind({
           amountMinor: amount,
@@ -235,25 +332,27 @@ export function createBankEvent({
           STATEMENT_TRANSACTION_KIND_FEATURE,
           JSON.stringify(question),
         ),
+        { historical },
       );
       const counterpartyAnswer = c.answer(
         counterpartyAsk,
         choiceRequest(STATEMENT_COUNTERPARTY_FEATURE, JSON.stringify(question)),
+        { historical },
       );
-      const label =
-        answer.status === "answered"
-          ? choiceAnswer(
-              answer.output,
-              STATEMENT_TRANSACTION_KIND_FEATURE.choices,
-            )
-          : null;
-      const party =
-        counterpartyAnswer.status === "answered"
-          ? choiceAnswer(
-              counterpartyAnswer.output,
-              STATEMENT_COUNTERPARTY_FEATURE.choices,
-            )
-          : null;
+      // An outstanding Ask owns the gap until its evidence is available.
+      if (
+        answer.status === "missing" ||
+        counterpartyAnswer.status === "missing"
+      )
+        return null;
+      const label = choiceAnswer(
+        answer.output,
+        STATEMENT_TRANSACTION_KIND_FEATURE.choices,
+      );
+      const party = choiceAnswer(
+        counterpartyAnswer.output,
+        STATEMENT_COUNTERPARTY_FEATURE.choices,
+      );
       const resolvedHistory = input.history.flatMap((row) => {
         const id =
           c.reference("financialTransaction", row.id) ??
@@ -299,7 +398,7 @@ export function createBankEvent({
           account.name,
           account.vendorName ?? "",
           ...(account.vendorAliases ?? []),
-          ...account.sourceAliases.map((alias) => alias.alias),
+          ...(input.transferAliases.get(account.id) ?? []),
         ],
         ledgerPartyId: account.ledgerPartyId,
       }));
@@ -348,37 +447,18 @@ export function createBankEvent({
         return null;
       }
     }
-    const values = {
-      accountId: resolved.id,
-      amount,
-      kind,
-      status: manual?.status ?? observation?.providerStatus ?? "observed",
-      transactionDate:
-        manual?.transactionDate ?? observation?.statementDate ?? null,
-      postedDate:
-        manual?.postedDate ??
-        (observation?.providerStatus === "posted"
-          ? observation.statementDate
-          : null),
-      merchant: manual?.merchant ?? observation?.merchant ?? null,
-      rawDescription:
-        manual?.rawDescription ?? observation?.rawDescription ?? null,
-      sourceCategory:
-        manual?.sourceCategory ?? observation?.sourceCategory ?? null,
-      notes: manual?.notes ?? null,
-      spendingCategoryId: null,
-      itemizationExpectation: manual?.itemizationExpectation ?? null,
-    };
+    values.kind = kind;
     return values;
   }
 
   const bankEvent = defineReconciler<BankInput>({
     scope: "bankEvent",
     lane: "money",
-    version: 1,
+    version: 5,
     reads: [
       source.evidence(occurrenceEvidence),
       source.evidence(statementEvidence),
+      source.table(transactionImport, ["dateKind"]),
       source.evidence(manualTransactionEvidence),
       source.table(manualEntry, ["entity", "payload"], [manualHistory]),
       source.table(
@@ -388,6 +468,9 @@ export function createBankEvent({
           "amount",
           "kind",
           "merchant",
+          "rawDescription",
+          "sourceCategory",
+          "status",
           "transactionDate",
           "postedDate",
           "deletedAt",
@@ -407,13 +490,11 @@ export function createBankEvent({
         ],
         [acceptedOccurrences],
       ),
-      source.table(financialAccount, [
-        "identity",
-        "providerVendorId",
-        "sourceAliases",
-        "ledgerPartyId",
-        "deletedAt",
-      ]),
+      source.table(
+        financialAccount,
+        [...accountRosterColumns, "sourceAliases"],
+        [accountAliases],
+      ),
       source.table(ledgerParty, ["kind", "deletedAt"]),
       source.table(vendor, ["name", "aliases", "deletedAt"]),
       source.table(recordKey, ["scopeKind", "scopeKey", "entity", "entityId"]),
@@ -422,7 +503,13 @@ export function createBankEvent({
     asks: [statementKindAsk, counterpartyAsk],
     async load(reads, keys) {
       const [accountRows, parties, owned] = await Promise.all([
-        reads.select(financialAccount, [], notDeleted(financialAccount)),
+        reads.select(
+          financialAccount,
+          accountRosterColumns.map((column) =>
+            columnKey("FinancialAccount", column),
+          ),
+          notDeleted(financialAccount),
+        ),
         reads.select(ledgerParty, [], notDeleted(ledgerParty)),
         // A scope's own RecordKey changes only through its own apply.
         reads.select(
@@ -483,6 +570,23 @@ export function createBankEvent({
             const current = observationsForScope.find(
               (row) => row.id === occurrence?.currentObservationId,
             );
+            const description = current
+              ? `${current.rawDescription} ${current.merchant ?? ""}`
+              : "";
+            const aliases = current
+              ? await scoped.lookup(financialAccount, accountAliases, [
+                  descriptionAlias(current.source, current.accountDescriptor),
+                  ...(current.providerAccountId
+                    ? [externalAlias(current.source, current.providerAccountId)]
+                    : []),
+                  ...(statementMayNameOwnAccount(description)
+                    ? [transferAliasKey]
+                    : []),
+                ])
+              : [];
+            const aliasById = new Map(
+              aliases.map((row) => [row.id, row.sourceAliases]),
+            );
             const dates = current
               ? Array.from(
                   { length: POSTING_WINDOW_DAYS * 2 + 1 },
@@ -541,6 +645,20 @@ export function createBankEvent({
               candidates.map((row) => row.id),
             );
             const own = owned.find((row) => row.scopeKey === key)?.entityId;
+            const acceptedId = occurrence?.acceptedTransactionId;
+            const acceptedTransaction =
+              acceptedId && own === acceptedId
+                ? ((await scoped.rows(financialTransaction, [acceptedId])).get(
+                    acceptedId,
+                  ) ?? null)
+                : null;
+            // A posted statement does not establish a separate transaction date.
+            const postedDateEvidence =
+              !!current &&
+              acceptedTransaction?.transactionDate === null &&
+              (await scoped.rows(transactionImport, [current.batchId])).get(
+                current.batchId,
+              )?.dateKind === "posted";
             return [
               key,
               {
@@ -549,7 +667,19 @@ export function createBankEvent({
                 observations: observations.get(`occurrence:${key}`) ?? [],
                 manual: manuals.get(`manual:${manualId}`)?.[0] ?? null,
                 accounts,
+                aliasAccounts: accounts.flatMap((account) => {
+                  const sourceAliases = aliasById.get(account.id);
+                  return sourceAliases ? [{ ...account, sourceAliases }] : [];
+                }),
+                transferAliases: new Map(
+                  aliases.map((account) => [
+                    account.id,
+                    account.sourceAliases.map((alias) => alias.alias),
+                  ]),
+                ),
                 history,
+                accepted: acceptedTransaction,
+                postedDateEvidence,
                 shared:
                   !!own &&
                   (sharing.some(
@@ -695,7 +825,7 @@ export function createBankEvent({
         );
       const matching = account
         ? [account]
-        : input.accounts.filter((candidate) =>
+        : input.aliasAccounts.filter((candidate) =>
             candidate.sourceAliases.some(
               (alias) =>
                 alias.source === owner?.source &&
@@ -705,32 +835,45 @@ export function createBankEvent({
                     observation?.accountDescriptor.trim().toLowerCase()),
             ),
           );
-      const resolved = matching.length === 1 ? matching[0] : null;
-      if (!resolved || (!observation && !manual)) {
-        c.gap.decision(
-          resolved ? "the current source observation" : "the financial account",
-          {
-            actions: input.accounts.map((account) => ({
-              channel: "assignment",
-              kind: "set",
-              subject,
-              field: "accountId",
-              value: account.shortcode,
-              label: `Use ${account.name}`,
-            })),
-          },
-        );
+      // The owned transaction supplies its own account for exact replay.
+      // It does not establish an alias or authorize deriving changed values.
+      const acceptedAccount =
+        !accountDecision &&
+        matching.length === 0 &&
+        observation &&
+        existing &&
+        existing === input.accepted?.id
+          ? input.accounts.find(({ id }) => id === input.accepted?.accountId)
+          : undefined;
+      const resolved = matching.length === 1 ? matching[0] : acceptedAccount;
+      const accountGap = (inputName = "the financial account") => {
+        c.gap.decision(inputName, {
+          actions: input.accounts.map((account) => ({
+            channel: "assignment",
+            kind: "set",
+            subject,
+            field: "accountId",
+            value: account.shortcode,
+            label: `Use ${account.name}`,
+          })),
+        });
         return retained(c);
-      }
+      };
+      if (!resolved) return accountGap();
+      if (!observation && !manual)
+        return accountGap("the current source observation");
+      const acceptance = c.decision("assignment", subject, "accept");
       const values = deriveBankValues({
         input,
         observation,
         manual,
         resolved,
         kindAssigned: assigned("kind") !== null,
+        historical: !existing && !owner?.acceptedTransactionId && !acceptance,
+        acceptedAccountOnly: acceptedAccount !== undefined,
         c,
       });
-      if (!values) return retained(c);
+      if (!values) return acceptedAccount ? accountGap() : retained(c);
       const provenance: Record<string, string> = {};
       for (const field of bankTransactionWrites.columns) {
         const decision = assigned(field);
@@ -750,7 +893,6 @@ export function createBankEvent({
       }
       // A member's explicit acceptance covers every value of the transaction
       // it creates; it never authorizes later changes to an existing one.
-      const acceptance = c.decision("assignment", subject, "accept");
       if (!existing && acceptance?.value === true)
         for (const field of Object.keys(values))
           provenance[field] ??= acceptance.id;

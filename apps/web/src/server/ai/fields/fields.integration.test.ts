@@ -69,6 +69,7 @@ import {
 } from "./reconciler";
 import { applyFieldAuthorityAction } from "./repo/field-actions";
 import { fieldAnswer, type FieldAnswer } from "./repo/field-answer";
+import { readFieldGuess } from "./repo/field-origin";
 import { fieldsPlans } from "./repo/plan";
 
 const RUN = { budgetMs: 20_000 };
@@ -437,6 +438,31 @@ describe("fields scope", () => {
         ),
       ).toEqual([]);
     }
+  });
+
+  it("keeps an uncertain field guess out of member work", async () => {
+    const project = await createRepoEntity(ctx, "project", {
+      name: "Synthetic repair",
+      kind: "household",
+    });
+    const { kernel } = kernelAnswering({
+      emoji: {
+        proposal: { value: "🛠️", label: null, confidence: 0.7, runnerUp: null },
+        outcome: "pick",
+      },
+    });
+    const scope = { kind: FIELDS_SCOPE, key: `project:${project.entityId}` };
+    await kernel.reconcileNow(ctx.db, [scope]);
+    await kernel.run(ctx.db, RUN);
+    const [result] = await kernel.reconcileNow(ctx.db, [scope]);
+    expect(result?.error).toBeUndefined();
+    expect(result?.gaps).not.toContainEqual(
+      expect.objectContaining({ input: "Review Emoji" }),
+    );
+    expect((await stored(project.entityId)).emoji).toBeNull();
+    expect(
+      await readFieldGuess(ctx.db, "project", project.entityId, "emoji"),
+    ).toMatchObject({ value: "🛠️", confidence: 0.7 });
   });
 
   it("fills an open field, keeps a person's value, and never reapplies a ruled-out value", async () => {
