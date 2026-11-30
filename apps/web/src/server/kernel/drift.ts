@@ -74,7 +74,7 @@ type Q = Pick<RepositoryQueryClient, "execute" | "insert" | "select">;
 
 export const VERSION_SWEEP = "version.sweep";
 /** The one-shot sweep that re-classifies every stored proposal under current rules. */
-export const DRIFT_RECLASSIFY = "drift.reclassify";
+const DRIFT_RECLASSIFY = "drift.reclassify";
 /** Cubby's routine decisions on Needs you: its own rewrites and member precedents. */
 export const NEEDS_YOU_DECIDE = "needs-you.decide";
 const SWEEP_PAGE = 20;

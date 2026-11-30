@@ -4,7 +4,7 @@ import type { ScopeRef } from "./define";
 import { driftSubject } from "./keys";
 
 /** The member-facing input of a held change; Needs you clusters on it. */
-export const HELD_BASELINE_INPUT = "approval of the change to accepted records";
+const HELD_BASELINE_INPUT = "approval of the change to accepted records";
 /** The input of a rewrite Cubby is approving under its money read-back. */
 export const CUBBY_DRIFT_CHECK_INPUT =
   "Cubby's check that the change keeps recorded money";

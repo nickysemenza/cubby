@@ -30,7 +30,7 @@ const factEvent = (entry: {
 }) => `${entry.fact.kind}:${entry.fact.id}:${entry.eventKey}`;
 
 /** A baseline binding replaced by an equal derived one is not a disagreement. */
-export function semanticallyEmpty(diff: Difference): boolean {
+function semanticallyEmpty(diff: Difference): boolean {
   const added = new Set(diff.bindingsAdd.map(factEvent));
   const agreeing = new Set(
     diff.bindingsRemove

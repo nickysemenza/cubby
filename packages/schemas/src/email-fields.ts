@@ -245,7 +245,6 @@ export const mailImportWaitingOn = z.discriminatedUnion("kind", [
     totalMinor: z.number().int(),
   }),
 ]);
-export type MailImportWaitingOn = z.infer<typeof mailImportWaitingOn>;
 
 /** `mailImportWaitingOn` as a read shows it: public codes, never stored UUIDs. */
 export const mailImportWaitingOnOut = z.discriminatedUnion("kind", [

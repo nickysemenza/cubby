@@ -30,12 +30,11 @@ import type { KernelRegistry } from "./registry";
 import { wakeAfterCommit } from "./wake";
 import { readNeedsYou } from "./work";
 
-export const PRECEDENT_FIELD = "precedent";
-export const precedentSubject = (clusterKey: string) =>
-  `precedent:${clusterKey}`;
+const PRECEDENT_FIELD = "precedent";
+const precedentSubject = (clusterKey: string) => `precedent:${clusterKey}`;
 
 /** An offered action without the item it belongs to. */
-export const actionTemplate = z.object({
+const actionTemplate = z.object({
   channel: z.enum(["assignment", "veto", "identity", "rejection"]),
   kind: z.enum([
     "set",
