@@ -28,7 +28,11 @@ asked where they do not apply (a grocery asked which plant it grows).
    has said otherwise.** It waits when an action merges or deletes a record,
    books money on a judgment, moves stock, or contradicts a person. When unsure it
    leaves things as they are without asking. Merges follow the identity proof and decision policy in ADR 0029 section 9.
-   Statement attach, placement moves and new vocabulary stay manual. Fields declare who decides a
+   Statement attach, placement moves and new vocabulary stay manual. A Vendor
+   is not new vocabulary: Cubby, the Pi and member sessions create a missing
+   Vendor from purchase evidence after researching its identity, never reusing
+   another Vendor on a shared website domain or spelling alone, and duplicates
+   that slip through go to the duplicate-Vendor review. Fields declare who decides a
    confident answer: `apply: "auto"` (Cubby saves it), `"review"` (a member
    applies it) or `"offer"` (it waits as the picker's guess).
 2. **Authority comes from provenance.** An Answer supplies Cubby's value;
