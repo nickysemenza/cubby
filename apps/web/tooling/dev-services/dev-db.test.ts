@@ -73,7 +73,9 @@ test("reset preserves consistent database overrides across repeated owned bindin
       ],
       {
         encoding: "utf8",
-        timeout: 10_000,
+        // Under the project's 30 s test limit; a loaded host needs more than 10 s
+        // to start the child.
+        timeout: 25_000,
         env: {
           PATH: `${directory}:${process.env.PATH}`,
           CUBBY_DEV_SERVICES: "apple",

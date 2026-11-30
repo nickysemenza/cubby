@@ -610,7 +610,6 @@ describe("MCP catalog schemas", () => {
       }
       expect(invalid).toEqual([]);
     },
-    15_000,
   );
 
   it("publishes object outputs for every action", () => {

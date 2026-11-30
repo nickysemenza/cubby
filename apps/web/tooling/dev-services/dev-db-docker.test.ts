@@ -45,7 +45,9 @@ test("Docker dev down stops the owned server and refuses a foreign one", async (
             ...(address ? { CUBBY_DEV_DB_ADDRESS: address } : {}),
           },
           encoding: "utf8",
-          timeout: 10_000,
+          // Under the project's 30 s test limit; a loaded host needs more than
+          // 10 s to start the child.
+          timeout: 25_000,
         },
       );
     for (const command of ["ready", "migrate", "reset"]) {

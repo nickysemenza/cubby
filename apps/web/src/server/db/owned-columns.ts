@@ -373,9 +373,16 @@ export async function guardOwnedWrites(
       );
   }
   if (inKernelApply()) return;
-  production ??= import("~/server/kernel/kernel").then(async (kernel) => {
-    await kernel.productionKernel();
-  });
+  // A failed load is retried by the next write: caching the rejection would
+  // fail every later write in the isolate.
+  production ??= import("~/server/kernel/kernel")
+    .then(async (kernel) => {
+      await kernel.productionKernel();
+    })
+    .catch((error: unknown) => {
+      production = null;
+      throw error;
+    });
   await production;
   const hits = ownedWrites(sql, params);
   if (hits.length)
