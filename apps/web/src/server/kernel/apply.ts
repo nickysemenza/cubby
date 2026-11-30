@@ -94,13 +94,17 @@ import {
   startCubbyDriftDecisions,
 } from "./drift";
 import {
+  allMissing,
   driftStates,
+  evidenceChanged,
   filingsAfterDeferral,
   hasIndependentGap,
   noChangeAsks,
   keptGaps,
   keepsStuckAsk,
   nonDriftGaps,
+  pruneDeferrals,
+  scopeEvidence,
   type DriftState,
 } from "./drift-deferral";
 import {
@@ -658,6 +662,7 @@ type Plan = {
   heldBaseline: boolean;
   bookkeepingOnly?: boolean;
   keepAskLinks?: boolean;
+  evidence?: ReturnType<typeof scopeEvidence>;
   deferredAsks?: DriftState["deferredAsks"];
   /** The publication settles the scope's Drift proposal. */
   clearDrift: boolean;
@@ -1163,9 +1168,7 @@ function bookkeepingPlan(
       bookkeepingOnly: true,
       heldBaseline: false,
       clearDrift: true,
-      deferredAsks: missingToDefer.size
-        ? deferrals.settle(true)
-        : state?.deferredAsks,
+      deferredAsks: deferrals.added,
       gaps: nonDriftGaps(state?.gaps ?? []).filter(
         (gap) => !gap.inputHash || !missingToDefer.has(gap.inputHash),
       ),
@@ -1200,12 +1203,14 @@ async function planScope(
     const previous = historicalPlan(item, proposed);
     if (previous) return { plan: previous };
   }
+  const evidence = scopeEvidence(item.computed, decisionRevision);
   const deferrals =
-    hidden && noChangeAsks(item.computed, hidden, state, decisionRevision);
+    hidden && noChangeAsks(item.computed, hidden, state, evidence);
   const linked = new Set(state?.links);
   const defersNew =
-    wasHeld ||
-    (state?.rules != null && state.rules !== item.computed.reconciler.rules);
+    (wasHeld || state?.rules !== item.computed.reconciler.rules) &&
+    !!state?.reconciliationBasis &&
+    !evidenceChanged(state.reconciliationBasis.evidence, evidence);
   const bookkeeping = bookkeepingPlan(item, {
     state,
     hidden,
@@ -1213,7 +1218,7 @@ async function planScope(
     defersNew,
     linked,
   });
-  if (bookkeeping) return { plan: bookkeeping };
+  if (bookkeeping) return { plan: { ...bookkeeping, evidence } };
   // Only consider an existing deferral after ruling out a substantive
   // change or independent hold. A held publication retains the full plan.
   const effective = deferrals
@@ -1270,13 +1275,19 @@ async function planScope(
             : item.computed.keys,
       },
       diff,
+      evidence,
       keepAskLinks,
       heldBaseline: heldBaseline && !clear,
       clearDrift: !heldBaseline || clear === true,
       deferredAsks:
-        !heldBaseline && deferrals?.lifted.size
-          ? deferrals.settle(false)
-          : state?.deferredAsks,
+        options.approval || diff.removals.length
+          ? []
+          : state &&
+            pruneDeferrals(
+              state,
+              allMissing(item.computed, hidden),
+              heldBaseline ? [] : filings.missing,
+            ),
       gaps:
         drift && !clear
           ? keptGaps(state, [
@@ -1756,6 +1767,17 @@ async function applyBatch(
         gaps,
         inputs: usedInputs(computed),
         deferredAsks: plan.deferredAsks ?? null,
+        reconciliationBasis: {
+          evidence:
+            plan.evidence ??
+            scopeEvidence(
+              computed,
+              fenced.revisions.get(scopeDecisionKey(computed.scope)) ?? 0,
+            ),
+          emits: computed.desired!.emits.filter(
+            (scope) => scopeId(scope) !== scopeId(computed.scope),
+          ),
+        },
         stage: resolveStage({
           ended: false,
           stuck:
@@ -1833,8 +1855,10 @@ async function applyBatch(
         states.slice(start, end),
         sql`ON CONFLICT ("scopeKind", "scopeKey") DO UPDATE SET
         version = excluded.version, rules = excluded.rules, gaps = CASE WHEN "ScopeState"."mergedIntoKey" IS NOT NULL THEN '[]'::jsonb ELSE excluded.gaps END, inputs = excluded.inputs, stage = CASE WHEN "ScopeState"."mergedIntoKey" IS NOT NULL THEN ${kernelStage.enum.ended} ELSE excluded.stage END,
-        "deferredAsks" = CASE WHEN excluded."deferredAsks" = '[]'::jsonb THEN NULL
+        "deferredAsks" = CASE WHEN "ScopeState"."mergedIntoKey" IS NOT NULL THEN NULL
+          WHEN excluded."deferredAsks" = '[]'::jsonb THEN NULL
           ELSE coalesce(excluded."deferredAsks", "ScopeState"."deferredAsks") END,
+        "reconciliationBasis" = excluded."reconciliationBasis",
         "nextActor" = CASE WHEN "ScopeState"."mergedIntoKey" IS NOT NULL THEN NULL ELSE excluded."nextActor" END, "firstGap" = CASE WHEN "ScopeState"."mergedIntoKey" IS NOT NULL THEN NULL ELSE excluded."firstGap" END, "inputsHash" = excluded."inputsHash", "durationMs" = excluded."durationMs",
         "errorClass" = NULL, error = NULL, "reconciledAt" = excluded."reconciledAt", "inputsChangedAt" = excluded."inputsChangedAt"`,
       );

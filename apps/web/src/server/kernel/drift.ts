@@ -47,12 +47,17 @@ import {
 import { addedOwnership, describeDifference, type Difference } from "./diff";
 import { markDirty } from "./dirty";
 import {
+  allMissing,
   driftStates,
+  evidenceChanged,
   hasIndependentGap,
+  hasNewEmits,
   noChangeAsks,
   keptGaps,
   keepsStuckAsk,
   nonDriftGaps,
+  pruneDeferrals,
+  scopeEvidence,
 } from "./drift-deferral";
 import {
   driftPlan,
@@ -217,7 +222,7 @@ async function proposeOrAdvance(
   registry: KernelRegistry,
   pairs: readonly DriftPair[],
   mode: "sweep" | "refresh" | "reclassify" = "sweep",
-): Promise<void> {
+) {
   const q = repositoryQueries(tx);
   const ready = pairs.filter(
     ({ visible, hidden }) => visible.desired && hidden.desired,
@@ -251,19 +256,22 @@ async function proposeOrAdvance(
   const clean = [];
   const fills: ScopeRef[] = [];
   const drifts: DriftPlan[] = [];
+  const pruned = new Map<string, ReturnType<typeof pruneDeferrals>>();
   for (const { visible, hidden } of fenced) {
     const scope = visible.scope;
     const state = states.get(scopeId(scope));
     const plan = driftPlan(visible, hidden);
-    const deferred = noChangeAsks(
+    const evidence = scopeEvidence(
       visible,
-      hidden,
-      state,
       revisions.get(scopeDecisionKey(scope)) ?? 0,
     );
+    const newEmits = hasNewEmits(visible, state) || hasNewEmits(hidden, state);
+    const deferred = noChangeAsks(visible, hidden, state, evidence);
     const defer =
       deferred &&
       !deferred.lifted.size &&
+      (!state?.reconciliationBasis ||
+        !evidenceChanged(state.reconciliationBasis.evidence, evidence)) &&
       !hasIndependentGap(state?.gaps ?? []);
     const historicalClean =
       noChangeDrift(visible, hidden) &&
@@ -274,7 +282,10 @@ async function proposeOrAdvance(
       !hidden.missing.length &&
       plan.ruling === "clean" &&
       !visible.desired!.disagreements.length;
-    if (defer || (mode !== "reclassify" && (historicalClean || staysClean))) {
+    if (
+      defer ||
+      (mode !== "reclassify" && !newEmits && (historicalClean || staysClean))
+    ) {
       const kept =
         mode === "reclassify" || (defer && deferred.missing.length)
           ? nonDriftGaps(state?.gaps ?? []).filter(
@@ -309,14 +320,26 @@ async function proposeOrAdvance(
         inputsHash: visible.inputsHash,
         durationMs: Math.round(visible.durationMs),
         keys: [...new Set([...visible.keys.keys(), ...hidden.keys.keys()])],
-        deferredAsks:
-          defer && deferred.deferred.size
-            ? deferred.settle(true)
-            : state?.deferredAsks,
+        deferredAsks: defer
+          ? deferred.added
+          : pruneDeferrals(state, allMissing(visible, hidden)),
+        reconciliationBasis: {
+          evidence,
+          emits: state?.reconciliationBasis?.emits ?? [],
+        },
       });
-    } else if (mode === "sweep" && plan.ruling === "fill") {
+    } else if (
+      mode === "sweep" &&
+      (plan.ruling === "fill" ||
+        (hasNewEmits(visible, state) && noChangeDrift(visible, hidden)))
+    ) {
       fills.push(scope);
     } else if (mode !== "reclassify") {
+      if (state?.deferredAsks)
+        pruned.set(
+          scopeId(scope),
+          pruneDeferrals(state, allMissing(visible, hidden)),
+        );
       drifts.push({
         ...plan,
         ruling:
@@ -329,16 +352,18 @@ async function proposeOrAdvance(
   // A scope that went dirty keeps its version, dependencies and proposal.
   // Dependencies are replaced by difference so the delete and insert touch
   // disjoint rows within the one statement.
-  for (const page of scopeDependencyPages(clean))
-    await q.execute(sql`
+  let retired = 0;
+  for (const page of scopeDependencyPages(clean)) {
+    const result = await q.execute<{ retired: number }>(sql`
       WITH incoming AS (
         SELECT * FROM jsonb_to_recordset(${JSON.stringify(page)}::jsonb) AS incoming(
           kind text, key text, version int, rules text, gaps jsonb, inputs jsonb, stage text,
-          "nextActor" text, "firstGap" text, "inputsHash" text, "durationMs" int, keys jsonb, "deferredAsks" jsonb)
+          "nextActor" text, "firstGap" text, "inputsHash" text, "durationMs" int, keys jsonb, "deferredAsks" jsonb, "reconciliationBasis" jsonb)
       ), advanced AS (
         UPDATE "ScopeState" s SET version = incoming.version, rules = incoming.rules,
           gaps = incoming.gaps, inputs = incoming.inputs, stage = incoming.stage,
-          "deferredAsks" = incoming."deferredAsks",
+          "deferredAsks" = nullif(incoming."deferredAsks", '[]'::jsonb),
+          "reconciliationBasis" = incoming."reconciliationBasis",
           "nextActor" = incoming."nextActor", "firstGap" = incoming."firstGap",
           "inputsHash" = incoming."inputsHash", "durationMs" = incoming."durationMs",
           "reconciledAt" = now(), "errorClass" = NULL, error = NULL
@@ -349,7 +374,10 @@ async function proposeOrAdvance(
         RETURNING s."scopeKind" AS kind, s."scopeKey" AS key, incoming.keys
       ), ${scopeDependencyChanges("advanced")}
       DELETE FROM "Drift" p USING advanced
-      WHERE p."scopeKind" = advanced.kind AND p."scopeKey" = advanced.key`);
+      WHERE p."scopeKind" = advanced.kind AND p."scopeKey" = advanced.key
+      RETURNING 1 AS retired`);
+    retired += result.rows.length;
+  }
   if (fills.length) {
     const dirtied = await markDirty(q, registry, {
       keys: [],
@@ -360,9 +388,10 @@ async function proposeOrAdvance(
   }
   // A refresh replaces the proposal's gaps too: a gap never names, or lets
   // Cubby approve, a proposal hash that is no longer stored.
-  await recordDrifts(q, drifts, { hold: true });
+  await recordDrifts(q, drifts, { hold: true, pruned });
   if (drifts.some((plan) => plan.ruling === "rewrite"))
     await startCubbyDriftDecisions(tx, registry);
+  return retired;
 }
 
 /**
@@ -514,7 +543,10 @@ export function driftGaps(
 export async function recordDrifts(
   q: Q,
   proposals: readonly DriftPlan[],
-  options: { hold?: boolean } = {},
+  options: {
+    hold?: boolean;
+    pruned?: ReadonlyMap<string, ReturnType<typeof pruneDeferrals>>;
+  } = {},
 ): Promise<void> {
   if (!proposals.length) return;
   const rows = await Promise.all(
@@ -528,6 +560,7 @@ export async function recordDrifts(
         version: computed.reconciler.version,
         rules: computed.reconciler.rules,
         inputsHash: computed.inputsHash,
+        deferredAsks: options.pruned?.get(scopeId(computed.scope)),
         gaps,
         stage: resolveStage({
           ended: false,
@@ -552,7 +585,7 @@ export async function recordDrifts(
     WITH incoming AS (
       SELECT * FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS incoming(
         "scopeKind" text, "scopeKey" text, version int, rules text, "proposalHash" text,
-        "inputsHash" text, difference jsonb, "askCount" int, asks jsonb, gaps jsonb,
+        "inputsHash" text, difference jsonb, "askCount" int, asks jsonb, gaps jsonb, "deferredAsks" jsonb,
         stage text, "nextActor" text, "firstGap" text)
     ), filed AS (
       SELECT incoming."scopeKind", incoming."scopeKey", ask.feature, ask.tier, ask.declared
@@ -576,7 +609,8 @@ export async function recordDrifts(
     ), held AS (
       UPDATE "ScopeState" s SET gaps = incoming.gaps || ${otherGaps(sql`s.gaps`, sql`incoming.gaps`)},
         stage = CASE WHEN s.stage = ${"stuck"} THEN s.stage ELSE incoming.stage END,
-        "nextActor" = incoming."nextActor", "firstGap" = incoming."firstGap"
+        "nextActor" = incoming."nextActor", "firstGap" = incoming."firstGap",
+        "deferredAsks" = nullif(coalesce(incoming."deferredAsks", s."deferredAsks"), '[]'::jsonb)
       FROM incoming
       WHERE ${options.hold === true} AND s."scopeKind" = incoming."scopeKind" AND s."scopeKey" = incoming."scopeKey"
     )
@@ -634,9 +668,9 @@ async function sweepPage(
       done: false,
       // The page publishes with its cursor, in the pass's fenced transaction.
       publish: (tx) =>
-        withDatabaseOperationPhase("apply", () =>
-          proposeOrAdvance(tx, current, computed, mode),
-        ),
+        withDatabaseOperationPhase("apply", async () => {
+          await proposeOrAdvance(tx, current, computed, mode);
+        }),
     };
   }
   return null;
@@ -852,7 +886,12 @@ async function claimForApproval(
 
 class RefusedApproval extends Error {}
 
-export type ApprovalOutcome = "applied" | "stale" | "busy" | "missing";
+export type ApprovalOutcome =
+  | "applied"
+  | "advanced"
+  | "stale"
+  | "busy"
+  | "missing";
 
 const disagreementsOf = (difference: unknown): unknown[] =>
   z
@@ -910,7 +949,6 @@ async function approveOne(
           sql`${drift.scopeKind} = ${scope.kind} AND ${drift.scopeKey} = ${scope.key}`,
         );
       if (!current) return "missing";
-      if (current.proposalHash !== proposalHash) return "stale";
       // Evidence or a decision resolves a disagreement.
       if (disagreementsOf(current.difference).length) return "stale";
       const reconciler = registry.reconcilers.get(scope.kind)!;
@@ -918,6 +956,11 @@ async function approveOne(
       // under the same gate as the write, including rows the reconciler never reads.
       const [pair] = await computeDriftPairs(tx, registry, reconciler, [scope]);
       if (!pair?.visible.desired || !pair.hidden.desired) return "stale";
+      if (current.proposalHash !== proposalHash) {
+        return (await proposeOrAdvance(tx, registry, [pair], "reclassify"))
+          ? "advanced"
+          : "stale";
+      }
       const plan = driftPlan(pair.visible, pair.hidden);
       const candidate = await proposalOf(writes, plan);
       if (
@@ -925,8 +968,9 @@ async function approveOne(
         candidate.proposalHash !== proposalHash ||
         (options.guard && plan.ruling === "clean")
       ) {
-        await proposeOrAdvance(tx, registry, [pair], "refresh");
-        return "stale";
+        return (await proposeOrAdvance(tx, registry, [pair], "refresh"))
+          ? "advanced"
+          : "stale";
       }
       if (options.guard && plan.ruling !== "rewrite") {
         await recordDrifts(
@@ -1113,10 +1157,13 @@ export async function approveDriftClass(
     )
     .orderBy(drift.scopeKey)
     .limit(50);
-  const counts = { applied: 0, stale: 0, busy: 0, missing: 0 } satisfies Record<
-    ApprovalOutcome,
-    number
-  >;
+  const counts = {
+    applied: 0,
+    advanced: 0,
+    stale: 0,
+    busy: 0,
+    missing: 0,
+  } satisfies Record<ApprovalOutcome, number>;
   for (const proposal of proposals) {
     const result = await approveOne(
       db,

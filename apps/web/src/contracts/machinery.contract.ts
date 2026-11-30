@@ -210,6 +210,7 @@ export const machineryContract = defineContract(
       }),
       output: z.object({
         decisions: z.array(z.object({ id: z.string(), subject: z.string() })),
+        notice: z.string().optional(),
       }),
       invalidates: DECISION_INVALIDATES,
     }),
@@ -233,6 +234,7 @@ export const machineryContract = defineContract(
       }),
       output: z.object({
         applied: z.number().int().nonnegative(),
+        advanced: z.number().int().nonnegative(),
         stale: z.number().int().nonnegative(),
         busy: z.number().int().nonnegative(),
         missing: z.number().int().nonnegative(),
@@ -252,13 +254,14 @@ export const machineryContract = defineContract(
     }),
     approveDrift: mutation({
       description:
-        "Approve a Drift proposal by its hash, or up to 50 current proposals of the same scope kind and exact reviewed hash. Approval applies the reviewed difference and files the listed asks.",
+        "Approve a Drift proposal by its hash, or up to 50 current proposals of the same scope kind and exact reviewed hash. Approval applies the reviewed difference and files the listed asks. If a refresh advances the scope without filing asks, the result counts it as advanced.",
       input: machineryRecord.extend({
         proposalHash: z.string().min(1),
         scope: z.enum(["item", "class"]),
       }),
       output: z.object({
         applied: z.number().int().nonnegative(),
+        advanced: z.number().int().nonnegative(),
         stale: z.number().int().nonnegative(),
         busy: z.number().int().nonnegative(),
         missing: z.number().int().nonnegative(),

@@ -102,6 +102,7 @@ type MissingAnswer = {
   /** The answer may be declined without leaving required work unfinished. */
   optional: boolean;
   historical: boolean;
+  evidence?: Json;
 };
 
 type UsedAnswer = {
@@ -160,6 +161,7 @@ type Tracked = {
       fill: boolean;
       optional: boolean;
       historical: boolean;
+      evidence?: Json;
     }
   >;
   subjects: Set<string>;
@@ -1015,6 +1017,7 @@ function createPure(
         request: request || previous?.request === true,
         fill: options?.fill === true && (previous?.fill ?? true),
         optional: options?.optional === true && (previous?.optional ?? true),
+        evidence: options?.evidence ?? previous?.evidence,
         historical:
           options?.historical === true && (previous?.historical ?? true),
       });

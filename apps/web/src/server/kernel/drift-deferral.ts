@@ -24,6 +24,7 @@ export type DriftState = {
   gaps: KernelGap[];
   stuck: boolean;
   deferredAsks: DeferredAsk[] | null;
+  reconciliationBasis: typeof scopeState.$inferSelect.reconciliationBasis;
   links: string[];
 };
 
@@ -45,7 +46,7 @@ export async function driftStates(
       }
   >(sql`
     SELECT wanted.kind, wanted.key, s.rules, coalesce(s.gaps, '[]'::jsonb) AS gaps,
-      coalesce(s.stage = ${"stuck"}, false) AS stuck, s."deferredAsks", ARRAY(
+      coalesce(s.stage = ${"stuck"}, false) AS stuck, s."deferredAsks", s."reconciliationBasis", ARRAY(
         SELECT a."inputHash" FROM "AskScope" l JOIN "Ask" a ON a.id = l."askId"
         WHERE l."scopeKind" = wanted.kind AND l."scopeKey" = wanted.key
       ) AS links,
@@ -115,9 +116,10 @@ export function keepsStuckAsk(
 const identify = (ask: Missing) => ({
   feature: ask.kind.feature,
   identity: canonicalJson(
-    ask.kind.evidenceIdentity
-      ? ask.kind.evidenceIdentity(ask.envelope.input)
-      : ask.envelope.input,
+    ask.evidence ??
+      (ask.kind.evidenceIdentity
+        ? ask.kind.evidenceIdentity(ask.envelope.input)
+        : ask.envelope.input),
   ),
 });
 
@@ -127,24 +129,25 @@ const askKey = ({
 }: Pick<DeferredAsk, "feature" | "identity">) =>
   canonicalJson([feature, identity]);
 
-/** A prompt change or answer arrival is not a mutation of the scope's evidence. */
-function deferralEvidence(
-  visible: Computed,
-  hidden: Computed,
+/** The last published view's evidence, excluding shared invalidation and answer keys. */
+export function scopeEvidence(
+  entry: Computed,
   decisionRevision: number,
 ): Evidence {
-  const observed = (entry: Computed, view: string): [string, string][] => [
+  const recordId = entry.scope.key.split(":").at(-1);
+  const facts: [string, string][] = [
+    [scopeDecisionKey(entry.scope), String(decisionRevision)],
     ...[...entry.keys].flatMap(([key, revision]): [string, string][] =>
-      key.startsWith("answer:")
-        ? []
-        : [[`${view}:key:${key}`, String(revision)]],
+      key.startsWith("row:") && key.split(":").at(-1) === recordId
+        ? [[key, String(revision)]]
+        : [],
     ),
-    ...[...entry.observations].map(([key, facts]): [string, string] => [
-      `${view}:facts:${key}`,
-      canonicalJson(facts.map((fact) => fact.id).sort()),
+    ...[...entry.observations].map(([key, observations]): [string, string] => [
+      `facts:${key}`,
+      canonicalJson(observations.map((fact) => fact.id).sort()),
     ]),
     ...entry.reconciler.writes.map((target): [string, string] => [
-      `${view}:owned:${target.name}`,
+      `owned:${target.name}`,
       sha256Text(
         canonicalJson(
           entry.owned
@@ -159,20 +162,26 @@ function deferralEvidence(
       ),
     ]),
     ...[...entry.references].map(([ref, value]): [string, string] => [
-      `${view}:reference:${ref}`,
+      `reference:${ref}`,
       value,
     ]),
-  ];
-  const facts: [string, string][] = [
-    [scopeDecisionKey(visible.scope), String(decisionRevision)],
-    ...observed(visible, "visible"),
-    ...observed(hidden, "hidden"),
   ];
   return facts.sort(([a], [b]) => a.localeCompare(b));
 }
 
+export function hasNewEmits(computed: Computed, state: DriftState | undefined) {
+  const published = new Set(state?.reconciliationBasis?.emits.map(scopeId));
+  return (
+    computed.desired?.emits.some(
+      (scope) =>
+        scopeId(scope) !== scopeId(computed.scope) &&
+        !published.has(scopeId(scope)),
+    ) ?? false
+  );
+}
+
 /** A changed read shape alone does not prove that a fact changed. */
-function evidenceChanged(previous: Evidence, current: Evidence) {
+export function evidenceChanged(previous: Evidence, current: Evidence) {
   const known = new Map(previous);
   return current.some(
     ([key, value]) => known.has(key) && known.get(key) !== value,
@@ -184,7 +193,6 @@ function askDeferrals(
   asks: readonly Missing[],
   evidence: Evidence,
 ) {
-  const current = new Map(evidence);
   const entries = new Map(
     (state?.deferredAsks ?? []).map((entry) => [askKey(entry), entry]),
   );
@@ -207,28 +215,41 @@ function askDeferrals(
     if (prior) retained.add(ask.inputHash);
     added.set(key, {
       ...identity,
-      evidence: [
-        ...(prior?.evidence ?? []).filter(([key]) => !current.has(key)),
-        ...evidence,
-      ],
+      evidence,
     });
   }
-  const settle = (recordNew: boolean) => [
-    ...new Map([
-      ...[...entries].filter(([key]) => !filings.has(key)),
-      ...(recordNew ? added : []),
-    ]).values(),
-  ];
-  return { deferred, lifted, filings: [...filings.values()], retained, settle };
+  return {
+    deferred,
+    lifted,
+    filings: [...filings.values()],
+    retained,
+    added: [...added.values()],
+  };
 }
 
-function allMissing(visible: Computed, hidden: Computed) {
+/** Retain only unfiled questions this computation still requests. */
+export function pruneDeferrals(
+  state: DriftState | undefined,
+  missing: readonly Missing[],
+  filed: readonly Missing[] = [],
+) {
+  const requested = new Set(
+    missing
+      .filter((ask) => !state?.links.includes(ask.inputHash))
+      .map((ask) => askKey(identify(ask))),
+  );
+  for (const ask of filed) requested.delete(askKey(identify(ask)));
+  return (
+    state?.deferredAsks?.filter((entry) => requested.has(askKey(entry))) ?? []
+  );
+}
+
+export function allMissing(visible: Computed, hidden: Computed | undefined) {
   return [
     ...new Map(
-      [...hidden.missing, ...visible.missing].map((ask) => [
-        ask.inputHash,
-        ask,
-      ]),
+      [...(hidden?.desired ? hidden.missing : []), ...visible.missing].map(
+        (ask) => [ask.inputHash, ask],
+      ),
     ).values(),
   ];
 }
@@ -238,8 +259,9 @@ export function noChangeAsks(
   visible: Computed,
   hidden: Computed,
   state: DriftState | undefined,
-  decisionRevision: number,
+  evidence: Evidence,
 ) {
+  if (hasNewEmits(visible, state) || hasNewEmits(hidden, state)) return null;
   if (!noChangeDrift(visible, hidden)) return null;
   const gaps = [
     ...(visible.desired?.gaps ?? []),
@@ -259,11 +281,7 @@ export function noChangeAsks(
   if (missing.some((ask) => ask.fill)) return null;
   return {
     missing,
-    ...askDeferrals(
-      state,
-      missing,
-      deferralEvidence(visible, hidden, decisionRevision),
-    ),
+    ...askDeferrals(state, missing, evidence),
   };
 }
 

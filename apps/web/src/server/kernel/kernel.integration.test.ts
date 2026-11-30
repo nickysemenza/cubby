@@ -4088,7 +4088,6 @@ describe("evidence-facts kernel", () => {
             reconcile(_input, c) {
               if (version > 1) {
                 c.gap.decision("a reviewed current rule");
-                c.emit(scope);
               }
               return c.done();
             },
@@ -4221,7 +4220,7 @@ describe("evidence-facts kernel", () => {
     attach = false;
     await expect(
       second.approveDrift(ctx.db, ctx.actor, scope, proposal!.proposalHash),
-    ).resolves.toBe("stale");
+    ).resolves.toBe("advanced");
     expect(await proposals()).toEqual([]);
     expect(await owners()).toEqual([]);
 
@@ -4432,7 +4431,7 @@ describe("evidence-facts kernel", () => {
         PURCHASE_SCOPE,
         proposals[2]!.proposalHash,
       ),
-    ).toEqual({ applied: 0, stale: 1, busy: 0, missing: 0 });
+    ).toEqual({ applied: 0, advanced: 0, stale: 1, busy: 0, missing: 0 });
     expect(await dirtyCount(ctx.db)).toBe(beforeClass);
   });
 
@@ -5203,7 +5202,7 @@ describe("evidence-facts kernel", () => {
         producer: "model",
         promptVersion,
         input: z.object({ key: z.string(), rules: z.string() }),
-        evidenceIdentity: ({ key }) => key,
+        evidenceIdentity: () => null,
         output: z.string(),
       });
     const build = (options: {
@@ -5213,6 +5212,8 @@ describe("evidence-facts kernel", () => {
       reference?: string;
       effect?: "attach" | "remove-binding" | "disagree";
       emit?: boolean;
+      readShared?: boolean;
+      retireAsk?: boolean;
     }) => {
       const ask = question(options.prompt ?? "1");
       return createKernel([
@@ -5225,11 +5226,17 @@ describe("evidence-facts kernel", () => {
               scope: scope.kind,
               lane: "catalog",
               version: options.version,
-              reads: [source.evidence(chargeEvidence), source.bindings],
+              reads: [
+                source.evidence(chargeEvidence),
+                source.bindings,
+                ...(options.readShared ? [source.table(vendor, ["name"])] : []),
+              ],
               identityKinds: ["vendor"],
               writes: [target, bindingWrites],
               asks: [ask],
               async load(reads, keys) {
+                if (options.readShared)
+                  await reads.select(vendor, [], sql`true`);
                 return new Map(
                   await Promise.all(
                     keys.map(async (key) => {
@@ -5273,7 +5280,12 @@ describe("evidence-facts kernel", () => {
                   if (options.effect === "disagree")
                     c.disagree("Synthetic conflict between observations");
                   if (options.emit) c.emit(member);
-                  c.answer(ask, { key, rules: options.prompt ?? "1" });
+                  if (!options.retireAsk)
+                    c.answer(
+                      ask,
+                      { key, rules: options.prompt ?? "1" },
+                      { evidence: key },
+                    );
                 }
                 return c.done();
               },
@@ -5351,7 +5363,7 @@ describe("evidence-facts kernel", () => {
       await seedOldDrift();
       const q = repositoryQueries(ctx.db);
       const bindings = await q.select().from(evidenceBinding);
-      const next = build({ version: 2, emit: true });
+      const next = build({ version: 2 });
       const [outcome] = await next.reconcileNow(ctx.db, [scope]);
       expect(outcome).toMatchObject({ status: "applied", gaps: [] });
       expect(await state()).toMatchObject({
@@ -5370,6 +5382,111 @@ describe("evidence-facts kernel", () => {
       expect(await q.select().from(evidenceBinding)).toEqual(bindings);
       expect(await q.select().from(recordKey)).toEqual([]);
       expect((await dirty()).rows).toEqual([]);
+    });
+
+    it("keeps every deferral through a shared table write and lifts only the scope with a new observation", async () => {
+      const seller = await insertWithShortcode(ctx.db, "vendor", {
+        name: "Synthetic shared vendor",
+      });
+      const first = build({ version: 1, readShared: true });
+      const scopes = [scope, referenceScope];
+      await first.append(
+        ctx.db,
+        scopes.map(({ key }) => charge(key, 1200)),
+      );
+      await first.reconcileNow(ctx.db, scopes);
+      const next = build({ version: 2, readShared: true });
+      await next.reconcileNow(ctx.db, scopes);
+      const q = repositoryQueries(ctx.db);
+      const deferred = () =>
+        q
+          .select({ asks: scopeState.deferredAsks })
+          .from(scopeState)
+          .where(eq(scopeState.scopeKind, scope.kind));
+      expect(await deferred()).toEqual(
+        scopes.map(() => ({ asks: [expect.any(Object)] })),
+      );
+      await q
+        .update(vendor)
+        .set({ name: "Synthetic shared vendor renamed" })
+        .where(eq(vendor.id, seller.id));
+      await next.emitWrites(ctx.db, {
+        table: vendor,
+        ids: [seller.id],
+        columns: ["name"],
+      });
+      expect((await dirty()).rows.map(({ key }) => key).sort()).toEqual(
+        scopes.map(({ key }) => key).sort(),
+      );
+      await next.reconcileNow(ctx.db, scopes);
+      expect(await filed()).toEqual([]);
+      await next.append(ctx.db, [
+        charge(scope.key, 1350, "synthetic-scope-local-observation"),
+      ]);
+      await next.reconcileNow(ctx.db, scopes);
+      expect((await filed()).map(({ inputHash }) => inputHash)).toEqual([
+        await inputHashOf(
+          askEnvelope(question("1"), { key: scope.key, rules: "1" }),
+        ),
+      ]);
+      expect(await deferred()).toEqual(
+        expect.arrayContaining([
+          { asks: null },
+          { asks: [expect.any(Object)] },
+        ]),
+      );
+      await build({
+        version: 3,
+        readShared: true,
+        retireAsk: true,
+      }).reconcileNow(ctx.db, scopes);
+      expect(await deferred()).toEqual([{ asks: null }, { asks: null }]);
+    });
+
+    it("keeps the ordinary Ask outcome when the first run under new rules sees new evidence", async () => {
+      const first = await startFirst();
+      await first.append(ctx.db, [charge(referenceScope.key, 1200)]);
+      await first.reconcileNow(ctx.db, [referenceScope]);
+      await seedOldDrift();
+      const next = build({ version: 2 });
+      await next.append(ctx.db, [
+        charge(scope.key, 1500, "synthetic-first-drift-observation"),
+        charge(referenceScope.key, 1500, "synthetic-first-rules-observation"),
+      ]);
+      await next.reconcileNow(ctx.db, [scope, referenceScope]);
+      expect(await proposal()).toMatchObject({ askCount: 1 });
+      expect((await state())?.deferredAsks).toBeNull();
+      expect((await filed()).map(({ inputHash }) => inputHash)).toEqual([
+        await inputHashOf(
+          askEnvelope(question("1"), { key: referenceScope.key, rules: "1" }),
+        ),
+      ]);
+    });
+
+    it("publishes a new downstream emit from a stored Drift before deferring its Ask", async () => {
+      await startFirst();
+      await seedOldDrift();
+      const next = build({ version: 2, emit: true });
+      await next.reconcileNow(ctx.db, [scope]);
+      expect((await dirty()).rows).toContainEqual({ key: member.key });
+      expect(await proposal()).toMatchObject({ askCount: 1 });
+      expect((await state())?.deferredAsks).toBeNull();
+      await next.reconcileNow(ctx.db, [scope]);
+      expect(await proposal()).toBeUndefined();
+      expect((await state())?.deferredAsks).toHaveLength(1);
+      expect(await filed()).toEqual([]);
+    });
+
+    it("reports when a stale approval advanced the scope without filing its Ask", async () => {
+      await startFirst();
+      await seedOldDrift();
+      const next = build({ version: 2 });
+      await expect(
+        next.approveDrift(ctx.db, ctx.actor, scope, "synthetic-old-proposal"),
+      ).resolves.toBe("advanced");
+      expect(await proposal()).toBeUndefined();
+      expect((await state())?.deferredAsks).toHaveLength(1);
+      expect(await filed()).toEqual([]);
     });
 
     it("reviews a visible-only attachment and applies that exact attachment on approval", async () => {
@@ -5500,6 +5617,10 @@ describe("evidence-facts kernel", () => {
       await startFirst();
       await seedOldDrift();
       const next = build({ version: 2 });
+      await repositoryQueries(ctx.db)
+        .update(scopeState)
+        .set({ reconciliationBasis: null })
+        .where(eq(scopeState.scopeKey, scope.key));
       await next.reclassifyDrifts(ctx.db);
       await expect(
         next.reclassifyDrifts(ctx.db, { rerunMemberGaps: true }),

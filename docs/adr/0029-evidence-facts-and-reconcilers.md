@@ -861,17 +861,22 @@ current, so an intervening write or another check can discard it.
 
 The sweep computes each eligible scope with its accepted baseline visible and
 hidden, using retained answers. If both computations leave the records,
-ownership and evidence bindings unchanged, the scope can advance. The
+ownership and evidence bindings unchanged and discover no new downstream scope,
+the scope can advance. The
 publication keeps baseline bookkeeping in place and writes only the scope's
 version, inputs, dependencies and deferrals, retiring its Drift and the
 Drift's gap. It files no Ask and dirties no other scope.
 
 When such a change would create non-fill Asks, ScopeState keeps each Ask's
 feature and declared evidence identity with the facts it was deferred on.
-The fact set includes read evidence, accepted records, direct identity
-lookups and member decisions on the scope. An unchanged reconcile, or a
-change to the prompt, model or rendered policy, keeps the deferral. A new or
-revised fact makes the same question eligible through ordinary reconciliation.
+The fact set uses the visible computation's scope-local observations, accepted
+records, direct identity lookups and member decisions. Shared table dependency
+revisions still trigger recomputation. Lifting requires a change in the
+scope's own evidence. An ordinary run that sees new evidence follows normal
+Ask and hold rules even on the first run under new rules. An unchanged
+reconcile or a revision to the prompt, model or rendered policy keeps the
+deferral. Filing or withdrawing a question prunes its deferral. A stale
+approval that advances an unchanged scope reports the advance to the member.
 Existing Ask links and their stored gaps stay with the scope. A scope with
 another hold retains the Ask needs and gaps that explain it.
 

@@ -432,6 +432,8 @@ export interface Pure {
       fill?: boolean;
       optional?: boolean;
       historical?: boolean;
+      /** The request's own evidence when its input is a rendered transport payload. */
+      evidence?: Json;
     },
   ): AnsweredValue<O> | Missing;
   /**

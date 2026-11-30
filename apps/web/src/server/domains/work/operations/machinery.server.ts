@@ -1,6 +1,7 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import type { Entity } from "@cubby/schemas/entity";
 import { shortcodeEntities } from "@cubby/schemas/entity-manifest";
+import { MACHINERY_DRIFT_ADVANCED_NOTE } from "@cubby/schemas/field-envelope-presentation";
 import { ENTITY_NOT_FOUND_REASON } from "@cubby/schemas/identifiers";
 import type { MachineryCapability } from "@cubby/schemas/kernel/capability";
 import type { Machinery } from "@cubby/schemas/kernel/machinery";
@@ -126,7 +127,7 @@ async function decideForRecord(
   );
   if (approval && input.decisions.length === 1) {
     const { applyGapAction } = await import("~/server/kernel/api");
-    await applyGapAction(db, viewer, {
+    const outcome = await applyGapAction(db, viewer, {
       channel: approval.channel,
       kind: approval.kind,
       subject: approval.subject!,
@@ -134,7 +135,10 @@ async function decideForRecord(
       value: approval.value ?? null,
       label: "",
     });
-    return { decisions: [] };
+    return {
+      decisions: [],
+      ...(outcome === "advanced" && { notice: MACHINERY_DRIFT_ADVANCED_NOTE }),
+    };
   }
   const decisions = await householdWrite(db, (tx) =>
     decide(
@@ -166,9 +170,12 @@ async function approveForRecord(
 ) {
   const { approveDrift, approveDriftClass } =
     await import("~/server/kernel/api");
-  const counts = { applied: 0, stale: 0, busy: 0, missing: 0 };
+  const counts = { applied: 0, advanced: 0, stale: 0, busy: 0, missing: 0 };
   const read = await readMachinery(db, viewer, input);
-  if (!read?.drift || read.drift.proposalHash !== input.proposalHash) {
+  if (
+    !read?.drift ||
+    (input.scope === "class" && read.drift.proposalHash !== input.proposalHash)
+  ) {
     counts.missing = 1;
     return counts;
   }
@@ -239,7 +246,14 @@ async function decideCluster(
     limit: CLUSTER_PAGE,
     additional: await memberNeedsYouAdditional(db, memberPartyId),
   });
-  const counts = { applied: 0, stale: 0, busy: 0, missing: 0, skipped: 0 };
+  const counts = {
+    applied: 0,
+    advanced: 0,
+    stale: 0,
+    busy: 0,
+    missing: 0,
+    skipped: 0,
+  };
   const writers = (tx: Database) => ({
     field: authoredFieldWriter({
       ...buildCrudServices(tx),
@@ -270,7 +284,7 @@ async function decideCluster(
     await kernel.recordPrecedent(db, viewer, input.cluster, input.action);
   return {
     ...counts,
-    remaining: Math.max(0, page.count - counts.applied),
+    remaining: Math.max(0, page.count - counts.applied - counts.advanced),
     precedent: remembered ? `precedent:${input.cluster}` : null,
   };
 }
