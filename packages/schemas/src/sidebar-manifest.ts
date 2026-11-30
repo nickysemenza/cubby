@@ -136,11 +136,6 @@ export const SIDEBAR_SECTIONS = [
         entity: "location",
       },
       {
-        label: "Pantry view",
-        route: "/inventory/pantry-view",
-        sfSymbol: "shippingbox",
-      },
-      {
         label: "Shelf triage",
         route: "/inventory/triage",
         sfSymbol: "checklist",

@@ -25,7 +25,7 @@ function tabsFor(hub: Hub): RouteTab[] {
  * switches. It appears only on an exact tab path; records and create pages
  * under a hub keep their own header.
  */
-export function HubRow({ immersive }: { immersive: boolean }) {
+export function HubRow() {
   const pathname = useRouterState({
     select: (state) => state.location.pathname,
   });
@@ -38,11 +38,7 @@ export function HubRow({ immersive }: { immersive: boolean }) {
   return (
     <div
       data-hub-row={hub.id}
-      className={
-        immersive
-          ? "hidden border-b border-border bg-card px-4 md:flex md:min-w-0 md:items-stretch md:gap-4 print:hidden"
-          : "flex min-w-0 items-stretch gap-4 border-b border-border bg-card px-2 md:px-4 print:hidden"
-      }
+      className="flex min-w-0 items-stretch gap-4 border-b border-border bg-card px-2 md:px-4 print:hidden"
     >
       {/* Phones name the hub in the top bar. The page's own title stays its
           H1 (visually hidden), so the hub name is not a second heading. */}
