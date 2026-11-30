@@ -9,8 +9,8 @@ import { Grid } from "~/ui/layout/grid";
 import { Section } from "~/ui/layout/section";
 import { Stack } from "~/ui/layout/stack";
 
-/** Exploration-only visualizations, requested only when Insights opens. */
-export function HomeInsights() {
+/** Exploration-only visualizations of what the household holds and cooks. */
+export function HouseholdInsights() {
   return (
     <Grid cols="pair" gap="md">
       <Section
