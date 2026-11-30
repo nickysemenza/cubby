@@ -4,9 +4,8 @@ import { Row } from "~/ui/layout/row";
 import { Button } from "~/ui/primitives/button";
 
 /**
- * Shared chip primitives behind toggle-style filter rows (the /projects
- * dashboard and activity timelines) — `FilterChipGroup` (multi-select) and
- * `SingleSelectChipGroup` (single-select). These are *toggle* chips (click to add/remove a filter
+ * `FilterChipGroup`: the multi-select toggle-chip row behind activity
+ * timeline filters. These are *toggle* chips (click to add/remove a filter
  * condition), not *removable* chips (an already-applied filter with a
  * dismiss affordance) — the list Filters bar's chips are a different
  * surface. They use the shared Button primitive so their pressed,
@@ -23,17 +22,6 @@ interface ChipProps {
   onClick: () => void;
 }
 
-/**
- * Both group kinds render the same toggle button, deliberately.
- *
- * The single-select row is NOT a radiogroup: clicking the active option
- * *clears* it, which radio semantics don't allow (a radio can be switched but
- * never deselected). Announcing `role="radio"` would tell a screen-reader user
- * something false about what the control does. It's a toggle-button group
- * whose group happens to allow at most one pressed member, so `aria-pressed`
- * is the honest state, and the "(pick one)" hint carries the mutual exclusion
- * visually.
- */
 function ToggleChip({ label, groupLabel, active, onClick }: ChipProps) {
   return (
     <Button
@@ -49,23 +37,13 @@ function ToggleChip({ label, groupLabel, active, onClick }: ChipProps) {
   );
 }
 
-function ChipRow({
-  label,
-  hint,
-  children,
-}: {
-  label: string;
-  /** Muted trailing hint text, e.g. "(pick one)" for single-select groups. */
-  hint?: string;
-  children: ReactNode;
-}) {
+function ChipRow({ label, children }: { label: string; children: ReactNode }) {
   return (
     <Row as="fieldset" align="center" wrap gap="sm">
       <legend className="text-xs font-medium text-muted-foreground">
         {label}:
       </legend>
       {children}
-      {hint && <span className="text-xs text-muted-foreground">{hint}</span>}
     </Row>
   );
 }
@@ -96,43 +74,6 @@ export function FilterChipGroup<Value extends string>({
           groupLabel={label}
           active={selected.has(option)}
           onClick={() => onToggle(option)}
-        />
-      ))}
-    </ChipRow>
-  );
-}
-
-/** Single-select chip row — at most one option is active; clicking the
- * active option clears the selection. Carries a muted "pick one" hint, since a
- * row of same-looking badges doesn't otherwise signal single- vs multi-select.
- * See `ToggleChip` for why this isn't a `radiogroup`. */
-export function SingleSelectChipGroup({
-  label,
-  options,
-  value,
-  onChange,
-  formatLabel = (v) => v,
-  hint = "(pick one)",
-}: {
-  label: string;
-  options: string[];
-  value: string | null;
-  onChange: (value: string | null) => void;
-  /** Human-facing label for a raw option value — defaults to identity. */
-  formatLabel?: (value: string) => string;
-  hint?: string;
-}) {
-  if (options.length === 0) return null;
-
-  return (
-    <ChipRow label={label} hint={hint}>
-      {options.map((option) => (
-        <ToggleChip
-          key={option}
-          label={formatLabel(option)}
-          groupLabel={label}
-          active={value === option}
-          onClick={() => onChange(value === option ? null : option)}
         />
       ))}
     </ChipRow>
