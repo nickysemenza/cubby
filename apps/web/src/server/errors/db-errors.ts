@@ -13,6 +13,8 @@
 
 import { z } from "zod";
 
+import { findErrorCause } from "~/lib/error-diagnostics";
+
 import { type AppError, createAppError } from "./app-error";
 
 const unparsedDatabaseErrorSchema = z.unknown();
@@ -188,6 +190,21 @@ export function translateDatabaseError(
   error: UnparsedDatabaseError,
 ): AppError | null {
   const pg = findPgError(error);
+  // A lock wait that gave up rolled its transaction back: a definite refusal
+  // the caller may resend, not an unknown outcome.
+  if (
+    pg?.code === "55P03" ||
+    findErrorCause(
+      error,
+      (cause): cause is Error =>
+        cause instanceof Error && cause.name === "HouseholdWriteBusyError",
+    )
+  )
+    return createAppError(
+      "HOUSEHOLD_WRITE_BUSY",
+      "Cubby is applying other changes and saved nothing; send the same request again in a moment.",
+      error,
+    );
   if (!pg) return null;
 
   const entity = prettyTable(pg.table);

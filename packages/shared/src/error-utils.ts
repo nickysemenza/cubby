@@ -52,6 +52,9 @@ export const AppErrors = {
   // A cookie-authenticated request that can act arrived from another origin.
   FOREIGN_ORIGIN: "FORBIDDEN",
   HOUSEHOLD_MEMBER_REQUIRED: "FORBIDDEN",
+  // The household write gate stayed busy past a write's lock wait. Nothing
+  // was applied; the same request can be sent again.
+  HOUSEHOLD_WRITE_BUSY: "SERVICE_UNAVAILABLE",
   WORK_SCHEDULE_CONFLICT: "CONFLICT",
 
   // Operation dispatch: the id is unregistered or not exposed to the caller's

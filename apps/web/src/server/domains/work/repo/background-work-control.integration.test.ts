@@ -1,6 +1,6 @@
 import { actorInRun, buildActorContext } from "@cubby/schemas/context";
 import { testUserId } from "@cubby/schemas/testing";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { expect, it } from "vitest";
 
@@ -149,4 +149,47 @@ it("promotes the chosen record scope and preserves its sibling and attempt histo
       );
   expect(await row(chosen.key)).toEqual([{ routine: false, attempts: 1 }]);
   expect(await row(sibling.key)).toEqual([{ routine: true, attempts: 1 }]);
+});
+
+it("leaves an Ask its provider rejected for its content out of Background Work", async () => {
+  await insertFieldsFixture(ctx.db, "ledgerParty", {
+    kind: "member",
+    name: "Synthetic rejected-Ask owner",
+    userId: ctx.actor.userId,
+  });
+  const runId = await ensureRun(ctx.db, ctx.actor, {
+    purpose: "maintenance",
+    trigger: "scheduled",
+    execution: false,
+  });
+  // The stored shape of a settled rejection, with synthetic provider text.
+  const rejected = JSON.stringify({
+    causes: [
+      {
+        name: "ProviderRejectedError",
+        message:
+          'The provider rejected the request (HTTP 400): {"type":"error","error":{"type":"invalid_request_error","message":"Synthetic attachment is password protected."}}',
+        status: 400,
+      },
+    ],
+  });
+  const failed = JSON.stringify({
+    causes: [{ name: "Error", message: "Synthetic provider outage" }],
+  });
+  for (const [inputHash, lastError] of [
+    ["synthetic-rejected-ask", rejected],
+    ["synthetic-failed-ask", failed],
+  ] as const)
+    await getDb(ctx.db).execute(sql`
+      WITH ask AS (
+        INSERT INTO "Ask" ("inputHash", feature, producer, "promptVersion", input, attempts, "maxAttempts", "lastError")
+        VALUES (${inputHash}, ${"mailbox-relevance"}, ${"model"}, '1', '{}'::jsonb, 3, 3, ${lastError})
+        RETURNING id
+      )
+      INSERT INTO "AskScope" ("askId", "scopeKind", "scopeKey", "runId")
+      SELECT id, ${"run"}, ${runId}, ${runId}::uuid FROM ask`);
+  const asks = (
+    await readBackgroundWork(ctx.db, ctx.actor, { limit: 100 })
+  ).items.filter((row) => row.kind === "ask");
+  expect(asks.map((row) => row.reason)).toEqual(["Attempt limit reached"]);
 });

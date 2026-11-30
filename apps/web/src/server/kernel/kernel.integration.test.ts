@@ -116,7 +116,11 @@ import type { Reconciler } from "./define";
 import { markDirty } from "./dirty";
 import { approveByCubby, versionSweepPass } from "./drift";
 import { askEnvelope, inputHashOf } from "./envelope";
-import { enterWriteTransaction, householdWrite } from "./gate";
+import {
+  enterHouseholdGate,
+  enterWriteTransaction,
+  householdWrite,
+} from "./gate";
 import { answerKey, scopeOwnerKey } from "./keys";
 import { runClaimedPages, runOnePass, startPass } from "./pass";
 import { claimPassFixture, seedPass } from "./pass.fixtures";
@@ -2472,6 +2476,37 @@ describe("evidence-facts kernel", () => {
       )
     ).rows;
     expect(row).toEqual({ cursor: { page: 3 }, done: true });
+  });
+
+  it("lets a member write through while bulk pages take the gate back to back", async () => {
+    const running = { stop: false };
+    // Four bulk writers, each holding the gate for a page at a time.
+    const bulk = Array.from({ length: 4 }, async () => {
+      while (!running.stop)
+        await repositoryTransactionDatabase(ctx.db, async (tx) => {
+          await enterHouseholdGate(tx, "queued");
+          await repositoryQueries(tx).execute(sql`SELECT pg_sleep(0.8)`);
+        });
+    });
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    let waitedMs = Infinity;
+    try {
+      // A member write gives up after 2 s in the gate's queue.
+      waitedMs = await householdWrite(ctx.db, async (tx) =>
+        Number(
+          (
+            await repositoryQueries(tx).execute<{ waited: number }>(
+              sql`SELECT extract(epoch FROM clock_timestamp() - transaction_timestamp()) * 1000 AS waited`,
+            )
+          ).rows[0]!.waited,
+        ),
+      );
+    } finally {
+      running.stop = true;
+      await Promise.all(bulk);
+    }
+    // It waits for at most the one page that holds the gate.
+    expect(waitedMs).toBeLessThan(1_000);
   });
 
   it("a scheduled start revives a pass that spent its attempts", async () => {
