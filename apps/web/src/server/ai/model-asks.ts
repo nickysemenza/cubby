@@ -11,7 +11,11 @@ import { z } from "zod";
 
 import { AiBudgetExhaustedError } from "~/server/ai/budget";
 import { decisionImageSchema } from "~/server/ai/policy/decision-choice";
-import { AI_FEATURES, RUN_SUMMARY_FEATURE } from "~/server/ai/policy/features";
+import {
+  AI_FEATURES,
+  RUN_SUMMARY_FEATURE,
+  historyFeatures,
+} from "~/server/ai/policy/features";
 import type {
   AiFeature,
   AiStructuredFeature,
@@ -122,6 +126,7 @@ export async function admitModel(
   db: Database,
   tier: AiFeature["tier"],
   context?: { runId: string | null; askId: string; background: boolean },
+  planAndPaidOnly = false,
 ): Promise<void> {
   const runId = context?.runId;
   if (runId)
@@ -142,9 +147,10 @@ export async function admitModel(
   if (tier === "decision" || tier === "embedding") return;
   const status = await (await import("./funding")).readAiFundingStatus(db);
   if (
-    [status.credit, status.openaiCredit, status.plan, status.paid].some(
-      (route) => route.availability.usable,
-    )
+    (planAndPaidOnly
+      ? [status.plan, status.paid]
+      : [status.credit, status.openaiCredit, status.plan, status.paid]
+    ).some((route) => route.availability.usable)
   )
     return;
   throw new AiBudgetExhaustedError(status);
@@ -180,6 +186,8 @@ const featureName = (feature: AiFeature) =>
   feature.feature === "field-suggestion"
     ? "field-suggestion.choice"
     : feature.feature;
+const isHistoryFeature = (feature: AiFeature) =>
+  historyFeatures.some((f) => f.feature === feature.feature);
 const declarations = [...AI_FEATURES, RUN_SUMMARY_FEATURE].filter(
   (feature) => feature.tier !== "embedding",
 );
@@ -188,6 +196,7 @@ export const modelAsks = declarations.map((feature) =>
   defineAsk({
     feature: featureName(feature),
     producer: "model",
+    hosted: isHistoryFeature(feature),
     promptVersion: feature.promptVersion,
     input: modelInput,
     output: modelOutput,
@@ -201,7 +210,8 @@ export const modelAsks = declarations.map((feature) =>
     label: feature.feature,
     evidenceIdentity: (input) =>
       input.kind === "choice" ? [input.subject, input.images ?? []] : null,
-    admit: (db, context) => admitModel(db, feature.tier, context),
+    admit: (db, context) =>
+      admitModel(db, feature.tier, context, isHistoryFeature(feature)),
     async produce(input, { db, runId, ask }) {
       const usage = {
         db,
@@ -257,6 +267,7 @@ export const modelAsks = declarations.map((feature) =>
         input.request,
         {
           ...usage,
+          planAndPaidOnly: isHistoryFeature(feature),
           onProduced: (response) => {
             details = response;
           },
@@ -289,7 +300,13 @@ export function modelAskFor(
     admit: (
       db: Database,
       context: { runId: string | null; askId: string; background: boolean },
-    ) => admitModel(db, feature.tier, context),
+    ) =>
+      admitModel(
+        db,
+        feature.tier,
+        isHistoryFeature(feature) ? { ...context, background: true } : context,
+        isHistoryFeature(feature),
+      ),
     policy: {
       ...found.policy,
       tier: feature.tier,

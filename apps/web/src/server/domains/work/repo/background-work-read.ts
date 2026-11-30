@@ -13,8 +13,10 @@ import { getTableColumns, getTableName, sql } from "drizzle-orm";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { STALE_STATEMENT_ACCOUNT } from "~/server/domains/financial-transaction/repo/bank-event";
 import { loadRunController } from "~/server/domains/run/repo/control-scope";
 import { workRunVisibleTo } from "~/server/domains/run/repo/work-owners";
+import { CLASSIFY_HISTORY } from "~/server/domains/transaction-import/repo/statement-history";
 import {
   passCanRunNow,
   scopeCanRunNow,
@@ -105,6 +107,7 @@ export async function readBackgroundWork(
     ),
   );
   const consumerScopes = [
+    { kind: "bankEvent", entity: "sourceOccurrence" },
     ...capabilityScopes,
     ...[...kernel.registry.reconcilers.values()].flatMap((reconciler) =>
       reconciler.writes.flatMap((target) => {
@@ -143,15 +146,39 @@ export async function readBackgroundWork(
     ), candidate_ask_links AS MATERIALIZED (
       SELECT s."askId", s."scopeKind", s."scopeKey", s."runId", s."createdAt"
       FROM open_asks a JOIN "AskScope" s ON s."askId"=a.id AND s."cancelledAt" IS NULL
-    ), field_pass_targets AS (
-      SELECT p.name, p.key, p.cursor->>'key' AS "scopeKey"
+    ), pass_targets AS (
+      SELECT p.name, p.key, ${"fields"}::text AS "scopeKind", p.cursor->>'key' AS "scopeKey"
       FROM "Pass" p
       WHERE p.name = 'fields.reconcile' AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL ${passItem}
         AND p.cursor->>'key' ~ '^[A-Za-z][A-Za-z0-9_-]*:[0-9a-f-]{36}$'
+      UNION ALL
+      SELECT p.name,p.key,'bankEvent',p.cursor->>'active' FROM "Pass" p
+      WHERE p.name=${CLASSIFY_HISTORY} AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL ${passItem}
+    ), accepted_heads AS (
+      SELECT d.at,d.value,o."currentObservationId",o.id,coalesce(p.cursor->'failed'->>o.id::text, CASE WHEN o.id::text > p.cursor->>'drained' THEN p.cursor->>'stoppedError' END) AS failure FROM "Decision" d JOIN "SourceOccurrence" o ON d.subject='bank:' || o.id
+      LEFT JOIN "Pass" p ON p.name=${CLASSIFY_HISTORY} AND p.key=d.value->>'selection'
+      WHERE d.slot=${"accept"} AND d.channel=${"assignment"} AND d.value ? 'selection'
+        AND ${notDeleted("o")} AND o."withdrawnAt" IS NULL AND o."supersededByOccurrenceId" IS NULL
+        AND o.disposition=${"open"}
+        AND NOT EXISTS (SELECT 1 FROM "Decision" newer WHERE newer.subject=d.subject AND newer.slot=d.slot
+          AND newer.channel=d.channel AND (newer.at,newer.id)>(d.at,d.id))
+        AND ((p.cursor->'failed') ? o.id::text OR (o."acceptedTransactionId" IS NULL AND NOT EXISTS (SELECT 1 FROM "RecordKey" k WHERE k."scopeKind"='bankEvent' AND k."scopeKey"=o.id::text AND k.entity=${"financialTransaction"})))
+        ${itemId ? sql`AND md5('scope:bankEvent:' || o.id)=${itemId}` : sql``}
+    ), history_rows AS (
+      SELECT a.id,a.at,a.failure, p."availableAt",p."claimDeadline",p."claimToken",p."waitCause",p.attempts,p."maxAttempts",
+        a.value->>'observationId' IS DISTINCT FROM a."currentObservationId"::text OR
+          s."firstGap"=${STALE_STATEMENT_ACCOUNT} AS stale
+      FROM accepted_heads a LEFT JOIN "Pass" p ON p.name=${CLASSIFY_HISTORY} AND p.key=a.value->>'selection'
+      LEFT JOIN "ScopeState" s ON s."scopeKind"='bankEvent' AND s."scopeKey"=a.id::text
+      WHERE a.failure IS NOT NULL OR a.value->>'observationId' IS DISTINCT FROM a."currentObservationId"::text
+        OR s."firstGap"=${STALE_STATEMENT_ACCOUNT}
+        OR (p.key IS NOT NULL AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL
+          AND a.id::text > coalesce(p.cursor->>'drained',''))
     ), candidate_scopes AS MATERIALIZED (
       SELECT d."scopeKind", d."scopeKey" FROM "ScopeDirty" d WHERE true ${scopeItem}
       UNION SELECT "scopeKind", "scopeKey" FROM candidate_ask_links
-      UNION SELECT ${"fields"}::text, "scopeKey" FROM field_pass_targets
+      UNION SELECT "scopeKind", "scopeKey" FROM pass_targets
+      UNION SELECT 'bankEvent',id::text FROM history_rows
     ), candidate_evidence AS MATERIALIZED (
       SELECT DISTINCT input->${"fact"}::text->>${"kind"}::text AS kind, input->${"fact"}::text->>${"id"}::text AS id
       FROM candidate_scopes c JOIN "ScopeState" s USING ("scopeKind", "scopeKey")
@@ -229,19 +256,26 @@ export async function readBackgroundWork(
         d."scopeKind", d."scopeKey", d."createdAt", d.routine AS routine, true AS runnable, false AS settling,
         d."lastError" IS NOT NULL AS retrying, (${viewerCanRunNow} AND ${scopeCanRunNow(sql`d`, sql`now()`)}) AS "actionable"
       FROM "ScopeDirty" d JOIN kinds ON kinds.kind=d."scopeKind" WHERE true ${scopeItem}
+        AND NOT EXISTS (SELECT 1 FROM history_rows h WHERE d."scopeKind"='bankEvent' AND d."scopeKey"=h.id::text)
+      UNION ALL
+      SELECT ${"scope"}::text,'bankEvent',h.id::text,'Accepted bank history',CASE WHEN h.failure IS NULL AND NOT coalesce(h.stale,false) THEN h."availableAt" END,
+        NULL,NULL,CASE WHEN h.failure IS NOT NULL THEN 'statement_failure' WHEN h.stale THEN 'fresh_acceptance' ELSE h."waitCause" END,coalesce(h.attempts,0),coalesce(h."maxAttempts",1),
+        false,NULL,'bankEvent',h.id::text,h.at,true,h.failure IS NULL AND NOT coalesce(h.stale,false),false,false,false FROM history_rows h
       UNION ALL
       SELECT ${"pass"}::text::text, p.name, p.key,
         CASE WHEN p.name='fields.reconcile' AND target."scopeKey" LIKE 'run:%' THEN 'Run summary'
           WHEN p.name='fields.reconcile' AND target."scopeKey" LIKE 'location:%' THEN 'Location description'
           WHEN p.name='fields.reconcile' THEN 'Field refresh'
+          WHEN p.name=${CLASSIFY_HISTORY} THEN 'Classify accepted bank history'
           ELSE replace(replace(p.name, '.', ' '), '_', ' ') END,
-        ${passFreeAt(sql`p`)}, p."claimDeadline", p."claimToken", p."waitCause", p.attempts,
+        ${passFreeAt(sql`p`)}, p."claimDeadline", p."claimToken", CASE WHEN p.name=${CLASSIFY_HISTORY}
+          AND p.cursor->>'evidenceWait'='true' THEN 'statement_evidence' ELSE p."waitCause" END, p.attempts,
         p."maxAttempts", false, p."runId",
-        CASE WHEN target."scopeKey" IS NOT NULL THEN ${"fields"}::text END, target."scopeKey",
+        target."scopeKind", target."scopeKey",
         p."createdAt", ${passRoutine}, true, false, p."lastError" IS NOT NULL,
         (${viewerCanRunNow} AND ${passCanRunNow(sql`p`, sql`now()`, viewer.userId)})
       FROM "Pass" p JOIN passes ON passes.name=p.name
-      LEFT JOIN field_pass_targets target ON target.name=p.name AND target.key=p.key
+      LEFT JOIN pass_targets target ON target.name=p.name AND target.key=p.key
       WHERE p."doneAt" IS NULL AND p."cancelledAt" IS NULL ${passItem}
       UNION ALL
       SELECT ${"ask"}::text, a.feature, a.id::text, asks.label, CASE WHEN a.state=${"sent"}::text THEN a."claimDeadline" ELSE nullif(${freeAt(sql`a`)}, 'infinity'::timestamp) END, a."claimDeadline", a."claimToken", a."waitCause", a.attempts,
@@ -270,9 +304,12 @@ export async function readBackgroundWork(
         CASE WHEN state=${"active"}::text THEN 'In progress'
           WHEN uncertain THEN 'Waiting for a member to settle an unknown outcome'
           WHEN settling THEN 'Waiting for an answer or claim recovery'
+          WHEN "waitCause"='statement_failure' THEN (SELECT h.failure FROM history_rows h WHERE h.id::text=key)
           WHEN attempts>=maximum THEN 'Attempt limit reached'
           WHEN "waitCause" IS NOT NULL AND ("availableAt" IS NULL OR "availableAt">${observed}) THEN
-            CASE "waitCause" WHEN ${"in_flight"}::text THEN 'Waiting for its answers'
+            CASE "waitCause" WHEN 'fresh_acceptance' THEN 'Waiting for fresh acceptance of the current observation'
+              WHEN 'statement_evidence' THEN 'Waiting for statement evidence or a duplicate decision'
+              WHEN ${"in_flight"}::text THEN 'Waiting for its answers'
               ELSE 'Waiting for ' || replace("waitCause", '_', ' ') END
           WHEN NOT runnable THEN 'Waiting for its producer'
           WHEN "availableAt" IS NULL THEN 'Waiting for a dependency'

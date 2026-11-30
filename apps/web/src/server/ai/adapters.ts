@@ -64,6 +64,7 @@ export interface PiCallTarget {
 
 /** The household funding ladder for one call (`fundedChatAttempts`). */
 export interface FundedCall {
+  planAndPaidOnly?: boolean;
   paid: boolean;
   /** A refused attempt the ladder recovered from; it is not the answer. */
   onRefusedAttempt?: (

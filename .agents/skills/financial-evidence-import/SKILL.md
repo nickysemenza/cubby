@@ -123,6 +123,24 @@ Keep existing actionable account/identity/correction review visible. Missing sou
   empty collection as an explicit empty window, rather than silently skipping
   it. If the live schema cannot express required scope/proof, report that gap.
 
+### Accept retained history
+
+On a member's explicit instruction to book retained history, use `finance`
+with `action: "apply"` and `history: { accounts: "all" }`, or set
+`history.accountId` to the resolved Financial Account shortcode. Optional
+`from` and `to` are inclusive statement dates. Read the accepted, already-booked
+and skipped counts. Submit `history: { continuation }` to follow the totals
+until the returned continuation is null.
+Set `history.preview` to `true` to inspect the selection without accepting it.
+Repeat the selector with `previewAfter` set to `preview.nextAfter` and sum
+the per-account counts until it is null. Distinguish proven copies of booked
+charges, likely-duplicate holds, new charges and other evidence waits. Count
+selection collisions per affected head. Cross-source neighbors four to seven
+days apart are outside the booking matcher and may double-book.
+Background Work shows the selection draining under the household window pace
+and budget, including the merchant and loan questions its bookings require. Existing acceptances are safe to replay. Inspect likely duplicates through
+the bank-event identity actions. Leave unresolved evidence for its owning rule.
+
 ### Withdrawals
 
 `confirmedWithdrawals` requires **both** an exhaustive complete window in the

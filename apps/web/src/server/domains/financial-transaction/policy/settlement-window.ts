@@ -12,5 +12,8 @@ export const withinPostingInstantWindow = (a: Date, b: Date): boolean =>
   Math.abs(a.getTime() - b.getTime()) <= POSTING_WINDOW_DAYS * DAY_MS;
 
 /** Two `YYYY-MM-DD` dates within the window, each read as its UTC midnight. */
-export const withinPostingDateWindow = (a: string, b: string): boolean =>
-  Math.abs(Date.parse(a) - Date.parse(b)) <= POSTING_WINDOW_DAYS * DAY_MS;
+export const withinPostingDateWindow = (
+  a: string,
+  b: string,
+  days = POSTING_WINDOW_DAYS,
+): boolean => Math.abs(Date.parse(a) - Date.parse(b)) <= days * DAY_MS;

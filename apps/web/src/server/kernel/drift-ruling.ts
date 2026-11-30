@@ -54,8 +54,7 @@ function semanticallyEmpty(diff: Difference): boolean {
 }
 
 /**
- * Existing records the scope would take ownership of. Publication writes
- * their `RecordKey` rows outside the difference, so they are a change.
+ * New RecordKey attachments fall outside the field difference.
  */
 export function newAttachments(computed: Computed) {
   return (computed.desired?.attachments ?? []).filter(
@@ -65,6 +64,14 @@ export function newAttachments(computed: Computed) {
           record.target.name === entry.target.name &&
           record.entityId === entry.id,
       ),
+  );
+}
+
+/** Member approval for a first booking can authorize its proven attachment. */
+export function needsAttachmentApproval(computed: Computed): boolean {
+  return newAttachments(computed).some(
+    (entry) =>
+      !computed.decisions.some((decision) => decision.id === entry.decision),
   );
 }
 
@@ -209,14 +216,14 @@ function onlyFills(computed: Computed, diff: Difference) {
 
 /**
  * Who decides a baseline-released derivation against what the scope owns.
- * Ownership writes (new attachments, rejections) and merges always wait on a
- * member: neither the conservation read nor a fill covers them.
+ * Attachments without current member authority, rejections and merges need
+ * their own ruling. Conservation and a blank fill cannot authorize ownership.
  */
 export function driftRuling(computed: Computed, diff: Difference): DriftRuling {
   const desired = computed.desired!;
   if (desired.disagreements.length) return "disagreement";
   const ownership =
-    diff.rejections.length > 0 || newAttachments(computed).length > 0;
+    diff.rejections.length > 0 || needsAttachmentApproval(computed);
   const fillAsks = computed.missing.every((missing) => missing.fill);
   if (!ownership && semanticallyEmpty(diff)) {
     if (!computed.missing.length) return "clean";

@@ -26,6 +26,21 @@ const gapsOf = (outcomes: readonly Outcome[]) =>
     outcome.error ? [outcome.error] : outcome.gaps.map((gap) => gap.input),
   );
 
+/** The bank acceptance slot grants first creation. Bulk authority is pinned to the reviewed head and account. */
+export function statementAcceptance(
+  occurrenceId: string,
+  value: DecisionInput["value"] = true,
+): DecisionInput {
+  return {
+    channel: "assignment",
+    kind: "set",
+    subject: `bank:${occurrenceId}`,
+    field: "accept",
+    value,
+    scopes: [{ kind: "bankEvent", key: occurrenceId }],
+  };
+}
+
 /** A member's apply, attach or book is a set of durable decisions about current evidence. */
 export async function decideStatement(
   db: Database,
@@ -191,14 +206,7 @@ export async function decideStatement(
     // The member's explicit acceptance covers the transaction it creates,
     // also on a scope whose accepted baseline holds automatic changes.
     if (["create", "book", "void"].includes(input.application.action))
-      assignments.push({
-        channel: "assignment",
-        kind: "set",
-        subject,
-        field: "accept",
-        value: true,
-        scopes: [scope],
-      });
+      assignments.push(statementAcceptance(occurrence.id));
     await decide(tx, actor, assignments);
     if (
       input.application.action === "attach" ||

@@ -1,0 +1,501 @@
+import { auditChannelSchema, type ActorContext } from "@cubby/schemas/context";
+import { userId } from "@cubby/schemas/identifiers";
+import {
+  STATEMENT_HISTORY_PASS,
+  statementHistorySelector,
+  statementHistoryOut,
+} from "@cubby/schemas/statement-decision";
+import { shortcodeSchema, parseShortcodeFor } from "@cubby/shared";
+import { and, eq, sql, type SQL } from "drizzle-orm";
+import { z } from "zod";
+
+import type { Database } from "~/server/db";
+import { sourceOccurrenceHasUnresolvedHistory } from "~/server/db/computed/source-occurrence-history-sql";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { kernelPass } from "~/server/db/kernel-schema";
+import {
+  repositoryQueries,
+  repositoryTransactionDatabase,
+} from "~/server/db/repository-access.boundary";
+import {
+  financialAccount,
+  financialTransaction,
+  vendor,
+} from "~/server/db/schema";
+import { withinPostingDateWindow } from "~/server/domains/financial-transaction/policy/settlement-window";
+import { matchStatementAccount } from "~/server/domains/financial-transaction/policy/statement-account";
+import { descriptorAcceptedTransactions } from "~/server/domains/financial-transaction/repo/money-read-indexes";
+import { FUNDED_STATEMENT_SPENDING } from "~/server/domains/financial-transaction/repo/purchase-event";
+import { statementAcceptance } from "~/server/domains/transaction-import/repo/statement-decisions";
+import { createAppError } from "~/server/errors/app-error";
+import {
+  decide,
+  inspectScopes,
+  householdWrite,
+  startPass,
+  type DecisionInput,
+} from "~/server/kernel/api";
+import { withScopeWorkClass } from "~/server/kernel/context";
+
+const PAGE_SIZE = 32;
+export const CLASSIFY_HISTORY = STATEMENT_HISTORY_PASS;
+export const historyCursor = z.object({
+  history: statementHistorySelector,
+  selection: z.uuid(),
+  drained: z.string().nullable(),
+  active: z.uuid().nullable(),
+  window: z.string().nullable(),
+  used: z.int(),
+  consecutiveFailures: z.int().nonnegative().optional(),
+  stoppedError: z.string().optional(),
+  failed: z.record(z.string(), z.string()).optional(),
+  evidenceWait: z.boolean().optional(),
+  after: shortcodeSchema("sourceOccurrence").nullable(),
+  totals: statementHistoryOut.omit({ continuation: true, preview: true }),
+  through: z.string(),
+  member: userId,
+  client: z.string().nullable(),
+  channel: auditChannelSchema,
+});
+type HistoryRow = {
+  id: string;
+  shortcode: string;
+  head: string | null;
+  source: string;
+  descriptor: string;
+  provider: string | null;
+  date: string;
+  amount: string;
+  inRange: boolean;
+  stopped: boolean;
+  failed: boolean;
+  account: string | null;
+  assigned: boolean;
+  booked: boolean;
+  acceptedAccount: string | null;
+  reason: string | null;
+};
+
+type Selector = z.infer<typeof statementHistorySelector>;
+type Scan = z.infer<typeof historyCursor>;
+/** Keyset pages examine only heads retained when the member requested the scan. */
+export async function acceptPage(
+  tx: Database,
+  actor: ActorContext,
+  request: Scan,
+) {
+  const q = repositoryQueries(tx);
+  const { history, after, through } = request;
+  const selectedDates = sql`true
+    ${history.from ? sql`AND r."statementDate" >= ${history.from}::date` : sql``}
+    ${history.to ? sql`AND r."statementDate" <= ${history.to}::date` : sql``}`;
+  const readRows = (filter: SQL) =>
+    q.execute<HistoryRow>(sql`
+    SELECT o.id, o.shortcode, r.id AS head, r.source, r."accountDescriptor" AS descriptor,r."providerAccountId" AS provider,r."statementDate" AS date, abs(r."providerAmountMinor")::text AS amount, (${selectedDates}) AS "inRange",
+      p.cursor ? 'stoppedError' AND o.id::text > p.cursor->>'drained' AS stopped,
+      coalesce((p.cursor->'failed') ? o.id::text,false) AS failed,
+      CASE WHEN account.id IS NULL THEN o."accountId"::text ELSE account.value #>> '{}' END AS account,
+      account.id IS NOT NULL AS assigned, accepted.value->>'accountId' AS "acceptedAccount",
+      (o."acceptedTransactionId" IS NOT NULL OR EXISTS(SELECT 1 FROM "RecordKey" rk WHERE rk."scopeKind"='bankEvent' AND rk."scopeKey"=o.id::text AND rk.entity=${"financialTransaction"})) AS booked,
+      CASE WHEN o."withdrawnAt" IS NOT NULL THEN 'withdrawn'
+        WHEN o."supersededByOccurrenceId" IS NOT NULL OR o."replacementObservationId" IS NOT NULL THEN ${"superseded"}
+        WHEN o.disposition <> ${"open"} THEN o.disposition
+        WHEN o."reviewState" <> ${"ready"} THEN o."reviewState"
+        WHEN r.id IS NULL THEN 'no_current_observation'
+
+        WHEN (SELECT d.kind FROM "Decision" d WHERE d.subject='bank:' || o.id AND d.channel=${"rejection"} ORDER BY d.at DESC,d.id DESC LIMIT 1)=${"reject"} THEN ${"rejected"}
+        WHEN ${sourceOccurrenceHasUnresolvedHistory(sql`o.id`, sql`o."acceptedTransactionId"`)} THEN ${"ownership_conflict"}
+        WHEN NOT EXISTS (SELECT 1 FROM "EvidenceBinding" b WHERE b."scopeKind"='bankEvent' AND b."scopeKey"=o.id::text AND b.basis=${"baseline"}
+          AND b."eventKey"='baseline:empty:bankEvent:' || o.id) THEN 'not_deferred_history'
+        WHEN accepted.kind=${"set"} AND (accepted.value='true'::jsonb OR accepted.value->>'observationId'=r.id::text) THEN 'already_accepted'
+        END AS reason
+    FROM "SourceOccurrence" o LEFT JOIN "SourceTransactionRecord" r ON r.id=o."currentObservationId" AND r."occurrenceId"=o.id AND ${notDeleted("r")}
+    LEFT JOIN LATERAL (SELECT d.kind, d.value FROM "Decision" d WHERE d.subject='bank:' || o.id
+      AND d.channel=${"assignment"} AND d.slot=${"accept"} ORDER BY d.at DESC,d.id DESC LIMIT 1) accepted ON true
+    LEFT JOIN "Pass" p ON p.name=${CLASSIFY_HISTORY} AND p.key=accepted.value->>'selection'
+    LEFT JOIN LATERAL (SELECT d.id,d.value FROM "Decision" d WHERE d.subject IN ('bank:' || o.id,'sourceOccurrence:' || o.id)
+       AND d.channel=${"assignment"} AND d.slot='accountId' ORDER BY d.at DESC,d.id DESC LIMIT 1) account ON true
+    WHERE ${notDeleted("o")} AND o."createdAt" <= ${through}::timestamp AND (r.id IS NULL OR r."createdAt" <= ${through}::timestamp)
+    ${filter}`);
+  const rows =
+    await readRows(sql`AND (${selectedDates}) ${after ? sql`AND o.shortcode > ${after}` : sql``}
+    ORDER BY o.shortcode LIMIT ${PAGE_SIZE + 1}`);
+  const page = rows.rows.slice(0, PAGE_SIZE);
+  const accounts = await q
+    .select({
+      id: financialAccount.id,
+      shortcode: financialAccount.shortcode,
+      identity: financialAccount.identity,
+      sourceAliases: financialAccount.sourceAliases,
+      cardNumbers: financialAccount.cardNumbers,
+      institution: vendor.name,
+      aliases: vendor.aliases,
+    })
+    .from(financialAccount)
+    .leftJoin(
+      vendor,
+      sql`${vendor.id}=${financialAccount.providerVendorId} AND ${notDeleted(vendor)}`,
+    )
+    .where(notDeleted(financialAccount));
+  const roster = accounts.map((a) => ({
+    ...a,
+    institutions: a.institution ? [a.institution, ...(a.aliases ?? [])] : [],
+  }));
+  const skipped = { ...request.totals.skipped };
+  const decisions: DecisionInput[] = [];
+  const heads: {
+    occurrenceId: string;
+    observationId: string;
+    accountId: string;
+    code: string;
+    date: string;
+    source: string;
+    amount: string;
+  }[] = [];
+  let alreadyBooked = request.totals.alreadyBooked;
+  async function resolveAccount(row: HistoryRow) {
+    let account = roster.find(
+      (a) => a.id === row.account || a.shortcode === row.account,
+    );
+    if (!account && !row.assigned && row.head) {
+      const evidence = {
+        source: row.source,
+        descriptor: row.descriptor,
+        providerAccountId: row.provider,
+        date: row.date,
+      };
+      let match = matchStatementAccount(evidence, roster);
+      if (match.kind === "none" && match.learnable && row.provider) {
+        const learned = await q
+          .select({ id: financialTransaction.accountId })
+          .from(financialTransaction)
+          .where(
+            descriptorAcceptedTransactions(
+              row.source,
+              row.descriptor,
+              row.provider,
+            ),
+          );
+        match = matchStatementAccount(
+          evidence,
+          roster,
+          learned.map((a) => a.id),
+        );
+      }
+      if (match.kind === "matched") account = match.account;
+    }
+    return account;
+  }
+  function skipReason(row: HistoryRow, accountId?: string) {
+    if (
+      row.reason === "already_accepted" &&
+      (row.failed ||
+        row.stopped ||
+        (row.acceptedAccount && row.acceptedAccount !== accountId))
+    )
+      return null;
+    return row.reason;
+  }
+  for (const row of page) {
+    const account = await resolveAccount(row);
+    if ("accountId" in history && account?.shortcode !== history.accountId)
+      continue;
+    if (
+      row.booked &&
+      !(
+        row.failed &&
+        row.reason === "already_accepted" &&
+        row.acceptedAccount === account?.id
+      )
+    ) {
+      alreadyBooked++;
+      continue;
+    }
+    const reason =
+      skipReason(row, account?.id) ?? (!account ? "unresolved_account" : null);
+    if (reason || !account || !row.head) {
+      const key = reason ?? "no_current_observation";
+      skipped[key] = (skipped[key] ?? 0) + 1;
+      continue;
+    }
+    const head = {
+      occurrenceId: row.id,
+      observationId: row.head,
+      accountId: account.id,
+      code: account.shortcode,
+      date: row.date,
+      source: row.source,
+      amount: row.amount,
+    };
+    decisions.push(
+      statementAcceptance(row.id, {
+        observationId: row.head,
+        accountId: account.id,
+        selection: request.selection,
+      }),
+    );
+    heads.push(head);
+  }
+  const next =
+    rows.rows.length > PAGE_SIZE
+      ? parseShortcodeFor("sourceOccurrence", page.at(-1)!.shortcode)
+      : null;
+  if (history.preview) {
+    // Kind cannot change duplicate identity. Supply it only to the read-only
+    // simulation so a missing classifier answer cannot hide a duplicate.
+    const accounts: NonNullable<
+      z.infer<typeof statementHistoryOut>["preview"]
+    >["accounts"] = Object.fromEntries(
+      roster
+        .filter(
+          (a) => !("accountId" in history) || a.shortcode === history.accountId,
+        )
+        .map((a) => [
+          a.shortcode,
+          {
+            wouldAccept: 0,
+            provenCopies: 0,
+            duplicateHolds: 0,
+            newBookings: 0,
+            selectionCollisions: 0,
+            otherSourceWithin3Days: 0,
+            otherSourceBeyond3Days: 0,
+            waitingForEvidence: 0,
+          },
+        ]),
+    );
+    const previewHeads = sql`jsonb_to_recordset(${JSON.stringify(heads)}::jsonb)
+      AS h("occurrenceId" uuid, "accountId" uuid, source text, date date, amount bigint)`;
+    const nearby = await readRows(sql`AND EXISTS (
+      SELECT 1 FROM ${previewHeads} WHERE r."providerAmountMinor" IN (h.amount,-h.amount)
+      AND r."statementDate" BETWEEN h.date-7 AND h.date+7)`);
+    const peers = [];
+    for (const row of nearby.rows) {
+      if (!row.head || row.booked) continue;
+      const account = await resolveAccount(row);
+      if (!account) continue;
+      const pending =
+        row.reason === "already_accepted" &&
+        !row.failed &&
+        !row.stopped &&
+        (!row.acceptedAccount || row.acceptedAccount === account.id);
+      if (pending || (row.inRange && !skipReason(row, account.id)))
+        peers.push({ row, accountId: account.id });
+    }
+    // A booked peer may lie outside the selector's date range or have a different
+    // statement date than the transaction it owns. Compare the live ledger date.
+    const booked = await q.execute<{ id: string }>(sql`
+      SELECT h."occurrenceId" AS id FROM ${previewHeads} WHERE EXISTS (
+        SELECT 1 FROM "FinancialTransaction" t
+        WHERE ${notDeleted("t")} AND t."accountId"=h."accountId" AND t."amountMinor" IN (h.amount,-h.amount)
+          AND abs(coalesce(t."transactionDate",t."postedDate")-h.date) BETWEEN 4 AND 7
+          AND EXISTS (
+            SELECT 1 FROM "SourceOccurrence" o WHERE ${notDeleted("o")}
+              AND o."withdrawnAt" IS NULL AND o."supersededByOccurrenceId" IS NULL
+              AND o.source<>h.source AND (o."acceptedTransactionId"=t.id OR EXISTS (
+                SELECT 1 FROM "RecordKey" k WHERE k."scopeKind"='bankEvent' AND k."scopeKey"=o.id::text
+                  AND k.entity=${"financialTransaction"} AND k."entityId"=t.id
+                  AND k."mergedAt" IS NULL AND k."rejectedAt" IS NULL))))`);
+    const bookedBeyond = new Set(booked.rows.map((row) => row.id));
+    const assignments = new Map(
+      heads.map((h) => [
+        `bank:${h.occurrenceId}`,
+        new Map(
+          Object.entries({
+            accept: { observationId: h.observationId, accountId: h.accountId },
+            kind: "other",
+          }).map(
+            ([slot, value]) =>
+              [
+                slot,
+                {
+                  id: h.observationId,
+                  at: new Date(through),
+                  kind: "set" as const,
+                  value,
+                  values: [],
+                },
+              ] as const,
+          ),
+        ),
+      ]),
+    );
+    const inspected = await inspectScopes(
+      tx,
+      "bankEvent",
+      heads.map((h) => h.occurrenceId),
+      assignments,
+    );
+    for (const [index, { desired }] of inspected.entries()) {
+      const head = heads[index]!;
+      const counts = accounts[head.code]!;
+      const matches = peers.filter(
+        ({ row, accountId }) =>
+          row.id !== head.occurrenceId &&
+          accountId === head.accountId &&
+          row.amount === head.amount,
+      );
+      const near = matches.filter(({ row }) =>
+        withinPostingDateWindow(head.date, row.date),
+      );
+      const beyond =
+        bookedBeyond.has(head.occurrenceId) ||
+        matches.some(
+          ({ row }) =>
+            row.source !== head.source &&
+            !withinPostingDateWindow(head.date, row.date) &&
+            withinPostingDateWindow(head.date, row.date, 7),
+        );
+      if (near.length) counts.selectionCollisions++;
+      if (near.some(({ row }) => row.source !== head.source))
+        counts.otherSourceWithin3Days++;
+      if (beyond) counts.otherSourceBeyond3Days++;
+      counts.wouldAccept++;
+      if (desired.attachments?.length) counts.provenCopies++;
+      else if (
+        desired.gaps.some((g) =>
+          g.actions?.some((action) => action.kind === "same"),
+        )
+      )
+        counts.duplicateHolds++;
+      else if (near.length || beyond) continue;
+      else if (desired.records.length) counts.newBookings++;
+      else counts.waitingForEvidence++;
+    }
+    return {
+      after: next,
+      accepted: 0,
+      alreadyBooked,
+      skipped,
+      preview: { accounts, nextAfter: next },
+    };
+  }
+  await withScopeWorkClass(true, () => decide(tx, actor, decisions));
+  return {
+    accepted: request.totals.accepted + heads.length,
+    alreadyBooked,
+    skipped,
+    after: next,
+  };
+}
+
+export async function acceptStatementHistory(
+  db: Database,
+  actor: ActorContext,
+  history: Selector | { continuation: string },
+): Promise<z.infer<typeof statementHistoryOut>> {
+  if ("continuation" in history) {
+    const [pass] = await repositoryQueries(db)
+      .select({ cursor: kernelPass.cursor })
+      .from(kernelPass)
+      .where(
+        and(
+          eq(kernelPass.name, CLASSIFY_HISTORY),
+          eq(kernelPass.key, history.continuation),
+        ),
+      );
+    const request = historyCursor.safeParse(pass?.cursor);
+    if (!request.success || request.data.member !== actor.userId)
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "No retained bank history selection matches this continuation.",
+      );
+    return {
+      ...request.data.totals,
+      continuation: request.data.after ? history.continuation : null,
+    };
+  }
+  const select = async (tx: Database) => {
+    const {
+      rows: [clock],
+    } = await repositoryQueries(tx).execute<{ through: string }>(
+      sql`SELECT clock_timestamp()::timestamp::text AS through`,
+    );
+    const request = {
+      history,
+      after: history.previewAfter ?? null,
+      selection: crypto.randomUUID(),
+      drained: null,
+      active: null,
+      window: null,
+      used: 0,
+      totals: { accepted: 0, alreadyBooked: 0, skipped: {} },
+      through: clock!.through,
+      member: actor.userId,
+      client: actor.oauthClientId,
+      channel: actor.channel,
+    };
+    const { after, ...counts } = await acceptPage(tx, actor, request);
+    if (history.preview) return { ...counts, continuation: null };
+    const continuation = after ? request.selection : null;
+    if (after || counts.accepted)
+      await startPass(tx, CLASSIFY_HISTORY, {
+        key: request.selection,
+        cursor: {
+          ...request,
+          after,
+          totals: {
+            accepted: counts.accepted,
+            alreadyBooked: counts.alreadyBooked,
+            skipped: counts.skipped,
+          },
+        },
+      });
+    return { ...counts, continuation };
+  };
+  return history.preview
+    ? repositoryTransactionDatabase(db, select, {
+        isolationLevel: "repeatable read",
+        accessMode: "read only",
+      })
+    : householdWrite(db, select);
+}
+
+/** Keyset enumeration uses the immutable membership recorded by the acceptance writer. */
+export async function nextHistoryOccurrence(db: Database, cursor: Scan) {
+  const result = await repositoryQueries(db).execute<{ id: string }>(sql`
+    SELECT substr(d.subject,6) AS id FROM "Decision" d WHERE d.channel=${"assignment"} AND d.slot=${"accept"}
+    AND d.value->>'selection'=${cursor.selection}
+    ${cursor.drained ? sql`AND d.subject > ${"bank:" + cursor.drained}` : sql``}
+    ORDER BY d.subject LIMIT 1`);
+  return result.rows[0]?.id;
+}
+
+/** A member may distinguish a held charge after the forward cursor passed it.
+ * Keep that selection available to fund its eventual Purchase work. Recheck
+ * the set once per window without re-claiming individual held occurrences. */
+export async function remainingHistoryWork(db: Database, cursor: Scan) {
+  const result = await repositoryQueries(db).execute<{
+    id: string;
+    booked: boolean;
+  }>(sql`
+    SELECT o.id,k.minted IS TRUE AS booked FROM "Decision" d
+    JOIN "SourceOccurrence" o ON d.subject='bank:' || o.id AND ${notDeleted("o")}
+    LEFT JOIN "RecordKey" k ON k."scopeKind"='bankEvent' AND k."scopeKey"=o.id::text AND k.entity=${"financialTransaction"}
+    LEFT JOIN "ScopeState" s ON s."scopeKind"='purchaseEvent' AND s."scopeKey"=k."entityId"::text
+    WHERE d.channel=${"assignment"} AND d.slot=${"accept"} AND d.value->>'selection'=${cursor.selection}
+      AND NOT (${JSON.stringify(cursor.failed ?? {})}::jsonb ? o.id::text)
+      AND d.value->>'observationId'=o."currentObservationId"::text AND o."withdrawnAt" IS NULL
+      AND o."supersededByOccurrenceId" IS NULL AND o.disposition=${"open"}
+      AND NOT EXISTS (SELECT 1 FROM "Decision" newer WHERE newer.subject=d.subject AND newer.channel=d.channel
+        AND newer.slot=d.slot AND (newer.at,newer.id)>(d.at,d.id))
+      AND ((k."entityId" IS NULL AND o."acceptedTransactionId" IS NULL)
+        OR (k.minted AND k."mergedAt" IS NULL AND k."rejectedAt" IS NULL
+          AND (s."scopeKey" IS NULL OR s."firstGap"=${FUNDED_STATEMENT_SPENDING})))
+    ORDER BY booked DESC,o.id LIMIT 1`);
+  return result.rows[0];
+}
+
+export async function historyWindowUsage(db: Database, window: string) {
+  const result = await repositoryQueries(db).execute<{ n: number }>(sql`
+    SELECT coalesce(sum((cursor->>'used')::int),0)::int AS n FROM "Pass"
+    WHERE name=${CLASSIFY_HISTORY} AND cursor->>'window'=${window}`);
+  return result.rows[0]!.n;
+}
+
+export async function historyTransaction(db: Database, occurrenceId: string) {
+  const result = await repositoryQueries(db).execute<{ id: string }>(sql`
+    SELECT "entityId" AS id FROM "RecordKey" WHERE "scopeKind"='bankEvent' AND "scopeKey"=${occurrenceId}
+    AND entity=${"financialTransaction"} AND minted AND "mergedAt" IS NULL AND "rejectedAt" IS NULL`);
+  return result.rows[0]?.id;
+}

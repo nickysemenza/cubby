@@ -453,7 +453,12 @@ export interface Pure {
   recordId(target: ColumnRef, naturalKey: string): string | null;
   /** The stored row of a record this scope owns; null before it exists. */
   stored(target: ColumnRef, naturalKey: string): ColumnValues | null;
-  attach(target: ColumnRef, naturalKey: string, id: string): void;
+  attach(
+    target: ColumnRef,
+    naturalKey: string,
+    id: string,
+    options?: { decision: string },
+  ): void;
   record(
     target: ColumnRef,
     naturalKey: string,
@@ -517,6 +522,7 @@ export interface Pure {
 /** What a reconcile returns: built only through {@link Pure}. */
 export type Desired = {
   readonly attachments?: readonly {
+    decision?: string;
     target: ColumnRef;
     naturalKey: string;
     id: string;

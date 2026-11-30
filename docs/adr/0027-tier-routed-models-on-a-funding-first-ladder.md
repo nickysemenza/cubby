@@ -37,6 +37,9 @@ The **funding ladder** is source-first, model-second (`fundedChatAttempts`):
 3. The ChatGPT plan, with the tier's OpenAI model.
 4. Paid Unified Billing, with the tier's OpenAI model, where the caller allows it.
 
+Retained bank history classification uses the fast tier and admits only the
+ChatGPT plan and paid rungs under their six-hour household limits.
+
 A step advances only on a funding refusal. A paid fallback therefore buys the
 tier's model — Terra or Luna where that is the tier — never Sol by default.
 Both provider credits are free and renew monthly, so the order between them

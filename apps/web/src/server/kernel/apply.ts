@@ -113,6 +113,7 @@ import {
   noChangeDrift,
   fillsEmpty,
   newAttachments,
+  needsAttachmentApproval,
   protectsHistory,
   type DriftPlan,
 } from "./drift-ruling";
@@ -452,7 +453,7 @@ function holdsBaseline(
         ) ||
         proposed.merges.length > 0 ||
         proposed.rejections.length > 0 ||
-        newAttachments(computed).length > 0 ||
+        needsAttachmentApproval(computed) ||
         computed.missing.some((missing) => !missing.fill) ||
         proposed.updates.some((update) =>
           Object.keys(update.set).some((field) => {

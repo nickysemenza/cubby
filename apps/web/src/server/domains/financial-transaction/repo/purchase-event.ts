@@ -79,7 +79,7 @@ import {
   type Pure,
   type ScopeReads,
 } from "~/server/kernel/api";
-import { decisionKey } from "~/server/kernel/keys";
+import { decisionKey, recordIdentity } from "~/server/kernel/keys";
 
 import type { purchaseAsks } from "../service/purchase-asks";
 import {
@@ -349,7 +349,14 @@ function graph(
 }
 
 /** One economic purchase event; a source charge is an event until an identity decision joins it. */
+export const FUNDED_STATEMENT_SPENDING = "Funded statement spending evidence";
+
 export function createPurchaseEvent({
+  historyMerchant,
+  historySupport,
+  historyEscrow,
+  historySupportRequest,
+  historyEscrowRequest,
   merchantIdentityAsk,
   merchantIdentityRequest,
   merchantAnswer,
@@ -383,7 +390,14 @@ export function createPurchaseEvent({
       source.bindings,
     ],
     writes: [...targets, bindingWrites],
-    asks: [merchantIdentityAsk, merchantSupportAsk, escrowAsk],
+    asks: [
+      merchantIdentityAsk,
+      merchantSupportAsk,
+      escrowAsk,
+      historyMerchant,
+      historySupport,
+      historyEscrow,
+    ],
     // Cubby approves a rewrite only when the Purchase's money reads back
     // unchanged (ADR 0029 section 11).
     drift: { conserved: purchaseMoneyFacts },
@@ -429,7 +443,12 @@ export function createPurchaseEvent({
           reads.selectEach(
             decision,
             new Map(keys.map((key) => [key, subjectsOf(key).map(decisionKey)])),
-            sql`${decision.subject} = ANY(${textArrayParam(allSubjects)}) OR ${decision.other} = ANY(${textArrayParam(allSubjects)})`,
+            sql`${decision.subject} = ANY(${textArrayParam(allSubjects)}) OR ${decision.other} = ANY(${textArrayParam(allSubjects)})
+                OR ${decision.id} IN (SELECT a.id FROM "RecordKey" k CROSS JOIN LATERAL (
+                  SELECT d.id,d.value FROM "Decision" d WHERE d.subject='bank:' || k."scopeKey" AND d.channel=${"assignment"}
+                    AND d.slot=${"accept"} AND d.at <= k."createdAt" ORDER BY d.at DESC,d.id DESC LIMIT 1
+                ) a WHERE k."scopeKind"='bankEvent' AND k.entity=${"financialTransaction"} AND k.minted
+                  AND k."entityId"::text=ANY(${textArrayParam(keys)}) AND a.value ? 'observationId')`,
           ),
           each((key, scoped) =>
             scoped.lookup(
@@ -439,6 +458,27 @@ export function createPurchaseEvent({
             ),
           ),
         ]);
+      // Only the bank scope that minted the charge can confer history funding.
+      // Another source attaching a copy cannot change its owner's route.
+      const historyBookings = new Set(
+        decisions
+          .filter(
+            (row) => row.subject.startsWith("bank:") && row.slot === "accept",
+          )
+          .flatMap((row) => {
+            const id = recordIdentity(
+              { kind: "bankEvent", key: row.subject.slice(5) },
+              "FinancialTransaction",
+              "transaction",
+            );
+            // Later explicit spending instructions own their ordinary immediate route.
+            return decisions.some(
+              (d) => subjectsOf(id).includes(d.subject) && d.at > row.at,
+            )
+              ? []
+              : [id];
+          }),
+      );
       const choicesOf = (key: string) =>
         decisions.filter((row) => row.subject === `purchaseEvent:${key}`);
       // Purchases a member's identity decision names, booked or not.
@@ -504,7 +544,9 @@ export function createPurchaseEvent({
           if (!identityInput) return null;
           const [output] = await scoped.answers([
             {
-              kind: merchantIdentityAsk,
+              kind: historyBookings.has(key)
+                ? historyMerchant
+                : merchantIdentityAsk,
               input: merchantIdentityRequest(identityInput),
             },
           ]);
@@ -576,8 +618,12 @@ export function createPurchaseEvent({
             if (supportInput)
               await scoped.answers([
                 {
-                  kind: merchantSupportAsk,
-                  input: supportRequest(supportInput),
+                  kind: historyBookings.has(key)
+                    ? historySupport
+                    : merchantSupportAsk,
+                  input: historyBookings.has(key)
+                    ? historySupportRequest(supportInput)
+                    : supportRequest(supportInput),
                 },
               ]);
           }),
@@ -825,6 +871,7 @@ export function createPurchaseEvent({
             key,
             {
               key,
+              historyBooking: historyBookings.has(key),
               transactions: allTransactions,
               accounts: allAccounts,
               parties: [...parties.values()],
@@ -1272,9 +1319,13 @@ export function createPurchaseEvent({
         : statementMerchantIdentityInput(spendingSubject);
       const identityAnswer = identityInput
         ? c.answer(
-            merchantIdentityAsk,
+            input.historyBooking ? historyMerchant : merchantIdentityAsk,
             merchantIdentityRequest(identityInput),
-            { historical, evidence: identityInput },
+            {
+              historical,
+              evidence: identityInput,
+              request: !input.historyBooking,
+            },
           )
         : null;
       const identity =
@@ -1286,17 +1337,40 @@ export function createPurchaseEvent({
           ? statementMerchantSupportInput(identityInput, identity)
           : null;
       const support = supportInput
-        ? c.answer(merchantSupportAsk, supportRequest(supportInput), {
-            historical,
-          })
+        ? c.answer(
+            input.historyBooking ? historySupport : merchantSupportAsk,
+            input.historyBooking
+              ? historySupportRequest(supportInput)
+              : supportRequest(supportInput),
+            {
+              historical,
+              request: !input.historyBooking,
+            },
+          )
         : null;
       const escrowInput = statementEscrowInput(
         spendingSubject,
         account.identity.kind === "loan",
       );
       const escrow = escrowInput
-        ? c.answer(escrowAsk, escrowRequest(escrowInput), { historical })
+        ? c.answer(
+            input.historyBooking ? historyEscrow : escrowAsk,
+            input.historyBooking
+              ? historyEscrowRequest(escrowInput)
+              : escrowRequest(escrowInput),
+            { historical, request: !input.historyBooking },
+          )
         : null;
+      if (
+        input.historyBooking &&
+        [identityAnswer, support, escrow].some(
+          (answer) => answer?.status === "missing",
+        )
+      ) {
+        c.gap.evidence(FUNDED_STATEMENT_SPENDING, "cubby");
+        retained(c);
+        return c.done();
+      }
       const storedAdvice = {
         vendorName: identity?.name ?? null,
         vendorConfidence:

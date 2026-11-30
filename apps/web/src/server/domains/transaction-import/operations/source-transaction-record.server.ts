@@ -5,13 +5,28 @@ import {
   recordSourceTransactionRecords,
 } from "~/server/domains/transaction-import/repo/source-transaction-record";
 import { decideStatement } from "~/server/domains/transaction-import/repo/statement-decisions";
+import { acceptStatementHistory } from "~/server/domains/transaction-import/repo/statement-history";
+import { createAppError } from "~/server/errors/app-error";
 import { lookupEntityReferences } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 export const sourceTransactionRecordHandlers = implementOperationDomain(
   sourceTransactionRecordContract,
   {
-    apply: (context, input) =>
-      decideStatement(context.db, context.actorContext, input),
+    apply: async (context, input) => {
+      if ("history" in input) {
+        if (context.actorContext.runId || !(await context.currentParty()))
+          throw createAppError(
+            "HOUSEHOLD_MEMBER_REQUIRED",
+            "Accepting bank history requires a Member session.",
+          );
+        return acceptStatementHistory(
+          context.db,
+          context.actorContext,
+          input.history,
+        );
+      }
+      return decideStatement(context.db, context.actorContext, input);
+    },
     record: async (context, input) => {
       const result = await recordSourceTransactionRecords(
         context.db,

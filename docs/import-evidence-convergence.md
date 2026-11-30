@@ -1145,6 +1145,51 @@ is not grounds to rewrite accepted transaction identity or an old observation.
 
 ### Acceptance and corrections
 
+A Member session can submit `finance.apply` with `history.accountId` set to a
+Financial Account shortcode or `history.accounts` set to `all`, and optional inclusive `from` and `to`
+statement dates. Each page scans up to 32 retained occurrences. The operation
+returns counts and a continuation key when more remain. Submit
+`history.continuation` to read the cumulative counts through completion. Continuations
+use the original retention cutoff and recheck the selected head under the money
+gate. Each eligible head receives its own bank acceptance. One routine Pass per
+selection scans and drains its members from a durable cursor. If a duplicate
+decision allows a later booking, its selection resumes the spending questions
+in a routine window. Background Work
+reports window and funding waits. A changed head requires fresh acceptance.
+
+Set `history.preview` to `true` for read-only per-account counts of eligible
+heads, proven attachments, same-or-distinct holds, plain new bookings and
+other evidence waits. Repeat the selector with `previewAfter` set to
+`preview.nextAfter` and sum the pages until it is null. The preview compares
+against the live ledger, eligible heads across the whole selector and current heads
+already accepted on the same account, including peers beyond the selector dates.
+Each affected head counts once per category: `selectionCollisions` covers equal absolute
+amounts on the same account within three days, `otherSourceWithin3Days` is its
+cross-source subset, and `otherSourceBeyond3Days` flags cross-source neighbors
+four to seven days away, including transactions owned by a different source by
+accepted link or live bank record key. The ledger comparison uses its transaction
+date, falling back to its posting date. These flags can overlap. Flagged heads are excluded
+from plain new bookings. A failed reconciliation appears with its occurrence and
+error in Background Work. The selection advances and the member can retry that
+occurrence by repeating the selector. Five consecutive row failures stop the
+selection. Background Work identifies each unprocessed occurrence with the
+last error. Repeating the selector retries failed and unprocessed heads.
+
+The budgeted fast tier supplies missing classification votes together and
+answers the spending questions a booking actually needs: merchant identity,
+support for a proposed business and escrow on a loan. A member-assigned kind
+or a stored pair of classification Answers avoids the combined call. One
+household slot admits up to `historyRowsPerWindow` rows, default 200, per
+routine window across all selections. Every model call checks plan and paid
+admission before filing and sending and accounts each attempt before the next
+call. Unsupported votes keep the transaction unbooked.
+
+A unique cross-source candidate at the same amount on the resolved account
+within three days can attach when the dates match exactly or a normalized
+descriptor matches within one day. Every live owner of the target must come from another
+source. Other candidates open the same-or-distinct decision. The acceptance
+covers the first booking on the pinned observation and account.
+
 Acceptance and ordinary financial edits reserve command keys, then lock sorted
 occurrences before settlement-party, Purchase, FinancialTransaction and Expense
 rows. The source owner and money effects commit together. Graph expansion or

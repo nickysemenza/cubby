@@ -4,10 +4,13 @@ import {
 } from "~/server/domains/transaction-import/repo/statement-evidence";
 import { defineModule } from "~/server/kernel/api";
 
+import { historyPasses } from "./statement-history";
+
 export const statementKernelModule = defineModule({
   name: "statement",
   entities: ["sourceOccurrence", "sourceTransactionRecord"],
   evidence: [occurrenceEvidence, statementEvidence],
+  passes: historyPasses,
   machinery: [
     {
       entity: "sourceOccurrence",

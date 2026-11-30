@@ -87,7 +87,7 @@ import {
   type ApplicationCacheStatus,
   withAiResponseCache,
 } from "~/server/ai/response-cache";
-import { recordAiUsage } from "~/server/ai/usage";
+import { inlineBudgetUsage, recordAiUsage } from "~/server/ai/usage";
 import type { Database } from "~/server/db";
 import { inspectImageFile } from "~/server/domains/image/repo/image-integrity";
 import { insideProduce } from "~/server/kernel/produce-ledger";
@@ -115,6 +115,8 @@ export interface AiRunContext<T = unknown> extends Pick<
    * automatic work, which stops at its window budget (`isAutomaticAiCall`).
    */
   interactive?: boolean;
+  /** Use only the household's budgeted plan and paid routes. */
+  planAndPaidOnly?: boolean;
   /** The code path placing the call — `suggestCategory`, `select`, … */
   operation: string;
   /** Correlates calls emitted while one durable job is executing. */
@@ -171,7 +173,13 @@ const answeredEntry = z.object({
 /** The call-site fields a usage row takes from an {@link AiRunContext}. */
 type UsageCallContext = Pick<
   AiRunContext,
-  "db" | "runId" | "operation" | "job" | "entity" | "cacheStatus"
+  | "db"
+  | "runId"
+  | "operation"
+  | "job"
+  | "entity"
+  | "cacheStatus"
+  | "planAndPaidOnly"
 >;
 
 /** What one call did; the rest of the row comes from the feature and context. */
@@ -216,33 +224,37 @@ export async function recordFeatureUsage(
   outcome: FeatureUsageOutcome,
 ): Promise<void> {
   if (!ctx.db) return;
-  await recordAiUsage(ctx.db, {
-    provider: providerFor(spec.model),
-    model: spec.model,
-    feature: spec.feature,
-    operation: ctx.operation,
-    runId: ctx.runId,
-    jobKind: ctx.job?.kind ?? null,
-    jobId: ctx.job?.id ?? null,
-    entity: ctx.entity ?? null,
-    inputTokens: outcome.inputTokens ?? null,
-    outputTokens: outcome.outputTokens ?? null,
-    cacheReadTokens: outcome.cacheReadTokens ?? null,
-    cacheWriteTokens: outcome.cacheWriteTokens ?? null,
-    standardCost: outcome.standardCost ?? null,
-    costEvidence: outcome.costEvidence ?? null,
-    chargedCost: outcome.chargedCost ?? null,
-    attempt: outcome.attempt,
-    status: outcome.status,
-    gatewayLogId: outcome.gatewayLogId ?? null,
-    gatewayCacheStatus: outcome.gatewayCacheStatus ?? null,
-    failure: outcome.failure ?? null,
-    durationMs: outcome.durationMs,
-    cacheStatus: outcome.cacheStatus ?? ctx.cacheStatus ?? "none",
-    applicationCacheStatus: outcome.applicationCacheStatus,
-    transport: outcome.transport,
-    avoidedUsage: outcome.avoidedUsage ?? null,
-  });
+  await recordAiUsage(
+    ctx.db,
+    {
+      provider: providerFor(spec.model),
+      model: spec.model,
+      feature: spec.feature,
+      operation: ctx.operation,
+      runId: ctx.runId,
+      jobKind: ctx.job?.kind ?? null,
+      jobId: ctx.job?.id ?? null,
+      entity: ctx.entity ?? null,
+      inputTokens: outcome.inputTokens ?? null,
+      outputTokens: outcome.outputTokens ?? null,
+      cacheReadTokens: outcome.cacheReadTokens ?? null,
+      cacheWriteTokens: outcome.cacheWriteTokens ?? null,
+      standardCost: outcome.standardCost ?? null,
+      costEvidence: outcome.costEvidence ?? null,
+      chargedCost: outcome.chargedCost ?? null,
+      attempt: outcome.attempt,
+      status: outcome.status,
+      gatewayLogId: outcome.gatewayLogId ?? null,
+      gatewayCacheStatus: outcome.gatewayCacheStatus ?? null,
+      failure: outcome.failure ?? null,
+      durationMs: outcome.durationMs,
+      cacheStatus: outcome.cacheStatus ?? ctx.cacheStatus ?? "none",
+      applicationCacheStatus: outcome.applicationCacheStatus,
+      transport: outcome.transport,
+      avoidedUsage: outcome.avoidedUsage ?? null,
+    },
+    ctx.planAndPaidOnly ? inlineBudgetUsage : undefined,
+  );
 }
 
 /**
@@ -277,7 +289,7 @@ export interface StructuredRunPlan {
   model: SupportedChatModel;
   call: GatewayCallOptions;
   /** Present: the household funding ladder answers (`fundedChatAttempts`). */
-  funded?: Pick<FundedCall, "paid">;
+  funded?: Pick<FundedCall, "paid" | "planAndPaidOnly">;
 }
 
 export function planStructuredRun<T = unknown>(
@@ -300,6 +312,7 @@ export function planStructuredRun<T = unknown>(
     // evaluation comparing models) stays fixed.
     ...(spec.model === MODEL_FOR_TIER[spec.tier] && {
       funded: {
+        ...(ctx.planAndPaidOnly && { planAndPaidOnly: true }),
         paid:
           !ctx.subscriptionRequired || ctx.subscriptionFallback === "budgeted",
       },
