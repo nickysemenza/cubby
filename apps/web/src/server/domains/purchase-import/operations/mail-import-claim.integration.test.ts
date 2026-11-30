@@ -414,6 +414,74 @@ describe("Mail import claim", () => {
     });
   });
 
+  // Linking the one order that has a Purchase would complete the Email and
+  // drop the other order it names.
+  it("leaves a notice naming two orders to the coordinator when only one has a Purchase", async () => {
+    const { party, order, retain } = await world();
+    const held = await order("SYN-4101");
+    const combined = await retain(
+      "two-orders",
+      "Your orders SYN-4101 and SYN-4102 have shipped",
+      "Order #SYN-4101 and order #SYN-4102 are on their way via UPS. Tracking number: 1Z999AA10123456784",
+    );
+    const { owner } = await admit(party, [combined]);
+
+    expect(await claimMailImportWork(ctx.db, owner.id)).toMatchObject({
+      kind: "email",
+      email: { messageId: combined.messageId },
+    });
+    expect(await emailOf(combined)).toMatchObject({
+      orderKeys: expect.arrayContaining(["SYN-4101", "SYN-4102"]),
+    });
+    expect(await linkRows(combined)).toMatchObject({
+      links: [],
+      email: { status: "researching" },
+    });
+
+    // A carrier notice whose package that Purchase holds is no exception.
+    const fedex = "FedEx Tracking <TrackingUpdates@fedex.com>";
+    const subject = "Your shipment is on the way 100000000001";
+    const body = (orders: string) =>
+      `Tracking details\nTracking ID\n100000000001${orders}`;
+    const package_ = await retain("carrier-package", subject, body(""), fedex);
+    const recorded = await admit(party, [package_]);
+    await updateEmailStateWhere(
+      ctx.db,
+      { classification: "related", classificationStage: "decision" },
+      eq(emailTable.runId, recorded.owner.id),
+    );
+    await claimMailImportWork(ctx.db, recorded.owner.id);
+    await updateShipmentWhere(
+      ctx.db,
+      { purchaseId: held.id },
+      eq(shipment.trackingNumber, "100000000001"),
+      ctx.actor,
+    );
+    const carrier = await retain(
+      "carrier-two-orders",
+      subject,
+      body("\nOrder #SYN-4101\nOrder #SYN-4102"),
+      fedex,
+    );
+    const second = await admit(party, [carrier]);
+    await updateEmailStateWhere(
+      ctx.db,
+      { classification: "related", classificationStage: "decision" },
+      eq(emailTable.runId, second.owner.id),
+    );
+    expect(await claimMailImportWork(ctx.db, second.owner.id)).toMatchObject({
+      kind: "email",
+      email: { messageId: carrier.messageId },
+    });
+    expect(await emailOf(carrier)).toMatchObject({
+      orderKeys: expect.arrayContaining(["SYN-4101", "SYN-4102"]),
+    });
+    expect(await linkRows(carrier)).toMatchObject({
+      links: [],
+      email: { status: "researching" },
+    });
+  });
+
   // A notice that arrives before its order holds the order number on one
   // Purchase, so the confirmation later itemizes it instead of a second one.
   it("creates the empty Purchase a shipped notice's order names and links its package", async () => {

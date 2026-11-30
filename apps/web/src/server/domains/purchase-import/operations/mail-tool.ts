@@ -282,6 +282,7 @@ async function associationsForMail(
   return {
     id: parseShortcodeFor("email", message.shortcode),
     state: await readMailState(db, id),
+    heldBy: await readMailHolder(db, id),
     purchaseIds: purchases.map((row) => row.shortcode),
     purchaseAssociations: purchases.map((row) => ({
       purchaseId: row.shortcode,
@@ -322,6 +323,42 @@ async function readMailState(db: Database, emailId: EmailId) {
     runId: row.run,
     revision: newest?.id ?? null,
   });
+}
+
+type MailHolderRun = {
+  shortcode: string;
+  status: string;
+  retiredAt: Date | null;
+  deletedAt: Date | null;
+};
+/** Only a live Run holds an Email; one that ended, retired or was deleted holds nothing. */
+const holdsMail = (holder: MailHolderRun | null | undefined) =>
+  Boolean(
+    holder &&
+    !holder.retiredAt &&
+    !holder.deletedAt &&
+    !runStatusEnded(holder.status),
+  );
+const mailHolderOut = (holder: MailHolderRun | null | undefined) =>
+  holder && holdsMail(holder)
+    ? { run: holder.shortcode, status: holder.status }
+    : null;
+const mailHolderColumns = {
+  shortcode: runTable.shortcode,
+  status: runTable.status,
+  retiredAt: runTable.retiredAt,
+  deletedAt: runTable.deletedAt,
+};
+
+/** The live Run holding an Email, as `heldBy` reports it. */
+async function readMailHolder(db: Database, emailId: EmailId) {
+  const [row] = await getDb(db)
+    .select(mailHolderColumns)
+    .from(emailTable)
+    .innerJoin(runTable, eq(runTable.id, emailTable.runId))
+    .where(eq(emailTable.id, emailId))
+    .limit(1);
+  return mailHolderOut(row);
 }
 
 /** What a resolve with an operation id records, and replays verbatim. */
@@ -1929,21 +1966,11 @@ async function assertStandaloneResolvable(
     );
   if (message.runId && message.runId !== input.receiptRunId) {
     const [holder] = await getDb(db)
-      .select({
-        shortcode: runTable.shortcode,
-        status: runTable.status,
-        retiredAt: runTable.retiredAt,
-        deletedAt: runTable.deletedAt,
-      })
+      .select(mailHolderColumns)
       .from(runTable)
       .where(eq(runTable.id, message.runId))
       .limit(1);
-    if (
-      holder &&
-      !holder.retiredAt &&
-      !holder.deletedAt &&
-      !runStatusEnded(holder.status)
-    )
+    if (holder && holdsMail(holder))
       throw createAppError(
         "MAIL_SOURCE_HELD_BY_RUN",
         `${LIVE_HOLDER_REFUSAL} It is held by ${holder.shortcode} (${holder.status}).`,
@@ -2151,8 +2178,7 @@ export async function searchMail(
             sender: emailTable.sender,
             subject: emailTable.subject,
             receivedAt: emailTable.receivedAt,
-            holderRun: runTable.shortcode,
-            holderStatus: runTable.status,
+            holder: mailHolderColumns,
           })
           .from(emailTable)
           .innerJoin(orderMail, retainedMailJoin)
@@ -2170,14 +2196,11 @@ export async function searchMail(
     return mailSearchOut.parse({
       status: "ok",
       mailboxes: [mailboxId],
-      messages: retained.map(({ holderRun, holderStatus, ...row }) => ({
+      messages: retained.map(({ holder, ...row }) => ({
         mailboxId,
         ...row,
         receivedAt: row.receivedAt?.toISOString() ?? null,
-        heldBy:
-          holderRun && holderStatus
-            ? { run: holderRun, status: holderStatus }
-            : null,
+        heldBy: mailHolderOut(holder),
       })),
       retryableMessageIds,
       nextPageToken: listed.nextPageToken ?? null,

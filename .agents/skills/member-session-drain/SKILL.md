@@ -104,8 +104,9 @@ for the drain to include them. Follow the `purchase-import` playbook path
 `purchase_import.prepare` → `purchase_import.commit` → `purchase_import.mail_resolve`,
 one stable `_runExecution.operationId` per write so a retry replays instead of
 duplicating. `mail_resolve` also names `expected`, the Email's `state` from
-`purchase_import_read.mail_read`, and the `run` its preparation returned when
-there is one; after a timeout read it back with
+`purchase_import_read.mail_read`, and as `run` the Run its batch already has
+(the `runId` its first resolve or preparation returned), so a batch keeps one
+Run; after a timeout read it back with
 `purchase_import_read.operation_status` before retrying. Partition Emails by
 order and settlement as well as by Email set, so two workers never import one
 order from two Emails. Start nothing: `purchase_import.email_import` starts

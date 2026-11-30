@@ -1,5 +1,6 @@
 import {
   emailImportOutcomeDetail,
+  type EmailLinkProposer,
   MAIL_IMPORT_GAP_EXECUTOR,
   MAIL_IMPORT_GAP_OUTCOME,
 } from "@cubby/schemas/email-fields";
@@ -339,7 +340,7 @@ function outcomeFor(
 export const emailState = defineReconciler<Input>({
   scope: "emailState",
   lane: "money",
-  version: 5,
+  version: 6,
   after: ["purchaseEvent"],
   reads: [
     source.evidence(emailEvidence),
@@ -754,7 +755,11 @@ export const emailState = defineReconciler<Input>({
       kind: "accepted" | "linked" | "dismissed" | "suggested",
       eventId: string | null,
       checksum: string | null,
-      proposer?: "heuristic",
+      /**
+       * Who proposed it. A reviewed link keeps its stored proposer: a Member
+       * session's or Pi's link reads `agent`, never a member decision.
+       */
+      proposer?: EmailLinkProposer | null,
     ) => {
       const target = input.purchases.find(
         (value) =>
@@ -774,12 +779,13 @@ export const emailState = defineReconciler<Input>({
           kind,
           changed: checksum !== null && checksum !== row.checksum,
           proposedBy:
-            proposer ??
-            (kind === "accepted"
-              ? "import"
-              : kind === "suggested"
-                ? "heuristic"
-                : "member"),
+            proposer !== undefined
+              ? proposer
+              : kind === "accepted"
+                ? "import"
+                : kind === "suggested"
+                  ? "heuristic"
+                  : "member",
         }),
       );
     };
@@ -815,7 +821,13 @@ export const emailState = defineReconciler<Input>({
         .map((link) => link.purchaseId),
     );
     for (const link of input.links.filter((link) => link.active))
-      add(link.purchaseId, link.decision, link.eventId, link.evidenceChecksum);
+      add(
+        link.purchaseId,
+        link.decision,
+        link.eventId,
+        link.evidenceChecksum,
+        link.proposedBy,
+      );
     for (const suggestion of input.suggestions)
       if (
         !dismissed.has(suggestion.purchaseId) &&
