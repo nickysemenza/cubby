@@ -100,7 +100,7 @@ export function matchStatementAccount<A extends StatementAccountCandidate>(
   const five = row.issuerVendorId
     ? descriptor.match(/\bending(?:\s+in)?[\s:|*#-]*(\d{5})$/u)?.[1]
     : undefined;
-  const last4 = five?.slice(-4) ?? descriptorLast4(descriptor);
+  const last4 = five?.slice(-4) ?? descriptorLast4(row.descriptor);
   const compatibleNetwork = (account: A) =>
     !network ||
     account.identity.kind !== "credit_card" ||
