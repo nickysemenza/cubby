@@ -426,7 +426,9 @@ Project assignee, locations and default trade, product category feature, spendin
 tracking, and task project, subject product and assignee walk their hierarchy; the task assignee
 then falls back to its effective project's default, and a Product's stock tracking reads its
 category's (ADR 0013). Task trade walks only ancestors on the task's effective project
-(`whileSame: "projectId"`), then reads that project's default trade.
+(`whileSame: "projectId"`), then reads that project's default trade. Writes require a resolvable
+trade, but a stored Task whose sources no longer supply one reads its trade as null and shows it as
+Unassigned; no fallback trade is invented.
 
 `effectiveFieldSql` is the value every read, list row, filter, sort and group uses;
 `inheritedFieldSql` the fallback; `effectiveSourceSql` and `inheritedSourceSql` the record that

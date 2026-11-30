@@ -894,8 +894,8 @@ export const { definition, readSchemas } = defineEntityModel({
       {
         key: "trade",
         kind: "enum",
-        // Storage is an override; the read projection remains required after
-        // the resolver supplies parent/project defaults.
+        // Storage is an override; the read projection stays null when no
+        // override, same-project ancestor or Project default supplies one.
         nullable: true,
         control: {
           kind: "select",
@@ -908,6 +908,7 @@ export const { definition, readSchemas } = defineEntityModel({
         display: {
           columnGroup: "Work",
           width: "sm",
+          emptyLabel: "Unassigned",
           mobile: { slot: "meta", priority: 50 },
         },
         resolution: {
@@ -945,7 +946,7 @@ export const { definition, readSchemas } = defineEntityModel({
           ],
         },
         validation: {
-          read: tradeSchema,
+          read: tradeSchema.nullable(),
           create: tradeSchema.nullable().default(null),
           update: tradeSchema.nullable().optional(),
         },
