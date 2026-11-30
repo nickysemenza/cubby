@@ -46,7 +46,6 @@ const contextualRoutes = new Set([
   "/garden-workbench",
   "/history",
   "/household-contribution",
-  "/pantry-view",
   "/plantings",
   "/plants",
   "/suggestions",

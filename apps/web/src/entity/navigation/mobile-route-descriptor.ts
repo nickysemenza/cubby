@@ -7,18 +7,14 @@ import { hubTabForPath, owningHubTab } from "./hubs";
 import { completeNavLeaves, findActiveTo } from "./nav-items";
 
 type MobileTabId = "today" | "inventory" | "search" | "more";
-type MobilePresentation = "standard" | "immersive";
 
 export interface MobileRouteDescriptor {
   label: string;
   parentTo: LinkProps["to"] | null;
   tab: MobileTabId;
-  presentation: MobilePresentation;
 }
 
 const INVENTORY_PREFIXES = ["/inventory", "/products", "/locations"] as const;
-
-const IMMERSIVE_PREFIXES = ["/inventory/pantry-view"] as const;
 
 function segmentMatches(pathname: string, prefix: string) {
   return pathname === prefix || pathname.startsWith(`${prefix}/`);
@@ -66,28 +62,21 @@ export function resolveMobileRoute(pathname: string): MobileRouteDescriptor {
   const inventoryOwned = INVENTORY_PREFIXES.some((prefix) =>
     segmentMatches(pathname, prefix),
   );
-  const presentation = IMMERSIVE_PREFIXES.some((prefix) =>
-    segmentMatches(pathname, prefix),
-  )
-    ? "immersive"
-    : "standard";
 
   if (pathname === "/") {
     return {
       label: "Today",
       parentTo: null,
       tab: "today",
-      presentation,
     };
   }
   if (segmentMatches(pathname, "/search")) {
-    return { label: "Search", parentTo: "/", tab: "search", presentation };
+    return { label: "Search", parentTo: "/", tab: "search" };
   }
   return {
     label: labelForPath(pathname),
     parentTo: parentForPath(pathname),
     tab: inventoryOwned ? "inventory" : "more",
-    presentation,
   };
 }
 

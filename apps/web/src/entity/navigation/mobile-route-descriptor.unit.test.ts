@@ -11,7 +11,6 @@ describe("mobile route descriptors", () => {
     ["/inventory", "inventory"],
     ["/products/PRD-TEST", "inventory"],
     ["/locations/new", "inventory"],
-    ["/inventory/pantry-view", "inventory"],
     ["/search", "search"],
     ["/recipes/RCP-TEST", "more"],
     ["/settings", "more"],
@@ -25,15 +24,6 @@ describe("mobile route descriptors", () => {
       parentTo: "/products",
     });
     expect(resolveMobileRoute("/settings").parentTo).toBe("/");
-  });
-
-  it("marks only the intended viewport-owned flows immersive", () => {
-    expect(resolveMobileRoute("/inventory/pantry-view").presentation).toBe(
-      "immersive",
-    );
-    expect(resolveMobileRoute("/products/PRD-TEST").presentation).toBe(
-      "standard",
-    );
   });
 
   it("keeps every declared inventory domain owned by the Inventory tab", () => {
@@ -50,7 +40,6 @@ describe("mobile route descriptors", () => {
       label: "Future Household Utility",
       parentTo: "/",
       tab: "more",
-      presentation: "standard",
     });
   });
 });

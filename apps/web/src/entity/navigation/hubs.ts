@@ -5,7 +5,6 @@ import { ChartBarIcon } from "@phosphor-icons/react/dist/csr/ChartBar";
 import { ChartLineIcon } from "@phosphor-icons/react/dist/csr/ChartLine";
 import { ClockCounterClockwiseIcon } from "@phosphor-icons/react/dist/csr/ClockCounterClockwise";
 import { ColumnsIcon } from "@phosphor-icons/react/dist/csr/Columns";
-import { CubeFocusIcon } from "@phosphor-icons/react/dist/csr/CubeFocus";
 import { DatabaseIcon } from "@phosphor-icons/react/dist/csr/Database";
 import { GearIcon } from "@phosphor-icons/react/dist/csr/Gear";
 import { LightbulbIcon } from "@phosphor-icons/react/dist/csr/Lightbulb";
@@ -174,12 +173,6 @@ export const HUBS: readonly Hub[] = [
         label: "Triage",
         name: "Shelf triage",
         icon: ListChecksIcon,
-      },
-      {
-        to: "/inventory/pantry-view",
-        label: "Pantry view",
-        name: "Pantry view",
-        icon: CubeFocusIcon,
       },
     ],
   },

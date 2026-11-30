@@ -92,8 +92,6 @@ export function AuthenticatedAppShell({
   );
   const expanded = !collapsed;
   const pathname = useLocation({ select: (location) => location.pathname });
-  const routeDescriptor = resolveMobileRoute(pathname);
-  const viewportSurface = routeDescriptor.presentation === "immersive";
   const onHubTab = hubTabForPath(pathname) !== undefined;
   const keyboardOpen = useVirtualKeyboard();
   const hydrated = useHydrated();
@@ -130,17 +128,12 @@ export function AuthenticatedAppShell({
         <main
           id={mainContentId}
           tabIndex={-1}
-          className={cn(
-            "min-w-0 flex-1",
-            viewportSurface
-              ? "overflow-hidden"
-              : "pb-[calc(var(--app-chrome-bottom)+1rem)] md:pb-0",
-          )}
+          className="min-w-0 flex-1 pb-[calc(var(--app-chrome-bottom)+1rem)] md:pb-0"
         >
-          <HubRow immersive={viewportSurface} />
+          <HubRow />
           {children}
         </main>
-        {!viewportSurface && <div className="hidden md:block">{footer}</div>}
+        <div className="hidden md:block">{footer}</div>
       </div>
     </div>
   );
