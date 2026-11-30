@@ -3790,8 +3790,6 @@ An absent Answer owes an Ask; an unchanged input reuses its Answer. A prompt,
 model or output-schema revision changes the envelope. Reconciler rule changes
 use the kernel's version sweep, whose Drift rules decide by the change's shape
 ([ADR 0029 section 11](adr/0029-evidence-facts-and-reconcilers.md#11-changes-that-would-rewrite-history)).
-A proposal below the automatic bar is an agent gap that offers the same
-"Use this value" and "Wrong" actions; it is research, not a Needs you item.
 
 #### Field decisions and automatic writes
 

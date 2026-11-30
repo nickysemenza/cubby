@@ -217,11 +217,13 @@ async function ensureAsk(
   waiters: AskWaiters,
   preferredId?: string,
 ): Promise<AskRow> {
+  // Reuse touches updatedAt, so an Ask whose waiter link (a second statement
+  // below) is still to come reads as recently used, never as stranded.
   const result = await q.execute<AskRow>(sql`
     INSERT INTO "Ask" (id,"inputHash", feature, producer, "promptVersion", input, "maxAttempts",executor, hosted, state)
     VALUES (coalesce(${preferredId ?? null}::uuid,gen_random_uuid()),${inputHash}, ${kind.feature}, ${kind.producer}, ${kind.promptVersion},
       ${JSON.stringify(envelope)}::jsonb, ${kind.maxAttempts},${kind.produce ? null : "external"}, ${kind.hosted ?? false}, ${waiters.initialOutcome === "unknown" ? ASK.unknown : ASK.queued})
-    ON CONFLICT ("inputHash") DO UPDATE SET "inputHash" = excluded."inputHash"
+    ON CONFLICT ("inputHash") DO UPDATE SET "updatedAt" = now()
     RETURNING id, state, attempts, "maxAttempts", "waitCause", "lastError", ${isoText(sql`"availableAt"`)} AS "availableAt",
       (state = ${ASK.sent} AND "claimDeadline" <= now()) AS lapsed,
       "cancelledAt" IS NOT NULL AS cancelled`);

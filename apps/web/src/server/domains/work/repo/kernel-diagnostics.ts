@@ -10,11 +10,11 @@ import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
+  askHasLiveWaiter,
   MAX_SCOPE_ATTEMPTS,
   promotedPassCursorSql,
   UNREGISTERED_RECONCILER,
 } from "~/server/kernel/claim";
-import { askHasLiveWaiter } from "~/server/kernel/claim";
 import { machineryErrorText } from "~/server/kernel/error-presentation";
 import { productionKernel } from "~/server/kernel/kernel";
 import { WORK_WINDOW_OPENING } from "~/server/kernel/pass";
