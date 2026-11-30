@@ -310,25 +310,44 @@ async function sendDecisionRequest(
   }
 }
 
-function validateProbabilities(
-  probabilities: Record<string, number>,
-  expectedKeys: ReadonlySet<string>,
-): void {
-  const keys = Object.keys(probabilities);
-  if (
-    keys.length !== expectedKeys.size ||
-    keys.some((key) => !expectedKeys.has(key))
-  ) {
-    throw new Error(
-      "The decision model returned an unexpected probability key set.",
-    );
-  }
-  const total = keys.reduce((sum, key) => sum + probabilities[key]!, 0);
-  if (Math.abs(total - 1) > 0.02) {
-    throw new Error(
-      "The decision model returned probabilities that do not normalize.",
-    );
-  }
+/**
+ * The model answered twice with something the offered roster does not allow.
+ * No choice is stored; the message keeps both raw answers, which the Ask
+ * records as its last error. An empty roster is refused before any call and is
+ * never this error.
+ */
+export class DecisionChoiceViolationError extends Error {
+  override name = "DecisionChoiceViolationError";
+}
+
+/** The answer's pick over the offered roster, or why the roster refuses it. */
+function readChoice(
+  response: DecisionQuestionsResponse,
+  input: DecisionChoiceInput,
+): { violation: string } | Omit<DecisionChoiceResult, "confidence"> {
+  const answer = response.answers.selection;
+  if (!answer) return { violation: "omitted the selection question" };
+  const offered = new Set(Object.keys(input.questions.selection.criteria));
+  const keys = Object.keys(answer.probabilities);
+  if (!offered.has(answer.choice))
+    return { violation: "selected a choice that was not offered" };
+  if (keys.length !== offered.size || keys.some((key) => !offered.has(key)))
+    return { violation: "returned an unexpected probability key set" };
+  const total = keys.reduce((sum, key) => sum + answer.probabilities[key]!, 0);
+  if (Math.abs(total - 1) > 0.02)
+    return { violation: "returned probabilities that do not normalize" };
+  return {
+    selectedIndex:
+      answer.choice === NONE_KEY ? null : Number(answer.choice.slice(1)),
+    probability: answer.probabilities[answer.choice]!,
+    ranked: keys
+      .filter((key) => key !== NONE_KEY)
+      .map((key) => ({
+        index: Number(key.slice(1)),
+        probability: answer.probabilities[key]!,
+      }))
+      .sort((a, b) => b.probability - a.probability),
+  };
 }
 
 /** Decide overflow before requesting the decision model, using the same envelope as the transport. */
@@ -542,6 +561,10 @@ async function runDecisionChoiceInternal(
     );
   }
 
+  if (args.choices.length === 0) {
+    throw new Error("A decision needs at least one choice; none were offered.");
+  }
+
   const input = buildChoiceInput(args);
   if (!inputFitsContext(input)) {
     throw new Error(
@@ -691,60 +714,46 @@ async function runDecisionChoiceInternal(
               feature,
               applicationCacheStatus,
             ));
-      args.onTokenUsage?.({
-        inputTokens: response.usage?.input_tokens ?? null,
-        outputTokens: response.usage?.output_tokens ?? null,
-      });
+      const reportTokens = (usage: DecisionChoiceResponse["usage"]) =>
+        args.onTokenUsage?.({
+          inputTokens: usage?.input_tokens ?? null,
+          outputTokens: usage?.output_tokens ?? null,
+        });
+      reportTokens(response.usage);
       questionUsage ??= response.usage;
+      let read = readChoice(response, input);
+      if ("violation" in read) {
+        // A retried answer's entry keeps the usage of both calls.
+        if (questionUsage)
+          recordUsage({
+            inputTokens: questionUsage.input_tokens ?? null,
+            outputTokens: questionUsage.output_tokens ?? null,
+          });
+        // The same roster, alone, past the gateway cache that holds the first
+        // answer. A retry that fails for another reason (a budget refusal, a
+        // timeout) propagates unchanged so the kernel can wait or retry it.
+        const retried = await (args.port
+          ? args.port(input)
+          : requestDecision(
+              input,
+              { ...args.usage, force: true },
+              feature,
+              applicationCacheStatus,
+            ));
+        reportTokens(retried.usage);
+        questionUsage = retried.usage;
+        read = readChoice(retried, input);
+        if ("violation" in read)
+          throw new DecisionChoiceViolationError(
+            `The decision model ${read.violation} twice. Answers: ${JSON.stringify([response.answers, retried.answers])}`,
+          );
+      }
       if (questionUsage)
         recordUsage({
           inputTokens: questionUsage.input_tokens ?? null,
           outputTokens: questionUsage.output_tokens ?? null,
         });
-      const answer = response.answers.selection;
-      if (!answer)
-        throw new Error("The decision model omitted the selection question.");
-      validateProbabilities(
-        answer.probabilities,
-        new Set(Object.keys(input.questions.selection.criteria)),
-      );
-      const selectedProbability = answer.probabilities[answer.choice];
-      if (selectedProbability === undefined) {
-        throw new Error(
-          "The decision model selected a key absent from its probability map.",
-        );
-      }
-      const confidence = decisionConfidence(selectedProbability);
-      const ranked = Object.entries(answer.probabilities)
-        .filter(([key]) => key !== NONE_KEY)
-        .map(([key, probability]) => ({
-          index: Number(key.slice(1)),
-          probability,
-        }))
-        .sort((a, b) => b.probability - a.probability);
-      if (answer.choice === NONE_KEY) {
-        return {
-          selectedIndex: null,
-          confidence,
-          probability: selectedProbability,
-          ranked,
-        };
-      }
-      const selectedIndex = Number(answer.choice.slice(1));
-      if (
-        !Number.isInteger(selectedIndex) ||
-        selectedIndex >= args.choices.length
-      ) {
-        throw new Error(
-          "The decision model selected an unknown candidate key.",
-        );
-      }
-      return {
-        selectedIndex,
-        confidence,
-        probability: selectedProbability,
-        ranked,
-      };
+      return { ...read, confidence: decisionConfidence(read.probability) };
     },
   });
 }

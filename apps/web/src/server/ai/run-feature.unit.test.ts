@@ -32,6 +32,7 @@ import {
   LOCATION_DESCRIPTION_FEATURE,
   PRODUCT_IDENTIFICATION_FEATURE,
   RECIPE_FLOW_PRIMARY_FEATURE,
+  RUN_SUMMARY_FEATURE,
 } from "./policy/features";
 import { aiResponseCacheKey } from "./response-cache";
 import {
@@ -681,6 +682,32 @@ describe("runStructuredFeature", () => {
   // Regression: pi-ai `structuredClone`s strict tool parameters before every
   // request; a TypeBox-wrapped schema carried a validator function and failed
   // every structured call in workerd while this fake path still passed.
+  // Strict Claude tool use 400s on string length bounds, which pi-ai still
+  // sends strict.
+  it("keeps string length bounds out of the provider schema and enforces them on the answer", async () => {
+    const { ports, calls } = fakePorts([
+      respondWith({ text: "x".repeat(1201) }),
+    ]);
+
+    await expect(
+      runStructuredFeature(
+        RUN_SUMMARY_FEATURE,
+        request,
+        { runId, operation: "runSummary" },
+        ports,
+      ),
+    ).rejects.toThrow("1200");
+
+    expect(
+      JSON.stringify(calls[0]?.context.tools?.[0]?.parameters),
+    ).not.toMatch(/"(?:minLength|maxLength)"/);
+    expect(
+      JSON.stringify(
+        structuredCacheKeyInput(RUN_SUMMARY_FEATURE, request).outputSchema,
+      ),
+    ).toBe(JSON.stringify(calls[0]?.context.tools?.[0]?.parameters));
+  });
+
   it("hands pi-ai respond-tool parameters it can clone", async () => {
     const { calls, ports } = fakePorts([
       respondWith(PRODUCT_IDENTIFICATION_FIXTURE),

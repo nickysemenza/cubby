@@ -234,10 +234,8 @@ export async function applyUpcDataWithSideEffects(
   actor: ActorContext,
 ): Promise<RawProductDetailWithSideEffects> {
   const current = await services.product.getProductByID(input.id);
-  const { lookups } = await readCachedUpcLookups(
-    services.db,
-    [input.upc],
-    (upcs) => services.upcLookupClient.lookupBatch(upcs),
+  const lookups = await readCachedUpcLookups(services.db, [input.upc], (upcs) =>
+    services.upcLookupClient.lookupBatch(upcs),
   );
   const lookup = lookups.get(input.upc) ?? null;
 

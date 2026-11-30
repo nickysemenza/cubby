@@ -32,7 +32,8 @@ export function FieldSuggestionHint({
   surface?: SuggestionSurface;
   renderValue?: Parameters<typeof SuggestionReview>[0]["renderValue"];
 }) {
-  if (applied || !onApply) return null;
+  // A failed question still explains itself where nothing can be applied.
+  if (applied || (!onApply && outcome?.kind !== "failed")) return null;
   return (
     <SuggestionReview
       suggestion={suggestion}
@@ -40,7 +41,7 @@ export function FieldSuggestionHint({
       currentLabel={currentLabel}
       questionKey={questionKey}
       pending={pending}
-      onApply={onApply}
+      onApply={onApply ?? (() => undefined)}
       onDismiss={async () => {
         const suggestionId =
           suggestion?.suggestionId ??

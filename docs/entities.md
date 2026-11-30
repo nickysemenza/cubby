@@ -3537,6 +3537,12 @@ Shared AI selection sends the entire shown roster to the decision model only whe
 option included); otherwise the fast chat tier selects from the same roster with explicit candidate
 ids, and an unshown id resolves to null. Choice lines carry names, paths and evidence, never ids:
 the decision model answers by position, and only lines that would read the same name their record.
+A decision answer the offered roster does not allow (an unoffered choice, or probabilities over
+other keys) asks the same roster once more. A second violation stores no choice and caches nothing:
+the Ask keeps both raw answers as its last error and is not sent again, and `suggestFields` reports
+that target alone as `failed` (`invalid_choice`, then `unknown_outcome` on a later request) while
+its siblings keep their answers. A background producer propagates the error. An empty roster is
+never asked; the target is `skipped` with `no_candidates`.
 Saved finance evidence omits identifiers and empty fields and names categories by path; the
 classification revision fences apply but never enters the prompt.
 

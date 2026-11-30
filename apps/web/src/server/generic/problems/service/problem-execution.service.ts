@@ -35,7 +35,6 @@ export type ProblemRunResult = {
   count: number;
   source: ProblemSource;
   status: ProblemRunStatus;
-  freshness?: Awaited<ReturnType<typeof runDiagnostic>>["freshness"];
 };
 
 export type ProblemRunOptions = {
@@ -95,7 +94,6 @@ export const executeProblem = async (
       count: diagnostic.count,
       source: definition.source,
       status: diagnostic.status,
-      freshness: diagnostic.freshness,
     };
   }
   return (

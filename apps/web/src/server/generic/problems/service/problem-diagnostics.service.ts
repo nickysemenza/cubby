@@ -11,10 +11,7 @@
 
 import type { DiagnosticKey } from "@cubby/schemas/entity-definitions/problems/problem-query";
 import { problemQueryDeclarations } from "@cubby/schemas/entity-definitions/problems/problem-registry";
-import {
-  UpcEnrichmentFreshness,
-  ProblemItem,
-} from "@cubby/schemas/problems-raw-read";
+import { ProblemItem } from "@cubby/schemas/problems-raw-read";
 import type { ProjectAttentionReport } from "@cubby/schemas/project";
 
 import { isUnknownBrandName } from "~/lib/brand-name-utils";
@@ -52,8 +49,6 @@ type DiagnosticStatus =
 
 type DiagnosticMetadata = {
   status: DiagnosticStatus;
-  /** Present only for external adapters with a durable freshness contract. */
-  freshness?: UpcEnrichmentFreshness;
 };
 
 export type DiagnosticSampleResult = DiagnosticMetadata & {
@@ -158,7 +153,7 @@ async function runUpcProposals(
   const candidates = await (
     await loadProductDetectors()
   ).findProductsWithUpcGaps(db);
-  const { lookups, freshness } = await (
+  const lookups = await (
     await loadUpcCache()
   ).readCachedUpcLookups(
     db,
@@ -203,21 +198,9 @@ async function runUpcProposals(
       });
     }
   }
-  const status: DiagnosticStatus =
-    freshness.status === "fresh"
-      ? { state: "healthy" }
-      : freshness.status === "stale"
-        ? {
-            state: "stale",
-            message: "UPC proposals include cached stale results.",
-          }
-        : {
-            state: "unavailable",
-            message: "UPC provider results are currently unavailable.",
-          };
   return mode === "sample"
-    ? { items, count, status, freshness }
-    : { count, status, freshness };
+    ? { items, count, status: { state: "healthy" } }
+    : healthyCount(count);
 }
 
 /** Exhaustive adapter registry: a new DiagnosticKey cannot be silently raw. */
