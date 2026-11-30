@@ -373,6 +373,13 @@ async function main(): Promise<void> {
   const pool = createPostgresPool({
     connectionString: resolveTargetUrl(values.target),
   });
+  // A data migration reports what it changed with RAISE NOTICE; the Deploy
+  // log is where an operator reads it.
+  pool.on("connect", (client) =>
+    client.on("notice", (notice) =>
+      console.log(`[db-migrate] notice: ${notice.message ?? ""}`),
+    ),
+  );
   try {
     await migrateDatabase(drizzle({ client: pool, paramsInErrors: true }), {
       through: values.through,
