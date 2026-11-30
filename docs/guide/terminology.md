@@ -912,11 +912,11 @@ Unattended interpretation of classified Emails into Purchases, Expenses and Prod
 _Avoid_: mail research, email processing
 
 **Import outcome**:
-What a Mail import did with one Email at its current checksum: Imported, Linked, Waiting, Needs research, Needs you, Unrelated or Not imported, plus Importing while a Run is still working on it and Failed when that Run ended without one. A reviewed Purchase link at the current checksum reads Linked over an earlier unresolved outcome or a Run that ended without one; an import's Imported still wins. An unresolved Email's Import gap category decides which: Cubby settles Waiting by itself, an agent researches Needs research, and only Needs you reaches the member. A Mail import Run that records an outcome for every Email it admitted is completed, whatever those outcomes are.
+What a Mail import did with one Email at its current checksum: Imported, Linked, Waiting, Needs research, Needs you, Unrelated or Not imported, plus Importing while a Run is still working on it and Failed when that Run ended without one. A reviewed Purchase link at the current checksum reads Linked over an earlier unresolved outcome or a Run that ended without one; an import's Imported still wins. An unresolved Email's Import gap category decides which: Cubby settles Waiting by itself (including an Evidence wait), an agent researches Needs research, and only a Member hold reads Needs you. A Mail import Run that records an outcome for every Email it admitted is completed, whatever those outcomes are.
 _Avoid_: import status, unsettled, stuck
 
 **Import gap**:
-Why a Mail import left an Email unresolved (missing evidence, invalid extraction, identity ambiguity, member decision, waiting on a source, transient failure, attempt limit), with a reason. The category routes it: automatic, agent or human.
+Why a Mail import left an Email unresolved (missing evidence, invalid extraction, identity ambiguity, member decision, waiting on a source, transient failure, attempt limit), with a reason. The category routes it: automatic, agent or human. Missing evidence is an Evidence wait that names what it proves (the bank charge, the Purchase, the receipt, the order or Email it waits on) and reopens when that evidence is accepted, once per evidence revision; identity ambiguity (identity or a likely duplicate) and member decision (a settlement conflict) are the Member holds.
 _Avoid_: import error, blocker
 
 **Waiting on a source**:

@@ -81,23 +81,26 @@ const emptyValue = (value: unknown) =>
 /** Whether the reconciler may fill this column's empty value without a member. */
 function fillable(computed: Computed, target: ColumnRef, column: string) {
   const reconciler = computed.reconciler;
-  if (target.projection) return true;
   if (reconciler.lane !== "money") return true;
   return reconciler.drift?.fills?.[target.name]?.includes(column) ?? false;
 }
 
-/** Each field the update sets fills an empty value in a fillable column. */
+/**
+ * The field fills an empty value in a fillable column, or belongs to a
+ * projection: a derived read model is never accepted history.
+ */
 export function fillsEmpty(
   computed: Computed,
   update: Difference["updates"][number],
   field: string,
 ): boolean {
   return (
-    emptyValue(update.seen[field]) && fillable(computed, update.target, field)
+    update.target.projection ||
+    (emptyValue(update.seen[field]) && fillable(computed, update.target, field))
   );
 }
 
-/** Every record change only fills empty values; bindings agree. */
+/** Every record change only fills empty values or projections; bindings agree. */
 function onlyFills(computed: Computed, diff: Difference) {
   return (
     diff.inserts.every((entry) => entry.target.projection) &&

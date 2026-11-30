@@ -2413,7 +2413,9 @@ independent. `importOutcome` folds selected accepted flags with the newest retai
 for the current checksum (an unresolved gap maps through `MAIL_IMPORT_GAP_OUTCOME`) and, only when
 that holder recorded none, the holding Mail import Run (`importing` while active, `failed` once
 ended); `importOutcomeDetail` adds the gap category, its executor, reason, awaited source and Run by
-public code. Without published facts the outcome projects live. Negative boolean
+public code. A `missing_evidence` gap is an Evidence wait (executor automatic, outcome Waiting) whose
+awaited source is an Email, an order, a bank charge, a Purchase or a receipt identity; discovery's
+stage 2 re-admits it when that evidence is accepted, deduplicated by evidence identity and revision. Without published facts the outcome projects live. Negative boolean
 filters require an available publication, so missing facts never match Unlinked. A member's Email link
 or dismissal, and an automatic exact order link, republishes that Email's relationship snapshot inside
 the decision transaction with the pass's compute and publisher. Before a page of Emails publishes, the

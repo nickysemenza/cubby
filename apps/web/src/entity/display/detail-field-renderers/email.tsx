@@ -1,4 +1,9 @@
+import {
+  mailImportGapLabel,
+  type EmailImportOutcomeDetail,
+} from "@cubby/schemas/email-fields";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
+import { minorToMoney } from "@cubby/shared";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { fieldEnumOptions } from "~/entity/display/enum-field-display";
@@ -6,6 +11,57 @@ import { renderOptionCell } from "~/entity/table/column-helpers";
 import { NoneValue } from "~/ui/text/none-value";
 
 import type { EntityDetailFieldRenderers } from "./index";
+
+const AtVendor = ({ vendorId }: { vendorId: string | null }) =>
+  vendorId ? (
+    <>
+      {" "}
+      at <EntityRefLink entity="vendor" id={vendorId} />
+    </>
+  ) : null;
+
+/** The evidence an open import waits on. */
+function WaitingOn({
+  waiting,
+}: {
+  waiting: NonNullable<EmailImportOutcomeDetail["waitingOn"]>;
+}) {
+  switch (waiting.kind) {
+    case "email":
+      return <EntityRefLink entity="email" id={waiting.emailId} />;
+    case "order":
+      return (
+        <>
+          order {waiting.orderId}
+          <AtVendor vendorId={waiting.vendorId} />
+        </>
+      );
+    case "payment":
+      return (
+        <>
+          a {minorToMoney(BigInt(waiting.amountMinor))} {waiting.currency} bank
+          charge near {waiting.on}
+          <AtVendor vendorId={waiting.vendorId} />
+        </>
+      );
+    case "purchase":
+      return waiting.purchaseId ? (
+        <>
+          evidence for{" "}
+          <EntityRefLink entity="purchase" id={waiting.purchaseId} />
+        </>
+      ) : (
+        <>evidence for a removed Purchase</>
+      );
+    case "receipt":
+      return (
+        <>
+          a {minorToMoney(BigInt(waiting.totalMinor))} receipt on {waiting.on}
+          <AtVendor vendorId={waiting.vendorId} />
+        </>
+      );
+  }
+}
 
 /** Import outcome, ownership and the evidence that can settle it. */
 export const emailDetailFields = {
@@ -30,26 +86,12 @@ export const emailDetailFields = {
                   : "Cubby"}
             </p>
           ) : null}
+          {detail?.category && mailImportGapLabel(detail.category) ? (
+            <p>{mailImportGapLabel(detail.category)}</p>
+          ) : null}
           {detail?.waitingOn ? (
             <p>
-              Waiting on{" "}
-              {detail.waitingOn.kind === "email" ? (
-                <EntityRefLink entity="email" id={detail.waitingOn.emailId} />
-              ) : (
-                <>
-                  {detail.waitingOn.orderId}
-                  {detail.waitingOn.vendorId ? (
-                    <>
-                      {" "}
-                      at{" "}
-                      <EntityRefLink
-                        entity="vendor"
-                        id={detail.waitingOn.vendorId}
-                      />
-                    </>
-                  ) : null}
-                </>
-              )}
+              Waiting on <WaitingOn waiting={detail.waitingOn} />
             </p>
           ) : null}
           {detail?.runId ? (

@@ -2,6 +2,7 @@ import type { ActorContext } from "@cubby/schemas/context";
 import {
   EMAIL_IMPORT_OUTCOME_LABEL as IMPORT_OUTCOME_LABEL,
   EMAIL_LINK_STATE_LABEL,
+  mailImportGapLabel,
   type EmailImportOutcomeDetail,
   type EmailPurchaseLink,
 } from "@cubby/schemas/email-fields";
@@ -22,6 +23,7 @@ import {
   mailboxClassification,
 } from "@cubby/schemas/mailbox-research";
 import { mailResearchRunInput, runWorkLabel } from "@cubby/schemas/run-fields";
+import { minorToMoney } from "@cubby/shared";
 import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
 
@@ -530,6 +532,25 @@ function previewRow(
       });
 }
 
+/** What an open import waits on, in public codes. */
+function waitingOnLine(
+  waiting: NonNullable<EmailImportOutcomeDetail["waitingOn"]>,
+): string {
+  const at = (vendor: string | null) => (vendor ? ` at ${vendor}` : "");
+  switch (waiting.kind) {
+    case "email":
+      return `Waiting on ${waiting.emailId}`;
+    case "order":
+      return `Waiting on order ${waiting.orderId}${at(waiting.vendorId)}`;
+    case "payment":
+      return `Waiting on a ${minorToMoney(BigInt(waiting.amountMinor))} ${waiting.currency} bank charge near ${waiting.on}${at(waiting.vendorId)}`;
+    case "purchase":
+      return `Waiting on evidence for ${waiting.purchaseId ?? "a removed Purchase"}`;
+    case "receipt":
+      return `Waiting on a ${minorToMoney(BigInt(waiting.totalMinor))} receipt on ${waiting.on}${at(waiting.vendorId)}`;
+  }
+}
+
 /** The import outcome with who settles a gap, its reason and what it waits on. */
 function outcomeRow(detail: EmailImportOutcomeDetail | undefined) {
   if (!detail) return null;
@@ -549,17 +570,14 @@ function outcomeRow(detail: EmailImportOutcomeDetail | undefined) {
     lines: [
       [
         IMPORT_OUTCOME_LABEL[detail.outcome],
+        detail.category ? mailImportGapLabel(detail.category) : null,
         detail.category,
         detail.executor ? `settled by ${detail.executor}` : null,
       ]
         .filter(Boolean)
         .join(" · "),
       detail.reason,
-      detail.waitingOn
-        ? detail.waitingOn.kind === "email"
-          ? `Waiting on ${detail.waitingOn.emailId}`
-          : `Waiting on order ${detail.waitingOn.orderId}${detail.waitingOn.vendorId ? ` at ${detail.waitingOn.vendorId}` : ""}`
-        : null,
+      detail.waitingOn ? waitingOnLine(detail.waitingOn) : null,
     ],
   });
 }
