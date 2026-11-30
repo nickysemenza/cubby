@@ -41,6 +41,8 @@ import {
   sourceOccurrence,
   financialAccount,
   financialTransaction,
+  expense,
+  purchase,
   sourceObservationAnnotation,
   sourceTransactionRecord,
   transactionImportRecord,
@@ -1757,6 +1759,8 @@ describe("statement row ledger", () => {
     const acceptedMoney = await getDb(ctx.db)
       .select()
       .from(financialTransaction);
+    const acceptedPurchases = await getDb(ctx.db).select().from(purchase);
+    const acceptedExpenses = await getDb(ctx.db).select().from(expense);
     const [baseline] = await getDb(ctx.db)
       .insert(evidenceBinding)
       .values({
@@ -1809,6 +1813,12 @@ describe("statement row ledger", () => {
     ).toEqual([baseline]);
     expect(await getDb(ctx.db).select().from(financialTransaction)).toEqual(
       acceptedMoney,
+    );
+    expect(await getDb(ctx.db).select().from(purchase)).toEqual(
+      acceptedPurchases,
+    );
+    expect(await getDb(ctx.db).select().from(expense)).toEqual(
+      acceptedExpenses,
     );
     await recordSourceTransactionRecords(ctx.db, legacyInput, ctx.actor);
     await reconcileNow(ctx.db, [{ kind: "bankEvent", key: legacyOwner.id }]);

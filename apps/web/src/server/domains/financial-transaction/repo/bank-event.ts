@@ -1119,6 +1119,22 @@ export function createBankEvent({
         );
         return retained(c);
       }
+      const assigned = (field: string) => {
+        const decisions = [
+          record,
+          subject,
+          ...(owner ? [recordSubject("sourceOccurrence", owner.id)] : []),
+        ].flatMap((identity) => {
+          const decision = c.decision("assignment", identity, field);
+          return decision ? [decision] : [];
+        });
+        return (
+          decisions.sort(
+            (a, b) =>
+              b.at.getTime() - a.at.getTime() || b.id.localeCompare(a.id),
+          )[0] ?? null
+        );
+      };
       if (owner?.acceptedTransactionId && !existing) {
         const accepted = c.reference(
           "financialTransaction",
@@ -1137,6 +1153,13 @@ export function createBankEvent({
         );
         const choice = reviewed?.value;
         const target = input.accepted;
+        const accountAssignment = assigned("accountId");
+        const reviewedAccount = accountAssignment
+          ? accountAssignment.kind === "set" &&
+            typeof accountAssignment.value === "string"
+            ? c.reference("financialAccount", accountAssignment.value)
+            : null
+          : owner.accountId;
         const authority =
           reviewed?.kind === "set" &&
           choice &&
@@ -1148,7 +1171,7 @@ export function createBankEvent({
           target?.id === accepted &&
           !target.deletedAt &&
           target.status !== "void" &&
-          target.accountId === owner.accountId &&
+          target.accountId === reviewedAccount &&
           target.amount === observation.amount
             ? reviewed.id
             : undefined;
@@ -1169,22 +1192,6 @@ export function createBankEvent({
         input.manual && !input.occurrence
           ? financialTransactionCreateInput.parse(input.manual.payload)
           : null;
-      const assigned = (field: string) => {
-        const decisions = [
-          record,
-          subject,
-          ...(owner ? [recordSubject("sourceOccurrence", owner.id)] : []),
-        ].flatMap((identity) => {
-          const decision = c.decision("assignment", identity, field);
-          return decision ? [decision] : [];
-        });
-        return (
-          decisions.sort(
-            (a, b) =>
-              b.at.getTime() - a.at.getTime() || b.id.localeCompare(a.id),
-          )[0] ?? null
-        );
-      };
       const accountDecision = assigned("accountId");
       if (accountDecision?.kind === "none") {
         c.gap.decision("the financial account");
