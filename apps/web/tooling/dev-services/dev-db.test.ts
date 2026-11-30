@@ -73,9 +73,9 @@ test("reset preserves consistent database overrides across repeated owned bindin
       ],
       {
         encoding: "utf8",
-        // Under the project's 30 s test limit; a loaded host needs more than 10 s
-        // to start the child.
-        timeout: 25_000,
+        // Reset reaches the shared test-services lock, which other checkouts
+        // on a busy host can hold for tens of seconds.
+        timeout: 60_000,
         env: {
           PATH: `${directory}:${process.env.PATH}`,
           CUBBY_DEV_SERVICES: "apple",
@@ -84,10 +84,12 @@ test("reset preserves consistent database overrides across repeated owned bindin
         },
       },
     );
+    // A killed child also has a non-zero status; only a real exit counts.
+    assert.equal(result.error, undefined);
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /synthetic-stop-after-rebind/u);
     assert.doesNotMatch(result.stderr, /Refusing inherited DATABASE_URL/u);
   } finally {
     await rm(directory, { recursive: true, force: true, maxRetries: 5 });
   }
-});
+}, 90_000);
