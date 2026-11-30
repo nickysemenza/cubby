@@ -3976,6 +3976,78 @@ describe("evidence-facts kernel", () => {
       firstGap: "approval of the change to accepted records",
     });
 
+    const q = repositoryQueries(ctx.db);
+    const approvalScope = { kind: PURCHASE_SCOPE, key: "ORD-F" };
+    const dirtyForApproval = async () =>
+      (
+        await q.execute<{ row: unknown }>(
+          sql`SELECT to_jsonb(d) AS row FROM "ScopeDirty" d
+            WHERE "scopeKind" = ${approvalScope.kind} AND "scopeKey" = ${approvalScope.key}`,
+        )
+      ).rows;
+    await q.execute(sql`
+      CREATE FUNCTION synthetic_expire_drift_claim() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW."claimToken" IS NOT NULL THEN
+          NEW."claimDeadline" := now() - interval '1 second';
+        END IF;
+        RETURN NEW;
+      END $$`);
+    await q.execute(sql`
+      CREATE TRIGGER synthetic_expire_drift_claim BEFORE INSERT OR UPDATE ON "ScopeDirty"
+      FOR EACH ROW EXECUTE FUNCTION synthetic_expire_drift_claim()`);
+    const approveCurrent = () =>
+      next.approveDrift(
+        ctx.db,
+        ctx.actor,
+        approvalScope,
+        proposal!.proposalHash,
+      );
+    try {
+      expect(await dirtyForApproval()).toEqual([]);
+      await expect(approveCurrent()).resolves.toBe("stale");
+      expect(await dirtyForApproval()).toEqual([]);
+
+      await q.execute(sql`
+        INSERT INTO "ScopeDirty" ("scopeKind", "scopeKey", lane, seq, reason, routine)
+        VALUES (${approvalScope.kind}, ${approvalScope.key}, ${next.registry.laneOf(approvalScope.kind)}, 9, 'synthetic independent work', true)`);
+      const independentlyPending = await dirtyForApproval();
+      expect(independentlyPending).toHaveLength(1);
+      await expect(approveCurrent()).resolves.toBe("stale");
+      expect(await dirtyForApproval()).toEqual(independentlyPending);
+      expect((await purchases(ctx.db))[0]).toEqual(stored);
+      expect(await held()).toMatchObject({ stage: "needs_you" });
+    } finally {
+      await q.execute(
+        sql`DROP TRIGGER synthetic_expire_drift_claim ON "ScopeDirty"`,
+      );
+      await q.execute(sql`DROP FUNCTION synthetic_expire_drift_claim()`);
+    }
+
+    const beforeFailedReceipt = await dirtyForApproval();
+    await q.execute(sql`
+      CREATE FUNCTION synthetic_fail_drift_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW.subject LIKE 'drift:%' THEN
+          RAISE EXCEPTION 'Synthetic Drift receipt failure';
+        END IF;
+        RETURN NEW;
+      END $$`);
+    await q.execute(sql`
+      CREATE TRIGGER synthetic_fail_drift_receipt BEFORE INSERT ON "Decision"
+      FOR EACH ROW EXECUTE FUNCTION synthetic_fail_drift_receipt()`);
+    try {
+      await expect(approveCurrent()).rejects.toThrow("Failed query:");
+      expect(await dirtyForApproval()).toEqual(beforeFailedReceipt);
+      expect((await purchases(ctx.db))[0]).toEqual(stored);
+      expect(await held()).toMatchObject({ stage: "needs_you" });
+    } finally {
+      await q.execute(
+        sql`DROP TRIGGER synthetic_fail_drift_receipt ON "Decision"`,
+      );
+      await q.execute(sql`DROP FUNCTION synthetic_fail_drift_receipt()`);
+    }
+
     await expect(
       next.approveDrift(
         ctx.db,
