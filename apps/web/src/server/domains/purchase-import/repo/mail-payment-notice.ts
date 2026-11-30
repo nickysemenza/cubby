@@ -65,19 +65,9 @@ export async function exactPaymentNotice(
   if (resolved.kind !== "matched" || resolved.rule === "learned")
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
-      "The notice label and verified issuer must identify one account by an issuer-scoped alias or by card network and last four.",
+      "The notice label and verified issuer must identify one account by an issuer-scoped alias or a unique active card ending consistent with any printed network.",
     );
   const { account } = resolved;
-  if (account.identity.kind !== "credit_card")
-    throw createAppError(
-      "MAIL_REQUEST_REFUSED",
-      "The notice must identify the credit-card account receiving the payment.",
-    );
-  if (account.providerVendorId && account.providerVendorId !== issuer.id)
-    throw createAppError(
-      "MAIL_REQUEST_REFUSED",
-      "The matched account belongs to a different issuer from the notice sender.",
-    );
   if (account.id !== transaction.accountId)
     throw createAppError(
       "MAIL_REQUEST_REFUSED",

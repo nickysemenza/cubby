@@ -195,10 +195,15 @@ researches it later through the Research queue.
      notice. Preserve a member's judgment on an unresolved Email. Name the
      one posted inflow on the paid credit-card account for the printed amount.
      The sender must prove the issuer Vendor. The label must identify the card
-     through an alias scoped to that Vendor's shortcode, or through the printed
-     network and a last four in force at that issuer. The bank transaction must
-     be dated on the notice's payment or due date or within three days after. Any paired funding leg must show
-     the opposite amount within that window. Another notice already linked to
+     through an alias scoped to that Vendor's shortcode or a unique card ending
+     in force at that issuer. Use the connector with MCP OAuth. Copy the entire
+     printed ending, including the fifth digit where shown. A printed network
+     must agree and can distinguish cards sharing an ending. A scheduled payment
+     counts when the notice names its amount and payment or due date. A minimum
+     due alone or a statement-ready notice cannot establish a payment. The bank transaction
+     must be dated on the notice's payment or due date or within three days
+     after. Any paired funding leg must show the opposite amount within that
+     window. Another notice already linked to
      the payment prevents the match. Cubby records the notice, transaction and
      account evidence as agent work with automatic authority. A member can
      correct the link in the Email report. Other financial associations require

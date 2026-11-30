@@ -311,7 +311,7 @@ export const MAIL_FINANCIAL_EVENT_FEATURE = defineFeature({
   effort: "low",
   cache: true,
   collectPayload: false,
-  promptVersion: "2026-11-30.2",
+  promptVersion: "2026-11-30.3",
   schema: mailFinancialEventModelOutput,
 }) satisfies AiStructuredFeature<MailFinancialEventModelOutput>;
 
