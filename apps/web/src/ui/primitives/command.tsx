@@ -76,7 +76,7 @@ function CommandInput({
 }) {
   return (
     <div data-slot="command-input-wrapper" className="p-1 pb-0">
-      <InputGroup className="bg-input/20 h-7.5!">
+      <InputGroup className="bg-input/20 h-7.5! dark:bg-input/30">
         <CommandPrimitive.Input
           data-slot="command-input"
           className={cn(

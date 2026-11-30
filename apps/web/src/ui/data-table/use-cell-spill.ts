@@ -301,8 +301,7 @@ export function useCellSpill() {
         pointerEvents: standsIn ? "auto" : "none",
         background: "var(--popover, var(--card))",
         borderRadius: "4px",
-        boxShadow:
-          "0 2px 10px rgb(23 26 33 / 0.14), 0 0 0 1px rgb(23 26 33 / 0.08)",
+        boxShadow: "0 2px 10px rgb(23 26 33 / 0.14), 0 0 0 1px var(--border)",
       });
       const rail = outerRail(cell, source);
       const railBox = rail?.getBoundingClientRect();

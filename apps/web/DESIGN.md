@@ -1,13 +1,13 @@
 ---
 name: Cubby Dense Utility
-description: Dense, flat, light desktop workspaces on a white surface with cool grey panels, one blue for links and primary controls, colour only for meaning, and record context beside every list.
+description: Dense, flat desktop workspaces that follow the system light or dark appearance, on a white or near-black surface with cool grey panels, one blue for links and primary controls, colour only for meaning, and record context beside every list.
 ---
 
 # Design System: Cubby
 
 ## Overview
 
-Cubby is a very dense, light desktop utility, because vertical space is the scarce resource on a desktop record tool and width is not. A flat white working surface (#FFFFFF), a cool grey sidebar (#F7F8FA), 1px dividers, aligned facts and state marks make household records easy to scan and edit. Colour carries meaning only: state, progress, links and the primary action, money direction, and the area marker in the sidebar and breadcrumb. Mobile web remains usable; native Swift apps own fieldwork. Web has no dark mode; `cubby/no-dark-variant` rejects `dark:` utilities in web class strings, including primitives and ReUI.
+Cubby is a very dense desktop utility, because vertical space is the scarce resource on a desktop record tool and width is not. A flat white working surface (#FFFFFF), a cool grey sidebar (#F7F8FA), 1px dividers, aligned facts and state marks make household records easy to scan and edit. Colour carries meaning only: state, progress, links and the primary action, money direction, and the area marker in the sidebar and breadcrumb. Mobile web remains usable; native Swift apps own fieldwork. Web follows the system light or dark appearance (`prefers-color-scheme`) with no in-app toggle; the dark palette is defined in the design tokens and `src/styles.css`, and components take dark colour only from those tokens.
 
 **Key Characteristics:**
 
@@ -16,13 +16,13 @@ Cubby is a very dense, light desktop utility, because vertical space is the scar
 - Lists open records in a side inspector; the full record page lays white cards on a cool grey canvas and leads with key figures, what needs attention, and a merged activity timeline.
 - Restrained color, the system sans with system mono figures, and flat 1px separators; record pages, the inspector, Settings, Today and the Work queue group their content in flat bordered cards on the page canvas.
 
-The canonical token source, `packages/design-tokens/tokens.json`, owns the palette, spacing, fonts, and separate web geometry. Generation writes `packages/design-tokens/brand.css`; `src/styles.css` binds the web theme and carries the web workspace palette (Cool neutral: #FFFFFF surface, #F5F6F8 page canvas, #F7F8FA sidebar, #F4F5F7 inset, #1F2328 ink, #656D76 secondary ink, #E5E7EB hairline, #EEF0F3 current row, #2563EB link and primary), which overrides the shared light colors on web only. Change those sources rather than generated outputs. Native geometry and appearance remain independent.
+The canonical token source, `packages/design-tokens/tokens.json`, owns the palette, spacing, fonts, and separate web geometry. Generation writes `packages/design-tokens/brand.css`; `src/styles.css` binds the web theme and carries the web workspace palette (Cool neutral: #FFFFFF surface, #F5F6F8 page canvas, #F7F8FA sidebar, #F4F5F7 inset, #1F2328 ink, #656D76 secondary ink, #E5E7EB hairline, #EEF0F3 current row, #2563EB link and primary) and its dark counterpart (#0D1117 surface, #010409 page canvas, #10151C sidebar, #181E26 inset, #E6EDF3 ink, #9198A1 secondary ink, #2A3038 hairline, #1C232C current row, #58A6FF link and primary), which override the shared colors on web only. Generation also writes each role's `dark` value into a `prefers-color-scheme: dark` block of `brand.css`. Change those sources rather than generated outputs. Native geometry and appearance remain independent.
 
 ## Colors
 
 ### Primary
 
-One blue (#2563EB) marks links, focus rings, primary controls and needs-you pills; white ink sits on it (5.2:1). Ink (#1F2328, strong #111418) carries text and secondary ink (#656D76) carries labels. Work state has its own meaning-only colours: running #0E6A86, done #2D6A39, failed #A8251C, and stalled #744A08 on its #F7E8C6 tint, each with a quiet `*-surface` tint where it fills a pill. Queued and missing are hollow (#848D97 outline), paused is #7D8590, and completed progress is #32383F on a hairline track. Every text pair measures at least 4.5:1 on the surface, sidebar, row hover and its own tint, and every mark or fill at least 3:1 against what it sits on. Web is light only. Identity glyphs and enum choices may use the separate category-blue token; their labels and interaction affordances distinguish them from links. Current domain navigation rows use a quiet domain tint; current utility navigation and the inspected table row use the flat current-row tone (#EEF0F3); a batch-selected row takes a faint blue wash that deepens on hover only as far as text keeps 4.5:1. Citron remains one cell of the ink shelf-grid logo and a sparse focus mark; it never means success or warning, and needs-you uses the primary blue.
+One blue (#2563EB) marks links, focus rings, primary controls and needs-you pills; white ink sits on it (5.2:1). Ink (#1F2328, strong #111418) carries text and secondary ink (#656D76) carries labels. Work state has its own meaning-only colours: running #0E6A86, done #2D6A39, failed #A8251C, and stalled #744A08 on its #F7E8C6 tint, each with a quiet `*-surface` tint where it fills a pill. Queued and missing are hollow (#848D97 outline), paused is #7D8590, and completed progress is #32383F on a hairline track. Every text pair measures at least 4.5:1 on the surface, sidebar, row hover and its own tint, and every mark or fill at least 3:1 against what it sits on, in both appearances. In dark, the blue lightens to #58A6FF and takes dark ink (#0D1117, 7.5:1); ink is #E6EDF3 (strong #F0F6FC), secondary ink #9198A1, running #39B8D6, done #3FB950, failed #F85149, stalled #D29922, queued and unchecked #6E7681, paused #8B949E and completed progress #C9D1D9, with dark `*-surface` tints. Identity glyphs and enum choices may use the separate category-blue token; their labels and interaction affordances distinguish them from links. Current domain navigation rows use a quiet domain tint; current utility navigation and the inspected table row use the flat current-row tone (#EEF0F3); a batch-selected row takes a faint blue wash that deepens on hover only as far as text keeps 4.5:1. Citron remains one cell of the ink shelf-grid logo and a sparse focus mark; it never means success or warning, and needs-you uses the primary blue.
 
 ### Secondary
 
@@ -38,7 +38,7 @@ Action color marks the outcome of a pending decision: create is blue, link/attac
 
 ### Neutral
 
-The white surface (#FFFFFF), the #F5F6F8 page canvas (`--page-canvas`, `bg-page-canvas`) that record pages, the inspector, Settings, Account, Today and the Work queue lay their white cards on (list pages keep the white surface), #F7F8FA sidebar, #F6F8FA row hover, #F4F5F7 inset, secondary ink and #E5E7EB hairlines separate regions without decorating every record. Dashed empty slots use #D1D5DB, and unchecked controls #848D97 (3.4:1).
+The white surface (#FFFFFF), the #F5F6F8 page canvas (`--page-canvas`, `bg-page-canvas`) that record pages, the inspector, Settings, Account, Today and the Work queue lay their white cards on (list pages keep the white surface), #F7F8FA sidebar, #F6F8FA row hover, #F4F5F7 inset, secondary ink and #E5E7EB hairlines separate regions without decorating every record. Dashed empty slots use #D1D5DB, and unchecked controls #848D97 (3.4:1). In dark, the surface is #0D1117 on a #010409 page canvas, with a #10151C sidebar, #151B23 row hover, #181E26 inset, #2A3038 hairlines, #3D444D dashed slots and #6E7681 unchecked controls (4.1:1). Hosted native workspaces use warm dark values from the native dark tokens: #1A1917 surface, #211F1C sidebar, #F2EFE9 ink and primary, #B0A89C secondary ink, #3A3631 hairline and a #91B5FF link.
 
 ## Typography
 
@@ -89,7 +89,7 @@ reserved Syncing slot for household-wide activity. These browser read states
 never imply that a computed value has been rebuilt.
 
 Loading placeholders use Skullet through the shared Skeleton primitive, with a
-single light, static theme. Use its explicit boxes:
+single static theme painted with the inset token. Use its explicit boxes:
 measured sample rendering must not mount record readers or actions, and automatic
 shape persistence must not introduce browser storage. Keep record geometry and
 accessible region labels; missing images may retain their semantic identity mark.
@@ -186,8 +186,8 @@ belongs in theme tokens rather than class strings. Classes merge through the
 (`text-md`) that it classifies as sizes. Filters and file upload are
 Cubby-owned. Prefer existing shared components before importing registry items,
 and a ReUI item over plain shadcn where ReUI has one. Buy no paid UI kits:
-recreate a block from its public preview with Cubby components. Strip upstream
-`dark:` classes from every copy.
+recreate a block from its public preview with Cubby components. Keep upstream
+`dark:` classes verbatim in every copy; tune dark colour only through tokens.
 
 To refresh a registry copy, run `pnpm --dir apps/web exec shadcn add <item> --dry-run --diff`
 and read what upstream changed, then `shadcn add <item> --overwrite --yes`. Revert
@@ -508,7 +508,7 @@ mounted screen, with no URL or saved-preference state.
 
 Data colors are independent of neutral interaction ink. The eight categorical
 chart tokens use the existing blue, plum, teal, ochre, violet, terracotta, olive
-and slate palette on the web's light surface. The shared sequential heat scale
+and slate palette, with the shared tokens' dark values in dark appearance. The shared sequential heat scale
 runs from paper to blue, switching to paper ink on its deepest two fills. Spend-strip
 bars, comparison glyphs and the cash-flow net line use these same data roles;
 negative spend retains its semantic negative tone. Labels, axes and grid lines

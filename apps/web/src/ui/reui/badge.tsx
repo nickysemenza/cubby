@@ -17,7 +17,7 @@ const badgeVariants = cva(
     variants: {
       variant: {
         default: "border-primary/40 bg-primary/10 text-primary [a]:hover:bg-primary/20",
-        outline: "border-border text-foreground [a]:hover:bg-muted [a]:hover:text-muted-foreground bg-input/20",
+        outline: "border-border text-foreground [a]:hover:bg-muted [a]:hover:text-muted-foreground bg-input/20 dark:bg-input/32",
         secondary: "border-[var(--border)] bg-secondary text-secondary-foreground [a]:hover:bg-[var(--brand-hairline)]",
         info: "bg-info text-white",
         success: "bg-success text-white",
@@ -29,33 +29,33 @@ const badgeVariants = cva(
         focus: "bg-focus text-focus-foreground",
         invert: "bg-invert text-invert-foreground",
         "primary-light":
-          "border-primary/10 bg-primary/10 text-primary",
+          "border-primary/10 bg-primary/10 text-primary dark:border-primary/25 dark:bg-primary/15 dark:text-primary",
         "warning-light":
-          "border-warning/15 bg-warning/10 text-warning-foreground",
+          "border-warning/15 bg-warning/10 text-warning-foreground dark:border-warning/25 dark:bg-warning/15 dark:text-warning",
         "success-light":
-          "border-success/15 bg-success/10 text-success-foreground",
+          "border-success/15 bg-success/10 text-success-foreground dark:border-success/25 dark:bg-success/15 dark:text-success",
         "info-light":
-          "border-info/15 bg-info/10 text-info-foreground",
+          "border-info/15 bg-info/10 text-info-foreground dark:border-info/25 dark:bg-info/15 dark:text-info",
         "destructive-light":
-          "border-destructive/15 bg-destructive/10 text-destructive-foreground",
+          "border-destructive/15 bg-destructive/10 text-destructive-foreground dark:border-destructive/25 dark:bg-destructive/15 dark:text-destructive",
         "invert-light":
-          "border-invert/15 bg-invert/10 text-foreground",
+          "border-invert/15 bg-invert/10 text-foreground dark:border-invert/45 dark:bg-invert/35 dark:text-invert-foreground",
         "focus-light":
-          "border-focus/15 bg-focus/10 text-focus-foreground",
+          "border-focus/15 bg-focus/10 text-focus-foreground dark:border-focus/25 dark:bg-focus/15 dark:text-focus",
         "primary-outline":
-          "bg-background border-border text-primary",
+          "bg-background border-border text-primary dark:bg-input/30",
         "warning-outline":
-          "bg-background border-border text-warning-foreground",
+          "bg-background border-border text-warning-foreground dark:bg-input/30",
         "success-outline":
-          "bg-background border-border text-success-foreground",
+          "bg-background border-border text-success-foreground dark:bg-input/30",
         "info-outline":
-          "bg-background border-border text-info-foreground",
+          "bg-background border-border text-info-foreground dark:bg-input/30",
         "destructive-outline":
-          "bg-background border-border text-destructive-foreground",
+          "bg-background border-border text-destructive-foreground dark:bg-input/30",
         "invert-outline":
-          "bg-background border-border text-invert-foreground",
+          "bg-background border-border text-invert-foreground dark:bg-input/30",
         "focus-outline":
-          "bg-background border-border text-focus-foreground",
+          "bg-background border-border text-focus-foreground dark:bg-input/30",
       },
       size: {
         xs: "px-1 py-0.25 text-3xs leading-none h-4 min-w-4 gap-1",

@@ -112,10 +112,6 @@ export const noArbitraryFontSizeRule = visualRule(
   "Use the type scale classes (text-3xs, text-2xs, text-xs, text-sm, text-base, text-lg, text-xl) instead of arbitrary font sizes.",
   utilityMatches(/^text-\[(?:\d+(?:\.\d+)?|\.\d+)(?:px|rem|em)\](?:\/.*)?$/u),
 );
-export const noDarkVariantRule = visualRule(
-  "Use the shared light theme; Cubby has no dark mode, so remove dark: variants.",
-  (parts) => parts.some((part) => part.slice(0, -1).includes("dark")),
-);
 /** The JSX element whose `className` holds this class expression, if any. */
 function owningElementName(node: ClassNode): string | null {
   let current: ESTree.Node | null = node;

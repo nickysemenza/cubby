@@ -156,9 +156,16 @@ export const Route = createRootRouteWithContext<MyRouterContext>()({
           "A private household workspace for inventory, purchases, projects, recipes, and meal planning.",
       },
       {
-        // Browser chrome matches the web canvas (`--brand-canvas` in styles.css).
+        // Browser chrome matches the web canvas (`--brand-canvas` in styles.css)
+        // in each system appearance.
         name: "theme-color",
+        media: "(prefers-color-scheme: light)",
         content: "#ffffff",
+      },
+      {
+        name: "theme-color",
+        media: "(prefers-color-scheme: dark)",
+        content: "#0d1117",
       },
     ],
     links: [

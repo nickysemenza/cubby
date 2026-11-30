@@ -57,7 +57,7 @@
   ::before,
   ::backdrop,
   ::file-selector-button {
-    border-color: var(--color-gray-200, currentColor);
+    border-color: var(--border, currentColor);
   }
 
   /* headings from
@@ -80,7 +80,7 @@
     @apply font-heading text-foreground-strong;
   }
   ::selection {
-    background: color-mix(in oklab, var(--link) 22%, white);
+    background: color-mix(in oklab, var(--link) 22%, var(--background));
   }
   a {
     text-underline-offset: 3px;
@@ -172,11 +172,14 @@
 */
 :root {
   /* Web workspace palette: Cool neutral. The native app keeps tokens.json
-     colors. The web runs flat and light only: a white working surface, a
-     cool grey sidebar and insets, 1px dividers, one blue for links and
-     primary controls, and colour only where it means something (running,
-     done, failed, stalled). Every text pair clears 4.5:1 on the surface,
-     sidebar, row hover and its own tint; marks and fills clear 3:1. */
+     colors. The web runs flat and follows the system appearance: a white or
+     near-black working surface, a cool grey sidebar and insets, 1px
+     dividers, one blue for links and primary controls, and colour only where
+     it means something (running, done, failed, stalled). Every text pair
+     clears 4.5:1 on the surface, sidebar, row hover and its own tint; marks
+     and fills clear 3:1. The dark block below sets every colour this block
+     sets. */
+  color-scheme: light dark;
   --brand-foreground: #1f2328;
   --brand-graphite-secondary: #656d76;
   --brand-canvas: #ffffff;
@@ -390,6 +393,65 @@
   --app-sidebar-expanded-width: 11rem;
   --app-sidebar-collapsed-width: 2.5rem;
   --app-sidebar-header-height: 2.5rem;
+}
+
+/* Cool dark counterpart of the palette above: GitHub-dark planes with a
+   lighter blue that takes dark ink. Shadows deepen and gain a faint edge
+   because ambient shadow barely reads on a dark canvas. */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --brand-foreground: #e6edf3;
+    --brand-graphite-secondary: #9198a1;
+    --brand-canvas: #0d1117;
+    --brand-surface: #0d1117;
+    --brand-inset: #181e26;
+    --brand-hairline: #2a3038;
+    --brand-interaction: #58a6ff;
+    --brand-interaction-hover: #79b8ff;
+    --brand-on-accent: #0d1117;
+    --brand-slate: #9198a1;
+    --brand-neutral-status: #9198a1;
+    --brand-positive: #3fb950;
+    --brand-positive-surface: #12261a;
+    --brand-warning: #d29922;
+    --brand-warning-ink: #d29922;
+    --brand-warning-surface: #2e2410;
+    --brand-warning-panel: #1d1a10;
+    --brand-destructive: #f85149;
+    --brand-destructive-surface: #2d1416;
+    --brand-info: #39b8d6;
+    --brand-info-surface: #0c2633;
+    --brand-action-create: #58a6ff;
+    --brand-action-create-surface: #13233d;
+    --brand-elevation-popover:
+      0 12px 32px -8px rgb(0 0 0 / 0.6), 0 2px 6px rgb(0 0 0 / 0.4),
+      0 0 0 1px rgb(240 246 252 / 0.06);
+    --foreground-strong: #f0f6fc;
+    --link: #58a6ff;
+    --hairline-soft: #1f252d;
+    --hairline-strong: #3d444d;
+    --row-current: #1c232c;
+    --row-hover: #151b23;
+    --needs-foreground: #0d1117;
+    --stalled-mark: #bb8009;
+    --queued: #6e7681;
+    --paused: #8b949e;
+    --progress-done: #c9d1d9;
+    --brand-sage: oklch(0.32 0.03 145);
+    --shadow-pin-start: 3px 0 4px -3px rgb(0 0 0 / 0.8);
+    --shadow-pin-end: -3px 0 4px -3px rgb(0 0 0 / 0.8);
+    --shadow-scan-scrim: 0 0 0 9999px oklch(0 0 0 / 0.7);
+    --shadow-scan-flash: 0 0 0 9999px oklch(0 0 0 / 0.7);
+    --checkbox-border: #6e7681;
+    --phase-structure: oklch(0.72 0.085 45);
+    --phase-mep: oklch(0.72 0.07 220);
+    --phase-surfaces: oklch(0.72 0.075 75);
+    --phase-finish: oklch(0.72 0.075 350);
+    --phase-site: oklch(0.72 0.065 150);
+    --phase-planning: oklch(0.72 0.04 260);
+    --page-canvas: #010409;
+    --sidebar: #10151c;
+  }
 }
 /*
   ---break---
@@ -745,7 +807,8 @@
 }
 
 /* Hosted native workspaces keep the look the Apple apps shipped with: every
-   colour the web palette above sets is pinned here. */
+   colour the web palette above sets is pinned here, and the dark block below
+   pins its warm dark counterpart from the native dark tokens. */
 :root[data-hosted-workspace] {
   --brand-foreground: #333333;
   --brand-graphite-secondary: #655c52;
@@ -789,6 +852,47 @@
   --brand-web-radius-control: 8px;
   --brand-web-radius-panel: 12px;
   --brand-web-radius-chip: 6px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-hosted-workspace] {
+    --brand-foreground: #f2efe9;
+    --brand-graphite-secondary: #b0a89c;
+    --brand-canvas: #1a1917;
+    --brand-surface: #1a1917;
+    --brand-inset: #2e2b27;
+    --brand-hairline: #3a3631;
+    --brand-interaction: #f2efe9;
+    --brand-interaction-hover: #ddd8cf;
+    --brand-on-accent: #1d1d1f;
+    --brand-slate: #b0a89c;
+    --brand-neutral-status: #b0a89c;
+    --brand-positive: #7ac798;
+    --brand-positive-surface: #1f3328;
+    --brand-warning: #e8b75f;
+    --brand-warning-ink: #e8b75f;
+    --brand-warning-surface: #3a3020;
+    --brand-warning-panel: #2c2519;
+    --brand-destructive: #f18b7d;
+    --brand-destructive-surface: #3e2420;
+    --brand-info: #8ec0e6;
+    --brand-info-surface: #1f2e3a;
+    --brand-action-create: #91b5ff;
+    --brand-action-create-surface: #24344f;
+    --foreground-strong: #faf8f4;
+    --link: #91b5ff;
+    --hairline-soft: #2a2724;
+    --hairline-strong: #4d4840;
+    --row-current: #2e2b26;
+    --row-hover: #22201d;
+    --needs-foreground: #1d1d1f;
+    --stalled-mark: #d9a24a;
+    --queued: #857c70;
+    --paused: #9a9082;
+    --progress-done: #e0d9ce;
+    --checkbox-border: #857c70;
+    --sidebar: #211f1c;
+  }
 }
 
 /* Menu and command choices retain their existing touch sizes at each breakpoint. */

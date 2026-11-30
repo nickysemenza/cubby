@@ -209,7 +209,7 @@ function EventCalendarEvent<TData = unknown>({
       // Single-day chips read as ledger rows; only a bar crossing days keeps a
       // tint so its extent stays visible.
       spansDays
-        ? "bg-(--ec-event-color)/12 inset-ring inset-ring-(--ec-event-color)/15 hover:bg-(--ec-event-color)/20"
+        ? "bg-(--ec-event-color)/12 dark:bg-(--ec-event-color)/20 inset-ring inset-ring-(--ec-event-color)/15 hover:bg-(--ec-event-color)/20 dark:hover:bg-(--ec-event-color)/30"
         : "hover:bg-muted",
       "transition-[background-color,box-shadow] duration-150",
       "data-dragging:opacity-40",

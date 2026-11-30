@@ -592,7 +592,7 @@ function drawGroupLabels(
     const labelPos = toScreen(centerGx, -0.3, ROOM_H + 0.3, cx, cy);
 
     ctx.font = `9px ${tokens.values["font-sans"]}`;
-    ctx.fillStyle = "rgba(102, 112, 133, 0.72)";
+    ctx.fillStyle = resolveCssColor("var(--muted-foreground)");
     ctx.textAlign = "center";
     ctx.textBaseline = "bottom";
     ctx.fillText(group.name, labelPos.x, labelPos.y);
@@ -704,12 +704,12 @@ function drawRoomLabels(
   const sx = titleWorld.x * camera.zoom + camera.x;
   const sy = titleWorld.y * camera.zoom + camera.y;
   ctx.font = `600 13px ${tokens.values["font-sans"]}`;
-  ctx.fillStyle = "rgba(23, 26, 33, 0.92)";
+  ctx.fillStyle = resolveCssColor("var(--foreground)");
   ctx.textAlign = "center";
   ctx.textBaseline = "bottom";
   ctx.fillText(room.name, sx, sy);
   ctx.font = `11px ${tokens.values["font-sans"]}`;
-  ctx.fillStyle = "rgba(102, 112, 133, 0.82)";
+  ctx.fillStyle = resolveCssColor("var(--muted-foreground)");
   const itemNoun = room.totalItemCount !== 1 ? "items" : "item";
   ctx.fillText(`${room.totalItemCount} ${itemNoun}`, sx, sy + 14);
 
@@ -785,25 +785,25 @@ export function drawTooltip(
   if (tx + boxW > canvasW - 10) tx = target.screenX - boxW - 14;
   if (ty < 10) ty = target.screenY + 14;
 
-  // Flat Porcelain tooltip: white surface, cool hairline, modest control
+  // Flat Porcelain tooltip: popover surface, hairline, modest control
   // radius, and no ambient shadow.
-  ctx.fillStyle = "rgba(255, 255, 255, 0.98)";
+  ctx.fillStyle = resolveCssColor("var(--popover)");
   ctx.beginPath();
   ctx.roundRect(tx, ty, boxW, boxH, 6);
   ctx.fill();
 
-  ctx.strokeStyle = "rgba(23, 26, 33, 0.18)";
+  ctx.strokeStyle = resolveCssColor("var(--border)");
   ctx.lineWidth = 1;
   ctx.stroke();
 
-  ctx.fillStyle = "#171a21";
+  ctx.fillStyle = resolveCssColor("var(--popover-foreground)");
   ctx.font = `600 12px ${tokens.values["font-sans"]}`;
   ctx.textAlign = "left";
   ctx.textBaseline = "top";
   ctx.fillText(target.label, tx + padding, ty + padding);
 
   if (target.detail) {
-    ctx.fillStyle = "rgba(102, 112, 133, 0.95)";
+    ctx.fillStyle = resolveCssColor("var(--muted-foreground)");
     ctx.font = `11px ${tokens.values["font-sans"]}`;
     ctx.fillText(target.detail, tx + padding, ty + padding + lineHeight);
   }
@@ -815,13 +815,13 @@ export function drawTitle(
   totalItems: number,
   totalRooms: number,
 ) {
-  ctx.fillStyle = "rgba(23, 26, 33, 0.92)";
+  ctx.fillStyle = resolveCssColor("var(--foreground)");
   ctx.font = `600 20px ${tokens.values["font-sans"]}`;
   ctx.textAlign = "right";
   ctx.textBaseline = "top";
   ctx.fillText("Isometric Pantry", canvasW - 24, 20);
 
-  ctx.fillStyle = "rgba(102, 112, 133, 0.95)";
+  ctx.fillStyle = resolveCssColor("var(--muted-foreground)");
   ctx.font = `12px ${tokens.values["font-sans"]}`;
   ctx.fillText(
     `${countLabel(totalItems, "item")} in ${countLabel(totalRooms, "room")}`,
