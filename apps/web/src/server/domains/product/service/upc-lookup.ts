@@ -168,7 +168,7 @@ export class UpcLookupService {
         return row == null || !isFreshUpcRow(row, checkedAt);
       });
       if (!upstream) {
-        if (pending.length > 0) throw new UpcLookupUnavailableError(pending);
+        if (pending.length > 0) throw new UpcLookupUnavailableError();
         return result;
       }
 

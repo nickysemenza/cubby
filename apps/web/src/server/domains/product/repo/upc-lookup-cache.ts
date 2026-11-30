@@ -7,7 +7,6 @@
  * `manual` rows (hand-entered, imported from the retired lookup Worker) are
  * authoritative and are never overwritten or aged out by a provider refresh.
  */
-import type { UpcEnrichmentFreshness } from "@cubby/schemas/problems";
 import { count, ilike, inArray, isNotNull, or, sql } from "drizzle-orm";
 
 import {
@@ -51,7 +50,7 @@ export class UpcBatchDeferredError extends PartialUpcBatchLookupError {
 
 /** Upstream was intentionally disabled, so stale and missing rows stay unresolved. */
 export class UpcLookupUnavailableError extends Error {
-  constructor(readonly unavailableUpcs: readonly string[]) {
+  constructor() {
     super("UPC provider is disabled");
     this.name = "UpcLookupUnavailableError";
   }
@@ -226,13 +225,12 @@ const refreshUpcCache = async (
   cached: Map<string, CachedUpcLookup>,
   checkedAt: Date,
   lookupBatch: (upcs: string[]) => Promise<Map<string, UPCLookupResponse>>,
-): Promise<string[]> => {
-  if (refresh.length === 0) return [];
+): Promise<void> => {
+  if (refresh.length === 0) return;
   try {
     const hits = await lookupBatch(refresh);
     await store.record(refresh, hits, checkedAt);
     applyReadyCacheRows(cached, refresh, hits, checkedAt);
-    return [];
   } catch (error) {
     if (error instanceof UpcBatchDeferredError) {
       await store.record(error.completedUpcs, error.results, checkedAt);
@@ -242,11 +240,10 @@ const refreshUpcCache = async (
         error.results,
         checkedAt,
       );
-      return [...error.failedUpcs];
+      return;
     }
-    if (error instanceof UpcLookupUnavailableError) {
-      return [...error.unavailableUpcs];
-    }
+    // A disabled provider leaves the cached answers as they are.
+    if (error instanceof UpcLookupUnavailableError) return;
     throw error;
   }
 };
@@ -260,70 +257,23 @@ export const readCachedUpcLookups = async (
   upcs: readonly string[],
   lookupBatch: (upcs: string[]) => Promise<Map<string, UPCLookupResponse>>,
   store: UpcLookupCacheStore = upcLookupCacheStore(db),
-): Promise<{
-  lookups: Map<string, UPCLookupResponse>;
-  freshness: UpcEnrichmentFreshness;
-}> => {
+): Promise<Map<string, UPCLookupResponse>> => {
   const requested = [...new Set(upcs)];
-  const checkedAt = new Date();
-  if (requested.length === 0) {
-    return {
-      lookups: new Map(),
-      freshness: {
-        status: "fresh",
-        checkedAt,
-        oldestFetchedAt: null,
-        unavailableCount: 0,
-      },
-    };
-  }
+  const lookups = new Map<string, UPCLookupResponse>();
+  if (requested.length === 0) return lookups;
 
+  const checkedAt = new Date();
   const rows = await store.getRows(requested);
   const cached = new Map(rows.map((row) => [row.upc, row]));
   const refresh = requested.filter((upc) => {
     const row = cached.get(upc);
     return !row || !isFreshUpcRow(row, checkedAt);
   });
+  await refreshUpcCache(store, refresh, cached, checkedAt, lookupBatch);
 
-  const unresolved = await refreshUpcCache(
-    store,
-    refresh,
-    cached,
-    checkedAt,
-    lookupBatch,
-  );
-
-  const lookups = new Map<string, UPCLookupResponse>();
-  const usedRows = requested
-    .map((upc) => cached.get(upc))
-    .filter(
-      (row): row is CachedUpcLookup => row != null && row.status === "ready",
-    );
-  for (const row of usedRows) {
-    if (isUpcHit(row)) lookups.set(row.upc, toUpcLookup(row));
-  }
-
-  const unresolvedSet = new Set(unresolved);
-  const unavailableCount = requested.filter((upc) => {
+  for (const upc of requested) {
     const row = cached.get(upc);
-    return (
-      unresolvedSet.has(upc) || row == null || !isFreshUpcRow(row, checkedAt)
-    );
-  }).length;
-  const oldestFetchedAt = usedRows.reduce<Date | null>(
-    (oldest, row) =>
-      oldest == null || row.fetchedAt < oldest ? row.fetchedAt : oldest,
-    null,
-  );
-  const status =
-    unavailableCount === 0
-      ? "fresh"
-      : usedRows.length > 0
-        ? "stale"
-        : "unavailable";
-
-  return {
-    lookups,
-    freshness: { status, checkedAt, oldestFetchedAt, unavailableCount },
-  };
+    if (row && isUpcHit(row)) lookups.set(row.upc, toUpcLookup(row));
+  }
+  return lookups;
 };

@@ -1139,20 +1139,6 @@ export type ProductConversionCoverageFreshness = z.infer<
   typeof conversionCoverageFreshnessSchema
 >;
 
-/**
- * The UPC provider is advisory. Its status is part of the wire contract so an
- * outage cannot masquerade as a healthy empty proposal list.
- */
-const upcEnrichmentFreshnessSchema = z.object({
-  status: z.enum(["fresh", "stale", "unavailable"]),
-  checkedAt: dateTime,
-  oldestFetchedAt: dateTime.nullable(),
-  unavailableCount: z.number().int().nonnegative(),
-});
-export type UpcEnrichmentFreshness = z.infer<
-  typeof upcEnrichmentFreshnessSchema
->;
-
 const problemsTrackerSchema = z.object({
   incompleteProjectIds: z.array(projectShortcode),
   ...problemsTrackerFields,
@@ -1199,7 +1185,6 @@ export const allProblemsSchema = z.object({
   incompleteProjectIds: z.array(projectShortcode),
   ...allProblemArrayFields,
   sectionTotals: sectionTotalsSchema.default({}),
-  upcFreshness: upcEnrichmentFreshnessSchema.optional(),
   conversionCoverageFreshness: conversionCoverageFreshnessSchema.optional(),
   totalProblems: z.number(),
 });

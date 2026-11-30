@@ -54,18 +54,14 @@ describe("readCachedUpcLookups", () => {
     expect(writes[0]?.[0]).toEqual(completedUpcs);
     expect(writes[0]?.[1]).toEqual(new Map([[hit.upc, hit]]));
     expect(writes[0]?.[2]).toBeInstanceOf(Date);
-    expect(result.lookups.get(hit.upc)).toMatchObject({
+    expect(result.get(hit.upc)).toMatchObject({
       upc: hit.upc,
       name: hit.name,
       cached: true,
     });
-    expect(result.freshness).toMatchObject({
-      status: "stale",
-      unavailableCount: 1,
-    });
   });
 
-  it("reports unavailable when upstream is disabled and nothing is cached", async () => {
+  it("returns nothing when upstream is disabled and nothing is cached", async () => {
     const writes: unknown[] = [];
     const store: UpcLookupCacheStore = {
       getRows: async () => [],
@@ -78,16 +74,12 @@ describe("readCachedUpcLookups", () => {
       {} as Database,
       ["upc-1"],
       async () => {
-        throw new UpcLookupUnavailableError(["upc-1"]);
+        throw new UpcLookupUnavailableError();
       },
       store,
     );
 
     expect(writes).toEqual([]);
-    expect(result.lookups).toEqual(new Map());
-    expect(result.freshness).toMatchObject({
-      status: "unavailable",
-      unavailableCount: 1,
-    });
+    expect(result).toEqual(new Map());
   });
 });
