@@ -339,20 +339,20 @@ export function createBankEvent({
         choiceRequest(STATEMENT_COUNTERPARTY_FEATURE, JSON.stringify(question)),
         { historical },
       );
-      const label =
-        answer.status === "answered"
-          ? choiceAnswer(
-              answer.output,
-              STATEMENT_TRANSACTION_KIND_FEATURE.choices,
-            )
-          : null;
-      const party =
-        counterpartyAnswer.status === "answered"
-          ? choiceAnswer(
-              counterpartyAnswer.output,
-              STATEMENT_COUNTERPARTY_FEATURE.choices,
-            )
-          : null;
+      // An outstanding Ask owns the gap until its evidence is available.
+      if (
+        answer.status === "missing" ||
+        counterpartyAnswer.status === "missing"
+      )
+        return null;
+      const label = choiceAnswer(
+        answer.output,
+        STATEMENT_TRANSACTION_KIND_FEATURE.choices,
+      );
+      const party = choiceAnswer(
+        counterpartyAnswer.output,
+        STATEMENT_COUNTERPARTY_FEATURE.choices,
+      );
       const resolvedHistory = input.history.flatMap((row) => {
         const id =
           c.reference("financialTransaction", row.id) ??

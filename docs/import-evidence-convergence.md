@@ -1398,6 +1398,9 @@ that event owns the transaction and the current statement still explains the
 accepted values. This settles the event without establishing an alias for any
 other occurrence. Conflicting mappings, changed facts and explicit account
 decisions keep their existing review and reconciliation paths.
+An outstanding statement Ask owns classification work until its answer arrives.
+Review a transaction kind only once returned evidence leaves a consequential
+classification unresolved.
 
 The [statement backlog workflow](../.agents/skills/financial-evidence-import/references/statement-backlog.md)
 owns the agent's review sequence. Direct finance previews retain their reviewed

@@ -275,7 +275,13 @@ describe("statement spending review and re-import", () => {
         value: setup.account.output.id,
       },
     ]);
-    await reconcileNow(ctx.db, [scope]);
+    const [waitingForEvidence] = await reconcileNow(ctx.db, [scope]);
+    expect(waitingForEvidence?.gaps).toEqual(
+      expect.arrayContaining([expect.objectContaining({ kind: "answer" })]),
+    );
+    expect(waitingForEvidence?.gaps.every((gap) => gap.actor !== "you")).toBe(
+      true,
+    );
     const kernel = await productionKernel();
     let kind: string | null = null;
     let party = "business";
