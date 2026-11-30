@@ -1185,7 +1185,9 @@ Product creation. Identified incomplete orders keep
 a Purchase header and source/Product identity while missing financial evidence
 prevents Expense, stock and bank movement creation. Confirmation dates prefer the
 printed household day, then the linked Purchase date, then the retained original
-Email receipt day. Receipt-time fallback records its provenance in the Purchase
+Email receipt day. A confirmation timestamp that repeats its verified original
+Email's exact receipt instant preserves an already accepted order date.
+Receipt-time fallback records its provenance in the Purchase
 notes; lifecycle mail supplies no receipt-time order date. Creating a Product for an
 already accepted item requires its source review; ordinary replay retains the item
 and exposes that decision gap. The accepted-source audit receipt preserves replay

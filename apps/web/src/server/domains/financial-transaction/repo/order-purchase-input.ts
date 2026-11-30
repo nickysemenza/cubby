@@ -239,14 +239,16 @@ export async function loadOrderPurchaseInput(
     ]),
     reads.rows(
       email,
-      observations.flatMap((row) =>
-        row.emailId &&
-        !row.extraction.candidate?.orderedAt &&
-        (row.extraction.candidate?.sourceEvent ?? "confirmation") ===
-          "confirmation"
+      observations.flatMap((row) => {
+        const candidate = row.extraction.candidate;
+        return row.emailId &&
+          (candidate?.sourceEvent ?? "confirmation") === "confirmation" &&
+          (!candidate?.orderedAt ||
+            (row.sourceKind === "mail_message" &&
+              candidate.orderedAt.endsWith("Z")))
           ? [row.emailId]
-          : [],
-      ),
+          : [];
+      }),
     ),
     reads.rows(
       expense,
@@ -339,15 +341,21 @@ export async function loadOrderPurchaseInput(
         (row) => row.id === targetId && !row.deletedAt,
       );
       const source = parseMailSourceKey(observation.sourceExternalKey);
-      const original = [...sourceMail.values()].find(
-        (row) =>
-          row.id === observation.emailId &&
-          row.mailboxId === source.mailboxId &&
-          row.messageId === source.messageId,
-      );
+      const original = observation.emailId
+        ? sourceMail.get(observation.emailId)
+        : undefined;
+      const orderedAt = observation.extraction.candidate?.orderedAt;
+      const sameOriginal =
+        original &&
+        original.mailboxId === source.mailboxId &&
+        original.messageId === source.messageId &&
+        (!orderedAt ||
+          (observation.sourceKind === "mail_message" &&
+            !source.attachmentId &&
+            original.checksum === observation.checksum));
       return orderBookingInput(observation, {
         purchaseDate: target?.date ?? null,
-        receivedAt: original?.receivedAt ?? null,
+        receivedAt: sameOriginal ? original.receivedAt : null,
       });
     }),
     orderBindings,

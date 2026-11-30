@@ -12,13 +12,21 @@ export function orderBookingInput(
 ) {
   const candidate = observation.extraction.candidate;
   const ordered = candidate?.orderedAt;
-  const printedDate = ordered
-    ? plainDate.safeParse(ordered).success
-      ? ordered
-      : householdLocalDate(new Date(ordered))
-    : null;
   const confirmation =
     (candidate?.sourceEvent ?? "confirmation") === "confirmation";
+  // Retained confirmation captures can carry the verified receipt instant
+  // in orderedAt even though the sender gave no order date.
+  const repeatsReceiptTime =
+    confirmation &&
+    !!ordered &&
+    context.purchaseDate !== null &&
+    ordered === context.receivedAt?.toISOString();
+  const printedDate =
+    ordered && !repeatsReceiptTime
+      ? plainDate.safeParse(ordered).success
+        ? ordered
+        : householdLocalDate(new Date(ordered))
+      : null;
   const receivedDate =
     confirmation && context.receivedAt
       ? householdLocalDate(context.receivedAt)

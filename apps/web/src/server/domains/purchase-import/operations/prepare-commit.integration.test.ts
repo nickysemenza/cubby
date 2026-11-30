@@ -147,6 +147,12 @@ describe("caller-driven purchase import", () => {
       expected: "2026-09-19",
     },
     {
+      event: "confirmation" as const,
+      printed: "2026-09-20T01:00:00.000Z",
+      existing: "2026-09-20",
+      expected: "2026-09-20",
+    },
+    {
       event: "shipped" as const,
       printed: null,
       existing: null,
