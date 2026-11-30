@@ -127,10 +127,10 @@ describe("EditableEntityCell", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Edit ledger party" }));
+    fireEvent.click(screen.getByRole("button", { name: "Edit person" }));
     openCombobox();
     expect(
-      screen.getByRole("button", { name: "Clear ledger party" }),
+      screen.getByRole("button", { name: "Clear person" }),
     ).toBeInTheDocument();
     expect(document.body).not.toHaveTextContent("ledgerParty");
   });
