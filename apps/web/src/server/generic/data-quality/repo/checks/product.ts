@@ -15,6 +15,7 @@ import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { readyCutoutWhere } from "~/server/domains/image-processing/repo/image-representations";
 import { compatibleSubjectLiftOutputs } from "~/server/domains/image-processing/repo/processor-policy";
 import { productHasDisplayableImageSql } from "~/server/domains/image/repo/image-displayability";
+import { categoryFeatureSql } from "~/server/domains/product-category/repo/category-feature";
 import { orphanedProductCondition } from "~/server/domains/product/repo/orphan-condition";
 import { loadProductPricing } from "~/server/domains/product/repo/pricing";
 import { serviceCategorySql } from "~/server/domains/product/repo/service-category";
@@ -150,9 +151,10 @@ export const productChecks = defineStoredEntityChecks({
       (r) => r.hasInventory,
       observed((r) => r.hasProductImage),
     ),
-    // With no photo at all there is nothing to cut out: `product_image` owns it.
+    // Wardrobe cards compose apparel cutouts; with no photo at all there is
+    // nothing to cut out, and `product_image` owns that gap.
     product_cutout: when(
-      (r) => r.hasInventory && r.hasProductImage,
+      (r) => r.apparel && r.hasInventory && r.hasProductImage,
       observed((r) => r.hasCutout),
     ),
     product_display_image: observed((r) => r.hasDisplayImage),
@@ -195,6 +197,7 @@ async function loadProductQualityRecords(
       hasLiveCategory: sql<boolean>`${hasLiveCategory(product)}`,
       hasProductImage: sql<boolean>`${hasDisplayableImage(product)}`,
       hasCutout: sql<boolean>`${hasCutout(product)}`,
+      apparel: sql<boolean>`${categoryFeatureSql(sql`${product.categoryId}`, "apparel")}`,
       hasDisplayImage: sql<boolean>`${entityDisplayImagePresenceSql("product", sql`${product.id}`)}`,
       hasAmazonPurchase: sql<boolean>`${hasAmazonPurchase(product)}`,
       hasAmazonId: sql<boolean>`${hasAmazonId(product)}`,

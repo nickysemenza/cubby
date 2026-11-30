@@ -1471,7 +1471,11 @@ export const { definition, readSchemas } = defineEntityModel(
               { id: "dataGaps", value: ["product_cutout"] },
             ],
             layout: {
-              columnVisibility: { categoryFeature: true, image: true },
+              columnVisibility: {
+                categoryFeature: true,
+                image: true,
+                dataGaps: true,
+              },
             },
           },
           {
