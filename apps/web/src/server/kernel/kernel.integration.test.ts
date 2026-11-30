@@ -651,6 +651,50 @@ describe("evidence-facts kernel", () => {
     ).toHaveLength(1);
   });
 
+  // Taking ownership of an independently recorded row is part of the held
+  // change: it must not publish while the Member hold is open.
+  it("publishes no new ownership while a baseline holds the change", async () => {
+    let attach: string | null = null;
+    const { kernel } = kernelWith({ attach: () => attach });
+    const [fact] = await kernel.append(ctx.db, [charge("ORD-ATTACH", 1250)]);
+    await settle(kernel);
+    await repositoryQueries(ctx.db).insert(evidenceBinding).values({
+      factKind: fact!.kind,
+      factId: fact!.id,
+      eventKey: "ORD-ATTACH",
+      basis: "baseline",
+      scopeKind: PURCHASE_SCOPE,
+      scopeKey: "ORD-ATTACH",
+    });
+    const independent = (
+      await insertWithShortcode(ctx.db, "vendor", {
+        name: "Synthetic independently recorded seller",
+      })
+    ).id;
+    attach = independent;
+    await kernel.append(ctx.db, [
+      charge("ORD-ATTACH", 1250, "stmt-ORD-ATTACH-repeat"),
+    ]);
+    await settle(kernel);
+    const owners = () =>
+      repositoryQueries(ctx.db)
+        .select({ scopeKey: recordKey.scopeKey })
+        .from(recordKey)
+        .where(eq(recordKey.entityId, independent));
+    expect(await owners()).toEqual([]);
+    const [held] = await repositoryQueries(ctx.db).select().from(drift);
+    expect(held?.scopeKey).toBe("ORD-ATTACH");
+    expect(
+      await kernel.approveDrift(
+        ctx.db,
+        ctx.actor,
+        { kind: PURCHASE_SCOPE, key: "ORD-ATTACH" },
+        held!.proposalHash,
+      ),
+    ).toBe("applied");
+    expect(await owners()).toEqual([{ scopeKey: "ORD-ATTACH" }]);
+  });
+
   it("keeps accepted baseline records and reports drift while applying a member's decisions", async () => {
     let disagreement: string | null = null;
     const { kernel } = kernelWith({

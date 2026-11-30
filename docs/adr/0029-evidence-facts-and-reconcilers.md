@@ -883,7 +883,7 @@ Otherwise the shape of the baseline-released difference decides who acts
 - **Member hold.** Anything else, including a rewrite Cubby tried and rolled
   back, and every ownership write (attaching an existing record, a
   rejection) or merge. The proposal names ownership writes so an approval
-  covers them.
+  covers them; while the hold is open the scope publishes no new ownership.
 - **Disagreement.** The scope keeps the reconciler's own gaps, which name who
   resolves it.
 

@@ -12,6 +12,7 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { vendor } from "~/server/db/schema";
 import {
   defineAsk,
   defineEvidence,
@@ -164,6 +165,8 @@ export type FixtureHooks = {
   linkedDecision?: boolean;
   onRemove?: () => Promise<void>;
   disagreement?: () => string | null;
+  /** An existing Vendor the purchase scope takes ownership of. */
+  attach?: () => string | null;
   /** Runs inside each `load`, before it reads; tests mutate inputs here. */
   onLoad?: (scope: string, keys: readonly string[]) => Promise<void>;
   /** Runs inside each `load`, after its reads and before the apply. */
@@ -268,6 +271,7 @@ export function fixtureModule(hooks: FixtureHooks = {}) {
     },
   );
   const categoryWrites = writes(fixturePurchase, ["category"]);
+  const attachedVendor = writes(vendor, [], { entity: "vendor" });
   const expenseWrites = writes(fixtureExpense, ["purchaseId", "amountMinor"]);
   const allocationWrites = writes(fixtureAllocation, [
     "purchaseId",
@@ -303,6 +307,7 @@ export function fixtureModule(hooks: FixtureHooks = {}) {
     writes: [
       purchaseWrites,
       bindingWrites,
+      ...(hooks.attach ? [attachedVendor] : []),
       ...(hooks.linked || hooks.linkedDecision
         ? [expenseWrites, allocationWrites]
         : []),
@@ -390,6 +395,8 @@ export function fixtureModule(hooks: FixtureHooks = {}) {
       }
       const disagreement = hooks.disagreement?.();
       if (disagreement) c.disagree(disagreement);
+      const attached = hooks.attach?.();
+      if (attached) c.attach(attachedVendor, `attached:${attached}`, attached);
       const id = c.recordId(purchaseWrites, "event");
       const assigned = id
         ? (c.assignments(recordSubject(PURCHASE_TABLE, id)).get("merchant") ??

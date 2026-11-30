@@ -1130,12 +1130,27 @@ async function applyBatch(
     combined.bindingsRemove.push(...plan.diff.bindingsRemove);
     combined.merges.push(...plan.diff.merges);
   }
+  // Taking ownership of an existing record is part of the change: a held
+  // baseline publishes only attachments the scope already owns, and an
+  // approval or unprotected run publishes the rest.
+  const publishedAttachments = (plan: Plan) => {
+    const fresh = plan.heldBaseline
+      ? new Set(
+          newAttachments(plan.computed).map(
+            (entry) => `${entry.target.name}:${entry.id}`,
+          ),
+        )
+      : new Set<string>();
+    return (plan.computed.desired!.attachments ?? []).filter(
+      (entry) => !fresh.has(`${entry.target.name}:${entry.id}`),
+    );
+  };
   const recordKeys = plans.flatMap((plan) =>
     [
       ...plan.diff.inserts
         .filter((entry) => !entry.target.projection)
         .map((entry) => ({ ...entry, minted: true })),
-      ...(plan.computed.desired!.attachments ?? []).map((entry) => ({
+      ...publishedAttachments(plan).map((entry) => ({
         ...entry,
         minted: false,
       })),
@@ -1189,7 +1204,7 @@ async function applyBatch(
   }
   const changed = new Set<Key>(
     plans.flatMap((plan) =>
-      (plan.computed.desired!.attachments ?? []).map(
+      publishedAttachments(plan).map(
         (attachment) =>
           `record:${recordEntity(attachment.target)}:${attachment.id}`,
       ),
