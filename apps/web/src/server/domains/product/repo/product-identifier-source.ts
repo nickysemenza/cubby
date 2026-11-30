@@ -291,26 +291,6 @@ export async function vendorSourceIssuers(
   );
 }
 
-/** Each Vendor's flagged issuer source, for Vendor reads. */
-export async function vendorIssuerSources(
-  db: Database | DrizzleTransaction,
-  vendorIds: readonly VendorId[],
-): Promise<Map<VendorId, string>> {
-  if (!vendorIds.length) return new Map();
-  const rows = await unwrapDb(db)
-    .select({ vendorId: externalSource.vendorId, slug: externalSource.slug })
-    .from(externalSource)
-    .where(
-      and(
-        inArray(externalSource.vendorId, [...vendorIds]),
-        eq(externalSource.issuer, true),
-      ),
-    );
-  return new Map(
-    rows.flatMap((row) => (row.vendorId ? [[row.vendorId, row.slug]] : [])),
-  );
-}
-
 /** Product identifiers for a Vendor live under its issuer source: exact
  * matching and import duplicate checks read nothing else. Every Product
  * identifier write path (create, full-array update, patch add) calls this. A

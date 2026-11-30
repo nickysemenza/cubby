@@ -1523,7 +1523,7 @@ export const { definition, readSchemas } = defineEntityModel({
           ],
         },
         description:
-          "The identifier source that issues this Vendor's Product identifiers; null when none is flagged. Product externalIds for this Vendor go under this source: a write under another source the Vendor owns is refused.",
+          "The identifier source that issues this Vendor's Product identifiers; null when none is flagged. Product externalIds for this Vendor go under this source: a new identifier under another source the Vendor owns is refused.",
         display: { list: false },
         validation: readOnly(z.string().nullable()),
       },

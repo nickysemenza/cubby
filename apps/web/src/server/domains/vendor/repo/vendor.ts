@@ -49,6 +49,7 @@ import { z } from "zod";
 import { vendorRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.vendor.gen";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
+import { externalSource } from "~/server/db/external-identifier-tables";
 import { DECLARED_EDGE_MERGE_POLICIES } from "~/server/db/generated/declared-edges.gen";
 import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/db/generated/declared-edges.gen";
 import {
@@ -80,10 +81,7 @@ import {
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { reapUnreferencedImages } from "~/server/domains/image/repo/image";
 import { displayableImageSql } from "~/server/domains/image/repo/image-displayability";
-import {
-  repointVendorIdentifierSources,
-  vendorIssuerSources,
-} from "~/server/domains/product/repo/product-identifier-source";
+import { repointVendorIdentifierSources } from "~/server/domains/product/repo/product-identifier-source";
 import { readCompletedControlledSearches } from "~/server/domains/purchase-import/repo/controlled-mail-import";
 import { loadGmailCursor } from "~/server/domains/purchase-import/repo/gmail/persistence";
 import { listMemberMailboxes } from "~/server/domains/purchase-import/repo/gmail/targets";
@@ -358,7 +356,15 @@ export const vendorScaffold = listScaffold("vendor", vendor, {
     optionCount: "purchaseCount",
     search: vendorSearch,
     evidence: { purchaseCount: loadVendorPurchaseEvidence },
-    columns: { fieldResolutions: vendorEvidenceFieldResolutionsSql("Vendor") },
+    columns: {
+      fieldResolutions: vendorEvidenceFieldResolutionsSql("Vendor"),
+      // One correlated lookup in the row query rather than a second statement.
+      identifierIssuer: sql<string | null>`(
+        SELECT ${externalSource.slug} FROM ${externalSource}
+        WHERE ${externalSource.vendorId} = ${vendor.id} AND ${externalSource.issuer}
+        LIMIT 1
+      )`,
+    },
     references: {
       defaultSpendingCategoryId: {
         kind: "lookup",
@@ -380,19 +386,6 @@ export const vendorScaffold = listScaffold("vendor", vendor, {
         .fields(rawVendorOut.pick({ mailSearch: true }), (row, states) => ({
           mailSearch: states[row.id] ?? null,
         })),
-      bind
-        .ids(({ db, ids }) =>
-          vendorIssuerSources(
-            db,
-            ids.map((id) => parseEntityId("vendor", id)),
-          ),
-        )
-        .fields(
-          rawVendorOut.pick({ identifierIssuer: true }),
-          (row, issuers) => ({
-            identifierIssuer: issuers.get(row.id) ?? null,
-          }),
-        ),
       bind
         .ids(({ db, ids }) =>
           vendorStatementLabels(
