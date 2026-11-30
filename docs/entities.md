@@ -677,17 +677,18 @@ under readable ids:
 Sections are authored for reading; nothing derives from edit groups. Web detail is one record workspace:
 every `fields` section's fields in the left rail, the signals (Needs you, summary cells) pinned
 above the section groups, and a contents index at the rail's foot. `detail.groups: [{ id, title }]` declares the groups in order,
-and each section's `group` names its group. An entity without `groups` gets
+and each section's `tab` names its group. An entity without `groups` gets
 `DEFAULT_DETAIL_GROUPS` (Overview, Work, Evidence, Relations, Activity), and a section without
-`group` joins one from its kind and position: relations join Work, timelines and sections that set
+`tab` joins one from its kind and position: relations join Work, timelines and sections that set
 `overview: false` Evidence, and other sections Overview, while Relations and Activity hold the
 capability-derived Connected records, Relationships and history. The generator refuses a
-`group` that names no declared group. Index entries show counts and every group is deep-linked as
+`tab` that names no declared group. Index entries show counts and every group is deep-linked as
 `#<group>`; a section anchor scrolls to and focuses its section. Sections render full width in
 declaration order within their group.
 `detail.overviewSections` still emits independent `overview` metadata for web and Swift. Native
 keeps its own Contents order and reads no groups, and a board list view marked `webOnly` is omitted
-from Swift. A section's `placement` is `primary` (shares a ruled plane) or `full` (its own plane);
+from Swift. A section's `group` is `card` (shares a ruled card) or `standalone` (its own card); a slot
+marked `leadsRunConsole` is listed first in the native Run console as the Run's next action;
 journal presentations keep relation-first ordering. A quality check's `placement: "images"` shows
 its result in Images. Web identity and media composition follow
 [the web design contract](../apps/web/DESIGN.md); galleries remain their own section.

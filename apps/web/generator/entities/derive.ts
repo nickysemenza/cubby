@@ -558,7 +558,7 @@ export const deriveRelationSections = (
         contextFields: [],
         id,
         title: relation.label,
-        placement: "primary",
+        group: "card",
         overview: detailSectionInOverview(detail.overviewSections, id),
         relation: relation.key,
         filter,

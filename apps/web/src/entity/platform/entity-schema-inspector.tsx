@@ -435,10 +435,10 @@ function DetailSectionsTable({ presentation }: { presentation: SchemaEntity }) {
         },
         {
           id: "column-3",
-          header: "Placement",
+          header: "Group",
           headClassName: head,
           cellClassName: cell,
-          cell: (section) => section.placement,
+          cell: (section) => section.group,
         },
       ]}
     />

@@ -335,7 +335,7 @@ export const optionPhase = (option: {
 }): EntityPhase => option.phase ?? (option.closed ? "finished" : "active");
 /**
  * The detail tabs an entity gets without `detail.groups`. Sections without a
- * `group` map into these from their kind and position.
+ * `tab` map into these from their kind and position.
  */
 export const DEFAULT_DETAIL_GROUPS = [
   { id: "overview", title: "Overview" },
@@ -1544,20 +1544,21 @@ const buildMetadataSchemas = () => {
   const sectionId = z
     .string()
     .regex(/^[a-z][a-z0-9-]*$/u, { error: "must be a kebab-case id" });
-  const sectionPlacement = z
-    .enum(["primary", "full"])
+  /** `card` sections share one ruled card; a `standalone` section takes its own. */
+  const sectionGroup = z
+    .enum(["card", "standalone"])
     .optional()
-    .default("primary");
+    .default("card");
   /**
    * The `detail.groups` tab (or `DEFAULT_DETAIL_GROUPS` tab when the entity
    * declares none) this section sits in; omission follows its kind and position.
    */
-  const sectionGroup = sectionId.optional();
+  const sectionTab = sectionId.optional();
   const sectionBase = {
     id: sectionId,
     title: nonEmptyString(),
-    placement: sectionPlacement,
     group: sectionGroup,
+    tab: sectionTab,
     surfaces: detailSurfacesSchema,
   };
   /**
@@ -1630,8 +1631,11 @@ const buildMetadataSchemas = () => {
       title: orNull(nonEmptyString()),
       /** Declared computed field whose explanation applies to this slot. */
       explanationField: orNull(fieldKey),
+      /** Native Run console only: this slot is the Run's next action, so it is
+       * listed ahead of the other slots. */
+      leadsRunConsole: flag(false),
+      tab: sectionTab,
       group: sectionGroup,
-      placement: sectionPlacement,
       surfaces: detailSurfacesSchema,
     }),
   ]);
@@ -1837,7 +1841,7 @@ const buildMetadataSchemas = () => {
         /** A stored AI-written summary of the record, drawn under the lines. */
         aiSummary: orNull(fieldKey),
         /**
-         * The detail tabs, in order; sections join one through `group`. Null
+         * The detail tabs, in order; sections join one through `tab`. Null
          * gives the entity `DEFAULT_DETAIL_GROUPS`.
          */
         groups: orNull(

@@ -1345,7 +1345,7 @@ export const { definition, readSchemas } = defineEntityModel(
             id: "notes",
             title: "Notes",
             fields: ["notes"],
-            placement: "full",
+            group: "standalone",
           },
           {
             kind: "fields",
@@ -1365,7 +1365,7 @@ export const { definition, readSchemas } = defineEntityModel(
             kind: "timeline",
             id: "movements",
             title: "Movements",
-            placement: "full",
+            group: "standalone",
           },
           {
             kind: "relation",

@@ -568,10 +568,11 @@ const detailSectionJSON = (entity: string, section: DetailSection) => {
   return {
     id: section.kind === "slot" ? `${entity}.${section.id}` : section.id,
     title: section.title ?? null,
-    placement: section.placement,
+    group: section.group,
     overview: section.overview,
     explanationField:
       section.kind === "slot" ? (section.explanationField ?? null) : null,
+    leadsRunConsole: section.kind === "slot" && section.leadsRunConsole,
     kind: kind(),
   };
 };

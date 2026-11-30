@@ -784,7 +784,7 @@ export const { definition, readSchemas } = defineEntityModel({
           kind: "slot",
           id: "schedule",
           title: "Schedule",
-          placement: "full",
+          group: "standalone",
         },
         {
           kind: "fields",
@@ -826,7 +826,7 @@ export const { definition, readSchemas } = defineEntityModel({
           kind: "slot",
           id: "analytics",
           title: "Analytics",
-          placement: "full",
+          group: "standalone",
         },
         {
           kind: "fields",

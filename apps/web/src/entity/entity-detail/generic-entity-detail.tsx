@@ -216,8 +216,8 @@ function headerStatus<E extends GenericDetailEntity>(
   );
 }
 
-/** A section's group when the entity declares none: from its kind. */
-function defaultGroup(section: DeclaredSection) {
+/** A section's tab when the entity declares none: from its kind. */
+function defaultTab(section: DeclaredSection) {
   switch (section.kind) {
     case "fields":
       return "overview";
@@ -281,11 +281,11 @@ function declaredSections<E extends GenericDetailEntity>(
   const built = sections.flatMap((section): DetailSection[] => {
     const base = {
       id: section.id,
-      placement: section.placement,
+      group: section.group,
       icon: sectionIcon(section.kind),
-      group:
-        section.group ??
-        (detail.groups === null ? defaultGroup(section) : undefined),
+      tab:
+        section.tab ??
+        (detail.groups === null ? defaultTab(section) : undefined),
     };
     switch (section.kind) {
       // Singular facts live in the facts card (`RecordFacts`), never in a section.
@@ -619,17 +619,17 @@ function useRecordSections<E extends GenericDetailEntity>(
     sections.push({
       id: "history",
       title: "Activity",
-      group: "activity",
+      tab: "activity",
       icon: ClockIcon,
-      placement: "primary",
+      group: "card",
       content: <DetailActivity entity={entity} id={bag.id} />,
     });
   sections.push({
     id: "connected-records",
     title: "Connected records",
-    group: "relations",
+    tab: "relations",
     icon: LinkIcon,
-    placement: "primary",
+    group: "card",
     content: <ConnectedRecordsSection source={entity} sourceId={bag.id} />,
   });
 
@@ -641,9 +641,9 @@ function useRecordSections<E extends GenericDetailEntity>(
     sections.push({
       id: "related-records",
       title: "Related records",
-      group: "relations",
+      tab: "relations",
       icon: SparkleIcon,
-      placement: "primary",
+      group: "card",
       content: (
         <VisibleContent fallback={<SlotFallback />}>
           <Suspense fallback={<SlotFallback />}>
@@ -661,9 +661,9 @@ function useRecordSections<E extends GenericDetailEntity>(
     sections.push({
       id: "suggestions",
       title: "Suggestions",
-      group: "evidence",
+      tab: "evidence",
       icon: SparkleIcon,
-      placement: "primary",
+      group: "card",
       content: (
         <Suspense fallback={<SlotFallback />}>
           <RecordProposals key={bag.id} id={bag.id} />
@@ -689,9 +689,9 @@ function useRecordSections<E extends GenericDetailEntity>(
       title: "Images",
       count: images.length,
       digest: imageDigest,
-      group: "evidence",
+      tab: "evidence",
       icon: ImageIcon,
-      placement: "primary",
+      group: "card",
       content: (
         <>
           <RecordImageChain
@@ -713,9 +713,9 @@ function useRecordSections<E extends GenericDetailEntity>(
       title: "Images",
       count: images.length,
       digest: imageDigest,
-      group: "evidence",
+      tab: "evidence",
       icon: ImageIcon,
-      placement: "primary",
+      group: "card",
       content: (
         <>
           <RecordImageChain
@@ -733,9 +733,9 @@ function useRecordSections<E extends GenericDetailEntity>(
     title: "Documents",
     count: documents.length,
     digest: documents.map((document) => document.filename).join(" · "),
-    group: "evidence",
+    tab: "evidence",
     icon: FileTextIcon,
-    placement: "primary",
+    group: "card",
     content:
       documents.length > 0 ? (
         <DocumentViewerList documents={documents} />

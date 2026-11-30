@@ -68,7 +68,7 @@ export type SchemaEntity = {
     variant: EntityInspectorMetadata["detail"]["variant"];
     sections: Pick<
       EntityInspectorMetadata["detail"]["sections"][number],
-      "id" | "kind" | "title" | "placement"
+      "id" | "kind" | "title" | "group"
     >[];
   };
   filters: Pick<
