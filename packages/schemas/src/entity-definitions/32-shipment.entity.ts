@@ -215,12 +215,6 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         {
           kind: "fields",
-          id: "order",
-          title: "Order",
-          fields: ["orderId"],
-        },
-        {
-          kind: "fields",
           id: "seller",
           title: "Seller",
           fields: ["vendorName"],

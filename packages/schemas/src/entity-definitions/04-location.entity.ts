@@ -580,18 +580,6 @@ export const { definition, readSchemas } = defineEntityModel(
             title: "Garden observations",
             viewKey: "relation:garden-entries",
           },
-          {
-            kind: "records",
-            id: "space-reference",
-            title: "Space reference",
-            viewKey: "relation:images",
-          },
-          {
-            kind: "records",
-            id: "parent-location",
-            title: "Parent location",
-            viewKey: "relation:parent",
-          },
         ],
 
         activityRelations: [

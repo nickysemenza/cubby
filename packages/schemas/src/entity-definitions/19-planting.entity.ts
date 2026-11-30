@@ -71,18 +71,6 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         {
           kind: "records",
-          id: "seed-source",
-          title: "Seed source",
-          viewKey: "relation:source-product",
-        },
-        {
-          kind: "records",
-          id: "task",
-          title: "Task",
-          viewKey: "relation:task",
-        },
-        {
-          kind: "records",
           id: "observations",
           title: "Observations",
           viewKey: "relation:entries",

@@ -348,12 +348,6 @@ export const { definition, readSchemas } = defineEntityModel({
           viewKey: "relation:ledger-party",
         },
         {
-          kind: "records",
-          id: "provider",
-          title: "Provider",
-          viewKey: "relation:provider-vendor",
-        },
-        {
           kind: "fields",
           id: "account-identity",
           title: "Account identity",

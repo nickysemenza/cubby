@@ -1016,12 +1016,6 @@ export const { definition, readSchemas } = defineEntityModel({
           title: "Relevant mail",
           slot: "vendor.email-summary",
         },
-        {
-          kind: "records",
-          id: "household-accounts",
-          title: "Household accounts",
-          viewKey: "relation:vendor-accounts",
-        },
       ],
 
       activityRelations: [

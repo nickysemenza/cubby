@@ -386,18 +386,6 @@ export const { definition, readSchemas } = defineEntityModel({
           title: "Subtasks",
           viewKey: "relation:subtasks",
         },
-        {
-          kind: "records",
-          id: "parent-task",
-          title: "Parent task",
-          viewKey: "relation:parent",
-        },
-        {
-          kind: "records",
-          id: "supporting-evidence",
-          title: "Supporting evidence",
-          viewKey: "relation:images",
-        },
       ],
 
       activityRelations: [

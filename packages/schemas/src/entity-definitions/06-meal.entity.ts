@@ -359,12 +359,6 @@ export const { definition, readSchemas } = defineEntityModel(
           },
           {
             kind: "records",
-            id: "direct-ingredients",
-            title: "Direct Ingredients",
-            viewKey: "relation:food-ingredients",
-          },
-          {
-            kind: "records",
             id: "people",
             title: "People",
             viewKey: "relation:eaters",
@@ -380,12 +374,6 @@ export const { definition, readSchemas } = defineEntityModel(
             id: "estimated-cost",
             title: "Estimated cost",
             fields: ["cost"],
-          },
-          {
-            kind: "records",
-            id: "evidence",
-            title: "Evidence",
-            viewKey: "relation:images",
           },
         ],
 

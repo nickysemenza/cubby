@@ -384,18 +384,6 @@ export const { definition, readSchemas } = defineEntityModel({
           viewKey: "relation:purchase",
         },
         {
-          kind: "fields",
-          id: "spending-category",
-          title: "Spending category",
-          fields: ["spendingCategoryId"],
-        },
-        {
-          kind: "fields",
-          id: "project-allocation",
-          title: "Project allocation",
-          fields: ["projectAllocations"],
-        },
-        {
           kind: "report",
           id: "settlement",
           title: "Settlement",

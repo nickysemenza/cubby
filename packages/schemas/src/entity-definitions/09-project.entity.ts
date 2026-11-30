@@ -708,18 +708,6 @@ export const { definition, readSchemas } = defineEntityModel({
           slot: "project.budget",
         },
         {
-          kind: "fields",
-          id: "places-assignee",
-          title: "Places & assignee",
-          fields: ["locations", "assigneeId"],
-        },
-        {
-          kind: "records",
-          id: "sub-projects",
-          title: "Sub-projects",
-          viewKey: "relation:sub-projects",
-        },
-        {
           kind: "records",
           id: "purchased-products",
           title: "Purchased Products",

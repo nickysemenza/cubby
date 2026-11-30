@@ -496,12 +496,6 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         {
           kind: "records",
-          id: "parent-category",
-          title: "Parent category",
-          viewKey: "relation:parent",
-        },
-        {
-          kind: "records",
           id: "child-categories",
           title: "Child categories",
           viewKey: "relation:children",

@@ -519,12 +519,6 @@ export const { definition, readSchemas } = defineEntityModel(
           },
           {
             kind: "records",
-            id: "ingredient-products",
-            title: "Ingredient Products",
-            viewKey: "products",
-          },
-          {
-            kind: "records",
             id: "meals",
             title: "Meals",
             viewKey: "relation:meals",

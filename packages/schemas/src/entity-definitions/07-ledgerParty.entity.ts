@@ -1823,18 +1823,6 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         {
           kind: "records",
-          id: "outgoing-transfers",
-          title: "Outgoing transfers",
-          viewKey: "relation:outgoing-transfers",
-        },
-        {
-          kind: "records",
-          id: "incoming-transfers",
-          title: "Incoming transfers",
-          viewKey: "relation:incoming-transfers",
-        },
-        {
-          kind: "records",
           id: "devices",
           title: "Devices",
           viewKey: "relation:devices",

@@ -444,23 +444,6 @@ export const { definition, readSchemas } = defineEntityModel(
             viewKey: "relation:expenses",
           },
           {
-            kind: "report",
-            id: "source-observations",
-            title: "Source observations",
-            slot: "financialTransaction.source-summary",
-          },
-          {
-            kind: "fields",
-            id: "classification-coverage",
-            title: "Classification coverage",
-            fields: [
-              "bookingCoverage",
-              "documentCoverage",
-              "itemizationCoverage",
-              "productsCoverage",
-            ],
-          },
-          {
             kind: "chart",
             id: "monthly-spend",
             title: "Spend over 12 months",

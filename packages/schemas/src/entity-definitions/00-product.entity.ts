@@ -1262,18 +1262,6 @@ export const { definition, readSchemas } = defineEntityModel(
             title: "Spend over 12 months",
             viewKey: "relation:expenses",
           },
-          {
-            kind: "records",
-            id: "purchase-projects",
-            title: "Purchase projects",
-            viewKey: "purchase-projects",
-          },
-          {
-            kind: "report",
-            id: "evidence",
-            title: "Supporting records",
-            slot: "product.evidence-summary",
-          },
         ],
 
         activityRelations: [

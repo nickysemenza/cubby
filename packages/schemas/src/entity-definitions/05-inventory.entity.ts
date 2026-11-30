@@ -105,12 +105,6 @@ export const { definition, readSchemas } = defineEntityModel(
             title: "Location",
             viewKey: "relation:location",
           },
-          {
-            kind: "records",
-            id: "product-purchases",
-            title: "Product purchase history",
-            viewKey: "purchases",
-          },
         ],
         hero: {
           breadcrumb: "locationId",

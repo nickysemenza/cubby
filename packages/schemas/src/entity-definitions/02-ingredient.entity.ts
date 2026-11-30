@@ -383,18 +383,6 @@ export const { definition, readSchemas } = defineEntityModel(
             title: "Meals",
             viewKey: "relation:meals",
           },
-          {
-            kind: "fields",
-            id: "cooking-role",
-            title: "Cooking role",
-            fields: ["usuallyOnHand"],
-          },
-          {
-            kind: "records",
-            id: "growing-source",
-            title: "Growing source",
-            viewKey: "relation:plants",
-          },
         ],
 
         activityRelations: [{ relation: "meals", dateField: "date" }],
