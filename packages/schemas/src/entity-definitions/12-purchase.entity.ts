@@ -714,12 +714,6 @@ export const { definition, readSchemas } = defineEntityModel({
     },
     icons: { phosphor: "Receipt", sfSymbol: "cart", emoji: "🧾" },
     detail: {
-      // The header's key money facts.
-      lines: [
-        { label: "Stated total", field: "statedTotal" },
-        { label: "Expense lines", field: "expenseTotal" },
-        { label: "Settled", field: "financialReconciliationLabel" },
-      ],
       summary: [
         {
           kind: "fields",
@@ -790,6 +784,7 @@ export const { definition, readSchemas } = defineEntityModel({
         {
           kind: "slot",
           id: "receiving",
+          group: "standalone",
           title: "Receive into Inventory",
         },
         {
