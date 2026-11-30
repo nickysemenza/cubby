@@ -7,6 +7,7 @@ import type {
   UpdateSourceTransactionRecordsInput,
 } from "@cubby/schemas/source-transaction-record";
 import { sourceTransactionRecordMatchState } from "@cubby/schemas/source-transaction-record";
+import { sourceTransactionRecordProviderStatus } from "@cubby/schemas/source-transaction-record-fields";
 import { and, eq, gte, inArray, isNull, lte, type SQL, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
@@ -195,6 +196,43 @@ export async function getSourceTransactionRecordSummary(
 
 export { recordSourceTransactionRecords } from "./source-intake";
 
+type DriftRow = {
+  groupKey: string;
+  source: string;
+  accountDescriptor: string;
+  groupStatementDate: SourceTransactionRecordSqlValue;
+  groupProviderAmount: SourceTransactionRecordSqlValue;
+  crossBatch: boolean;
+  firstSeen: SourceTransactionRecordSqlValue;
+  externalId: string;
+  statementDate: SourceTransactionRecordSqlValue;
+  providerAmount: SourceTransactionRecordSqlValue;
+  rawDescription: string;
+  merchant: string | null;
+  providerStatus: string | null;
+  disposition: string;
+  importFingerprint: string;
+  createdAt: SourceTransactionRecordSqlValue;
+};
+
+const driftRowColumns = sql`"SourceTransactionRecord"."source",
+  "SourceTransactionRecord"."accountDescriptor",
+  "SourceTransactionRecord"."externalId",
+  "SourceTransactionRecord"."statementDate",
+  "SourceTransactionRecord"."providerAmount",
+  "SourceTransactionRecord"."rawDescription",
+  "SourceTransactionRecord"."merchant",
+  "SourceTransactionRecord"."providerStatus",
+  "SourceTransactionRecord"."disposition",
+  ${importFingerprint} AS "importFingerprint",
+  "SourceTransactionRecord"."createdAt"`;
+
+// A posted twin of a hold lands up to this many days later, at most this far
+// from the held amount (tips, final totals).
+const PENDING_POSTED_DAYS = 7;
+const PENDING_POSTED_RATIO = 0.25;
+const PENDING_POSTED_DOLLARS = 20;
+
 export async function findSourceTransactionRecordDrift(
   db: Database,
   input: FindSourceTransactionRecordDriftInput,
@@ -208,13 +246,20 @@ export async function findSourceTransactionRecordDrift(
   ];
   if (input.source)
     conditions.push(eq(sourceTransactionRecord.source, input.source));
+  if (input.importFingerprint)
+    conditions.push(observedInImport(input.importFingerprint));
+  // The date range selects a pair by its pending row; its posted twin may land
+  // just past the range.
+  const pairWhere = and(...conditions)!;
   if (input.dateFrom)
     conditions.push(gte(sourceTransactionRecord.statementDate, input.dateFrom));
   if (input.dateTo)
     conditions.push(lte(sourceTransactionRecord.statementDate, input.dateTo));
-  if (input.importFingerprint)
-    conditions.push(observedInImport(input.importFingerprint));
   const where = and(...conditions)!;
+  const pendingInRange = and(
+    input.dateFrom ? sql`a."statementDate" >= ${input.dateFrom}` : undefined,
+    input.dateTo ? sql`a."statementDate" <= ${input.dateTo}` : undefined,
+  );
   // Exclude shared membership by default; this is not proof of historical identity.
   const unsharedPair = sql`NOT EXISTS (
     SELECT 1 FROM ${transactionImportRecord} left_member
@@ -224,25 +269,16 @@ export async function findSourceTransactionRecordDrift(
   const sameBatchGate = input.includeSameBatch
     ? sql``
     : sql`HAVING bool_or(${unsharedPair})`;
+  const samePairGate = input.includeSameBatch
+    ? sql``
+    : sql`AND ${unsharedPair}`;
 
   // One extra group so `truncated` reports the cut rather than implying the
   // sweep came back clean.
   const probe = input.limit + 1;
-  const rows = await unwrapDb(db).execute<{
-    source: string;
-    accountDescriptor: string;
-    statementDate: SourceTransactionRecordSqlValue;
-    providerAmount: SourceTransactionRecordSqlValue;
-    crossBatch: boolean;
-    externalId: string;
-    rawDescription: string;
-    merchant: string | null;
-    providerStatus: string | null;
-    disposition: string;
-    importFingerprint: string;
-    createdAt: SourceTransactionRecordSqlValue;
-  }>(
-    sql`
+  const [firmUps, pendingPosted] = await Promise.all([
+    unwrapDb(db).execute<DriftRow>(
+      sql`
     WITH eligible AS (
       SELECT id, source, "chargeKey", "accountDescriptor", "statementDate", "providerAmount", "createdAt"
       FROM ${sourceObservationFrom} WHERE ${where}
@@ -259,18 +295,10 @@ export async function findSourceTransactionRecordDrift(
       ORDER BY "crossBatch" DESC, "firstSeen" DESC
       LIMIT ${probe}
     )
-    SELECT "SourceTransactionRecord"."source",
-           "SourceTransactionRecord"."accountDescriptor",
-           "SourceTransactionRecord"."statementDate",
-           "SourceTransactionRecord"."providerAmount",
-           d."crossBatch",
-           "SourceTransactionRecord"."externalId",
-           "SourceTransactionRecord"."rawDescription",
-           "SourceTransactionRecord"."merchant",
-           "SourceTransactionRecord"."providerStatus",
-           "SourceTransactionRecord"."disposition",
-           ${importFingerprint} AS "importFingerprint",
-           "SourceTransactionRecord"."createdAt"
+    SELECT d.source || '|' || d."accountDescriptor" || '|' || d."statementDate" || '|' || d."providerAmount" AS "groupKey",
+           d."statementDate" AS "groupStatementDate",
+           d."providerAmount" AS "groupProviderAmount",
+           d."crossBatch", d."firstSeen", ${driftRowColumns}
     FROM ${sourceObservationFrom}
     JOIN drifted d
       ON d."source" = "SourceTransactionRecord"."source"
@@ -281,38 +309,104 @@ export async function findSourceTransactionRecordDrift(
     ORDER BY d."firstSeen" DESC, "SourceTransactionRecord"."createdAt" ASC,
              "SourceTransactionRecord"."externalId" ASC
   `,
-    "objects",
-  );
+      "objects",
+    ),
+    // Exact date-and-amount pairs already appear as firm-ups above.
+    unwrapDb(db).execute<DriftRow>(
+      sql`
+    WITH eligible AS (
+      SELECT id, source, "chargeKey", "accountDescriptor", "statementDate", "providerAmount",
+             "providerStatus", lower(coalesce(nullif(btrim(merchant), ''), "rawDescription")) AS "merchantKey", "createdAt"
+      FROM ${sourceObservationFrom} WHERE ${pairWhere}
+    ), paired AS (
+      SELECT a.id AS "pendingId", b.id AS "postedId",
+             least(a."createdAt", b."createdAt") AS "firstSeen",
+             ${unsharedPair} AS "crossBatch"
+      FROM eligible a
+      JOIN eligible b ON a."chargeKey" <> b."chargeKey"
+        AND a.source = b.source AND a."accountDescriptor" = b."accountDescriptor"
+        AND a."merchantKey" = b."merchantKey"
+        AND a."providerStatus" = ${sourceTransactionRecordProviderStatus.enum.pending}
+        AND b."providerStatus" = ${sourceTransactionRecordProviderStatus.enum.posted}
+        AND b."statementDate" BETWEEN a."statementDate" AND a."statementDate" + ${PENDING_POSTED_DAYS}::int
+        AND sign(a."providerAmount") = sign(b."providerAmount")
+        AND abs(b."providerAmount" - a."providerAmount")
+          <= greatest(abs(a."providerAmount") * ${PENDING_POSTED_RATIO}::numeric, ${PENDING_POSTED_DOLLARS}::numeric)
+        AND NOT (a."statementDate" = b."statementDate" AND a."providerAmount" = b."providerAmount")
+      WHERE TRUE ${samePairGate} ${pendingInRange ? sql`AND ${pendingInRange}` : sql``}
+    ), groups AS (
+      SELECT "pendingId", min("firstSeen") AS "firstSeen", bool_or("crossBatch") AS "crossBatch"
+      FROM paired GROUP BY "pendingId"
+      ORDER BY "crossBatch" DESC, "firstSeen" DESC
+      LIMIT ${probe}
+    )
+    SELECT g."pendingId"::text AS "groupKey",
+           pending."statementDate" AS "groupStatementDate",
+           pending."providerAmount" AS "groupProviderAmount",
+           g."crossBatch", g."firstSeen", ${driftRowColumns}
+    FROM groups g
+    JOIN eligible pending ON pending.id = g."pendingId"
+    JOIN LATERAL (
+      SELECT g."pendingId" AS id
+      UNION SELECT p."postedId" FROM paired p WHERE p."pendingId" = g."pendingId"
+    ) member ON TRUE
+    JOIN ${sourceObservationFrom} ON "SourceTransactionRecord".id = member.id
+    ORDER BY g."firstSeen" DESC, "SourceTransactionRecord"."createdAt" ASC,
+             "SourceTransactionRecord"."externalId" ASC
+  `,
+      "objects",
+    ),
+  ]);
 
-  const byGroup = new Map<string, SourceTransactionRecordDriftCandidate>();
-  for (const row of rows) {
-    const statementDate = asPlainDate(row.statementDate);
-    const providerAmount = Number(row.providerAmount);
-    const key = `${row.source}|${row.accountDescriptor}|${statementDate}|${providerAmount}`;
-    const group = byGroup.get(key) ?? {
-      source: row.source,
-      accountDescriptor: row.accountDescriptor,
-      statementDate,
-      providerAmount,
-      crossBatch: row.crossBatch,
-      rows: [],
-    };
-    group.rows.push({
-      externalId: row.externalId,
-      rawDescription: row.rawDescription,
-      merchant: row.merchant,
-      providerStatus:
-        row.providerStatus === "posted" || row.providerStatus === "pending"
-          ? row.providerStatus
-          : null,
-      disposition: row.disposition === "ignored" ? "ignored" : "open",
-      importFingerprint: row.importFingerprint,
-      createdAt: asDate(row.createdAt),
-    });
-    byGroup.set(key, group);
-  }
+  const byGroup = new Map<
+    string,
+    { firstSeen: number; candidate: SourceTransactionRecordDriftCandidate }
+  >();
+  const collect = (
+    kind: SourceTransactionRecordDriftCandidate["kind"],
+    rows: readonly DriftRow[],
+  ) => {
+    for (const row of rows) {
+      const key = `${kind}|${row.groupKey}`;
+      const group = byGroup.get(key) ?? {
+        firstSeen: asDate(row.firstSeen).getTime(),
+        candidate: {
+          kind,
+          source: row.source,
+          accountDescriptor: row.accountDescriptor,
+          statementDate: asPlainDate(row.groupStatementDate),
+          providerAmount: Number(row.groupProviderAmount),
+          crossBatch: row.crossBatch,
+          rows: [],
+        },
+      };
+      group.candidate.rows.push({
+        externalId: row.externalId,
+        statementDate: asPlainDate(row.statementDate),
+        providerAmount: Number(row.providerAmount),
+        rawDescription: row.rawDescription,
+        merchant: row.merchant,
+        providerStatus:
+          row.providerStatus === "posted" || row.providerStatus === "pending"
+            ? row.providerStatus
+            : null,
+        disposition: row.disposition === "ignored" ? "ignored" : "open",
+        importFingerprint: row.importFingerprint,
+        createdAt: asDate(row.createdAt),
+      });
+      byGroup.set(key, group);
+    }
+  };
+  collect("descriptorFirmUp", firmUps);
+  collect("pendingPosted", pendingPosted);
 
-  const candidates = [...byGroup.values()];
+  const candidates = [...byGroup.values()]
+    .sort(
+      (left, right) =>
+        Number(right.candidate.crossBatch) -
+          Number(left.candidate.crossBatch) || right.firstSeen - left.firstSeen,
+    )
+    .map((group) => group.candidate);
   return {
     candidates: candidates.slice(0, input.limit),
     truncated: candidates.length > input.limit,

@@ -1026,8 +1026,12 @@ complete retained history. These filters select evidence and grant no
 identity-resolution or financial-admission authority.
 
 `finance_read.drift` reports possible overlap between distinct charge keys, not
-proven duplicate money. Equal source/account/date/amount fields and row creation
-order cannot establish occurrence identity or revision direction. Its default
+proven duplicate money. A `descriptorFirmUp` candidate shares source, account,
+date and amount; a `pendingPosted` candidate pairs a pending observation with
+posted observations of the same account and merchant dated up to 7 days later
+whose amount differs by at most the larger of 25% or $20 (a tip or final
+total). Equal or nearby fields and row creation order cannot establish
+occurrence identity or revision direction. Its default
 shared-membership exclusion preserves normal export coexistence; historical
 mixed membership still needs source proof. Inspect retained provider
 identities, revisions, collection memberships and accepted settlement

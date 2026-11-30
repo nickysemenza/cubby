@@ -1621,6 +1621,98 @@ describe("statement row ledger", () => {
       },
     });
   });
+  it("reports date-shifted and tip-adjusted pending/posted pairs as drift", async () => {
+    const pending = (merchant: string, providerAmount: number) =>
+      rowInput({ merchant, providerAmount, providerStatus: "pending" });
+    await record(
+      [
+        pending("Synthetic cafe", -40),
+        pending("Synthetic bistro", -50),
+        pending("Synthetic grocer", -30),
+        pending("Synthetic bakery", -12),
+        rowInput({
+          merchant: "Synthetic bakery",
+          providerAmount: -14,
+          statementDate: "2026-05-05",
+        }),
+      ],
+      { fingerprint: "synthetic-pending-export" },
+    );
+    await record(
+      [
+        rowInput({
+          merchant: "Synthetic cafe",
+          providerAmount: -40,
+          statementDate: "2026-05-07",
+        }),
+        rowInput({
+          merchant: "Synthetic bistro",
+          providerAmount: -60,
+          statementDate: "2026-05-05",
+        }),
+        rowInput({
+          merchant: "Synthetic hardware",
+          providerAmount: -30,
+          statementDate: "2026-05-05",
+        }),
+      ],
+      { fingerprint: "synthetic-posted-export" },
+    );
+    const pairs = async (includeSameBatch: boolean) =>
+      (
+        await findSourceTransactionRecordDrift(ctx.db, {
+          includeSameBatch,
+          limit: 10,
+        })
+      ).candidates
+        .map((candidate) => ({
+          kind: candidate.kind,
+          crossBatch: candidate.crossBatch,
+          statementDate: candidate.statementDate,
+          rows: candidate.rows.map((row) => [
+            row.merchant,
+            row.providerStatus,
+            row.statementDate,
+            row.providerAmount,
+          ]),
+        }))
+        .sort((left, right) =>
+          String(left.rows[0]?.[0]).localeCompare(String(right.rows[0]?.[0])),
+        );
+    const crossBatch = [
+      {
+        kind: "pendingPosted",
+        crossBatch: true,
+        statementDate: "2026-05-04",
+        rows: [
+          ["Synthetic bistro", "pending", "2026-05-04", -50],
+          ["Synthetic bistro", "posted", "2026-05-05", -60],
+        ],
+      },
+      {
+        kind: "pendingPosted",
+        crossBatch: true,
+        statementDate: "2026-05-04",
+        rows: [
+          ["Synthetic cafe", "pending", "2026-05-04", -40],
+          ["Synthetic cafe", "posted", "2026-05-07", -40],
+        ],
+      },
+    ];
+    expect(await pairs(false)).toEqual(crossBatch);
+    expect(await pairs(true)).toEqual([
+      {
+        kind: "pendingPosted",
+        crossBatch: false,
+        statementDate: "2026-05-04",
+        rows: [
+          ["Synthetic bakery", "pending", "2026-05-04", -12],
+          ["Synthetic bakery", "posted", "2026-05-05", -14],
+        ],
+      },
+      ...crossBatch,
+    ]);
+  });
   it("consolidates reviewed legacy evidence into its provider event and replays the retired reservation", async () => {
     const legacyInput = inputFor(
       [
