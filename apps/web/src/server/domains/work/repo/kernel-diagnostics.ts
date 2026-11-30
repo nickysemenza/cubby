@@ -31,8 +31,10 @@ const unfinishedWork = sql`SELECT ${"scope"}::text AS type, "scopeKind" AS kind,
     FROM "ScopeDirty"
     UNION ALL SELECT ${"ask"}, feature, "inputHash", id, "availableAt", "createdAt", "updatedAt", "claimToken", "claimDeadline", attempts, "maxAttempts", "lastError", state=${ASK.unknown}
     FROM "Ask" WHERE state<>${ASK.answered} AND "cancelledAt" IS NULL
-      -- A runner-produced Ask counts only while something waits on it, as the runner claims it.
-      AND (state = ${ASK.unknown} OR hosted OR executor IS NOT NULL OR ${askHasLiveWaiter(sql`"Ask"`)})
+      -- A runner-produced Ask still to run counts only while something waits
+      -- on it, as the runner claims it; unknown and exhausted Asks always count.
+      AND (state = ${ASK.unknown} OR attempts >= "maxAttempts" OR hosted OR executor IS NOT NULL
+        OR ${askHasLiveWaiter(sql`"Ask"`)})
     UNION ALL SELECT ${"pass"}, name, key, NULL::uuid, "availableAt", "createdAt", "updatedAt", "claimToken", "claimDeadline", attempts, "maxAttempts", "lastError", false
     FROM "Pass" WHERE "doneAt" IS NULL AND "cancelledAt" IS NULL`;
 const stuck = sql`attempts>=max OR unknown`;

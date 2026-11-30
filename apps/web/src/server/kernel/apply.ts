@@ -934,7 +934,7 @@ async function fileBatchAsks(q: Q, plans: readonly Plan[]) {
  * past its claim deadline, and no Answer or image job naming it. With no
  * `AskScope` row it is stranded (the delete above, and the one-time cleanup).
  */
-export const strandedAsk = (a: SQL) =>
+const strandedAsk = (a: SQL) =>
   sql`${a}.state = ${ASK.queued} AND (${a}."claimToken" IS NULL OR ${a}."claimDeadline" <= now())
     AND NOT EXISTS (SELECT 1 FROM "Answer" answer WHERE answer."askId" = ${a}.id)
     -- includes-deleted: a deleted image job still names its Ask by id.

@@ -204,8 +204,8 @@ export async function liveFailingChecks(
     id: string;
     kind: string;
     shortcode: string;
-  }>(sql`SELECT id::text, kind, shortcode FROM "Entity"
-    WHERE shortcode = ANY(${textArrayParam(scored.map((record) => record.shortcode))}) AND ${notDeleted(sql`"Entity"`)}`);
+  }>(sql`SELECT live.id::text, live.kind, live.shortcode FROM "Entity" live
+    WHERE live.shortcode = ANY(${textArrayParam(scored.map((record) => record.shortcode))}) AND ${notDeleted("live")}`);
   const failing = new Map<string, Set<string>>();
   for (const kind of new Set(scored.map((record) => record.entity))) {
     const rows = identities.rows.filter((row) => row.kind === kind);

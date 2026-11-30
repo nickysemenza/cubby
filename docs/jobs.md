@@ -9,8 +9,8 @@ producer request and its retained Answer. A Pass owns resumable work whose
 checkpoint does not belong to one record's reconciler. All three use a claim
 token and deadline, renewal, attempts, backoff, wait cause and cancellation.
 Publication requires the current live claim. An Ask counts as work only while
-a scope or Run waits on it through a live `AskScope` link (hosted, external and
-`unknown` Asks always count); diagnostics, health and Background Work use the
+a scope or Run waits on it through a live `AskScope` link (hosted, external,
+exhausted and `unknown` Asks always count); diagnostics, health and Background Work use the
 runner's own waiter test. When a recompute drops a scope's last link to a
 queued Ask that nothing started or names by id (no Answer, no image job), the
 same statement deletes that Stranded Ask rather than cancelling it, which
