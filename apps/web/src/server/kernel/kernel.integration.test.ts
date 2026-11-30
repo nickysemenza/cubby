@@ -4638,6 +4638,80 @@ describe("evidence-facts kernel", () => {
     expect(scope?.firstGap).toBeNull();
   });
 
+  it("leaves one member gap naming the stored hash when a dirty scope's Cubby check refreshes to a disagreement", async () => {
+    let contradiction: string | null = null;
+    const hooks = {
+      conserved: "amount" as const,
+      disagreement: () => contradiction,
+    };
+    const { kernel: first } = kernelWith(hooks);
+    await first.append(ctx.db, [
+      charge("ORD-DISAGREE", 1250),
+      receipt("ORD-DISAGREE", "Synthetic Grocer"),
+    ]);
+    await settle(first);
+    // Only the version sweep runs: Cubby's check waits on the proposal.
+    const { kernel } = kernelWith({ ...hooks, purchaseVersion: 2 });
+    const sweep = versionSweepPass(() => kernel.registry);
+    await startPass(ctx.db, sweep);
+    const sweepOnly = {
+      ...kernel.registry,
+      passes: new Map([[sweep.name, sweep]]),
+    };
+    while (await runOnePass(ctx.db, sweepOnly));
+    const stored = async () =>
+      (
+        await repositoryQueries(ctx.db).execute<{
+          hash: string;
+          gaps: {
+            input: string;
+            actor: string;
+            actions: { value: unknown }[];
+          }[];
+        }>(sql`
+          SELECT p."proposalHash" AS hash, s.gaps FROM "Drift" p JOIN "ScopeState" s
+            ON s."scopeKind" = p."scopeKind" AND s."scopeKey" = p."scopeKey"
+          WHERE p."scopeKey" = 'ORD-DISAGREE'`)
+      ).rows[0];
+    const checked = await stored();
+    expect(checked?.gaps.map((gap) => gap.input)).toEqual([
+      "Cubby's check that the change keeps recorded money",
+    ]);
+    // An input dirties the scope and now contradicts it.
+    await markDirty(repositoryQueries(ctx.db), kernel.registry, {
+      keys: [],
+      discovers: [{ kind: PURCHASE_SCOPE, key: "ORD-DISAGREE" }],
+      reason: "synthetic-contradiction",
+    });
+    contradiction = "synthetic accepted inputs contradict each other";
+    await expect(
+      approveByCubby(
+        ctx.db,
+        kernel.registry,
+        { kind: PURCHASE_SCOPE, key: "ORD-DISAGREE" },
+        checked!.hash,
+      ),
+    ).resolves.not.toBe("applied");
+    const refreshed = await stored();
+    expect(refreshed?.hash).not.toBe(checked!.hash);
+    const own = refreshed!.gaps.filter((gap) =>
+      [
+        "Cubby's check that the change keeps recorded money",
+        "approval of the change to accepted records",
+      ].includes(gap.input),
+    );
+    expect(own).toEqual([
+      expect.objectContaining({
+        actor: "you",
+        actions: [
+          expect.objectContaining({
+            value: { proposalHash: refreshed!.hash },
+          }),
+        ],
+      }),
+    ]);
+  });
+
   it("never lets Cubby approve a refreshed proposal that now needs a member", async () => {
     let asks = false;
     const hooks = {

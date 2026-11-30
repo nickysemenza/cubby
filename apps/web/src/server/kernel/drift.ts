@@ -136,12 +136,11 @@ const historicalScope = (entry: Computed) =>
   entry.missing.some((missing) => missing.historical);
 
 /**
- * An empty legacy baseline can keep its evidence without opening fresh work
- * while each historical question it would ask is the one its feature was last
- * deferred on, or one its feature never asked: a question derived from
- * changed evidence, such as a new current observation, takes the ordinary
- * path, which holds the baseline for a member. A scope that owes a linked Ask
- * or holds a Drift proposal under the current rules defers nothing.
+ * An empty legacy baseline can keep its evidence without opening fresh work,
+ * while that evidence is what it was deferred on: changed evidence is new
+ * work for the ordinary path, which holds the baseline for a member. A scope
+ * that owes a linked Ask or holds a Drift proposal under the current rules
+ * defers nothing.
  */
 export async function historicalDeferrals(q: Q, computed: readonly Computed[]) {
   const candidates = computed.filter(historicalScope);
@@ -150,14 +149,16 @@ export async function historicalDeferrals(q: Q, computed: readonly Computed[]) {
     kind: string;
     key: string;
     blocked: boolean;
-    questions: string[];
+    version: number | null;
+    evidence: string[];
   }>(sql`
     SELECT h.kind, h.key,
       EXISTS (SELECT 1 FROM "AskScope" a WHERE a."scopeKind" = h.kind AND a."scopeKey" = h.key)
         OR EXISTS (SELECT 1 FROM "Drift" p WHERE p."scopeKind" = h.kind AND p."scopeKey" = h.key
           AND p.rules = h.rules) AS blocked,
-      coalesce((SELECT array_agg(i->>'question') FROM jsonb_array_elements(s.inputs) i
-        WHERE i->>'question' IS NOT NULL), '{}') AS questions
+      s.version,
+      coalesce((SELECT array_agg((i->'fact'->>'kind') || ':' || (i->'fact'->>'id'))
+        FROM jsonb_array_elements(s.inputs) i WHERE i->>'kind' = ${"evidence"}), '{}') AS evidence
     FROM jsonb_to_recordset(${JSON.stringify(candidates.map(({ scope, reconciler }) => ({ ...scope, rules: reconciler.rules })))}::jsonb)
       AS h(kind text, key text, rules text)
     LEFT JOIN "ScopeState" s ON s."scopeKind" = h.kind AND s."scopeKey" = h.key`);
@@ -167,21 +168,15 @@ export async function historicalDeferrals(q: Q, computed: readonly Computed[]) {
   const deferred = new Set<string>();
   for (const row of stored.rows) {
     if (row.blocked) continue;
-    const asked = new Set(row.questions);
-    const feature = (question: string) =>
-      question.slice(0, question.lastIndexOf(":"));
-    const askedFeatures = new Set(row.questions.map(feature));
-    // A feature that was deferred on another question now asks about changed
-    // evidence; a question a revision newly adds is still the backlog's.
+    // Before its first run, the cutover state is what it was deferred on.
+    const facts = new Set(
+      byScope.get(scopeId(row))!.facts.map((fact) => `${fact.kind}:${fact.id}`),
+    );
+    const previous = new Set(row.evidence);
     if (
-      byScope
-        .get(scopeId(row))!
-        .missing.filter((missing) => missing.historical)
-        .every(
-          (missing) =>
-            asked.has(missing.question) ||
-            !askedFeatures.has(feature(missing.question)),
-        )
+      !row.version ||
+      (facts.size === previous.size &&
+        [...facts].every((fact) => previous.has(fact)))
     )
       deferred.add(scopeId(row));
   }
@@ -448,10 +443,11 @@ export function driftGaps(
 
 /**
  * Store exact proposals in one statement; no producer calls are owed. With
- * `hold`, the same statement gives each scope's state the gaps of its
- * proposal's ruling, as a held apply writes them: the scope keeps its version
- * and dependencies until an approval or a later run replaces its gaps. A
- * scope that went dirty keeps its state. Each
+ * `hold`, the same statement replaces each scope's proposal gaps with the
+ * one gap of its new proposal, first, and keeps its other gaps, also on a
+ * scope that went dirty, so the gap always names the stored hash: the scope
+ * keeps its version and dependencies until an approval or a later run
+ * replaces its gaps. Each
  * ask a proposal would file costs the median of the last {@link COST_HISTORY}
  * priced Answers for its feature and requested tier, else the ask kind's
  * declared estimate; a source ask is free. A proposal with any ask of unknown
@@ -471,10 +467,13 @@ export async function recordDrifts(
   const rows = await Promise.all(
     proposals.map(async ({ computed, diff, ruling }) => {
       const proposal = await proposalOf(q, computed, diff);
-      const gaps = driftGaps(computed, ruling, proposal.proposalHash);
+      // A stored proposal's one gap of its own: a disagreement reads as the
+      // member hold it is, beside the reconciler's own gaps already shown.
+      const gaps =
+        ruling === "disagreement"
+          ? [heldBaselineGap(computed.scope, proposal.proposalHash)]
+          : driftGaps(computed, ruling, proposal.proposalHash);
       return {
-        // A held or Cubby-checked proposal replaces only the Drift gaps.
-        merged: ruling !== "disagreement",
         scopeKind: computed.scope.kind,
         scopeKey: computed.scope.key,
         version: computed.reconciler.version,
@@ -505,7 +504,7 @@ export async function recordDrifts(
       SELECT * FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS incoming(
         "scopeKind" text, "scopeKey" text, version int, rules text, "proposalHash" text,
         "inputsHash" text, difference jsonb, "askCount" int, asks jsonb, gaps jsonb,
-        stage text, "nextActor" text, "firstGap" text, merged boolean)
+        stage text, "nextActor" text, "firstGap" text)
     ), filed AS (
       SELECT incoming."scopeKind", incoming."scopeKey", ask.feature, ask.tier, ask.declared
       FROM incoming CROSS JOIN LATERAL jsonb_to_recordset(incoming.asks) AS ask(feature text, tier text, declared bigint)
@@ -526,14 +525,11 @@ export async function recordDrifts(
         ON history.feature = filed.feature AND history.tier IS NOT DISTINCT FROM filed.tier
       GROUP BY filed."scopeKind", filed."scopeKey"
     ), held AS (
-      UPDATE "ScopeState" s SET gaps = CASE WHEN incoming.merged
-          THEN incoming.gaps || ${otherGaps(sql`s.gaps`)} ELSE incoming.gaps END,
-        stage = CASE WHEN incoming.merged AND s.stage = ${"stuck"} THEN s.stage ELSE incoming.stage END,
+      UPDATE "ScopeState" s SET gaps = incoming.gaps || ${otherGaps(sql`s.gaps`)},
+        stage = CASE WHEN s.stage = ${"stuck"} THEN s.stage ELSE incoming.stage END,
         "nextActor" = incoming."nextActor", "firstGap" = incoming."firstGap"
       FROM incoming
       WHERE ${options.hold === true} AND s."scopeKind" = incoming."scopeKind" AND s."scopeKey" = incoming."scopeKey"
-        AND (incoming.merged OR NOT EXISTS (SELECT 1 FROM "ScopeDirty" d
-          WHERE d."scopeKind" = s."scopeKind" AND d."scopeKey" = s."scopeKey"))
     )
     INSERT INTO "Drift" ("scopeKind", "scopeKey", version, rules, "proposalHash", "inputsHash",
       difference, "askCount", "estimatedCostMicros")

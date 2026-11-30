@@ -444,8 +444,6 @@ export interface Pure {
   identityDecisions(subject: string): ReadonlyMap<string, "same" | "distinct">;
   /** The natural keys this scope owns now, for each declared write table. */
   existing(target: ColumnRef): readonly string[];
-  /** The evidence bindings this scope holds now, so a waiting run can keep them. */
-  bound(): readonly Binding[];
   /** The id of a record this scope owns, for decisions about it; null before it exists. */
   recordId(target: ColumnRef, naturalKey: string): string | null;
   /** The stored row of a record this scope owns; null before it exists. */

@@ -188,9 +188,7 @@ and reads stored answers for its declared statement-kind ask. The `purchaseEvent
 reconciler owns one bank event's Purchases, Expenses, allocations and attributions.
 It composes spending prerequisites, candidates, blockers, recorded splits, Vendor
 selection, category selection and `statementBookingRows`; exact minor-unit
-conservation is checked before apply. A booking a member decision holds after
-its charge is voided waits with its records and keeps its reviewed evidence
-bound; a superseded observation's binding moves to its successor.
+conservation is checked before apply.
 
 A statement row's account is the member's account decision, else the
 occurrence's account, else the account of the scope's own accepted

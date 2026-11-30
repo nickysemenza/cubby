@@ -62,8 +62,6 @@ const scopeInputRef = z.discriminatedUnion("kind", [
     kind: z.literal("answer"),
     inputHash: z.string(),
     missing: z.boolean().optional(),
-    /** A missing answer's question, without prompt or producer revisions. */
-    question: z.string().optional(),
   }),
 ]);
 export type ScopeInputRef = z.infer<typeof scopeInputRef>;

@@ -416,6 +416,45 @@ async function driftedScopes(
   return new Set(result.rows.map(scopeId));
 }
 
+/**
+ * Accepted evidence stays bound while its booking waits: a decision or
+ * baseline binding the derivation stopped emitting is kept when the run
+ * changes no record, the scope waits on a member or on evidence, and the run
+ * binds nothing else for that fact. A successor's binding replaces it, and
+ * withdrawn evidence goes once nothing waits.
+ */
+function retainWaitingBindings(
+  computed: Computed,
+  proposed: Difference,
+  options: ApplyOptions,
+): Difference {
+  if (
+    options.releaseBaseline ||
+    !proposed.bindingsRemove.length ||
+    proposed.inserts.some((entry) => !entry.target.projection) ||
+    proposed.updates.some((entry) => !entry.target.projection) ||
+    proposed.removals.length ||
+    proposed.rejections.length ||
+    proposed.merges.length ||
+    !computed.desired!.gaps.some(
+      (gap) => gap.actor === "you" || gap.kind === "evidence",
+    )
+  )
+    return proposed;
+  return {
+    ...proposed,
+    bindingsRemove: proposed.bindingsRemove.filter(
+      (binding) =>
+        (binding.basis !== "decision" && binding.basis !== "baseline") ||
+        proposed.bindingsAdd.some(
+          (added) =>
+            added.fact.kind === binding.fact.kind &&
+            added.fact.id === binding.fact.id,
+        ),
+    ),
+  };
+}
+
 function holdsBaseline(
   computed: Computed,
   proposed: Difference,
@@ -634,8 +673,6 @@ type Plan = {
   /** The publication settles the scope's Drift proposal. */
   clearDrift: boolean;
   gaps: KernelGap[];
-  /** Missing answers recorded as inputs but not filed as Asks. */
-  unfiled?: ReadonlySet<string>;
 };
 
 const emptyDifference = (): Difference => ({
@@ -920,20 +957,18 @@ async function releaseClaims(
 async function fileBatchAsks(q: Q, plans: readonly Plan[]) {
   const active = plans.filter((plan) => !plan.heldBaseline);
   if (!active.length) return;
-  const wanted = active.flatMap(({ computed, unfiled }) =>
-    computed.missing
-      .filter((missing) => !unfiled?.has(missing.inputHash))
-      .map((missing) => ({
-        scopeKind: computed.scope.kind,
-        scopeKey: computed.scope.key,
-        inputHash: missing.inputHash,
-        feature: missing.kind.feature,
-        producer: missing.kind.producer,
-        promptVersion: missing.kind.promptVersion,
-        input: missing.envelope,
-        maxAttempts: missing.kind.maxAttempts,
-        optional: missing.optional,
-      })),
+  const wanted = active.flatMap(({ computed }) =>
+    computed.missing.map((missing) => ({
+      scopeKind: computed.scope.kind,
+      scopeKey: computed.scope.key,
+      inputHash: missing.inputHash,
+      feature: missing.kind.feature,
+      producer: missing.kind.producer,
+      promptVersion: missing.kind.promptVersion,
+      input: missing.envelope,
+      maxAttempts: missing.kind.maxAttempts,
+      optional: missing.optional,
+    })),
   );
   if (wanted.length)
     await q.execute(sql`
@@ -1159,10 +1194,9 @@ async function applyBatch(
       const deferred = new Set(
         item.computed.missing.map(({ inputHash }) => inputHash),
       );
-      // The deferred questions stay in the scope's inputs, unfiled.
       plans.push({
         ...item,
-        unfiled: deferred,
+        computed: { ...item.computed, missing: [] },
         diff: proposed,
         heldBaseline: false,
         clearDrift: true,
@@ -1180,7 +1214,7 @@ async function applyBatch(
     );
     const diff = heldBaseline
       ? decisionUpdates(item.computed, proposed)
-      : proposed;
+      : retainWaitingBindings(item.computed, proposed, options);
     const disagrees = item.computed.desired.disagreements.length > 0;
     // A disagreement is shown as computed and cannot be approved. Otherwise
     // approval releases the baseline itself, and an input-triggered hold

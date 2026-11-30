@@ -864,11 +864,11 @@ bindings and retains dependencies so new evidence can trigger reconciliation.
 An empty cutover baseline can also advance when the reconciler marks missing
 inference as historical, the scope owns no records, owes no linked Ask and
 holds no Drift proposal under the current rules, the proposed effect is
-unchanged, and each historical question is the one its feature was last
-deferred on, or one its feature never asked (a question is its feature and
-declared input, without prompt or producer revisions). Reconciliation applies the same rule while those conditions hold;
-a question derived from changed evidence, such as a new current observation,
-takes the ordinary path. Explicit acceptance and independently owed work
+unchanged, and its evidence fact set is the one it was last deferred on; before
+its first run, its cutover state counts as that evidence. Reconciliation
+applies the same rule while those conditions hold; new evidence takes the
+ordinary path, where the baseline holds the scope for a member. A prompt or
+model revision never lifts a deferral. Explicit acceptance and independently owed work
 follow the ordinary reconciliation path. An accepted posting date supported by a posted statement
 does not establish a separate transaction date.
 Otherwise the shape of the baseline-released difference decides who acts
@@ -906,9 +906,10 @@ A `Drift` proposal stores the exact difference, the number of asks the change
 would issue and their estimated cost. A Member hold carries the member gap a
 held apply records, which offers the approval, so it reads Needs you until an
 approval or a later run replaces its gaps. Storing or refreshing a proposal
-replaces only the proposal's own gaps (the approval and Cubby's check), first
-in the list, and keeps the scope's other gaps: member Ask gaps, retries and
-Evidence waits. Each ask costs the
+replaces only the proposal's own gap (the approval, or Cubby's check), first in
+the list and naming the stored hash, also on a scope that went dirty, and keeps
+the scope's other gaps: member Ask gaps, retries and Evidence waits. A
+disagreement's own gap is the member approval beside the reconciler's gaps. Each ask costs the
 median of the most recent priced Answers for its feature and requested tier,
 else its ask kind's declared estimate; a source ask is free. The estimate is
 unknown, stored as NULL, when any ask has neither, and it stays outside the
@@ -962,7 +963,12 @@ wait in the proposal. A stored Drift proposal holds the scope the same way,
 baseline or not, while the run would change anything: records, bindings,
 ownership or non-fill asks. Once current Decisions supply everything a held
 proposal had left, the run publishes them and retires the proposal. A first
-booking with neither a proposal nor a baseline is a normal run. Any other
+booking with neither a proposal nor a baseline is a normal run. A normal run
+keeps a decision or baseline binding the derivation stopped emitting while it
+changes no record, the scope waits on a member or on evidence, and it binds
+nothing else for that fact: a waiting booking keeps its accepted evidence, a
+successor observation's binding replaces a superseded one, and withdrawn
+evidence goes once nothing waits. Any other
 automatic difference records
 a Drift proposal, computed as approval computes it and classified as above,
 and applies no record changes or new asks. Decision changes still apply above the

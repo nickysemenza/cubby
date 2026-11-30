@@ -46,7 +46,6 @@ import {
 import {
   answerKey,
   decisionKey,
-  hashCanonical,
   recordIdentity,
   recordShortcode,
   VETO_SEPARATOR,
@@ -99,11 +98,6 @@ type MissingAnswer = {
   /** The answer may be declined without leaving required work unfinished. */
   optional: boolean;
   historical: boolean;
-  /**
-   * `feature:hash` of the declared input alone, without prompt or producer
-   * revisions: a historical deferral holds while its feature asks it unchanged.
-   */
-  question: string;
 };
 
 type UsedAnswer = {
@@ -332,7 +326,6 @@ async function computeBatchInPhase(
         shortcodeOwners,
         entityReferences: new Map(entityReferences),
         owned: owned.get(scope.key) ?? [],
-        bound: storedBindings.get(scope.key) ?? [],
         answers,
         decisions,
         tracked,
@@ -445,13 +438,7 @@ async function computeBatchInPhase(
         const known = answers.get(text);
         if (!known) continue;
         if (known.output === null && request.request)
-          missing.push({
-            ...request,
-            inputHash: known.inputHash,
-            question: `${request.envelope.feature}:${await hashCanonical(
-              request.envelope.input,
-            )}`,
-          });
+          missing.push({ ...request, inputHash: known.inputHash });
         else if (known.output !== null)
           used.push({ kind: request.kind, inputHash: known.inputHash });
       }
@@ -765,7 +752,6 @@ function createPure(
     shortcodeOwners: Map<string, string>;
     entityReferences: Map<string, EntityReference>;
     owned: readonly OwnedRecord[];
-    bound: readonly Binding[];
     answers: ReadonlyMap<string, { inputHash: string; output: Json | null }>;
     decisions: ReadonlyMap<string, readonly DecisionRow[]>;
     tracked: Tracked;
@@ -1019,9 +1005,6 @@ function createPure(
       }
       return decisions;
     },
-    bound() {
-      return state.bound;
-    },
     existing(target) {
       const declared = requireTarget(target);
       return state.owned
@@ -1208,7 +1191,6 @@ export const usedInputs = (computed: Computed) => [
     kind: "answer" as const,
     inputHash: missing.inputHash,
     missing: true,
-    question: missing.question,
   })),
 ];
 
