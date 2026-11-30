@@ -133,6 +133,11 @@ loan-payment evidence, transfer pairing and locked rebuilds. Observations keep
 the provider amount, source identity and text unmodified, and fingerprints
 record provider cents.
 
+A bank scope depends on the source-scoped provider ID and descriptor alias
+keys of its current observation. Transfer language also reads the eligible
+balance-account alias roster. An alias edit can wake matching statements and
+affected transfer candidates through the kernel's read indexes.
+
 Outside a household loan the effective amount is the negated provider amount.
 A household loan requires a unique source/account binding to that live loan;
 a lender-looking merchant alone never makes a loan. For a recognized loan

@@ -46,6 +46,7 @@ import {
   vendor as vendorTable,
 } from "~/server/db/schema";
 import { updateExpense } from "~/server/domains/expense/repo/crud";
+import { updateFinancialAccount } from "~/server/domains/financial-account/repo/financial-account";
 import { updateFinancialTransaction } from "~/server/domains/financial-transaction/repo/financial-transaction";
 import { manualTransactionEvidence } from "~/server/domains/financial-transaction/repo/manual-evidence";
 import { expenseRecords } from "~/server/domains/financial-transaction/repo/purchase-event-records";
@@ -629,6 +630,66 @@ describe("statement spending review and re-import", () => {
     );
     return Number(dirty.rows[0]!.seq);
   };
+
+  it("replays only statements that can use an updated provider alias", async () => {
+    const setup = await fixture("synthetic-alias-first");
+    const otherAccountId = "synthetic-unrelated-account";
+    await recordSourceTransactionRecords(
+      ctx.db,
+      recordSourceTransactionRecordsInput.parse({
+        ...setup.input,
+        import: { ...setup.input.import, fingerprint: "synthetic-alias-other" },
+        rows: setup.input.rows.map((row) => ({
+          ...row,
+          accountDescriptor: "Synthetic unrelated card",
+          providerTransactionId: "synthetic-alias-other",
+          providerAccountId: otherAccountId,
+          providerData: {
+            id: "synthetic-alias-other",
+            account_id: otherAccountId,
+          },
+        })),
+      }),
+      ctx.actor,
+    );
+    const occurrences = await getDb(ctx.db).select().from(sourceOccurrence);
+    const first = occurrences.find(
+      (row) => row.providerIdentity === "synthetic-alias-first",
+    )!;
+    const other = occurrences.find(
+      (row) => row.providerIdentity === "synthetic-alias-other",
+    )!;
+    const inputs = [first, other].map((row) => ({
+      kind: "bankEvent",
+      key: row.id,
+    }));
+    await reconcileNow(ctx.db, inputs);
+    expect(await bankEventSeq(first.id)).toBe(0);
+    expect(await bankEventSeq(other.id)).toBe(0);
+
+    await updateFinancialAccount(
+      ctx.db,
+      setup.account.output.id,
+      {
+        sourceAliases: [
+          {
+            source: "monarch",
+            alias: "Synthetic card 4242",
+            externalAccountId: "synthetic-statement-account",
+          },
+        ],
+      },
+      ctx.actor,
+    );
+
+    expect(await bankEventSeq(first.id)).toBeGreaterThan(0);
+    expect(await bankEventSeq(other.id)).toBe(0);
+    const [matched] = await reconcileNow(ctx.db, [inputs[0]!]);
+    expect(matched?.gaps).not.toContainEqual(
+      expect.objectContaining({ input: "the financial account" }),
+    );
+    expect((await ledgerRows()).transactions).toHaveLength(0);
+  });
 
   it("dirties a bank event when a matching transaction appears on another day of its posting window", async () => {
     const setup = await fixture("window-candidate");

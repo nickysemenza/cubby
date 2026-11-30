@@ -312,6 +312,9 @@ const words = (text: string) =>
     .replace(/[^a-z0-9]+/g, " ")
     .trim()} `;
 
+export const statementMayNameOwnAccount = (descriptor: string) =>
+  MOVE_WORDS.test(words(descriptor));
+
 /**
  * The member's own balance account a cash-out or funding descriptor names,
  * when the charge's account and the named one are both balance accounts and
@@ -324,8 +327,8 @@ export function ownAccountNamed(
   accounts: readonly OwnAccount[],
 ): OwnAccountMove {
   if (!BALANCE_KINDS.has(account.kind)) return null;
+  if (!statementMayNameOwnAccount(descriptor)) return null;
   const text = words(descriptor);
-  if (!MOVE_WORDS.test(text)) return null;
   const named = accounts.filter(
     (other) =>
       other.id !== account.id &&

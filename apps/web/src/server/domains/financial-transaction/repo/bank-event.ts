@@ -28,6 +28,7 @@ import { mergeBankEvents } from "~/server/domains/financial-transaction/repo/ban
 import { isTransferPairKind } from "~/server/domains/ledger-transfer/policy/transfer-kind";
 import { paymentAmountKey } from "~/server/domains/purchase-import/policy/payment-keys";
 import {
+  normalizeStatementAccount,
   statementEffectiveMovement,
   statementLoanInput,
 } from "~/server/domains/transaction-import/policy/statement-effective-movement";
@@ -36,6 +37,7 @@ import {
   decideStatementKind,
   kindAgreed,
   ownAccountNamed,
+  statementMayNameOwnAccount,
 } from "~/server/domains/transaction-import/policy/statement-transaction-kind";
 import {
   occurrenceEvidence,
@@ -50,7 +52,7 @@ import {
   writes,
 } from "~/server/kernel/api";
 import type { Pure } from "~/server/kernel/api";
-import { recordIdentity } from "~/server/kernel/keys";
+import { columnKey, recordIdentity } from "~/server/kernel/keys";
 
 import { manualTransactionEvidence } from "./manual-evidence";
 import {
@@ -116,6 +118,42 @@ const manualHistory = defineReadIndex(manualEntry, {
       AND ${merchantNameCandidatesSql(sql`${manualEntry.payload}->>'merchant'`, values)}`,
 });
 
+const transferAliasKey = "transfer-roster";
+const externalAlias = (source: string, id: string) =>
+  JSON.stringify(["external", source, id]);
+const descriptionAlias = (source: string, label: string) =>
+  JSON.stringify(["descriptor", source, normalizeStatementAccount(label)]);
+
+const accountAliases = defineReadIndex(financialAccount, {
+  name: "financialAccount.statementAlias",
+  values: (account) =>
+    account.deletedAt
+      ? []
+      : [
+          ...(account.identity.kind === "bank_account" ||
+          account.identity.kind === "stored_value"
+            ? [transferAliasKey]
+            : []),
+          ...account.sourceAliases.flatMap((alias) => [
+            descriptionAlias(alias.source, alias.alias),
+            ...(alias.externalAccountId
+              ? [externalAlias(alias.source, alias.externalAccountId)]
+              : []),
+          ]),
+        ],
+  // The live account roster is small. One coalesced read uses the same
+  // normalization for membership at read time and write time.
+  where: () => notDeleted(financialAccount),
+});
+
+const accountRosterColumns = [
+  "name",
+  "identity",
+  "providerVendorId",
+  "ledgerPartyId",
+  "deletedAt",
+] as const;
+
 type Account = typeof financialAccount.$inferSelect & {
   ledgerParty: typeof ledgerParty.$inferSelect | null;
   vendorName: string | null;
@@ -127,6 +165,8 @@ type BankInput = {
   observations: (typeof sourceTransactionRecord.$inferSelect)[];
   manual: typeof manualEntry.$inferSelect | null;
   accounts: Account[];
+  aliasAccounts: Account[];
+  transferAliases: Map<string, string[]>;
   candidates: (typeof financialTransaction.$inferSelect)[];
   history: { id: string; kind: string | null }[];
   accepted: typeof financialTransaction.$inferSelect | null;
@@ -204,7 +244,7 @@ export function createBankEvent({
               providerAccountId: observation.providerAccountId,
             },
             resolved,
-            input.accounts,
+            input.aliasAccounts,
             input.observations,
           ),
         })
@@ -355,7 +395,7 @@ export function createBankEvent({
           account.name,
           account.vendorName ?? "",
           ...(account.vendorAliases ?? []),
-          ...account.sourceAliases.map((alias) => alias.alias),
+          ...(input.transferAliases.get(account.id) ?? []),
         ],
         ledgerPartyId: account.ledgerPartyId,
       }));
@@ -411,7 +451,7 @@ export function createBankEvent({
   const bankEvent = defineReconciler<BankInput>({
     scope: "bankEvent",
     lane: "money",
-    version: 4,
+    version: 5,
     reads: [
       source.evidence(occurrenceEvidence),
       source.evidence(statementEvidence),
@@ -447,13 +487,11 @@ export function createBankEvent({
         ],
         [acceptedOccurrences],
       ),
-      source.table(financialAccount, [
-        "identity",
-        "providerVendorId",
-        "sourceAliases",
-        "ledgerPartyId",
-        "deletedAt",
-      ]),
+      source.table(
+        financialAccount,
+        [...accountRosterColumns, "sourceAliases"],
+        [accountAliases],
+      ),
       source.table(ledgerParty, ["kind", "deletedAt"]),
       source.table(vendor, ["name", "aliases", "deletedAt"]),
       source.table(recordKey, ["scopeKind", "scopeKey", "entity", "entityId"]),
@@ -462,7 +500,13 @@ export function createBankEvent({
     asks: [statementKindAsk, counterpartyAsk],
     async load(reads, keys) {
       const [accountRows, parties, owned] = await Promise.all([
-        reads.select(financialAccount, [], notDeleted(financialAccount)),
+        reads.select(
+          financialAccount,
+          accountRosterColumns.map((column) =>
+            columnKey("FinancialAccount", column),
+          ),
+          notDeleted(financialAccount),
+        ),
         reads.select(ledgerParty, [], notDeleted(ledgerParty)),
         // A scope's own RecordKey changes only through its own apply.
         reads.select(
@@ -522,6 +566,23 @@ export function createBankEvent({
               observations.get(`occurrence:${key}`) ?? [];
             const current = observationsForScope.find(
               (row) => row.id === occurrence?.currentObservationId,
+            );
+            const description = current
+              ? `${current.rawDescription} ${current.merchant ?? ""}`
+              : "";
+            const aliases = current
+              ? await scoped.lookup(financialAccount, accountAliases, [
+                  descriptionAlias(current.source, current.accountDescriptor),
+                  ...(current.providerAccountId
+                    ? [externalAlias(current.source, current.providerAccountId)]
+                    : []),
+                  ...(statementMayNameOwnAccount(description)
+                    ? [transferAliasKey]
+                    : []),
+                ])
+              : [];
+            const aliasById = new Map(
+              aliases.map((row) => [row.id, row.sourceAliases]),
             );
             const dates = current
               ? Array.from(
@@ -603,6 +664,16 @@ export function createBankEvent({
                 observations: observations.get(`occurrence:${key}`) ?? [],
                 manual: manuals.get(`manual:${manualId}`)?.[0] ?? null,
                 accounts,
+                aliasAccounts: accounts.flatMap((account) => {
+                  const sourceAliases = aliasById.get(account.id);
+                  return sourceAliases ? [{ ...account, sourceAliases }] : [];
+                }),
+                transferAliases: new Map(
+                  aliases.map((account) => [
+                    account.id,
+                    account.sourceAliases.map((alias) => alias.alias),
+                  ]),
+                ),
                 history,
                 accepted: acceptedTransaction,
                 postedDateEvidence,
@@ -751,7 +822,7 @@ export function createBankEvent({
         );
       const matching = account
         ? [account]
-        : input.accounts.filter((candidate) =>
+        : input.aliasAccounts.filter((candidate) =>
             candidate.sourceAliases.some(
               (alias) =>
                 alias.source === owner?.source &&
