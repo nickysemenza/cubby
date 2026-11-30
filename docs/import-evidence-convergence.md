@@ -1393,6 +1393,12 @@ without ledger writes. Member assignments and rejections survive replay. Review
 source holds and withdrawal proof before changing identity or movement; a new
 answer or a successful replay cannot override a member decision.
 
+An accepted bank event can reuse its live FinancialTransaction's account when
+that event owns the transaction and the current statement still explains the
+accepted values. This settles the event without establishing an alias for any
+other occurrence. Conflicting mappings, changed facts and explicit account
+decisions keep their existing review and reconciliation paths.
+
 The [statement backlog workflow](../.agents/skills/financial-evidence-import/references/statement-backlog.md)
 owns the agent's review sequence. Direct finance previews retain their reviewed
 fingerprints and lineage contracts.

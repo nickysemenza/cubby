@@ -221,6 +221,7 @@ export function createBankEvent({
     resolved,
     kindAssigned,
     historical,
+    acceptedAccountOnly,
     c,
   }: {
     input: BankInput;
@@ -229,6 +230,7 @@ export function createBankEvent({
     resolved: Account;
     kindAssigned: boolean;
     historical: boolean;
+    acceptedAccountOnly: boolean;
     c: Pure;
   }) {
     const movement = observation
@@ -250,7 +252,7 @@ export function createBankEvent({
         })
       : null;
     if (movement?.reviewReason) {
-      c.gap.decision(movement.reviewReason);
+      if (!acceptedAccountOnly) c.gap.decision(movement.reviewReason);
       return null;
     }
     const amount =
@@ -304,6 +306,7 @@ export function createBankEvent({
         spendingCategoryId: accepted.spendingCategoryId,
         itemizationExpectation: accepted.itemizationExpectation,
       };
+    if (acceptedAccountOnly) return null;
     const rule = observation
       ? statementTransactionKind({
           amountMinor: amount,
@@ -832,23 +835,33 @@ export function createBankEvent({
                     observation?.accountDescriptor.trim().toLowerCase()),
             ),
           );
-      const resolved = matching.length === 1 ? matching[0] : null;
-      if (!resolved || (!observation && !manual)) {
-        c.gap.decision(
-          resolved ? "the current source observation" : "the financial account",
-          {
-            actions: input.accounts.map((account) => ({
-              channel: "assignment",
-              kind: "set",
-              subject,
-              field: "accountId",
-              value: account.shortcode,
-              label: `Use ${account.name}`,
-            })),
-          },
-        );
+      // The owned transaction supplies its own account for exact replay.
+      // It does not establish an alias or authorize deriving changed values.
+      const acceptedAccount =
+        !accountDecision &&
+        matching.length === 0 &&
+        observation &&
+        existing &&
+        existing === input.accepted?.id
+          ? input.accounts.find(({ id }) => id === input.accepted?.accountId)
+          : undefined;
+      const resolved = matching.length === 1 ? matching[0] : acceptedAccount;
+      const accountGap = (inputName = "the financial account") => {
+        c.gap.decision(inputName, {
+          actions: input.accounts.map((account) => ({
+            channel: "assignment",
+            kind: "set",
+            subject,
+            field: "accountId",
+            value: account.shortcode,
+            label: `Use ${account.name}`,
+          })),
+        });
         return retained(c);
-      }
+      };
+      if (!resolved) return accountGap();
+      if (!observation && !manual)
+        return accountGap("the current source observation");
       const acceptance = c.decision("assignment", subject, "accept");
       const values = deriveBankValues({
         input,
@@ -857,9 +870,10 @@ export function createBankEvent({
         resolved,
         kindAssigned: assigned("kind") !== null,
         historical: !existing && !owner?.acceptedTransactionId && !acceptance,
+        acceptedAccountOnly: acceptedAccount !== undefined,
         c,
       });
-      if (!values) return retained(c);
+      if (!values) return acceptedAccount ? accountGap() : retained(c);
       const provenance: Record<string, string> = {};
       for (const field of bankTransactionWrites.columns) {
         const decision = assigned(field);

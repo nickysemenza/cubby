@@ -1062,12 +1062,15 @@ describe("statement spending review and re-import", () => {
     await householdWrite(ctx.db, async (tx) => {
       await getDb(tx)
         .update(sourceOccurrence)
-        .set({ acceptedTransactionId: initial.transactions[0]!.id })
+        .set({
+          acceptedTransactionId: initial.transactions[0]!.id,
+          accountId: null,
+        })
         .where(eq(sourceOccurrence.id, occurrence!.id));
       await emitWrites(tx, {
         table: sourceOccurrence,
         ids: [occurrence!.id],
-        columns: ["acceptedTransactionId"],
+        columns: ["acceptedTransactionId", "accountId"],
       });
     });
     const bankScope = { kind: "bankEvent", key: occurrence!.id };
@@ -1094,12 +1097,20 @@ describe("statement spending review and re-import", () => {
         channel: "assignment",
         kind: "release",
         subject,
+        field: "accountId",
+      },
+      {
+        channel: "assignment",
+        kind: "release",
+        subject,
         field: "transactionDate",
       },
     ]);
+    const asksBeforeReplay = await getDb(ctx.db).select().from(ask);
     const [unchanged] = await reconcileNow(ctx.db, [bankScope]);
     expect(unchanged?.gaps).toEqual([]);
     expect(await ledgerRows()).toEqual(before);
+    expect(await getDb(ctx.db).select().from(ask)).toEqual(asksBeforeReplay);
     await decide(ctx.db, ctx.actor, [
       {
         channel: "assignment",
@@ -1135,6 +1146,21 @@ describe("statement spending review and re-import", () => {
       ids: [occurrence!.id],
       columns: ["currentObservationId", "reviewState"],
     });
+    const [withoutMapping] = await reconcileNow(ctx.db, [bankScope]);
+    expect(withoutMapping?.gaps).toContainEqual(
+      expect.objectContaining({ input: "the financial account" }),
+    );
+    expect(await ledgerRows()).toEqual(before);
+    expect(await getDb(ctx.db).select().from(ask)).toEqual(asksBeforeReplay);
+    await decide(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "set",
+        subject,
+        field: "accountId",
+        value: setup.account.output.id,
+      },
+    ]);
     const result = await reconcileNow(ctx.db, [
       { kind: "bankEvent", key: occurrence!.id },
       { kind: "purchaseEvent", key: initial.transactions[0]!.id },
