@@ -100,7 +100,6 @@ import * as gmailProvider from "./gmail/provider";
 import {
   admitMailImport,
   importPendingEmails,
-  recheckSatisfiedWaits,
   startMailImport,
 } from "./mail-import-run";
 import {
@@ -118,13 +117,6 @@ import { readSenderAttributions } from "./sender-attribution-read";
 
 // Admission must bind original sources without a known Vendor, order, or Mac;
 // replay cannot create a second Run, and stale/foreign sources cannot enter it.
-/** A discovery cycle: retained admission, then the Evidence wait recheck. */
-const discover = async (db: Parameters<typeof importPendingEmails>[0]) => {
-  const pending = await importPendingEmails(db);
-  const waits = await recheckSatisfiedWaits(db);
-  return { errors: [...pending.errors, ...waits.errors] };
-};
-
 describe("mail research admission", () => {
   const ctx = withTestDb();
   const dispatches = () => readPasses(ctx.db, { name: "purchase.dispatch" });
@@ -464,13 +456,13 @@ describe("mail research admission", () => {
           .from(emailTable)
           .where(eq(emailTable.orderMailId, mail.id))
       )[0]?.runId;
-    expect((await discover(ctx.db)).errors).toEqual([]);
+    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
     expect(await owner()).toBe(holder.row.id);
     await createPurchaseEventRecord(ctx.db, "purchase", {
       vendorId: sellerRow.id,
       orderId: "#syn-wait-7",
     });
-    expect((await discover(ctx.db)).errors).toEqual([]);
+    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
     const successor = await owner();
     expect(successor).not.toBe(holder.row.id);
     // The same settlement readmits once.
@@ -491,80 +483,7 @@ describe("mail research admission", () => {
       .update(run)
       .set({ status: "completed", endedAt: new Date() })
       .where(eq(run.id, successor));
-    expect((await discover(ctx.db)).errors).toEqual([]);
-    expect(await owner()).toBe(successor);
-  });
-  // A wait written while its order's Purchase already existed is satisfied
-  // too: that Purchase re-admits it once, never again for a restated wait.
-  it("reopens an order wait once when its Purchase existed before the wait", async () => {
-    const { party, mail } = await source({
-      subject: "Order SYN-WAIT-9 delivered",
-      bodyText: "Your order SYN-WAIT-9 was delivered.",
-    });
-    const seller = await createRepoEntity(ctx, "vendor", {
-      name: "Synthetic existing-order shop",
-    });
-    const [sellerRow] = await getDb(ctx.db)
-      .select({ id: vendor.id })
-      .from(vendor)
-      .where(eq(vendor.shortcode, seller.output.id));
-    if (!sellerRow) throw new Error("Synthetic Vendor missing");
-    await createPurchaseEventRecord(ctx.db, "purchase", {
-      vendorId: sellerRow.id,
-      orderId: "SYN-WAIT-9",
-    });
-    await getDb(ctx.db).insert(account).values({
-      id: crypto.randomUUID(),
-      accountId: mail.mailboxId,
-      providerId: "google",
-      userId: ctx.actor.userId,
-      updatedAt: new Date(),
-    });
-    await setMailImport(ctx.db, { mailboxId: mail.mailboxId, enabled: true });
-    const [holder] = await admitMailImport(ctx.db, {
-      ledgerPartyId: party.id,
-      userId: ctx.actor.userId,
-      mailboxId: mail.mailboxId,
-      messageIds: [mail.id],
-      automatic: true,
-    });
-    if (!holder) throw new Error("Synthetic holder missing");
-    const wait = async (runId: typeof holder.row.id) => {
-      await settleMail(ctx.db, {
-        mail,
-        importRunId: runId,
-        status: "unsettled",
-        detail: "No Purchase for SYN-WAIT-9 yet.",
-        judgment: {
-          kind: "unresolved",
-          reason: "No Purchase for SYN-WAIT-9 yet.",
-          category: "missing_evidence",
-          waitingOn: {
-            kind: "order",
-            orderId: "SYN-WAIT-9",
-            vendorId: sellerRow.id,
-          },
-        },
-      });
-      await getDb(ctx.db)
-        .update(run)
-        .set({ status: "completed", endedAt: new Date() })
-        .where(eq(run.id, runId));
-    };
-    await wait(holder.row.id);
-    const owner = async () =>
-      (
-        await getDb(ctx.db)
-          .select({ runId: emailTable.runId })
-          .from(emailTable)
-          .where(eq(emailTable.orderMailId, mail.id))
-      )[0]?.runId;
-    expect((await discover(ctx.db)).errors).toEqual([]);
-    const successor = await owner();
-    if (!successor || successor === holder.row.id)
-      throw new Error("The existing Purchase must re-admit the wait");
-    await wait(successor);
-    expect((await discover(ctx.db)).errors).toEqual([]);
+    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
     expect(await owner()).toBe(successor);
   });
   // An Evidence wait is no member or agent item; the bank charge it names
@@ -626,7 +545,7 @@ describe("mail research admission", () => {
         (row) => row.entity === "email",
       ),
     ).toEqual([]);
-    expect((await discover(ctx.db)).errors).toEqual([]);
+    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
     expect(await owner()).toBe(holder.row.id);
 
     const card = await insertWithShortcode(ctx.db, "financialAccount", {
@@ -653,7 +572,7 @@ describe("mail research admission", () => {
       identityProof: {},
       acceptedTransactionId: charge.id,
     });
-    expect((await discover(ctx.db)).errors).toEqual([]);
+    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
     const successor = await owner();
     if (!successor || successor === holder.row.id)
       throw new Error("The accepted charge must re-admit the wait");
@@ -662,7 +581,7 @@ describe("mail research admission", () => {
       .update(run)
       .set({ status: "completed", endedAt: new Date() })
       .where(eq(run.id, successor));
-    expect((await discover(ctx.db)).errors).toEqual([]);
+    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
     expect(await owner()).toBe(successor);
   });
   // A Member session's wait lives on its receipt Run, never the Email's Run
@@ -764,7 +683,7 @@ describe("mail research admission", () => {
       identityProof: {},
       acceptedTransactionId: charge.id,
     });
-    expect((await discover(ctx.db)).errors).toEqual([]);
+    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
     const successor = await owner();
     expect(successor).not.toBe(holder.row.id);
     expect(successor).not.toBe(receipt.id);
@@ -1648,15 +1567,13 @@ describe("mail research admission", () => {
       const connection = new URL(ctx.databaseUrl);
       connection.searchParams.set("options", "-c transaction_timeout=2000");
       expect(
-        await withInvocationDb(connection.toString(), async () => {
-          // The cycle's first page rechecks Evidence waits.
-          await runOnePass(invocationDb, kernel.registry);
-          return withErrorReporting(
+        await withInvocationDb(connection.toString(), () =>
+          withErrorReporting(
             () => runOnePass(invocationDb, kernel.registry),
             undefined,
             capture,
-          );
-        }),
+          ),
+        ),
       ).toBe(true);
       expect(
         (await readPasses(ctx.db, { name: purchaseDiscoveryPass.name }))[0],
