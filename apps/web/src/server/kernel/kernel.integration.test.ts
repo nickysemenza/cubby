@@ -5281,11 +5281,13 @@ describe("evidence-facts kernel", () => {
                   if (options.effect === "disagree")
                     c.disagree("Synthetic conflict between observations");
                   if (options.emit) c.emit(member);
-                  if (options.independentGap)
+                  if (options.independentGap) {
                     c.gap.evidence(
                       "Synthetic bank evidence is still owed",
                       "agent",
                     );
+                    c.gap.decision("Synthetic separate review remains owed");
+                  }
                   if (!options.retireAsk)
                     c.answer(
                       ask,
@@ -5405,13 +5407,31 @@ describe("evidence-facts kernel", () => {
         inputHash: null,
         actions: [],
       } satisfies ReturnType<typeof heldBaselineGap>;
+      const stale = {
+        ...prior,
+        input: "Synthetic disagreement no longer raised",
+      };
+      await q
+        .update(scopeState)
+        .set({
+          gaps: [
+            heldBaselineGap(scope, "synthetic-old-proposal"),
+            prior,
+            stale,
+          ],
+        })
+        .where(eq(scopeState.scopeKey, scope.key));
+      const next = build({ version: 2, retireAsk: true, independentGap: true });
+      await next.reclassifyDrifts(ctx.db);
+      await reclassify(next);
+      expect(await proposal()).toBeDefined();
+      expect(await state()).toMatchObject({ version: 1 });
       await q
         .update(scopeState)
         .set({
           gaps: [heldBaselineGap(scope, "synthetic-old-proposal"), prior],
         })
         .where(eq(scopeState.scopeKey, scope.key));
-      const next = build({ version: 2, retireAsk: true, independentGap: true });
       await next.reclassifyDrifts(ctx.db);
       await reclassify(next);
       expect(await proposal()).toBeUndefined();

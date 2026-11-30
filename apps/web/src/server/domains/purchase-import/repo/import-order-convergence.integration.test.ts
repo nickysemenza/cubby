@@ -765,6 +765,7 @@ describe("import order convergence", { timeout: 30_000 }, () => {
           scopeKey: scope.key,
         },
         { ...payment, basis: "proven" },
+        { ...payment, basis: "decision" },
       ]);
       const { registry } = await productionKernel();
       const [preview] = await computeBatch(
@@ -786,11 +787,16 @@ describe("import order convergence", { timeout: 30_000 }, () => {
         fact: paymentFact,
         eventKey: payment.eventKey,
       });
-      await q.insert(evidenceBinding).values({
-        ...payment,
-        basis: "decision",
-        eventKey: `bank:${crypto.randomUUID()}`,
-      });
+      await q
+        .update(evidenceBinding)
+        .set({ eventKey: `bank:${crypto.randomUUID()}` })
+        .where(
+          and(
+            eq(evidenceBinding.factKind, payment.factKind),
+            eq(evidenceBinding.factId, payment.factId),
+            eq(evidenceBinding.basis, "decision"),
+          ),
+        );
       const [differentMovement] = await computeBatch(
         q,
         registry,

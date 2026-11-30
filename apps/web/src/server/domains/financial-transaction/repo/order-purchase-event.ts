@@ -1054,11 +1054,17 @@ export function reconcileOrderPurchase(
     // existing allocation still settles it to our live Purchase.
     if (
       ownsLivePurchase &&
-      binding.basis === "proven" &&
-      binding.scope.kind === "purchaseEvent" &&
-      binding.scope.key.startsWith("payment:") &&
       !combined &&
       amount === transaction.amount &&
+      bindings.some(
+        (proof) =>
+          proof.fact.kind === "retainedPayment" &&
+          proof.fact.id === payment.id &&
+          proof.eventKey === binding.eventKey &&
+          proof.basis === "proven" &&
+          proof.scope.kind === "purchaseEvent" &&
+          proof.scope.key.startsWith("payment:"),
+      ) &&
       input.allocations.some(
         (row) =>
           !row.deletedAt &&

@@ -48,6 +48,7 @@ import { addedOwnership, describeDifference, type Difference } from "./diff";
 import { markDirty } from "./dirty";
 import {
   allMissing,
+  canRetireCleanDrift,
   coverLegacyEmits,
   driftStates,
   evidenceChanged,
@@ -284,7 +285,7 @@ async function proposeOrAdvance(
       !visible.missing.length &&
       !hidden.missing.length &&
       (mode === "reclassify"
-        ? noChangeDrift(visible, hidden)
+        ? canRetireCleanDrift(visible, hidden, state)
         : plan.ruling === "clean");
     if (defer || (!newEmits && (historicalClean || staysClean))) {
       const kept =
@@ -302,7 +303,7 @@ async function proposeOrAdvance(
                     (ask) => ask.inputHash === gap.inputHash,
                   ),
               ),
-              mode !== "reclassify",
+              true,
             );
       clean.push({
         ...scope,

@@ -965,7 +965,8 @@ adds no dirty work of its own.
 The `drift.reclassify` Pass advances only eligible no-change scopes with stored
 Drifts inside routine windows. It can retire an approval while preserving
 independent gaps when both baseline views agree there is nothing to publish
-and there is no new downstream work. Its optional `rerunMemberGaps` phase dirties
+and there is no new downstream work. A stored gap must still be raised by the
+reconciler or backed by a linked Ask. Its optional `rerunMemberGaps` phase dirties
 other member-gap scopes and can create paid work through their ordinary
 reconcilers. The flag defaults to false and is fixed for the active scan.
 
