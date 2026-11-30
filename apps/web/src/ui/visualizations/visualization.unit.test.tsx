@@ -31,7 +31,7 @@ describe("Visualization query presentation", () => {
       </Visualization>,
     );
     expect(screen.getByRole("button", { name: "selected" })).toBe(engine);
-    expect(screen.getByRole("alert")).toHaveTextContent(
+    expect(screen.getByRole("status")).toHaveTextContent(
       "SQLSTATE 08006 synthetic refresh",
     );
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
@@ -65,8 +65,8 @@ describe("Visualization query presentation", () => {
       </Visualization>,
     );
     expect(screen.queryByRole("button", { name: "none" })).toBeNull();
-    expect(screen.queryByRole("status")).toBeNull();
-    expect(screen.getByRole("alert")).toHaveTextContent(
+    expect(screen.queryByRole("status", { name: "Loading" })).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent(
       "SQLSTATE 23514 synthetic scope",
     );
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));

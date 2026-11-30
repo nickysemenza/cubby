@@ -2,7 +2,6 @@ import type { EntityRef } from "@cubby/schemas/entity";
 import type { EntityFieldEnvelopeRead } from "@cubby/schemas/entity-field-envelopes";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { MAX_PAGE_SIZE } from "@cubby/schemas/pagination";
-import { getErrorMessage } from "@cubby/shared";
 import { ArrowRightIcon } from "@phosphor-icons/react/dist/csr/ArrowRight";
 import { NetworkIcon } from "@phosphor-icons/react/dist/csr/Network";
 import {
@@ -33,14 +32,9 @@ import {
 } from "~/features/schedule/schedule-grid";
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
 import { project } from "~/integrations/tanstack-query/generated/domains/project.gen";
+import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { Panel } from "~/ui/layout/panel";
 import { Button, buttonVariants } from "~/ui/primitives/button";
-import {
-  Alert,
-  AlertAction,
-  AlertDescription,
-  AlertTitle,
-} from "~/ui/reui/alert";
 
 import {
   buildPortfolioScheduleRows,
@@ -71,15 +65,7 @@ function ScheduleError({
   retry: () => void;
 }) {
   return (
-    <Alert variant="destructive">
-      <AlertTitle>Couldn't load the project schedule</AlertTitle>
-      <AlertDescription>{getErrorMessage(error)}</AlertDescription>
-      <AlertAction>
-        <Button type="button" variant="outline" size="sm" onClick={retry}>
-          Retry
-        </Button>
-      </AlertAction>
-    </Alert>
+    <ErrorDisplay error={error} title="the project schedule" onRetry={retry} />
   );
 }
 

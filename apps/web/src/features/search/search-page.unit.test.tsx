@@ -25,7 +25,7 @@ describe("search result recovery", () => {
       />,
     );
 
-    expect(screen.getByRole("alert")).toHaveTextContent("search unavailable");
+    expect(screen.getByRole("status")).toHaveTextContent("search unavailable");
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(onRetry).toHaveBeenCalledOnce();
   });

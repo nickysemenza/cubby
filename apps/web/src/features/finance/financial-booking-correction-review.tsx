@@ -115,7 +115,10 @@ export function FinancialBookingCorrectionReview({
         />
       )}
       {preview.error || commit.error ? (
-        <ErrorDisplay error={preview.error ?? commit.error} />
+        <ErrorDisplay
+          error={preview.error ?? commit.error}
+          live={commit.error ? "alert" : "status"}
+        />
       ) : null}
       {review ? (
         <Stack gap="tight">

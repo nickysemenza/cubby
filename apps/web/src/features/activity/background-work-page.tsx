@@ -445,12 +445,13 @@ function ScheduleEditor({
         </Button>
       </div>
       {validationError ? (
-        <ErrorDisplay title="schedule" error={validationError} />
+        <ErrorDisplay title="schedule" error={validationError} live="alert" />
       ) : null}
       {save.isError ? (
         <ErrorDisplay
           title="saving schedule"
           error={save.error}
+          live="alert"
           onRetry={onReload}
         />
       ) : null}
@@ -756,6 +757,7 @@ export function BackgroundWorkPage() {
               <ErrorDisplay
                 title="starting work"
                 error={run.error}
+                live="alert"
                 onRetry={() => void query.refetch()}
               />
             ) : null}

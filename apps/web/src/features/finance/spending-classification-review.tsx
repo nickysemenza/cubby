@@ -298,7 +298,7 @@ function ClassificationReview({
           >
             {apply.isSuccess ? "Applied" : "Apply reviewed change"}
           </Button>
-          {apply.error && <ErrorDisplay error={apply.error} />}
+          {apply.error && <ErrorDisplay error={apply.error} live="alert" />}
         </div>
       )}
     </div>

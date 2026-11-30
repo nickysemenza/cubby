@@ -1289,8 +1289,10 @@ function ControlledMailImport({
           </Button>
         ) : null}
       </div>
-      {control.error ? <ErrorDisplay error={control.error} /> : null}
-      {resume.error ? <ErrorDisplay error={resume.error} /> : null}
+      {control.error ? (
+        <ErrorDisplay error={control.error} live="alert" />
+      ) : null}
+      {resume.error ? <ErrorDisplay error={resume.error} live="alert" /> : null}
       {control.data && row.controlledRun?.id !== control.data.run ? (
         <output className="flex flex-wrap items-center gap-2 text-sm">
           <EntityRefLink entity="run" id={control.data.run} />

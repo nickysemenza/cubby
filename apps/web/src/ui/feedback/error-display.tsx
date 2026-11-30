@@ -18,6 +18,12 @@ interface ErrorDisplayProps {
   title?: string;
   /** Renders an outline `sm` Retry button wired to this handler. */
   onRetry?: () => void;
+  /**
+   * `alert` for a failure that follows a member action (a save, a run). A
+   * read that fails on mount is a polite `status`, so a page whose sections
+   * fail together does not interrupt with one alert per section.
+   */
+  live?: "status" | "alert";
 }
 
 /**
@@ -31,6 +37,7 @@ export function ErrorDisplay({
   className,
   title,
   onRetry,
+  live = "status",
 }: ErrorDisplayProps) {
   const { code, reason, message } = getAppErrorDetails(error);
 
@@ -42,7 +49,7 @@ export function ErrorDisplay({
   const opId = reason || code;
 
   return (
-    <div role="alert" className={cn("flex items-start gap-2.5", className)}>
+    <div role={live} className={cn("flex items-start gap-2.5", className)}>
       <span
         aria-hidden
         className="mt-1.5 size-2 shrink-0 rounded-full bg-destructive"

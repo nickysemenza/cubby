@@ -28,6 +28,7 @@ import { recipe as recipeOperations } from "~/integrations/tanstack-query/genera
 import { Picker } from "~/ui/combobox/picker";
 import type { PickerOption } from "~/ui/combobox/picker-option";
 import { showErrorToast } from "~/ui/feedback/error-details";
+import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { Disclosure } from "~/ui/layout/disclosure";
 import { Panel } from "~/ui/layout/panel";
 import { Row } from "~/ui/layout/row";
@@ -103,13 +104,7 @@ function FlowAvailability({
 }) {
   if (loading) return <FlowLoading />;
   if (error && !artifact)
-    return (
-      <Alert variant="destructive">
-        <WarningIcon />
-        <AlertTitle>Could not load recipe flow</AlertTitle>
-        <AlertDescription>{getErrorMessage(error)}</AlertDescription>
-      </Alert>
-    );
+    return <ErrorDisplay error={error} title="the recipe flow" />;
   if (artifact) return null;
   return (
     <Alert variant="destructive">
@@ -157,11 +152,12 @@ function FlowStatus({
         </Alert>
       ) : null}
       {error ? (
-        <Alert variant="destructive" className="border-x-0 border-t-0">
-          <WarningIcon />
-          <AlertTitle>Refresh failed</AlertTitle>
-          <AlertDescription>{error}</AlertDescription>
-        </Alert>
+        <ErrorDisplay
+          error={new Error(error)}
+          title="the refreshed recipe flow"
+          live="alert"
+          className="border-b px-3 py-2"
+        />
       ) : null}
     </>
   );
