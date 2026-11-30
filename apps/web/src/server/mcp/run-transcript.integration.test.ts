@@ -21,7 +21,7 @@ describe("member Run transcript through MCP", () => {
   const ctx = withTestDb("mcp");
   afterEach(() => setCfEnv());
 
-  it("pages retained terminal evidence without execution and refuses foreign ownership before dispatch", async () => {
+  it("pages retained terminal evidence without execution, reads a delegated photo Run and refuses foreign ownership before dispatch", async () => {
     const party = await insertWithShortcode(ctx.db, "ledgerParty", {
       name: "Synthetic transcript owner",
       kind: "member",
@@ -56,6 +56,22 @@ describe("member Run transcript through MCP", () => {
       trigger: "manual",
       agentSessionId: "synthetic-other-transcript",
       purpose: "mail_import",
+      status: "completed",
+      endedAt: new Date(),
+    });
+    // A photo Run records belongings for either member, so the actor reads
+    // its transcript though the other member's party owns it.
+    const foreignPhoto = await insertWithShortcode(ctx.db, "run", {
+      ledgerPartyId: foreignParty.id,
+      actorUserId: ctx.actor.userId,
+      actorName: "Synthetic actor",
+      actorEmail: "actor@example.test",
+      actorLedgerPartyShortcode: foreignParty.shortcode,
+      actorLedgerPartyName: foreignParty.name,
+      actorLedgerPartyKind: foreignParty.kind,
+      trigger: "manual",
+      agentSessionId: "synthetic-photo-transcript",
+      purpose: "photo_inventory",
       status: "completed",
       endedAt: new Date(),
     });
@@ -161,7 +177,12 @@ describe("member Run transcript through MCP", () => {
       nextCursor: null,
     });
     expect((await read(foreign.shortcode)).isError).toBe(true);
-    expect(dispatched).toHaveLength(2);
+    const photo = await read(foreignPhoto.shortcode);
+    expect(photo.isError).not.toBe(true);
+    expect(photo.structuredContent).toMatchObject({
+      messages: [{ id: "message-1" }],
+    });
+    expect(dispatched).toHaveLength(3);
     for (const request of dispatched) {
       expect(request.method).toBe("GET");
       expect(new URL(request.url).pathname).toBe("/transcript");
