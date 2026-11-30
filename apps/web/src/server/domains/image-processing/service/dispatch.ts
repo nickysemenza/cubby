@@ -24,16 +24,15 @@ import {
   assertImageLeaseHeld,
   claimImageProcessingJob,
   completeImageProcessingJob,
-  releaseImageProcessingLease,
 } from "~/server/domains/image-processing/repo/image-processing";
 import {
   assignImageProcessingExecutor,
   deferImageProcessingJob,
+  recordImageAttemptStart,
 } from "~/server/domains/image-processing/repo/image-processing-history";
 import { IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION } from "~/server/domains/image-processing/repo/processor-policy";
 import { getVerifiedImageRendition } from "~/server/domains/image/repo/image-identification";
 import { reserveImageAnalysisInput } from "~/server/generic/activity/repo/activity-input";
-import { classifyWorkFailure } from "~/server/kernel/failure";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
 import { withExecutionFence } from "~/server/workflows/runs/execution";
 
@@ -62,9 +61,6 @@ export type CloudImageDispatchOptions = {
  * waits this long to retry, and the attempt fence protects a late publication.
  */
 const CLOUD_IMAGE_LEASE_MS = 16 * 60_000;
-
-/** A failure settlement the gate kept refusing retries its attempt after this. */
-const SETTLEMENT_RELEASE_DELAY_MS = 60_000;
 
 /**
  * An AVIF identification waits this long for a device to prepare its rendition.
@@ -100,6 +96,9 @@ export async function dispatchImageProcessingWakeup(
     ...(options.attemptId && { attemptId: options.attemptId }),
   });
   if (!claimed) return "skipped";
+  // Committed before anything can send: lease expiry trusts a missing
+  // request record only for an attempt that recorded this start.
+  await recordImageAttemptStart(db, claimed.attemptId);
   await options.onClaimed?.(claimed);
   // Stops the next paid request, and any fenced publication, once the row is lost.
   const fence = {
@@ -170,37 +169,22 @@ export async function dispatchImageProcessingWakeup(
         )
       )
         return "deferred";
-      const reason = safeImageProcessingError(error);
-      try {
-        await completeImageProcessingJob(db, {
-          result: {
-            jobId: claimed.id,
-            attemptId: claimed.attemptId,
-            completedAt: new Date().toISOString(),
-            outcome: {
-              kind: claimed.kind,
-              status: "failed",
-              retryable: cloudFailureRetryable(error),
-              reason,
-            },
+      // Settlement waits out a busy gate. One that still cannot commit
+      // leaves the attempt sent: lease expiry decides from its evidence
+      // whether it reached the provider.
+      await completeImageProcessingJob(db, {
+        result: {
+          jobId: claimed.id,
+          attemptId: claimed.attemptId,
+          completedAt: new Date().toISOString(),
+          outcome: {
+            kind: claimed.kind,
+            status: "failed",
+            retryable: cloudFailureRetryable(error),
+            reason: safeImageProcessingError(error),
           },
-        });
-      } catch (settlement) {
-        // A failure that cannot settle through a busy gate is handed back
-        // without spending an attempt; left sent, it would lapse to unknown.
-        if (classifyWorkFailure(settlement).kind !== "transient")
-          throw settlement;
-        if (
-          !(await releaseImageProcessingLease(db, {
-            jobId: claimed.id,
-            attemptId: claimed.attemptId,
-            reason,
-            delayMs: SETTLEMENT_RELEASE_DELAY_MS,
-            event: "dispatch.released",
-          }))
-        )
-          throw settlement;
-      }
+        },
+      });
       // The cause is on the row and it backs off; the next claim retries.
       return "failed";
     }

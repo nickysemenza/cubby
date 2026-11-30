@@ -87,17 +87,21 @@ import {
 } from "./diff";
 import { markDirty, readGatedKeyRevs } from "./dirty";
 import {
+  deferralStates,
+  deferredAsks,
   driftGaps,
-  historicalDeferrals,
+  historicalDeferral,
   proposalOf,
   recordDrifts,
   startCubbyDriftDecisions,
+  type DeferralState,
 } from "./drift";
 import {
   driftRuling,
   fillsEmpty,
   newAttachments,
   protectsHistory,
+  semanticallyEmpty,
   type DriftRuling,
 } from "./drift-ruling";
 import {
@@ -623,6 +627,48 @@ type Plan = {
   gaps: KernelGap[];
 };
 
+/**
+ * What a held run publishes once its baseline-hidden proposal rules clean, or
+ * null to hold it. The ruling read the hidden computation and the run
+ * publishes the visible one, so ownership the visible one adds still holds.
+ * When decisions supply everything the proposal had left, the run publishes
+ * them; asks alone, on changed inputs, file and publish only the scope's
+ * state (ADR 0029 section 11).
+ */
+function releasedClean(
+  held: { computed: Computed; ruling: DriftRuling },
+  computed: Computed,
+  proposed: Difference,
+  applied: Difference,
+): Difference | null {
+  if (held.ruling !== "clean") return null;
+  if (
+    newAttachments(computed).length > 0 ||
+    proposed.rejections.length > 0 ||
+    proposed.merges.length > 0
+  )
+    return null;
+  if (!held.computed.missing.length) return applied;
+  return semanticallyEmpty(proposed) ? emptyDifference() : null;
+}
+
+/** A computation without the asks it does not file yet, or their gaps. */
+const withoutAsks = (
+  computed: Computed,
+  deferred: ReadonlySet<string>,
+): Computed => ({
+  ...computed,
+  missing: computed.missing.filter(
+    (missing) => !deferred.has(missing.inputHash),
+  ),
+  desired: computed.desired && {
+    ...computed.desired,
+    gaps: computed.desired.gaps.filter(
+      (gap) => gap.inputHash === null || !deferred.has(gap.inputHash),
+    ),
+  },
+});
+
 const emptyDifference = (): Difference => ({
   inserts: [],
   updates: [],
@@ -1109,13 +1155,24 @@ async function applyBatch(
       )),
     ];
   }
-  const historical = options.releaseBaseline
-    ? new Set<string>()
-    : await historicalDeferrals(
+  const deferrals = options.releaseBaseline
+    ? new Map<string, DeferralState>()
+    : await deferralStates(
         q,
-        fenced.active.map(({ computed }) => computed),
+        fenced.active.flatMap(({ computed }) =>
+          computed.desired && computed.missing.length ? [computed] : [],
+        ),
       );
-  for (const item of fenced.active) {
+  for (const claimed of fenced.active) {
+    const deferred = claimed.computed.desired
+      ? deferredAsks(
+          claimed.computed,
+          deferrals.get(scopeId(claimed.computed.scope)),
+        )
+      : new Set<string>();
+    const item = deferred.size
+      ? { ...claimed, computed: withoutAsks(claimed.computed, deferred) }
+      : claimed;
     if (isConflict(item.computed.error)) {
       await releaseClaims(q, [item.claim], "conflict");
       outcomes.push(outcome(item.computed.scope, "conflict"));
@@ -1137,7 +1194,10 @@ async function applyBatch(
     const desired = item.computed.desired;
     if (
       desired &&
-      historical.has(scopeId(item.computed.scope)) &&
+      historicalDeferral(
+        item.computed,
+        deferrals.get(scopeId(item.computed.scope)),
+      ) &&
       item.computed.missing.every((missing) => missing.historical) &&
       isEmptyDifference(proposed) &&
       !desired.disagreements.length &&
@@ -1181,18 +1241,18 @@ async function applyBatch(
     const held = heldBaseline
       ? heldDrift(shown, proposed, diff, disagrees)
       : null;
-    // Once decisions supply everything a held proposal had left, nothing
-    // waits on approval: the run publishes them and retires the proposal.
-    if (held?.ruling === "clean") {
+    const released = held && releasedClean(held, item.computed, proposed, diff);
+    if (released) {
       plans.push({
         ...item,
-        diff,
+        diff: released,
         heldBaseline: false,
         clearDrift: true,
         gaps: [...item.computed.desired.gaps],
       });
       continue;
     }
+    if (held?.ruling === "clean") held.ruling = "hold";
     const drift = held;
     if (drift) drifts.push(drift);
     plans.push({

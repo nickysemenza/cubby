@@ -61,6 +61,7 @@ import { imageJobChecks } from "~/server/generic/data-quality/repo/checks/image-
 import { recordFeedback } from "~/server/generic/suggestions/repo/suggestion";
 import { publishExactSuggestion } from "~/server/generic/suggestions/repo/suggestion-publication";
 import { transitionSuggestionState } from "~/server/generic/suggestions/repo/suggestion-state";
+import { HouseholdWriteBusyError } from "~/server/kernel/gate";
 import { drainDerivedRefreshFrontier } from "~/server/testing/background-queue";
 import {
   createProductIdentityFixture,
@@ -69,6 +70,7 @@ import {
 } from "~/server/testing/repo.fixtures";
 
 import { dispatchImageProcessingWakeup } from "../service/dispatch";
+import * as imageProcessingRepo from "./image-processing";
 import {
   claimImageProcessingJob,
   completeImageProcessingJob,
@@ -81,6 +83,11 @@ import {
   repairImageProcessingExecution,
   retryImageProcessingNow,
 } from "./image-processing";
+import {
+  recordImageAttemptStart,
+  recordImageProviderRequest,
+  unsentCloudAttempts,
+} from "./image-processing-history";
 import { loadImageProcessingIssues } from "./image-processing-issues";
 import { persistImageProcessingSubmission } from "./image-processing-submission";
 
@@ -169,6 +176,62 @@ describe("durable image representations", () => {
       attemptId: null,
     });
     expect((await execution(row.jobId)).state).toBe("completed");
+  });
+
+  it("leaves a cloud failure that cannot settle sent rather than handing it back unspent", async () => {
+    const row = await source();
+    const jobId = await createImageProcessingJob(ctx.db, {
+      imageId: parseEntityId("image", row.id),
+      kind: "describe_image",
+      sourceContentHash: hash,
+      processorRevision: IMAGE_DESCRIPTION_PROCESSOR_REVISION,
+    });
+    if (!jobId) throw new Error("Missing cloud job");
+    const settlement = vi
+      .spyOn(imageProcessingRepo, "completeImageProcessingJob")
+      .mockRejectedValue(new HouseholdWriteBusyError());
+    try {
+      await expect(
+        dispatchImageProcessingWakeup(ctx.db, jobId, {
+          describe: async () => {
+            throw new Error("Synthetic provider error after the call returned");
+          },
+        }),
+      ).rejects.toBeInstanceOf(HouseholdWriteBusyError);
+    } finally {
+      settlement.mockRestore();
+    }
+    // The provider may have billed it: lease expiry decides from evidence.
+    const asks = await getDb(ctx.db).execute<{ state: string }>(
+      sql`SELECT state FROM "Ask" WHERE feature = 'image.cloud'`,
+    );
+    expect(asks.rows).toEqual([{ state: "sent" }]);
+  });
+
+  it("proves a lapsed cloud attempt unsent only from its own start record", async () => {
+    const row = await source();
+    const jobId = await createImageProcessingJob(ctx.db, {
+      imageId: parseEntityId("image", row.id),
+      kind: "describe_image",
+      sourceContentHash: hash,
+      processorRevision: IMAGE_DESCRIPTION_PROCESSOR_REVISION,
+    });
+    if (!jobId) throw new Error("Missing cloud job");
+    const claimed = await claimImageProcessingJob(ctx.db, {
+      jobId,
+      kinds: ["describe_image"],
+      leaseMs: 60_000,
+    });
+    if (!claimed) throw new Error("Expected cloud claim");
+    const claims = [{ id: claimed.id, token: claimed.attemptId }];
+    // An attempt from before the start record existed may have sent.
+    expect(await unsentCloudAttempts(ctx.db, claims)).toEqual(new Set());
+    await recordImageAttemptStart(ctx.db, claimed.attemptId);
+    expect(await unsentCloudAttempts(ctx.db, claims)).toEqual(
+      new Set([claimed.id]),
+    );
+    await recordImageProviderRequest(ctx.db, claimed.attemptId);
+    expect(await unsentCloudAttempts(ctx.db, claims)).toEqual(new Set());
   });
 
   // Regression: a GIF's device command failed validation on every pull

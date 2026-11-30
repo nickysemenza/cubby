@@ -156,8 +156,10 @@ export async function fenceClaim(
   target: ClaimTarget,
   token: string,
 ): Promise<void> {
+  // Wall-clock time, not the transaction's start: a publication that waited
+  // for the write gate past its deadline must not pass.
   const result = await q.execute<{ live: boolean }>(sql`
-    SELECT ("claimToken" = ${token}::uuid AND "claimDeadline" > now()
+    SELECT ("claimToken" = ${token}::uuid AND "claimDeadline" > clock_timestamp()
       ${cancellable(target) ? sql`AND "cancelledAt" IS NULL` : sql``}) AS live
     FROM ${tableOf(target)} WHERE ${identity(target)} FOR UPDATE`);
   if (!result.rows[0]?.live) throw new ClaimLapsedError();
