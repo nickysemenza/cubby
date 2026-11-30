@@ -20,6 +20,7 @@ import {
   sourceOrderObservation,
 } from "~/server/db/schema";
 import { financialEvidenceAmountMinor } from "~/server/domains/financial-transaction/repo/financial-evidence";
+import { sameLineTitle } from "~/server/domains/purchase-import/policy/import-lines";
 import { assertClassificationPolicies } from "~/server/domains/spending-category/repo/classification-field-policy";
 
 import { reconciliationFingerprint } from "./reconciliation-observations";
@@ -281,7 +282,7 @@ export async function planReconciliationBindings(
         originalCandidate?.currency &&
         originalCandidate.currency !== "USD" &&
         candidate.currency === "USD" &&
-        original.title === replacement.title &&
+        sameLineTitle(original.title, replacement.title) &&
         original.lineKind === replacement.lineKind &&
         (original.quantity === undefined ||
           replacement.quantity === undefined ||

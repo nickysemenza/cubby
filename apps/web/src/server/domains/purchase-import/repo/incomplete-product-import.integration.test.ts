@@ -19,6 +19,9 @@ import {
   expense,
   financialTransaction,
   financialTransactionAllocation,
+  importSourceClaim,
+  importSourceOrder,
+  importSourceProduct,
   inventoryEntry,
   product,
   purchase,
@@ -633,6 +636,53 @@ describe("incomplete itemized purchase identity", () => {
       });
       expect((await coverage())?.products).not.toBe("present");
       expect((await coverage())?.products).not.toBe("not_expected");
+      // The projection can recover an Expense through decisions even when a
+      // stored legacy receipt link has been detached.
+      const db = getDb(ctx.db);
+      const [capture] = await db
+        .select()
+        .from(sourceOrderObservation)
+        .where(eq(sourceOrderObservation.id, accepted.id));
+      if (!capture?.ledgerPartyId || !capture.runId)
+        throw new Error("Synthetic retained receipt owner missing");
+      const [claim] = await db
+        .insert(importSourceClaim)
+        .values({
+          ledgerPartyId: capture.ledgerPartyId,
+          kind: capture.sourceKind,
+          externalKey: capture.sourceExternalKey,
+          checksum: capture.checksum,
+          firstRunId: capture.runId,
+          lastRunId: capture.runId,
+        })
+        .returning();
+      if (!claim) throw new Error("Synthetic retained receipt claim missing");
+      await db
+        .update(sourceOrderObservation)
+        .set({ sourceClaimId: claim.id, purchaseId })
+        .where(eq(sourceOrderObservation.id, capture.id));
+      const [association] = await db
+        .insert(importSourceOrder)
+        .values({
+          sourceClaimId: claim.id,
+          orderKey: capture.orderKey,
+          purchaseId,
+          checksum: capture.checksum,
+          outputFingerprint: "2".repeat(64),
+          acceptedObservationId: capture.id,
+          originalOrder: {
+            checksum: capture.checksum,
+            extraction: capture.extraction,
+          },
+        })
+        .returning();
+      if (!association) throw new Error("Synthetic retained receipt missing");
+      await db.insert(importSourceProduct).values({
+        sourceOrderId: association.id,
+        lineIndex: 0,
+        expenseId: reviewedItem.id,
+        productId: item.entityId,
+      });
       const usd = structuredClone(input);
       usd.source = {
         kind: "vendor_export",
@@ -644,7 +694,11 @@ describe("incomplete itemized purchase identity", () => {
       };
       usd.extraction.candidate!.currency = "USD";
       usd.extraction.candidate!.printedGrandTotal = 61;
-      usd.extraction.candidate!.lines[0]!.amount = 28;
+      const usdFirstLine = usd.extraction.candidate!.lines[0]!;
+      usdFirstLine.title = usdFirstLine.title
+        .toUpperCase()
+        .replace(/ /gu, "  ");
+      usdFirstLine.amount = 28;
       delete usd.extraction.candidate!.lines[0]!.quantity;
       usd.extraction.candidate!.lines[1]!.amount = 28;
       usd.extraction.candidate!.lines[2]!.quantity = 3;
@@ -716,6 +770,16 @@ describe("incomplete itemized purchase identity", () => {
         },
         ctx.actor,
       );
+      const [retainedLink] = await db
+        .select({ expenseId: importSourceProduct.expenseId })
+        .from(importSourceProduct)
+        .where(
+          and(
+            eq(importSourceProduct.sourceOrderId, association.id),
+            eq(importSourceProduct.lineIndex, 0),
+          ),
+        );
+      expect(retainedLink?.expenseId).toBe(reviewedItem.id);
       const originalReferences = await getDb(ctx.db)
         .select({
           expenseId: sql<string>`accepted."expenseId"`,
