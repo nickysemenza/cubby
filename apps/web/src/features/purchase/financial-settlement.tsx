@@ -1,9 +1,7 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
-import { fieldEnumOptions } from "~/entity/display/enum-field-display";
 import type { ListRowOf } from "~/entity/display/list-renderer-types";
 import {
   captureRequest,
@@ -15,12 +13,12 @@ import {
 } from "~/entity/editing/entity-edit-dialog";
 import { formatFieldProvenance } from "~/entity/fields/field-provenance";
 import { useEntityMetadata } from "~/entity/metadata";
+import { FieldEnumValue } from "~/features/fields/field-enum-value";
 import { formatCurrency } from "~/lib/number-format";
 import { TableCellWorkbench } from "~/ui/data-table/table-cell-workbench";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
 import { Description } from "~/ui/text/description";
-import { EnumPill } from "~/ui/text/enum-pill";
 
 import { LinkedTransactions } from "../finance/linked-transactions";
 import { MatchStatementButton } from "./match-statement";
@@ -31,24 +29,16 @@ export function FinancialSettlementStatus({
 }: {
   purchase: FinancialPurchase;
 }) {
-  const queryClient = useQueryClient();
-  useEntityMetadata("purchase");
   const settlement = fieldValueOf(purchase.fields.financialReconciliation);
   if (!settlement) return null;
-  const option = fieldEnumOptions(
-    queryClient,
-    "purchase",
-    "financialReconciliation",
-  ).find((candidate) => candidate.value === settlement.status);
   return (
-    <EnumPill
-      stage={option?.stage}
-      optionRole={option?.role}
-      glyph={option?.glyph}
-      color={option?.color ?? "var(--slate)"}
+    <FieldEnumValue
+      entity="purchase"
+      field="financialReconciliation"
+      value={settlement.status}
     >
-      {option?.label ?? settlement.status} · {settlement.transactionCount}
-    </EnumPill>
+      {(label) => `${label} · ${settlement.transactionCount}`}
+    </FieldEnumValue>
   );
 }
 function FinancialSettlement({

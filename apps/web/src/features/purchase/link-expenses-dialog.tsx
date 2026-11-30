@@ -21,6 +21,7 @@ import {
   useEntityDisplayImages,
 } from "~/entity/entity-media/entity-display-images";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
+import { TradeIcon } from "~/entity/presentation/trade-options";
 import {
   createCurrencyColumn,
   createImageColumn,
@@ -30,7 +31,7 @@ import {
   ListWorkbench,
   useBoundedListWorkbench,
 } from "~/entity/table/list-workbench";
-import { TradeBadge } from "~/features/project/trade-badge";
+import { FieldEnumValue } from "~/features/fields/field-enum-value";
 import { purchase as purchaseOperations } from "~/integrations/tanstack-query/generated/domains/purchase.gen";
 import { purchaseLabel } from "~/lib/purchase-label";
 import { Picker } from "~/ui/combobox/picker";
@@ -249,7 +250,16 @@ export function LinkExpensesDialog({
               const trade = info.getValue();
               return (
                 <FieldRecordValue record={info.row.original} field="trade">
-                  {trade ? <TradeBadge trade={trade} /> : <NoneValue />}
+                  {trade ? (
+                    <FieldEnumValue
+                      entity="task"
+                      field="trade"
+                      value={trade}
+                      icon={<TradeIcon trade={trade} />}
+                    />
+                  ) : (
+                    <NoneValue />
+                  )}
                 </FieldRecordValue>
               );
             },

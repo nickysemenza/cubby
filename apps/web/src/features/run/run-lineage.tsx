@@ -1,15 +1,13 @@
 import { type RunOut } from "@cubby/schemas/entities/run";
 import { ArrowSquareOutIcon } from "@phosphor-icons/react/dist/csr/ArrowSquareOut";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 
 import type { RunDetail } from "~/contracts/run.contract";
-import { fieldEnumOptions } from "~/entity/display/enum-field-display";
-import { useEntityMetadata } from "~/entity/metadata";
 import { runHref } from "~/entity/routing/purchase-import-links";
+import { FieldEnumValue } from "~/features/fields/field-enum-value";
 import { run as runOperations } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { Row } from "~/ui/layout/row";
-import { EnumPill } from "~/ui/text/enum-pill";
 
 import { runHasAgent, useAgentReviewSync } from "./agent-observation";
 import { useRunPolling } from "./run-polling";
@@ -42,15 +40,6 @@ export function RunLink({
   publicId: string;
   status?: RunDetail["status"];
 }) {
-  const queryClient = useQueryClient();
-  useEntityMetadata("run");
-  const statusOptions = useMemo(
-    () => fieldEnumOptions(queryClient, "run", "status"),
-    [queryClient],
-  );
-  const option = status
-    ? statusOptions.find((entry) => entry.value === status)
-    : undefined;
   return (
     <Row wrap gap="sm" align="center" justify="between" className="text-sm">
       <span className="text-muted-foreground">{label}</span>
@@ -64,7 +53,7 @@ export function RunLink({
           <ArrowSquareOutIcon className="size-3" />
         </a>
         {status ? (
-          <EnumPill {...option}>{option?.label ?? status}</EnumPill>
+          <FieldEnumValue entity="run" field="status" value={status} />
         ) : null}
       </Row>
     </Row>
