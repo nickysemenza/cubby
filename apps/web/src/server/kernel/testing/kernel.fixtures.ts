@@ -421,7 +421,11 @@ export function fixtureModule(hooks: FixtureHooks = {}) {
         return c.done();
       }
       const disagreement = hooks.disagreement?.();
-      if (disagreement) c.disagree(disagreement);
+      if (disagreement)
+        c.disagree(
+          disagreement,
+          hooks.disagreementWait ? { asked: true } : undefined,
+        );
       if (disagreement && hooks.disagreementWait)
         c.gap.evidence("the line correspondence", "agent");
       const attached = hooks.attach?.();

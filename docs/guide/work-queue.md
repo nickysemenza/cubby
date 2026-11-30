@@ -226,11 +226,13 @@ Each open Run finding is one item named by its routing kind (reason key
 `finding:<kind>`). Member kinds are a possible duplicate Product, a total that
 does not match its lines, duplicate lines, another currency, a return or refund
 kind, a kit booked twice, delivered or ready to receive, a refund not booked, a
-return window, a vendor sign-in, a source order that differs from the ledger,
-an unrelated Email with an accepted Purchase, and an agent's member question;
-every other kind is agent work. A Run's unresolved-targets finding is no item:
-each Email it names is its own `email:import-gap` item. A finding closes when
-it is fixed or dismissed. Run needs attention follows the Run's
+return window, a vendor sign-in, an unrelated Email with an accepted
+Purchase, and an agent's member question. A source-order finding follows the
+Purchase event. It appears in Needs you while that event asks a member.
+Research and automatic checks continue through their owning work. Other finding
+kinds are agent work. Each Email in a Run's unresolved-targets finding has its own
+`email:import-gap` item. A finding closes when it is fixed or dismissed.
+Run needs attention follows the Run's
 stop: photo-inventory group proposals go to the member, a paused Run is
 Waiting, a failed or dispatch-failed Run is Automatic (Background work lists
 and retries it), and any other stop goes to an agent. Suggestions (statement

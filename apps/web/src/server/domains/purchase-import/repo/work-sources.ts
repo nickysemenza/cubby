@@ -27,6 +27,7 @@ import {
   selectWorkCandidates,
   type WorkSource,
 } from "~/server/generic/work-queue/repo/work-source";
+import { MEMBER_WORK_GAP_PATH } from "~/server/kernel/api";
 
 const finding = alias(runFinding, "finding");
 const identity = alias(entityIdentity, "identity");
@@ -64,22 +65,18 @@ const routingKind = sql`CASE
     WHEN finding.kind = ANY(${textArrayParam(routingKinds)}) THEN finding.kind
     ELSE ${"other" satisfies RunFindingRoutingKind} END`;
 /**
- * A source-order review the Purchase's own reconciliation has settled: its
- * purchaseEvent scope holds no Drift proposal and asks no member. The
- * finding then duplicates nothing and is no item, whether Cubby approved the
- * change, the Drift rules reclassified it or a member answered the hold. A
- * finding with no proposed fix must read false here, never NULL: NULL would
- * drop it from the member's work.
+ * A source-order finding belongs in Needs you while the owning Purchase
+ * event asks a member. Research and automatic checks keep their own work.
+ * A finding with no proposed fix must read false so other kinds still route.
  */
-const settledSourceConflict = sql`(coalesce(finding."proposedFix"->>'kind' = ${sourceConflictFix}, false)
+const sourceConflictWithoutMemberDecision = sql`(coalesce(finding."proposedFix"->>'kind' = ${sourceConflictFix}, false)
   AND NOT EXISTS (
     SELECT 1 FROM "RecordKey" owner
     JOIN "ScopeState" state ON state."scopeKind" = owner."scopeKind" AND state."scopeKey" = owner."scopeKey"
     WHERE owner.entity = ${entitySchema.enum.purchase} AND owner."entityId" = finding."entityId"
       AND owner."scopeKind" = ${"purchaseEvent"} AND owner."mergedAt" IS NULL AND owner."rejectedAt" IS NULL
-      AND (state.gaps @> '[{"actor":"you"}]'::jsonb
-        OR EXISTS (SELECT 1 FROM "Drift" proposal
-          WHERE proposal."scopeKind" = owner."scopeKind" AND proposal."scopeKey" = owner."scopeKey"))))`;
+      AND state.gaps @> '[{"actor":"you"}]'::jsonb
+      AND jsonb_path_exists(state.gaps, ${MEMBER_WORK_GAP_PATH}::jsonpath)))`;
 const memberKinds = routingKinds.filter(
   (kind) => decisionExecutor(RUN_FINDING_ROUTING[kind].decision) === "human",
 );
@@ -134,7 +131,7 @@ const source: WorkSource = {
         and(
           activeFindingSql("finding"),
           sql`NOT ${obsoleteExecutionFindingSql("finding")}`,
-          sql`NOT ${settledSourceConflict}`,
+          sql`NOT ${sourceConflictWithoutMemberDecision}`,
           sql`NOT (finding."entityKind" = ${entitySchema.enum.run} AND finding.kind = ${"unresolved_targets" satisfies RunFindingRoutingKind})`,
           scope.record
             ? sql`identity.kind = ${scope.record.entity} AND identity.shortcode = ${scope.record.id}`

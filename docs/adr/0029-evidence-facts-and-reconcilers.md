@@ -930,10 +930,10 @@ approval or a later run replaces its gaps. Storing or refreshing a proposal
 replaces only the proposal's own gap (the approval, or Cubby's check), first in
 the list and naming the stored hash, also on a scope that went dirty, and keeps
 the gaps the same computation produced and the scope's other gaps: member Ask
-gaps, retries and Evidence waits. A disagreement's own gap is the member
-approval beside the reconciler's gaps, from a held apply or a refresh alike; a
-reader that routes the disagreement itself (such as source-order review) skips
-that gap. Cubby's downgrade of its check to a member approval runs under the
+gaps, retries and Evidence waits. A disagreement keeps the gaps that can
+resolve it. Without a declared gap it presents the disagreement itself for a
+member decision. Source-order findings follow the owning Purchase event's
+member decision. Cubby's downgrade of its check to a member approval runs under the
 household write gate, ordered with any refresh. Each ask costs the
 median of the most recent priced Answers for its feature and requested tier,
 else its ask kind's declared estimate; a source ask is free. The estimate is
