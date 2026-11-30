@@ -45,8 +45,11 @@ researches it later through the Research queue.
      "amountMinor","currency","on","vendorId","accountId"}` (the bank charge),
      `{"kind":"purchase","purchaseId"}` (the Purchase it would itemize or
      settle), `{"kind":"receipt","vendorId","on","totalMinor"}`, `{"kind":"order",
-     "orderId","vendorId"}` or `{"kind":"email","emailId"}`. Omitted, Cubby
-     names the one order the Email prints; a wait that names nothing refuses.
+     "orderId","vendorId"}` or `{"kind":"email","emailId"}`. Every wait names
+     what it waits for. Omitted, Cubby names the one order the Email prints;
+     a wait that names nothing refuses. Evidence that already exists when the
+     wait is written satisfies it too: an order wait whose Purchase exists
+     reopens in the next routine window, and Cubby links the notice itself.
    - `identity_ambiguity` (who bought it, or whether it is a likely duplicate)
      and `member_decision` (a settlement conflict) are the only **Member
      holds**: decisions only a member can make. After commit refuses
@@ -54,7 +57,9 @@ researches it later through the Research queue.
      "purchaser"`: Needs you asks which member bought it once per sender, and
      the answer, recorded for each current Email and never kept as a
      precedent, re-admits the Email and proves its purchaser.
-   - `source_held` and `transient_failure` wait automatically;
+   - `source_held` (a pre-payment notice waiting on its receipt) and
+     `transient_failure` wait automatically; `source_held` names its
+     `waitingOn` the same way, since a wait that names nothing never reopens;
      `invalid_extraction`, `attempt_limit` and `unknown` are agent work.
      `disposition` is always an object, never a bare word:
      `{"kind":"unresolved","category":"missing_evidence","reason":"what is missing","waitingOn":{"kind":"order","orderId":"…","vendorId":"VEN-…"}}`, and likewise `kind: "unrelated"`.
@@ -178,11 +183,13 @@ researches it later through the Research queue.
      admissible, import it first, then link the notice; a full batch still
      admits it, so never resolve the notice unresolved just to wait for it.
      When the confirmation is not available, record the package with a null
-     Purchase and resolve the notice `unresolved` with category `source_held`,
-     waiting on its order number at the sender's Vendor; the confirmation's
-     import readmits it. When another Run holds it, `prepare` refuses with
-     `MAIL_SOURCE_HELD_BY_RUN`: link the notice and claim the next Email;
-     neither retrying nor escalating changes that refusal.
+     Purchase and resolve the notice as an Evidence wait: `unresolved`,
+     category `missing_evidence`, `waitingOn`
+     `{"kind":"order","orderId":"…","vendorId":"VEN-…"}` (the sender's
+     Vendor). The order's Purchase reopens it. When another live Run holds the
+     confirmation, `prepare` refuses with `MAIL_SOURCE_HELD_BY_RUN`: link the
+     notice and claim the next Email; neither retrying nor escalating changes
+     that refusal.
    - **A payment, refund, transfer, card repayment or reimbursement Email
      without an order** (a payment app or bank notice): find its bank
      transaction (`entity_read` `financialTransaction` by amount and date).
@@ -214,9 +221,10 @@ researches it later through the Research queue.
    admits it to this Run only when its decisions establish the same purchase
    and the recipient's own transaction, within the Run's limits; otherwise
    the call refuses with a CONFLICT naming the missing link.
-   A `mail_search` row's `heldBy` names the Run already processing that Email;
-   another live Run's Email cannot join yours, so say "held by RUN-…" in the
-   unresolved reason, never "not admitted". `retryableMessageIds` lost a
+   A `mail_search` or `mail_read` `heldBy` names the live Run processing
+   that Email; a Run that ended (completed, failed or needs review) holds
+   nothing, and `heldBy` is null. Another live Run's Email cannot join yours,
+   so say "held by RUN-…" in the unresolved reason, never "not admitted". `retryableMessageIds` lost a
    contention race: search again before treating them as missing.
 5. Extraction has a durable budget per checksum-bound original: two primary
    submissions (initial plus repair) and one stronger-model submission.
@@ -265,7 +273,9 @@ supplies `_runExecution.runId` and generation; supply the stable operation id
 and any item operation ids the action requires. `mail_resolve` takes one too:
 send one stable `operationId` per intended outcome (the host derives one from
 the exact request when you omit it); a retry replays and a changed request
-under the same id refuses. Keep the claimed Email identity
+under the same id refuses. A member session names the Run its batch already
+has as `_runExecution.run` (the `runId` its first resolve or preparation
+returned), so one batch keeps one Run. Keep the claimed Email identity
 and checksum explicit, including on retries after another Email is claimed.
 The host records progress when claiming work; use `mail_resolve` for an Email's
 unresolved gap and the stop tool only for a Run-wide provider failure.

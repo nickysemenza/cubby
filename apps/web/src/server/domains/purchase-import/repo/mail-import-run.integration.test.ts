@@ -486,6 +486,79 @@ describe("mail research admission", () => {
     expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
     expect(await owner()).toBe(successor);
   });
+  // A wait written while its order's Purchase already existed is satisfied
+  // too: that Purchase re-admits it once, never again for a restated wait.
+  it("reopens an order wait once when its Purchase existed before the wait", async () => {
+    const { party, mail } = await source({
+      subject: "Order SYN-WAIT-9 delivered",
+      bodyText: "Your order SYN-WAIT-9 was delivered.",
+    });
+    const seller = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic existing-order shop",
+    });
+    const [sellerRow] = await getDb(ctx.db)
+      .select({ id: vendor.id })
+      .from(vendor)
+      .where(eq(vendor.shortcode, seller.output.id));
+    if (!sellerRow) throw new Error("Synthetic Vendor missing");
+    await createPurchaseEventRecord(ctx.db, "purchase", {
+      vendorId: sellerRow.id,
+      orderId: "SYN-WAIT-9",
+    });
+    await getDb(ctx.db).insert(account).values({
+      id: crypto.randomUUID(),
+      accountId: mail.mailboxId,
+      providerId: "google",
+      userId: ctx.actor.userId,
+      updatedAt: new Date(),
+    });
+    await setMailImport(ctx.db, { mailboxId: mail.mailboxId, enabled: true });
+    const [holder] = await admitMailImport(ctx.db, {
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      mailboxId: mail.mailboxId,
+      messageIds: [mail.id],
+      automatic: true,
+    });
+    if (!holder) throw new Error("Synthetic holder missing");
+    const wait = async (runId: typeof holder.row.id) => {
+      await settleMail(ctx.db, {
+        mail,
+        importRunId: runId,
+        status: "unsettled",
+        detail: "No Purchase for SYN-WAIT-9 yet.",
+        judgment: {
+          kind: "unresolved",
+          reason: "No Purchase for SYN-WAIT-9 yet.",
+          category: "missing_evidence",
+          waitingOn: {
+            kind: "order",
+            orderId: "SYN-WAIT-9",
+            vendorId: sellerRow.id,
+          },
+        },
+      });
+      await getDb(ctx.db)
+        .update(run)
+        .set({ status: "completed", endedAt: new Date() })
+        .where(eq(run.id, runId));
+    };
+    await wait(holder.row.id);
+    const owner = async () =>
+      (
+        await getDb(ctx.db)
+          .select({ runId: emailTable.runId })
+          .from(emailTable)
+          .where(eq(emailTable.orderMailId, mail.id))
+      )[0]?.runId;
+    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+    const successor = await owner();
+    if (!successor || successor === holder.row.id)
+      throw new Error("The existing Purchase must re-admit the wait");
+    await wait(successor);
+    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+    expect(await owner()).toBe(successor);
+  });
   // An Evidence wait is no member or agent item; the bank charge it names
   // re-admits it once, and the same charge never re-admits it again.
   it("reopens a payment Evidence wait once when its bank charge is accepted, outside Needs you", async () => {

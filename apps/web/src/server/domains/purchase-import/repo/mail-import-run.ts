@@ -278,8 +278,16 @@ type MailImportAdmission = {
   };
   /** A retained original changed after an automatic unresolved outcome. */
   sourceRecheck?: true;
-  /** The source an unresolved outcome waits on settled after that outcome. */
-  waitRecheck?: { outcomeId: string; settledAt: Date; evidence: string };
+  /**
+   * The source an unresolved outcome waits on has settled. `outcomeId` is
+   * null when that evidence already existed when the wait was written: it
+   * re-admits the Email once per evidence, whichever wait restates it.
+   */
+  waitRecheck?: {
+    outcomeId: string | null;
+    settledAt: Date;
+    evidence: string;
+  };
   /** An agent-routed gap was recorded under an older importer revision. */
   capabilityRecheck?: true;
 };
@@ -1405,10 +1413,33 @@ const noLiveMailImportHolder = sql`NOT EXISTS (SELECT 1 FROM "Run" holder
 
 /**
  * `sha256Hex(JSON.stringify(["waiting-on", outcomeId, evidence]))`,
- * admission's waitRecheck revision: each piece of evidence at each revision
- * re-admits a wait once.
+ * admission's waitRecheck revision for a wait outcome (null for evidence
+ * older than the wait).
  */
-const waitRecheckRevisionSql = sql`encode(sha256(convert_to('["waiting-on",' || to_json(newest.result #>> '{mailOutcome,id}')::text || ',' || to_json(settled.evidence)::text || ']', 'UTF8')), 'hex')`;
+const waitRevisionSql = (outcomeId: SQL) =>
+  sql`encode(sha256(convert_to('["waiting-on",' || coalesce(to_json(${outcomeId})::text, 'null') || ',' || to_json(settled.evidence)::text || ']', 'UTF8')), 'hex')`;
+const waitEvidenceNewer = sql`settled.at > newest."completedAt"`;
+/** No earlier wait outcome of this Email was already rechecked with this evidence. */
+const evidenceNotRecheckedSql = sql`NOT EXISTS (SELECT 1 FROM "RunOperation" earlier
+  WHERE earlier.kind = ${"target_outcome"} AND (earlier.result->'mailOutcome') IS NOT NULL
+    AND earlier.result #>> '{target,entityId}' = ${emailTable.id}::text
+    AND earlier.result #>> '{mailOutcome,checksum}' = ${emailTable.checksum}
+    AND NOT ${unattemptedSenderMapping(waitRevisionSql(sql`earlier.result #>> '{mailOutcome,id}'`))})`;
+/**
+ * Evidence that settles what a wait names reopens it, whether it arrived
+ * after the wait or already existed when the wait was written (a Purchase
+ * holding the awaited order, a posted charge, a receipt or an Email
+ * outcome). Older evidence reopens the Email once: never after it already
+ * re-admitted an earlier wait. A Purchase wait still needs a newer accepted
+ * source or allocation: it names a Purchase that already existed.
+ */
+const waitSatisfiedSql = sql`(${waitEvidenceNewer} OR (newest.result #>> '{mailOutcome,judgment,waitingOn,kind}' <> ${"purchase"} AND ${evidenceNotRecheckedSql}))`;
+/** The wait outcome a recheck is keyed by; null for evidence older than the wait. */
+const waitRecheckOutcomeSql = sql`CASE WHEN ${waitEvidenceNewer} THEN newest.result #>> '{mailOutcome,id}' END`;
+/** The instant the evidence counts from: never before the wait it satisfies. */
+const waitEvidenceAtSql = sql`greatest(settled.at, newest."completedAt" + interval '1 millisecond')`;
+/** Each piece of evidence at each revision re-admits a wait once. */
+const waitRecheckRevisionSql = waitRevisionSql(waitRecheckOutcomeSql);
 
 const waitingOn = (field: string) =>
   sql.raw(`newest.result #>> '{mailOutcome,judgment,waitingOn,${field}}'`);
@@ -1767,10 +1798,12 @@ export async function importPendingEmails(
             .select({
               id: orderMail.id,
               rawChecksum: orderMail.rawChecksum,
-              outcomeId: sql<string>`newest.result #>> '{mailOutcome,id}'`.as(
+              outcomeId: sql<string | null>`${waitRecheckOutcomeSql}`.as(
                 "outcomeId",
               ),
-              settledAt: sql<string>`settled.at::text`.as("settledAt"),
+              settledAt: sql<string>`(${waitEvidenceAtSql})::text`.as(
+                "settledAt",
+              ),
               evidence: sql<string>`settled.evidence`.as("evidence"),
             })
             .from(emailTable)
@@ -1805,10 +1838,10 @@ export async function importPendingEmails(
                 noLiveMailImportHolder,
                 notDeleted(emailTable),
                 retainedEmailImportContentCondition(),
-                sql`settled.at > newest."completedAt"`,
+                waitSatisfiedSql,
                 // Admission's own eligibility: without it, a row admission refuses
                 // is re-admitted on every discovery pass.
-                untouchedAutomaticUnresolved(false, sql`settled.at`),
+                untouchedAutomaticUnresolved(false, waitEvidenceAtSql),
                 unattemptedSenderMapping(waitRecheckRevisionSql),
               ),
             )

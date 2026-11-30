@@ -386,12 +386,13 @@ Mail import is Pi's version of this flow; [mail-import.md](references/mail-impor
 adds the Email dispositions (`purchase_import.mail_resolve`: a lifecycle `linked` event,
 `unresolved` with its gap, or `unrelated`). A member's session resolves an
 Email the same way, with one stable `_runExecution.operationId` per intended
-outcome (naming the `run` its preparation returned, when it has one) and
+outcome (naming as `run` the Run its batch already has: the `runId` its
+first resolve or preparation returned) and
 `expected`: the Email's `state` from `purchase_import_read.mail_read`,
 including its outcome `revision`. A changed state, even a wait that now names
 other evidence, refuses `MAIL_EVIDENCE_STALE`, an Email a live Mail import Run
-holds refuses `MAIL_SOURCE_HELD_BY_RUN`, and an imported or linked Email never
-goes back to unresolved or unrelated. A retry with the same id and request
+holds refuses `MAIL_SOURCE_HELD_BY_RUN` (an ended Run holds nothing), and an
+imported or linked Email never goes back to unresolved or unrelated. A retry with the same id and request
 replays; after a timeout read the receipt back with
 `purchase_import_read.operation_status` and that operation id.
 
