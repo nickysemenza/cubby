@@ -8,6 +8,7 @@
  */
 import type { ActorContext } from "@cubby/schemas/context";
 import type { Entity } from "@cubby/schemas/entity";
+import { inheritanceSource } from "@cubby/schemas/entity-definitions/definition";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import {
   type GeneratedDerivedPredicateKey,
@@ -33,6 +34,7 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import {
   effectiveFieldSql,
   inheritedFieldOfColumn,
+  inheritedOwnAssignmentSql,
 } from "~/server/db/computed/effective-field";
 import { minorToDollarsSql } from "~/server/db/computed/money";
 import {
@@ -775,6 +777,31 @@ export const declaredRollups = (
         ? [[key, rollupSql(entity, field.rollup, table)]]
         : [],
     ),
+  );
+
+/**
+ * Every compiled Inherited / Set here value of `entity`: `set` when the row's
+ * own value decides its inherited field, as effective reads decide it.
+ */
+export const declaredInheritanceSources = (
+  entity: Entity,
+  table: PgTable,
+): Readonly<Record<string, SQL>> =>
+  Object.fromEntries(
+    Object.entries(derivedFieldsOf(entity)).flatMap(([key, field]) => {
+      if (field.shape !== "value" || !field.inheritance) return [];
+      const { explicit } = inheritedOwnAssignmentSql(
+        entity,
+        field.inheritance.field,
+        getTableName(table),
+      );
+      return [
+        [
+          key,
+          sql`(CASE WHEN ${explicit} THEN ${inheritanceSource.enum.set}::text ELSE ${inheritanceSource.enum.inherited}::text END)`,
+        ],
+      ];
+    }),
   );
 
 /** The scalar a to-one `via` path reads: the terminal field or record title. */

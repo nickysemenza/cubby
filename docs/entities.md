@@ -440,6 +440,13 @@ row's effective value. An unconditional hierarchy-only chain filters in the top-
 (`effectiveFieldInSql`), resolved once per query. Repositories format provenance labels and nothing
 else: never hand-write an ancestor walk or fallback for a declared field.
 
+Every `resolution.inherit` field also compiles an Inherited / Set here filter, keyed
+`inheritanceSourceKey(field)` (`assigneeId` → `assigneeSource`), over the same own-decision
+predicate effective reads use: `set` when the row's own value decides, including an explicit None.
+Web, HTTP, MCP and Apple's generic filter sheet read it from the manifest; no entity declares a
+per-field mode filter for it. A mode with more states than inherit/explicit (Product Category
+spending mode's `blocked`) keeps its own enum filter.
+
 Same-record `not_allowed` classification policies gate effective values and suppress table and
 detail editing and suggestions on web and Apple. Render a quiet dash with an accessible
 explanation; never label an inapplicable field as unassessed. Server-resolved allocated values stay

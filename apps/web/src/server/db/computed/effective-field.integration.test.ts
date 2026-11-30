@@ -284,6 +284,10 @@ describe("inherited values", () => {
       [{ location: ["Inherit garage"] }, codes(w.p1, w.p2, w.p6)],
       [{ location: ["Inherit shed"] }, codes(w.p7)],
       [{ locationsExclude: ["Inherit garage"] }, codes(w.p3, w.p4, w.p5, w.p7)],
+      // An explicit None is set here, like a value.
+      [{ assigneeSource: ["set"] }, codes(w.p1, w.p3, w.p7)],
+      [{ assigneeSource: ["inherited"] }, codes(w.p2, w.p4, w.p5, w.p6)],
+      [{ locationsSource: ["set"] }, codes(w.p1, w.p3, w.p7)],
     ];
     for (const [filters, expected] of cases)
       expect({ filters, ids: await listed(filters) }).toEqual({
