@@ -4,7 +4,8 @@ import { recordScopeKey } from "@cubby/schemas/kernel/capability";
  * answered`, or to `unknown`. Funding admission comes first; a refusal, or a
  * failure proven to have sent nothing, leaves the ask `queued` with a wait
  * cause, and a definite provider rejection leaves it `queued` with a spent
- * attempt, or every attempt when it rejects the request's content. A batch is marked `sent` in one statement before any request
+ * attempt, or every attempt when it rejects the request's content (a hosted
+ * Ask's host keeps its retries). A batch is marked `sent` in one statement before any request
  * leaves, under the response cache's in-flight claim for each `inputHash`.
  * The `Answer` is committed before a result is returned or applied. A `sent`
  * ask whose claim lapses with no Answer becomes `unknown`, and an `unknown`
@@ -561,7 +562,8 @@ async function publishAnswer(
  * rejection (a 4xx that proves no billable completion) is queued again as a
  * failed attempt with its error; a rejection of the request's content
  * spends every attempt, since the same input meets it again, and wakes its
- * waiters to report it. Anything else, including a malformed
+ * waiters to report it, except on a hosted Ask, whose host's ladder decides
+ * whether another rung retries. Anything else, including a malformed
  * response, a timeout or a provider error that may have been billed, cannot
  * prove that the provider did no paid work and becomes `unknown`.
  */
@@ -571,6 +573,7 @@ async function settleSent(
   ask: ClaimedAsk,
   error: UnparsedError,
   ledger: { unsent: UnparsedError | null; rejected: UnparsedError | null },
+  hosted: boolean,
 ): Promise<void> {
   const { unsent, rejected } = ledger;
   await repositoryTransactionDatabase(db, async (tx) => {
@@ -592,7 +595,9 @@ async function settleSent(
           : (rejected ?? unsent),
         ask.wakeVersion,
       );
-      const final = !stale && rejectsContent(rejected);
+      // A hosted Ask's in-line host owns its retries: its ladder may resend
+      // the turn on another rung that accepts what this one refused.
+      const final = !stale && !hosted && rejectsContent(rejected);
       if (final)
         await q.execute(sql`
           UPDATE "Ask" SET attempts = GREATEST(attempts, "maxAttempts")
@@ -815,9 +820,12 @@ async function executeClaimedCalls(
           outcome.status === "failed"
             ? outcome
             : { unsent: null, rejected: null },
+          kind.hosted ?? false,
         );
         const rejected =
-          outcome.status === "failed" && rejectsContent(outcome.rejected)
+          outcome.status === "failed" &&
+          !kind.hosted &&
+          rejectsContent(outcome.rejected)
             ? outcome.rejected
             : null;
         results[index] = {
@@ -914,7 +922,9 @@ export async function withAsk<I, O>(
         "Another worker is placing this call; no duplicate call was placed.",
       );
     const rejection =
-      row.attempts >= row.maxAttempts ? rejectedContent(row.lastError) : null;
+      row.attempts >= row.maxAttempts && !kind.hosted
+        ? rejectedContent(row.lastError)
+        : null;
     if (rejection)
       throw new AskRejectedError(
         `The ${kind.feature} request is not sent again: ${rejection}`,

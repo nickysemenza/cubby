@@ -32,7 +32,9 @@ their inputs moved on. A provider's definite rejection (400, 401, 403, 404,
 request of the call got any other response) returns the Ask to `queued` as a
 failed attempt with its error. A rejection of the request's content (400, 413,
 415 or 422, such as a password-protected attachment) spends every attempt and
-wakes its waiters; the call and every later one for that input raise a
+wakes its waiters, except on a hosted Ask, which spends one attempt and
+leaves the retry to its host's ladder (another rung may accept it); the call
+and every later one for that input raise a
 rejection carrying the provider's message, and a caller that can finish
 without the answer settles without it (mail relevance keeps the Email
 uncertain with that reason). The produce
