@@ -67,9 +67,11 @@ const routingKind = sql`CASE
  * A source-order review the Purchase's own reconciliation has settled: its
  * purchaseEvent scope holds no Drift proposal and asks no member. The
  * finding then duplicates nothing and is no item, whether Cubby approved the
- * change, the Drift rules reclassified it or a member answered the hold.
+ * change, the Drift rules reclassified it or a member answered the hold. A
+ * finding with no proposed fix must read false here, never NULL: NULL would
+ * drop it from the member's work.
  */
-const settledSourceConflict = sql`(finding."proposedFix"->>'kind' = ${sourceConflictFix}
+const settledSourceConflict = sql`(coalesce(finding."proposedFix"->>'kind' = ${sourceConflictFix}, false)
   AND NOT EXISTS (
     SELECT 1 FROM "RecordKey" owner
     JOIN "ScopeState" state ON state."scopeKind" = owner."scopeKind" AND state."scopeKey" = owner."scopeKey"

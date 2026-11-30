@@ -3,7 +3,11 @@ import { suggestionReviewRowSchema } from "@cubby/schemas/ai";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import { shortcodeEntities } from "@cubby/schemas/entity-manifest";
 import { parseEntityRef } from "@cubby/schemas/identifiers";
-import { decisionChannel, decisionKind } from "@cubby/schemas/kernel/stage";
+import {
+  decisionChannel,
+  decisionKind,
+  type KernelActor,
+} from "@cubby/schemas/kernel/stage";
 import { suggestionStrength } from "@cubby/schemas/suggestion-list";
 import { getTableColumns, sql, type SQL } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
@@ -137,8 +141,11 @@ function pendingFieldCandidates(scope: FieldScope, withCurrent: boolean) {
       FROM "ScopeState" s
       CROSS JOIN LATERAL jsonb_array_elements(s.gaps) gap
       WHERE s."scopeKind"='fields'
-        AND s.gaps @> '[{"actor":"you"}]'::jsonb
-        AND gap.value->>'actor' = 'you'
+        -- A proposal below the automatic bar is an agent's research gap; a
+        -- member can still accept or refuse it on the record and in the queue.
+        AND (s.gaps @> '[{"actor":"you"}]'::jsonb
+          OR s.gaps @> jsonb_build_array(jsonb_build_object('actor', ${"agent" satisfies KernelActor}::text)))
+        AND gap.value->>'actor' IN (${"you" satisfies KernelActor}, ${"agent" satisfies KernelActor})
         ${scope.entity ? sql`AND ${entity} = ${scope.entity}` : sql``}
         ${scopes ? sql`AND s."scopeKey" = ANY(${textArrayParam(scopes)})` : sql``}
     ) s

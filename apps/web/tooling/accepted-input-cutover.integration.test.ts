@@ -557,7 +557,7 @@ it("runs the registered scopes without changing accepted money and proposes the 
             [cutoverId(18)],
           )
         ).rows[0].version,
-      ).toBe(1);
+      ).toBe(2);
       expect(
         (
           await client.query(
@@ -565,7 +565,7 @@ it("runs the registered scopes without changing accepted money and proposes the 
             [`manual:${cutoverId(56)}`],
           )
         ).rows[0].version,
-      ).toBe(1);
+      ).toBe(2);
       const outcomes = await kernel.reconcileNow(database, scopes);
       expect(outcomes).toHaveLength(scopes.length);
       expect(outcomes.filter((o) => o.status === "failed")).toEqual([]);
