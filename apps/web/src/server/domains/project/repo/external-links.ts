@@ -10,15 +10,14 @@
 
 import { GOOGLE_DRIVE_SOURCE, NOTION_SOURCE } from "@cubby/schemas/external-id";
 import type { ProjectId } from "@cubby/schemas/identifiers";
-import { and, eq } from "drizzle-orm";
+import { and, eq, type SQL, sql } from "drizzle-orm";
 
-import { type Database } from "~/server/db/database";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { type RepositoryQueryTransaction as DrizzleTransaction } from "~/server/db/repository-access.boundary";
 import { entityExternalId } from "~/server/db/retained-tables";
 import {
   liveExternalIds,
   setSingleExternalId,
-  singleExternalIds,
 } from "~/server/generic/entity-links/repo/entity-external-ids";
 
 const NOTION_PAGE = { source: NOTION_SOURCE, kind: "page" } as const;
@@ -29,22 +28,24 @@ type ProjectExternalUrls = {
   notionPageUrl: string | null;
 };
 
-/** Each project row, with its Notion and Drive URLs attached. */
-export async function withProjectExternalUrls<R extends { id: ProjectId }>(
-  db: Database | DrizzleTransaction,
-  rows: readonly R[],
-): Promise<(R & ProjectExternalUrls)[]> {
-  const ids = rows.map((row) => row.id);
-  const [pages, folders] = await Promise.all([
-    singleExternalIds(db, ids, NOTION_PAGE),
-    singleExternalIds(db, ids, DRIVE_FOLDER),
-  ]);
-  return rows.map((row) => ({
-    ...row,
-    notionPageUrl: pages.get(row.id)?.url ?? null,
-    googleDriveFolderUrl: folders.get(row.id)?.url ?? null,
-  }));
-}
+/**
+ * The project's live primary Notion page or Drive folder URL: list reads
+ * select it as a column and write receipts select it for the same key. The
+ * row is named literally because Drizzle unqualifies a column chunk in a
+ * single-table selection, which would bind `id` to the link row.
+ */
+const projectExternalUrlSql = (slot: {
+  source: string;
+  kind: string;
+}): SQL<string | null> =>
+  sql<
+    string | null
+  >`(SELECT link.url FROM "EntityExternalId" link WHERE link."entityId" = "Project".id AND link.source = ${slot.source} AND link.kind = ${slot.kind} AND link."isPrimary" = true AND ${notDeleted("link")} LIMIT 1)`;
+
+export const projectExternalUrlColumns = {
+  googleDriveFolderUrl: projectExternalUrlSql(DRIVE_FOLDER),
+  notionPageUrl: projectExternalUrlSql(NOTION_PAGE),
+};
 
 /**
  * The Notion page id a page URL names: the trailing 32 hex digits of its last

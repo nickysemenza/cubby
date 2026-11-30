@@ -21,6 +21,7 @@ import {
   productCategory,
   purchase,
   spendingCategory,
+  vendor,
 } from "~/server/db/schema";
 import {
   expenseDerivedValueSql,
@@ -255,7 +256,25 @@ export const expenseScaffold = listScaffold("expense", expense, {
   read: {
     search: expenseSearch,
     media: true,
+    // Write receipts select these through `valueSql` against the bare
+    // "Expense" table, so list reads and receipts share one owner per key.
     columns: {
+      vendor: sql`(${qb
+        .select({ name: vendor.name })
+        .from(purchase)
+        .innerJoin(
+          vendor,
+          and(eq(vendor.id, purchase.vendorId), notDeleted(vendor)),
+        )
+        .where(
+          and(eq(purchase.id, expense.purchaseId), notDeleted(purchase)),
+        )})`,
+      orderId: sql`(${qb
+        .select({ orderId: purchase.orderId })
+        .from(purchase)
+        .where(
+          and(eq(purchase.id, expense.purchaseId), notDeleted(purchase)),
+        )})`,
       vendorLogoKey: vendorLogoKeySql(
         sql`(${qb
           .select({ vendorId: purchase.vendorId })
@@ -316,7 +335,6 @@ export const expenseScaffold = listScaffold("expense", expense, {
             productName: true,
             purchaseId: true,
             vendorId: true,
-            vendor: true,
             beneficiaries: true,
             funders: true,
             sourceClaims: true,
@@ -350,7 +368,6 @@ export const expenseScaffold = listScaffold("expense", expense, {
               trade: true,
               purchaseDate: true,
               purchaseDisplayLabel: true,
-              orderId: true,
               orderUrl: true,
             }),
             (row, loaded) =>

@@ -112,7 +112,7 @@ export const liveExternalIds = (kind: EntityExternalIdKind): SQL =>
  * The one live identifier of a single-slot kind (a Notion page, a Drive
  * folder) on each entity.
  */
-export async function singleExternalIds(
+async function singleExternalIds(
   db: Db,
   entityIds: readonly string[],
   slot: { source: string; kind: EntityExternalIdKind },
