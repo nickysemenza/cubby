@@ -13,7 +13,7 @@ import {
   kernelStage,
 } from "@cubby/schemas/kernel/stage";
 import type { KernelGap } from "@cubby/schemas/kernel/stage";
-import { getTableColumns, getTableName, sql } from "drizzle-orm";
+import { getTableColumns, getTableName, sql, type SQL } from "drizzle-orm";
 import { getTableConfig } from "drizzle-orm/pg-core";
 
 import type { UnparsedError } from "~/lib/error-utils";
@@ -879,14 +879,37 @@ async function fileBatchAsks(q: Q, plans: readonly Plan[]) {
     WHERE "inputHash" = ANY(${textArrayParam([...new Set(required.map((row) => row.inputHash))])})
       AND "cancelledAt" IS NOT NULL AND state = ${ASK.queued} AND attempts = 0
       AND "claimToken" IS NULL`);
+  // An Ask whose last link this removes is a Stranded Ask: no runner claims
+  // it and no waiter reads it. Delete it while nothing started it; cancelling
+  // would read as a member's abandonment once it is filed again. Any link,
+  // a cancelled Run's included, keeps it for that Run's retry.
   await q.execute(sql`
-    DELETE FROM "AskScope" links USING unnest(${orderedTextArrayParam(active.map((plan) => plan.computed.scope.kind))}, ${orderedTextArrayParam(active.map((plan) => plan.computed.scope.key))}) AS scopes(kind, key)
-    WHERE links."scopeKind" = scopes.kind AND links."scopeKey" = scopes.key
-      AND NOT EXISTS (
-        SELECT 1 FROM "Ask" a JOIN jsonb_to_recordset(${JSON.stringify(wanted)}::jsonb) AS w("scopeKind" text, "scopeKey" text, "inputHash" text) ON a."inputHash" = w."inputHash"
-        WHERE a.id = links."askId" AND w."scopeKind" = scopes.kind AND w."scopeKey" = scopes.key
-      )`);
+    WITH unlinked AS (
+      DELETE FROM "AskScope" links USING unnest(${orderedTextArrayParam(active.map((plan) => plan.computed.scope.kind))}, ${orderedTextArrayParam(active.map((plan) => plan.computed.scope.key))}) AS scopes(kind, key)
+      WHERE links."scopeKind" = scopes.kind AND links."scopeKey" = scopes.key
+        AND NOT EXISTS (
+          SELECT 1 FROM "Ask" a JOIN jsonb_to_recordset(${JSON.stringify(wanted)}::jsonb) AS w("scopeKind" text, "scopeKey" text, "inputHash" text) ON a."inputHash" = w."inputHash"
+          WHERE a.id = links."askId" AND w."scopeKind" = scopes.kind AND w."scopeKey" = scopes.key
+        )
+      RETURNING links."askId", links."scopeKind", links."scopeKey"
+    )
+    DELETE FROM "Ask" a WHERE a.id IN (SELECT "askId" FROM unlinked)
+      AND ${strandedAsk(sql`a`)}
+      AND NOT EXISTS (SELECT 1 FROM "AskScope" s WHERE s."askId" = a.id
+        AND NOT EXISTS (SELECT 1 FROM unlinked u WHERE u."askId" = s."askId"
+          AND u."scopeKind" = s."scopeKind" AND u."scopeKey" = s."scopeKey"))`);
 }
+
+/**
+ * An Ask nothing started or still references by id: queued, unclaimed or
+ * past its claim deadline, and no Answer or image job naming it. With no
+ * `AskScope` row it is stranded (the delete above, and the one-time cleanup).
+ */
+const strandedAsk = (a: SQL) =>
+  sql`${a}.state = ${ASK.queued} AND (${a}."claimToken" IS NULL OR ${a}."claimDeadline" <= now())
+    AND NOT EXISTS (SELECT 1 FROM "Answer" answer WHERE answer."askId" = ${a}.id)
+    -- includes-deleted: a deleted image job still names its Ask by id.
+    AND NOT EXISTS (SELECT 1 FROM "ImageProcessingJob" job WHERE job."askId" = ${a}.id)`;
 
 /** One state read for every pending ask of this batch. */
 async function batchAsks(q: Q, plans: readonly Plan[]) {

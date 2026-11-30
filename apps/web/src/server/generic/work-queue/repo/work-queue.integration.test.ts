@@ -89,6 +89,11 @@ describe("Work health", () => {
           answeredAt: old,
         },
       ]);
+    // Waiting work counts only while something waits on it.
+    await getDb(ctx.db)
+      .execute(sql`INSERT INTO "AskScope" ("askId", "scopeKind", "scopeKey")
+      SELECT id, 'synthetic', 'synthetic:waiting' FROM "Ask"
+      WHERE "inputHash" = 'synthetic-health-waiting'`);
     const baseline = await withDatabaseOperationMetrics(async (metrics) => {
       const diagnostics = await readKernelDiagnostics(ctx.db, ctx.actor);
       return { diagnostics, queries: metrics.queryCount };

@@ -21,11 +21,19 @@ import { WorkRetryableError } from "~/server/kernel/work-errors";
 
 type Q = Pick<RepositoryQueryClient, "execute">;
 
-export type WriteMode = "background" | "member";
+export type WriteMode = "background" | "member" | "queued";
 
 const TIMEOUTS = {
   // A member waits at most 2 s behind a background apply.
   member: { lock: 2_000, statement: 15_000, idle: 20_000, transaction: 20_000 },
+  // Bulk background output that must finish its cycle under import load
+  // waits its turn for the gate, within one Pass page's transaction budget.
+  queued: {
+    lock: 15_000,
+    statement: 20_000,
+    idle: 30_000,
+    transaction: 22_000,
+  },
   background: {
     // A held member gate must produce 55P03 before the transaction deadline.
     lock: 500,
