@@ -97,6 +97,7 @@ type MissingAnswer = {
   fill: boolean;
   /** The answer may be declined without leaving required work unfinished. */
   optional: boolean;
+  historical: boolean;
 };
 
 type UsedAnswer = {
@@ -151,6 +152,7 @@ type Tracked = {
       request: boolean;
       fill: boolean;
       optional: boolean;
+      historical: boolean;
     }
   >;
   subjects: Set<string>;
@@ -965,6 +967,8 @@ function createPure(
         request: request || previous?.request === true,
         fill: options?.fill === true && (previous?.fill ?? true),
         optional: options?.optional === true && (previous?.optional ?? true),
+        historical:
+          options?.historical === true && (previous?.historical ?? true),
       });
       const known = state.answers.get(text);
       if (known && known.output !== null)

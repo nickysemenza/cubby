@@ -417,11 +417,18 @@ export interface Pure {
    * record holds; a version sweep files it instead of proposing Drift.
    * `optional: true` lets an explicit abandonment settle this input without
    * requiring a member answer. Every consumer must mark it optional.
+   * `historical` lets the sweep defer new inference on a cutover scope that
+   * has no accepted output, independent Ask demand or consequential change.
    */
   answer<I, O>(
     kind: AskKind<I, O>,
     input: I,
-    options?: { request?: boolean; fill?: boolean; optional?: boolean },
+    options?: {
+      request?: boolean;
+      fill?: boolean;
+      optional?: boolean;
+      historical?: boolean;
+    },
   ): AnsweredValue<O> | Missing;
   /**
    * The decision in force: by field (assignment, veto), by the other subject

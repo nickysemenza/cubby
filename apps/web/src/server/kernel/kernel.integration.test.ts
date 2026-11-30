@@ -4080,7 +4080,14 @@ describe("evidence-facts kernel", () => {
               // Later rules need two answers that were never collected.
               if (version > 1)
                 for (const kind of asks)
-                  c.answer(kind, { id: askInput }, { optional: version > 3 });
+                  c.answer(
+                    kind,
+                    { id: askInput },
+                    {
+                      optional: version > 5,
+                      historical: version === 4 || version === 5,
+                    },
+                  );
               return c.done();
             },
           }),
@@ -4159,21 +4166,47 @@ describe("evidence-facts kernel", () => {
     );
     expect(pending.rows).toHaveLength(0);
 
-    const fourth = createKernel([module(4)]);
-    await settle(fourth);
+    await settle(createKernel([module(4)]));
+    expect(await proposal()).toMatchObject({ askCount: 2 });
+
+    // A legacy scope's empty baseline records an unchanged absence of output.
+    const marker = `baseline:empty:${scope.kind}:${scope.key}`;
+    await repositoryQueries(ctx.db).insert(evidenceBinding).values({
+      factKind: "manualEntry",
+      factId: crypto.randomUUID(),
+      eventKey: marker,
+      basis: "baseline",
+      scopeKind: scope.kind,
+      scopeKey: scope.key,
+    });
+    await settle(createKernel([module(5)]));
+    expect(await proposal()).toBeUndefined();
+    expect(await readDirty()).toEqual([]);
+    expect(
+      await repositoryQueries(ctx.db)
+        .select()
+        .from(evidenceBinding)
+        .where(eq(evidenceBinding.eventKey, marker)),
+    ).toHaveLength(1);
+    await repositoryQueries(ctx.db)
+      .delete(evidenceBinding)
+      .where(eq(evidenceBinding.eventKey, marker));
+
+    const sixth = createKernel([module(6)]);
+    await settle(sixth);
     expect(await proposal()).toBeUndefined();
     expect(await readDirty()).toEqual([]);
 
     // On an explicit reconcile, optional Asks can be filed, then abandoned
     // before sending without either requeueing or creating a member gap.
-    await fourth.reconcileNow(ctx.db, [scope]);
+    await sixth.reconcileNow(ctx.db, [scope]);
     const asked = await repositoryQueries(ctx.db).execute<{
       inputHash: string;
     }>(
       sql`SELECT "inputHash" FROM "Ask" WHERE feature IN ('fixture.pricedA', 'fixture.pricedB')`,
     );
     expect(asked.rows).toHaveLength(2);
-    await fourth.decide(
+    await sixth.decide(
       ctx.db,
       ctx.actor,
       asked.rows.map(({ inputHash }) => ({
@@ -4184,7 +4217,7 @@ describe("evidence-facts kernel", () => {
         value: "abandoned",
       })),
     );
-    await fourth.reconcileNow(ctx.db, [scope]);
+    await sixth.reconcileNow(ctx.db, [scope]);
     const cancelled = await repositoryQueries(ctx.db).execute<{ id: string }>(
       sql`SELECT id FROM "Ask" WHERE feature IN ('fixture.pricedA', 'fixture.pricedB')
         AND "cancelledAt" IS NOT NULL`,

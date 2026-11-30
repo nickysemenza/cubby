@@ -121,6 +121,26 @@ async function proposeOrAdvance(
   computed: readonly Computed[],
 ): Promise<void> {
   const q = repositoryQueries(tx);
+  const historicalScope = (entry: Computed) =>
+    !entry.owned.length &&
+    entry.storedBindings.length === 1 &&
+    entry.storedBindings[0]?.basis === "baseline" &&
+    entry.storedBindings[0]?.fact.kind === "manualEntry" &&
+    entry.storedBindings[0]?.eventKey ===
+      `baseline:empty:${entry.scope.kind}:${entry.scope.key}` &&
+    entry.missing.some((missing) => missing.historical);
+  const historicalScopes = computed
+    .filter(historicalScope)
+    .map(({ scope }) => scope);
+  const owed = historicalScopes.length
+    ? await q.execute<{ kind: string; key: string }>(sql`
+      SELECT DISTINCT s."scopeKind" AS kind, s."scopeKey" AS key
+      FROM "AskScope" s JOIN jsonb_to_recordset(${JSON.stringify(historicalScopes)}::jsonb)
+        AS h(kind text, key text) ON s."scopeKind" = h.kind AND s."scopeKey" = h.key`)
+    : null;
+  const withOwedWork = new Set(
+    owed?.rows.map(({ kind, key }) => `${kind}:${key}`),
+  );
   const plans = computed.flatMap((entry) => {
     if (entry.error !== null || !entry.desired) return [];
     const diff = difference(entry, { releaseBaseline: true });
@@ -132,9 +152,16 @@ async function proposeOrAdvance(
       !entry.desired.changeFollowups.length;
     // A rules sweep can leave accepted values in place without re-asking for
     // enrichment. Blank fills still run through their reconciler.
+    const historical =
+      historicalScope(entry) &&
+      !withOwedWork.has(`${entry.scope.kind}:${entry.scope.key}`);
     const deferred = new Set(
       entry.missing
-        .filter((missing) => missing.optional && !missing.fill)
+        .filter(
+          (missing) =>
+            (missing.optional && !missing.fill) ||
+            (historical && missing.historical),
+        )
         .map((missing) => missing.inputHash),
     );
     const needed = entry.missing.filter(

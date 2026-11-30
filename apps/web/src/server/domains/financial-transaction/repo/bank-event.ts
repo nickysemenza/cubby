@@ -178,6 +178,7 @@ export function createBankEvent({
     manual,
     resolved,
     kindAssigned,
+    historical,
     c,
   }: {
     input: BankInput;
@@ -185,6 +186,7 @@ export function createBankEvent({
     manual: FinancialTransactionCreateInput | null;
     resolved: Account;
     kindAssigned: boolean;
+    historical: boolean;
     c: Pure;
   }) {
     const movement = observation
@@ -281,10 +283,12 @@ export function createBankEvent({
           STATEMENT_TRANSACTION_KIND_FEATURE,
           JSON.stringify(question),
         ),
+        { historical },
       );
       const counterpartyAnswer = c.answer(
         counterpartyAsk,
         choiceRequest(STATEMENT_COUNTERPARTY_FEATURE, JSON.stringify(question)),
+        { historical },
       );
       const label =
         answer.status === "answered"
@@ -401,7 +405,7 @@ export function createBankEvent({
   const bankEvent = defineReconciler<BankInput>({
     scope: "bankEvent",
     lane: "money",
-    version: 2,
+    version: 3,
     reads: [
       source.evidence(occurrenceEvidence),
       source.evidence(statementEvidence),
@@ -759,12 +763,14 @@ export function createBankEvent({
         );
         return retained(c);
       }
+      const acceptance = c.decision("assignment", subject, "accept");
       const values = deriveBankValues({
         input,
         observation,
         manual,
         resolved,
         kindAssigned: assigned("kind") !== null,
+        historical: !existing && !owner?.acceptedTransactionId && !acceptance,
         c,
       });
       if (!values) return retained(c);
@@ -787,7 +793,6 @@ export function createBankEvent({
       }
       // A member's explicit acceptance covers every value of the transaction
       // it creates; it never authorizes later changes to an existing one.
-      const acceptance = c.decision("assignment", subject, "accept");
       if (!existing && acceptance?.value === true)
         for (const field of Object.keys(values))
           provenance[field] ??= acceptance.id;
