@@ -3,6 +3,7 @@ import {
   parseEntityId,
   parseShortcodeFor,
   type PurchaseId,
+  type VendorId,
 } from "@cubby/schemas/identifiers";
 import {
   convergeDuplicateSourceOrderInput,
@@ -47,6 +48,7 @@ import {
   acceptedOrdersBoundTo,
   acceptedOrderLinesSql,
 } from "~/server/domains/purchase-import/repo/accepted-order-read";
+import { settleOrderEvidence } from "~/server/domains/purchase-import/repo/settle-order-evidence";
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
 import {
@@ -58,14 +60,13 @@ import {
   type DecisionInput,
 } from "~/server/kernel/api";
 
-import { settleOrderEvidence } from "./settle-order-evidence";
-
 async function readLines(
   database: Database,
   purchaseId: PurchaseId,
+  lock: boolean,
 ): Promise<Line[]> {
   const tx = repositoryQueries(database);
-  const rows = await tx
+  const query = tx
     .select({
       id: expense.id,
       shortcode: expense.shortcode,
@@ -81,8 +82,8 @@ async function readLines(
       trade: expense.trade,
     })
     .from(expense)
-    .where(and(eq(expense.purchaseId, purchaseId), notDeleted(expense)))
-    .for("update");
+    .where(and(eq(expense.purchaseId, purchaseId), notDeleted(expense)));
+  const rows = await (lock ? query.for("update") : query);
   const recorded = rows.length
     ? await tx
         .select({
@@ -193,193 +194,14 @@ export async function convergeDuplicateSourceOrder(
       });
     const survivorId = parseEntityId("purchase", first.id),
       duplicateId = parseEntityId("purchase", replay.identity.id);
-    const rows = await q
-      .select()
-      .from(purchase)
-      .where(
-        and(
-          inArray(purchase.id, [survivorId, duplicateId]),
-          notDeleted(purchase),
-        ),
-      )
-      .orderBy(purchase.id)
-      .for("update");
-    const survivor = rows.find((row) => row.id === survivorId),
-      duplicate = rows.find((row) => row.id === duplicateId);
-    if (!survivor || !duplicate) throw new Error("Review two live Purchases");
-    const sources = await q
-      .select()
-      .from(
-        acceptedOrdersBoundTo((id) => inArray(id, [survivorId, duplicateId])),
-      );
-    const duplicateSources = sources.filter(
-      (row) => row.purchaseId === duplicateId,
+    const plan = await planDuplicateSourceOrder(
+      database,
+      survivorId,
+      duplicateId,
+      true,
     );
-    const threads = await q
-      .select({
-        id: email.id,
-        party: email.ledgerPartyId,
-        mailbox: email.mailboxId,
-        thread: email.threadId,
-      })
-      .from(email)
-      .where(
-        and(
-          inArray(
-            email.id,
-            sources.flatMap((row) => (row.emailId ? [row.emailId] : [])),
-          ),
-          isNotNull(email.threadId),
-          notDeleted(email),
-        ),
-      );
-    const threadOf = (id: string | null) => {
-      const row = threads.find((row) => row.id === id);
-      return row ? `${row.party}:${row.mailbox}:${row.thread}` : null;
-    };
-    const survivorThreads = new Set(
-      sources
-        .filter((row) => row.purchaseId === survivorId)
-        .map((row) => threadOf(row.emailId))
-        .filter(Boolean),
-    );
-    const sharesThread = duplicateSources.some((row) => {
-      const thread = threadOf(row.emailId);
-      return thread !== null && survivorThreads.has(thread);
-    });
-    const duplicateLines = await readLines(database, duplicateId),
-      survivorLines = await readLines(database, survivorId);
-    const claimed = duplicateLines.length
-      ? await q
-          .select({ id: ledgerSourceClaim.id })
-          .from(ledgerSourceClaim)
-          .where(
-            and(
-              inArray(
-                ledgerSourceClaim.expenseId,
-                duplicateLines.map((row) => row.id),
-              ),
-              notDeleted(ledgerSourceClaim),
-            ),
-          )
-      : [];
-    const refusal = duplicateSourceOrderRefusal({
-      survivor,
-      duplicate,
-      survivorOrderKey: survivor.orderId
-        ? normalizeOrderKey(survivor.orderId)
-        : null,
-      duplicateOrderKey: duplicate.orderId
-        ? normalizeOrderKey(duplicate.orderId)
-        : null,
-      sharesThread,
-      hasSourceOrder: duplicateSources.length > 0,
-      hasClaimedLine: claimed.length > 0,
-      duplicateLines,
-      survivorLines,
-    });
-    if (refusal) throw createAppError(refusal.code, refusal.reason);
-    const paired = pairLines(duplicateLines, survivorLines);
-    if (!paired.pairs)
-      throw createAppError(
-        "PURCHASE_SOURCE_CONVERGENCE_REFUSED",
-        paired.error ?? "The duplicate lines do not match the survivor",
-      );
-    const records = await q
-      .select()
-      .from(recordKey)
-      .where(
-        and(
-          eq(recordKey.entity, "purchase"),
-          inArray(recordKey.entityId, [survivorId, duplicateId]),
-        ),
-      );
-    const scopes = records.map((row) => ({
-      kind: row.scopeKind,
-      key: row.scopeKey,
-    }));
-    const decisions: DecisionInput[] = [
-      {
-        channel: "identity",
-        kind: "same",
-        subject: recordSubject("purchase", survivorId),
-        field: recordSubject("purchase", duplicateId),
-        scopes,
-      },
-    ];
-    const lineOwners = await q.execute<{
-      sourceOrderId: string;
-      lineIndex: number;
-      expenseId: string | null;
-    }>(sql`
-      SELECT "sourceOrderId", "lineIndex", "expenseId" FROM ${acceptedOrderLinesSql} lines
-      WHERE lines."sourceOrderId"=ANY(${textArrayParam(duplicateSources.map((row) => row.id))}::uuid[])`);
-    for (const capture of duplicateSources) {
-      const sourceScope = {
-        kind: "purchaseEvent",
-        key: orderEventKey(capture),
-      };
-      const affected = [
-        ...scopes,
-        sourceScope,
-        ...orderPaymentKeys(capture).map((key) => ({
-          kind: "purchaseEvent",
-          key,
-        })),
-      ];
-      decisions.push({
-        channel: "assignment",
-        kind: "set",
-        subject: sourceScope.key,
-        field: "purchaseId",
-        value: survivorId,
-        scopes: affected,
-      });
-      for (const binding of capture.productBindings) {
-        const expenseId = lineOwners.rows.find(
-          (row) =>
-            row.sourceOrderId === capture.id &&
-            row.lineIndex === binding.lineIndex,
-        )?.expenseId;
-        const pair = paired.pairs.find((pair) => pair.from.id === expenseId);
-        if (!pair)
-          throw new Error(
-            "Every duplicate source line needs a proven survivor Expense",
-          );
-        for (const scope of [
-          ...scopes.filter((row) =>
-            records.some(
-              (owner) =>
-                owner.entityId === survivorId && owner.scopeKey === row.key,
-            ),
-          ),
-          sourceScope,
-        ]) {
-          decisions.push(
-            {
-              channel: "assignment",
-              kind: "set",
-              subject: `purchaseEvent:${scope.key}`,
-              field: `line-record:${binding.stableLineId ?? binding.lineIndex}`,
-              value: pair.to.id,
-              scopes: affected,
-            },
-            {
-              channel: "assignment",
-              kind: "set",
-              subject: `purchaseEvent:${scope.key}`,
-              field: `line:${binding.stableLineId ?? binding.lineIndex}`,
-              value: pair.to.productId
-                ? { kind: "existing", productId: pair.to.productId }
-                : { kind: "expense_only" },
-              scopes: affected,
-            },
-          );
-        }
-      }
-    }
-    await decide(database, actor, decisions);
-    for (const { to, carry } of paired.pairs) {
+    await decide(database, actor, plan.decisions);
+    for (const { to, carry } of plan.pairs) {
       if (!Object.keys(carry).length) continue;
       await updatePurchaseEventWhere(
         database,
@@ -407,7 +229,7 @@ export async function convergeDuplicateSourceOrder(
       "expense",
       inArray(
         expense.id,
-        duplicateLines.map((row) => row.id),
+        plan.duplicateLines.map((row) => row.id),
       ),
       actor,
     );
@@ -421,69 +243,345 @@ export async function convergeDuplicateSourceOrder(
     });
     if (!result.merged)
       throw new Error(`The orders cannot merge: ${result.reason}`);
-    const outcomes = await settleOrderEvidence(database, sources);
-    if (
-      outcomes.some(
-        (row) => row.status === "failed" || row.status === "conflict",
-      )
-    )
-      throw new Error("Duplicate source ownership did not reconcile");
-    const after = await readLines(database, survivorId);
-    if (
-      after.length !== survivorLines.length ||
-      after.some(
-        (row) =>
-          !survivorLines.some(
-            (old) => old.id === row.id && old.amountMinor === row.amountMinor,
-          ),
-      )
-    )
-      throw new Error(
-        "Source convergence must preserve the survivor's exact Expense identities and spending",
-      );
-    const accepted = await q
-      .select({ id: acceptedOrders.id, purchaseId: acceptedOrders.purchaseId })
-      .from(acceptedOrders)
-      .where(
-        inArray(
-          acceptedOrders.id,
-          duplicateSources.map((row) => row.id),
-        ),
-      );
-    if (
-      duplicateSources.some(
-        (row) =>
-          !accepted.some(
-            (bound) => bound.id === row.id && bound.purchaseId === survivorId,
-          ),
-      )
-    )
-      throw new Error(
-        "Source convergence did not retain every accepted capture",
-      );
-    await logAuditEntries(database, actor, [
-      {
-        entityKind: "purchase",
-        entityId: survivorId,
-        action: "update",
-        changes: {
-          convergedSourceOrder: {
-            from: null,
-            to: {
-              duplicate: duplicateId,
-              lines: paired.pairs.map(({ from, to }) => [from.id, to.id]),
-            },
-          },
-        },
-      },
-    ]);
+    await verifyDuplicateSourceOrder(database, plan, actor);
     return convergeDuplicateSourceOrderOut.parse({
       status: "applied",
       survivorPurchaseId: first.shortcode,
-      retiredExpenseIds: duplicateLines.map((row) =>
+      retiredExpenseIds: plan.duplicateLines.map((row) =>
         parseShortcodeFor("expense", row.shortcode),
       ),
-      movedSourceOrders: duplicateSources.length,
+      movedSourceOrders: plan.duplicateSources.length,
     });
   });
+}
+
+/** Shared source matching and rebinding assignments. Preview reads the same facts without locking. */
+export async function planDuplicateSourceOrder(
+  database: Database,
+  survivorId: PurchaseId,
+  duplicateId: PurchaseId,
+  lock: boolean,
+  mergingVendors?: readonly VendorId[],
+) {
+  const q = repositoryQueries(database);
+  const query = q
+    .select()
+    .from(purchase)
+    .where(
+      and(
+        inArray(purchase.id, [survivorId, duplicateId]),
+        notDeleted(purchase),
+      ),
+    )
+    .orderBy(purchase.id);
+  const rows = await (lock ? query.for("update") : query);
+  const survivor = rows.find((row) => row.id === survivorId),
+    duplicate = rows.find((row) => row.id === duplicateId);
+  if (!survivor || !duplicate) throw new Error("Review two live Purchases");
+  const sources = await q
+    .select()
+    .from(
+      acceptedOrdersBoundTo((id) => inArray(id, [survivorId, duplicateId])),
+    );
+  const duplicateSources = sources.filter(
+    (row) => row.purchaseId === duplicateId,
+  );
+  const threads = await q
+    .select({
+      id: email.id,
+      party: email.ledgerPartyId,
+      mailbox: email.mailboxId,
+      thread: email.threadId,
+    })
+    .from(email)
+    .where(
+      and(
+        inArray(
+          email.id,
+          sources.flatMap((row) => (row.emailId ? [row.emailId] : [])),
+        ),
+        isNotNull(email.threadId),
+        notDeleted(email),
+      ),
+    );
+  const threadOf = (id: string | null) => {
+    const row = threads.find((row) => row.id === id);
+    return row ? `${row.party}:${row.mailbox}:${row.thread}` : null;
+  };
+  const survivorThreads = new Set(
+    sources
+      .filter((row) => row.purchaseId === survivorId)
+      .map((row) => threadOf(row.emailId))
+      .filter(Boolean),
+  );
+  const sharesThread = duplicateSources.some((row) => {
+    const thread = threadOf(row.emailId);
+    return thread !== null && survivorThreads.has(thread);
+  });
+  const duplicateLines = await readLines(database, duplicateId, lock),
+    survivorLines = await readLines(database, survivorId, lock);
+  const claimed = duplicateLines.length
+    ? await q
+        .select({ id: ledgerSourceClaim.id })
+        .from(ledgerSourceClaim)
+        .where(
+          and(
+            inArray(
+              ledgerSourceClaim.expenseId,
+              duplicateLines.map((row) => row.id),
+            ),
+            notDeleted(ledgerSourceClaim),
+          ),
+        )
+    : [];
+  const refusal = duplicateSourceOrderRefusal({
+    survivor,
+    duplicate:
+      mergingVendors?.includes(duplicate.vendorId) &&
+      mergingVendors.includes(survivor.vendorId)
+        ? { ...duplicate, vendorId: survivor.vendorId }
+        : duplicate,
+    survivorOrderKey: survivor.orderId
+      ? normalizeOrderKey(survivor.orderId)
+      : null,
+    duplicateOrderKey: duplicate.orderId
+      ? normalizeOrderKey(duplicate.orderId)
+      : null,
+    sharesThread,
+    hasSourceOrder: duplicateSources.length > 0,
+    hasClaimedLine: claimed.length > 0,
+    duplicateLines,
+    survivorLines,
+  });
+  if (refusal) throw createAppError(refusal.code, refusal.reason);
+  const paired = pairLines(duplicateLines, survivorLines);
+  if (!paired.pairs)
+    throw createAppError(
+      "PURCHASE_SOURCE_CONVERGENCE_REFUSED",
+      paired.error ?? "The duplicate lines do not match the survivor",
+    );
+  const records = await q
+    .select()
+    .from(recordKey)
+    .where(
+      and(
+        eq(recordKey.entity, "purchase"),
+        inArray(recordKey.entityId, [survivorId, duplicateId]),
+      ),
+    );
+  const scopes = records.map((row) => ({
+    kind: row.scopeKind,
+    key: row.scopeKey,
+  }));
+  const decisions: DecisionInput[] = [
+    {
+      channel: "identity",
+      kind: "same",
+      subject: recordSubject("purchase", survivorId),
+      field: recordSubject("purchase", duplicateId),
+      scopes,
+    },
+  ];
+  const lineOwners = await q.execute<{
+    sourceOrderId: string;
+    lineIndex: number;
+    expenseId: string | null;
+  }>(sql`
+    SELECT "sourceOrderId", "lineIndex", "expenseId" FROM ${acceptedOrderLinesSql} lines
+    WHERE lines."sourceOrderId"=ANY(${textArrayParam(sources.map((row) => row.id))}::uuid[])`);
+  const movedBindings: {
+    sourceOrderId: string;
+    lineIndex: number;
+    from: string;
+    to: string;
+    fromCode: string;
+    toCode: string;
+  }[] = [];
+  for (const capture of duplicateSources) {
+    const sourceScope = {
+      kind: "purchaseEvent",
+      key: orderEventKey(capture),
+    };
+    const affected = [
+      ...scopes,
+      sourceScope,
+      ...orderPaymentKeys(capture).map((key) => ({
+        kind: "purchaseEvent",
+        key,
+      })),
+    ];
+    decisions.push({
+      channel: "assignment",
+      kind: "set",
+      subject: sourceScope.key,
+      field: "purchaseId",
+      value: survivorId,
+      scopes: affected,
+    });
+    for (const binding of capture.productBindings) {
+      const expenseId = lineOwners.rows.find(
+        (row) =>
+          row.sourceOrderId === capture.id &&
+          row.lineIndex === binding.lineIndex,
+      )?.expenseId;
+      const pair = paired.pairs.find((pair) => pair.from.id === expenseId);
+      if (!pair)
+        throw createAppError(
+          "PURCHASE_SOURCE_CONVERGENCE_REFUSED",
+          "Every duplicate source line needs a proven survivor Expense",
+        );
+      movedBindings.push({
+        sourceOrderId: capture.id,
+        lineIndex: binding.lineIndex,
+        from: pair.from.id,
+        to: pair.to.id,
+        fromCode: pair.from.shortcode,
+        toCode: pair.to.shortcode,
+      });
+      for (const scope of [
+        ...scopes.filter((row) =>
+          records.some(
+            (owner) =>
+              owner.entityId === survivorId && owner.scopeKey === row.key,
+          ),
+        ),
+        sourceScope,
+      ]) {
+        decisions.push(
+          {
+            channel: "assignment",
+            kind: "set",
+            subject: `purchaseEvent:${scope.key}`,
+            field: `line-record:${binding.stableLineId ?? binding.lineIndex}`,
+            value: pair.to.id,
+            scopes: affected,
+          },
+          {
+            channel: "assignment",
+            kind: "set",
+            subject: `purchaseEvent:${scope.key}`,
+            field: `line:${binding.stableLineId ?? binding.lineIndex}`,
+            value: pair.to.productId
+              ? { kind: "existing", productId: pair.to.productId }
+              : { kind: "expense_only" },
+            scopes: affected,
+          },
+        );
+      }
+    }
+  }
+  return {
+    survivorId,
+    duplicateId,
+    sources,
+    duplicateSources,
+    survivorLines,
+    duplicateLines,
+    pairs: paired.pairs,
+    decisions,
+    movedBindings,
+    lineOwners: lineOwners.rows,
+  };
+}
+
+export type DuplicateSourceOrderPlan = Awaited<
+  ReturnType<typeof planDuplicateSourceOrder>
+>;
+
+export async function verifyDuplicateSourceOrder(
+  database: Database,
+  plan: DuplicateSourceOrderPlan,
+  actor: ActorContext,
+  verifyBindings = false,
+) {
+  const {
+    survivorId,
+    duplicateId,
+    sources,
+    duplicateSources,
+    survivorLines,
+    pairs,
+  } = plan;
+  const q = repositoryQueries(database);
+  const outcomes = await settleOrderEvidence(database, sources);
+  if (
+    outcomes.some((row) => row.status === "failed" || row.status === "conflict")
+  )
+    throw new Error("Duplicate source ownership did not reconcile");
+  const after = await readLines(database, survivorId, true);
+  if (
+    after.length !== survivorLines.length ||
+    after.some(
+      (row) =>
+        !survivorLines.some(
+          (old) => old.id === row.id && old.amountMinor === row.amountMinor,
+        ),
+    )
+  )
+    throw new Error(
+      "Source convergence must preserve the survivor's exact Expense identities and spending",
+    );
+  const expectedSources = verifyBindings ? sources : duplicateSources;
+  const accepted = await q
+    .select({ id: acceptedOrders.id, purchaseId: acceptedOrders.purchaseId })
+    .from(acceptedOrders)
+    .where(
+      inArray(
+        acceptedOrders.id,
+        expectedSources.map((row) => row.id),
+      ),
+    );
+  if (
+    expectedSources.some(
+      (row) =>
+        !accepted.some(
+          (bound) => bound.id === row.id && bound.purchaseId === survivorId,
+        ),
+    )
+  )
+    throw new Error("Source convergence did not retain every accepted capture");
+  await logAuditEntries(database, actor, [
+    {
+      entityKind: "purchase",
+      entityId: survivorId,
+      action: "update",
+      changes: {
+        convergedSourceOrder: {
+          from: null,
+          to: {
+            duplicate: duplicateId,
+            lines: pairs.map(({ from, to }) => [from.id, to.id]),
+          },
+        },
+      },
+    },
+  ]);
+  if (verifyBindings) {
+    const after = await q.execute<{
+      sourceOrderId: string;
+      lineIndex: number;
+      expenseId: string | null;
+    }>(sql`
+      SELECT "sourceOrderId", "lineIndex", "expenseId" FROM ${acceptedOrderLinesSql} lines
+      WHERE lines."sourceOrderId"=ANY(${textArrayParam(sources.map((row) => row.id))}::uuid[])
+        AND lines."purchaseId"=${survivorId}::uuid`);
+    for (const before of plan.lineOwners) {
+      const moved = plan.movedBindings.find(
+        (row) =>
+          row.sourceOrderId === before.sourceOrderId &&
+          row.lineIndex === before.lineIndex,
+      );
+      if (
+        !after.rows.some(
+          (row) =>
+            row.sourceOrderId === before.sourceOrderId &&
+            row.lineIndex === before.lineIndex &&
+            row.expenseId === (moved?.to ?? before.expenseId),
+        )
+      )
+        throw new Error(
+          "Source convergence changed an accepted Expense binding.",
+        );
+    }
+  }
 }

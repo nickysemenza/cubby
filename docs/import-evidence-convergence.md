@@ -382,9 +382,16 @@ amounts, or one must be a lump and the other its itemization. Paired lines
 carry compatible member choices and recorded shares. A lump uses the receipt
 replacement calculation to spread its recorded shares without changing each
 party's cents, and passes its item attribution to the principal lines.
-Expenses with ledger source claims or accepted receipt bindings require
-source-aware convergence before retirement. Emails, documents, shipments
-and accepted source observations follow the surviving Purchase.
+Moving itemization preserves the lines' effective project and trade.
+For a pair of accepted imports with a complete one-to-one Expense match,
+the Vendor merge uses duplicate-source convergence in the same transaction.
+It rebinds each absorbed observation and accepted line, then checks the
+survivor's Expense identities, spending and source bindings after the
+Vendor and account changes. Financial source claims and legacy receipt
+links on an Expense that would retire block the fold. A statement lump
+with a ledger claim requires a claim-preserving replacement that can
+represent the whole charge. Emails, documents, shipments and accepted
+source observations follow the surviving Purchase.
 
 Conflicting stated totals, Expense fields or shares, ambiguous pairings,
 unmatched refunds, different bank transactions, and pending Drift proposals
@@ -395,7 +402,9 @@ fit the retained charge and preserve the transaction's allocation total.
 Sessions call `entity_read.preview` with
 `operation: { action: "merge", entity: "vendor", data: { keepId, mergeIds } }`.
 The preview reports both bookings, forecast Vendor spend, each Expense slated
-for retirement, the fields carried to each kept Expense, and the reasons for
+for retirement, the fields carried to each kept Expense, inherited project
+and trade preserved on moved lines, the mechanism for each pair, and any
+accepted source and Expense bindings that move. It lists the reasons for
 each refused pair. A blocked pair prevents the entire Vendor merge. Drift
 proposals can appear or clear after preview. The write checks the plan again
 inside its transaction.

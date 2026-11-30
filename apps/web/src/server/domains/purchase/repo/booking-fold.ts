@@ -1,4 +1,4 @@
-import type { PurchaseId } from "@cubby/schemas/identifiers";
+import type { ExpenseId, PurchaseId } from "@cubby/schemas/identifiers";
 import {
   FIELDS_SCOPE,
   QUALITY_SCOPE,
@@ -240,11 +240,24 @@ export type BookingFold = {
   survivor: Booking;
   absorbed: Booking;
 } & (
-  | { rule: "a" | "b"; after: Booking; carries: BookingLineCarry[] }
+  | {
+      rule: "a" | "b";
+      after: Booking;
+      carries: BookingLineCarry[];
+      preservedInheritance: {
+        expenseId: string;
+        projectId?: string;
+        trade?: string;
+      }[];
+    }
   | { rule: "c"; reasons: string[] }
 );
 
-function planFold(survivor: Booking, absorbed: Booking): BookingFold {
+export function planFold(
+  survivor: Booking,
+  absorbed: Booking,
+  sourceBindings?: ReadonlyMap<ExpenseId, ExpenseId>,
+): BookingFold {
   const reasons: string[] = [];
   if (absorbed.hasDrift || survivor.hasDrift)
     reasons.push("A Purchase has a pending Drift proposal.");
@@ -298,12 +311,13 @@ function planFold(survivor: Booking, absorbed: Booking): BookingFold {
   const itemizationDifference =
     itemization(absorbedLines) - itemization(survivorLines);
   const keepAbsorbedLines =
-    absorbedLines.length > survivorLines.length ||
-    (absorbedLines.length === survivorLines.length &&
-      (itemizationDifference > 0 ||
-        (itemizationDifference === 0 &&
-          !survivor.allocations.length &&
-          absorbed.allocations.length > 0)));
+    !sourceBindings &&
+    (absorbedLines.length > survivorLines.length ||
+      (absorbedLines.length === survivorLines.length &&
+        (itemizationDifference > 0 ||
+          (itemizationDifference === 0 &&
+            !survivor.allocations.length &&
+            absorbed.allocations.length > 0))));
   const lines = keepAbsorbedLines ? absorbedLines : survivorLines;
   const dropped = keepAbsorbedLines ? survivorLines : absorbedLines;
   const allocations = new Map(
@@ -338,14 +352,48 @@ function planFold(survivor: Booking, absorbed: Booking): BookingFold {
 
   const retirement =
     !emptySide && (matchingAmounts || equivalent)
-      ? planBookingLineRetirement(dropped, lines, survivor.parties)
+      ? planBookingLineRetirement(
+          dropped,
+          lines,
+          survivor.parties,
+          sourceBindings,
+        )
       : { reasons: [], carries: [] };
   reasons.push(...retirement.reasons);
   if (reasons.length) return { survivor, absorbed, rule: "c", reasons };
 
+  // The Purchase fold pins effective attribution when the source default
+  // would otherwise be lost. Show that even when no retired line carries it.
+  const preservedInheritance = keepAbsorbedLines
+    ? lines.flatMap((line) => {
+        const carry = retirement.carries.find(({ to }) => to.id === line.id);
+        const projectId =
+          !line.projectId &&
+          !carry?.values.projectId &&
+          absorbed.defaultProjectId !== survivor.defaultProjectId
+            ? line.fallback.projectId
+            : null;
+        const trade =
+          !line.trade &&
+          !carry?.values.trade &&
+          absorbed.defaultTrade !== survivor.defaultTrade
+            ? line.fallback.trade
+            : null;
+        return projectId || trade
+          ? [
+              {
+                expenseId: line.shortcode,
+                ...(projectId && { projectId }),
+                ...(trade && { trade }),
+              },
+            ]
+          : [];
+      })
+    : [];
   return {
     survivor,
     absorbed,
+    preservedInheritance,
     rule: emptySide ? "a" : "b",
     after: {
       ...survivor,

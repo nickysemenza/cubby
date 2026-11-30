@@ -26,6 +26,7 @@ import {
   expense,
   externalSource,
   financialTransactionAllocation,
+  ledgerSourceClaim,
   purchase,
   product,
   vendor,
@@ -44,6 +45,7 @@ import {
   memberImport,
   memberImportWorld,
   retainedMailFixture,
+  type MemberImportOrder,
 } from "~/server/domains/purchase-import/operations/order-import.fixtures";
 import { acceptedOrdersBoundTo } from "~/server/domains/purchase-import/repo/accepted-order-read";
 import {
@@ -1131,6 +1133,266 @@ describe("vendor repository — mergeVendors", () => {
       (await readPurchaseById(ctx.db, survivor)).id,
     );
     expect(await liveExpenseTotal()).toBe(moneyBefore - 4000);
+  });
+
+  async function importFoldOrder(
+    key: string,
+    vendorId: VendorShortcode,
+    source: MemberImportOrder["source"],
+    amounts = [15, 25],
+  ) {
+    const imported = await memberImport(ctx.db, ctx.actor, {
+      key,
+      defaultTrade: "other",
+      orders: [
+        {
+          stableOrderId:
+            source.kind === "vendor_export"
+              ? "synthetic-history"
+              : "synthetic-email",
+          source,
+          vendorId,
+          extraction: {
+            status: "ready",
+            candidate: {
+              orderId: "SYN-FOLD-IMPORT",
+              orderedAt: "2024-01-15T12:00:00Z",
+              merchant: "Synthetic service merchant",
+              currency: "USD",
+              printedGrandTotal: 40,
+              lines: amounts.map((amount, index) => ({
+                title: `synthetic item ${index + 1}`,
+                amount,
+                quantity: 1,
+                lineKind: "principal",
+              })),
+              payments: [],
+              allShipmentsDelivered: true,
+            },
+          },
+        },
+      ],
+    });
+    const code = imported.committed.items[0]?.purchaseId;
+    if (!code) throw new Error("Synthetic order did not book");
+    return {
+      code,
+      id: parseEntityId(
+        "purchase",
+        await resolveLiveShortcode(ctx.db, code, "purchase"),
+      ),
+    };
+  }
+
+  it("preserves the project cost and trade inherited by moving itemization", async () => {
+    const keeper = await findOrCreateVendor(
+      ctx.db,
+      "Synthetic attribution keeper",
+    );
+    const { vendor: donor, party } = await memberImportWorld(ctx.db, ctx.actor);
+    const survivor = await charge(keeper, "SYN-FOLD-IMPORT", 40);
+    await addLine("order total", 40, survivor, { trade: "electrical" });
+    const mail = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      messageId: "synthetic-default-receipt",
+      checksum: "b".repeat(64),
+    });
+    const imported = await importFoldOrder(
+      "default",
+      donor.shortcode,
+      mailSource(mail),
+    );
+    const { entityId, output: project } = await createRepoEntity(
+      ctx,
+      "project",
+      {
+        name: "Synthetic attributed project",
+      },
+    );
+    await updatePurchaseEventWhere(
+      ctx.db,
+      "purchase",
+      { defaultProjectId: entityId, defaultTrade: "electrical" },
+      eq(purchase.id, imported.id),
+      ctx.actor,
+    );
+    await updatePurchaseEventWhere(
+      ctx.db,
+      "expense",
+      { trade: null },
+      eq(expense.purchaseId, imported.id),
+      ctx.actor,
+    );
+    const projectCost = async (id: PurchaseId) =>
+      (await getPurchaseExpenses(ctx.db, id))
+        .filter(
+          (line) =>
+            line.projectId === project.id && line.trade === "electrical",
+        )
+        .reduce((sum, line) => sum + (line.cost ?? 0), 0);
+    const before = await projectCost(imported.id);
+    expect(before).toBe(40);
+    const input = {
+      keepId: await vendorCode(keeper),
+      mergeIds: [donor.shortcode],
+    };
+    const preview = await previewVendorMerge(ctx.db, input);
+    expect(preview.blockers).toEqual([]);
+    expect(preview.folds).toMatchObject([
+      {
+        rule: "b",
+        preservedInheritance: [
+          { projectId: entityId },
+          { projectId: entityId },
+        ],
+      },
+    ]);
+    await mergeVendors(ctx.db, input, ctx.actor);
+    expect(await projectCost(survivor)).toBe(before);
+  });
+
+  async function importedFoldPair(reviewedPurchaser = true) {
+    const keeper = await findOrCreateVendor(ctx.db, "Synthetic history Vendor");
+    const { vendor: donor, party } = await memberImportWorld(ctx.db, ctx.actor);
+    const historySource = {
+      kind: "vendor_export" as const,
+      externalKey: "history:synthetic-order",
+      checksum: "c".repeat(64),
+    };
+    const mail = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      messageId: "synthetic-import-fold",
+      checksum: "d".repeat(64),
+    });
+    const input = {
+      keepId: await vendorCode(keeper),
+      mergeIds: [donor.shortcode],
+    };
+    const history = await importFoldOrder(
+      "history",
+      input.keepId,
+      historySource,
+    );
+    // The export has reviewed purchaser attribution while the Email proves its
+    // purchaser through the retained mailbox.
+    if (reviewedPurchaser)
+      await updatePurchaseEventWhere(
+        ctx.db,
+        "purchase",
+        { purchaserOverrideId: party.id },
+        eq(purchase.id, history.id),
+        ctx.actor,
+      );
+    const receipt = await importFoldOrder(
+      "email",
+      donor.shortcode,
+      mailSource(mail),
+    );
+    return { input, history, receipt, historySource, mail };
+  }
+
+  it("converges two accepted imports across Vendors and both sources replay without booking again", async () => {
+    const { input, history, receipt, historySource, mail } =
+      await importedFoldPair();
+    expect(receipt.id).not.toBe(history.id);
+    const before = await liveExpenseTotal();
+    const preview = await previewVendorMerge(ctx.db, input);
+    expect(preview.blockers).toEqual([]);
+    expect(preview.folds).toMatchObject([
+      {
+        rule: "b",
+        mechanism: "source_convergence",
+        after: { purchaseId: history.code, lineCount: 2, signedSum: 40 },
+        acceptedSourceMoves: [{ lines: [{ lineIndex: 0 }, { lineIndex: 1 }] }],
+      },
+    ]);
+    await mergeVendors(ctx.db, input, ctx.actor);
+    expect(await liveExpenseTotal()).toBe(before - 4000);
+    const accepted = acceptedOrdersBoundTo((id) => eq(id, history.id));
+    expect(
+      await getDb(ctx.db).select({ emailId: accepted.emailId }).from(accepted),
+    ).toEqual(
+      expect.arrayContaining([{ emailId: null }, { emailId: mail.emailId }]),
+    );
+    expect(
+      (await importFoldOrder("history-replay", input.keepId, historySource))
+        .code,
+    ).toBe(history.code);
+    expect(
+      (await importFoldOrder("email-replay", input.keepId, mailSource(mail)))
+        .code,
+    ).toBe(history.code);
+    expect(await liveExpenseTotal()).toBe(before - 4000);
+    expect((await readPurchaseById(ctx.db, history.id)).expenseCount).toBe(2);
+  });
+
+  it("keeps a source-claimed statement lump and receipt intact when the claim cannot move", async () => {
+    const keeper = await findOrCreateVendor(
+      ctx.db,
+      "Synthetic statement Vendor",
+    );
+    const { vendor: donor, party } = await memberImportWorld(ctx.db, ctx.actor);
+    const survivor = await charge(keeper, "SYN-FOLD-IMPORT", 40);
+    const lump = await addLine("statement booking", 40, survivor);
+    const source = "synthetic-statement-feed";
+    await getDb(ctx.db)
+      .insert(externalSource)
+      .values({ slug: source, label: "Synthetic statement" });
+    await getDb(ctx.db)
+      .insert(ledgerSourceClaim)
+      .values({
+        expenseId: lump.entityId,
+        source,
+        sourceKey: "synthetic-statement-booking",
+        sourceKeyVersion: 1,
+        normalizedEvidence: {
+          amount: 40,
+          occurredOn: null,
+          description: null,
+          context: null,
+          disambiguator: null,
+        },
+        targetAmountMinor: 4000n,
+        reconciliationDecision: "amounts_match",
+      });
+    const mail = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      messageId: "synthetic-statement-receipt",
+      checksum: "e".repeat(64),
+    });
+    const receipt = await importFoldOrder(
+      "statement-receipt",
+      donor.shortcode,
+      mailSource(mail),
+    );
+    const input = {
+      keepId: await vendorCode(keeper),
+      mergeIds: [donor.shortcode],
+    };
+    const before = await liveExpenseTotal();
+    await expectRefused(
+      { input, survivor, absorbed: receipt.id },
+      /ledger source claim/,
+    );
+    expect(await liveExpenseTotal()).toBe(before);
+    expect(
+      await getDb(ctx.db)
+        .select({
+          expenseId: ledgerSourceClaim.expenseId,
+          deletedAt: ledgerSourceClaim.deletedAt,
+        })
+        .from(ledgerSourceClaim),
+    ).toEqual([{ expenseId: lump.entityId, deletedAt: null }]);
+  });
+
+  it("blocks accepted source convergence when the imports disagree on party attribution", async () => {
+    const { input, history, receipt } = await importedFoldPair(false);
+    const before = await liveExpenseTotal();
+    await expectRefused(
+      { input, survivor: history.id, absorbed: receipt.id },
+      /disagree on effective party attribution/,
+    );
+    expect(await liveExpenseTotal()).toBe(before);
   });
 
   async function duplicatePair(

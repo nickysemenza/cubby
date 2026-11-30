@@ -30,7 +30,10 @@ one identity, and the survivor keeps the id without its label.
 For duplicates across Vendors, first establish the Vendor identity. Preview
 the Vendor merge in `entity_read.preview` with the merge command as
 `operation`. Review every Purchase fold, the reported blockers, and the
-predicted Vendor spend before committing.
+predicted Vendor spend before committing. A pair of compatible accepted
+imports converges inside the Vendor merge. Check the predicted source and
+line moves. A source-claimed statement lump or a legacy receipt link that
+would retire needs reviewed, claim-preserving reconciliation.
 
 When two accepted source documents imported one order twice (a pre-payment
 notice and its receipt, both itemizing the same lines), read both originals,

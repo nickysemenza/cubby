@@ -87,7 +87,31 @@ export const vendorMergePreviewOut = z.object({
         z.discriminatedUnion("rule", [
           z.object({
             rule: z.literal(["a", "b"]),
+            mechanism: z.enum([
+              "keep_booked_lines",
+              "carry_duplicate_lines",
+              "source_convergence",
+            ]),
             after: purchaseBookingPreview,
+            preservedInheritance: z.array(
+              z.object({
+                expenseId: z.string(),
+                projectId: z.string().optional(),
+                trade: z.string().optional(),
+              }),
+            ),
+            acceptedSourceMoves: z.array(
+              z.object({
+                sourceOrderId: z.string(),
+                lines: z.array(
+                  z.object({
+                    lineIndex: z.number(),
+                    fromExpenseId: z.string(),
+                    toExpenseId: z.string(),
+                  }),
+                ),
+              }),
+            ),
             retiredExpenses: z.array(
               z.object({
                 expenseId: z.string(),
@@ -102,6 +126,7 @@ export const vendorMergePreviewOut = z.object({
           }),
           z.object({
             rule: z.literal("c"),
+            mechanism: z.literal("blocked"),
             after: z.null(),
             reasons: z.array(z.string()),
           }),

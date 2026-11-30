@@ -65,6 +65,9 @@ const assignmentFields = Object.keys(assignmentOnlyFields).filter(
     Object.hasOwn(assignmentOnlyFields, key),
 );
 
+export const receiptLineBlocker =
+  "owns a receipt line that needs source convergence";
+
 export type BookingLine = LineFields &
   Pick<
     typeof expense.$inferSelect,
@@ -224,10 +227,8 @@ export async function readBookingLineFacts(
     claims,
     "has a ledger source claim that could be revived on a new Expense",
   );
-  block(
-    [...bindings, ...acceptedLines.rows, ...sourceLines],
-    "owns a receipt line that needs source convergence",
-  );
+  block([...acceptedLines.rows, ...sourceLines], receiptLineBlocker);
+  block(bindings, "has a legacy receipt link that needs reconciliation");
   block(attachments, "has linked attachments that cannot be carried");
   block(
     expenseIds.filter((id) => !owned.has(id)).map((id) => ({ id })),
@@ -317,15 +318,28 @@ export function planBookingLineRetirement(
   dropped: BookingLine[],
   kept: BookingLine[],
   parties: { id: string; shortcode: string }[],
+  sourceBindings?: ReadonlyMap<ExpenseId, ExpenseId>,
 ) {
   const reasons = dropped.flatMap((line) =>
-    line.retirementBlockers.map((reason) => `${line.shortcode} ${reason}.`),
+    line.retirementBlockers
+      .filter(
+        (reason) =>
+          reason !== receiptLineBlocker || !sourceBindings?.has(line.id),
+      )
+      .map((reason) => `${line.shortcode} ${reason}.`),
   );
   const lump = dropped.length === 1 && kept.length > 1 ? dropped[0] : undefined;
   const pairs = lump
     ? kept.map((to): [BookingLine, BookingLine] => [lump, to])
-    : matchLines(dropped, kept);
-  if (!pairs)
+    : sourceBindings
+      ? dropped.flatMap((from): [BookingLine, BookingLine][] => {
+          const to = kept.find(
+            (line) => line.id === sourceBindings.get(from.id),
+          );
+          return to && keyOf(from) === keyOf(to) ? [[from, to]] : [];
+        })
+      : matchLines(dropped, kept);
+  if (!pairs || (sourceBindings && pairs.length !== dropped.length))
     return {
       reasons: [
         ...reasons,

@@ -98,14 +98,17 @@ import { vendorSearchTerms } from "~/server/domains/purchase-import/repo/gmail/v
 import { vendorMailQueries } from "~/server/domains/purchase-import/repo/gmail/vendor-mail-scope";
 import { lockSenderAttributionAddress } from "~/server/domains/purchase-import/repo/sender-attribution";
 import { readSenderAttributions } from "~/server/domains/purchase-import/repo/sender-attribution-read";
+import type { DuplicateSourceOrderPlan } from "~/server/domains/purchase-import/repo/source-order-convergence";
 import {
   assertBookingFolds,
   bookingFoldBlockers,
   bookingSum,
   planBookingFolds,
+  planFold,
   readPurchaseBookings,
   type BookingFold,
 } from "~/server/domains/purchase/repo/booking-fold";
+import { receiptLineBlocker } from "~/server/domains/purchase/repo/booking-fold-lines";
 import { foldChargeInto } from "~/server/domains/purchase/repo/purchase";
 import {
   effectivePurchaseItemizationExpectationSql,
@@ -139,7 +142,7 @@ import {
   type ResolvedName,
   resolveNames,
 } from "~/server/entity-kernel/resolve";
-import { createAppError } from "~/server/errors/app-error";
+import { AppError, createAppError } from "~/server/errors/app-error";
 import { ENTITY_STORED_WRITES } from "~/server/generated/entity-write-bindings.gen";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { loadVendorPurchaseEvidence } from "~/server/generic/field-explanation/repo/field-explanation-evidence";
@@ -969,6 +972,7 @@ type VendorMergePlan = {
   repointed: Array<{ id: PurchaseId; vendorId: VendorId }>;
   folded: Array<{
     booking: BookingFold;
+    sourceConvergence?: DuplicateSourceOrderPlan;
     notes: string | null;
     orderId: string;
   }>;
@@ -1032,18 +1036,20 @@ const planVendorMerge = async (
   }
 
   const { folded, repointed } = await planVendorPurchaseFolds(
-    dbClient,
+    databaseForTransaction(dbClient),
     keepId,
     losers,
+    true,
   );
 
   return { deletedIds, repointed, folded, carried };
 };
 
 async function planVendorPurchaseFolds(
-  db: Database | DrizzleTransaction,
+  db: Database,
   keepId: VendorId,
   losers: VendorId[],
+  lock = false,
 ) {
   const allPurchases = await unwrapDb(db)
     .select({
@@ -1068,11 +1074,82 @@ async function planVendorPurchaseFolds(
   ];
   const bookings = await readPurchaseBookings(db, ids, foldIds);
   const folds = planBookingFolds(bookings, slots.folded);
-  const folded = slots.folded.map((slot, index) => {
+  const folded: VendorMergePlan["folded"] = [];
+  for (const [index, slot] of slots.folded.entries()) {
     const booking = folds[index];
     if (!booking) throw new Error("Missing Purchase fold plan");
-    return { booking, notes: slot.notes, orderId: slot.orderId };
-  });
+    const entry: VendorMergePlan["folded"][number] = {
+      booking,
+      notes: slot.notes,
+      orderId: slot.orderId,
+    };
+    folded.push(entry);
+    if (
+      booking.rule !== "c" ||
+      !booking.reasons.some((reason) =>
+        reason.endsWith(`${receiptLineBlocker}.`),
+      )
+    )
+      continue;
+    // Rebinding reads the original Purchase scopes. A slot with multiple donors
+    // needs a plan for their combined evidence rather than independent rebindings.
+    if (
+      slots.folded.filter(({ survivorId }) => survivorId === slot.survivorId)
+        .length !== 1
+    ) {
+      booking.reasons.push(
+        "Accepted source convergence requires a pair of Purchases.",
+      );
+      continue;
+    }
+    if (
+      !booking.absorbed.lines.some((line) =>
+        line.retirementBlockers.includes(receiptLineBlocker),
+      )
+    )
+      continue;
+    try {
+      const { planDuplicateSourceOrder } =
+        await import("~/server/domains/purchase-import/repo/source-order-convergence");
+      const source = await planDuplicateSourceOrder(
+        db,
+        slot.survivorId,
+        slot.deadId,
+        lock,
+        [keepId, ...losers],
+      );
+      const bindings = new Map(
+        source.pairs.map(({ from, to }) => [from.id, to.id]),
+      );
+      const unbound = booking.absorbed.lines.filter(
+        (line) =>
+          line.retirementBlockers.includes(receiptLineBlocker) &&
+          !source.movedBindings.some((binding) => binding.from === line.id),
+      );
+      if (unbound.length) {
+        booking.reasons.push(
+          ...unbound.map(
+            (line) => `${line.shortcode} has no accepted line binding to move.`,
+          ),
+        );
+        continue;
+      }
+      const converged = planFold(booking.survivor, booking.absorbed, bindings);
+      entry.booking = converged;
+      if (converged.rule !== "c") entry.sourceConvergence = source;
+    } catch (error) {
+      if (
+        !(error instanceof AppError) ||
+        ![
+          "PURCHASE_SOURCE_CONVERGENCE_REFUSED",
+          "PURCHASE_MERGE_VENDOR_MISMATCH",
+          "PURCHASE_MERGE_ORDER_COLLISION",
+        ].includes(error.reason)
+      )
+        throw error;
+      booking.reasons.push(error.message);
+    }
+  }
   return { allPurchases, bookings, folded, repointed: slots.repointed };
 }
 
@@ -1147,14 +1224,36 @@ export async function previewVendorMerge(
         keepId: input.keepId,
         notice:
           "Drift proposals can appear or clear between preview and commit. The commit re-checks the merge.",
-        folds: folded.map(({ orderId, booking }) => ({
+        folds: folded.map(({ orderId, booking, sourceConvergence }) => ({
           orderId,
           survivor: describe(booking.survivor),
           absorbed: describe(booking.absorbed),
           ...(booking.rule === "c"
-            ? { rule: booking.rule, after: null, reasons: booking.reasons }
+            ? {
+                rule: booking.rule,
+                mechanism: "blocked" as const,
+                after: null,
+                reasons: booking.reasons,
+              }
             : {
                 rule: booking.rule,
+                mechanism: sourceConvergence
+                  ? ("source_convergence" as const)
+                  : booking.rule === "a"
+                    ? ("keep_booked_lines" as const)
+                    : ("carry_duplicate_lines" as const),
+                preservedInheritance: booking.preservedInheritance,
+                acceptedSourceMoves:
+                  sourceConvergence?.duplicateSources.map(({ id }) => ({
+                    sourceOrderId: id,
+                    lines: sourceConvergence.movedBindings
+                      .filter((row) => row.sourceOrderId === id)
+                      .map(({ lineIndex, fromCode, toCode }) => ({
+                        lineIndex,
+                        fromExpenseId: fromCode,
+                        toExpenseId: toCode,
+                      })),
+                  })) ?? [],
                 after: describe(booking.after),
                 retiredExpenses: [
                   ...new Set(booking.carries.map(({ from }) => from.shortcode)),
@@ -1428,6 +1527,39 @@ export const mergeVendors = async (
       survivorChanges,
     });
     planSummary.merged = removed;
+    for (const { booking, sourceConvergence } of plan.folded)
+      if (sourceConvergence && booking.rule !== "c") {
+        const { verifyDuplicateSourceOrder } =
+          await import("~/server/domains/purchase-import/repo/source-order-convergence");
+        await verifyDuplicateSourceOrder(
+          databaseForTransaction(tx),
+          sourceConvergence,
+          actor,
+          true,
+        );
+        const bookings = await readPurchaseBookings(
+          tx,
+          [booking.survivor.id],
+          [],
+        );
+        const settled = bookings.get(booking.survivor.id)?.allocations;
+        if (
+          !settled ||
+          settled.length !== booking.after.allocations.length ||
+          booking.after.allocations.some(
+            (expected) =>
+              !settled.some(
+                (actual) =>
+                  actual.transactionId === expected.transactionId &&
+                  actual.amountMinor === expected.amountMinor,
+              ),
+          )
+        )
+          throw createAppError(
+            "CONSTRAINT_VIOLATION",
+            "Source convergence changed the planned bank allocations.",
+          );
+      }
 
     return (await reapUnreferencedImages(tx, loserLogos)).deletedKeys;
   });
@@ -1475,8 +1607,16 @@ export const vendorMergeEdgeHandlers = (context: VendorMergeEdgeContext) => {
   } = context;
   return {
     foldPurchases: async () => {
-      for (const { booking, notes } of plan.folded) {
+      for (const { booking, notes, sourceConvergence } of plan.folded) {
         if (booking.rule === "c") continue;
+        if (sourceConvergence) {
+          const { decide } = await import("~/server/kernel/api");
+          await decide(
+            databaseForTransaction(tx),
+            actor,
+            sourceConvergence.decisions,
+          );
+        }
         await foldChargeInto(
           tx,
           booking.absorbed.id,
