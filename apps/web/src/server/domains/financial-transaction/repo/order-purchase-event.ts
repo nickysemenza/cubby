@@ -635,8 +635,31 @@ export function reconcileOrderPurchase(
       ),
   );
   if (lineMatch.decision.kind === "conflict" && !mapped) {
-    c.gap.decision("how the new source corresponds to recorded item spending");
-    c.disagree("new source itemization contradicts recorded spending");
+    // Equal totals leave only which recorded line each source line is: an
+    // agent maps them through line-record decisions. Unequal totals are a
+    // settlement conflict only a member resolves.
+    let recordedTotal: bigint | null = 0n;
+    for (const row of currentLines)
+      recordedTotal =
+        recordedTotal === null || row.cost === null
+          ? null
+          : recordedTotal + row.cost;
+    if (
+      accepted.totalMinor !== null &&
+      recordedTotal !== null &&
+      accepted.totalMinor === recordedTotal
+    )
+      c.gap.evidence(
+        "how the new source corresponds to recorded item spending",
+        "agent",
+      );
+    else
+      c.gap.decision(
+        "how the new source corresponds to recorded item spending",
+      );
+    c.disagree("new source itemization contradicts recorded spending", {
+      asked: true,
+    });
     return keep(c);
   }
   const usedLines = new Set<string>();
@@ -722,7 +745,9 @@ export function reconcileOrderPurchase(
         matches.length > 1
       ) {
         c.gap.decision("which recorded item is this order line");
-        c.disagree("multiple recorded items match this source line");
+        c.disagree("multiple recorded items match this source line", {
+          asked: true,
+        });
         return keep(c);
       }
       const legacyExpenseId =
@@ -796,6 +821,7 @@ export function reconcileOrderPurchase(
           );
           c.disagree(
             "an independently owned item must be updated by its own reviewed decisions",
+            { asked: true },
           );
           return keep(c);
         }

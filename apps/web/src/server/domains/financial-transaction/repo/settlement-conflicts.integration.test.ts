@@ -11,6 +11,7 @@ import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { getDb } from "~/server/db/helpers/core";
 import { insertAndReturn } from "~/server/db/helpers/crud";
 import { uuidArrayParam } from "~/server/db/helpers/query";
+import { withKernelApply } from "~/server/db/kernel-apply-context";
 import {
   importSourceClaim,
   orderMailEvent,
@@ -28,10 +29,13 @@ import { readPurchase as readPurchaseByShortcode } from "~/server/domains/purcha
 import { purchasePaymentAccountsRelationAdapter } from "~/server/domains/purchase/repo/purchase-payment-accounts";
 import { listPurchaseSettlementCandidates } from "~/server/domains/purchase/repo/purchase-settlement-candidates";
 import { purchaseQualityLinkDecisionsSql } from "~/server/generic/data-quality/repo/checks/purchase-link-decisions";
+import { householdWrite } from "~/server/kernel/api";
+import { canonicalJson } from "~/server/lib/canonical-json";
 import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 
 import { applyFinancialSettlementAllocation } from "./financial-settlement-allocation";
 import { updateFinancialTransaction } from "./financial-transaction";
+import { purchaseMoneyFacts } from "./purchase-money-facts";
 
 /**
  * The incident shape, synthetic: member A's gift-card-paid order was settled
@@ -133,6 +137,67 @@ describe("settlement conflicts", () => {
       }),
       ctx.actor,
     );
+
+  // Cubby approves a rewrite only when this read-back is unchanged: it must
+  // see each Expense's own split and the Purchase header, not totals.
+  it("reads back changed money when two same-day lines swap beneficiaries or the header moves", async () => {
+    const { buyer, other, order } = await world();
+    const line = (name: string) =>
+      createPurchaseEventRecord(ctx.db, "expense", {
+        purchaseId: order.id,
+        name,
+        cost: moneyToMinor(100),
+        date: "2026-09-14",
+        lineKind: "principal",
+        lineBasis: "item_line",
+        costType: "materials",
+        trade: "other",
+        projectId: null,
+        economicRole: "vendor",
+        productId: null,
+        productQuantity: null,
+      });
+    const first = await line("Synthetic ticket one");
+    const second = await line("Synthetic ticket two");
+    for (const [expense, party] of [
+      [first, buyer],
+      [second, other],
+    ] as const)
+      await createPurchaseEventRecord(ctx.db, "ExpenseAttribution", {
+        expenseId: expense.id,
+        role: "beneficiary",
+        ledgerPartyId: party.id,
+        weight: 1,
+      });
+    const facts = async () =>
+      canonicalJson(
+        await purchaseMoneyFacts(ctx.db, [
+          { table: "Purchase", id: order.id, values: {} },
+        ]),
+      );
+    const before = await facts();
+    // Writes inside an apply stand in for a rewrite the read-back must catch.
+    const rewrite = (statement: ReturnType<typeof sql>) =>
+      householdWrite(ctx.db, (tx) =>
+        withKernelApply(null, async () => {
+          await getDb(tx).execute(statement);
+        }),
+      );
+    const setBeneficiary = (expenseId: string, partyId: string) =>
+      rewrite(
+        sql`UPDATE "ExpenseAttribution" SET "ledgerPartyId" = ${partyId}::uuid WHERE "expenseId" = ${expenseId}::uuid`,
+      );
+    await setBeneficiary(first.id, other.id);
+    await setBeneficiary(second.id, buyer.id);
+    expect(await facts()).not.toBe(before);
+    await setBeneficiary(first.id, buyer.id);
+    await setBeneficiary(second.id, other.id);
+    expect(await facts()).toBe(before);
+    await rewrite(
+      sql`UPDATE "Purchase" SET date = '2026-09-15', "statedTotalMinor" = 20000 WHERE id = ${order.id}::uuid`,
+    );
+    expect(await facts()).not.toBe(before);
+  });
 
   it("refuses another member's charge, and an acknowledged allocation records the exception", async () => {
     const { otherCard, order, charge } = await world();

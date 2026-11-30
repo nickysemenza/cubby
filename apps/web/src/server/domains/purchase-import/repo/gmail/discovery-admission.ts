@@ -401,6 +401,25 @@ export async function mailDiscoveryWaitersToRelease(
   return released;
 }
 
+/**
+ * The request time that puts `runId` ahead of every other queued owner of
+ * this mailbox. Call only while holding this mailbox's admission lock.
+ */
+export async function mailDiscoveryLineFront(
+  db: Database,
+  input: { ledgerPartyId: string; mailboxId: string; runId: RunId },
+  now = new Date(),
+): Promise<string> {
+  const earliest = (await readMailDiscoveryOwners(db, input))
+    .filter((owner) => owner.id !== input.runId && owner.status !== "running")
+    .map((owner) => owner.progress?.admissionRequestedAt)
+    .filter((at): at is string => Boolean(at))
+    .sort()[0];
+  return earliest && Date.parse(earliest) <= now.getTime()
+    ? new Date(Date.parse(earliest) - 1).toISOString()
+    : now.toISOString();
+}
+
 /** A parked partial query must retain its own position against later demand. */
 export async function mailDiscoveryShouldYield(
   db: Database,

@@ -901,9 +901,9 @@ function createPure(
 
   return {
     identity: identityOf,
-    disagree(input) {
+    disagree(input, options) {
       disagreements.push(input);
-      gap("decision", input, "you");
+      if (!options?.asked) gap("decision", input, "you");
     },
     reference(entity, ref, options) {
       state.tracked.references.add(ref);

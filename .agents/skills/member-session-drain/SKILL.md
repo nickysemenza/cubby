@@ -33,9 +33,27 @@ describes.
 Leave these out of every partition; they stay with their owners:
 
 - Member work: `machinery_read.needs_you` is the member's, not the session's.
+  It lists one row per cluster (same entity, gap and offered actions). When
+  the member gives an answer in the session, record it once for the whole
+  cluster with `machinery.decide_cluster` (repeat while `remaining` is above
+  zero); the answer stays a precedent Cubby applies to later records of that
+  cluster in routine windows. Never answer a cluster the member did not.
+  `machinery_read.needs_you` with `actor: agent` lists the research Cubby
+  routes to agents instead: that is session work.
 - Decision-tier choice Asks (Jev and Clef): a gap whose only work is Cubby's
   own `queued` Ask for a choice the decision model makes stays on Workers AI.
   Research it only when it adds evidence the model lacks.
+
+Background work that waits only for its window or for mailbox admission needs
+no new session. The lead may open one bounded routine window now with
+`machinery.open_work_window` (at most 40 minutes; nothing is added while a
+window is open), and move a Mail discovery Run waiting on its mailbox to the
+front of that mailbox's line with `run.promote_mail_discovery`. Neither grants
+paid AI. After a deploy that changes the Drift rules, call
+`machinery.reclassify_drifts` once so existing Needs you items re-derive under
+them in routine windows. Write no statement account aliases by hand: one
+alias write re-runs every bank event on that account; resolve an account
+through the evidence Cubby asks for.
 
 Done when every page is in the snapshot, `coverage` reported no incomplete
 source on any page (an incomplete source means the worklist is not exhausted:
@@ -85,10 +103,19 @@ Purchase-import Runs are a money write: work them only when the member asked
 for the drain to include them. Follow the `purchase-import` playbook path
 `purchase_import.prepare` → `purchase_import.commit` → `purchase_import.mail_resolve`,
 one stable `_runExecution.operationId` per write so a retry replays instead of
-duplicating. Start nothing: `purchase_import.email_import` starts the Pi and
-stays out of a drain. Leave an ambiguous match, a likely duplicate or a
-settlement conflict for the member: resolve the Email unresolved as
-`member_decision` or `identity_ambiguity`, or call
+duplicating. `mail_resolve` also names `expected`, the Email's `state` from
+`purchase_import_read.mail_read`, and the `run` its preparation returned when
+there is one; after a timeout read it back with
+`purchase_import_read.operation_status` before retrying. Partition Emails by
+order and settlement as well as by Email set, so two workers never import one
+order from two Emails. Start nothing: `purchase_import.email_import` starts
+the Pi and stays out of a drain. Hunt priced evidence in bank transactions,
+the mailbox and the member's signed-in vendor pages before leaving an
+Evidence wait (`missing_evidence` naming its `waitingOn`); a signed-in order
+page is also the purchaser evidence (`purchaser`) that binds the member's
+Vendor Account. Leave an ambiguous match, a likely duplicate or a settlement
+conflict for the member: resolve the Email unresolved as `member_decision`
+(settlement conflict) or `identity_ambiguity`, or call
 `activity.resolve_run_finding` with `action: "ask_member"` and one specific
 question, so it lands in Needs you.
 

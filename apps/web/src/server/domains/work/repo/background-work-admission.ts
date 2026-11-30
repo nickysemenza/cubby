@@ -7,6 +7,8 @@ import { RUN_EXECUTE_PASS } from "~/server/domains/run/repo/run-execution";
 import { MAX_SCOPE_ATTEMPTS } from "~/server/kernel/claim";
 import { runOwnedPassRoutineSql } from "~/server/kernel/pass-timing";
 
+// Callers pass the database's now(): Work's display and its promotion judge
+// readiness by one clock at one precision.
 const ready = (row: SQL, at: SQL) => sql`${row}."claimToken" IS NULL
   AND ${row}."waitCause" IS NULL AND ${row}."availableAt" <= ${at}`;
 

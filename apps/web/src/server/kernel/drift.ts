@@ -1,21 +1,28 @@
 /**
  * Changes that would rewrite history (ADR 0029 section 11). The
  * `version.sweep` pass visits each scope derived under older rules and
- * computes its output from existing answers only: no difference and no
- * missing answer advances the scope's rules; no difference and only asks
- * that fill values no accepted record holds dirties the scope so its normal
- * run files them; anything else becomes a `Drift` proposal that waits on
- * the member.
- * Approval is a decision bound to the proposal hash; it applies the
- * difference, files the asks and releases the scope's baseline bindings.
+ * computes its output from existing answers only; the ruling of the
+ * difference decides who acts on it (`drift-ruling.ts`): clean scopes advance,
+ * fills and asks-only scopes run normally under their kept baseline, a
+ * rewrite Cubby approves itself under the reconciler's money read-back, and
+ * any other change becomes a `Drift` proposal that waits on a member.
+ * Approval is a decision bound to the proposal hash, recomputed and applied
+ * under the household gate with its claim and receipt in one transaction; it
+ * applies the difference, files the asks and releases the scope's baseline
+ * bindings.
  */
-import type { ActorContext } from "@cubby/schemas/context";
-import { resolveStage, nextActor } from "@cubby/schemas/kernel/stage";
+import { systemActor, type ActorContext } from "@cubby/schemas/context";
+import {
+  resolveStage,
+  nextActor,
+  type KernelGap,
+} from "@cubby/schemas/kernel/stage";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
 import { withDatabaseOperationPhase } from "~/server/db/db-observability";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { drift } from "~/server/db/kernel-schema";
 import {
   repositoryQueries,
@@ -23,13 +30,21 @@ import {
 } from "~/server/db/repository-access.boundary";
 import { fromIso, isoText } from "~/server/kernel/sql-time";
 
-import { applyComputed } from "./apply";
+import { applyComputed, KernelRefusal, type ApplyGuard } from "./apply";
 import { CLAIM_LEASE_MS, type ClaimedScope } from "./claim";
-import { computeBatch, usedInputs, type Computed } from "./compute";
+import {
+  computeBatch,
+  recordEntity,
+  usedInputs,
+  type Computed,
+} from "./compute";
 import { decide } from "./decide";
 import {
   definePass,
+  type ColumnRef,
+  type Json,
   type Pass,
+  type PassResult,
   type Reconciler,
   type ScopeRef,
 } from "./define";
@@ -37,13 +52,30 @@ import {
   addedOwnership,
   describeDifference,
   difference,
-  isEmptyDifference,
   type Difference,
 } from "./diff";
 import { markDirty, readGatedKeyRevs } from "./dirty";
-import { householdWrite } from "./gate";
-import { heldBaselineGap } from "./held-gap";
-import { driftSubject, hashCanonical, scopeId } from "./keys";
+import {
+  driftRuling,
+  semanticallyEmpty,
+  type DriftRuling,
+} from "./drift-ruling";
+import { householdWrite, type WriteMode } from "./gate";
+import {
+  CUBBY_DRIFT_CHECK_INPUT,
+  DRIFT_GAP_INPUTS,
+  cubbyDriftCheckGap,
+  heldBaselineGap,
+} from "./held-gap";
+import {
+  canonicalJson,
+  driftSubject,
+  hashCanonical,
+  recordSubject,
+  scopeId,
+} from "./keys";
+import { startPass } from "./pass";
+import { KernelContractError } from "./reads";
 import type { KernelRegistry } from "./registry";
 import {
   scopeDependencyChanges,
@@ -54,47 +86,15 @@ import { wakeAfterCommit } from "./wake";
 type Q = Pick<RepositoryQueryClient, "execute" | "insert" | "select">;
 
 export const VERSION_SWEEP = "version.sweep";
+/** The one-shot sweep that re-classifies every stored proposal under current rules. */
+const DRIFT_RECLASSIFY = "drift.reclassify";
+/** Cubby's routine decisions on Needs you: its own rewrites and member precedents. */
+export const NEEDS_YOU_DECIDE = "needs-you.decide";
 const SWEEP_PAGE = 20;
 
 const sweepCursor = z
   .object({ kind: z.string(), after: z.string() })
   .nullable();
-
-/** A baseline binding replaced by an equal derived one is not a disagreement. */
-function semanticallyEmpty(diff: Difference): boolean {
-  const added = new Set(
-    diff.bindingsAdd.map(
-      (entry) => `${entry.fact.kind}:${entry.fact.id}:${entry.eventKey}`,
-    ),
-  );
-  const agreeing = new Set(
-    diff.bindingsRemove
-      .filter(
-        (entry) =>
-          entry.basis === "baseline" &&
-          added.has(`${entry.fact.kind}:${entry.fact.id}:${entry.eventKey}`),
-      )
-      .map((entry) => `${entry.fact.kind}:${entry.fact.id}:${entry.eventKey}`),
-  );
-  return isEmptyDifference({
-    ...diff,
-    bindingsAdd: diff.bindingsAdd.filter(
-      (entry) =>
-        !agreeing.has(`${entry.fact.kind}:${entry.fact.id}:${entry.eventKey}`),
-    ),
-    bindingsRemove: diff.bindingsRemove.filter(
-      (entry) =>
-        // Accepted manual snapshots are baseline metadata, not record differences.
-        !(
-          entry.basis === "baseline" &&
-          (entry.fact.kind === "manualEntry" ||
-            entry.eventKey.startsWith("baseline:empty:") ||
-            entry.eventKey.startsWith("baseline:snapshot:"))
-        ) &&
-        !agreeing.has(`${entry.fact.kind}:${entry.fact.id}:${entry.eventKey}`),
-    ),
-  });
-}
 
 /**
  * The stale-scope predicate the sweep and its trigger share. The trigger asks
@@ -108,6 +108,23 @@ const stale = (reconciler: Reconciler, differs: SQL = sql`<>`) => sql`
     WHERE p."scopeKind" = s."scopeKind" AND p."scopeKey" = s."scopeKey"
       AND p.rules = ${reconciler.rules})`;
 
+/** A stored proposal of this kind whose scope is not already queued. */
+const proposed = (reconciler: Reconciler) => sql`
+  s."scopeKind" = ${reconciler.scope}
+  AND EXISTS (SELECT 1 FROM "Drift" p
+    WHERE p."scopeKind" = s."scopeKind" AND p."scopeKey" = s."scopeKey")
+  AND NOT EXISTS (SELECT 1 FROM "ScopeDirty" d
+    WHERE d."scopeKind" = s."scopeKind" AND d."scopeKey" = s."scopeKey")`;
+
+/** Start Cubby's routine decisions after a rewrite it approves is recorded. */
+export async function startCubbyDriftDecisions(
+  tx: Database,
+  registry: KernelRegistry,
+): Promise<void> {
+  const pass = registry.passes.get(NEEDS_YOU_DECIDE);
+  if (pass) await startPass(tx, pass);
+}
+
 const historicalScope = (entry: Computed) =>
   !entry.owned.length &&
   entry.storedBindings.length === 1 &&
@@ -117,26 +134,64 @@ const historicalScope = (entry: Computed) =>
     `baseline:empty:${entry.scope.kind}:${entry.scope.key}` &&
   entry.missing.some((missing) => missing.historical);
 
-/** An empty legacy baseline can keep its evidence without opening fresh work. */
+/**
+ * An empty legacy baseline can keep its evidence without opening fresh work,
+ * while that evidence is what it was deferred on: changed evidence is new
+ * work for the ordinary path, which holds the baseline for a member. A scope
+ * that owes a linked Ask or holds a Drift proposal under the current rules
+ * defers nothing.
+ */
 export async function historicalDeferrals(q: Q, computed: readonly Computed[]) {
-  const candidates = computed.filter(historicalScope).map(({ scope }) => scope);
+  const candidates = computed.filter(historicalScope);
   if (!candidates.length) return new Set<string>();
-  const owed = await q.execute<{ kind: string; key: string }>(sql`
-    SELECT DISTINCT s."scopeKind" AS kind, s."scopeKey" AS key
-    FROM "AskScope" s JOIN jsonb_to_recordset(${JSON.stringify(candidates)}::jsonb)
-      AS h(kind text, key text) ON s."scopeKind" = h.kind AND s."scopeKey" = h.key`);
-  const deferred = new Set(candidates.map(scopeId));
-  for (const scope of owed.rows) deferred.delete(scopeId(scope));
+  const stored = await q.execute<{
+    kind: string;
+    key: string;
+    blocked: boolean;
+    version: number | null;
+    evidence: string[];
+  }>(sql`
+    SELECT h.kind, h.key,
+      EXISTS (SELECT 1 FROM "AskScope" a WHERE a."scopeKind" = h.kind AND a."scopeKey" = h.key)
+        OR EXISTS (SELECT 1 FROM "Drift" p WHERE p."scopeKind" = h.kind AND p."scopeKey" = h.key
+          AND p.rules = h.rules) AS blocked,
+      s.version,
+      coalesce((SELECT array_agg((i->'fact'->>'kind') || ':' || (i->'fact'->>'id'))
+        FROM jsonb_array_elements(s.inputs) i WHERE i->>'kind' = ${"evidence"}), '{}') AS evidence
+    FROM jsonb_to_recordset(${JSON.stringify(candidates.map(({ scope, reconciler }) => ({ ...scope, rules: reconciler.rules })))}::jsonb)
+      AS h(kind text, key text, rules text)
+    LEFT JOIN "ScopeState" s ON s."scopeKind" = h.kind AND s."scopeKey" = h.key`);
+  const byScope = new Map(
+    candidates.map((entry) => [scopeId(entry.scope), entry]),
+  );
+  const deferred = new Set<string>();
+  for (const row of stored.rows) {
+    if (row.blocked) continue;
+    // Before its first run, the cutover state is what it was deferred on.
+    const facts = new Set(
+      byScope.get(scopeId(row))!.facts.map((fact) => `${fact.kind}:${fact.id}`),
+    );
+    const previous = new Set(row.evidence);
+    if (
+      !row.version ||
+      (facts.size === previous.size &&
+        [...facts].every((fact) => previous.has(fact)))
+    )
+      deferred.add(scopeId(row));
+  }
   return deferred;
 }
 
 /**
- * Fence one page's input revisions, then publish it: clean scopes advance with
- * their dependencies and stale proposals cleared; a scope whose only change is
- * asks that fill values no accepted record holds goes dirty, so its normal run
- * files them; the rest become proposals that wait on the member. Sweep tables
- * hold no money-lane column; the caller's transaction opens with the write
- * gate, before any row this page locks, so the revision read here follows it.
+ * Fence one page's input revisions, then publish it by ruling (ADR 0029
+ * section 11): clean scopes advance with their dependencies and stale
+ * proposals cleared; optional asks and the historical asks of an empty legacy
+ * baseline are deferred rather than opened; in a sweep, fills go dirty so a normal run fills under the kept
+ * baseline; the rest become proposals. A `refresh` (an approval found its
+ * proposal changed) admits no work: it records the proposal with the gaps of
+ * its new ruling, or retires one that is now clean. Sweep tables hold no
+ * money-lane column; the caller's transaction opens with the write gate,
+ * before any row this page locks, so the revision read here follows it.
  */
 async function proposeOrAdvance(
   tx: Database,
@@ -146,6 +201,7 @@ async function proposeOrAdvance(
 ): Promise<void> {
   const q = repositoryQueries(tx);
   const historical = await historicalDeferrals(q, computed);
+  type Outcome = "clean" | "fill" | DriftRuling;
   const plans = computed.flatMap((entry) => {
     if (entry.error !== null || !entry.desired) return [];
     const diff = difference(entry, { releaseBaseline: true });
@@ -170,19 +226,24 @@ async function proposeOrAdvance(
     const needed = entry.missing.filter(
       (missing) => !deferred.has(missing.inputHash),
     );
-    return [
-      {
-        computed: entry,
-        diff,
-        deferred,
-        clean: unchanged && !needed.length,
-        fill:
-          mode === "sweep" &&
-          unchanged &&
-          !deferred.size &&
-          needed.every((missing) => missing.fill),
-      },
-    ];
+    const plan = (outcome: Outcome) => ({
+      computed: entry,
+      diff,
+      outcome,
+      unfiled: deferred,
+    });
+    if (unchanged && !needed.length) return [plan("clean")];
+    if (
+      mode === "sweep" &&
+      unchanged &&
+      !deferred.size &&
+      needed.every((missing) => missing.fill)
+    )
+      return [plan("fill")];
+    const ruling = driftRuling(entry, diff);
+    if (ruling === "clean") return [plan("clean")];
+    if (ruling === "fill") return [plan(mode === "sweep" ? "fill" : "hold")];
+    return [plan(ruling)];
   });
   const keys = [
     ...new Set(plans.flatMap((plan) => [...plan.computed.keys.keys()])),
@@ -192,10 +253,10 @@ async function proposeOrAdvance(
     [...plan.computed.keys].every(([key, rev]) => revisions.get(key) === rev),
   );
   const clean = fenced
-    .filter((plan) => plan.clean)
-    .map(({ computed: entry, deferred }) => {
+    .filter((plan) => plan.outcome === "clean")
+    .map(({ computed: entry, unfiled }) => {
       const gaps = entry.desired!.gaps.filter(
-        (gap) => gap.inputHash === null || !deferred.has(gap.inputHash),
+        (gap) => gap.inputHash === null || !unfiled.has(gap.inputHash),
       );
       return {
         kind: entry.scope.kind,
@@ -239,7 +300,7 @@ async function proposeOrAdvance(
       ), ${scopeDependencyChanges("advanced")}
       DELETE FROM "Drift" p USING advanced
       WHERE p."scopeKind" = advanced.kind AND p."scopeKey" = advanced.key`);
-  const fills = fenced.filter((plan) => !plan.clean && plan.fill);
+  const fills = fenced.filter((plan) => plan.outcome === "fill");
   if (fills.length) {
     const dirtied = await markDirty(q, registry, {
       keys: [],
@@ -248,19 +309,92 @@ async function proposeOrAdvance(
     });
     if (dirtied.count) await wakeAfterCommit(tx, dirtied);
   }
-  const drifts = fenced.filter((plan) => !plan.clean && !plan.fill);
-  await recordDrifts(q, drifts, { hold: mode === "sweep" });
+  const drifts = fenced.flatMap((plan) =>
+    plan.outcome === "rewrite" ||
+    plan.outcome === "hold" ||
+    plan.outcome === "disagreement"
+      ? [{ computed: plan.computed, diff: plan.diff, ruling: plan.outcome }]
+      : [],
+  );
+  // A refresh replaces the proposal's gaps too: a gap never names, or lets
+  // Cubby approve, a proposal hash that is no longer stored.
+  await recordDrifts(q, drifts, { hold: true });
+  if (drifts.some((plan) => plan.ruling === "rewrite"))
+    await startCubbyDriftDecisions(tx, registry);
 }
+
+/**
+ * A scope's gaps other than a Drift proposal's own and other than those the
+ * same computation just produced (`fresh`), in order: replacing a proposal's
+ * gaps keeps member Ask gaps, retries and Evidence waits.
+ */
+const otherGaps = (gaps: SQL, fresh: SQL = sql`'[]'::jsonb`) => sql`coalesce((
+  SELECT jsonb_agg(e.gap ORDER BY e.position)
+  FROM jsonb_array_elements(${gaps}) WITH ORDINALITY AS e(gap, position)
+  WHERE NOT (e.gap->>'input' = ANY(${textArrayParam([...DRIFT_GAP_INPUTS])}))
+    AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(${fresh}) n
+      WHERE n->>'input' = e.gap->>'input')
+), '[]'::jsonb)`;
 
 /** Recent answers per feature and tier that set a proposal's cost estimate. */
 const COST_HISTORY = 100;
 
 /**
- * What a member approves: the exact difference with the baseline released,
- * the disagreements and the exact asks. Storage and approval derive the hash
- * here so an approval applies only the difference it was shown.
+ * The stored values of every record a proposal removes, rejects or merges,
+ * read under the caller's snapshot: an approval covers those rows as they
+ * were, so a row changed since it was shown changes the hash.
  */
-async function proposalOf(computed: Computed, diff: Difference) {
+async function reviewedRows(q: Q, computed: Computed, diff: Difference) {
+  const owned = new Map(
+    computed.owned.map((record) => [
+      `${record.target.name}:${record.entityId}`,
+      record.stored ?? null,
+    ]),
+  );
+  const merged = new Map<
+    string,
+    { table: ColumnRef["table"]; ids: string[] }
+  >();
+  for (const entry of diff.merges) {
+    const group = merged.get(entry.target.name) ?? {
+      table: entry.target.table,
+      ids: [],
+    };
+    group.ids.push(entry.survivorId, entry.absorbedId);
+    merged.set(entry.target.name, group);
+  }
+  const mergedRows = await Promise.all(
+    [...merged].map(async ([name, group]) =>
+      (
+        await q.execute<{ id: string; row: Json }>(sql`
+          -- includes-deleted: a merge reviews each participant as stored.
+          SELECT t.id::text AS id, to_jsonb(t) AS row FROM ${group.table} t
+          WHERE t.id::text = ANY(${textArrayParam([...new Set(group.ids)])})`)
+      ).rows.map((row) => ({ table: name, id: row.id, row: row.row })),
+    ),
+  );
+  return [
+    ...diff.removals.map((entry) => ({
+      table: entry.target.name,
+      id: entry.id,
+      row: entry.row,
+    })),
+    ...diff.rejections.map((entry) => ({
+      table: entry.target.name,
+      id: entry.id,
+      row: owned.get(`${entry.target.name}:${entry.id}`) ?? null,
+    })),
+    ...mergedRows.flat(),
+  ].sort((a, b) => `${a.table}:${a.id}`.localeCompare(`${b.table}:${b.id}`));
+}
+
+/**
+ * What a member approves: the exact difference with the baseline released,
+ * the disagreements, the stored rows it removes, rejects or merges, and the
+ * exact asks. Storage and approval derive the hash here so an approval
+ * applies only the difference it was shown.
+ */
+export async function proposalOf(q: Q, computed: Computed, diff: Difference) {
   const asks = computed.missing
     .map(({ envelope, inputHash }) => ({
       feature: envelope.feature,
@@ -278,6 +412,10 @@ async function proposalOf(computed: Computed, diff: Difference) {
           id: entry.id,
         })),
       },
+      // SAFETY: canonical JSON of plain rows parses back to JSON values.
+      reviewed: JSON.parse(
+        canonicalJson(await reviewedRows(q, computed, diff)),
+      ) as Json,
       emits: computed.desired?.emits ?? [],
       followups: computed.desired?.changeFollowups ?? [],
       asks,
@@ -290,12 +428,30 @@ async function proposalOf(computed: Computed, diff: Difference) {
   };
 }
 
+/** The gaps a held scope shows for a proposal of this ruling. */
+export function driftGaps(
+  computed: Computed,
+  ruling: DriftRuling,
+  proposalHash: string,
+): KernelGap[] {
+  // A disagreement leads with the gaps that resolve it; its hold follows
+  // with nothing to approve, since approval cannot bypass it.
+  if (ruling === "disagreement")
+    return [
+      ...(computed.desired?.gaps ?? []),
+      { ...heldBaselineGap(computed.scope, proposalHash), actions: [] },
+    ];
+  if (ruling === "rewrite") return [cubbyDriftCheckGap()];
+  return [heldBaselineGap(computed.scope, proposalHash)];
+}
+
 /**
  * Store exact proposals in one statement; no producer calls are owed. With
- * `hold`, the same statement gives each scope's state the held-baseline
- * member gap, as a held apply writes it: the scope keeps its version and
- * dependencies until an approval or a later run replaces its gaps. A scope
- * that went dirty keeps its state. Each
+ * `hold`, the same statement replaces each scope's proposal gaps with the
+ * one gap of its new proposal, first, and keeps its other gaps, also on a
+ * scope that went dirty, so the gap always names the stored hash: the scope
+ * keeps its version and dependencies until an approval or a later run
+ * replaces its gaps. Each
  * ask a proposal would file costs the median of the last {@link COST_HISTORY}
  * priced Answers for its feature and requested tier, else the ask kind's
  * declared estimate; a source ask is free. A proposal with any ask of unknown
@@ -304,20 +460,33 @@ async function proposalOf(computed: Computed, diff: Difference) {
  */
 export async function recordDrifts(
   q: Q,
-  proposals: readonly { computed: Computed; diff: Difference }[],
+  proposals: readonly {
+    computed: Computed;
+    diff: Difference;
+    ruling: DriftRuling;
+  }[],
   options: { hold?: boolean } = {},
 ): Promise<void> {
   if (!proposals.length) return;
-  const gaps = [heldBaselineGap()];
   const rows = await Promise.all(
-    proposals.map(async ({ computed, diff }) => {
-      const proposal = await proposalOf(computed, diff);
+    proposals.map(async ({ computed, diff, ruling }) => {
+      const proposal = await proposalOf(q, computed, diff);
+      const gaps = driftGaps(computed, ruling, proposal.proposalHash);
       return {
         scopeKind: computed.scope.kind,
         scopeKey: computed.scope.key,
         version: computed.reconciler.version,
         rules: computed.reconciler.rules,
         inputsHash: computed.inputsHash,
+        gaps,
+        stage: resolveStage({
+          ended: false,
+          stuck: false,
+          working: false,
+          gaps,
+        }),
+        nextActor: nextActor(gaps),
+        firstGap: gaps[0]?.input ?? null,
         ...proposal,
         asks: computed.missing.map((missing) => ({
           feature: missing.envelope.feature,
@@ -333,7 +502,8 @@ export async function recordDrifts(
     WITH incoming AS (
       SELECT * FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS incoming(
         "scopeKind" text, "scopeKey" text, version int, rules text, "proposalHash" text,
-        "inputsHash" text, difference jsonb, "askCount" int, asks jsonb)
+        "inputsHash" text, difference jsonb, "askCount" int, asks jsonb, gaps jsonb,
+        stage text, "nextActor" text, "firstGap" text)
     ), filed AS (
       SELECT incoming."scopeKind", incoming."scopeKey", ask.feature, ask.tier, ask.declared
       FROM incoming CROSS JOIN LATERAL jsonb_to_recordset(incoming.asks) AS ask(feature text, tier text, declared bigint)
@@ -354,13 +524,11 @@ export async function recordDrifts(
         ON history.feature = filed.feature AND history.tier IS NOT DISTINCT FROM filed.tier
       GROUP BY filed."scopeKind", filed."scopeKey"
     ), held AS (
-      UPDATE "ScopeState" s SET gaps = ${JSON.stringify(gaps)}::jsonb,
-        stage = ${resolveStage({ ended: false, stuck: false, working: false, gaps })},
-        "nextActor" = ${nextActor(gaps)}, "firstGap" = ${gaps[0]!.input}
+      UPDATE "ScopeState" s SET gaps = incoming.gaps || ${otherGaps(sql`s.gaps`, sql`incoming.gaps`)},
+        stage = CASE WHEN s.stage = ${"stuck"} THEN s.stage ELSE incoming.stage END,
+        "nextActor" = incoming."nextActor", "firstGap" = incoming."firstGap"
       FROM incoming
       WHERE ${options.hold === true} AND s."scopeKind" = incoming."scopeKind" AND s."scopeKey" = incoming."scopeKey"
-        AND NOT EXISTS (SELECT 1 FROM "ScopeDirty" d
-          WHERE d."scopeKind" = s."scopeKind" AND d."scopeKey" = s."scopeKey")
     )
     INSERT INTO "Drift" ("scopeKind", "scopeKey", version, rules, "proposalHash", "inputsHash",
       difference, "askCount", "estimatedCostMicros")
@@ -376,51 +544,150 @@ export async function recordDrifts(
       "updatedAt" = now()`);
 }
 
+/**
+ * One page of the scopes `select` names, kind by kind from `position`, through
+ * the Drift rules; null once every kind is exhausted.
+ */
+async function sweepPage(
+  db: Database,
+  current: KernelRegistry,
+  select: (reconciler: Reconciler) => SQL,
+  cursor: Json | null,
+): Promise<PassResult | null> {
+  const kinds = [...current.reconcilers.keys()].sort();
+  let position = sweepCursor.parse(cursor) ?? {
+    kind: kinds[0] ?? "",
+    after: "",
+  };
+  for (
+    let index = kinds.indexOf(position.kind);
+    index >= 0 && index < kinds.length;
+    index++
+  ) {
+    const reconciler = current.reconcilers.get(kinds[index]!)!;
+    if (position.kind !== reconciler.scope)
+      position = { kind: reconciler.scope, after: "" };
+    const rows = await repositoryQueries(db).execute<{ key: string }>(sql`
+      SELECT s."scopeKey" AS key FROM "ScopeState" s
+      WHERE ${select(reconciler)} AND s."scopeKey" > ${position.after}
+      ORDER BY s."scopeKey" LIMIT ${SWEEP_PAGE}`);
+    if (!rows.rows.length) continue;
+    const computed = await computeBatch(
+      repositoryQueries(db),
+      current,
+      reconciler,
+      rows.rows.map((row) => ({ kind: reconciler.scope, key: row.key })),
+      { db, locked: false, hideBaseline: true },
+    );
+    return {
+      cursor: { kind: reconciler.scope, after: rows.rows.at(-1)!.key },
+      done: false,
+      // The page publishes with its cursor, in the pass's fenced transaction.
+      publish: (tx) =>
+        withDatabaseOperationPhase("apply", () =>
+          proposeOrAdvance(tx, current, computed),
+        ),
+    };
+  }
+  return null;
+}
+
 /** The kernel's own pass: visit every scope derived under older rules. */
 export function versionSweepPass(registry: () => KernelRegistry): Pass {
   return definePass({
     name: VERSION_SWEEP,
     window: "routine",
+    run: async (db, cursor) =>
+      (await sweepPage(
+        db,
+        registry(),
+        (reconciler) => stale(reconciler),
+        cursor,
+      )) ?? {
+        cursor: null,
+        done: true,
+      },
+  });
+}
+
+const reclassifyCursor = z
+  .object({
+    phase: z.enum(["drift", "member"]),
+    at: z.json().nullable(),
+  })
+  .nullable();
+
+/**
+ * Re-derive Needs you once under the current Drift rules, inside routine
+ * windows: every stored proposal goes through the Drift rules, then every
+ * other scope with a member gap runs normally, so gaps Cubby now routes to
+ * itself or an agent leave Needs you. Pages stay at the sweep's size.
+ */
+export function driftReclassifyPass(registry: () => KernelRegistry): Pass {
+  return definePass({
+    name: DRIFT_RECLASSIFY,
+    window: "routine",
     async run(db, cursor) {
       const current = registry();
-      const kinds = [...current.reconcilers.keys()].sort();
-      let position = sweepCursor.parse(cursor) ?? {
-        kind: kinds[0] ?? "",
-        after: "",
+      const position = reclassifyCursor.parse(cursor) ?? {
+        phase: "drift" as const,
+        at: null,
       };
-      for (
-        let index = kinds.indexOf(position.kind);
-        index >= 0 && index < kinds.length;
-        index++
-      ) {
-        const reconciler = current.reconcilers.get(kinds[index]!)!;
-        if (position.kind !== reconciler.scope)
-          position = { kind: reconciler.scope, after: "" };
-        const rows = await repositoryQueries(db).execute<{ key: string }>(sql`
-          SELECT s."scopeKey" AS key FROM "ScopeState" s
-          WHERE ${stale(reconciler)} AND s."scopeKey" > ${position.after}
-          ORDER BY s."scopeKey" LIMIT ${SWEEP_PAGE}`);
-        if (!rows.rows.length) continue;
-        const computed = await computeBatch(
-          repositoryQueries(db),
-          current,
-          reconciler,
-          rows.rows.map((row) => ({ kind: reconciler.scope, key: row.key })),
-          { db, locked: false, hideBaseline: true },
-        );
-        return {
-          cursor: { kind: reconciler.scope, after: rows.rows.at(-1)!.key },
-          done: false,
-          // The page publishes with its cursor, in the pass's fenced transaction.
-          publish: (tx) =>
-            withDatabaseOperationPhase("apply", () =>
-              proposeOrAdvance(tx, current, computed),
-            ),
-        };
+      if (position.phase === "drift") {
+        const page = await sweepPage(db, current, proposed, position.at);
+        if (page)
+          return { ...page, cursor: { phase: "drift", at: page.cursor } };
       }
-      return { cursor: null, done: true };
+      const after = z
+        .object({ kind: z.string(), key: z.string() })
+        .nullable()
+        .catch(null)
+        .parse(position.phase === "member" ? position.at : null);
+      const kinds = [...current.reconcilers.keys()];
+      const rows = await repositoryQueries(db).execute<{
+        kind: string;
+        key: string;
+      }>(sql`
+        SELECT s."scopeKind" AS kind, s."scopeKey" AS key FROM "ScopeState" s
+        WHERE s."scopeKind" = ANY(${textArrayParam(kinds)}) AND s."mergedIntoKey" IS NULL
+          AND s.gaps @> '[{"actor":"you"}]'::jsonb
+          AND (s."scopeKind", s."scopeKey") > (${after?.kind ?? ""}, ${after?.key ?? ""})
+          AND NOT EXISTS (SELECT 1 FROM "Drift" p
+            WHERE p."scopeKind" = s."scopeKind" AND p."scopeKey" = s."scopeKey")
+          AND NOT EXISTS (SELECT 1 FROM "ScopeDirty" d
+            WHERE d."scopeKind" = s."scopeKind" AND d."scopeKey" = s."scopeKey")
+        ORDER BY s."scopeKind", s."scopeKey" LIMIT ${SWEEP_PAGE}`);
+      if (!rows.rows.length) return { cursor: null, done: true };
+      const last = rows.rows.at(-1)!;
+      return {
+        cursor: { phase: "member", at: { kind: last.kind, key: last.key } },
+        done: false,
+        publish: async (tx) => {
+          const dirtied = await markDirty(repositoryQueries(tx), current, {
+            keys: [],
+            discovers: rows.rows,
+            reason: "drift-reclassify",
+          });
+          if (dirtied.count) await wakeAfterCommit(tx, dirtied);
+        },
+      };
     },
   });
+}
+
+/** Start {@link driftReclassifyPass}; its pages wait for routine windows. */
+export async function reclassifyDrifts(
+  db: Database,
+  registry: KernelRegistry,
+): Promise<{ proposals: number }> {
+  const pass = registry.passes.get(DRIFT_RECLASSIFY);
+  if (!pass)
+    throw new KernelContractError("Drift re-classification is not registered");
+  const [count] = await repositoryQueries(db)
+    .select({ proposals: sql<number>`count(*)::int` })
+    .from(drift);
+  await startPass(db, pass);
+  return { proposals: count?.proposals ?? 0 };
 }
 
 /** Whether any eligible scope was derived under different rules. */
@@ -524,14 +791,10 @@ export async function approveDrift(
   scope: ScopeRef,
   proposalHash: string,
 ): Promise<ApprovalOutcome> {
-  const result = await approveOne(
-    db,
-    registry,
-    actor,
-    scope,
-    proposalHash,
-    "item",
-  );
+  const result = await approveOne(db, registry, actor, scope, proposalHash, {
+    approvalScope: "item",
+    mode: "member",
+  });
   if (result === "applied") await wakeAfterCommit(db);
   return result;
 }
@@ -542,7 +805,14 @@ async function approveOne(
   actor: ActorContext,
   scope: ScopeRef,
   proposalHash: string,
-  approvalScope: "item" | "class",
+  options: {
+    approvalScope: "item" | "class";
+    mode: WriteMode;
+    /** Cubby's rewrite approval: the money read-back that must hold. */
+    guard?: ApplyGuard;
+    /** The rule a Cubby approval cites on its Decision. */
+    rule?: string;
+  },
 ): Promise<ApprovalOutcome> {
   try {
     return await householdWrite(db, async (tx) => {
@@ -573,13 +843,35 @@ async function approveOne(
       );
       if (!computed?.desired || computed.error !== null) return "stale";
       const diff = difference(computed, { releaseBaseline: true });
-      const candidate = await proposalOf(computed, diff);
+      const candidate = await proposalOf(writes, computed, diff);
       if (
         current.rules !== reconciler.rules ||
         candidate.proposalHash !== proposalHash
       ) {
         // Refresh without admitting work, or retire a proposal that is now clean.
         await proposeOrAdvance(tx, registry, [computed], "refresh");
+        return "stale";
+      }
+      // Cubby approves only what still rules a money-conserving rewrite;
+      // anything else waits on a member under this same hash, and a proposal
+      // with nothing left is retired.
+      const ruling = driftRuling(computed, diff);
+      if (options.guard && ruling === "clean") {
+        await proposeOrAdvance(tx, registry, [computed], "refresh");
+        return "stale";
+      }
+      if (options.guard && ruling !== "rewrite") {
+        await recordDrifts(
+          writes,
+          [
+            {
+              computed,
+              diff,
+              ruling: ruling === "disagreement" ? ruling : "hold",
+            },
+          ],
+          { hold: true },
+        );
         return "stale";
       }
       const claimed = await claimForApproval(writes, registry, scope);
@@ -590,7 +882,11 @@ async function approveOne(
         reconciler,
         [computed],
         [claimed],
-        { releaseBaseline: true, mode: "member" },
+        {
+          releaseBaseline: true,
+          mode: options.mode,
+          guard: options.guard,
+        },
       );
       if (outcome?.status !== "applied" && outcome?.status !== "waiting")
         throw new RefusedApproval();
@@ -604,7 +900,11 @@ async function approveOne(
           kind: "set",
           subject: driftSubject(scope),
           field: "approval",
-          value: { proposalHash, scope: approvalScope },
+          value: {
+            proposalHash,
+            scope: options.approvalScope,
+            ...(options.rule ? { rule: options.rule } : {}),
+          },
           proposalHash,
         },
       ]);
@@ -615,6 +915,119 @@ async function approveOne(
     throw error;
   }
 }
+
+/** The rule a Cubby approval cites on its Decision. */
+const MONEY_CONSERVING_RULE = "money-conserving rewrite";
+
+/**
+ * Cubby approves a rewrite itself (ADR 0029 section 11) through the same
+ * gated approval, under the reconciler's money read-back, recording a
+ * Cubby-authored Decision citing the rule. A proposal whose money facts read
+ * back changed, or that changed since it was ruled, becomes a Member hold
+ * with its approve action.
+ */
+export async function approveByCubby(
+  db: Database,
+  registry: KernelRegistry,
+  scope: ScopeRef,
+  proposalHash: string,
+): Promise<ApprovalOutcome | "held"> {
+  const outcome = await approveOne(
+    db,
+    registry,
+    systemActor(),
+    scope,
+    proposalHash,
+    {
+      approvalScope: "item",
+      mode: "background",
+      guard: conservationGuard,
+      rule: MONEY_CONSERVING_RULE,
+    },
+  );
+  if (outcome !== "stale") return outcome;
+  const gaps = [heldBaselineGap(scope, proposalHash)];
+  // Only a proposal still waiting on Cubby's check becomes a Member hold;
+  // the scope's other gaps stay. The write gate orders it with any refresh,
+  // so it never names a hash a refresh has replaced.
+  const held = await householdWrite(db, (tx) =>
+    repositoryQueries(tx).execute<{ found: number }>(sql`
+    UPDATE "ScopeState" s SET gaps = ${JSON.stringify(gaps)}::jsonb || ${otherGaps(sql`s.gaps`)},
+      stage = ${resolveStage({ ended: false, stuck: false, working: false, gaps })},
+      "nextActor" = ${nextActor(gaps)}, "firstGap" = ${gaps[0]!.input}
+    WHERE s."scopeKind" = ${scope.kind} AND s."scopeKey" = ${scope.key}
+      AND s.gaps @> ${JSON.stringify([{ input: CUBBY_DRIFT_CHECK_INPUT }])}::jsonb
+      AND EXISTS (SELECT 1 FROM "Drift" p WHERE p."scopeKind" = s."scopeKind"
+        AND p."scopeKey" = s."scopeKey" AND p."proposalHash" = ${proposalHash})
+    RETURNING 1 AS found`),
+  );
+  return held.rows.length ? "held" : outcome;
+}
+
+/**
+ * The money read-back of a Cubby approval. Before the writes it refuses a
+ * rewrite that removes or changes a record a member's current Decision holds,
+ * and reads the reconciler's money facts for every row the scope owns or
+ * would write; after them the same read must be equal, or the approval rolls
+ * back.
+ */
+const conservationGuard: ApplyGuard = async (tx, computed, diff) => {
+  const conserved = computed.reconciler.drift?.conserved;
+  if (!conserved)
+    throw new KernelRefusal(
+      `${computed.scope.kind} declares no money read-back`,
+    );
+  const subjects = [
+    ...diff.removals.map((entry) => ({ target: entry.target, id: entry.id })),
+    ...diff.updates.map((entry) => ({ target: entry.target, id: entry.id })),
+  ]
+    .filter((entry) => !entry.target.projection)
+    .map((entry) => recordSubject(recordEntity(entry.target), entry.id));
+  if (subjects.length) {
+    const held = await repositoryQueries(tx).execute<{ found: number }>(sql`
+      SELECT 1 AS found FROM (
+        SELECT DISTINCT ON (subject, channel, slot) kind, "actorKind"
+        FROM "Decision" WHERE subject = ANY(${textArrayParam([...new Set(subjects)])})
+        ORDER BY subject, channel, slot, at DESC, id DESC
+      ) current WHERE current.kind <> ${"release"} AND current."actorKind" = ${"member"}
+      LIMIT 1`);
+    if (held.rows.length)
+      throw new KernelRefusal(
+        "A member decision holds a record this change rewrites",
+      );
+  }
+  const rows = [
+    ...computed.owned.flatMap((record) =>
+      record.stored
+        ? [
+            {
+              table: record.target.name,
+              id: record.entityId,
+              values: record.stored,
+            },
+          ]
+        : [],
+    ),
+    ...diff.inserts.map((entry) => ({
+      table: entry.target.name,
+      id: entry.id,
+      values: entry.values,
+    })),
+    ...diff.updates.map((entry) => ({
+      table: entry.target.name,
+      id: entry.id,
+      values: entry.row,
+    })),
+  ];
+  const before = canonicalJson(await conserved(tx, rows));
+  return async () => {
+    const after = canonicalJson(await conserved(tx, rows));
+    if (after !== before)
+      throw new KernelRefusal(
+        `${computed.scope.kind} ${computed.scope.key}: money read back changed`,
+      );
+  };
+};
 
 /** Approve current proposals with the same exact reviewed effect. */
 export async function approveDriftClass(
@@ -643,7 +1056,7 @@ export async function approveDriftClass(
       actor,
       { kind, key: proposal.key },
       proposalHash,
-      "class",
+      { approvalScope: "class", mode: "member" },
     );
     counts[result]++;
     if (result === "applied") await wakeAfterCommit(db);

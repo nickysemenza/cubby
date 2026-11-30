@@ -28,6 +28,7 @@ import {
 import type { GatewayResponseInfo } from "@cubby/shared/ai/gateway-request";
 import {
   QUALITY_MODEL,
+  STANDARD_MODEL,
   storedChatModelSchema,
   type SupportedChatModel,
 } from "@cubby/shared/ai/models";
@@ -102,6 +103,12 @@ import { RunSettlement, SETTLEMENT_POLL_MS } from "./run-settlement";
 import { renderSignal } from "./signals";
 import { CLAIM_IMPORT_WORK_TOOL } from "./tool-protocol";
 import { continueMailImportOnYield, runAgentTools } from "./tools";
+import {
+  coordinatorWebResearch,
+  WEB_RESEARCH_PROMPT,
+  withHostedWebSearch,
+  type WebResearchRequest,
+} from "./web-research";
 import {
   currentPhotoWorkItemMessages,
   currentWorkItemMessages,
@@ -471,6 +478,14 @@ export class PurchaseImportRunAgent
         this.askEscalation(model, request, attempts?.ordinaryEvidence()?.text),
       unavailable: () => this.services().escalationUnavailable(),
     });
+    const webResearch = coordinatorWebResearch({
+      store: {
+        read: (key) => this.readState(key),
+        write: (key, value) => this.writeState(key, value),
+      },
+      ask: (request) => this.askWebResearch(request),
+      unavailable: () => this.services().escalationUnavailable(),
+    });
     const reserveExtraction = async (
       call: Pick<
         import("@earendil-works/pi-ai").ToolCall,
@@ -616,6 +631,7 @@ export class PurchaseImportRunAgent
             purpose,
             (error) => this.report(error),
             (request, callId) => escalation.escalate(request, callId),
+            (request, callId) => webResearch.research(request, callId),
           ),
           ...(attempts
             ? [importExtractedOrderTool(runId, attempts.ordinaryEvidence)]
@@ -749,6 +765,7 @@ export class PurchaseImportRunAgent
                           }, context);
                       }
                     }
+                    webResearch.afterTool(call, result);
                     return escalation.afterTool(call, result);
                   },
                 }),
@@ -971,7 +988,7 @@ export class PurchaseImportRunAgent
 
   private async recordUsage(
     message: AssistantMessage,
-    operation: "agent.generation" | "agent.escalation",
+    operation: "agent.generation" | "agent.escalation" | "agent.web_research",
   ) {
     const responseKey = message.responseId ?? `t:${message.timestamp}`;
     try {
@@ -1171,6 +1188,54 @@ export class PurchaseImportRunAgent
     return text
       ? { text }
       : { refused: "The escalation model returned no text" };
+  }
+
+  /**
+   * One web research question to the standard tier with the provider's
+   * hosted web search, outside the conversation (`web-research.ts`). Only the
+   * agent's question and stated public facts are sent, never the Email.
+   */
+  private async askWebResearch(
+    request: WebResearchRequest,
+  ): Promise<{ text: string } | { refused: string }> {
+    const target = cubbyAgentModel(STANDARD_MODEL, this.agentEnv.fixedModel);
+    const resolved = this.piModels?.getModel(target.provider, target.modelId);
+    if (!resolved)
+      return { refused: `Web research model ${STANDARD_MODEL} is unavailable` };
+    this.requestStartedAt = Date.now();
+    this.requestTransport = "unknown";
+    this.requestGateway = undefined;
+    const message = await this.piModels!.completeSimple(
+      resolved,
+      {
+        systemPrompt: WEB_RESEARCH_PROMPT,
+        messages: [
+          {
+            role: "user",
+            timestamp: Date.now(),
+            content: [
+              `Purpose: ${request.purpose}`,
+              `Facts:\n${request.facts ?? "(none)"}`,
+              `Question: ${request.question}`,
+            ].join("\n\n"),
+          },
+        ],
+      },
+      {
+        reasoning: "low",
+        onPayload: (payload, model) => withHostedWebSearch(payload, model.api),
+      },
+    );
+    await this.recorder.settled();
+    this.recorder.take(CONTEXT_SCOPE);
+    await this.recordUsage(message, "agent.web_research");
+    if (message.stopReason === "error")
+      return { refused: message.errorMessage || "model error without text" };
+    const text = message.content
+      .flatMap((part) => (part.type === "text" ? [part.text] : []))
+      .join("\n")
+      .trim();
+    return text ? { text } : { refused: "Web research returned no text" };
   }
 
   async onRequest(request: Request): Promise<Response> {

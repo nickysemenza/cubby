@@ -25,6 +25,9 @@ import {
   type WorkSource,
 } from "~/server/generic/work-queue/repo/work-source";
 const declaration = gapDeclaration("email", "dynamic");
+const PURCHASER_QUESTION = "purchaser";
+/** Needs you's purchaser question, followed by the sender's domain. */
+export const PURCHASER_QUESTION_REASON = "Which member bought this order from ";
 const { human, agent, automatic } = workExecutor.enum;
 const OUTCOME = emailImportOutcome.enum;
 
@@ -69,7 +72,20 @@ const importGap: WorkSource = {
               )
           )
         ) THEN ${human} ELSE ${agent} END`,
-        reason: importGap.reasons[0]!.label,
+        // A purchaser question names the sender, so Needs you asks it once
+        // per sender and offers one answer per member.
+        reason: sql`CASE WHEN EXISTS (
+            SELECT 1 FROM "RunOperation" op
+            WHERE op.kind = 'target_outcome' AND op.result->'mailOutcome' IS NOT NULL
+              AND op.result #>> '{target,entityId}' = "Email".id::text
+              AND op.result #>> '{mailOutcome,checksum}' = "Email".checksum
+              AND op.result #>> '{mailOutcome,judgment,question}' = ${PURCHASER_QUESTION}
+              AND NOT EXISTS (SELECT 1 FROM "RunOperation" newer
+                WHERE newer.kind = op.kind
+                  AND newer.result #>> '{target,entityId}' = "Email".id::text
+                  AND newer."completedAt" > op."completedAt")
+          ) THEN ${PURCHASER_QUESTION_REASON} || coalesce(lower(substring("Email".sender from '@([^>[:space:]]+)')), 'an unknown sender')
+          ELSE ${importGap.reasons[0]!.label} END`,
         reasonKeys: [importGap.id],
       })
         .from(email)

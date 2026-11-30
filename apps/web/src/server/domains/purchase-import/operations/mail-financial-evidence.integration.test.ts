@@ -135,6 +135,13 @@ describe("financial-only Email evidence", () => {
     },
   });
 
+  /** A member resolves only an Email no live Run holds. */
+  const holdFor = (mail: { id: string }, runId: RunId | null) =>
+    getDb(ctx.db)
+      .update(emailTable)
+      .set({ runId })
+      .where(eq(emailTable.orderMailId, mail.id));
+
   async function associations() {
     return getDb(ctx.db)
       .select({
@@ -146,6 +153,7 @@ describe("financial-only Email evidence", () => {
 
   it("reuses an accepted reimbursement mapping without spending, idempotently", async () => {
     const { account, posted, mail, pi } = await world();
+    await holdFor(mail, null);
     await resolveMail(
       ctx.db,
       {
@@ -162,6 +170,7 @@ describe("financial-only Email evidence", () => {
       },
       ctx.actor,
     );
+    await holdFor(mail, pi.runId);
     vi.spyOn(runFeature, "runStructuredFeature").mockResolvedValue(reported());
     const input = resolveInput(mail, posted.output.id);
     await expect(
@@ -230,6 +239,7 @@ describe("financial-only Email evidence", () => {
 
   it("records a member's explicit review without a model verdict", async () => {
     const { account, posted, mail } = await world({ ref: "SYN-UNRELATED" });
+    await holdFor(mail, null);
     const structured = vi.spyOn(runFeature, "runStructuredFeature");
     await resolveMail(
       ctx.db,

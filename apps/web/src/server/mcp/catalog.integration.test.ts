@@ -275,7 +275,7 @@ describe("MCP catalog", () => {
     const recipe = await read("recipe");
     expect(recipe.isError).toBe(true);
     expect(JSON.stringify(recipe.content)).toContain(
-      "reads only purchase, vendor, product",
+      "reads only purchase, vendor, financialTransaction, product",
     );
     expect((await read("purchase")).isError).not.toBe(true);
   });

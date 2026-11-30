@@ -320,7 +320,7 @@ describe("one order from two source documents", () => {
 
   it("refuses to converge two rides from different threads when one carries no order id", async () => {
     const { vendor, notice, receipt } = await threadMails("ride-1", "ride-2");
-    const ids = [];
+    const ids: (string | null | undefined)[] = [];
     for (const [key, mail, orderId = null] of [
       ["ride-1", notice, null],
       ["ride-2", receipt, "R-2"],
@@ -336,6 +336,14 @@ describe("one order from two source documents", () => {
                 vendorId: vendor.shortcode,
                 source: mailSource(mail),
                 extraction: { status: "ready", candidate: candidate(orderId) },
+                // An equal fare is a receipt-identity candidate until named.
+                ...(ids[0]
+                  ? {
+                      distinctFromPurchases: [
+                        parseShortcodeFor("purchase", ids[0]),
+                      ],
+                    }
+                  : {}),
               },
             ],
           })

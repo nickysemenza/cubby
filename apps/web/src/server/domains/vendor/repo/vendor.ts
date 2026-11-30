@@ -47,6 +47,11 @@ import { uniqBy } from "es-toolkit";
 import { z } from "zod";
 
 import { vendorRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.vendor.gen";
+import {
+  SHARED_PLATFORM_DOMAINS,
+  SHARED_SENDER_DOMAINS,
+  vendorWebsiteDomain,
+} from "~/lib/vendor/domains";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
 import { externalSource } from "~/server/db/external-identifier-tables";
@@ -60,6 +65,7 @@ import {
   getDb,
   databaseForTransaction,
   isTransaction,
+  unwrapDb,
   withTransaction,
   withTransactionOn,
   withHouseholdWrite,
@@ -129,6 +135,7 @@ import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { loadVendorPurchaseEvidence } from "~/server/generic/field-explanation/repo/field-explanation-evidence";
 import { listPrepare } from "~/server/generic/list/repo/field-compiler";
 import { declaredRollup } from "~/server/generic/list/repo/field-compiler";
+import { canonicalLabelKeyOf } from "~/server/generic/list/repo/label-canonical";
 import { listScaffold } from "~/server/generic/list/repo/list";
 import {
   finalizeMerge,
@@ -570,13 +577,72 @@ export const resolveVendorNames = async (
 };
 
 /**
+ * Live Vendors that are the same seller as `name`/`website` by identity, not
+ * spelling similarity: the same registrable website domain (shared platform
+ * and mail domains never count) or the same normalized spelling key of a name
+ * or alias (`canonicalLabelKey`, the duplicate-Vendor review's key).
+ */
+export async function vendorIdentityMatches(
+  db: Database | DrizzleTransaction,
+  input: {
+    names: readonly string[];
+    website: string | null;
+    excludeIds?: readonly VendorId[];
+  },
+) {
+  const domain = vendorWebsiteDomain(input.website);
+  const site =
+    domain &&
+    !SHARED_PLATFORM_DOMAINS.has(domain) &&
+    !SHARED_SENDER_DOMAINS.has(domain)
+      ? domain
+      : null;
+  const keys = new Set(
+    input.names.map(canonicalLabelKeyOf).filter((key) => key.length > 0),
+  );
+  if (!site && !keys.size) return [];
+  const rows = await unwrapDb(db)
+    .select({
+      id: vendor.id,
+      shortcode: vendor.shortcode,
+      name: vendor.name,
+      aliases: vendor.aliases,
+      website: vendor.website,
+      createdAt: vendor.createdAt,
+    })
+    .from(vendor)
+    .where(notDeleted(vendor));
+  const excluded = new Set(input.excludeIds ?? []);
+  return rows.flatMap((row) => {
+    if (excluded.has(row.id)) return [];
+    const sameSite = site !== null && vendorWebsiteDomain(row.website) === site;
+    const sameKey = [row.name, ...row.aliases].some((value) =>
+      keys.has(canonicalLabelKeyOf(value)),
+    );
+    return sameSite || sameKey
+      ? [
+          {
+            ...row,
+            basis: sameSite ? ("website" as const) : ("spelling" as const),
+          },
+        ]
+      : [];
+  });
+}
+
+/**
  * The Vendor named exactly, by its name or a Vendor alias apart from letter
  * case and surrounding spaces, else a new one (race-safe). Near-duplicates
- * require an explicit merge; a name two Vendors share is refused.
+ * require an explicit merge; a name two Vendors share is refused. With
+ * `identity` (an import's researched seller), a Vendor matching it by website
+ * domain or spelling key, rechecked under the Vendor name write gate, refuses
+ * creation unless the research named it in \`distinctFrom\`; a new Vendor
+ * stores the website.
  */
 export const findOrCreateVendor = async (
   db: Database | DrizzleTransaction,
   name: string,
+  identity?: { website: string | null; distinctFrom?: readonly string[] },
 ): Promise<VendorId> => {
   const trimmed = name.trim();
   const [resolved] = await resolveNames(db, "vendor", [{ name: trimmed }], {
@@ -599,6 +665,24 @@ export const findOrCreateVendor = async (
   // The gate, the creation and its key report commit together.
   return withTransactionOn(db, async (tx) => {
     await enterVendorNameWrite(tx);
+    if (identity) {
+      const cleared = new Set(identity.distinctFrom ?? []);
+      const matches = (
+        await vendorIdentityMatches(tx, {
+          names: [trimmed],
+          website: identity.website,
+        })
+      ).filter((row) => !cleared.has(row.shortcode));
+      if (matches.length)
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          `Vendor "${trimmed}" may be the same seller as ${matches
+            .map((row) => `${row.shortcode} ("${row.name}", same ${row.basis})`)
+            .join(
+              ", ",
+            )}; name the intended Vendor by id, or mark each in vendor.distinctFrom.`,
+        );
+    }
     const { row, created } = await findOrCreateWithShortcode(tx, "vendor", {
       where: and(
         sql`lower(btrim(${vendor.name})) = lower(${trimmed})`,
@@ -606,6 +690,7 @@ export const findOrCreateVendor = async (
       ),
       values: () => ({
         name: trimmed,
+        ...(identity?.website ? { website: identity.website } : {}),
       }),
     });
     if (created) await reportVendorNameWrite(tx, row.id, ["name"]);

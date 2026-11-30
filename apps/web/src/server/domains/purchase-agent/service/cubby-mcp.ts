@@ -351,8 +351,8 @@ export function mailWriterOutcome({
 
 /**
  * Cubby MCP tools as pi tools named `mcp__cubby__<tool>`. Replay is safe:
- * import writers carry the run's `_runExecution` operation id and replay an
- * identical effect; `purchase_import.mail_resolve` is idempotent by its Email and outcome.
+ * import writers and `purchase_import.mail_resolve` carry the run's
+ * `_runExecution` operation id and replay an identical effect.
  */
 export function cubbyMcpExtension(
   tools: readonly McpToolDefinition[],
@@ -489,10 +489,18 @@ export async function stampGeneration(
   runId?: string,
 ): Promise<JsonObject> {
   const nested = runId && isJsonObject(args.input) ? args.input : undefined;
-  const envelope =
+  const claimedEnvelope =
     args._runExecution === undefined
       ? nested?._runExecution
       : args._runExecution;
+  // A Mail resolve the model sent without an operation id gets one from its
+  // exact request, so a retry replays and a changed request is a new one.
+  const envelope =
+    claimedEnvelope === undefined && runId && args.action === "mail_resolve"
+      ? {
+          operationId: `mail-resolve:${await sha256Hex(JSON.stringify(args))}`,
+        }
+      : claimedEnvelope;
   if (!isJsonObject(envelope)) return args;
   const { generation: _claimed, ...claimed } = envelope;
   const { run: _publicRun, ...withoutRun } = claimed;

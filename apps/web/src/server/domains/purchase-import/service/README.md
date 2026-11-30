@@ -5,7 +5,9 @@ splits purchase work in two (vocabulary: [terminology](../../../../../../../docs
 
 - **Mail import** (unattended): Gmail discovery classifies and retains order
   Email, and a Pi agent turns it into Purchases, Expenses, Product resolutions
-  and Email links. It reads only Email; there is no browser and no web search.
+  and Email links. It reads Email and the household's own bank transactions;
+  there is no browser. Its only web access is `research_web`, hosted search
+  for Vendor and Product identity, never prices.
 - **Burn-down** (interactive): a member's Claude or Codex session works the
   Research queue (the `research-queue` saved views over existing data-quality
   gaps) with its own browser, writing through ordinary MCP writes that retain
@@ -324,6 +326,18 @@ usage records operation `agent.escalation`. A background Run whose free sources
 are all refused or spent lets the primary settle the Email rather than
 escalate onto paid funding.
 
+**Web research.** `research_web` asks the `standard` tier one public identity
+question (`vendor_identity` or `product_identity`) with the provider's hosted
+web search (OpenAI Responses `web_search`, Claude `web_search` with at most
+three searches), outside the conversation. It sends the coordinator's question
+and stated public facts, never the Email. An answer must cite at least one
+source (url, title, verbatim quote) or it is refused. Each Email may spend two
+calls, cited or not; spent calls survive re-claims and recovery, and each
+call's usage records operation `agent.web_research`. Funding follows the
+escalation check, so research adds no spend authority. Sources feed Vendor
+`distinctFrom`, a new Vendor's website and notes, and Product identity notes;
+web pages never prove what the household paid.
+
 **Extraction budgets.** The RunOperation ledger owns claim-evidence extraction
 budgets across Runs: two primary submissions (initial plus repair) and one
 escalation submission. Identical extraction replay does not consume another
@@ -612,8 +626,8 @@ model-directed progress tool. Public external-agent full-scan pagination
 remains available.
 
 The agent's `entity_read` schema is narrowed to the purpose's `entityRead` view
-(Mail import: purchase, vendor and product, each with only its curated list
-filters, and no `groupBy`/`groupLevel`/`nesting`); other kinds are refused for
+(Mail import: purchase, vendor, product and financialTransaction, each with
+only its curated list filters, and no `groupBy`/`groupLevel`/`nesting`); other kinds are refused for
 the Run, omitted filters still validate, and members' `tools/list` keeps every
 kind and input. An agent tool advertises `_runExecution` only when one of its
 mounted actions reads it (Mail import: `purchase_import`, `finance`,

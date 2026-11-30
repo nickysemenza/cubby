@@ -10,6 +10,12 @@ export const needsYouGroup = z.object({
   firstGap: z.string(),
 });
 
+/**
+ * Needs you, one row per cluster: the cluster's oldest record, and the
+ * cluster a member answers once (`machinery.decideCluster`). `count` is every
+ * record; `clusterCount` is the rows to page through. With `summary`,
+ * `groups` counts records by reason and record type instead.
+ */
 export const needsYouPage = z.object({
   items: z.array(
     z.object({
@@ -19,9 +25,16 @@ export const needsYouPage = z.object({
       firstGap: z.string(),
       actions: kernelGap.shape.actions,
       since: z.iso.datetime().nullable(),
+      cluster: z.object({
+        key: z.string(),
+        count: z.number().int().positive(),
+        /** The cluster's first records, oldest first, this one included. */
+        sample: z.array(z.string()),
+      }),
     }),
   ),
   count: z.number().int().nonnegative(),
+  clusterCount: z.number().int().nonnegative(),
   groups: z
     .array(needsYouGroup.extend({ count: z.number().int().positive() }))
     .optional(),

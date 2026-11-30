@@ -65,7 +65,9 @@ the answer. Switching the conversation's model re-wrote the cached prefix
 under the stronger model and priced every later step at its rate; over two days
 in November 2026, Terra escalations were two to four times Luna's daily
 standard cost. A transient-failure retry runs on the primary. Photo inventory
-runs on `quality`; it has no escalation.
+runs on `quality`; it has no escalation. Mail import's `research_web` asks the
+`standard` tier with hosted web search, twice per Email at most, under the
+same free-source check as escalation.
 
 **Unattended feature calls use flex.** Automatic feature calls no member waits
 on ask OpenAI for the `flex` service tier on credit and paid gateway routes, and resends at the standard tier when OpenAI refuses for

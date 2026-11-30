@@ -1,16 +1,81 @@
 import type { KernelGap } from "@cubby/schemas/kernel/stage";
 
+import type { ScopeRef } from "./define";
+import { driftSubject } from "./keys";
+
+/** The member-facing input of a held change; Needs you clusters on it. */
+const HELD_BASELINE_INPUT = "approval of the change to accepted records";
+/** The input of a rewrite Cubby is approving under its money read-back. */
+export const CUBBY_DRIFT_CHECK_INPUT =
+  "Cubby's check that the change keeps recorded money";
+
 /**
- * The member gap of a scope whose accepted baseline holds a proposed change
- * (ADR 0029 section 11). The held apply and the version sweep both write it
- * with the Drift proposal, so stage, Needs you and the badge show the change.
+ * The Member hold of a scope whose accepted baseline holds a proposed change
+ * that Cubby's Drift rules leave to a member (ADR 0029 section 11), with the
+ * approval it offers. The held apply and the version sweep both write it with
+ * the Drift proposal.
  */
-export const heldBaselineGap = (): KernelGap => ({
+export const heldBaselineGap = (
+  scope: ScopeRef,
+  proposalHash: string,
+): KernelGap => ({
   kind: "decision",
-  input: "approval of the change to accepted records",
+  input: HELD_BASELINE_INPUT,
   actor: "you",
+  since: null,
+  until: null,
+  actions: [
+    {
+      channel: "assignment",
+      kind: "set",
+      subject: driftSubject(scope),
+      field: "approval",
+      value: { proposalHash },
+      label: "Approve the change",
+    },
+  ],
+  inputHash: null,
+});
+
+/** The inputs of the gaps a Drift proposal itself puts on its scope. */
+export const DRIFT_GAP_INPUTS = [
+  HELD_BASELINE_INPUT,
+  CUBBY_DRIFT_CHECK_INPUT,
+] as const;
+
+/** Whether a gap is a Drift proposal's own, not one its reconciler raised. */
+export const isDriftGap = (gap: Pick<KernelGap, "input">) =>
+  DRIFT_GAP_INPUTS.some((input) => input === gap.input);
+
+/** A rewrite Cubby approves itself in the next routine window. */
+export const cubbyDriftCheckGap = (): KernelGap => ({
+  kind: "evidence",
+  input: CUBBY_DRIFT_CHECK_INPUT,
+  actor: "cubby",
   since: null,
   until: null,
   actions: [],
   inputHash: null,
 });
+
+/**
+ * A disagreement keeps the reconciler's own gaps; one that names none still
+ * reads as a member decision with nothing to approve.
+ */
+export const disagreementGaps = (
+  gaps: readonly KernelGap[],
+  disagreements: readonly string[],
+): KernelGap[] =>
+  gaps.length
+    ? [...gaps]
+    : [
+        {
+          kind: "decision",
+          input: disagreements[0] ?? HELD_BASELINE_INPUT,
+          actor: "you",
+          since: null,
+          until: null,
+          actions: [],
+          inputHash: null,
+        },
+      ];

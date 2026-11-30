@@ -194,7 +194,7 @@ export const MAIL_RUN_ROSTER_LIMIT = 150;
  * previously resolved unresolved: an agent-routed gap recorded under an older
  * revision is readmitted once (`importPendingEmails`).
  */
-export const MAIL_IMPORT_SKILL_REVISION = "purchase-import@2";
+export const MAIL_IMPORT_SKILL_REVISION = "purchase-import@3";
 /** Original retained sources; interpreted order identity remains a research decision. */
 export const mailResearchRunInput = z.object({
   kind: z.literal("mail_research"),

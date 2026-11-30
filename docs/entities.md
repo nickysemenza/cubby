@@ -2422,7 +2422,12 @@ independent. `importOutcome` folds selected accepted flags with the newest retai
 for the current checksum (an unresolved gap maps through `MAIL_IMPORT_GAP_OUTCOME`) and, only when
 that holder recorded none, the holding Mail import Run (`importing` while active, `failed` once
 ended); `importOutcomeDetail` adds the gap category, its executor, reason, awaited source and Run by
-public code. Without published facts the outcome projects live. Negative boolean
+public code. A `missing_evidence` gap is an Evidence wait (executor automatic, outcome Waiting) whose
+awaited source is an Email, an order, a bank charge, a Purchase or a receipt identity; discovery's
+stage 2 re-admits it when that evidence is accepted, deduplicated by evidence identity and revision
+(the accepted observation, allocation or statement record that made it match). Stage 2 reads the
+Email's newest outcome from any Run, including a Member session's receipt Run, while no live Mail
+import holds the Email. Without published facts the outcome projects live. Negative boolean
 filters require an available publication, so missing facts never match Unlinked. A member's Email link
 or dismissal, and an automatic exact order link, republishes that Email's relationship snapshot inside
 the decision transaction with the pass's compute and publisher. Before a page of Emails publishes, the
@@ -3783,7 +3788,8 @@ The `fields` reconciler reads the declared basis, field history and precedents,
 then uses the Answer whose complete producer envelope matches those inputs.
 An absent Answer owes an Ask; an unchanged input reuses its Answer. A prompt,
 model or output-schema revision changes the envelope. Reconciler rule changes
-use the kernel's version sweep and exact Drift proposals.
+use the kernel's version sweep, whose Drift rules decide by the change's shape
+([ADR 0029 section 11](adr/0029-evidence-facts-and-reconcilers.md#11-changes-that-would-rewrite-history)).
 
 #### Field decisions and automatic writes
 
@@ -3835,8 +3841,8 @@ stays visible as an unsupported field gap while unrelated fields publish. Renami
 changing the brand of an identity peer rechecks the gap against the retained Answer.
 
 A prompt or policy version change alone never dirties a scope or places a producer call.
-`version.sweep` computes from retained Answers and records exact Drift proposals when approval
-is needed. Member-started Sweeps remain Runs. Interactive form predictions use unsaved basis and
+`version.sweep` computes from retained Answers; it advances what they already settle and records
+exact Drift proposals only for changes Cubby's Drift rules leave to a member. Member-started Sweeps remain Runs. Interactive form predictions use unsaved basis and
 never schedule automatic writes.
 
 Field and connection review lists read undecided gaps from ScopeState, with

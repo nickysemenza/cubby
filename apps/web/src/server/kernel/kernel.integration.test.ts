@@ -110,10 +110,11 @@ import { computeBatch } from "./compute";
 import { withScopeWorkClass, isRoutineScopeWork } from "./context";
 import type { Reconciler } from "./define";
 import { markDirty } from "./dirty";
+import { approveByCubby, versionSweepPass } from "./drift";
 import { askEnvelope, inputHashOf } from "./envelope";
 import { enterWriteTransaction, householdWrite } from "./gate";
 import { answerKey, scopeOwnerKey } from "./keys";
-import { runOnePass } from "./pass";
+import { runOnePass, startPass } from "./pass";
 import { claimPassFixture, seedPass } from "./pass.fixtures";
 import { machineryActorSql, machineryStageSql } from "./projection";
 import { publishTransaction } from "./publication";
@@ -651,6 +652,50 @@ describe("evidence-facts kernel", () => {
     ).toHaveLength(1);
   });
 
+  // Taking ownership of an independently recorded row is part of the held
+  // change: it must not publish while the Member hold is open.
+  it("publishes no new ownership while a baseline holds the change", async () => {
+    let attach: string | null = null;
+    const { kernel } = kernelWith({ attach: () => attach });
+    const [fact] = await kernel.append(ctx.db, [charge("ORD-ATTACH", 1250)]);
+    await settle(kernel);
+    await repositoryQueries(ctx.db).insert(evidenceBinding).values({
+      factKind: fact!.kind,
+      factId: fact!.id,
+      eventKey: "ORD-ATTACH",
+      basis: "baseline",
+      scopeKind: PURCHASE_SCOPE,
+      scopeKey: "ORD-ATTACH",
+    });
+    const independent = (
+      await insertWithShortcode(ctx.db, "vendor", {
+        name: "Synthetic independently recorded seller",
+      })
+    ).id;
+    attach = independent;
+    await kernel.append(ctx.db, [
+      charge("ORD-ATTACH", 1250, "stmt-ORD-ATTACH-repeat"),
+    ]);
+    await settle(kernel);
+    const owners = () =>
+      repositoryQueries(ctx.db)
+        .select({ scopeKey: recordKey.scopeKey })
+        .from(recordKey)
+        .where(eq(recordKey.entityId, independent));
+    expect(await owners()).toEqual([]);
+    const [held] = await repositoryQueries(ctx.db).select().from(drift);
+    expect(held?.scopeKey).toBe("ORD-ATTACH");
+    expect(
+      await kernel.approveDrift(
+        ctx.db,
+        ctx.actor,
+        { kind: PURCHASE_SCOPE, key: "ORD-ATTACH" },
+        held!.proposalHash,
+      ),
+    ).toBe("applied");
+    expect(await owners()).toEqual([{ scopeKey: "ORD-ATTACH" }]);
+  });
+
   it("keeps accepted baseline records and reports drift while applying a member's decisions", async () => {
     let disagreement: string | null = null;
     const { kernel } = kernelWith({
@@ -1144,11 +1189,12 @@ describe("evidence-facts kernel", () => {
     ]);
     expect(
       await kernel.needsYou(ctx.db, { additional, limit: 1, offset: 1 }),
-    ).toEqual({ count: 2, items: combined.items.slice(1) });
+    ).toEqual({ count: 2, clusterCount: 2, items: combined.items.slice(1) });
     expect(
       await kernel.needsYou(ctx.db, { additional, summary: true }),
     ).toEqual({
       count: 2,
+      clusterCount: 0,
       items: [],
       groups: expect.arrayContaining([
         { entity: "vendor", firstGap: "a reviewed identity", count: 1 },
@@ -1160,7 +1206,7 @@ describe("evidence-facts kernel", () => {
         additional,
         group: { entity: "vendor", firstGap: "Synthetic queue gap" },
       }),
-    ).toEqual({ count: 1, items: combined.items.slice(1) });
+    ).toEqual({ count: 1, clusterCount: 1, items: combined.items.slice(1) });
   });
 
   it("coalesces declared Catalog creation across scopes and keeps each record's audit provenance", async () => {
@@ -4192,6 +4238,674 @@ describe("evidence-facts kernel", () => {
       ),
     ).toEqual({ applied: 0, stale: 1, busy: 0, missing: 0 });
     expect(await dirtyCount(ctx.db)).toBe(beforeClass);
+  });
+
+  it("lets Cubby approve a money-conserving rewrite and holds one whose money reads back changed", async () => {
+    const state = async (key: string) =>
+      (
+        await repositoryQueries(ctx.db).execute<{
+          firstGap: string | null;
+          gaps: { actions: { label: string; field: string | null }[] }[];
+          drift: boolean;
+        }>(sql`
+          SELECT s."firstGap", s.gaps, EXISTS (SELECT 1 FROM "Drift" p
+            WHERE p."scopeKind" = s."scopeKind" AND p."scopeKey" = s."scopeKey") AS drift
+          FROM "ScopeState" s WHERE s."scopeKind" = ${PURCHASE_SCOPE} AND s."scopeKey" = ${key}`)
+      ).rows[0];
+    const merchant = async (key: string) =>
+      (await purchases(ctx.db)).find((row) => row.orderRef === key)?.merchant;
+
+    // The amount reads back unchanged: Cubby applies the rewrite itself.
+    await kernelWith({ conserved: "amount" }).kernel.append(ctx.db, [
+      charge("ORD-KEEP", 1250),
+      receipt("ORD-KEEP", "Synthetic Grocer"),
+    ]);
+    await settle(kernelWith({ conserved: "amount" }).kernel);
+    await settle(
+      kernelWith({ purchaseVersion: 2, conserved: "amount" }).kernel,
+    );
+    expect(await merchant("ORD-KEEP")).toBe("SYNTHETIC GROCER");
+    expect(await state("ORD-KEEP")).toMatchObject({
+      firstGap: null,
+      drift: false,
+    });
+
+    // The read-back covers the merchant too, so the same rewrite moves a
+    // conserved fact: it rolls back and waits on a member with an approval.
+    const { kernel: third } = kernelWith({
+      purchaseVersion: 3,
+      conserved: "merchant",
+    });
+    await settle(third);
+    expect(await merchant("ORD-KEEP")).toBe("SYNTHETIC GROCER");
+    const held = await state("ORD-KEEP");
+    expect(held).toMatchObject({
+      firstGap: "approval of the change to accepted records",
+      drift: true,
+    });
+    expect(held?.gaps[0]?.actions).toEqual([
+      expect.objectContaining({
+        label: "Approve the change",
+        field: "approval",
+      }),
+    ]);
+    expect(await dirtyCount(ctx.db)).toBe(0);
+  });
+
+  it("keeps a held proposal when a normal run reruns a scope with no baseline", async () => {
+    const { kernel: first } = kernelWith();
+    await first.append(ctx.db, [
+      charge("ORD-HOLD", 1250),
+      receipt("ORD-HOLD", "Synthetic Grocer"),
+    ]);
+    await settle(first);
+    const { kernel } = kernelWith({ purchaseVersion: 2 });
+    await settle(kernel);
+    const proposal = async () =>
+      (
+        await repositoryQueries(ctx.db).execute<{ hash: string }>(
+          sql`SELECT "proposalHash" AS hash FROM "Drift" WHERE "scopeKey" = 'ORD-HOLD'`,
+        )
+      ).rows[0]?.hash;
+    const swept = await proposal();
+    expect(swept).toBeDefined();
+    // An unrelated input change reruns the scope; the proposed rewrite is the same.
+    await markDirty(repositoryQueries(ctx.db), kernel.registry, {
+      keys: [],
+      discovers: [{ kind: PURCHASE_SCOPE, key: "ORD-HOLD" }],
+      reason: "synthetic-roster-change",
+    });
+    await settle(kernel);
+    expect(
+      (await purchases(ctx.db)).find((row) => row.orderRef === "ORD-HOLD")
+        ?.merchant,
+    ).toBe("Synthetic Grocer");
+    expect(await proposal()).toBe(swept);
+  });
+
+  it("refuses an approved removal when the removed record changed after review", async () => {
+    let remove = false;
+    const removeAll = () => remove;
+    const { kernel: first } = kernelWith({ removeAll });
+    await first.append(ctx.db, [
+      charge("ORD-RM", 1250),
+      receipt("ORD-RM", "Synthetic Grocer"),
+    ]);
+    await settle(first);
+    // A swept proposal holds the scope; the later removal joins it.
+    const { kernel } = kernelWith({ purchaseVersion: 2, removeAll });
+    await settle(kernel);
+    remove = true;
+    await markDirty(repositoryQueries(ctx.db), kernel.registry, {
+      keys: [],
+      discovers: [{ kind: PURCHASE_SCOPE, key: "ORD-RM" }],
+      reason: "synthetic-removal",
+    });
+    await settle(kernel);
+    const [shown] = (
+      await repositoryQueries(ctx.db).execute<{ hash: string }>(
+        sql`SELECT "proposalHash" AS hash FROM "Drift" WHERE "scopeKey" = 'ORD-RM'`,
+      )
+    ).rows;
+    expect(shown).toBeDefined();
+    expect(
+      (await purchases(ctx.db)).find((row) => row.orderRef === "ORD-RM"),
+    ).toBeDefined();
+    // The member reviewed a 1,250 removal; the row now holds 2,500.
+    await householdWrite(ctx.db, (tx) =>
+      withKernelApply(null, async () => {
+        await repositoryQueries(tx).execute(
+          sql`UPDATE ${fixturePurchase} SET "amountMinor" = 2500 WHERE "orderRef" = 'ORD-RM'`,
+        );
+      }),
+    );
+    await expect(
+      kernel.approveDrift(
+        ctx.db,
+        ctx.actor,
+        { kind: PURCHASE_SCOPE, key: "ORD-RM" },
+        shown!.hash,
+      ),
+    ).resolves.toBe("stale");
+    expect(
+      (await purchases(ctx.db)).find((row) => row.orderRef === "ORD-RM")
+        ?.amountMinor,
+    ).toBe(2500);
+  });
+
+  it("holds a first booking under an empty cutover baseline and lifts a historical deferral on new evidence", async () => {
+    const emptyBaseline = (key: string) =>
+      repositoryQueries(ctx.db)
+        .insert(evidenceBinding)
+        .values({
+          factKind: "manualEntry",
+          factId: crypto.randomUUID(),
+          basis: "baseline",
+          eventKey: `baseline:empty:${PURCHASE_SCOPE}:${key}`,
+          scopeKind: PURCHASE_SCOPE,
+          scopeKey: key,
+        });
+    const proposed = async (key: string) =>
+      (
+        await repositoryQueries(ctx.db).execute<{ found: number }>(
+          sql`SELECT 1 AS found FROM "Drift" WHERE "scopeKind" = ${PURCHASE_SCOPE} AND "scopeKey" = ${key}`,
+        )
+      ).rows.length > 0;
+    const filed = async () =>
+      (
+        await repositoryQueries(ctx.db)
+          .select({ id: askTable.id })
+          .from(askTable)
+          .where(eq(askTable.feature, "fixture.categorize"))
+      ).length;
+
+    // A scope with no records at cutover books its first records only on approval.
+    await emptyBaseline("ORD-FIRST");
+    const { kernel } = kernelWith();
+    await kernel.append(ctx.db, [
+      charge("ORD-FIRST", 1250),
+      receipt("ORD-FIRST", "Synthetic Grocer"),
+    ]);
+    await settle(kernel);
+    expect(
+      (await purchases(ctx.db)).filter((row) => row.orderRef === "ORD-FIRST"),
+    ).toEqual([]);
+    expect(await proposed("ORD-FIRST")).toBe(true);
+
+    // Its historical question stays deferred on the evidence it saw, and new
+    // evidence takes the ordinary path: a held proposal, not a silent defer.
+    await emptyBaseline("ORD-LEGACY");
+    const { kernel: legacy } = kernelWith({
+      removeAll: () => true,
+      historicalAsk: true,
+    });
+    await legacy.append(ctx.db, [receipt("ORD-LEGACY", "Synthetic Grocer")]);
+    await settle(legacy);
+    expect(await proposed("ORD-LEGACY")).toBe(false);
+    expect(await filed()).toBe(0);
+    await legacy.append(ctx.db, [receipt("ORD-LEGACY", "Synthetic Grocer Co")]);
+    await settle(legacy);
+    expect(await proposed("ORD-LEGACY")).toBe(true);
+    expect(await filed()).toBe(0);
+  });
+
+  it("reruns a scope that already owns its attachment without inserting ownership again", async () => {
+    const seller = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic attached seller",
+    });
+    const { kernel } = kernelWith({ attach: () => seller.id });
+    await kernel.append(ctx.db, [
+      charge("ORD-ATTACH", 1250),
+      receipt("ORD-ATTACH", "Synthetic Grocer"),
+    ]);
+    await settle(kernel);
+    const owners = () =>
+      repositoryQueries(ctx.db)
+        .select()
+        .from(recordKey)
+        .where(eq(recordKey.entityId, seller.id));
+    expect(await owners()).toHaveLength(1);
+    await markDirty(repositoryQueries(ctx.db), kernel.registry, {
+      keys: [],
+      discovers: [{ kind: PURCHASE_SCOPE, key: "ORD-ATTACH" }],
+      reason: "synthetic-rerun",
+    });
+    const [outcome] = await kernel.reconcileNow(ctx.db, [
+      { kind: PURCHASE_SCOPE, key: "ORD-ATTACH" },
+    ]);
+    expect(outcome?.error).toBeUndefined();
+    expect(outcome?.status).not.toBe("failed");
+    expect(await owners()).toHaveLength(1);
+  });
+
+  it("records no approval receipt when the approved merge is refused", async () => {
+    const { kernel: first } = kernelWith({ authored: true, linked: true });
+    await first.append(ctx.db, [
+      charge("ORD-MERGE-1", 100),
+      charge("ORD-MERGE-2", 100),
+    ]);
+    await settle(first);
+    const [one, two] = await purchases(ctx.db);
+    // Authored Purchases are not minted, so the merge writer refuses a proof merge.
+    const { kernel } = kernelWith({
+      authored: true,
+      linked: true,
+      purchaseVersion: 2,
+      merge: (key) =>
+        key === "ORD-MERGE-1"
+          ? { a: one!.id, b: two!.id, basis: "proof" }
+          : null,
+    });
+    await settle(kernel);
+    const [proposal] = (
+      await repositoryQueries(ctx.db).execute<{ hash: string }>(
+        sql`SELECT "proposalHash" AS hash FROM "Drift" WHERE "scopeKey" = 'ORD-MERGE-1'`,
+      )
+    ).rows;
+    expect(proposal).toBeDefined();
+    await expect(
+      kernel.approveDrift(
+        ctx.db,
+        ctx.actor,
+        { kind: PURCHASE_SCOPE, key: "ORD-MERGE-1" },
+        proposal!.hash,
+      ),
+    ).resolves.not.toBe("applied");
+    expect(
+      (
+        await repositoryQueries(ctx.db).execute<{ found: number }>(
+          sql`SELECT 1 AS found FROM "Decision" WHERE subject LIKE 'drift:%'`,
+        )
+      ).rows,
+    ).toEqual([]);
+    expect(
+      (
+        await repositoryQueries(ctx.db).execute<{ hash: string }>(
+          sql`SELECT "proposalHash" AS hash FROM "Drift" WHERE "scopeKey" = 'ORD-MERGE-1'`,
+        )
+      ).rows,
+    ).toEqual([proposal]);
+    expect(
+      (await purchases(ctx.db)).filter((row) => !row.deletedAt),
+    ).toHaveLength(2);
+  });
+
+  it("holds an ownership-only proposal through a normal rerun of a scope with no baseline", async () => {
+    const seller = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic pending owner",
+    });
+    const { kernel: first } = kernelWith();
+    await first.append(ctx.db, [charge("ORD-OWN", 1250)]);
+    await settle(first);
+    // The revised rules take ownership of an existing record: a proposal.
+    const { kernel } = kernelWith({
+      purchaseVersion: 2,
+      attach: () => seller.id,
+    });
+    await settle(kernel);
+    const proposal = async () =>
+      (
+        await repositoryQueries(ctx.db).execute<{ hash: string }>(
+          sql`SELECT "proposalHash" AS hash FROM "Drift" WHERE "scopeKey" = 'ORD-OWN'`,
+        )
+      ).rows[0]?.hash;
+    const swept = await proposal();
+    expect(swept).toBeDefined();
+    await markDirty(repositoryQueries(ctx.db), kernel.registry, {
+      keys: [],
+      discovers: [{ kind: PURCHASE_SCOPE, key: "ORD-OWN" }],
+      reason: "synthetic-rerun",
+    });
+    await settle(kernel);
+    expect(
+      await repositoryQueries(ctx.db)
+        .select()
+        .from(recordKey)
+        .where(eq(recordKey.entityId, seller.id)),
+    ).toEqual([]);
+    expect(await proposal()).toBe(swept);
+  });
+
+  it("keeps a scope's other gaps when a refresh replaces its proposal's gaps", async () => {
+    const sellers = await Promise.all(
+      ["Synthetic first owner", "Synthetic second owner"].map((name) =>
+        insertWithShortcode(ctx.db, "vendor", { name }),
+      ),
+    );
+    let owner = sellers[0]!.id;
+    const { kernel: first } = kernelWith();
+    // No receipt yet: the scope waits on the mailbox.
+    await first.append(ctx.db, [charge("ORD-WAIT", 1250)]);
+    await settle(first);
+    const { kernel } = kernelWith({ purchaseVersion: 2, attach: () => owner });
+    await settle(kernel);
+    const state = async () =>
+      (
+        await repositoryQueries(ctx.db).execute<{
+          hash: string;
+          gaps: { input: string; actions: { value: unknown }[] }[];
+        }>(sql`
+          SELECT p."proposalHash" AS hash, s.gaps FROM "Drift" p JOIN "ScopeState" s
+            ON s."scopeKind" = p."scopeKind" AND s."scopeKey" = p."scopeKey"
+          WHERE p."scopeKey" = 'ORD-WAIT'`)
+      ).rows[0];
+    const swept = await state();
+    expect(swept?.gaps.map((gap) => gap.input)).toEqual([
+      "approval of the change to accepted records",
+      "the order receipt",
+    ]);
+    owner = sellers[1]!.id;
+    await expect(
+      kernel.approveDrift(
+        ctx.db,
+        ctx.actor,
+        { kind: PURCHASE_SCOPE, key: "ORD-WAIT" },
+        swept!.hash,
+      ),
+    ).resolves.toBe("stale");
+    const refreshed = await state();
+    expect(refreshed?.hash).not.toBe(swept!.hash);
+    expect(refreshed?.gaps).toEqual([
+      expect.objectContaining({
+        input: "approval of the change to accepted records",
+        actions: [
+          expect.objectContaining({
+            value: { proposalHash: refreshed!.hash },
+          }),
+        ],
+      }),
+      expect.objectContaining({ input: "the order receipt" }),
+    ]);
+  });
+
+  it("retires a held proposal once a member decision supplies its last change", async () => {
+    const { kernel: first } = kernelWith();
+    await first.append(ctx.db, [
+      charge("ORD-DECIDED", 1250),
+      receipt("ORD-DECIDED", "Synthetic Grocer"),
+    ]);
+    await settle(first);
+    const drifts = () =>
+      repositoryQueries(ctx.db)
+        .select({ key: drift.scopeKey })
+        .from(drift)
+        .where(eq(drift.scopeKey, "ORD-DECIDED"));
+    // A first booking with neither a proposal nor a baseline is a normal run.
+    const [booked] = await purchases(ctx.db);
+    expect(booked?.merchant).toBe("Synthetic Grocer");
+    expect(await drifts()).toEqual([]);
+    const { kernel } = kernelWith({ purchaseVersion: 2 });
+    await settle(kernel);
+    expect(await drifts()).toHaveLength(1);
+    // The member assigns exactly the proposed value: nothing is left to approve.
+    await kernel.decide(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "set",
+        subject: recordSubject(PURCHASE_TABLE, booked!.id),
+        field: "merchant",
+        value: "SYNTHETIC GROCER",
+      },
+    ]);
+    await settle(kernel);
+    expect((await purchases(ctx.db))[0]?.merchant).toBe("SYNTHETIC GROCER");
+    expect(await drifts()).toEqual([]);
+    const [scope] = (
+      await repositoryQueries(ctx.db).execute<{ firstGap: string | null }>(
+        sql`SELECT "firstGap" FROM "ScopeState" WHERE "scopeKind" = ${PURCHASE_SCOPE} AND "scopeKey" = 'ORD-DECIDED'`,
+      )
+    ).rows;
+    expect(scope?.firstGap).toBeNull();
+  });
+
+  it("leaves one member hold and no Cubby check when a dirty scope's Cubby check refreshes to a disagreement", async () => {
+    let contradiction: string | null = null;
+    const hooks = {
+      conserved: "amount" as const,
+      disagreement: () => contradiction,
+    };
+    const { kernel: first } = kernelWith(hooks);
+    await first.append(ctx.db, [
+      charge("ORD-DISAGREE", 1250),
+      receipt("ORD-DISAGREE", "Synthetic Grocer"),
+    ]);
+    await settle(first);
+    // Only the version sweep runs: Cubby's check waits on the proposal.
+    const { kernel } = kernelWith({ ...hooks, purchaseVersion: 2 });
+    const sweep = versionSweepPass(() => kernel.registry);
+    await startPass(ctx.db, sweep);
+    const sweepOnly = {
+      ...kernel.registry,
+      passes: new Map([[sweep.name, sweep]]),
+    };
+    while (await runOnePass(ctx.db, sweepOnly));
+    const stored = async () =>
+      (
+        await repositoryQueries(ctx.db).execute<{
+          hash: string;
+          gaps: {
+            input: string;
+            actor: string;
+            actions: { value: unknown }[];
+          }[];
+        }>(sql`
+          SELECT p."proposalHash" AS hash, s.gaps FROM "Drift" p JOIN "ScopeState" s
+            ON s."scopeKind" = p."scopeKind" AND s."scopeKey" = p."scopeKey"
+          WHERE p."scopeKey" = 'ORD-DISAGREE'`)
+      ).rows[0];
+    const checked = await stored();
+    expect(checked?.gaps.map((gap) => gap.input)).toEqual([
+      "Cubby's check that the change keeps recorded money",
+    ]);
+    // An input dirties the scope and now contradicts it.
+    await markDirty(repositoryQueries(ctx.db), kernel.registry, {
+      keys: [],
+      discovers: [{ kind: PURCHASE_SCOPE, key: "ORD-DISAGREE" }],
+      reason: "synthetic-contradiction",
+    });
+    contradiction = "synthetic accepted inputs contradict each other";
+    await expect(
+      approveByCubby(
+        ctx.db,
+        kernel.registry,
+        { kind: PURCHASE_SCOPE, key: "ORD-DISAGREE" },
+        checked!.hash,
+      ),
+    ).resolves.not.toBe("applied");
+    const refreshed = await stored();
+    expect(refreshed?.hash).not.toBe(checked!.hash);
+    const own = refreshed!.gaps.filter((gap) =>
+      [
+        "Cubby's check that the change keeps recorded money",
+        "approval of the change to accepted records",
+      ].includes(gap.input),
+    );
+    expect(own).toEqual([
+      expect.objectContaining({
+        input: "approval of the change to accepted records",
+        actor: "you",
+        actions: [],
+      }),
+    ]);
+  });
+
+  it("keeps the agent wait a settled scope's refresh to an itemization disagreement computes", async () => {
+    let contradiction: string | null = null;
+    const hooks = {
+      disagreement: () => contradiction,
+      disagreementWait: true,
+    };
+    const { kernel: first } = kernelWith(hooks);
+    await first.append(ctx.db, [
+      charge("ORD-ITEMIZE", 1250),
+      receipt("ORD-ITEMIZE", "Synthetic Grocer"),
+    ]);
+    await settle(first);
+    const { kernel } = kernelWith({ ...hooks, purchaseVersion: 2 });
+    await settle(kernel);
+    const stored = async () =>
+      (
+        await repositoryQueries(ctx.db).execute<{
+          hash: string;
+          gaps: {
+            input: string;
+            actor: string;
+            actions: { value: unknown }[];
+          }[];
+        }>(sql`
+          SELECT p."proposalHash" AS hash, s.gaps FROM "Drift" p JOIN "ScopeState" s
+            ON s."scopeKind" = p."scopeKind" AND s."scopeKey" = p."scopeKey"
+          WHERE p."scopeKey" = 'ORD-ITEMIZE'`)
+      ).rows[0];
+    const held = await stored();
+    expect(held?.gaps.map((gap) => gap.input)).toEqual([
+      "approval of the change to accepted records",
+    ]);
+    // The new itemization contradicts the recorded lines with equal totals.
+    contradiction = "synthetic lines contradict the recorded itemization";
+    await expect(
+      kernel.approveDrift(
+        ctx.db,
+        ctx.actor,
+        { kind: PURCHASE_SCOPE, key: "ORD-ITEMIZE" },
+        held!.hash,
+      ),
+    ).resolves.toBe("stale");
+    const refreshed = await stored();
+    expect(refreshed?.hash).not.toBe(held!.hash);
+    // The computed decision leads; the hold follows with nothing to approve.
+    expect(refreshed?.gaps[0]).toMatchObject({
+      input: contradiction,
+      actor: "you",
+    });
+    expect(refreshed?.gaps).toContainEqual(
+      expect.objectContaining({
+        input: "the line correspondence",
+        actor: "agent",
+      }),
+    );
+    const own = refreshed!.gaps.filter(
+      (gap) => gap.input === "approval of the change to accepted records",
+    );
+    expect(own).toEqual([expect.objectContaining({ actions: [] })]);
+    expect(refreshed!.gaps.indexOf(own[0]!)).toBeGreaterThan(
+      refreshed!.gaps.findIndex(
+        (gap) => gap.input === "the line correspondence",
+      ),
+    );
+  });
+
+  it("never lets Cubby approve a refreshed proposal that now needs a member", async () => {
+    let asks = false;
+    const hooks = {
+      conserved: "amount" as const,
+      askMerchant: () => asks,
+    };
+    const { kernel: first } = kernelWith(hooks);
+    await first.append(ctx.db, [
+      charge("ORD-ASK", 1250),
+      receipt("ORD-ASK", "Synthetic Grocer"),
+    ]);
+    await settle(first);
+    // Only the version sweep runs: Cubby's routine approval is driven below.
+    const { kernel } = kernelWith({ ...hooks, purchaseVersion: 2 });
+    const sweep = versionSweepPass(() => kernel.registry);
+    await startPass(ctx.db, sweep);
+    const sweepOnly = {
+      ...kernel.registry,
+      passes: new Map([[sweep.name, sweep]]),
+    };
+    while (await runOnePass(ctx.db, sweepOnly));
+    const stored = async () =>
+      (
+        await repositoryQueries(ctx.db).execute<{
+          hash: string;
+          gaps: { input: string; actions: { value: unknown }[] }[];
+        }>(sql`
+          SELECT p."proposalHash" AS hash, s.gaps FROM "Drift" p JOIN "ScopeState" s
+            ON s."scopeKind" = p."scopeKind" AND s."scopeKey" = p."scopeKey"
+          WHERE p."scopeKind" = ${PURCHASE_SCOPE} AND p."scopeKey" = ${"ORD-ASK"}`)
+      ).rows[0];
+    const ruled = await stored();
+    expect(ruled?.gaps.map((gap) => gap.input)).toEqual([
+      "Cubby's check that the change keeps recorded money",
+    ]);
+
+    // The rewrite now also needs a non-fill ask, which only a member may admit.
+    asks = true;
+    const scope = { kind: PURCHASE_SCOPE, key: "ORD-ASK" };
+    await expect(
+      approveByCubby(ctx.db, kernel.registry, scope, ruled!.hash),
+    ).resolves.not.toBe("applied");
+    const refreshed = await stored();
+    expect(refreshed?.hash).not.toBe(ruled!.hash);
+    expect(refreshed?.gaps).toEqual([
+      expect.objectContaining({
+        input: "approval of the change to accepted records",
+        actions: [
+          expect.objectContaining({
+            value: { proposalHash: refreshed!.hash },
+          }),
+        ],
+      }),
+    ]);
+    await expect(
+      approveByCubby(ctx.db, kernel.registry, scope, refreshed!.hash),
+    ).resolves.not.toBe("applied");
+    expect(
+      (await purchases(ctx.db)).find((row) => row.orderRef === "ORD-ASK")
+        ?.merchant,
+    ).toBe("Synthetic Grocer");
+    expect((await stored())?.hash).toBe(refreshed!.hash);
+  });
+
+  // A member approves exact proposals; a remembered cluster answer must never
+  // approve a later money change the conservation check left to a member.
+  it("never replays a Drift approval as a cluster precedent onto a later held change", async () => {
+    // Needs you names a record: the held scope reads as a Vendor here.
+    const orderRef = crypto.randomUUID();
+    await repositoryQueries(ctx.db).insert(entityIdentity).values({
+      id: orderRef,
+      kind: "vendor",
+      shortcode: "VEN-HELD",
+    });
+    const heldKernel = (purchaseVersion: number) => {
+      const fixture = fixtureModule({
+        categorize: async () => "Groceries",
+        purchaseVersion,
+        conserved: "merchant",
+      });
+      const kernel = createKernel([
+        fixture.module,
+        defineModule({
+          name: "probe",
+          machinery: [
+            {
+              entity: "vendor",
+              owning: null,
+              scopes: [PURCHASE_SCOPE],
+              fields: false,
+              quality: false,
+            },
+          ],
+        }),
+      ]);
+      registerOwnedColumns(ownedColumns(kernel.registry));
+      return kernel;
+    };
+    const first = heldKernel(1);
+    await first.append(ctx.db, [
+      charge(orderRef, 1250),
+      receipt(orderRef, "Synthetic Grocer"),
+    ]);
+    await settle(first);
+    const later = heldKernel(2);
+    await settle(later);
+    const held = (await later.needsYou(ctx.db, {})).items.find(
+      (item) => item.firstGap === "approval of the change to accepted records",
+    );
+    expect(held?.actions).toEqual([
+      expect.objectContaining({ field: "approval" }),
+    ]);
+    // A member's remembered approval for this cluster, as an earlier
+    // harmless correction would have left it.
+    await later.recordPrecedent(ctx.db, ctx.actor, held!.cluster.key, {
+      channel: "assignment",
+      kind: "set",
+      field: "approval",
+      label: "Approve the change",
+    });
+    await settle(later);
+    expect(
+      (await purchases(ctx.db)).find((row) => row.orderRef === orderRef)
+        ?.merchant,
+    ).toBe("Synthetic Grocer");
+    expect(
+      await repositoryQueries(ctx.db)
+        .select({ key: drift.scopeKey })
+        .from(drift)
+        .where(eq(drift.scopeKey, orderRef)),
+    ).toHaveLength(1);
   });
 
   // A recompute that drops a scope's last link to a queued Ask deletes that

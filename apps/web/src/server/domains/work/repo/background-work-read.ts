@@ -62,9 +62,9 @@ export async function readBackgroundWork(
   const runnerFeatures = runnerAskKinds(kernel.registry).map(
     (kind) => kind.feature,
   );
-  const windows = resolveWorkWindows(now, schedule.windows);
+  const windows = resolveWorkWindows(now, schedule);
   const routineAdmissionOpen =
-    eligibleAt(now, "routine", schedule.windows).getTime() === now.getTime();
+    eligibleAt(now, "routine", schedule).getTime() === now.getTime();
   const routineAdmitUntil = windows.current?.admitUntil.toISOString() ?? null;
   const passRoutine = passRoutineSql(sql`p`, kernel.registry.passes.values());
   const protectedFacts = [...kernel.registry.evidence.values()]
@@ -224,7 +224,7 @@ export async function readBackgroundWork(
         ${"Record reconciliation"}::text AS label, nullif(${freeAt(sql`d`)}, 'infinity'::timestamp) AS "availableAt", d."claimDeadline", d."claimToken", d."waitCause", d.attempts,
         ${MAX_SCOPE_ATTEMPTS}::int AS maximum, false AS uncertain, NULL::uuid AS "runId",
         d."scopeKind", d."scopeKey", d."createdAt", d.routine AS routine, true AS runnable, false AS settling,
-        d."lastError" IS NOT NULL AS retrying, (${viewerCanRunNow} AND ${scopeCanRunNow(sql`d`, observed)}) AS "actionable"
+        d."lastError" IS NOT NULL AS retrying, (${viewerCanRunNow} AND ${scopeCanRunNow(sql`d`, sql`now()`)}) AS "actionable"
       FROM "ScopeDirty" d JOIN kinds ON kinds.kind=d."scopeKind" WHERE true ${scopeItem}
       UNION ALL
       SELECT ${"pass"}::text::text, p.name, p.key,
@@ -236,7 +236,7 @@ export async function readBackgroundWork(
         p."maxAttempts", false, p."runId",
         CASE WHEN target."scopeKey" IS NOT NULL THEN ${"fields"}::text END, target."scopeKey",
         p."createdAt", ${passRoutine}, true, false, p."lastError" IS NOT NULL,
-        (${viewerCanRunNow} AND ${passCanRunNow(sql`p`, observed, viewer.userId)})
+        (${viewerCanRunNow} AND ${passCanRunNow(sql`p`, sql`now()`, viewer.userId)})
       FROM "Pass" p JOIN passes ON passes.name=p.name
       LEFT JOIN field_pass_targets target ON target.name=p.name AND target.key=p.key
       WHERE p."doneAt" IS NULL AND p."cancelledAt" IS NULL ${passItem}
@@ -372,7 +372,7 @@ export async function readBackgroundWork(
                 Math.max(Date.parse(read.rows[0].nextRoutineAt), now.getTime()),
               ),
               "routine",
-              schedule.windows,
+              schedule,
             ).toISOString()
           : null,
       ]
@@ -391,7 +391,7 @@ export async function readBackgroundWork(
               : Date.parse(at),
           ),
           workClass,
-          schedule.windows,
+          schedule,
         ).toISOString()
       : null;
   return {

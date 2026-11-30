@@ -233,7 +233,8 @@ describe("Mail import settlement", () => {
       mailboxId,
       messageId,
       checksum: await sha256Hex(messageId),
-      sender: "notices@pay.example.test",
+      // The Vendor writes from its own website domain (seller-bound mail).
+      sender: "notices@shop.example",
       content: {
         snippet: null,
         bodyText: `Synthetic notice ${messageId}`,

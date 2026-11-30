@@ -486,6 +486,209 @@ describe("mail research admission", () => {
     expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
     expect(await owner()).toBe(successor);
   });
+  // An Evidence wait is no member or agent item; the bank charge it names
+  // re-admits it once, and the same charge never re-admits it again.
+  it("reopens a payment Evidence wait once when its bank charge is accepted, outside Needs you", async () => {
+    const { party, mail } = await source();
+    await getDb(ctx.db).insert(account).values({
+      id: crypto.randomUUID(),
+      accountId: mail.mailboxId,
+      providerId: "google",
+      userId: ctx.actor.userId,
+      updatedAt: new Date(),
+    });
+    await setMailImport(ctx.db, { mailboxId: mail.mailboxId, enabled: true });
+    const [holder] = await admitMailImport(ctx.db, {
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      mailboxId: mail.mailboxId,
+      messageIds: [mail.id],
+      automatic: true,
+    });
+    if (!holder) throw new Error("Synthetic holder missing");
+    const wait = (runId: typeof holder.row.id) =>
+      settleMail(ctx.db, {
+        mail,
+        importRunId: runId,
+        status: "unsettled",
+        detail: "A payment notice with no priced order.",
+        judgment: {
+          kind: "unresolved",
+          reason: "A payment notice with no priced order.",
+          category: "missing_evidence",
+          waitingOn: {
+            kind: "payment",
+            amountMinor: 4217,
+            currency: "USD",
+            on: "2026-09-01",
+            vendorId: null,
+            accountId: null,
+          },
+        },
+      });
+    await wait(holder.row.id);
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "completed", endedAt: new Date() })
+      .where(eq(run.id, holder.row.id));
+    const owner = async () =>
+      (
+        await getDb(ctx.db)
+          .select({ runId: emailTable.runId })
+          .from(emailTable)
+          .where(eq(emailTable.orderMailId, mail.id))
+      )[0]?.runId;
+    const { readMemberWorkRecords } =
+      await import("~/server/domains/work/service/work-queue-read");
+    expect(
+      (await readMemberWorkRecords(ctx.db, party.id)).filter(
+        (row) => row.entity === "email",
+      ),
+    ).toEqual([]);
+    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+    expect(await owner()).toBe(holder.row.id);
+
+    const card = await insertWithShortcode(ctx.db, "financialAccount", {
+      name: "Synthetic wait card",
+      identity: { kind: "cash" },
+    });
+    const { seedBankTransaction } =
+      await import("~/server/domains/financial-transaction/repo/bank.fixtures");
+    const charge = await seedBankTransaction(ctx.db, {
+      accountId: card.id,
+      amount: 4217n,
+      kind: "purchase",
+      status: "posted",
+      postedDate: "2026-09-04",
+      merchant: "Synthetic wait merchant",
+    });
+    const { ensureExternalSources } =
+      await import("~/server/generic/entity-links/repo/entity-external-ids");
+    await ensureExternalSources(ctx.db, ["synthetic-statement"]);
+    await insertWithShortcode(ctx.db, "sourceOccurrence", {
+      source: "synthetic-statement",
+      identityKind: "legacy",
+      identityScope: "synthetic-wait",
+      identityProof: {},
+      acceptedTransactionId: charge.id,
+    });
+    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+    const successor = await owner();
+    if (!successor || successor === holder.row.id)
+      throw new Error("The accepted charge must re-admit the wait");
+    await wait(successor);
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "completed", endedAt: new Date() })
+      .where(eq(run.id, successor));
+    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+    expect(await owner()).toBe(successor);
+  });
+  // A Member session's wait lives on its receipt Run, never the Email's Run
+  // stamp: the charge it names must still reopen it.
+  it("reopens an Evidence wait a member session recorded on its receipt Run", async () => {
+    const { party, mail } = await source();
+    await getDb(ctx.db).insert(account).values({
+      id: crypto.randomUUID(),
+      accountId: mail.mailboxId,
+      providerId: "google",
+      userId: ctx.actor.userId,
+      updatedAt: new Date(),
+    });
+    await setMailImport(ctx.db, { mailboxId: mail.mailboxId, enabled: true });
+    const [holder] = await admitMailImport(ctx.db, {
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      mailboxId: mail.mailboxId,
+      messageIds: [mail.id],
+      automatic: true,
+    });
+    if (!holder) throw new Error("Synthetic holder missing");
+    await settleMail(ctx.db, {
+      mail,
+      importRunId: holder.row.id,
+      status: "unsettled",
+      detail: "Which member bought this is unclear.",
+      judgment: {
+        kind: "unresolved",
+        reason: "Which member bought this is unclear.",
+        category: "identity_ambiguity",
+      },
+    });
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "completed", endedAt: new Date() })
+      .where(eq(run.id, holder.row.id));
+    const receipt = await insertWithShortcode(ctx.db, "run", {
+      purpose: "file_import",
+      status: "completed",
+      trigger: "manual",
+      ledgerPartyId: party.id,
+      actorUserId: ctx.actor.userId,
+      actorName: "Synthetic member",
+      actorEmail: "synthetic@example.test",
+    });
+    await settleMail(
+      ctx.db,
+      {
+        mail,
+        importRunId: null,
+        receiptRunId: receipt.id,
+        status: "unsettled",
+        detail: "Waiting on the card charge.",
+        judgment: {
+          kind: "unresolved",
+          reason: "Waiting on the card charge.",
+          category: "missing_evidence",
+          waitingOn: {
+            kind: "payment",
+            amountMinor: 3150,
+            currency: "USD",
+            on: "2026-09-02",
+            vendorId: null,
+            accountId: null,
+          },
+        },
+      },
+      ctx.actor,
+    );
+    const owner = async () =>
+      (
+        await getDb(ctx.db)
+          .select({ runId: emailTable.runId })
+          .from(emailTable)
+          .where(eq(emailTable.orderMailId, mail.id))
+      )[0]?.runId;
+    const card = await insertWithShortcode(ctx.db, "financialAccount", {
+      name: "Synthetic session wait card",
+      identity: { kind: "cash" },
+    });
+    const { seedBankTransaction } =
+      await import("~/server/domains/financial-transaction/repo/bank.fixtures");
+    const charge = await seedBankTransaction(ctx.db, {
+      accountId: card.id,
+      amount: 3150n,
+      kind: "purchase",
+      status: "posted",
+      postedDate: "2026-09-03",
+      merchant: "Synthetic session merchant",
+    });
+    const { ensureExternalSources } =
+      await import("~/server/generic/entity-links/repo/entity-external-ids");
+    await ensureExternalSources(ctx.db, ["synthetic-statement"]);
+    await insertWithShortcode(ctx.db, "sourceOccurrence", {
+      source: "synthetic-statement",
+      identityKind: "legacy",
+      identityScope: "synthetic-session-wait",
+      identityProof: {},
+      acceptedTransactionId: charge.id,
+    });
+    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+    const successor = await owner();
+    expect(successor).not.toBe(holder.row.id);
+    expect(successor).not.toBe(receipt.id);
+    expect(successor).toBeTruthy();
+  });
   // A newer importer may settle what an older one left to an agent, once per
   // revision; a gap only the member settles is never re-run.
   // A held Email that reads pending is still its ended holder's to readmit.

@@ -28,7 +28,11 @@ asked where they do not apply (a grocery asked which plant it grows).
    has said otherwise.** It waits when an action merges or deletes a record,
    books money on a judgment, moves stock, or contradicts a person. When unsure it
    leaves things as they are without asking. Merges follow the identity proof and decision policy in ADR 0029 section 9.
-   Statement attach, placement moves and new vocabulary stay manual. Fields declare who decides a
+   Statement attach, placement moves and new vocabulary stay manual. A Vendor
+   is not new vocabulary: Cubby, the Pi and member sessions create a missing
+   Vendor from purchase evidence after researching its identity, never reusing
+   another Vendor on a shared website domain or spelling alone, and duplicates
+   that slip through go to the duplicate-Vendor review. Fields declare who decides a
    confident answer: `apply: "auto"` (Cubby saves it), `"review"` (a member
    applies it) or `"offer"` (it waits as the picker's guess).
 2. **Authority comes from provenance.** An Answer supplies Cubby's value;
@@ -60,17 +64,23 @@ asked where they do not apply (a grocery asked which plant it grows).
    asks about open or Cubby-held fields and applies its owned columns. Declared
    prune reviews may propose removals from a person-held array and wait for
    that person's decision. A model,
-   prompt or policy revision alone places no asks: the version sweep proposes
-   drift for approval from retained answers. Page views schedule nothing.
+   prompt or policy revision alone places no asks: the version sweep advances
+   what retained answers already settle, applies fills and money-conserving
+   rewrites itself, and proposes the rest for a member (ADR 0029 section 11).
+   Page views schedule nothing.
    Edit forms ask live on their unsaved basis.
 7. **Only questions that apply are asked.** An unclassified record is not asked a
    field its classification refuses by default, and `growsPlantId` is asked only
    under the `planting` category feature.
 8. **One saved state on screen.** A value looks the same whoever set it. Guesses
-   live in the field's picker as "Cubby's guess", including proposals that do
-   not meet the policy's bar to act or request review. Needs you holds only member
-   decisions (Disagreements, fields that need a member, merge, delete, money,
-   stock, contradiction, personal); agent work is the Agent view backlog; Changes by Cubby lists what Cubby
+   live in the field's picker as "Cubby's guess". A proposal below the
+   policy's bar to act or request review, a line mapping or a missing fact is
+   agent work or an Evidence wait, never a member question. Needs you holds
+   only Member holds: Disagreements, fields that need a member, likely
+   duplicates and merges, deletes, settlement and other money conflicts,
+   stock, contradictions, identity ambiguity and personal facts, one question
+   per cluster whose answer becomes a precedent; agent work is the Agent view
+   backlog; Changes by Cubby lists what Cubby
    did. Tuning is an agent procedure (`decision-grading`), not a screen.
 
 ## Consequences

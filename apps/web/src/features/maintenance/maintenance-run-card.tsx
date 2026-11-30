@@ -1,4 +1,4 @@
-import type { WorkWindowSpec } from "@cubby/schemas/kernel/work-windows";
+import type { WorkWindowPlan } from "@cubby/schemas/kernel/work-windows";
 import type {
   MaintenanceRunSummary,
   MaintenanceStatus,
@@ -32,8 +32,8 @@ import { Description } from "~/ui/text/description";
 /** Poll while a pass runs; an idle card has nothing to watch. */
 export const maintenanceRefetchInterval = (
   data: MaintenanceStatus | undefined,
-  windows?: readonly WorkWindowSpec[],
-): number | false => runPollInterval(data?.active ?? undefined, 5_000, windows);
+  plan?: WorkWindowPlan,
+): number | false => runPollInterval(data?.active ?? undefined, 5_000, plan);
 
 type BacklogKey = Exclude<
   keyof MaintenanceStatus["backlog"],
@@ -109,12 +109,12 @@ export function MaintenanceRunCard({
   operations?: MaintenanceRunOperations;
   visible?: boolean;
 }) {
-  const { windows } = useRunPolling();
+  const { plan } = useRunPolling();
   const status = useQuery({
     ...operations.status(),
     enabled: visible,
     refetchInterval: (query) =>
-      visible && maintenanceRefetchInterval(query.state.data, windows),
+      visible && maintenanceRefetchInterval(query.state.data, plan),
   });
   const launch = useActionMutation({
     mutationFn: operations.run,

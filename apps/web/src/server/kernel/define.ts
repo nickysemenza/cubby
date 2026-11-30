@@ -491,8 +491,12 @@ export interface Pure {
    * including when the target is in the applying batch.
    */
   emit(scope: ScopeRef, options?: { when: "changed" }): void;
-  /** Accepted inputs disagree without a safe automatic replacement. Applies no records. */
-  disagree(input: string): void;
+  /**
+   * Accepted inputs disagree without a safe automatic replacement. Applies no
+   * records. Raises a member decision on `input` unless `asked` says the
+   * reconciler already raised the one gap that settles it.
+   */
+  disagree(input: string, options?: { asked: true }): void;
   gap: {
     evidence(input: string, actor: KernelActor, options?: GapOptions): void;
     answer(input: string, actor: KernelActor, options?: GapOptions): void;
@@ -567,8 +571,28 @@ export type Reconciler<In = unknown> = {
   readonly asks: readonly AskKind[];
   /** The version and ask prompt versions a `ScopeState` was derived under. */
   readonly rules: string;
+  /** What Cubby may decide about this reconciler's Drift without a member. */
+  readonly drift?: DriftPolicy;
   load(reads: Reads, keys: readonly string[]): Promise<Map<string, In>>;
   reconcile(input: In, c: Pure): Desired;
+};
+
+/**
+ * Cubby's own Drift decisions (ADR 0029 section 11). Without a policy a money
+ * lane fills nothing and every rewrite of its accepted records waits on a
+ * member.
+ */
+export type DriftPolicy = {
+  /**
+   * The canonical money facts a Cubby-approved rewrite must keep, read inside
+   * the approval's write transaction before and after its writes from the
+   * rows the scope owns or would write. Unequal reads roll the approval back
+   * and leave it to a member.
+   */
+  conserved?(
+    tx: Database,
+    rows: readonly { table: string; id: string; values: ColumnValues }[],
+  ): Promise<Json>;
 };
 
 export function defineReconciler<In>(spec: {
@@ -580,6 +604,7 @@ export function defineReconciler<In>(spec: {
   writes: ColumnRef[];
   identityKinds?: readonly ShortcodeEntity[];
   asks?: readonly AskKind[];
+  drift?: DriftPolicy;
   load(reads: Reads, keys: readonly string[]): Promise<Map<string, In>>;
   reconcile(input: In, c: Pure): Desired;
 }): Reconciler<In> {
@@ -723,6 +748,8 @@ export type Outcome = {
   /** A wait with gaps is a persisted scope outcome; an empty wait means its claim was unavailable. */
   status: "applied" | "conflict" | "failed" | "waiting" | "clean";
   gaps: readonly KernelGap[];
+  /** Accepted inputs the run could not reconcile; the scope applied no records. */
+  disagreements?: readonly string[];
   error?: string;
   /** Original failure for transactional writers; persisted diagnostics use error. */
   cause?: unknown;

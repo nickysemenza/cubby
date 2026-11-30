@@ -83,6 +83,7 @@ const actionCapability = {
   "run.approve_groups": "member_decision",
   "run.save_groups": "member_decision",
   "run.choose_existing": "member_decision",
+  "run.promote_mail_discovery": "member_decision",
   "run.update_draft": "member_decision",
   "run.resolve_concern": "member_decision",
   "run.reject_candidate": "member_decision",
@@ -139,6 +140,9 @@ const actionCapability = {
   "entity_graph.discover": "member_decision",
   "machinery.decide": "member_decision",
   "machinery.approve_drift": "member_decision",
+  "machinery.decide_cluster": "member_decision",
+  "machinery.reclassify_drifts": "member_decision",
+  "machinery.open_work_window": "member_decision",
 } as const satisfies Record<CubbyMcpMutationAction, RunCapability>;
 
 const isMutationAction = (action: string): action is CubbyMcpMutationAction =>

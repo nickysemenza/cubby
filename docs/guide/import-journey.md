@@ -17,8 +17,19 @@ Cubby resolves financial merchant descriptions to Vendors before creating
 Purchases just to discover email. A processor or marketplace description is a
 lead, not proof of the seller. Uncertain vendor identity and missing websites or
 logos go to research through the shared queue. A Vendor Account records a
-member's relationship with a Vendor, not proof of a login; importing purchase
-evidence attributed to a known Vendor and member creates or reuses it.
+member's relationship with a Vendor, not proof of a login. Importing or linking
+purchase evidence creates or reuses it only for the member that evidence proves
+bought the order: the member's own purchaser decision, the order page of a
+vendor account signed in in that member's browser on the Vendor's own site and
+naming the order id, or the seller's own mail addressed directly to that
+member's mailbox and no other member's. Holding the mailbox,
+the Run or the Email never proves it. Without that proof an import waits for
+the other member's original (when their Mail import runs) or asks the member
+who bought it; payment matching then uses the bound member's cards. Cubby
+creates a missing Vendor after researching its identity; an existing Vendor
+with the same website domain or spelling is a candidate the research must name
+as the seller or as distinct, never reused on that match alone. Duplicates that
+slip through appear in the duplicate-Vendor review.
 
 ## Mail import
 
@@ -61,10 +72,13 @@ not prove a purchase. Contextual reading and authority to mutate remain
 separate, even when both can proceed automatically.
 
 A forwarded receipt alone does not establish the recipient's purchase or
-VendorAccount. Withhold it from automatic import; explicit selection can admit
-it after attribution is resolved. Retaining a separate forwarded Email is not
+VendorAccount: its import refuses until purchaser evidence exists, and linking
+it to an existing Purchase binds nothing. Retaining a separate forwarded Email is not
 by itself a duplicate purchase. Equivalent sources should converge without
-duplicating canonical purchases, associations or spending.
+duplicating canonical purchases, associations or spending: two Emails of one
+order without an order id share its receipt identity (Vendor, date, total and
+line amounts), and the second one's import refuses until it targets the first
+Purchase or is reviewed as distinct.
 
 ## Converge on the financial event
 

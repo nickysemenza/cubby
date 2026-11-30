@@ -3,6 +3,11 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { ProblemItem } from "@cubby/schemas/problems-raw-read";
 import { type Column, type SQL, sql } from "drizzle-orm";
 
+import {
+  SHARED_PLATFORM_DOMAINS,
+  SHARED_SENDER_DOMAINS,
+  vendorWebsiteDomain,
+} from "~/lib/vendor/domains";
 import { hasTextSql } from "~/server/db/computed/text-whitespace";
 import { type Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -114,8 +119,11 @@ const findSpellingVariants = async (
  * `keepId` (`canonical` is only a name).
  *
  * It catches SPELLING drift, not ABBREVIATION drift: `B&H` and `B&H Photo`
- * normalize to different keys (`bh` / `bhphoto`) and are not reported. That pair
- * was real, and merging it was a human judgement no key could have made.
+ * normalize to different keys (`bh` / `bhphoto`) and are not reported by
+ * spelling. Vendors sharing a registrable website domain (never a shared
+ * platform or mail domain) are reported too, which catches such a pair once
+ * both record the seller's website: imports reuse a same-domain Vendor, so a
+ * pair here slipped past them.
  *
  * `count` is LIVE CHARGES, not roster rows — see the `weight` note on
  * `findSpellingVariants` for why counting rows here can't produce a majority.
@@ -123,19 +131,60 @@ const findSpellingVariants = async (
  * aggregate; each group is exactly one vendor row, so the sum IS that row's
  * charge count.
  */
-export const findDuplicateVendors = (
+export const findDuplicateVendors = async (
   db: Database,
-): Promise<ProblemItem<"duplicateVendors">[]> =>
-  findSpellingVariants(db, vendor, vendor.name, {
-    weight: sql`sum((
+): Promise<ProblemItem<"duplicateVendors">[]> => {
+  const charges = sql`(
       SELECT count(*) FROM ${purchase}
       WHERE ${purchase.vendorId} = ${vendor.id}
         AND ${purchase.deletedAt} IS NULL
-    ))`,
-  }).then((rows) =>
-    rows.map((row) => ({
-      ...row,
-      sampleId: parseShortcodeFor("vendor", row.sampleId),
-      canonicalSampleId: parseShortcodeFor("vendor", row.canonicalSampleId),
-    })),
-  );
+    )`;
+  const spelling = await findSpellingVariants(db, vendor, vendor.name, {
+    weight: sql`sum(${charges})`,
+  });
+  const sites = await getDb(db)
+    .select({
+      value: vendor.name,
+      sampleId: vendor.shortcode,
+      website: vendor.website,
+      count: sql<number>`${charges}::int`,
+    })
+    .from(vendor)
+    .where(sql`${notDeleted(vendor)} AND ${vendor.website} IS NOT NULL`);
+  const bySite = new Map<string, typeof sites>();
+  for (const row of sites) {
+    const site = vendorWebsiteDomain(row.website);
+    if (
+      !site ||
+      SHARED_PLATFORM_DOMAINS.has(site) ||
+      SHARED_SENDER_DOMAINS.has(site)
+    )
+      continue;
+    bySite.set(site, [...(bySite.get(site) ?? []), row]);
+  }
+  const reported = new Set(spelling.map((row) => row.sampleId));
+  const sameSite = [...bySite.values()].flatMap((group) => {
+    if (group.length < 2) return [];
+    const [canonical, ...variants] = [...group].sort(
+      (a, b) =>
+        b.count - a.count ||
+        a.value.localeCompare(b.value) ||
+        a.sampleId.localeCompare(b.sampleId),
+    );
+    return variants
+      .filter((row) => !reported.has(row.sampleId))
+      .map((row) => ({
+        value: row.value,
+        count: row.count,
+        sampleId: row.sampleId,
+        canonical: canonical!.value,
+        canonicalCount: canonical!.count,
+        canonicalSampleId: canonical!.sampleId,
+      }));
+  });
+  return [...spelling, ...sameSite].map((row) => ({
+    ...row,
+    sampleId: parseShortcodeFor("vendor", row.sampleId),
+    canonicalSampleId: parseShortcodeFor("vendor", row.canonicalSampleId),
+  }));
+};

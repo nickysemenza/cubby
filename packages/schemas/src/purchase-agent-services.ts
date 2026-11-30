@@ -218,4 +218,43 @@ export const photoInventoryToolInputs = {
         "What you already established that the answer depends on: candidate Products with ids, your partial extraction, or the refusal text. The Email itself is attached for you.",
       ),
   }),
+  research_web: z.object({
+    purpose: z
+      .enum(["vendor_identity", "product_identity"])
+      .describe(
+        "vendor_identity: who a printed seller is (official name, website, whether it is a marketplace or another Vendor). product_identity: what a printed item is (brand, model, official product page).",
+      ),
+    question: z
+      .string()
+      .trim()
+      .min(1)
+      .max(500)
+      .describe(
+        "One public question, such as the official website of the seller printed as a given name, or the model number of a named item. Never prices or what the household paid.",
+      ),
+    facts: z
+      .string()
+      .trim()
+      .max(2_000)
+      .optional()
+      .describe(
+        "Public names and identifiers the answer depends on, such as candidate Vendors with their websites. Never Email addresses, order numbers, totals or other private Email text.",
+      ),
+  }),
 };
+
+/** A `research_web` answer: every answer cites at least one public page. */
+export const webResearchAnswer = z.object({
+  answer: z.string().trim().min(1).max(4_000),
+  sources: z
+    .array(
+      z.object({
+        url: z.url({ protocol: /^https?$/u }),
+        title: z.string().trim().max(300),
+        quote: z.string().trim().min(1).max(500),
+      }),
+    )
+    .min(1)
+    .max(5),
+});
+export type WebResearchAnswer = z.infer<typeof webResearchAnswer>;

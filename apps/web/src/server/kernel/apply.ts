@@ -85,13 +85,26 @@ import {
   type Difference,
 } from "./diff";
 import { markDirty, readGatedKeyRevs } from "./dirty";
-import { historicalDeferrals, recordDrifts } from "./drift";
+import {
+  driftGaps,
+  historicalDeferrals,
+  proposalOf,
+  recordDrifts,
+  startCubbyDriftDecisions,
+} from "./drift";
+import {
+  driftRuling,
+  fillsEmpty,
+  newAttachments,
+  protectsHistory,
+  type DriftRuling,
+} from "./drift-ruling";
 import {
   enterWriteTransaction,
   HouseholdWriteBusyError,
   type WriteMode,
 } from "./gate";
-import { heldBaselineGap } from "./held-gap";
+import { disagreementGaps } from "./held-gap";
 import { mergeRecords, removeRecords } from "./identity";
 import { identityKeys } from "./identity-keys";
 import {
@@ -139,9 +152,28 @@ class KernelConflict extends Error {
   override name = "KernelConflict";
 }
 
+/**
+ * A guarded write the guard refused: the transaction rolls back like a lost
+ * race, so the claim is released and nothing it wrote survives.
+ */
+export class KernelRefusal extends KernelConflict {
+  override name = "KernelRefusal";
+}
+
+/**
+ * Runs inside the publication transaction before a plan's writes; the check
+ * it returns runs after them and throws {@link KernelRefusal} to roll back.
+ */
+export type ApplyGuard = (
+  tx: Database,
+  computed: Computed,
+  diff: Difference,
+) => Promise<() => Promise<void>>;
+
 export type ApplyOptions = {
   /** Drift approval: the scope's baseline bindings give way to the derivation. */
   releaseBaseline: boolean;
+  guard?: ApplyGuard;
 };
 
 /** Baseline-hidden computations of held scopes, by scope id. */
@@ -374,6 +406,7 @@ function holdsBaseline(
   computed: Computed,
   proposed: Difference,
   options: ApplyOptions,
+  drifted: ReadonlySet<string>,
 ): boolean {
   const desired = computed.desired!;
   const decisionIds = new Set(
@@ -381,8 +414,15 @@ function holdsBaseline(
   );
   return (
     desired.disagreements.length > 0 ||
+    // A stored proposal holds the scope, baseline or not, while anything it
+    // could propose remains: records, bindings, ownership or non-fill asks.
     (!options.releaseBaseline &&
-      computed.storedBindings.some((binding) => binding.basis === "baseline") &&
+      drifted.has(scopeId(computed.scope)) &&
+      (!isEmptyDifference(proposed) ||
+        newAttachments(computed).length > 0 ||
+        computed.missing.some((missing) => !missing.fill))) ||
+    (!options.releaseBaseline &&
+      protectsHistory(computed) &&
       (proposed.inserts.some(
         (insert) =>
           !insert.target.projection && !citesDecisions(computed, insert),
@@ -392,9 +432,12 @@ function holdsBaseline(
         ) ||
         proposed.merges.length > 0 ||
         proposed.rejections.length > 0 ||
-        computed.missing.length > 0 ||
+        newAttachments(computed).length > 0 ||
+        computed.missing.some((missing) => !missing.fill) ||
         proposed.updates.some((update) =>
           Object.keys(update.set).some((field) => {
+            // An empty value a fillable column gains is a fill, not a rewrite.
+            if (fillsEmpty(computed, update, field)) return false;
             const desiredRecord = desired.records.find(
               (record) =>
                 record.target.name === update.target.name &&
@@ -551,11 +594,31 @@ function withoutApplied(proposed: Difference, applied: Difference): Difference {
   };
 }
 
+// The proposal a held apply records: a disagreement as computed, otherwise
+// the baseline-released difference beyond what this apply publishes.
+function heldDrift(
+  shown: Computed | undefined,
+  proposed: Difference,
+  applied: Difference,
+  disagrees: boolean,
+): { computed: Computed; diff: Difference; ruling: DriftRuling } | null {
+  if (!shown?.desired || shown.error !== null) return null;
+  if (disagrees)
+    return { computed: shown, diff: proposed, ruling: "disagreement" };
+  const diff = withoutApplied(
+    difference(shown, { releaseBaseline: true }),
+    applied,
+  );
+  return { computed: shown, diff, ruling: driftRuling(shown, diff) };
+}
+
 type Plan = {
   computed: Computed;
   claim: ClaimedScope;
   diff: Difference;
   heldBaseline: boolean;
+  /** The publication settles the scope's Drift proposal. */
+  clearDrift: boolean;
   gaps: KernelGap[];
 };
 
@@ -691,9 +754,11 @@ async function claimedRows(
     seq: string | number;
     live: boolean;
     attempts: number;
+    drifted: boolean;
   }>(sql`
     SELECT d."scopeKind" AS kind, d."scopeKey" AS key, d.seq, d.attempts,
-      (d."claimToken" = wanted.token::uuid AND d."claimDeadline" > now()) AS live
+      (d."claimToken" = wanted.token::uuid AND d."claimDeadline" > now()) AS live,
+      EXISTS (SELECT 1 FROM "Drift" p WHERE p."scopeKind" = d."scopeKind" AND p."scopeKey" = d."scopeKey") AS drifted
     FROM "ScopeDirty" d JOIN unnest(
       ${orderedTextArrayParam(claimed.map((item) => item.kind))},
       ${orderedTextArrayParam(claimed.map((item) => item.key))},
@@ -782,6 +847,8 @@ async function fenceBatch(
     true,
   );
   const active: { computed: Computed; claim: ClaimedScope }[] = [];
+  // Scopes with a stored Drift proposal, which only its approval publishes.
+  const drifted = new Set<string>();
   const conflicted: ClaimedScope[] = [];
   const outcomes: Outcome[] = [];
   for (const { computed: item, claim, fenceSeq } of page) {
@@ -799,9 +866,10 @@ async function fenceBatch(
       continue;
     }
     active.push({ computed: item, claim });
+    if (row.drifted) drifted.add(scopeId(item.scope));
   }
   if (conflicted.length) await releaseClaims(q, conflicted, "conflict");
-  return { active, outcomes };
+  return { active, outcomes, drifted };
 }
 
 const CONFLICT_COUNT = {
@@ -948,11 +1016,13 @@ async function heldProposals(
   options: ApplyOptions,
 ): Promise<Proposals> {
   if (options.releaseBaseline) return new Map();
+  // A scope held only by its stored proposal is computed inside the apply,
+  // which reads the proposals under the gate.
   const held = computed.filter((item) => {
     if (item.error !== null || !item.desired) return false;
     if (item.desired.disagreements.length) return false;
     try {
-      return holdsBaseline(item, difference(item, options), options);
+      return holdsBaseline(item, difference(item, options), options, new Set());
     } catch {
       // SILENT: the apply reports this scope's contract error itself.
       return false;
@@ -990,8 +1060,34 @@ async function applyBatch(
     ...membershipKeys(membershipsBefore, false),
     ...(await mergeOutputKeys(q, computed, options)),
   ]);
+  const drifted = options.releaseBaseline ? new Set<string>() : fenced.drifted;
+  const unshown = page.filter(
+    ({ computed: item }) =>
+      drifted.has(scopeId(item.scope)) &&
+      !proposals.has(scopeId(item.scope)) &&
+      item.error === null &&
+      !!item.desired,
+  );
+  const shownProposals: Proposals = unshown.length
+    ? new Map([
+        ...proposals,
+        ...(
+          await computeBatch(
+            q,
+            registry,
+            unshown[0]!.computed.reconciler,
+            unshown.map(({ computed: item }) => item.scope),
+            { db: tx, locked: false, hideBaseline: true },
+          )
+        ).map((item) => [scopeId(item.scope), item] as const),
+      ])
+    : proposals;
   const plans: Plan[] = [];
-  const drifts: { computed: Computed; diff: Difference }[] = [];
+  const drifts: {
+    computed: Computed;
+    diff: Difference;
+    ruling: DriftRuling;
+  }[] = [];
   const outcomes = [...fenced.outcomes];
   const first = fenced.active[0]?.computed;
   if (
@@ -1055,43 +1151,76 @@ async function applyBatch(
         computed: { ...item.computed, missing: [] },
         diff: proposed,
         heldBaseline: false,
+        clearDrift: true,
         gaps: desired.gaps.filter(
           (gap) => gap.inputHash === null || !deferred.has(gap.inputHash),
         ),
       });
       continue;
     }
-    const heldBaseline = holdsBaseline(item.computed, proposed, options);
+    const heldBaseline = holdsBaseline(
+      item.computed,
+      proposed,
+      options,
+      drifted,
+    );
     const diff = heldBaseline
       ? decisionUpdates(item.computed, proposed)
       : proposed;
-    plans.push({
-      ...item,
-      diff,
-      heldBaseline,
-      gaps: heldBaseline
-        ? [heldBaselineGap()]
-        : [...item.computed.desired.gaps],
-    });
+    const disagrees = item.computed.desired.disagreements.length > 0;
     // A disagreement is shown as computed and cannot be approved. Otherwise
     // approval releases the baseline itself, and an input-triggered hold
     // shows the baseline-released computation approval applies, without the
     // decision changes this apply makes, or nothing it cannot apply.
-    const disagrees = item.computed.desired.disagreements.length > 0;
     const shown =
       options.releaseBaseline || disagrees
         ? item.computed
-        : proposals.get(scopeId(item.computed.scope));
-    if (heldBaseline && shown?.desired && shown.error === null)
-      drifts.push({
-        computed: shown,
-        diff: disagrees
-          ? proposed
-          : withoutApplied(difference(shown, { releaseBaseline: true }), diff),
+        : shownProposals.get(scopeId(item.computed.scope));
+    const held = heldBaseline
+      ? heldDrift(shown, proposed, diff, disagrees)
+      : null;
+    // Once decisions supply everything a held proposal had left, nothing
+    // waits on approval: the run publishes them and retires the proposal.
+    if (held?.ruling === "clean") {
+      plans.push({
+        ...item,
+        diff,
+        heldBaseline: false,
+        clearDrift: true,
+        gaps: [...item.computed.desired.gaps],
       });
+      continue;
+    }
+    const drift = held;
+    if (drift) drifts.push(drift);
+    plans.push({
+      ...item,
+      diff,
+      heldBaseline,
+      clearDrift: !heldBaseline,
+      gaps: !heldBaseline
+        ? [...item.computed.desired.gaps]
+        : drift
+          ? driftGaps(
+              drift.computed,
+              drift.ruling,
+              (await proposalOf(q, drift.computed, drift.diff)).proposalHash,
+            )
+          : disagreementGaps(
+              item.computed.desired.gaps,
+              item.computed.desired.disagreements,
+            ),
+    });
   }
   if (!plans.length) return outcomes;
   await withDatabaseOperationPhase("apply", () => recordDrifts(q, drifts));
+  if (drifts.some((entry) => entry.ruling === "rewrite"))
+    await startCubbyDriftDecisions(tx, registry);
+  const checks = options.guard
+    ? await Promise.all(
+        plans.map((plan) => options.guard!(tx, plan.computed, plan.diff)),
+      )
+    : [];
   const combined = emptyDifference();
   for (const plan of plans) {
     combined.inserts.push(...plan.diff.inserts);
@@ -1102,9 +1231,17 @@ async function applyBatch(
     combined.bindingsRemove.push(...plan.diff.bindingsRemove);
     combined.merges.push(...plan.diff.merges);
   }
-  const recordKeys = plans.flatMap((plan) =>
-    addedOwnership(plan.computed, plan.diff),
-  );
+  // Taking ownership of an existing record is part of the change: a held
+  // baseline publishes only attachments the scope already owns, and an
+  // approval or unprotected run publishes the rest.
+  const recordKeys = plans.flatMap((plan) => {
+    const fresh = plan.heldBaseline
+      ? new Set(newAttachments(plan.computed).map((entry) => entry.id))
+      : new Set<string>();
+    return addedOwnership(plan.computed, plan.diff).filter(
+      (row) => row.minted || !fresh.has(row.entityId),
+    );
+  });
   const uniqueInserts = new Map<string, Difference["inserts"][number]>();
   for (const entry of combined.inserts) {
     const slot = `${entry.target.name}:${entry.id}`;
@@ -1139,12 +1276,9 @@ async function applyBatch(
         provenance.set(`${recordEntity(target.target)}:${target.id}`, source);
   }
   const changed = new Set<Key>(
-    plans.flatMap((plan) =>
-      (plan.computed.desired!.attachments ?? []).map(
-        (attachment) =>
-          `record:${recordEntity(attachment.target)}:${attachment.id}`,
-      ),
-    ),
+    recordKeys
+      .filter((row) => !row.minted)
+      .map((row) => `record:${row.entity}:${row.entityId}`),
   );
   const discovered: ScopeRef[] = plans.flatMap((plan) => [
     ...plan.computed.desired!.emits,
@@ -1285,6 +1419,11 @@ async function applyBatch(
               for (const key of verdict.keys) changed.add(key);
               discovered.push(...verdict.scopes);
               if (merge.target.entity) entities.add(merge.target.entity);
+            } else if (options.releaseBaseline) {
+              // An approval applies the reviewed merge or nothing.
+              throw new KernelRefusal(
+                `${plan.computed.scope.kind} ${plan.computed.scope.key}: merge refused (${verdict.reason})`,
+              );
             } else {
               const [first, second] = [
                 recordSubject(recordEntity(merge.target), merge.survivorId),
@@ -1373,6 +1512,7 @@ async function applyBatch(
       "Joined predicate membership moved after its fence",
     );
   for (const key of relatedKeys) changed.add(key);
+  for (const check of checks) await check();
   await withDatabaseOperationPhase("dependencies", async () => {
     await fileBatchAsks(q, plans);
     const asks = await batchAsks(q, plans);
@@ -1459,7 +1599,7 @@ async function applyBatch(
       seq: plan.claim.seq,
       token: plan.claim.token,
       keys: [...plan.computed.keys.keys()],
-      clearDrift: !plan.heldBaseline,
+      clearDrift: plan.clearDrift,
     }));
     let start = 0;
     for (const page of scopeDependencyPages(metadata)) {
@@ -1505,13 +1645,17 @@ async function applyBatch(
   });
   return [
     ...outcomes,
-    ...plans.map((plan) =>
-      outcome(
-        plan.computed.scope,
-        plan.gaps.length ? "waiting" : "applied",
-        plan.gaps,
-      ),
-    ),
+    ...plans.map((plan) => {
+      const disagreements = plan.computed.desired?.disagreements ?? [];
+      return {
+        ...outcome(
+          plan.computed.scope,
+          plan.gaps.length ? "waiting" : "applied",
+          plan.gaps,
+        ),
+        ...(disagreements.length && { disagreements }),
+      };
+    }),
   ];
 }
 

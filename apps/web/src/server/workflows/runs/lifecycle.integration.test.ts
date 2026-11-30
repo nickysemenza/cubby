@@ -1,4 +1,5 @@
 import { aiRefreshProgress } from "@cubby/schemas/ai-evaluation";
+import { userId } from "@cubby/schemas/identifiers";
 import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import {
   mailboxDiscoveryInput,
@@ -13,8 +14,9 @@ import { describe, expect, it } from "vitest";
 
 import { AiBudgetExhaustedError } from "~/server/ai/budget";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
+import { account, user } from "~/server/db/auth.schema";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
-import { kernelPass, run, runStep } from "~/server/db/schema";
+import { kernelPass, run, runControlEvent, runStep } from "~/server/db/schema";
 import { mailAdmissionReleasePass } from "~/server/domains/purchase-import/repo/gmail/mail-admission-release";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { pauseForFunding } from "~/server/domains/run/repo/execution-context";
@@ -23,7 +25,7 @@ import { createKernel, defineModule, startPass } from "~/server/kernel/api";
 import { runOnePass } from "~/server/kernel/pass";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
 
-import { controlWorkflowRun } from "./control";
+import { controlWorkflowRun, promoteMailDiscovery } from "./control";
 import {
   launchWorkflowRun,
   recordRunProgress,
@@ -566,6 +568,102 @@ describe("Run Pass admission", () => {
       .from(run)
       .where(eq(run.id, id));
     expect(owner?.liveProgress?.phase).toBe("working");
+  });
+
+  it("promotes only the member's own waiting discovery, without paid authority", async () => {
+    const party = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic promoting member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const mailboxId = "synthetic-promote@example.test";
+    await getDb(ctx.db).insert(account).values({
+      id: crypto.randomUUID(),
+      accountId: mailboxId,
+      providerId: "google",
+      userId: ctx.actor.userId,
+      updatedAt: new Date(),
+    });
+    const id = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "mail_discovery",
+      trigger: "manual",
+      status: "completed",
+      input: mailboxDiscoveryInput.parse({ mailboxId, scopedQueries: [] }),
+      progress: mailboxDiscoveryProgress.parse({
+        attempt: 1,
+        phase: "paused",
+        admissionClass: "automatic",
+        discoveryScope: { kind: "mailbox" },
+        admissionRequestedAt: "2026-01-01T00:00:00.000Z",
+      }),
+    });
+    await getDb(ctx.db)
+      .update(run)
+      .set({
+        status: "paused",
+        endedAt: null,
+        failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
+      })
+      .where(eq(run.id, id));
+    const [created] = await getDb(ctx.db)
+      .select({ shortcode: run.shortcode })
+      .from(run)
+      .where(eq(run.id, id));
+    const shortcode = created!.shortcode;
+    const promote = (actor: typeof ctx.actor, ledgerPartyId: string) =>
+      promoteMailDiscovery(ctx.db, actor, {
+        runPublicId: shortcode,
+        ledgerPartyId,
+      });
+
+    await expect(
+      promote({ ...ctx.actor, runId: id }, party.id),
+    ).rejects.toMatchObject({ reason: "HOUSEHOLD_MEMBER_REQUIRED" });
+    const foreignUserId = userId.parse("synthetic-foreign-promoter");
+    await getDb(ctx.db).insert(user).values({
+      id: foreignUserId,
+      name: "Synthetic other member",
+      email: "foreign-promoter@example.test",
+    });
+    const foreign = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic other member",
+      kind: "member",
+      userId: foreignUserId,
+    });
+    await expect(
+      promote({ ...ctx.actor, userId: foreignUserId }, foreign.id),
+    ).rejects.toThrow(/connected mailbox/);
+    const waiting = (
+      await getDb(ctx.db).select().from(run).where(eq(run.id, id))
+    )[0]!;
+    expect(waiting).toMatchObject({
+      status: "paused",
+      failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
+    });
+    expect(
+      mailboxDiscoveryProgress.parse(waiting.progress).admissionClass,
+    ).toBe("automatic");
+
+    await expect(promote(ctx.actor, party.id)).resolves.toEqual({
+      status: "running",
+      failureCode: null,
+    });
+    const promoted = (
+      await getDb(ctx.db).select().from(run).where(eq(run.id, id))
+    )[0]!;
+    expect(mailboxDiscoveryProgress.parse(promoted.progress)).toMatchObject({
+      admissionClass: "recovery",
+      discoveryScope: { kind: "mailbox" },
+    });
+    expect(
+      await getDb(ctx.db)
+        .select()
+        .from(runControlEvent)
+        .where(eq(runControlEvent.runId, id)),
+    ).toEqual([]);
+    await expect(promote(ctx.actor, party.id)).rejects.toMatchObject({
+      reason: "RUN_CONTROL_REFUSED",
+    });
   });
 
   it("rolls Run and Pass admission back with the caller transaction", async () => {

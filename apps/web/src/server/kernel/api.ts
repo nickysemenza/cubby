@@ -6,6 +6,7 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import type { MachineryCapability } from "@cubby/schemas/kernel/capability";
 import type { Machinery } from "@cubby/schemas/kernel/machinery";
+import type { KernelGapAction } from "@cubby/schemas/kernel/stage";
 import type { NeedsYouPage, RunWork } from "@cubby/schemas/kernel/work";
 import type { PgTable } from "drizzle-orm/pg-core";
 
@@ -35,6 +36,7 @@ import type {
 import type { ApprovalOutcome } from "./drift";
 import type { MergeVerdict } from "./identity";
 import { productionKernel } from "./kernel";
+import type { ActionTemplate } from "./precedent";
 import type { MachineryListRow } from "./projection";
 import type { OwnedReferenceRepoint } from "./repoint";
 import type { KernelRun } from "./runner";
@@ -62,6 +64,7 @@ export {
   type Desired,
   type Disposition,
   type DomainModule,
+  type DriftPolicy,
   type EvidenceKind,
   type EvidenceRow,
   type FactRef,
@@ -90,6 +93,8 @@ export {
   type PassPageTransaction,
 } from "./pass";
 export type { DecisionWriters, StoredDecision } from "./decide";
+export { NEEDS_YOU_DECIDE } from "./drift";
+export { isDriftGap } from "./held-gap";
 export { ASK_OUTCOME_FIELD, askSubject } from "./ask-gap";
 export type { Reads, ScopeReads } from "./reads";
 export { effectiveBindings } from "./reads";
@@ -278,6 +283,38 @@ export async function approveDriftClass(
     actor,
     kind,
     proposalHash,
+  );
+}
+
+/** Start re-classifying every stored Drift proposal in routine windows. */
+export async function reclassifyDrifts(
+  db: Database,
+): Promise<{ proposals: number }> {
+  return (await productionKernel()).reclassifyDrifts(db);
+}
+
+/** Apply one offered gap action: a Drift approval, or the Decision it names. */
+export async function applyGapAction(
+  db: Database,
+  actor: ActorContext,
+  action: KernelGapAction,
+  writers?: (tx: Database) => DecisionWriters,
+): Promise<ApprovalOutcome> {
+  return (await productionKernel()).applyGapAction(db, actor, action, writers);
+}
+
+/** Keep a member's cluster answer for later items of the cluster. */
+export async function recordPrecedent(
+  db: Database,
+  actor: ActorContext,
+  clusterKey: string,
+  template: ActionTemplate,
+): Promise<void> {
+  return (await productionKernel()).recordPrecedent(
+    db,
+    actor,
+    clusterKey,
+    template,
   );
 }
 

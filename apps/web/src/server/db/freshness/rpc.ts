@@ -1,6 +1,7 @@
 import type {
   WorkSchedule,
   EditWorkSchedule,
+  OpenWorkWindowInput,
   WorkWindow,
 } from "@cubby/schemas/kernel/work-windows";
 
@@ -15,6 +16,11 @@ export type ScheduleEditResult =
   | { kind: "saved"; schedule: WorkSchedule }
   | { kind: "conflict" };
 
+/** `open`: a window already admitted routine work, so none was added. */
+export type OneOffWindowResult =
+  | { kind: "opened" | "open"; window: WorkWindow; schedule: WorkSchedule }
+  | { kind: "too_close"; next: WorkWindow };
+
 export interface DatabaseFreshnessRpc {
   readWorkSchedule(): Promise<WorkSchedule>;
   acknowledgeOpening(occurrence: string, version: number): Promise<void>;
@@ -22,6 +28,7 @@ export interface DatabaseFreshnessRpc {
     tick: number,
   ): Promise<{ schedule: WorkSchedule; window: WorkWindow } | null>;
   editWorkSchedule(input: EditWorkSchedule): Promise<ScheduleEditResult>;
+  addOneOffWindow(input: OpenWorkWindowInput): Promise<OneOffWindowResult>;
   publishChanges(changes: DatabaseChanges): Promise<void>;
   armWakeRecovery(input: {
     token: string;

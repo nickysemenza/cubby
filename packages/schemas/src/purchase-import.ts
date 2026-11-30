@@ -11,8 +11,19 @@ import { z } from "zod";
 import { agentImportRunPurpose } from "./import-run-agent";
 import { plainDate } from "./base-entity";
 
-import { mailAdmissionPath, mailEvent } from "./mailbox-research";
-import { importSourceIdentity, importSourceKind } from "./import-source";
+import {
+  authenticatedPurchaserEvidence,
+  mailAdmissionPath,
+  mailEvent,
+} from "./mailbox-research";
+import {
+  importItemOperationId,
+  importOperationId,
+  importSourceIdentity,
+  importSourceKind,
+  purchaseImportRunExecution,
+  type PurchaseImportRunExecution,
+} from "./import-source";
 export { importSourceIdentity, importSourceKind } from "./import-source";
 import { money } from "./money";
 import {
@@ -102,44 +113,13 @@ export function countRunTargets(states: readonly RunTargetState[]) {
 }
 
 export { runShortcode };
-const importOperationId = z.string().trim().min(1).max(200);
-const importItemOperationId = z.string().trim().min(1).max(200);
+export { purchaseImportRunExecution, type PurchaseImportRunExecution };
 const stableImportItemId = z
   .string()
   .trim()
   .min(1)
   .max(200)
   .regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/);
-
-/**
- * Stable execution identity is deliberately separate from the payload hash.
- * Reusing an operation id with changed arguments is a fenced conflict, while
- * retrying it verbatim returns the original ledger result.
- */
-export const purchaseImportRunExecution = z
-  .object({
-    // The private run id: it is what the delegation token and agent instance
-    // carry, so the public code can change without touching agent state.
-    runId: entityIdSchema("run").optional(),
-    // A member names the Run its own preparation returned. A member's
-    // preparation without either opens a new import Run.
-    run: runShortcode.optional(),
-    operationId: importOperationId,
-    itemOperationIds: z.array(importItemOperationId).min(1).max(50).optional(),
-    /**
-     * The coordinator dispatch generation this call belongs to. Stamped by
-     * the agent host, signed into the run-bound delegation, and overwritten
-     * from that signature server-side; any other caller's value is dropped.
-     */
-    generation: z.string().min(1).max(200).optional(),
-  })
-  .refine((value) => !(value.runId && value.run), {
-    message: "Name the import Run once: runId (agent) or run (member)",
-    path: ["run"],
-  });
-export type PurchaseImportRunExecution = z.infer<
-  typeof purchaseImportRunExecution
->;
 
 const LINE_COST_TYPE =
   "The line's accounting role: materials for consumed or installed goods, tools for equipment that outlives the job, services for labor, travel, delivery, taxes, fees, and other non-material charges. Event tickets, airfare and other travel, lodging, rides, labor and prepared food are services.";
@@ -951,10 +931,24 @@ const preparedImportOrderInput = z
           .describe(
             "Reviewed vendorCandidates this seller is not, each with a Source showing the difference.",
           ),
+        website: z
+          .url()
+          .max(DISTINCT_FROM_URL_MAX)
+          .optional()
+          .describe(
+            "The seller's official website as identity research found it (a research_web or browser source). Cubby reuses the one Vendor with the same registrable website domain, and a new Vendor stores it. Never a marketplace, storefront or payment page.",
+          ),
+        sources: z
+          .array(distinctFromSource)
+          .max(5)
+          .optional()
+          .describe(
+            "Identity research sources for a new Vendor (official name, website, marketplace or not); Cubby keeps them in its notes.",
+          ),
       })
       .optional()
       .describe(
-        "The seller as the source names it. Cubby reuses the Vendor its exact sender proves, the one Vendor whose website domain sent the Email (shared mail, storefront, payment and relay domains never count), or an exact name/alias; a new Vendor beside a similar-name or same-domain candidate needs distinctFrom.",
+        "The seller as the source names it, never the platform that sent the Email. Cubby reuses the Vendor its exact sender proves, the one Vendor whose website domain sent the Email (shared mail, storefront, payment and relay domains never count), an exact name/alias, or the one Vendor with the researched website's domain or the same normalized spelling (learning this name as an alias); a new Vendor beside a similar-name or same-domain candidate needs distinctFrom.",
       ),
     targetPurchaseId: purchaseShortcode.nullable().optional(),
     distinctFromPurchases: z
@@ -964,6 +958,7 @@ const preparedImportOrderInput = z
       .describe(
         "Reviewed existing-order candidates (the claim's known.existingOrders) this order is not, after reading their identifiers, lines, totals and dates. A mail order with a candidate needs targetPurchaseId or this.",
       ),
+    purchaser: authenticatedPurchaserEvidence.optional(),
     stableOrderId: stableImportItemId,
     itemOperationId: importItemOperationId,
     source: importSourceIdentity.extend({

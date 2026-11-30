@@ -178,7 +178,11 @@ describe("mail financial event port", () => {
       /does not confidently/,
     ],
   ] as const)("leaves %s unverified", async (_, decide, output, reason) => {
-    const { emailId } = await retained();
+    // Addressed to someone else, so only the model's label could attribute it.
+    const { emailId } = await retained({
+      from: "Synthetic Gardens <billing@gardens.example>",
+      to: "someone-else@example.test",
+    });
     await expect(
       prepareMailFinancialEvent(ctx.db, { emailId }, ctx.actor, {
         decide,

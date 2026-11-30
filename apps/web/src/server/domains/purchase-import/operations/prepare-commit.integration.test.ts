@@ -711,7 +711,7 @@ describe("caller-driven purchase import", () => {
   // that order a second time.
   it("imports a no-order-id Email into the one Purchase it is already linked to", async () => {
     const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor, {
-      vendor: { name: "Synthetic seed shop", website: "https://seed.example" },
+      vendor: { name: "Synthetic seed shop", website: "https://shop.example" },
     });
     const existing = await createPurchaseEventRecord(ctx.db, "purchase", {
       vendorId: parseEntityId("vendor", vendor.id),
@@ -924,6 +924,238 @@ describe("caller-driven purchase import", () => {
       classification: "unrelated",
       orderMailId: newsletter.id,
     });
+  });
+  // Failure: two Emails in different threads carrying one order without an
+  // order id, both prepared before either commits, book it twice.
+  // Exact verification of an accepted source writes no binding, so it needs
+  // no fresh purchaser proof: the sender that proved it may no longer.
+  it("verifies an accepted mail source against its live Purchase without fresh purchaser proof", async () => {
+    const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor);
+    const mail = await retainedMail(
+      party.id,
+      "verified-receipt",
+      "Order SYN-VERIFY-1: Synthetic trowel $12.00",
+      "7",
+    );
+    const order = {
+      stableOrderId: "verified",
+      vendorId: vendor.shortcode,
+      source: mailSource(mail),
+      extraction: {
+        status: "ready" as const,
+        candidate: {
+          orderId: "SYN-VERIFY-1",
+          orderedAt: "2026-09-21T12:00:00Z",
+          merchant: vendor.name,
+          currency: "USD",
+          printedGrandTotal: 12,
+          lines: [
+            {
+              title: "Synthetic trowel",
+              amount: 12,
+              lineKind: "principal" as const,
+            },
+          ],
+          payments: [],
+          allShipmentsDelivered: false,
+        },
+      },
+    };
+    const first = await memberImport(ctx.db, ctx.actor, {
+      key: "verified-first",
+      orders: [order],
+      defaultTrade: "other",
+    });
+    const { householdWrite } = await import("~/server/kernel/api");
+    const { withKernelApply } =
+      await import("~/server/db/kernel-apply-context");
+    await householdWrite(ctx.db, (tx) =>
+      withKernelApply(null, async () => {
+        await getDb(tx).execute(
+          sql`UPDATE "Vendor" SET website = 'https://elsewhere.example', "orderEmailSenders" = '{}', "orderEmailSenderPolicies" = '{}'::jsonb WHERE id = ${vendor.id}::uuid`,
+        );
+      }),
+    );
+    const again = await memberImport(ctx.db, ctx.actor, {
+      key: "verified-again",
+      orders: [order],
+      defaultTrade: "other",
+    });
+    expect(again.committed.items[0]).toMatchObject({
+      outcome: "replayed",
+      purchaseId: first.committed.items[0]?.purchaseId,
+    });
+  });
+
+  it("refuses a second commit of an id-less receipt another Email already booked", async () => {
+    const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor, {
+      vendor: { name: "Synthetic bakery" },
+    });
+    const receipt = (key: string) => ({
+      vendorId: vendor.shortcode,
+      stableOrderId: key,
+      itemOperationId: `item:${key}`,
+      evidenceChecksum: "",
+      extractionRevision: "synthetic@1",
+      extraction: {
+        status: "ready" as const,
+        candidate: {
+          orderId: null,
+          orderedAt: "2026-09-20",
+          merchant: "Synthetic bakery",
+          currency: "USD",
+          printedGrandTotal: 14.25,
+          lines: [
+            {
+              title: "Synthetic loaf",
+              amount: 9,
+              lineKind: "principal" as const,
+            },
+            {
+              title: "Synthetic roll",
+              amount: 5.25,
+              lineKind: "principal" as const,
+            },
+          ],
+          payments: [],
+          allShipmentsDelivered: false,
+        },
+      },
+      lineIds: [`${key}:line-1`, `${key}:line-2`],
+      primaryDocumentImageId: null,
+      screenshotImageId: null,
+    });
+    const prepare = async (key: string, digit: string) => {
+      const mail = await retainedMail(
+        party.id,
+        `${key}-receipt`,
+        "Synthetic loaf $9.00, Synthetic roll $5.25, total $14.25",
+        digit,
+      );
+      const prepared = await preparePurchaseImport(
+        ctx.db,
+        {
+          _runExecution: { operationId: `prepare:${key}` },
+          orders: [
+            {
+              ...receipt(key),
+              evidenceChecksum: mail.rawChecksum,
+              source: {
+                kind: "mail_message",
+                externalKey: `gmail:${mailboxId}:${mail.messageId}`,
+                checksum: mail.rawChecksum,
+              },
+            },
+          ],
+        },
+        ctx.actor,
+      );
+      return () =>
+        commitPurchaseImport(
+          ctx.db,
+          {
+            _runExecution: {
+              run: prepared.runId,
+              operationId: `commit:${key}`,
+            },
+            prepareOperationId: `prepare:${key}`,
+            defaultTrade: "other",
+            resolutions: [1, 2].map((line) => ({
+              stableOrderId: key,
+              stableLineId: `${key}:line-${line}`,
+              resolution: { kind: "expense_only" as const },
+            })),
+          },
+          ctx.actor,
+        );
+    };
+    const first = await prepare("bakery-first", "1");
+    const second = await prepare("bakery-second", "2");
+    await first();
+    await expect(second()).rejects.toMatchObject({
+      reason: "ORDER_IDENTITY_CANDIDATE",
+      message: expect.stringContaining("line amounts"),
+    });
+    const booked = await getDb(ctx.db)
+      .select({ cost: expenseCostDollarsSql() })
+      .from(expense)
+      .innerJoin(purchase, eq(purchase.id, expense.purchaseId))
+      .where(
+        and(
+          eq(purchase.vendorId, parseEntityId("vendor", vendor.id)),
+          isNull(expense.deletedAt),
+        ),
+      );
+    expect(booked.reduce((total, row) => total + Number(row.cost), 0)).toBe(
+      14.25,
+    );
+
+    // Two Emails of one id-less $35 order in one batch: neither sees a
+    // Purchase yet, so commit compares them with each other.
+    const twin = async (key: string, digit: string) => {
+      const mail = await retainedMail(
+        party.id,
+        `${key}-receipt`,
+        "Synthetic cake $35.00, total $35.00",
+        digit,
+      );
+      const order = receipt(key);
+      return {
+        ...order,
+        lineIds: [`${key}:line-1`],
+        extraction: {
+          ...order.extraction,
+          candidate: {
+            ...order.extraction.candidate,
+            orderedAt: "2026-09-24",
+            printedGrandTotal: 35,
+            lines: [
+              {
+                title: "Synthetic cake",
+                amount: 35,
+                lineKind: "principal" as const,
+              },
+            ],
+          },
+        },
+        evidenceChecksum: mail.rawChecksum,
+        source: {
+          kind: "mail_message" as const,
+          externalKey: `gmail:${mailboxId}:${mail.messageId}`,
+          checksum: mail.rawChecksum,
+        },
+      };
+    };
+    const pair = [await twin("cake-a", "3"), await twin("cake-b", "4")];
+    const batch = await preparePurchaseImport(
+      ctx.db,
+      { _runExecution: { operationId: "prepare:cake" }, orders: pair },
+      ctx.actor,
+    );
+    await expect(
+      commitPurchaseImport(
+        ctx.db,
+        {
+          _runExecution: { run: batch.runId, operationId: "commit:cake" },
+          prepareOperationId: "prepare:cake",
+          defaultTrade: "other",
+          resolutions: pair.map((order) => ({
+            stableOrderId: order.stableOrderId,
+            stableLineId: order.lineIds[0]!,
+            resolution: { kind: "expense_only" as const },
+          })),
+        },
+        ctx.actor,
+      ),
+    ).rejects.toMatchObject({ reason: "ORDER_IDENTITY_CANDIDATE" });
+    expect(
+      (
+        await getDb(ctx.db)
+          .select({ cost: expenseCostDollarsSql() })
+          .from(expense)
+          .where(isNull(expense.deletedAt))
+      ).filter((row) => Number(row.cost) === 35),
+    ).toEqual([]);
   });
 });
 

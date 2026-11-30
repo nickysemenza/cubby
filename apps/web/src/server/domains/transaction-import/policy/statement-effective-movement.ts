@@ -23,7 +23,7 @@ export type StatementMovementInput = {
   loan: { providerVendorNames: readonly string[]; proven: boolean } | null;
 };
 
-export const normalizeStatementAccount = (value: string) =>
+const normalizeStatementAccount = (value: string) =>
   value.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
 
 export type StatementLoanAccount = NonNullable<

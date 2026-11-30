@@ -155,25 +155,38 @@ type ExpenseAllocation = {
   cents: bigint;
 };
 
+const gcd = (a: bigint, b: bigint): bigint => (b === 0n ? a : gcd(b, a % b));
+
 /**
- * Whether several lines would share Expenses attributed to different parties.
- * Which line belongs to whom is then unknown, so the replacement is held for
- * review rather than laid over the lines in party-key order.
+ * Whether several lines would share Expenses whose attributions differ, by
+ * party or by each party's share of its role. Pooling their cents would pour
+ * one Expense's split over another's lines, so the replacement is held for
+ * review unless every Expense splits the same way.
  */
 export function ambiguousCorrespondence(
   allocations: readonly ExpenseAllocation[],
   lines: readonly { amountMinor: bigint | null }[],
 ) {
-  const parties = new Map<string, Set<string>>();
+  const abs = (value: bigint) => (value < 0n ? -value : value);
+  const totals = new Map<string, bigint>();
+  for (const row of allocations) {
+    const key = `${row.expenseId}:${row.role}`;
+    totals.set(key, (totals.get(key) ?? 0n) + abs(row.cents));
+  }
+  const splits = new Map<string, string[]>();
   for (const row of allocations.filter((item) => item.cents !== 0n)) {
-    const set = parties.get(row.expenseId) ?? new Set<string>();
-    set.add(`${row.role}:${row.allocationKey}`);
-    parties.set(row.expenseId, set);
+    const total = totals.get(`${row.expenseId}:${row.role}`)!;
+    const divisor = gcd(abs(row.cents), total);
+    const shares = splits.get(row.expenseId) ?? [];
+    shares.push(
+      `${row.role}:${row.allocationKey}:${abs(row.cents) / divisor}/${total / divisor}`,
+    );
+    splits.set(row.expenseId, shares);
   }
   return (
     lines.filter((line) => line.amountMinor !== null && line.amountMinor !== 0n)
       .length > 1 &&
-    new Set([...parties.values()].map((set) => [...set].sort().join(",")))
+    new Set([...splits.values()].map((shares) => shares.sort().join(",")))
       .size > 1
   );
 }

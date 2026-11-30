@@ -17,9 +17,12 @@ import {
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb, withTransactionOn } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { vendor } from "~/server/db/schema";
+import { purchase, vendor } from "~/server/db/schema";
 import { readSenderAttributions } from "~/server/domains/purchase-import/repo/sender-attribution-read";
-import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
+import {
+  findOrCreateVendor,
+  vendorIdentityMatches,
+} from "~/server/domains/vendor/repo/vendor";
 import {
   enterVendorNameWrite,
   reportVendorNameWrite,
@@ -38,6 +41,10 @@ export type ImportVendorInput = {
   /** The order Email's external key, retained in research notes. */
   evidence: string | null;
   distinctFrom?: readonly DistinctFromVendor[];
+  /** The seller's official website from identity research. */
+  website?: string | null;
+  /** Identity research sources a new Vendor keeps in its notes. */
+  sources?: readonly { url: string; quote: string }[];
 };
 
 const SIMILAR_NAME_REASON =
@@ -141,7 +148,10 @@ export async function importVendorCandidates(
     }));
 }
 
-/** Learn the order's merchant name as an alias of the Vendor its sender identifies. */
+/**
+ * Learn the order's merchant name as an alias of the Vendor its sender, or its
+ * researched website domain or spelling key, identifies.
+ */
 async function learnSenderAlias(
   db: Db,
   owner: { id: VendorId; name: string; aliases: string[] },
@@ -159,12 +169,12 @@ async function learnSenderAlias(
   if (others.length > 0)
     throw createAppError(
       "CONSTRAINT_VIOLATION",
-      `The order Email from ${address} identifies Vendor "${owner.name}", but the merchant name "${name}" belongs to ${others
+      `The order evidence (${address}) identifies Vendor "${owner.name}", but the merchant name "${name}" belongs to ${others
         .map(({ shortcode }) => shortcode)
         .join(", ")}; name the order's vendorId explicitly.`,
     );
   const aliases = [...owner.aliases, name];
-  const research = `Order Email ${input.evidence ?? "(unknown message)"} from ${address} names the merchant "${name}".`;
+  const research = `Order Email ${input.evidence ?? "(unknown message)"} (${address}) names the merchant "${name}".`;
   // The gate, the alias write and its key report commit together.
   return withTransactionOn(db, async (tx) => {
     await enterVendorNameWrite(tx);
@@ -309,6 +319,29 @@ export async function resolveImportVendor(
   const cleared = new Set(
     (input.distinctFrom ?? []).map(({ vendorId }) => vendorId),
   );
+  // A researched website a shared platform hosts names no seller.
+  const site = vendorWebsiteDomain(input.website ?? null);
+  const website =
+    site &&
+    !SHARED_PLATFORM_DOMAINS.has(site) &&
+    !SHARED_SENDER_DOMAINS.has(site)
+      ? (input.website ?? null)
+      : null;
+  // A shared website domain or spelling key is a candidate, never proof:
+  // separately operated sellers share both. Reuse needs the order's vendorId
+  // (seller-specific evidence); creation needs each one in distinctFrom.
+  const same = (
+    await vendorIdentityMatches(db, { names: [name], website })
+  ).filter((row) => !cleared.has(parseShortcodeFor("vendor", row.shortcode)));
+  if (same.length)
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      `Vendor "${name}" may be the same seller as ${same
+        .map((row) => `${row.shortcode} ("${row.name}", same ${row.basis})`)
+        .join(
+          ", ",
+        )}; name the order's vendorId when evidence shows it is that seller, or mark each in vendor.distinctFrom with research notes showing the difference.`,
+    );
   const unreviewed = candidates.filter(
     ({ candidate }) => !cleared.has(candidate.vendorId),
   );
@@ -321,8 +354,11 @@ export async function resolveImportVendor(
           ", ",
         )}; name the order's vendorId, or mark each in vendor.distinctFrom with research notes showing the difference.`,
     );
-  const created = await findOrCreateVendor(db, name);
-  const research = (input.distinctFrom ?? [])
+  const created = await findOrCreateVendor(db, name, {
+    website,
+    distinctFrom: [...cleared],
+  });
+  const research = [...(input.distinctFrom ?? []), ...(input.sources ?? [])]
     .map(({ url, quote }) => [quote, url].filter(Boolean).join("\n"))
     .join("\n\n");
   if (research) {
@@ -341,4 +377,51 @@ export async function resolveImportVendor(
     await recordChange(db, { kind: "source", categories: ["vendor"] });
   }
   return created;
+}
+
+/**
+ * Under the commit's write gate: a Vendor the preparation created, still
+ * without Purchases, must not now duplicate an older live Vendor by website
+ * domain or spelling key (a website or alias set after preparation). Refuses
+ * naming the older Vendor; leftovers surface in the duplicate-Vendor review.
+ */
+export async function assertCreatedVendorIdentity(
+  db: Db,
+  vendorId: VendorId,
+  /** The Vendors the preparation's research showed are other sellers. */
+  distinctFrom: readonly string[] = [],
+) {
+  const [created] = await unwrapDb(db)
+    .select({
+      name: vendor.name,
+      aliases: vendor.aliases,
+      website: vendor.website,
+      createdAt: vendor.createdAt,
+      purchases: sql<number>`(SELECT count(*)::int FROM ${purchase}
+        WHERE ${purchase.vendorId} = ${vendor.id} AND ${purchase.deletedAt} IS NULL)`,
+    })
+    .from(vendor)
+    .where(eq(vendor.id, vendorId))
+    .limit(1);
+  if (!created || created.purchases > 0) return;
+  const older = (
+    await vendorIdentityMatches(db, {
+      names: [created.name, ...created.aliases],
+      website: created.website,
+      excludeIds: [vendorId],
+    })
+  ).filter(
+    (row) =>
+      row.createdAt < created.createdAt &&
+      !distinctFrom.includes(row.shortcode),
+  );
+  if (older.length)
+    throw createAppError(
+      "VENDOR_IDENTITY_CHANGED",
+      `The Vendor this preparation created ("${created.name}") is now the same seller as ${older
+        .map((row) => `${row.shortcode} ("${row.name}", same ${row.basis})`)
+        .join(
+          ", ",
+        )}. Prepare the order again under a new operation id naming that vendorId.`,
+    );
 }

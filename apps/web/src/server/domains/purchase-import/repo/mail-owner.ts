@@ -1,7 +1,8 @@
 /**
  * The owner evidence for mail attribution: the Email's owner LedgerParty with
  * its linked sign-in address and its connected Gmail profile addresses, plus
- * the household's other live members and their sign-in addresses.
+ * the household's other live members and their sign-in addresses, and
+ * whether each of those members runs Mail import on a connected mailbox.
  */
 import type { LedgerPartyId } from "@cubby/schemas/identifiers";
 import * as Sentry from "@sentry/tanstackstart-react";
@@ -13,6 +14,7 @@ import { account, user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { ledgerParty } from "~/server/db/schema";
+import { readMailImportSettings } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import type { MailOwnerContext } from "~/server/domains/purchase-import/repo/mail-owner-types";
 
 import { gmailOAuthConfigured, gmailProviderForUser } from "./gmail/provider";
@@ -84,6 +86,30 @@ export async function readMailOwnerEvidence(
   const profiles = await Promise.all(
     mailboxes.map((mailbox) => readGmailProfileAddress(db, mailbox)),
   );
+  const others = parties.filter(
+    (party) => party.id !== owner.id && party.kind === "member",
+  );
+  const otherUsers = others.flatMap((party) =>
+    party.userId ? [party.userId] : [],
+  );
+  const { enabledMailboxes } = await readMailImportSettings(db);
+  const importing = new Set(
+    otherUsers.length && enabledMailboxes.length
+      ? (
+          await database
+            .select({ userId: account.userId })
+            .from(account)
+            .where(
+              and(
+                inArray(account.userId, otherUsers),
+                eq(account.providerId, "google"),
+                isNotNull(account.refreshToken),
+                inArray(account.accountId, enabledMailboxes),
+              ),
+            )
+        ).map((row) => row.userId)
+      : [],
+  );
   return {
     evidence: {
       owner: {
@@ -95,13 +121,17 @@ export async function readMailOwnerEvidence(
           ),
         ],
       },
-      householdMembers: parties
-        .filter((party) => party.id !== owner.id && party.kind === "member")
-        .map((party) => ({
-          name: party.name,
-          addresses: party.email ? [party.email] : [],
-        })),
+      householdMembers: others.map((party) => ({
+        name: party.name,
+        addresses: party.email ? [party.email] : [],
+      })),
     },
+    members: others.map((party) => ({
+      partyId: party.id,
+      name: party.name,
+      addresses: party.email ? [party.email] : [],
+      mailImport: party.userId !== null && importing.has(party.userId),
+    })),
     warnings: profiles.flatMap((read) =>
       "warning" in read ? [read.warning] : [],
     ),

@@ -56,10 +56,13 @@ const RUN_AGENT_TOOLS = [
 /** Mounted only while a purpose's escalation model differs from its primary. */
 export const ESCALATE_TOOL = "escalate_import_work";
 export const EXTRACT_ORDER_TOOL = "import_extracted_order";
+/** Hosted web search for Vendor and Product identity, capped per Email. */
+const RESEARCH_WEB_TOOL = "research_web";
 export type ImportRunAgentToolName =
   | (typeof RUN_AGENT_TOOLS)[number]
   | typeof ESCALATE_TOOL
-  | typeof EXTRACT_ORDER_TOOL;
+  | typeof EXTRACT_ORDER_TOOL
+  | typeof RESEARCH_WEB_TOOL;
 
 /** Mail import reads Email and writes through the same public tools a member uses. */
 const MAIL_IMPORT_MCP_ACTIONS = [
@@ -168,7 +171,8 @@ export const entityReadKinds = (view: EntityReadView | undefined) =>
 
 /**
  * Mail import's lookups: a Vendor by name, a Purchase by order id, Vendor and
- * date, a Product to reuse (mail-import.md, extraction.md).
+ * date, a Product to reuse (mail-import.md, extraction.md), and the
+ * household's own bank evidence of a charge, read only.
  */
 const MAIL_IMPORT_ENTITY_READ = {
   filters: {
@@ -184,6 +188,16 @@ const MAIL_IMPORT_ENTITY_READ = {
       "expenseTotalMax",
     ],
     vendor: ["ids", "search", "searchQuery"],
+    financialTransaction: [
+      "ids",
+      "search",
+      "amountMin",
+      "amountMax",
+      "transactionDateFrom",
+      "transactionDateTo",
+      "vendorId",
+      "purchasePresenceFilter",
+    ],
     product: [
       "ids",
       "searchQuery",
@@ -226,6 +240,7 @@ export const importRunAgentManifest = {
       ...RUN_AGENT_TOOLS.filter((tool) => tool !== "report_agent_progress"),
       ESCALATE_TOOL,
       EXTRACT_ORDER_TOOL,
+      RESEARCH_WEB_TOOL,
     ],
     mcpActions: MAIL_IMPORT_MCP_ACTIONS,
     mcpTools: toolsOf(MAIL_IMPORT_MCP_ACTIONS),

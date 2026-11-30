@@ -37,7 +37,7 @@ export async function admittingWorkWindow(
     return null;
   });
   if (!snapshot) return null;
-  const { current } = resolveWorkWindows(now, snapshot.windows);
+  const { current } = resolveWorkWindows(now, snapshot);
   return current && now < current.admitUntil ? current : null;
 }
 

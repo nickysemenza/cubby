@@ -24,11 +24,14 @@ import {
   POSTING_WINDOW_DAYS,
   withinPostingDateWindow,
 } from "~/server/domains/financial-transaction/policy/settlement-window";
+import {
+  canonicalDescriptor,
+  matchStatementAccount,
+} from "~/server/domains/financial-transaction/policy/statement-account";
 import { mergeBankEvents } from "~/server/domains/financial-transaction/repo/bank-merge";
 import { isTransferPairKind } from "~/server/domains/ledger-transfer/policy/transfer-kind";
 import { paymentAmountKey } from "~/server/domains/purchase-import/policy/payment-keys";
 import {
-  normalizeStatementAccount,
   statementEffectiveMovement,
   statementLoanInput,
 } from "~/server/domains/transaction-import/policy/statement-effective-movement";
@@ -46,6 +49,7 @@ import {
 import {
   defineReconciler,
   defineReadIndex,
+  indexKey,
   policyRemoval,
   recordSubject,
   source,
@@ -56,7 +60,10 @@ import { columnKey, recordIdentity } from "~/server/kernel/keys";
 
 import { manualTransactionEvidence } from "./manual-evidence";
 import {
+  acceptedDescriptorObservations,
   amountDayValue,
+  descriptorAcceptedTransactions,
+  descriptorValue,
   transactionCandidates,
   acceptedOccurrences,
   merchantNameCandidatesSql,
@@ -121,8 +128,9 @@ const manualHistory = defineReadIndex(manualEntry, {
 const transferAliasKey = "transfer-roster";
 const externalAlias = (source: string, id: string) =>
   JSON.stringify(["external", source, id]);
+// The matcher compares descriptors with the same folding.
 const descriptionAlias = (source: string, label: string) =>
-  JSON.stringify(["descriptor", source, normalizeStatementAccount(label)]);
+  JSON.stringify(["descriptor", source, canonicalDescriptor(label)]);
 
 const accountAliases = defineReadIndex(financialAccount, {
   name: "financialAccount.statementAlias",
@@ -149,6 +157,7 @@ const accountAliases = defineReadIndex(financialAccount, {
 const accountRosterColumns = [
   "name",
   "identity",
+  "cardNumbers",
   "providerVendorId",
   "ledgerPartyId",
   "deletedAt",
@@ -158,6 +167,8 @@ type Account = typeof financialAccount.$inferSelect & {
   ledgerParty: typeof ledgerParty.$inferSelect | null;
   vendorName: string | null;
   vendorAliases: string[] | null;
+  /** The issuer a last-four match must see named in the descriptor. */
+  institutions: string[];
 };
 type BankInput = {
   key: string;
@@ -171,9 +182,42 @@ type BankInput = {
   history: { id: string; kind: string | null }[];
   accepted: typeof financialTransaction.$inferSelect | null;
   postedDateEvidence: boolean;
+  /** Accounts of the descriptor's accepted transactions, read only while no other rule matches. */
+  learned: readonly string[];
   /** Another bank event attaches, or another live occurrence accepts, this scope's transaction. */
   shared: boolean;
 };
+
+/** The descriptor's accepted accounts, filled after every scope's own reads. */
+const unlearned: readonly string[] = [];
+
+/**
+ * The live roster with the source aliases the alias index read for this row:
+ * the matcher applies its alias rules, provider-account conflicts included,
+ * to exactly the aliases the scope depends on.
+ */
+const withReadAliases = (
+  accounts: readonly Account[],
+  aliasAccounts: readonly Account[],
+) =>
+  accounts.map((account) => ({
+    ...account,
+    sourceAliases:
+      aliasAccounts.find((candidate) => candidate.id === account.id)
+        ?.sourceAliases ?? [],
+  }));
+
+const statementRow = (
+  observation: Pick<
+    typeof sourceTransactionRecord.$inferSelect,
+    "source" | "accountDescriptor" | "providerAccountId" | "statementDate"
+  >,
+) => ({
+  source: observation.source,
+  descriptor: observation.accountDescriptor,
+  providerAccountId: observation.providerAccountId,
+  date: observation.statementDate,
+});
 
 /** A member's decisions on the record's own fields still apply during a gap. */
 const retained = (c: Pure) => {
@@ -222,6 +266,7 @@ export function createBankEvent({
     kindAssigned,
     historical,
     acceptedAccountOnly,
+    fill,
     c,
   }: {
     input: BankInput;
@@ -231,6 +276,8 @@ export function createBankEvent({
     kindAssigned: boolean;
     historical: boolean;
     acceptedAccountOnly: boolean;
+    /** No transaction of this scope exists yet, so answers only fill new values. */
+    fill: boolean;
     c: Pure;
   }) {
     const movement = observation
@@ -332,12 +379,12 @@ export function createBankEvent({
           STATEMENT_TRANSACTION_KIND_FEATURE,
           JSON.stringify(question),
         ),
-        { historical },
+        { historical, fill },
       );
       const counterpartyAnswer = c.answer(
         counterpartyAsk,
         choiceRequest(STATEMENT_COUNTERPARTY_FEATURE, JSON.stringify(question)),
-        { historical },
+        { historical, fill },
       );
       // An outstanding Ask owns the gap until its evidence is available.
       if (
@@ -454,7 +501,7 @@ export function createBankEvent({
   const bankEvent = defineReconciler<BankInput>({
     scope: "bankEvent",
     lane: "money",
-    version: 5,
+    version: 8,
     reads: [
       source.evidence(occurrenceEvidence),
       source.evidence(statementEvidence),
@@ -495,6 +542,11 @@ export function createBankEvent({
         [...accountRosterColumns, "sourceAliases"],
         [accountAliases],
       ),
+      source.table(
+        sourceTransactionRecord,
+        [],
+        [acceptedDescriptorObservations],
+      ),
       source.table(ledgerParty, ["kind", "deletedAt"]),
       source.table(vendor, ["name", "aliases", "deletedAt"]),
       source.table(recordKey, ["scopeKind", "scopeKey", "entity", "entityId"]),
@@ -532,179 +584,272 @@ export function createBankEvent({
       const providers = await reads.rows(
         vendor,
         accountRows.flatMap((account) =>
-          account.identity.kind === "loan" && account.providerVendorId
-            ? [account.providerVendorId]
-            : [],
+          account.providerVendorId ? [account.providerVendorId] : [],
         ),
       );
-      const accounts = accountRows.map((account): Account => ({
-        ...account,
-        ledgerParty:
-          parties.find((party) => party.id === account.ledgerPartyId) ?? null,
-        vendorName: providers.get(account.providerVendorId ?? "")?.name ?? null,
-        vendorAliases:
-          providers.get(account.providerVendorId ?? "")?.aliases ?? null,
-      }));
-      return new Map(
-        await Promise.all(
-          keys.map(async (key) => {
-            const scoped = reads.for(key);
-            const occurrence = key.startsWith("manual:")
-              ? null
-              : ((await scoped.rows(sourceOccurrence, [key])).get(key) ?? null);
-            const manualId = key.startsWith("manual:")
-              ? key.slice(7)
-              : occurrence?.acceptedTransactionId;
-            const [observations, manuals] = await Promise.all([
-              scoped.facts(
-                statementEvidence,
-                occurrence ? [`occurrence:${occurrence.id}`] : [],
-              ),
-              scoped.facts(
-                manualTransactionEvidence,
-                manualId ? [`manual:${manualId}`] : [],
-              ),
-            ]);
-            const observationsForScope =
-              observations.get(`occurrence:${key}`) ?? [];
-            const current = observationsForScope.find(
-              (row) => row.id === occurrence?.currentObservationId,
-            );
-            const description = current
-              ? `${current.rawDescription} ${current.merchant ?? ""}`
-              : "";
-            const aliases = current
-              ? await scoped.lookup(financialAccount, accountAliases, [
-                  descriptionAlias(current.source, current.accountDescriptor),
-                  ...(current.providerAccountId
-                    ? [externalAlias(current.source, current.providerAccountId)]
-                    : []),
-                  ...(statementMayNameOwnAccount(description)
-                    ? [transferAliasKey]
-                    : []),
+      const accounts = accountRows.map((account): Account => {
+        const provider = providers.get(account.providerVendorId ?? "");
+        return {
+          ...account,
+          ledgerParty:
+            parties.find((party) => party.id === account.ledgerPartyId) ?? null,
+          vendorName:
+            account.identity.kind === "loan" ? (provider?.name ?? null) : null,
+          vendorAliases:
+            account.identity.kind === "loan"
+              ? (provider?.aliases ?? null)
+              : null,
+          institutions: provider ? [provider.name, ...provider.aliases] : [],
+        };
+      });
+      const loaded = await Promise.all(
+        keys.map(async (key) => {
+          const scoped = reads.for(key);
+          const occurrence = key.startsWith("manual:")
+            ? null
+            : ((await scoped.rows(sourceOccurrence, [key])).get(key) ?? null);
+          const manualId = key.startsWith("manual:")
+            ? key.slice(7)
+            : occurrence?.acceptedTransactionId;
+          const [observations, manuals] = await Promise.all([
+            scoped.facts(
+              statementEvidence,
+              occurrence ? [`occurrence:${occurrence.id}`] : [],
+            ),
+            scoped.facts(
+              manualTransactionEvidence,
+              manualId ? [`manual:${manualId}`] : [],
+            ),
+          ]);
+          const observationsForScope =
+            observations.get(`occurrence:${key}`) ?? [];
+          const current = observationsForScope.find(
+            (row) => row.id === occurrence?.currentObservationId,
+          );
+          const description = current
+            ? `${current.rawDescription} ${current.merchant ?? ""}`
+            : "";
+          const aliases = current
+            ? await scoped.lookup(financialAccount, accountAliases, [
+                descriptionAlias(current.source, current.accountDescriptor),
+                ...(current.providerAccountId
+                  ? [externalAlias(current.source, current.providerAccountId)]
+                  : []),
+                ...(statementMayNameOwnAccount(description)
+                  ? [transferAliasKey]
+                  : []),
+              ])
+            : [];
+          const aliasById = new Map(
+            aliases.map((row) => [row.id, row.sourceAliases]),
+          );
+          const dates = current
+            ? Array.from({ length: POSTING_WINDOW_DAYS * 2 + 1 }, (_, index) =>
+                shiftPlainDate(
+                  current.statementDate,
+                  index - POSTING_WINDOW_DAYS,
+                ),
+              )
+            : [];
+          // The lookup spans accounts; later reads key only live-account rows.
+          const candidates = current
+            ? (
+                await scoped.lookup(
+                  financialTransaction,
+                  transactionCandidates,
+                  dates.map((date) =>
+                    amountDayValue(current.providerAmount, date),
+                  ),
+                )
+              ).filter((row) =>
+                accounts.some((account) => account.id === row.accountId),
+              )
+            : [];
+          const past = current?.merchant
+            ? (
+                await scoped.lookup(manualEntry, manualHistory, [
+                  statementMerchantKey(current.merchant),
                 ])
-              : [];
-            const aliasById = new Map(
-              aliases.map((row) => [row.id, row.sourceAliases]),
-            );
-            const dates = current
-              ? Array.from(
-                  { length: POSTING_WINDOW_DAYS * 2 + 1 },
-                  (_, index) =>
-                    shiftPlainDate(
-                      current.statementDate,
-                      index - POSTING_WINDOW_DAYS,
-                    ),
-                )
-              : [];
-            // The lookup spans accounts; later reads key only live-account rows.
-            const candidates = current
-              ? (
-                  await scoped.lookup(
-                    financialTransaction,
-                    transactionCandidates,
-                    dates.map((date) =>
-                      amountDayValue(current.providerAmount, date),
-                    ),
+              ).filter((row) => {
+                const saved = row.payload;
+                return (
+                  saved &&
+                  typeof saved === "object" &&
+                  !Array.isArray(saved) &&
+                  accounts.some(
+                    (account) =>
+                      account.id === saved.accountId ||
+                      account.shortcode === saved.accountId,
                   )
-                ).filter((row) =>
-                  accounts.some((account) => account.id === row.accountId),
-                )
+                );
+              })
+            : [];
+          const history = past.flatMap((row) => {
+            const saved = row.payload;
+            return saved &&
+              typeof saved === "object" &&
+              !Array.isArray(saved) &&
+              typeof saved.kind === "string"
+              ? [{ id: row.id, kind: saved.kind }]
               : [];
-            const past = current?.merchant
-              ? (
-                  await scoped.lookup(manualEntry, manualHistory, [
-                    statementMerchantKey(current.merchant),
-                  ])
-                ).filter((row) => {
-                  const saved = row.payload;
-                  return (
-                    saved &&
-                    typeof saved === "object" &&
-                    !Array.isArray(saved) &&
-                    accounts.some(
-                      (account) =>
-                        account.id === saved.accountId ||
-                        account.shortcode === saved.accountId,
-                    )
-                  );
-                })
-              : [];
-            const history = past.flatMap((row) => {
-              const saved = row.payload;
-              return saved &&
-                typeof saved === "object" &&
-                !Array.isArray(saved) &&
-                typeof saved.kind === "string"
-                ? [{ id: row.id, kind: saved.kind }]
-                : [];
-            });
-            const accepted = await scoped.lookup(
-              sourceOccurrence,
-              acceptedOccurrences,
-              candidates.map((row) => row.id),
-            );
-            const own = owned.find((row) => row.scopeKey === key)?.entityId;
-            const acceptedId = occurrence?.acceptedTransactionId;
-            const acceptedTransaction =
-              acceptedId && own === acceptedId
-                ? ((await scoped.rows(financialTransaction, [acceptedId])).get(
-                    acceptedId,
-                  ) ?? null)
-                : null;
-            // A posted statement does not establish a separate transaction date.
-            const postedDateEvidence =
-              !!current &&
-              acceptedTransaction?.transactionDate === null &&
-              (await scoped.rows(transactionImport, [current.batchId])).get(
-                current.batchId,
-              )?.dateKind === "posted";
-            return [
+          });
+          const accepted = await scoped.lookup(
+            sourceOccurrence,
+            acceptedOccurrences,
+            candidates.map((row) => row.id),
+          );
+          const own = owned.find((row) => row.scopeKey === key)?.entityId;
+          const acceptedId = occurrence?.acceptedTransactionId;
+          const acceptedTransaction =
+            acceptedId && own === acceptedId
+              ? ((await scoped.rows(financialTransaction, [acceptedId])).get(
+                  acceptedId,
+                ) ?? null)
+              : null;
+          // A posted statement does not establish a separate transaction date.
+          const postedDateEvidence =
+            !!current &&
+            acceptedTransaction?.transactionDate === null &&
+            (await scoped.rows(transactionImport, [current.batchId])).get(
+              current.batchId,
+            )?.dateKind === "posted";
+          const aliasAccounts = accounts.flatMap((account) => {
+            const sourceAliases = aliasById.get(account.id);
+            return sourceAliases ? [{ ...account, sourceAliases }] : [];
+          });
+          // Only a row no alias or card rule resolves reads its descriptor's
+          // acceptances, so resolved rows never depend on them. A row with no
+          // provider account id names no account identity to learn within.
+          const learnable =
+            current?.providerAccountId &&
+            occurrence?.reviewState === "ready" &&
+            occurrence.disposition !== "ignored" &&
+            !occurrence.deletedAt &&
+            !occurrence.withdrawnAt &&
+            !occurrence.supersededByOccurrenceId &&
+            !occurrence.accountId &&
+            !occurrence.acceptedTransactionId &&
+            (() => {
+              const match = matchStatementAccount(
+                statementRow(current),
+                withReadAliases(accounts, aliasAccounts),
+              );
+              return match.kind === "none" && match.learnable;
+            })();
+          return [
+            key,
+            {
               key,
-              {
-                key,
-                occurrence,
-                observations: observations.get(`occurrence:${key}`) ?? [],
-                manual: manuals.get(`manual:${manualId}`)?.[0] ?? null,
-                accounts,
-                aliasAccounts: accounts.flatMap((account) => {
-                  const sourceAliases = aliasById.get(account.id);
-                  return sourceAliases ? [{ ...account, sourceAliases }] : [];
-                }),
-                transferAliases: new Map(
-                  aliases.map((account) => [
-                    account.id,
-                    account.sourceAliases.map((alias) => alias.alias),
-                  ]),
+              occurrence,
+              observations: observations.get(`occurrence:${key}`) ?? [],
+              manual: manuals.get(`manual:${manualId}`)?.[0] ?? null,
+              accounts,
+              aliasAccounts,
+              transferAliases: new Map(
+                aliases.map((account) => [
+                  account.id,
+                  account.sourceAliases.map((alias) => alias.alias),
+                ]),
+              ),
+              history,
+              accepted: acceptedTransaction,
+              postedDateEvidence,
+              learned: unlearned,
+              shared:
+                !!own &&
+                (sharing.some(
+                  (row) => row.entityId === own && row.scopeKey !== key,
+                ) ||
+                  accepting.some(
+                    (row) =>
+                      row.acceptedTransactionId === own &&
+                      row.id !== key &&
+                      !row.deletedAt &&
+                      !row.withdrawnAt &&
+                      !row.supersededByOccurrenceId,
+                  )),
+              candidates: candidates.filter(
+                (row) =>
+                  !accepted.some(
+                    (owner) =>
+                      owner.acceptedTransactionId === row.id &&
+                      !owner.deletedAt,
+                  ),
+              ),
+            },
+            learnable
+              ? {
+                  source: current.source,
+                  descriptor: current.accountDescriptor,
+                  providerAccountId: current.providerAccountId!,
+                }
+              : null,
+          ] as const;
+        }),
+      );
+      // One read per descriptor, recorded only for the scopes that learn from
+      // it. Learning stays within one provider account identity: another
+      // member's account under the same descriptor teaches nothing.
+      const learnerKey = (learn: {
+        source: string;
+        descriptor: string;
+        providerAccountId: string;
+      }) =>
+        JSON.stringify([
+          learn.source,
+          learn.descriptor,
+          learn.providerAccountId,
+        ]);
+      const learners = new Map<
+        string,
+        {
+          source: string;
+          descriptor: string;
+          providerAccountId: string;
+          keys: string[];
+        }
+      >();
+      for (const [key, , learn] of loaded) {
+        if (!learn) continue;
+        const value = learnerKey(learn);
+        const group = learners.get(value) ?? { ...learn, keys: [] };
+        group.keys.push(key);
+        learners.set(value, group);
+      }
+      const learned = new Map(
+        await Promise.all(
+          [...learners].map(async ([value, group]) => {
+            const rows = await reads
+              .for(group.keys)
+              .select(
+                financialTransaction,
+                [
+                  indexKey(
+                    acceptedDescriptorObservations.name,
+                    descriptorValue(group.source, group.descriptor),
+                  ),
+                ],
+                descriptorAcceptedTransactions(
+                  group.source,
+                  group.descriptor,
+                  group.providerAccountId,
                 ),
-                history,
-                accepted: acceptedTransaction,
-                postedDateEvidence,
-                shared:
-                  !!own &&
-                  (sharing.some(
-                    (row) => row.entityId === own && row.scopeKey !== key,
-                  ) ||
-                    accepting.some(
-                      (row) =>
-                        row.acceptedTransactionId === own &&
-                        row.id !== key &&
-                        !row.deletedAt &&
-                        !row.withdrawnAt &&
-                        !row.supersededByOccurrenceId,
-                    )),
-                candidates: candidates.filter(
-                  (row) =>
-                    !accepted.some(
-                      (owner) =>
-                        owner.acceptedTransactionId === row.id &&
-                        !owner.deletedAt,
-                    ),
-                ),
-              },
+              );
+            return [
+              value,
+              [...new Set(rows.map((row) => row.accountId))],
             ] as const;
           }),
         ),
+      );
+      return new Map(
+        loaded.map(([key, input, learn]) => [
+          key,
+          {
+            ...input,
+            learned: learn ? (learned.get(learnerKey(learn)) ?? []) : [],
+          },
+        ]),
       );
     },
     // oxlint-disable-next-line complexity -- bank identity, evidence and assignment refusals form one atomic money plan.
@@ -823,32 +968,53 @@ export function createBankEvent({
             candidate.id ===
             (manual ? c.reference("financialAccount", manual.accountId) : null),
         );
-      const matching = account
-        ? [account]
-        : input.aliasAccounts.filter((candidate) =>
-            candidate.sourceAliases.some(
-              (alias) =>
-                alias.source === owner?.source &&
-                (observation?.providerAccountId
-                  ? alias.externalAccountId === observation.providerAccountId
-                  : alias.alias.trim().toLowerCase() ===
-                    observation?.accountDescriptor.trim().toLowerCase()),
-            ),
-          );
-      // The owned transaction supplies its own account for exact replay.
-      // It does not establish an alias or authorize deriving changed values.
-      const acceptedAccount =
-        !accountDecision &&
-        matching.length === 0 &&
-        observation &&
-        existing &&
-        existing === input.accepted?.id
-          ? input.accounts.find(({ id }) => id === input.accepted?.accountId)
+      const acceptance = c.decision("assignment", subject, "accept");
+      const derive = (resolved: Account, acceptedAccountOnly: boolean) =>
+        deriveBankValues({
+          input,
+          observation,
+          manual,
+          resolved,
+          kindAssigned: assigned("kind") !== null,
+          historical: !existing && !owner?.acceptedTransactionId && !acceptance,
+          acceptedAccountOnly,
+          fill: !existing,
+          c,
+        });
+      // Exact replay of the owned accepted transaction comes before any
+      // matcher result: its own account replays its unchanged values. It
+      // does not establish an alias or authorize deriving changed values.
+      const replayAccount =
+        !account && !accountDecision && observation && existing
+          ? existing === input.accepted?.id
+            ? input.accounts.find(({ id }) => id === input.accepted?.accountId)
+            : undefined
           : undefined;
-      const resolved = matching.length === 1 ? matching[0] : acceptedAccount;
+      const replayed = replayAccount ? derive(replayAccount, true) : null;
+      // Otherwise the statement account rules name the account: a provider
+      // account alias, a descriptor alias no other provider account claims,
+      // a card in force with its issuer and network named, or the
+      // descriptor's accepted transactions under the same provider account.
+      const evidenced =
+        account || replayed || !observation
+          ? null
+          : matchStatementAccount(
+              statementRow(observation),
+              withReadAliases(input.accounts, input.aliasAccounts),
+              input.learned,
+            );
+      const offered =
+        evidenced?.kind === "ambiguous" ? evidenced.candidates : [];
+      const resolved = replayed
+        ? replayAccount
+        : (account ??
+          (evidenced?.kind === "matched" ? evidenced.account : undefined));
       const accountGap = (inputName = "the financial account") => {
         c.gap.decision(inputName, {
-          actions: input.accounts.map((account) => ({
+          actions: [
+            ...offered,
+            ...input.accounts.filter((account) => !offered.includes(account)),
+          ].map((account) => ({
             channel: "assignment",
             kind: "set",
             subject,
@@ -862,18 +1028,8 @@ export function createBankEvent({
       if (!resolved) return accountGap();
       if (!observation && !manual)
         return accountGap("the current source observation");
-      const acceptance = c.decision("assignment", subject, "accept");
-      const values = deriveBankValues({
-        input,
-        observation,
-        manual,
-        resolved,
-        kindAssigned: assigned("kind") !== null,
-        historical: !existing && !owner?.acceptedTransactionId && !acceptance,
-        acceptedAccountOnly: acceptedAccount !== undefined,
-        c,
-      });
-      if (!values) return acceptedAccount ? accountGap() : retained(c);
+      const values = replayed ?? derive(resolved, false);
+      if (!values) return retained(c);
       const provenance: Record<string, string> = {};
       for (const field of bankTransactionWrites.columns) {
         const decision = assigned(field);

@@ -291,23 +291,35 @@ function outcomeFor(
   const unresolved =
     judgment?.kind === "unresolved" && !accepted && !linked ? judgment : null;
   const waiting = unresolved?.waitingOn;
-  const waitingOn =
-    waiting?.kind === "email"
+  const code = (
+    entity: "email" | "vendor" | "purchase" | "financialAccount",
+    id: string | null,
+  ) => (id ? c.reference(entity, id, { format: "shortcode" }) : null);
+  const waitingOn = !waiting
+    ? null
+    : waiting.kind === "email"
       ? (() => {
-          const id = c.reference("email", waiting.emailId, {
-            format: "shortcode",
-          });
+          const id = code("email", waiting.emailId);
           return id ? { kind: "email", emailId: id } : null;
         })()
-      : waiting?.kind === "order"
+      : waiting.kind === "order"
         ? {
             kind: "order",
             orderId: waiting.orderId,
-            vendorId: waiting.vendorId
-              ? c.reference("vendor", waiting.vendorId, { format: "shortcode" })
-              : null,
+            vendorId: code("vendor", waiting.vendorId),
           }
-        : null;
+        : waiting.kind === "payment"
+          ? {
+              ...waiting,
+              vendorId: code("vendor", waiting.vendorId),
+              accountId: code("financialAccount", waiting.accountId),
+            }
+          : waiting.kind === "purchase"
+            ? {
+                kind: "purchase",
+                purchaseId: code("purchase", waiting.purchaseId),
+              }
+            : { ...waiting, vendorId: code("vendor", waiting.vendorId) };
   return emailImportOutcomeDetail.parse({
     outcome: outcomeKind,
     category: unresolved?.category ?? null,
@@ -327,7 +339,7 @@ function outcomeFor(
 export const emailState = defineReconciler<Input>({
   scope: "emailState",
   lane: "money",
-  version: 4,
+  version: 5,
   after: ["purchaseEvent"],
   reads: [
     source.evidence(emailEvidence),

@@ -59,4 +59,34 @@ describe("bound replacement attributions", () => {
       }),
     ).toBeNull();
   });
+
+  // Two $100 tickets split 80/20 and 20/80 between the same parties,
+  // corrected to $90 and $110: pooling their cents would rewrite each split.
+  it("holds a changed-cost group whose Expenses split the same parties differently", () => {
+    const share = (expenseId: string, party: string, cents: bigint) => ({
+      expenseId,
+      role: "beneficiary" as const,
+      ledgerPartyId: party,
+      allocationKey: party,
+      cents,
+    });
+    expect(
+      boundReplacementAttributions({
+        expenses: [
+          { expenseId: "EXP-A", costMinor: 10_000n },
+          { expenseId: "EXP-B", costMinor: 10_000n },
+        ],
+        allocations: [
+          share("EXP-A", "LPA-A", 8_000n),
+          share("EXP-A", "LPA-B", 2_000n),
+          share("EXP-B", "LPA-A", 2_000n),
+          share("EXP-B", "LPA-B", 8_000n),
+        ],
+        lines: [
+          { amountMinor: 9_000n, expenseId: "EXP-A" },
+          { amountMinor: 11_000n, expenseId: "EXP-B" },
+        ],
+      }),
+    ).toBeNull();
+  });
 });

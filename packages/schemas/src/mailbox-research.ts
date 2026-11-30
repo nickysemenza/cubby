@@ -1,6 +1,14 @@
-import { mailImportGapCategory } from "./email-fields";
+import {
+  emailImportOutcome,
+  mailImportGapCategory,
+  mailImportWaitingOnOut,
+} from "./email-fields";
 import { shipmentEvidence } from "./shipment-evidence";
 import { supportedDecisionModelSchema } from "@cubby/shared/ai/models";
+import {
+  DISTINCT_FROM_QUOTE_MAX,
+  DISTINCT_FROM_URL_MAX,
+} from "@cubby/shared/client-constants";
 import { z } from "zod";
 import {
   entityIdSchema,
@@ -11,7 +19,10 @@ import {
   ledgerPartyShortcode,
   runShortcode,
 } from "./identifier-fields";
-import { importSourceIdentity } from "./import-source";
+import {
+  importSourceIdentity,
+  purchaseImportRunExecution,
+} from "./import-source";
 import type { MailSearchState } from "./mail-search-fields";
 import { controlledMailDateRange } from "./mail-coverage-control";
 
@@ -592,6 +603,21 @@ export const mailFinancialAssociation = mailFinancialReview.extend({
   reviewedAccountDeleted: z.boolean(),
   accountChanged: z.boolean(),
 });
+/**
+ * Purchaser-identity evidence from a Member session: the order page of a
+ * vendor account signed in in the calling member's own browser, quoting the
+ * order id. Pi never supplies it.
+ */
+export const authenticatedPurchaserEvidence = z
+  .object({
+    kind: z.literal("authenticated_account"),
+    url: z.url().max(DISTINCT_FROM_URL_MAX),
+    quote: z.string().trim().min(1).max(DISTINCT_FROM_QUOTE_MAX),
+  })
+  .describe(
+    "The order page of the vendor account signed in in your own browser: its url and a quote naming the order id. It proves you bought the order, so Cubby binds your Vendor Account. Omit unless you read that page yourself.",
+  );
+
 const mailResolveDisposition = z.discriminatedUnion("kind", [
   z
     .object({
@@ -619,6 +645,7 @@ const mailResolveDisposition = z.discriminatedUnion("kind", [
         ),
       settlement: mailSettlementReview.optional(),
       via: mailAdmissionPath.optional(),
+      purchaser: authenticatedPurchaserEvidence.optional(),
     })
     .refine(
       (value) =>
@@ -660,6 +687,17 @@ const mailResolveDisposition = z.discriminatedUnion("kind", [
       kind: z.literal("unresolved"),
       category: mailImportGapCategory.default("unknown"),
       reason: z.string().trim().min(1).max(1_000),
+      waitingOn: mailImportWaitingOnOut
+        .optional()
+        .describe(
+          "What an Evidence wait (missing_evidence) or a held source proves when it arrives, by public code: the bank charge (payment), the Purchase it would itemize or settle, the receipt identity, the order, or the Email. When omitted Cubby names the one order the Email prints; a missing_evidence wait that names nothing refuses.",
+        ),
+      question: z
+        .enum(["purchaser"])
+        .optional()
+        .describe(
+          "purchaser: with identity_ambiguity, after commit refused PURCHASER_EVIDENCE_REQUIRED absent=ambiguous. Needs you asks the member which member bought it, once per sender; the answer re-admits the Email.",
+        ),
     })
     .describe(
       "An order Email whose Purchase cannot be established yet; the reason names the gap.",
@@ -673,15 +711,39 @@ const mailResolveDisposition = z.discriminatedUnion("kind", [
       "Not about a purchase. Cubby deletes its retained copy unless a reviewed decision or import already uses it.",
     ),
 ]);
+/**
+ * An Email's state as a caller read it: status, derived import outcome (null
+ * before Cubby derives one), the Run holding it, and the revision of its
+ * newest recorded outcome, so a change within one outcome (a wait that now
+ * names other evidence) also reads as changed.
+ */
+export const mailState = z.strictObject({
+  status: emailStatus,
+  outcome: emailImportOutcome.nullable(),
+  runId: runShortcode.nullable(),
+  revision: z.string().nullable(),
+});
 export const mailResolveInput = mailMessageRef.extend({
   checksum: sha256.describe(
     "The checksum purchase_import_read.mail_read returned for this Email.",
   ),
   disposition: mailResolveDisposition,
+  expected: mailState
+    .optional()
+    .describe(
+      "The Email's `state` as purchase_import_read.mail_read returned it. Required from a member session; a change since refuses MAIL_EVIDENCE_STALE with the current state.",
+    ),
+  _runExecution: purchaseImportRunExecution
+    .optional()
+    .describe(
+      "operationId: one stable id per intended outcome; a retry with it replays the recorded result and a changed request under it refuses. Required from a member session, which may name the Run its preparation returned as run; otherwise Cubby keeps the receipt on its own Run (purchase_import_read.operation_status reads it back by operationId alone).",
+    ),
 });
 export type MailResolveInput = z.infer<typeof mailResolveInput>;
 
 export const mailResolveOut = mailMessageRef.extend({
+  /** The Run holding this resolve's receipt, when it carried an operation id. */
+  runId: runShortcode.optional(),
   status: emailStatus,
   disposition: z.enum(["linked", "financial", "unresolved", "unrelated"]),
   purchaseIds: z.array(purchaseShortcode),
@@ -742,6 +804,8 @@ export const mailReadOut = mailMessageRef.extend({
   originalAttachment: mailAttachmentOriginal.optional(),
   /** True when Pi reads an Email its Mail import Run admitted. */
   boundToRun: z.boolean(),
+  /** What a member session's `purchase_import.mail_resolve` names as `expected`. */
+  state: mailState.optional(),
   purchaseIds: z.array(purchaseShortcode).default([]),
   purchaseAssociations: z.array(mailPurchaseAssociation).default([]),
   acceptedSourceOrders: z

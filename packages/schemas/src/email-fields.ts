@@ -6,7 +6,13 @@ import {
   shortcodeSchema,
 } from "./identifier-fields.js";
 
-/** Persisted import gaps distinguish missing facts from execution and member choices. */
+/**
+ * Persisted import gaps distinguish missing facts from execution and member
+ * choices. `missing_evidence` is an Evidence wait: open until the fact it
+ * names arrives, never a member question. `identity_ambiguity` (identity or a
+ * likely duplicate) and `member_decision` (a settlement conflict) are the
+ * Member holds.
+ */
 export const mailImportGapCategory = z.enum([
   "missing_evidence",
   "invalid_extraction",
@@ -171,13 +177,17 @@ export const EMAIL_IMPORT_OUTCOME_LABEL = {
   not_imported: "Waiting",
 } as const satisfies Record<EmailImportOutcome, string>;
 
-/** Who settles an unresolved import gap. Hands-off: automatic unless only an agent or the member can. */
+/**
+ * Who settles an unresolved import gap. Hands-off: automatic unless only an
+ * agent or the member can. An Evidence wait reopens by itself when its
+ * `waitingOn` evidence is accepted.
+ */
 const mailImportGapExecutor = z.enum(["automatic", "agent", "human"]);
 export type MailImportGapExecutor = z.infer<typeof mailImportGapExecutor>;
 export const MAIL_IMPORT_GAP_EXECUTOR = {
   source_held: "automatic",
   transient_failure: "automatic",
-  missing_evidence: "agent",
+  missing_evidence: "automatic",
   invalid_extraction: "agent",
   attempt_limit: "agent",
   unknown: "agent",
@@ -198,10 +208,16 @@ export const MAIL_IMPORT_GAP_OUTCOME = {
   human: "needs_member",
 } as const satisfies Record<MailImportGapExecutor, EmailImportOutcome>;
 
+const plainDate = z.iso.date();
+
 /**
- * The source an unresolved Email waits on: another Email (its order
- * confirmation), or an order number at a Vendor that no Purchase holds yet.
- * Settling that source re-admits the waiting Email.
+ * What an unresolved Email waits on, and so what it proves once it arrives:
+ * another Email (its order confirmation); an order number at a Vendor that no
+ * Purchase holds yet; the bank charge the Email proves (`amountMinor` signed
+ * as the bank transaction records it, posted within 14 days of `on`); the
+ * Purchase it would itemize or settle; or the id-less receipt it matches
+ * (Vendor, household date and printed total). Accepting that evidence
+ * re-admits the waiting Email once per evidence revision.
  */
 export const mailImportWaitingOn = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("email"), emailId: entityIdSchema("email") }),
@@ -209,6 +225,24 @@ export const mailImportWaitingOn = z.discriminatedUnion("kind", [
     kind: z.literal("order"),
     orderId: z.string().min(1),
     vendorId: entityIdSchema("vendor").nullable(),
+  }),
+  z.object({
+    kind: z.literal("payment"),
+    amountMinor: z.number().int(),
+    currency: z.string().length(3),
+    on: plainDate,
+    vendorId: entityIdSchema("vendor").nullable(),
+    accountId: entityIdSchema("financialAccount").nullable(),
+  }),
+  z.object({
+    kind: z.literal("purchase"),
+    purchaseId: entityIdSchema("purchase"),
+  }),
+  z.object({
+    kind: z.literal("receipt"),
+    vendorId: entityIdSchema("vendor"),
+    on: plainDate,
+    totalMinor: z.number().int(),
   }),
 ]);
 
@@ -220,7 +254,35 @@ export const mailImportWaitingOnOut = z.discriminatedUnion("kind", [
     orderId: z.string().min(1),
     vendorId: shortcodeSchema("vendor").nullable(),
   }),
+  z.object({
+    kind: z.literal("payment"),
+    amountMinor: z.number().int(),
+    currency: z.string().length(3),
+    on: plainDate,
+    vendorId: shortcodeSchema("vendor").nullable(),
+    accountId: shortcodeSchema("financialAccount").nullable(),
+  }),
+  z.object({
+    kind: z.literal("purchase"),
+    purchaseId: shortcodeSchema("purchase").nullable(),
+  }),
+  z.object({
+    kind: z.literal("receipt"),
+    vendorId: shortcodeSchema("vendor").nullable(),
+    on: plainDate,
+    totalMinor: z.number().int(),
+  }),
 ]);
+
+/** The member-facing name of an open import gap: an Evidence wait or a Member hold. */
+export const mailImportGapLabel = (
+  category: z.infer<typeof mailImportGapCategory>,
+): string | null =>
+  category === "missing_evidence"
+    ? "Evidence wait"
+    : category === "identity_ambiguity" || category === "member_decision"
+      ? "Member hold"
+      : null;
 
 /** The Email's import outcome with the reason a member or agent reads beside it. */
 export const emailImportOutcomeDetail = z.object({

@@ -1,7 +1,7 @@
 import { type Entity, entitySchema } from "@cubby/schemas/entity";
 import { kernelStageLabel } from "@cubby/schemas/field-envelope-presentation";
 import type { NeedsYouPage } from "@cubby/schemas/kernel/work";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -37,8 +37,11 @@ function kindCount(group: GapGroup, entity: Entity | undefined) {
   return `${formatCount(group.count)} ${label}`;
 }
 
-/** A record and, when its gap offers exactly one action, that decision beside it. */
-function NeedsYouRecord({
+/**
+ * One cluster: its oldest record and, when the gap offers one or two actions,
+ * each as one answer for every record in the cluster.
+ */
+function NeedsYouCluster({
   entity,
   item,
 }: {
@@ -46,35 +49,76 @@ function NeedsYouRecord({
   item: NeedsYouItem;
 }) {
   const actions = useMachineryActions({ entity, id: item.shortcode });
-  const action = item.actions.length === 1 ? item.actions[0] : null;
+  const cluster = useMutation(machinery.decideCluster.mutationOptions());
+  const offered = item.actions.length <= 2 ? item.actions : [];
+  // A Drift approval approves one exact proposal: never a whole cluster. A
+  // purchaser answer always goes through the cluster, which offers it.
+  const many =
+    (item.cluster.count > 1 ||
+      offered.some((action) => action.field === "purchaser")) &&
+    !offered.some((action) => action.field === "approval");
+  const decided = many
+    ? cluster.isSuccess && cluster.data.applied > 0
+    : actions.decided;
+  const error = many ? cluster.error : actions.error;
   return (
     <li className="py-1">
       <Row wrap align="center" gap="sm" className="min-h-8 gap-y-1">
         <EntityRefLink entity={entity} id={item.shortcode} />
+        {item.cluster.count > 1 ? (
+          <span className="text-xs text-muted-foreground tabular-nums">
+            and {formatCount(item.cluster.count - 1)} more
+          </span>
+        ) : null}
         {item.stage !== "needs_you" ? (
           <span className="text-xs text-muted-foreground">
             {kernelStageLabel(item.stage)}
           </span>
         ) : null}
-        {action && !actions.decided ? (
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={actions.pending}
-            onClick={() => actions.act(action)}
-          >
-            {action.label}
-          </Button>
-        ) : null}
+        {!decided
+          ? offered.map((action) => (
+              <Button
+                key={`${action.channel}:${action.kind}:${action.label}`}
+                size="xs"
+                variant="outline"
+                disabled={actions.pending || cluster.isPending}
+                onClick={() =>
+                  many
+                    ? cluster.mutate({
+                        cluster: item.cluster.key,
+                        action: {
+                          channel: action.channel,
+                          kind: action.kind,
+                          field: action.field,
+                          label: action.label,
+                        },
+                      })
+                    : actions.act(action)
+                }
+              >
+                {many && item.cluster.count > 1
+                  ? `${action.label} · all ${formatCount(item.cluster.count)}`
+                  : action.label}
+              </Button>
+            ))
+          : null}
         <output className="text-xs text-muted-foreground">
-          {actions.decided ? actions.notice : null}
+          {decided
+            ? many
+              ? `Answered ${formatCount(cluster.data?.applied ?? 0)}`
+              : actions.notice
+            : null}
         </output>
       </Row>
-      {actions.error ? (
+      {error ? (
         <ErrorDisplay
-          error={actions.error}
+          error={error}
           title="this decision"
-          onRetry={actions.retry}
+          onRetry={
+            many
+              ? () => cluster.variables && cluster.mutate(cluster.variables)
+              : actions.retry
+          }
         />
       ) : null}
     </li>
@@ -103,7 +147,8 @@ function GapRecords({ group, entity }: { group: GapGroup; entity?: Entity }) {
     );
   }
 
-  const { items, count } = read.data;
+  // Each row is a cluster; page through clusters, not records.
+  const { items, clusterCount: count } = read.data;
   return (
     <Stack gap="xs">
       {items.length === 0 ? (
@@ -112,7 +157,7 @@ function GapRecords({ group, entity }: { group: GapGroup; entity?: Entity }) {
         <RecordPillHost host="prose">
           <ul>
             {items.map((item) => (
-              <NeedsYouRecord
+              <NeedsYouCluster
                 key={item.shortcode}
                 entity={entity}
                 item={item}

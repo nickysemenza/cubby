@@ -822,7 +822,18 @@ A detail header is three lines: the stage line, the first gap as one sentence
 with its action, and a count line that opens the panel. Everything else,
 including Cubby's routine work, is in the panel.
 
-Needs you is the set of gaps whose actor is a member. A Run is the set of
+Needs you is the set of gaps whose actor is a member, read one row per
+cluster: the same entity, scope kind, gap and offered action templates
+(channel, kind, field and label, without the item's own subject or value). A
+member answers a cluster once (`machinery.decideCluster`): each item's own
+matching action applies, and the answer is kept as a precedent Decision
+(subject `precedent:<cluster>`) that the routine `needs-you.decide` Pass applies
+to later items whose action the kernel writes itself. Merges, rejections,
+identity answers, Drift approvals and picks among more than two actions are
+never precedents; a cluster's Drift approval names the exact proposal hashes
+the member saw, and each is re-verified when it applies. Releasing the
+precedent stops it. The same read with actor `agent` lists the
+research Cubby routes out of Needs you. A Run is the set of
 facts and asks that carry its `runId`; its page summarizes those scopes and
 offers the same retry and abandon decisions for an unknown Ask as other
 records. Runs stay as cost evidence and as the workspace for Sweeps and photo
@@ -830,8 +841,8 @@ review.
 
 ### 11. Changes that would rewrite history
 
-A version change dirties a scope only when filing asks is its whole change, as
-below. Otherwise `ScopeDirty` rows come only from input mutations, so a scope
+A version change dirties a scope only when filling empty values is its whole
+change, as below. Otherwise `ScopeDirty` rows come only from input mutations, so a scope
 runs under the current rules only when one of its own inputs changed.
 
 The hourly check starts the `version.sweep` Pass when a registered scope has
@@ -851,27 +862,79 @@ Optional revisions of accepted values can advance without an Ask when the
 scope has no consequential change. The sweep keeps accepted values and
 bindings and retains dependencies so new evidence can trigger reconciliation.
 An empty cutover baseline can also advance when the reconciler marks missing
-inference as historical, the scope owns no records and owes no linked Ask,
-and the proposed effect is unchanged. Reconciliation applies the same rule
-while those conditions hold. Explicit acceptance and independently owed work
+inference as historical, the scope owns no records, owes no linked Ask and
+holds no Drift proposal under the current rules, the proposed effect is
+unchanged, and its evidence fact set is the one it was last deferred on; before
+its first run, its cutover state counts as that evidence. Reconciliation
+applies the same rule while those conditions hold; new evidence takes the
+ordinary path, where the baseline holds the scope for a member. A prompt or
+model revision never lifts a deferral. Explicit acceptance and independently owed work
 follow the ordinary reconciliation path. An accepted posting date supported by a posted statement
 does not establish a separate transaction date.
-With no record difference and only missing answers that fill a value no
-accepted record holds (asks the reconciler marks `fill`, such as a blank
-field's), it dirties the scope, and the scope's normal run files them.
-Otherwise it writes a `Drift` proposal: the exact difference, the number of
-asks the change would issue and their estimated cost. The scope then carries
-the member gap a held apply records, so it reads Needs you until an approval
-or a later run replaces its gaps. Each ask costs the
+Otherwise the shape of the baseline-released difference decides who acts
+(`kernel/drift-ruling.ts`); only a money-changing rewrite needs a member:
+
+- **Fill.** Every change writes a projection or, on a lane other than money,
+  fills an empty value; or every missing answer fills a value no accepted
+  record holds (asks the reconciler marks `fill`, such as a blank field's).
+  A money lane fills nothing on accepted history without a proposal. The
+  sweep dirties the scope; its normal run applies the fill and files those
+  asks under the kept baseline.
+- **Asks only.** No record difference, only asks that are neither `fill`
+  nor deferred as optional or historical. The sweep files none of them; they
+  wait in a priced proposal a member approves, and approval files them.
+- **Rewrite.** A record change whose reconciler declares a money read-back,
+  with no ownership change, merge or non-fill ask. Cubby approves it in the
+  next routine window with a Decision citing the rule, only while the
+  proposal it recomputes in the approval transaction still rules a rewrite;
+  otherwise it becomes a Member hold under that hash. The approval reads the
+  money facts of every record the scope owns or would write inside its write
+  transaction before and after its writes (for a Purchase: its date, stated
+  total, Vendor and purchaser; each surviving Expense by id with its signed
+  cost, date and each party's beneficiary and funder cents; and every bank
+  allocation by id with its transaction and amount). Unequal reads, including
+  a split or replaced Expense, or a removed or rewritten record a member's
+  current Decision holds, roll it back.
+- **Member hold.** Anything else, including a rewrite Cubby tried and rolled
+  back, and every ownership write (attaching an existing record, a
+  rejection) or merge. The proposal names ownership writes so an approval
+  covers them; while the hold is open the scope publishes no new ownership.
+- **Disagreement.** The scope keeps the reconciler's own gaps, which name who
+  resolves it.
+
+A `Drift` proposal stores the exact difference, the number of asks the change
+would issue and their estimated cost. A Member hold carries the member gap a
+held apply records, which offers the approval, so it reads Needs you until an
+approval or a later run replaces its gaps. Storing or refreshing a proposal
+replaces only the proposal's own gap (the approval, or Cubby's check), first in
+the list and naming the stored hash, also on a scope that went dirty, and keeps
+the gaps the same computation produced and the scope's other gaps: member Ask
+gaps, retries and Evidence waits. A disagreement's own gap is the member
+approval beside the reconciler's gaps, from a held apply or a refresh alike; a
+reader that routes the disagreement itself (such as source-order review) skips
+that gap. Cubby's downgrade of its check to a member approval runs under the
+household write gate, ordered with any refresh. Each ask costs the
 median of the most recent priced Answers for its feature and requested tier,
 else its ask kind's declared estimate; a source ask is free. The estimate is
 unknown, stored as NULL, when any ask has neither, and it stays outside the
 proposal hash. Approval is a decision
-bound to the proposal hash, by item or by class. Approval recomputes the scope with the baseline released. Its hash covers the
-difference, ownership effects, downstream work and exact Ask inputs. Claim,
-publication and the approval receipt share a transaction. A refused approval
-can refresh the proposal under the input fence and leaves the baseline, owed
-answers and independently pending work intact.
+bound to the proposal hash, by item or by class. Approval recomputes the
+scope with the baseline released under the household write gate. Its hash
+covers the difference, the stored rows of every record it removes, rejects or
+merges, ownership effects, downstream work and exact Ask inputs, and it
+applies only when that computation re-derives the approved hash under the
+proposal's rules. Claim, publication and the approval receipt share a
+transaction, and an approval applies its reviewed merges or nothing: a merge
+the writer refuses rolls the approval back and leaves the proposal. A refused
+approval can refresh the proposal under the input fence, with the gaps of the
+refreshed proposal's own ruling, also on a scope that went dirty, which must
+then be approved again, and
+leaves the baseline, owed answers and independently pending work intact; it
+adds no dirty work of its own.
+
+The `drift.reclassify` Pass (started by `machinery.reclassifyDrifts`) runs
+every stored proposal through these rules once, then reruns every other scope
+with a member gap, inside routine windows.
 
 The sweep loads and computes a page outside any transaction, then publishes it
 with its cursor in the pass's fenced transaction: that transaction admits
@@ -897,9 +960,17 @@ for blank fields, and approving that drift releases the baseline for that
 scope. A scope with no stored
 records gets version 0 and an empty baseline.
 
-An input-triggered reconcile also protects accepted baselines. An automatic
-difference records a Drift proposal, computed as approval computes it, and
-applies no record changes or new asks. Decision changes still apply above the
+An input-triggered reconcile also protects accepted baselines, an empty
+cutover baseline included, so a scope's first booking under one waits on
+approval. It applies a fill under the kept baseline; asks that are not `fill`
+wait in the proposal. A stored Drift proposal holds the scope the same way,
+baseline or not, while the run would change anything: records, bindings,
+ownership or non-fill asks. Once current Decisions supply everything a held
+proposal had left, the run publishes them and retires the proposal. A first
+booking with neither a proposal nor a baseline is a normal run. Any other
+automatic difference records
+a Drift proposal, computed as approval computes it and classified as above,
+and applies no record changes or new asks. Decision changes still apply above the
 baseline, also while the scope has a gap, and are not part of the proposal: a
 field assignment on a record or patch whose exact proposed value cites the
 current Decision as its provenance, a new record whose supplied values all cite current
@@ -917,7 +988,10 @@ no matching row.
 one another and no automatic replacement is justified. It applies only the decision changes
 above, and files no asks. Its proposal is computed with the baseline in force,
 and approval cannot bypass the unresolved disagreement; evidence or a decision
-must first resolve it.
+must first resolve it. The scope keeps the reconciler's gaps: an order whose
+new itemization contradicts recorded lines with equal totals is agent work
+(map each line by a `line-record` decision); unequal totals are a settlement
+conflict for a member.
 
 ### 12. Cutover migration
 

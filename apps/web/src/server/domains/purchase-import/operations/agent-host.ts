@@ -474,7 +474,7 @@ class PurchaseImportRunAgentHost
         return null;
       });
     if (!schedule) return new Date(now.getTime() + 60_000);
-    const eligible = routineEligibleAt(now, schedule.windows);
+    const eligible = routineEligibleAt(now, schedule);
     return eligible > now ? eligible : null;
   }
 
