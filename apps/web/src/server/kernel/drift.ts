@@ -75,6 +75,7 @@ import { householdWrite, type WriteMode } from "./gate";
 import {
   CUBBY_DRIFT_CHECK_INPUT,
   DRIFT_GAP_INPUTS,
+  MEMBER_WORK_GAP_PATH,
   cubbyDriftCheckGap,
   heldBaselineGap,
   disagreementGaps,
@@ -108,6 +109,26 @@ const SWEEP_PAGE = 20;
 const sweepCursor = z
   .object({ kind: z.string(), after: z.string() })
   .nullable();
+
+const versionSweepCursor = z.union([
+  z.object({
+    phase: z.literal("member"),
+    at: sweepCursor,
+    resume: sweepCursor,
+    rules: z.string(),
+  }),
+  z.object({ phase: z.literal("all"), at: sweepCursor, rules: z.string() }),
+  sweepCursor.transform((at) => ({
+    phase: "all" as const,
+    at,
+    rules: null,
+  })),
+]);
+
+const rulesVector = (reconcilers: Iterable<Reconciler>) =>
+  Object.fromEntries(
+    Array.from(reconcilers, ({ scope, rules }) => [scope, rules]),
+  );
 
 /**
  * The stale-scope predicate the sweep and its trigger share. The trigger asks
@@ -832,18 +853,42 @@ export function versionSweepPass(registry: () => KernelRegistry): Pass {
     name: VERSION_SWEEP,
     window: "routine",
     gate: "queued",
-    run: (db, cursor, claim) =>
-      runClaimedPages(
-        claim,
-        cursor,
-        async (page) =>
-          (await sweepPage(
+    async run(db, cursor, claim) {
+      const current = registry();
+      const rules = await hashCanonical(
+        rulesVector(current.reconcilers.values()),
+      );
+      return runClaimedPages(claim, cursor, async (cursor) => {
+        const saved = versionSweepCursor.parse(cursor);
+        const resume = saved.phase === "member" ? saved.resume : saved.at;
+        const position =
+          saved.rules === rules
+            ? saved
+            : { phase: "member" as const, at: null, resume, rules };
+        if (position.phase === "member") {
+          const page = await sweepPage(
             db,
-            registry(),
-            (reconciler) => stale(reconciler),
-            page,
-          )) ?? { cursor: null, done: true },
-      ),
+            current,
+            (reconciler) => sql`${stale(reconciler)}
+              AND s."mergedIntoKey" IS NULL
+              AND s.gaps @> '[{"actor":"you"}]'::jsonb
+              AND jsonb_path_exists(s.gaps, ${MEMBER_WORK_GAP_PATH}::jsonpath)`,
+            position.at,
+          );
+          if (page)
+            return { ...page, cursor: { ...position, at: page.cursor } };
+        }
+        const page = await sweepPage(
+          db,
+          current,
+          (reconciler) => stale(reconciler),
+          resume,
+        );
+        return page
+          ? { ...page, cursor: { phase: "all", at: page.cursor, rules } }
+          : { cursor: null, done: true };
+      });
+    },
   });
 }
 
@@ -964,9 +1009,7 @@ export async function hasStaleScopes(
   const reconcilers = [...registry.reconcilers.values()];
   if (!reconcilers.length) return false;
   const q = repositoryQueries(db);
-  const rules = JSON.stringify(
-    Object.fromEntries(reconcilers.map(({ scope, rules }) => [scope, rules])),
-  );
+  const rules = JSON.stringify(rulesVector(reconcilers));
   const token = crypto.randomUUID();
   const check = await q.execute<{ scan: boolean }>(sql`
     SELECT CASE WHEN EXISTS (
