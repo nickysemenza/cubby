@@ -1,12 +1,6 @@
 import CubbyKit
 import SwiftUI
 
-struct LibraryHomeView: View {
-    var body: some View {
-        BrowseRootView(title: "Library")
-    }
-}
-
 struct RootTabsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -67,5 +61,5 @@ extension View {
 }
 
 #Preview("Library", traits: .modifier(SignedInPreview())) {
-    NavigationStack { LibraryHomeView() }
+    NavigationStack { BrowseRootView(title: "Library") }
 }

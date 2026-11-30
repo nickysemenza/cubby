@@ -25,7 +25,7 @@ public final class GenericEntityDetailModel {
     public private(set) var activity: Activity = .idle
     public private(set) var initialError: String?
     public private(set) var refreshError: String?
-    /// When `row` was last fetched (developer overlays layer 4: "fetched-at + age"). Set on every
+    /// When `row` was last fetched (developer overlays: "fetched-at + age"). Set on every
     /// successful initial load or refresh; left as-is on a failed refresh so the overlay still
     /// reports the age of the content actually on screen.
     public private(set) var fetchedAt: Date?

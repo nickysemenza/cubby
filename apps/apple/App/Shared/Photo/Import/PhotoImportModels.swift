@@ -9,7 +9,7 @@ struct PhotoImportGroup: Identifiable, Equatable {
     /// `nil` for a `createSelf` draft: there is no source record to reroute from.
     let source: EntityKey?
     let sourceRow: EntityRow?
-    /// Developer overlays layer 2: the reason this group's photos landed here.
+    /// Developer overlays: the reason this group's photos landed here.
     let decision: PhotoRouteDecision
 }
 
@@ -18,7 +18,7 @@ enum PhotoDuplicateDecision: Equatable {
     case keepBoth
 }
 
-/// Why a photo landed on its destination (developer overlays layer 2's group-header reason and
+/// Why a photo landed on its destination (developer overlays' group-header reason and
 /// per-assignment breakdown). Set at every `PhotoDestinationAssignment` construction site in
 /// `PhotoImportManifest`: `chooseSourceRecord`'s automatic branches, the background analyzer's
 /// `apply`, the route picker, and every manual chooser/editor pick.
@@ -204,7 +204,7 @@ struct PhotoDestinationAssignment: Identifiable {
     let replaceConfirmed: Bool
     let evidence: String
     let createDraft: PhotoCreateDraft?
-    /// Developer overlays layer 2: why this assignment happened. Defaults to `.user` since most
+    /// Developer overlays: why this assignment happened. Defaults to `.user` since most
     /// construction sites are manual picks; the few automatic ones pass their own reason.
     let decision: PhotoRouteDecision
     var id: String { "\(route.id):\(createDraft?.id ?? recordID ?? "unassigned")" }

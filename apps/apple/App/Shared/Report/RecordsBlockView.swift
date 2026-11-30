@@ -10,7 +10,7 @@ struct ReportHost {
     var onChanged: () -> Void = {}
 }
 
-/// Where a report row goes (B1): one row is one link, to its record, else to its filtered list.
+/// Where a report row goes: one row is one link, to its record, else to its filtered list.
 /// Everything else the row names (a reference line, a URL, a list beside the record) is reached
 /// from its context menu, never as a second link in the cell.
 struct RecordRowLinks: Equatable {

@@ -86,7 +86,7 @@ enum PhotoSweepScheduler {
     }
 }
 
-/// Classify-only, on-device background sweep (B3): visits every not-yet-classified photo in the
+/// Classify-only, on-device background sweep: visits every not-yet-classified photo in the
 /// current analysis window, visible months first, and records category hits into
 /// `PhotoAnalysisStore`. Never touches OCR, feature prints, or the full `PhotoLocalAnalysis` —
 /// that only happens when a photo is actually selected for import (`PhotoImportManifest`) or
@@ -256,9 +256,9 @@ final class PhotoClassificationSweep {
         lastRecordFlush = .now
         // However this run ends (candidates exhausted, cancelled by `reconcile()`, or simply
         // nothing to do), clear `runTask`/`isRunning` so the *next* `reconcile()` can start a new
-        // run — leaving `runTask` set after completion was finding 1's bug: a sweep that started
-        // with zero candidates (Photos tab opened before the library finished loading) never ran
-        // again once photos appeared, because `reconcile()`'s `guard runTask == nil` never passed.
+        // run. With `runTask` left set after completion, a sweep that started with zero candidates
+        // (Photos tab opened before the library finished loading) never runs again once photos
+        // appear, because `reconcile()`'s `guard runTask == nil` never passes.
         // Guarded by `runGeneration` so a run that a force-restart already superseded cannot stomp
         // on the state of the run that replaced it.
         defer {

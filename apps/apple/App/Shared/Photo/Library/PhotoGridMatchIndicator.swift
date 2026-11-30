@@ -32,7 +32,7 @@ struct PhotoGridMatchIndicator: View {
         .help(state.accessibilityStatus)
     }
 
-    /// B4's category signal, carried by the pill itself (it replaced a separate 6pt dot): the
+    /// The category signal, carried by the pill itself: the
     /// category's tint (by ramp index, never by key) once a hit lands, grey once analysed with no
     /// hit, and the plain material pill while analysis is pending.
     private var categoryTint: Color? {

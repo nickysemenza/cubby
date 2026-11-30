@@ -35,7 +35,7 @@ public enum PhotoEvidenceScorer {
         }
 
         /// No evidence at all — `rankRows`' fallback when nothing has been prepared yet to score
-        /// against (developer overlays layer 3 still needs *a* score to render, even a zero one).
+        /// against (developer overlays still needs *a* score to render, even a zero one).
         public static let zero = Score(text: 0, classifier: 0, date: 0, identity: 0)
     }
 

@@ -64,10 +64,9 @@ struct PhotoGridCellState: Equatable, Sendable {
     /// The server failure is retained for inspector context even when cached positive candidates
     /// still give the grid a useful strong/possible state.
     var serverError: String? = nil
-    /// On-device classification status (B3/B4): drives the grid badge's category tint. Defaulted so
-    /// existing call sites that predate the classification sweep still compile unchanged.
+    /// On-device classification status: drives the grid badge's category tint.
     var analysis: PhotoAnalysisStatus = .pending
-    /// Developer overlays layer 1: how long the on-device classifier took, and its top label —
+    /// Developer overlays: how long the on-device classifier took, and its top label —
     /// published per-id from the same store box as `analysis`, never a new whole-store read.
     var classifyMs: Double?
     var topLabel: String?

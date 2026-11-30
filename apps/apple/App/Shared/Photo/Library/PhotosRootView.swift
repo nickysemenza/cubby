@@ -76,7 +76,7 @@ struct LibraryPickerSheet: View {
     }
 }
 
-/// Layer 7's "Copy diagnostics" payload for the grid.
+/// One grid cell in the "Copy diagnostics" payload.
 private struct PhotoGridDiagnosticEntry: Encodable {
     let localIdentifier: String
     let classifyMs: Double?
@@ -84,8 +84,8 @@ private struct PhotoGridDiagnosticEntry: Encodable {
     let categories: [String]
 }
 
-/// Layer 7's full "Copy diagnostics" payload: `PhotoLibraryStore`'s field-freeze diagnostics
-/// (the six lines the header used to print on screen), the titles of whatever this device's
+/// The grid's full "Copy diagnostics" payload: `PhotoLibraryStore`'s load diagnostics (step,
+/// elapsed, batch and analysis counts), the titles of whatever this device's
 /// Photos-scoped background activities are doing right now, and every currently loaded cell's
 /// classify state. Built only inside `CopyDiagnosticsButton`'s closure — never a stored or computed
 /// property read from `body` — because reading a per-cell state box eagerly there would subscribe
@@ -158,7 +158,7 @@ private struct PhotoLibraryBrowser: View {
     @State private var categoryMatches: Set<String> = []
     @State private var unanalysedCount = 0
     /// Bumped every time `loadCategoryFilter()` replaces `categoryMatches`, so
-    /// `FilteredMonthAssetsCache` (keyed on this, not `matches.revision` — see B4/finding 2) knows
+    /// `FilteredMonthAssetsCache` (keyed on this, not `matches.revision`, which a category reload does not bump) knows
     /// to re-run `includes()` for a category filter even though no ownership match changed.
     @State private var categoryMatchesRevision = 0
     @ScaledMetric(relativeTo: .caption2) private var minimumTileWidth = 100.0
@@ -438,7 +438,7 @@ private struct PhotoLibraryBrowser: View {
         }
     }
 
-    /// Developer overlays layer 7: every currently loaded asset's classify timing/label/categories,
+    /// Developer overlays: every currently loaded asset's classify timing/label/categories,
     /// read from the same per-id boxes the grid cells already observe (no new whole-store read).
     private var gridDiagnostics: [PhotoGridDiagnosticEntry] {
         library.months.flatMap(\.assets).map { asset in
@@ -615,7 +615,7 @@ private final class MonthCachingCoordinator {
     private var cached: Set<Date> = []
 
     /// Fed to `PhotoClassificationSweep.updateVisibleMonths` so the sweep orders visible months
-    /// first (B3, Q4c).
+    /// first.
     var visibleMonthIDs: [Date] { Array(visible) }
 
     func monthDidAppear(_ id: Date, months: [PhotoLibraryStore.Month]) {
@@ -663,7 +663,7 @@ private struct CategoryFilterKey: Equatable {
 }
 
 extension View {
-    /// Bundles B3's tab-visibility/scene-phase wiring and B4's category-filter reload into one
+    /// Bundles the sweep's tab-visibility/scene-phase wiring and the category-filter reload into one
     /// modifier — kept out of `PhotoLibraryBrowser.body` (rather than four more chained calls) so
     /// that property's type-check time stays under the 200ms budget. `active` is `false` for the
     /// picker sheet's browser instance, which never drives the sweep or shows the category chips.

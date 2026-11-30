@@ -2,8 +2,8 @@ import CubbyKit
 import Foundation
 
 /// Classifier-hit → category scoring, shared by `PhotoImportManifest.prepareIfNeeded` and
-/// Diagnostics (which run the full analysis, B2) and the classification sweep (which runs
-/// classify-only, B3) — one place decides "which categories did this classification hit" so a
+/// Diagnostics (which run the full analysis) and the classification sweep (which runs
+/// classify-only) — one place decides "which categories did this classification hit" so a
 /// full analysis and the sweep never disagree on the same photo.
 enum PhotoCategoryHit {
     /// A classification hit needs at least this much Vision confidence to count toward a

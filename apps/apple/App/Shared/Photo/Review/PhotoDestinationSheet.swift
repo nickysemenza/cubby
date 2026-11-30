@@ -525,7 +525,7 @@ struct PhotoDestinationSheet: View {
         }
     }
 
-    /// Developer overlays layer 7: every group's decision reason plus each unassigned photo's
+    /// Developer overlays: every group's decision reason plus each unassigned photo's
     /// best-scoring evidence breakdown.
     private var reviewDiagnostics: PhotoReviewDiagnostics {
         PhotoReviewDiagnostics(
@@ -681,7 +681,7 @@ private struct PhotoDestinationRow: View {
     }
 }
 
-/// Developer overlays layer 7's "Copy diagnostics" payload for the review sheet.
+/// Developer overlays' "Copy diagnostics" payload for the review sheet.
 private struct PhotoReviewDiagnostics: Encodable {
     struct Group: Encodable {
         let title: String

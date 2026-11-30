@@ -37,33 +37,6 @@ struct PanelDivider: View {
     }
 }
 
-/// A label/value row for panel interiors: quiet label left, value right. `data` switches the value
-/// to tabular figures so stacked quantities, money, and dates align down the column.
-struct LabeledRow: View {
-    let label: String
-    let value: String
-    var data = false
-    var mono = false
-    var tone: Color = FieldGuideTokens.graphite
-
-    var body: some View {
-        LabeledContent(label) {
-            Text(value)
-                .font(valueFont)
-                .foregroundStyle(tone)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .trailing)
-        }
-        .padding(.horizontal, FieldGuideTokens.Space.md)
-        .padding(.vertical, FieldGuideTokens.Space.sm)
-    }
-
-    private var valueFont: Font {
-        if mono { return .fieldGuideCode }
-        return data ? .fieldGuideData : .fieldGuideBody
-    }
-}
-
 #Preview("Panel") {
     ScrollView {
         VStack(alignment: .leading, spacing: FieldGuideTokens.Space.lg) {
@@ -73,11 +46,9 @@ struct LabeledRow: View {
                     .font(.fieldGuideBody)
             }
             Panel(padding: 0, spacing: 0) {
-                LabeledRow(label: "Host", value: "cubby.nickysemenza.com")
+                Text("On hand").padding(FieldGuideTokens.Space.md)
                 PanelDivider()
-                LabeledRow(label: "On hand", value: "3", data: true)
-                PanelDivider()
-                LabeledRow(label: "Shortcode", value: "PRD-2345", mono: true)
+                Text("Shortcode").padding(FieldGuideTokens.Space.md)
             }
         }
         .padding(FieldGuideTokens.Space.lg)

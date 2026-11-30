@@ -146,7 +146,7 @@ struct PhotoEntityChooser: View {
         }
     }
 
-    /// Developer overlays layer 7: rank/score/lane for every currently loaded row.
+    /// Developer overlays: rank/score/lane for every currently loaded row.
     private var rankingDiagnostics: [PhotoChooserRowDiagnostic] {
         loadedRows.enumerated().map { index, row in
             PhotoChooserRowDiagnostic(
@@ -213,7 +213,7 @@ struct PhotoEntityChooser: View {
         }
     }
 
-    /// Developer overlays layer 3: which evidence lane most likely placed `row` — the row's own
+    /// Developer overlays: which evidence lane most likely placed `row` — the row's own
     /// list membership when it's unambiguous, else whether its score carries a visual identity hit.
     private func lane(for row: EntityRow) -> String {
         guard let model else { return "recent" }
@@ -354,7 +354,7 @@ struct PhotoEntityChooser: View {
         .accessibilityIdentifier("photos.destination.row.\(row.id)")
     }
 
-    /// "#2 · 0.74 · date" — rank position, combined score, and lane (developer overlays layer 3).
+    /// "#2 · 0.74 · date" — rank position, combined score, and lane (developer overlays).
     private func rankDiagnosticCaption(for row: EntityRow) -> String {
         let rank = rankOrder[row.id].map { "#\($0 + 1)" } ?? "—"
         let combined = rankScores[row.id].map { String(format: "%.2f", $0.combined) } ?? "—"

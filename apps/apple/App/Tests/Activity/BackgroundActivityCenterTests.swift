@@ -159,7 +159,7 @@ struct BackgroundActivityCenterTests {
         #expect(fired.withLock { $0 })
     }
 
-    /// B1's regression test: a kind-scoped `Slice` must filter to just those kinds, and its
+    /// Regression: a kind-scoped `Slice` must filter to just those kinds, and its
     /// `primary`/`aggregateProgress`/`summary` must read exactly like a center holding only that
     /// filtered activity list — a Photos-screen strip can never phrase things differently from the
     /// iOS bar or the macOS sidebar looking at the same underlying activities unscoped.

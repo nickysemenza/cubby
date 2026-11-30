@@ -183,7 +183,7 @@ final class AppModel {
         sync.reconcile()
         return sync
     }
-    /// Developer overlays layer 6: installed on every `CubbyClient` this model builds, so the
+    /// Developer overlays: installed on every `CubbyClient` this model builds, so the
     /// request-timing strip reflects requests made through any of them (the base client and, after
     /// a base-URL change, its replacement).
     let requestTrace = RequestTrace()

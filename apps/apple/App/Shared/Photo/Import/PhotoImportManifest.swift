@@ -41,7 +41,7 @@ final class PhotoImportManifest {
     /// Photos whose existing-image check finished. Absent means not checked (still running, cancelled
     /// or failed), never "no match".
     private(set) var duplicateCheckedIDs: Set<String> = []
-    /// Developer overlays layer 2: each photo's best-scoring candidate from the deterministic
+    /// Developer overlays: each photo's best-scoring candidate from the deterministic
     /// evidence pass, kept alongside its `PhotoEvidenceScorer.Score` breakdown rather than only the
     /// combined value the routing decision already used.
     private(set) var suggestionScores: [String: PhotoEvidenceScorer.Score] = [:]
@@ -408,7 +408,7 @@ final class PhotoImportManifest {
                 ?? type.options.first(where: { $0.route.choice == .primary })
                 ?? type.options.sorted(by: { $0.id < $1.id }).first
         else { return .routePicker }
-        // Developer overlays layer 2: the decision this automatic resolution records, shared by
+        // Developer overlays: the decision this automatic resolution records, shared by
         // every branch below regardless of which physical route (self, existing, create) it ends
         // up taking — `primary`'s predicate/choice is what determined the pick either way.
         let decision = Self.automaticDecision(route: primary.route, row: row)
@@ -1415,7 +1415,7 @@ final class PhotoImportManifest {
         return Array(candidates.prefix(FoundationModelsPhotoSemanticModel.maximumCandidates))
     }
 
-    /// One ranked row plus the evidence score that placed it there (developer overlays layer 3:
+    /// One ranked row plus the evidence score that placed it there (developer overlays:
     /// rank position, `combined`, and which lane — date/recent/search/visual — the row's identity
     /// component came from).
     struct RankedRow {
@@ -1480,7 +1480,7 @@ final class PhotoImportManifest {
                 analysis: analysis, row: candidate.row, policy: policy, identity: identity)
             return (candidate.routing.id, score, policy.minimumScore)
         }.sorted { $0.1.combined > $1.1.combined }
-        // Developer overlays layer 2: keep the winning candidate's full breakdown (text/date/
+        // Developer overlays: keep the winning candidate's full breakdown (text/date/
         // identity/classifier), not only the `combined` value the routing decision below uses.
         if let best = scored.first { suggestionScores[photoID] = best.1 }
         guard let first = scored.first, first.1.combined >= first.2 else { return [] }

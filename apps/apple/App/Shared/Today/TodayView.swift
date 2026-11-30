@@ -1,10 +1,6 @@
 import CubbyKit
 import SwiftUI
 
-struct WorkRootView: View {
-    var body: some View { TodayView() }
-}
-
 @MainActor @Observable
 final class WorkHighlightsModel {
     private(set) var entries: [AuditLogEntryOut] = []

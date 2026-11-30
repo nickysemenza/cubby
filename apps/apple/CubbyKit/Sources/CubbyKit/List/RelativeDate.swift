@@ -1,6 +1,6 @@
 import Foundation
 
-/// A date range bound relative to the household's today (#2415): `@today`, `@today-30d`,
+/// A date range bound relative to the household's today: `@today`, `@today-30d`,
 /// `@today+7d`. Filter state and saved views keep the token; the server resolves it to the
 /// household-local day at query time, so a saved view stays current. Mirrors
 /// `relativeDateOffset` in `packages/shared/src/filter.ts`.
