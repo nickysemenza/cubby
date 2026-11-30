@@ -81,6 +81,36 @@ describe("scrubSentryEvent", () => {
     },
   );
 
+  it("redacts callback code and state in fragments and structured query_string", () => {
+    const url = "https://cubby.example/api/import/agent/oauth/callback";
+    const object = scrubSentryEvent({
+      request: {
+        url: `${url}#code=synthetic-code&state=synthetic-state`,
+        query_string: { code: "synthetic-code", state: "synthetic-state" },
+      },
+    });
+    expect(object.request.url).toBe(
+      "https://cubby.example/api/import/agent/oauth/callback#code=[REDACTED]&state=[REDACTED]",
+    );
+    expect(object.request.query_string).toEqual({
+      code: "[REDACTED]",
+      state: "[REDACTED]",
+    });
+    const pairs = scrubSentryEvent({
+      request: {
+        url,
+        query_string: [
+          ["code", "synthetic-code"],
+          ["view", "month"],
+        ],
+      },
+    });
+    expect(pairs.request.query_string).toEqual([
+      ["code", "[REDACTED]"],
+      ["view", "month"],
+    ]);
+  });
+
   it("keeps a code parameter outside an OAuth callback", () => {
     const event = scrubSentryEvent({
       request: {

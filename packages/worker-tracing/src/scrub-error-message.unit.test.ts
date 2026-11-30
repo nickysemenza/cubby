@@ -108,17 +108,27 @@ describe("scrubCredentialValues", () => {
     ).toBe(
       "GET https://x.invalid/api/import/agent/oauth/callback?code=[REDACTED] failed",
     );
+    for (const url of [
+      "/api/import/agent/oauth/callback#code=synthetic-code&state=synthetic-state",
+      "/api/import/agent/oauth/callback/.?code=synthetic-code",
+    ])
+      expect(scrub(url)).not.toMatch(/synthetic-(?:code|state)/u);
     for (const query of [
       "code=synthetic-code&state=synthetic-state",
       "state=synthetic-state&iss=x.invalid",
-      "code=synthetic-code&scope=read",
+      "error=access_denied&state=synthetic-state",
+      "state=synthetic-state&code_challenge=c",
+      "CoDe=synthetic-code&StAtE=synthetic-state",
+      "code=synthetic-code&amp;state=synthetic-state",
     ])
       expect(scrub(`/return?${query}`)).not.toMatch(
         /synthetic-(?:code|state)/u,
       );
     for (const ordinary of [
       "https://shop.invalid/cart?code=SAVE10&page=2",
+      "/products?code=SAVE10&scope=household",
       "/places?state=CA",
+      "/docs#section-2",
       "why?token",
     ])
       expect(scrub(ordinary)).toBe(ordinary);

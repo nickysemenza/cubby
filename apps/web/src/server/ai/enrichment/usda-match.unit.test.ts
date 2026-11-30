@@ -56,7 +56,6 @@ describe("suggestUsdaFoodBatch", () => {
         food: null,
         confidence: "low",
         reasoning: "Lookup failed.",
-        detail: 'Decision request failed (400): {"error":"synthetic field"}',
       },
     ]);
   });

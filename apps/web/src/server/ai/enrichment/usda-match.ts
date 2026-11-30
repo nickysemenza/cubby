@@ -85,20 +85,14 @@ export async function suggestUsdaFood(
 /** One batch entry: the input name plus its suggestion (food null = no match). */
 interface UsdaFoodBatchSuggestion extends UsdaFoodSuggestion {
   name: string;
-  /** The scrubbed cause of a failed lookup, with any upstream response body. */
-  detail?: string;
 }
 
-const MAX_FAILURE_DETAIL_CHARS = 4_000;
-
-/** The cause carrying an upstream HTTP status holds its response body. */
-function lookupFailure(error: UnparsedError) {
-  const { causes } = describeErrorCauses(error);
-  const cause = causes.find(({ status }) => status !== undefined) ?? causes[0];
-  return {
-    upstreamStatus: cause?.status,
-    detail: cause?.message.slice(0, MAX_FAILURE_DETAIL_CHARS),
-  };
+/** The upstream HTTP status of a failed lookup; the logged `error` keeps its
+ * scrubbed cause chain, response body included. */
+function upstreamStatusOf(error: UnparsedError) {
+  return describeErrorCauses(error).causes.find(
+    ({ status }) => status !== undefined,
+  )?.status;
 }
 
 export interface UsdaMatchPorts<TDatabase> {
@@ -147,10 +141,8 @@ async function suggestUsdaFoodBatchWithPorts<TDatabase>(
     if (result.status === "fulfilled") {
       out.push({ name: item.name, ...result.value });
     } else {
-      const { upstreamStatus, detail } = lookupFailure(result.reason);
       log.error(`${item.name} failed`, {
-        upstreamStatus,
-        detail,
+        upstreamStatus: upstreamStatusOf(result.reason),
         error: result.reason,
       });
       out.push({
@@ -158,7 +150,6 @@ async function suggestUsdaFoodBatchWithPorts<TDatabase>(
         food: null,
         confidence: "low",
         reasoning: "Lookup failed.",
-        detail,
       });
     }
   }

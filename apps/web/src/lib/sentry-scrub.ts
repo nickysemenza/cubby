@@ -11,6 +11,9 @@
 // raw diagnostic.
 
 import {
+  isCredentialQueryName,
+  isOAuthQuery,
+  queryNames,
   redactQueryString,
   scrubErrorMessage,
 } from "@cubby/worker-tracing/scrub-error-message";
@@ -31,21 +34,50 @@ function redactPath(path: string): string {
 
 function redactUrl(url: string): string {
   // Split off the query string manually — the URL may be relative (no origin),
-  // which `new URL(url)` would reject. Fragment is preserved after redaction.
+  // which `new URL(url)` would reject.
   const hashIdx = url.indexOf("#");
-  const fragment = hashIdx >= 0 ? url.slice(hashIdx) : "";
+  const rawFragment = hashIdx >= 0 ? url.slice(hashIdx + 1) : undefined;
   const withoutFragment = hashIdx >= 0 ? url.slice(0, hashIdx) : url;
 
   const queryIdx = withoutFragment.indexOf("?");
-  if (queryIdx < 0) return `${redactPath(withoutFragment)}${fragment}`;
-
-  const rawPath = withoutFragment.slice(0, queryIdx);
+  const rawPath =
+    queryIdx >= 0 ? withoutFragment.slice(0, queryIdx) : withoutFragment;
   const path = redactPath(rawPath);
-  const query = withoutFragment.slice(queryIdx + 1);
-
-  // The raw path, not its template, identifies an OAuth callback.
-  const scrubbed = redactQueryString(query, rawPath);
+  // The raw path, not its template, identifies an OAuth callback. An implicit
+  // flow returns its parameters in the fragment; an ordinary anchor stays.
+  const fragment =
+    rawFragment === undefined
+      ? ""
+      : `#${rawFragment.includes("=") ? redactQueryString(rawFragment, rawPath) : rawFragment}`;
+  if (queryIdx < 0) return `${path}${fragment}`;
+  const scrubbed = redactQueryString(
+    withoutFragment.slice(queryIdx + 1),
+    rawPath,
+  );
   return scrubbed ? `${path}?${scrubbed}${fragment}` : `${path}${fragment}`;
+}
+
+/** Sentry's request `query_string` may be a string, an object or key/value pairs. */
+const queryPairs = z.union([
+  z.record(z.string(), z.string()),
+  z.array(z.tuple([z.string(), z.string()])),
+]);
+
+function redactQueryPairs(
+  query: z.infer<typeof queryPairs>,
+  path: string | undefined,
+  urlNames: ReadonlySet<string>,
+) {
+  const entries = Array.isArray(query) ? query : Object.entries(query);
+  const oauth = isOAuthQuery(
+    new Set([...urlNames, ...queryNames(entries.map(([name]) => name))]),
+    path,
+  );
+  const redacted = entries.map(([name, value]): [string, string] => [
+    name,
+    isCredentialQueryName(name, oauth) ? "[REDACTED]" : value,
+  ]);
+  return Array.isArray(query) ? redacted : Object.fromEntries(redacted);
 }
 
 /**
@@ -75,6 +107,10 @@ export function scrubSentryEvent<
   if (!request) return event;
 
   const rawPath = request.url?.split(/[?#]/u, 1)[0];
+  const urlQuery = request.url?.split("#", 1)[0]?.split("?")[1] ?? "";
+  const urlNames = queryNames(
+    urlQuery.split(/&(?:amp;)?/u).map((pair) => pair.split("=", 1)[0] ?? ""),
+  );
   if (request.url !== undefined) {
     event.environment = sentryEnvironment(request.url, event.environment);
     request.url = redactUrl(request.url);
@@ -82,7 +118,15 @@ export function scrubSentryEvent<
 
   const queryString = z.string().safeParse(request.query_string);
   if (queryString.success) {
-    request.query_string = redactQueryString(queryString.data, rawPath);
+    request.query_string = redactQueryString(
+      queryString.data,
+      rawPath,
+      urlNames,
+    );
+  } else {
+    const pairs = queryPairs.safeParse(request.query_string);
+    if (pairs.success)
+      request.query_string = redactQueryPairs(pairs.data, rawPath, urlNames);
   }
 
   return event;
