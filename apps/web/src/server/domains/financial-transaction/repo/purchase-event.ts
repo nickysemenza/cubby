@@ -349,6 +349,8 @@ function graph(
 }
 
 /** One economic purchase event; a source charge is an event until an identity decision joins it. */
+export const FUNDED_STATEMENT_SPENDING = "Funded statement spending evidence";
+
 export function createPurchaseEvent({
   historyMerchant,
   historySupport,
@@ -1365,7 +1367,7 @@ export function createPurchaseEvent({
           (answer) => answer?.status === "missing",
         )
       ) {
-        c.gap.evidence("Funded statement spending evidence", "cubby");
+        c.gap.evidence(FUNDED_STATEMENT_SPENDING, "cubby");
         retained(c);
         return c.done();
       }

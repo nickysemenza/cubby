@@ -636,6 +636,9 @@ describe("statement spending review and re-import", () => {
   });
   it("drains one selection across windows at the household row pace", async () => {
     const history = await retainedHistory("selection", 33);
+    const failed = [...history.rows].sort((a, b) =>
+      a.id.localeCompare(b.id),
+    )[0]!;
     const call = answerHistory();
     try {
       await withWorkScheduleReader(
@@ -723,6 +726,18 @@ describe("statement spending review and re-import", () => {
             lastPreview.preview?.accounts[history.setup.account.output.id],
           ).toMatchObject({ wouldAccept: 1, newBookings: 1 });
           expect(lastPreview.preview?.nextAfter).toBeNull();
+          await decide(ctx.db, ctx.actor, [
+            {
+              channel: "assignment",
+              kind: "set",
+              subject: `bank:${failed.id}`,
+              field: "rawDescription",
+              value: "Synthetic rejected value",
+            },
+          ]);
+          await getDb(ctx.db).execute(
+            sql`ALTER TABLE "FinancialTransaction" ADD CONSTRAINT synthetic_history_row CHECK ("rawDescription" <> 'Synthetic rejected value')`,
+          );
           const first = await history.accept();
           expect(first.accepted).toBe(32);
           await reconcileNow(
@@ -735,7 +750,18 @@ describe("statement spending review and re-import", () => {
           while (await history.page()) {
             /* Run until the pace parks the selection. */
           }
-          expect((await ledgerRows()).transactions).toHaveLength(32);
+          expect((await ledgerRows()).transactions).toHaveLength(31);
+          const work = await readBackgroundWork(ctx.db, ctx.actor, {});
+          expect(work.groups).toContainEqual(
+            expect.objectContaining({
+              reason: expect.stringContaining("synthetic_history_row"),
+              samples: [
+                expect.objectContaining({
+                  record: { entity: "sourceOccurrence", id: failed.shortcode },
+                }),
+              ],
+            }),
+          );
           expect(
             await acceptStatementHistory(ctx.db, ctx.actor, {
               continuation: first.continuation!,
@@ -759,7 +785,7 @@ describe("statement spending review and re-import", () => {
           while (await history.page()) {
             /* Resume the same cursor. */
           }
-          expect((await ledgerRows()).transactions).toHaveLength(33);
+          expect((await ledgerRows()).transactions).toHaveLength(32);
           expect(call).not.toHaveBeenCalled();
           expect(
             await getDb(ctx.db)
@@ -769,9 +795,27 @@ describe("statement spending review and re-import", () => {
           ).toEqual([
             expect.objectContaining({
               key: pass!.key,
+              cursor: expect.objectContaining({
+                failed: {
+                  [failed.id]: expect.stringContaining("synthetic_history_row"),
+                },
+              }),
               doneAt: expect.any(Date),
             }),
           ]);
+          await getDb(ctx.db).execute(
+            sql`ALTER TABLE "FinancialTransaction" DROP CONSTRAINT synthetic_history_row`,
+          );
+          const retry = await history.accept();
+          while (await history.page()) {
+            /* finish the retry selection */
+          }
+          expect(
+            await acceptStatementHistory(ctx.db, ctx.actor, {
+              continuation: retry.continuation!,
+            }),
+          ).toMatchObject({ accepted: 1, alreadyBooked: 32 });
+          expect((await ledgerRows()).transactions).toHaveLength(33);
         },
       );
     } finally {
@@ -923,6 +967,7 @@ describe("statement spending review and re-import", () => {
     scenario:
       | "same date"
       | "different descriptors"
+      | "same descriptor two days apart"
       | "repeated same-source charge",
   ) {
     const history = await retainedHistory("cross-source");
@@ -936,9 +981,10 @@ describe("statement spending review and re-import", () => {
           statementDate:
             scenario === "same date"
               ? row.statementDate
-              : scenario === "different descriptors"
+              : scenario === "different descriptors" ||
+                  scenario === "same descriptor two days apart"
                 ? "2026-05-02"
-                : "2026-05-06",
+                : "2026-05-05",
           ...(scenario === "different descriptors"
             ? {
                 rawDescription: "Synthetic Ferry Ticket",
@@ -979,6 +1025,100 @@ describe("statement spending review and re-import", () => {
       counts: preview.preview?.accounts[setup.account.output.id],
     };
   }
+  it("previews collisions with eligible unbooked heads before the page cursor", async () => {
+    const { setup, rows } = await retainedHistory("unbooked overlap");
+    await recordSourceTransactionRecords(
+      ctx.db,
+      {
+        ...setup.input,
+        rows: [
+          setup.input.rows[0]!,
+          {
+            ...setup.input.rows[0]!,
+            statementDate: "2026-05-08",
+            rowPosition: 2,
+          },
+        ],
+        import: {
+          ...setup.input.import,
+          source: "mint",
+          fingerprint: "synthetic-unbooked-overlap",
+        },
+      },
+      ctx.actor,
+    );
+    const other = await getDb(ctx.db)
+      .select()
+      .from(sourceTransactionRecord)
+      .where(eq(sourceTransactionRecord.source, "mint"));
+    await getDb(ctx.db)
+      .insert(evidenceBinding)
+      .values(
+        other.map((row) => ({
+          factKind: "manualEntry" as const,
+          factId: crypto.randomUUID(),
+          basis: "baseline" as const,
+          scopeKind: "bankEvent",
+          scopeKey: row.occurrenceId,
+          eventKey: `baseline:empty:bankEvent:${row.occurrenceId}`,
+        })),
+      );
+    await decide(
+      ctx.db,
+      ctx.actor,
+      other.map((row) => ({
+        channel: "assignment",
+        kind: "set",
+        subject: `bank:${row.occurrenceId}`,
+        field: "accountId",
+        value: setup.account.output.id,
+      })),
+    );
+    const select = {
+      accounts: "all",
+      preview: true,
+      to: "2026-05-04",
+    } as const;
+    const all = await acceptStatementHistory(ctx.db, ctx.actor, {
+      accounts: "all",
+      preview: true,
+    });
+    expect(all.preview?.accounts[setup.account.output.id]).toMatchObject({
+      wouldAccept: 3,
+      newBookings: 0,
+      selectionCollisions: 2,
+      otherSourceWithin3Days: 2,
+      otherSourceBeyond3Days: 2,
+    });
+    const first = await acceptStatementHistory(ctx.db, ctx.actor, select);
+    expect(first.preview?.accounts[setup.account.output.id]).toMatchObject({
+      wouldAccept: 2,
+      newBookings: 0,
+      selectionCollisions: 2,
+      otherSourceWithin3Days: 2,
+      otherSourceBeyond3Days: 0,
+    });
+    const [sameDay] = await getDb(ctx.db)
+      .select()
+      .from(sourceOccurrence)
+      .where(
+        eq(
+          sourceOccurrence.id,
+          other.find((row) => row.statementDate === select.to)!.occurrenceId,
+        ),
+      );
+    const [after] = [rows[0]!.shortcode, sameDay!.shortcode].sort();
+    const page = await acceptStatementHistory(ctx.db, ctx.actor, {
+      ...select,
+      previewAfter: parseShortcodeFor("sourceOccurrence", after!),
+    });
+    expect(page.preview?.accounts[setup.account.output.id]).toMatchObject({
+      wouldAccept: 1,
+      newBookings: 0,
+      selectionCollisions: 1,
+      otherSourceWithin3Days: 1,
+    });
+  });
   async function expectDuplicateHold(key: string) {
     const [result] = await reconcileNow(ctx.db, [{ kind: "bankEvent", key }]);
     expect(result?.gaps.flatMap((g) => g.actions)).toContainEqual(
@@ -1019,24 +1159,25 @@ describe("statement spending review and re-import", () => {
       call.mockRestore();
     }
   });
-  it("holds equal money two days apart when the descriptors differ", async () => {
-    const { history, counts } = await crossSourceCandidate(
-      "different descriptors",
-    );
-    const call = answerHistory();
-    try {
-      expect(counts).toMatchObject({
-        wouldAccept: 1,
-        provenCopies: 0,
-        duplicateHolds: 1,
-      });
-      await history.accept();
-      await history.page();
-      await expectDuplicateHold(history.rows[0]!.id);
-    } finally {
-      call.mockRestore();
-    }
-  });
+  it.each(["different descriptors", "same descriptor two days apart"] as const)(
+    "holds equal money two days apart: %s",
+    async (scenario) => {
+      const { history, counts } = await crossSourceCandidate(scenario);
+      const call = answerHistory();
+      try {
+        expect(counts).toMatchObject({
+          wouldAccept: 1,
+          provenCopies: 0,
+          duplicateHolds: 1,
+        });
+        await history.accept();
+        await history.page();
+        await expectDuplicateHold(history.rows[0]!.id);
+      } finally {
+        call.mockRestore();
+      }
+    },
+  );
   it("never attaches two charges four days apart from one source to the same transaction", async () => {
     const { history, setup, existing } = await crossSourceCandidate(
       "repeated same-source charge",
@@ -1644,8 +1785,8 @@ describe("statement spending review and re-import", () => {
     await createRepoIdentity(ctx, "financialTransaction", {
       ...transaction,
       amount: 42.5,
-      transactionDate: "2026-05-06",
-      postedDate: "2026-05-06",
+      transactionDate: "2026-05-05",
+      postedDate: "2026-05-05",
     });
     expect(await bankEventSeq(occurrence!.id)).toBeGreaterThan(settled);
   });
@@ -2545,7 +2686,7 @@ describe("statement spending review and re-import", () => {
         rows: [
           {
             accountDescriptor: "Synthetic card 4242",
-            statementDate: "2026-05-06",
+            statementDate: "2026-05-05",
             providerAmount: -30,
             merchant: "Synthetic Orchard",
             rawDescription: "SYNTHETIC ORCHARD",

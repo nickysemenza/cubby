@@ -6,7 +6,7 @@ import {
   statementHistoryOut,
 } from "@cubby/schemas/statement-decision";
 import { shortcodeSchema, parseShortcodeFor } from "@cubby/shared";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
@@ -22,8 +22,10 @@ import {
   financialTransaction,
   vendor,
 } from "~/server/db/schema";
+import { withinPostingDateWindow } from "~/server/domains/financial-transaction/policy/settlement-window";
 import { matchStatementAccount } from "~/server/domains/financial-transaction/policy/statement-account";
 import { descriptorAcceptedTransactions } from "~/server/domains/financial-transaction/repo/money-read-indexes";
+import { FUNDED_STATEMENT_SPENDING } from "~/server/domains/financial-transaction/repo/purchase-event";
 import { statementAcceptance } from "~/server/domains/transaction-import/repo/statement-decisions";
 import { createAppError } from "~/server/errors/app-error";
 import {
@@ -44,6 +46,7 @@ export const historyCursor = z.object({
   active: z.uuid().nullable(),
   window: z.string().nullable(),
   used: z.int(),
+  failed: z.record(z.string(), z.string()).optional(),
   evidenceWait: z.boolean().optional(),
   after: shortcodeSchema("sourceOccurrence").nullable(),
   totals: statementHistoryOut.omit({ continuation: true, preview: true }),
@@ -52,6 +55,23 @@ export const historyCursor = z.object({
   client: z.string().nullable(),
   channel: auditChannelSchema,
 });
+type HistoryRow = {
+  id: string;
+  shortcode: string;
+  head: string | null;
+  source: string;
+  descriptor: string;
+  provider: string | null;
+  date: string;
+  amount: string;
+  failed: boolean;
+  account: string | null;
+  assigned: boolean;
+  booked: boolean;
+  acceptedAccount: string | null;
+  reason: string | null;
+};
+
 type Selector = z.infer<typeof statementHistorySelector>;
 type Scan = z.infer<typeof historyCursor>;
 /** Keyset pages examine only heads retained when the member requested the scan. */
@@ -62,21 +82,10 @@ export async function acceptPage(
 ) {
   const q = repositoryQueries(tx);
   const { history, after, through } = request;
-  const rows = await q.execute<{
-    id: string;
-    shortcode: string;
-    head: string | null;
-    source: string;
-    descriptor: string;
-    provider: string | null;
-    date: string;
-    account: string | null;
-    assigned: boolean;
-    booked: boolean;
-    acceptedAccount: string | null;
-    reason: string | null;
-  }>(sql`
-    SELECT o.id, o.shortcode, r.id AS head, r.source, r."accountDescriptor" AS descriptor,r."providerAccountId" AS provider,r."statementDate" AS date,
+  const readRows = (filter: SQL) =>
+    q.execute<HistoryRow>(sql`
+    SELECT o.id, o.shortcode, r.id AS head, r.source, r."accountDescriptor" AS descriptor,r."providerAccountId" AS provider,r."statementDate" AS date, r."providerAmountMinor"::text AS amount,
+      coalesce((p.cursor->'failed') ? o.id::text,false) AS failed,
       CASE WHEN account.id IS NULL THEN o."accountId"::text ELSE account.value #>> '{}' END AS account,
       account.id IS NOT NULL AS assigned, accepted.value->>'accountId' AS "acceptedAccount",
       (o."acceptedTransactionId" IS NOT NULL OR EXISTS(SELECT 1 FROM "RecordKey" rk WHERE rk."scopeKind"='bankEvent' AND rk."scopeKey"=o.id::text AND rk.entity=${"financialTransaction"})) AS booked,
@@ -95,12 +104,15 @@ export async function acceptPage(
     FROM "SourceOccurrence" o LEFT JOIN "SourceTransactionRecord" r ON r.id=o."currentObservationId" AND r."occurrenceId"=o.id AND ${notDeleted("r")}
     LEFT JOIN LATERAL (SELECT d.kind, d.value FROM "Decision" d WHERE d.subject='bank:' || o.id
       AND d.channel=${"assignment"} AND d.slot=${"accept"} ORDER BY d.at DESC,d.id DESC LIMIT 1) accepted ON true
+    LEFT JOIN "Pass" p ON p.name=${CLASSIFY_HISTORY} AND p.key=accepted.value->>'selection'
     LEFT JOIN LATERAL (SELECT d.id,d.value FROM "Decision" d WHERE d.subject IN ('bank:' || o.id,'sourceOccurrence:' || o.id)
        AND d.channel=${"assignment"} AND d.slot='accountId' ORDER BY d.at DESC,d.id DESC LIMIT 1) account ON true
     WHERE ${notDeleted("o")} AND o."createdAt" <= ${through}::timestamp AND (r.id IS NULL OR r."createdAt" <= ${through}::timestamp)
-      ${after ? sql`AND o.shortcode > ${after}` : sql``}
       ${history.from ? sql`AND r."statementDate" >= ${history.from}::date` : sql``}
       ${history.to ? sql`AND r."statementDate" <= ${history.to}::date` : sql``}
+    ${filter}`);
+  const rows =
+    await readRows(sql`${after ? sql`AND o.shortcode > ${after}` : sql``}
     ORDER BY o.shortcode LIMIT ${PAGE_SIZE + 1}`);
   const page = rows.rows.slice(0, PAGE_SIZE);
   const accounts = await q
@@ -130,9 +142,12 @@ export async function acceptPage(
     observationId: string;
     accountId: string;
     code: string;
+    date: string;
+    source: string;
+    amount: string;
   }[] = [];
   let alreadyBooked = request.totals.alreadyBooked;
-  for (const row of page) {
+  async function resolveAccount(row: HistoryRow) {
     let account = roster.find(
       (a) => a.id === row.account || a.shortcode === row.account,
     );
@@ -163,18 +178,33 @@ export async function acceptPage(
       }
       if (match.kind === "matched") account = match.account;
     }
+    return account;
+  }
+  function skipReason(row: HistoryRow, accountId?: string) {
+    if (
+      row.reason === "already_accepted" &&
+      (row.failed || (row.acceptedAccount && row.acceptedAccount !== accountId))
+    )
+      return null;
+    return row.reason;
+  }
+  for (const row of page) {
+    const account = await resolveAccount(row);
     if ("accountId" in history && account?.shortcode !== history.accountId)
       continue;
-    if (row.booked) {
+    if (
+      row.booked &&
+      !(
+        row.failed &&
+        row.reason === "already_accepted" &&
+        row.acceptedAccount === account?.id
+      )
+    ) {
       alreadyBooked++;
       continue;
     }
     const reason =
-      (row.reason === "already_accepted" &&
-      row.acceptedAccount &&
-      row.acceptedAccount !== account?.id
-        ? null
-        : row.reason) ?? (!account ? "unresolved_account" : null);
+      skipReason(row, account?.id) ?? (!account ? "unresolved_account" : null);
     if (reason || !account || !row.head) {
       const key = reason ?? "no_current_observation";
       skipped[key] = (skipped[key] ?? 0) + 1;
@@ -185,6 +215,9 @@ export async function acceptPage(
       observationId: row.head,
       accountId: account.id,
       code: account.shortcode,
+      date: row.date,
+      source: row.source,
+      amount: row.amount,
     };
     decisions.push(
       statementAcceptance(row.id, {
@@ -216,10 +249,24 @@ export async function acceptPage(
             provenCopies: 0,
             duplicateHolds: 0,
             newBookings: 0,
+            selectionCollisions: 0,
+            otherSourceWithin3Days: 0,
+            otherSourceBeyond3Days: 0,
             waitingForEvidence: 0,
           },
         ]),
     );
+    // Search the entire selector for equal amounts near this page's dates.
+    const nearby = await readRows(sql`AND EXISTS (
+      SELECT 1 FROM jsonb_to_recordset(${JSON.stringify(heads.map(({ date, amount }) => ({ date, amount })))}::jsonb) AS h(date date, amount bigint)
+      WHERE r."providerAmountMinor"=h.amount AND r."statementDate" BETWEEN h.date-7 AND h.date+7)`);
+    const peers = [];
+    for (const row of nearby.rows) {
+      if (!row.head || row.booked) continue;
+      const account = await resolveAccount(row);
+      if (account && !skipReason(row, account.id))
+        peers.push({ row, accountId: account.id });
+    }
     const assignments = new Map(
       heads.map((h) => [
         `bank:${h.occurrenceId}`,
@@ -250,8 +297,27 @@ export async function acceptPage(
       assignments,
     );
     for (const [index, { desired }] of inspected.entries()) {
-      const code = heads[index]!.code;
-      const counts = accounts[code]!;
+      const head = heads[index]!;
+      const counts = accounts[head.code]!;
+      const matches = peers.filter(
+        ({ row, accountId }) =>
+          row.id !== head.occurrenceId &&
+          accountId === head.accountId &&
+          row.amount === head.amount,
+      );
+      const near = matches.filter(({ row }) =>
+        withinPostingDateWindow(head.date, row.date),
+      );
+      const beyond = matches.some(
+        ({ row }) =>
+          row.source !== head.source &&
+          !withinPostingDateWindow(head.date, row.date) &&
+          withinPostingDateWindow(head.date, row.date, 7),
+      );
+      if (near.length) counts.selectionCollisions++;
+      if (near.some(({ row }) => row.source !== head.source))
+        counts.otherSourceWithin3Days++;
+      if (beyond) counts.otherSourceBeyond3Days++;
       counts.wouldAccept++;
       if (desired.attachments?.length) counts.provenCopies++;
       else if (
@@ -260,6 +326,7 @@ export async function acceptPage(
         )
       )
         counts.duplicateHolds++;
+      else if (near.length || beyond) continue;
       else if (desired.records.length) counts.newBookings++;
       else counts.waitingForEvidence++;
     }
@@ -365,7 +432,7 @@ export async function nextHistoryOccurrence(db: Database, cursor: Scan) {
 /** A member may distinguish a held charge after the forward cursor passed it.
  * Keep that selection available to fund its eventual Purchase work. Recheck
  * the set once per window without re-claiming individual held occurrences. */
-export async function remainingHistoryWork(db: Database, selection: string) {
+export async function remainingHistoryWork(db: Database, cursor: Scan) {
   const result = await repositoryQueries(db).execute<{
     id: string;
     booked: boolean;
@@ -374,14 +441,15 @@ export async function remainingHistoryWork(db: Database, selection: string) {
     JOIN "SourceOccurrence" o ON d.subject='bank:' || o.id AND ${notDeleted("o")}
     LEFT JOIN "RecordKey" k ON k."scopeKind"='bankEvent' AND k."scopeKey"=o.id::text AND k.entity=${"financialTransaction"}
     LEFT JOIN "ScopeState" s ON s."scopeKind"='purchaseEvent' AND s."scopeKey"=k."entityId"::text
-    WHERE d.channel=${"assignment"} AND d.slot=${"accept"} AND d.value->>'selection'=${selection}
+    WHERE d.channel=${"assignment"} AND d.slot=${"accept"} AND d.value->>'selection'=${cursor.selection}
+      AND NOT (${JSON.stringify(cursor.failed ?? {})}::jsonb ? o.id::text)
       AND d.value->>'observationId'=o."currentObservationId"::text AND o."withdrawnAt" IS NULL
       AND o."supersededByOccurrenceId" IS NULL AND o.disposition=${"open"}
       AND NOT EXISTS (SELECT 1 FROM "Decision" newer WHERE newer.subject=d.subject AND newer.channel=d.channel
         AND newer.slot=d.slot AND (newer.at,newer.id)>(d.at,d.id))
       AND ((k."entityId" IS NULL AND o."acceptedTransactionId" IS NULL)
         OR (k.minted AND k."mergedAt" IS NULL AND k."rejectedAt" IS NULL
-          AND (s."scopeKey" IS NULL OR s."firstGap"=${"Funded statement spending evidence"})))
+          AND (s."scopeKey" IS NULL OR s."firstGap"=${FUNDED_STATEMENT_SPENDING})))
     ORDER BY booked DESC,o.id LIMIT 1`);
   return result.rows[0];
 }

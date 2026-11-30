@@ -134,7 +134,9 @@ until the returned continuation is null.
 Set `history.preview` to `true` to inspect the selection without accepting it.
 Repeat the selector with `previewAfter` set to `preview.nextAfter` and sum
 the per-account counts until it is null. Distinguish proven copies of booked
-charges, likely-duplicate holds, new charges and other evidence waits.
+charges, likely-duplicate holds, new charges and other evidence waits. Count
+selection collisions per affected head. Cross-source neighbors four to seven
+days apart are outside the booking matcher and may double-book.
 Background Work shows the selection draining under the household window pace
 and budget, including the merchant and loan questions its bookings require. Existing acceptances are safe to replay. Inspect likely duplicates through
 the bank-event identity actions. Leave unresolved evidence for its owning rule.

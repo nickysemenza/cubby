@@ -71,6 +71,9 @@ import {
   merchantNameCandidatesSql,
 } from "./money-read-indexes";
 
+export const STALE_STATEMENT_ACCOUNT =
+  "Waiting for fresh acceptance of the current statement account";
+
 export const bankTransactionWrites = writes(
   financialTransaction,
   [
@@ -641,8 +644,9 @@ export function createBankEvent({
           sql`${decision.subject}=ANY(${textArrayParam(keys.map((key) => `bank:${key}`))})
           AND ${decision.channel}=${"assignment"} AND ${decision.slot}=${"accept"} AND ${decision.value} ? 'selection'
           AND (EXISTS (SELECT 1 FROM "Pass" p WHERE p.name=${STATEMENT_HISTORY_PASS} AND p.key=${decision.value}->>'selection'
-            AND p."doneAt" IS NULL AND p.cursor->>'active' IS DISTINCT FROM substr(${decision.subject},6)
-            AND substr(${decision.subject},6)>coalesce(p.cursor->>'drained',''))
+            AND ((p.cursor->'failed') ? substr(${decision.subject},6) OR
+            (p."doneAt" IS NULL AND p.cursor->>'active' IS DISTINCT FROM substr(${decision.subject},6)
+            AND substr(${decision.subject},6)>coalesce(p.cursor->>'drained',''))))
           OR EXISTS (SELECT 1 FROM "SourceOccurrence" o WHERE ${notDeleted("o")} AND 'bank:' || o.id=${decision.subject}
             AND (o.disposition<>${"open"} OR o."replacementObservationId" IS NOT NULL OR
               ${sourceOccurrenceHasUnresolvedHistory(sql`o.id`, sql`o."acceptedTransactionId"`)})))`,
@@ -1230,11 +1234,7 @@ export function createBankEvent({
           c.disagree(
             "The account of the accepted statement observation changed.",
           );
-        else
-          c.gap.evidence(
-            "Waiting for fresh acceptance of the current statement account",
-            "cubby",
-          );
+        else c.gap.evidence(STALE_STATEMENT_ACCOUNT, "cubby");
         return retained(c);
       }
       if (!resolved) return accountGap();
@@ -1336,15 +1336,26 @@ export function createBankEvent({
           !!observation &&
           (observation.statementDate === unresolved[0]!.postedDate ||
             observation.statementDate === unresolved[0]!.transactionDate ||
-            [observation.rawDescription, observation.merchant].some((label) => {
-              const normalized = canonicalDescriptor(label ?? "");
-              return (
-                normalized.length > 0 &&
-                [unresolved[0]!.rawDescription, unresolved[0]!.merchant].some(
-                  (other) => canonicalDescriptor(other ?? "") === normalized,
-                )
-              );
-            })) &&
+            ([unresolved[0]!.postedDate, unresolved[0]!.transactionDate].some(
+              (date) =>
+                date &&
+                withinPostingDateWindow(observation.statementDate, date, 1),
+            ) &&
+              [observation.rawDescription, observation.merchant].some(
+                (label) => {
+                  const normalized = canonicalDescriptor(label ?? "");
+                  return (
+                    normalized.length > 0 &&
+                    [
+                      unresolved[0]!.rawDescription,
+                      unresolved[0]!.merchant,
+                    ].some(
+                      (other) =>
+                        canonicalDescriptor(other ?? "") === normalized,
+                    )
+                  );
+                },
+              ))) &&
           peers.some((p) => p.transactionId === unresolved[0]!.id) &&
           peers.every(
             (p) =>

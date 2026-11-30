@@ -1,5 +1,6 @@
 import { buildActorContext } from "@cubby/schemas/context";
 import { DEFAULT_HISTORY_ROWS_PER_WINDOW } from "@cubby/schemas/kernel/work-windows";
+import { getErrorMessage } from "@cubby/shared";
 
 import { admitModel } from "~/server/ai/model-asks";
 import { historyFeatures } from "~/server/ai/policy/features";
@@ -18,6 +19,7 @@ import {
   runClaimedPages,
   inspectScopes,
   reconcileNow,
+  rethrowPassPageControl,
   withAsk,
   type Claim,
   type ScopeRef,
@@ -41,8 +43,11 @@ async function settleScope(
     );
     if (!call) {
       const [outcome] = await claim.fenced((tx) => reconcileNow(tx, [scope]));
-      if (outcome?.status === "failed")
-        throw outcome.cause ?? new Error(outcome.error);
+      if (outcome?.status === "failed") {
+        throw new Error(outcome.error ?? "Statement reconciliation failed", {
+          cause: outcome.cause,
+        });
+      }
       return (
         !!outcome && (outcome.status !== "waiting" || outcome.gaps.length > 0)
       );
@@ -93,7 +98,7 @@ export const historyPasses = [
           };
         let id = cursor.active ?? (await nextHistoryOccurrence(db, cursor));
         if (!id) {
-          const remaining = await remainingHistoryWork(db, cursor.selection);
+          const remaining = await remainingHistoryWork(db, cursor);
           if (!remaining) return { done: true, cursor };
           if (!remaining.booked)
             return {
@@ -116,29 +121,31 @@ export const historyPasses = [
           cursor.active = id;
           await claim.fenced((tx) => claim.checkpoint!(tx, cursor));
         }
-        if (
-          !(await settleScope(
+        let settled = false;
+        try {
+          settled = await settleScope(
             db,
             { kind: "bankEvent", key: id },
             claim,
             cursor.selection,
-          ))
-        )
-          return {
-            done: false,
-            cursor,
-            availableAt: new Date(Date.now() + 1000),
+          );
+          const charge = settled && (await historyTransaction(db, id));
+          if (charge)
+            settled = await settleScope(
+              db,
+              { kind: "purchaseEvent", key: charge },
+              claim,
+              cursor.selection,
+            );
+        } catch (error) {
+          rethrowPassPageControl(error);
+          cursor.failed = {
+            ...cursor.failed,
+            [id]: getErrorMessage(error),
           };
-        const charge = await historyTransaction(db, id);
-        if (
-          charge &&
-          !(await settleScope(
-            db,
-            { kind: "purchaseEvent", key: charge },
-            claim,
-            cursor.selection,
-          ))
-        )
+          settled = true;
+        }
+        if (!settled)
           return {
             done: false,
             cursor,

@@ -1120,7 +1120,14 @@ Set `history.preview` to `true` for read-only per-account counts of eligible
 heads, proven attachments, same-or-distinct holds, plain new bookings and
 other evidence waits. Repeat the selector with `previewAfter` set to
 `preview.nextAfter` and sum the pages until it is null. The preview compares
-against the transactions already booked at the time of each page.
+against booked transactions and eligible unbooked heads across the whole selector.
+Each affected head counts once per category: `selectionCollisions` covers equal
+amounts on the same account within three days, `otherSourceWithin3Days` is its
+cross-source subset, and `otherSourceBeyond3Days` flags cross-source neighbors
+four to seven days away. These flags can overlap. Flagged heads are excluded
+from plain new bookings. A failed reconciliation appears with its occurrence and
+error in Background Work. The selection advances and the member can retry that
+occurrence by repeating the selector.
 
 The budgeted fast tier supplies missing classification votes together and
 answers the spending questions a booking actually needs: merchant identity,
@@ -1133,7 +1140,7 @@ call. Unsupported votes keep the transaction unbooked.
 
 A unique cross-source candidate at the same amount on the resolved account
 within three days can attach when the dates match exactly or a normalized
-descriptor matches. Every live owner of the target must come from another
+descriptor matches within one day. Every live owner of the target must come from another
 source. Other candidates open the same-or-distinct decision. The acceptance
 covers the first booking on the pinned observation and account.
 
