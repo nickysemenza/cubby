@@ -5415,6 +5415,24 @@ describe("evidence-facts kernel", () => {
         .update(scopeState)
         .set({
           gaps: [
+            {
+              ...stale,
+              inputHash: await inputHashOf(
+                askEnvelope(question("1"), { key: scope.key, rules: "1" }),
+              ),
+            },
+          ],
+        })
+        .where(eq(scopeState.scopeKey, scope.key));
+      const noAsk = build({ version: 2, retireAsk: true });
+      await noAsk.reclassifyDrifts(ctx.db);
+      await reclassify(noAsk);
+      expect(await proposal()).toBeDefined();
+      expect(await state()).toMatchObject({ version: 1 });
+      await q
+        .update(scopeState)
+        .set({
+          gaps: [
             heldBaselineGap(scope, "synthetic-old-proposal"),
             prior,
             stale,
