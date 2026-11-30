@@ -730,6 +730,8 @@ async function partitionOwnership(
   bounded = false,
   /** A member's own selection, which may reopen what an ended holder left. */
   memberSelection = false,
+  /** Wait evidence: eligibility reads the Run that recorded the newest wait. */
+  waitOutcome = false,
 ) {
   const pairs = requestedRows(
     [
@@ -789,7 +791,12 @@ async function partitionOwnership(
       const [eligible] = await tx
         .select({ id: emailTable.id })
         .from(emailTable)
-        .innerJoin(run, eq(run.id, emailTable.runId))
+        .innerJoin(
+          run,
+          waitOutcome
+            ? sql`${run.id} = coalesce((SELECT wait."runId" FROM (${newestWaitOutcome}) wait), ${emailTable.runId})`
+            : eq(run.id, emailTable.runId),
+        )
         .where(
           and(
             eq(emailTable.id, message.id),
@@ -1082,6 +1089,7 @@ export async function admitMailImport(
         newEvidenceAt,
         Boolean(input.automatic && !controlled && !senderRevision),
         !input.automatic && !controlled,
+        Boolean(input.waitRecheck),
       );
       const existing = [...owners.values()].map((row) => ({
         created: false,
@@ -1346,9 +1354,13 @@ const newestUnresolvedOutcome = sql`SELECT o.result, o."completedAt" FROM "RunOp
         AND newer."completedAt" > o."completedAt")
   ORDER BY o."completedAt" DESC, o.id DESC LIMIT 1`;
 
-/** The holder Run's newest unresolved outcome for the Email's current checksum. */
-const newestHolderOutcome = sql`SELECT o.result, o."completedAt" FROM "RunOperation" o
-  WHERE o."runId" = ${run.id} AND o.kind = ${"target_outcome"} AND o.state = ${runStatus.enum.completed}
+/**
+ * The Email's newest outcome from any Run, when it is an Evidence wait at the
+ * current checksum: a Mail import's, or a Member session's recorded on its
+ * receipt Run, which never takes the Email's Run stamp.
+ */
+const newestWaitOutcome = sql`SELECT o."runId", o.result, o."completedAt" FROM "RunOperation" o
+  WHERE o.kind = ${"target_outcome"} AND o.state = ${runStatus.enum.completed}
     AND (o.result->'mailOutcome') IS NOT NULL
     AND o.result #>> '{target,entityId}' = ${emailTable.id}::text
     AND o.result #>> '{mailOutcome,checksum}' = ${emailTable.checksum}
@@ -1356,10 +1368,19 @@ const newestHolderOutcome = sql`SELECT o.result, o."completedAt" FROM "RunOperat
     AND (o.result #> '{mailOutcome,judgment,waitingOn}') IS NOT NULL
     AND jsonb_typeof(o.result #> '{mailOutcome,judgment,waitingOn}') = 'object'
     AND NOT EXISTS (SELECT 1 FROM "RunOperation" newer
-      WHERE newer."runId" = o."runId" AND newer.kind = o.kind
+      WHERE newer.kind = o.kind AND newer.state = ${runStatus.enum.completed}
         AND newer.result #>> '{target,entityId}' = ${emailTable.id}::text
         AND newer."completedAt" > o."completedAt")
   ORDER BY o."completedAt" DESC, o.id DESC LIMIT 1`;
+
+/** No live Mail import holds the Email: its stamp names none, or an ended one. */
+const noLiveMailImportHolder = sql`NOT EXISTS (SELECT 1 FROM "Run" holder
+  WHERE holder.id = ${emailTable.runId} AND holder.purpose = ${"mail_import"}
+    AND ${notDeleted("holder")}
+    AND holder.status NOT IN (${sql.join(
+      ENDED_MAIL_IMPORT_STATUSES.map((status) => sql`${status}`),
+      sql`, `,
+    )}))`;
 
 /**
  * `sha256Hex(JSON.stringify(["waiting-on", outcomeId, evidence]))`,
@@ -1383,9 +1404,11 @@ const waitingOn = (field: string) =>
  * created or gained an accepted source. No row while none has.
  */
 const waitedSourceSettledSql = sql`SELECT at, evidence FROM (
-  SELECT greatest(p."createdAt", (SELECT max(accepted."createdAt") FROM ${acceptedOrdersBoundToSql((id) => sql`${id} = p.id`)} accepted)) AS at,
-    'purchase:' || p.id::text AS evidence
+  SELECT greatest(p."createdAt", newest_accepted."createdAt") AS at,
+    'purchase:' || p.id::text || ':' || coalesce(newest_accepted.id::text, '') AS evidence
   FROM ${purchase} p
+  LEFT JOIN LATERAL (SELECT accepted.id, accepted."createdAt" FROM ${acceptedOrdersBoundToSql((id) => sql`${id} = p.id`)} accepted
+    ORDER BY accepted."createdAt" DESC, accepted.id DESC LIMIT 1) newest_accepted ON true
   LEFT JOIN ${vendorAccount} account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
   WHERE ${waitingOn("kind")} = ${"order"}
     AND ${notDeleted("p")}
@@ -1400,27 +1423,32 @@ const waitedSourceSettledSql = sql`SELECT at, evidence FROM (
     AND awaited.result #>> '{target,entityId}' = ${waitingOn("emailId")}
     AND awaited.result #>> '{mailOutcome,judgment,kind}' IN (${"imported"}, ${"linked"})
   UNION ALL
-  SELECT t."createdAt", 'transaction:' || t.id::text || ':' || coalesce(o."currentObservationId"::text, '')
+  SELECT greatest(t."createdAt", observation."createdAt"), 'transaction:' || t.id::text || ':' || coalesce(o."currentObservationId"::text, '')
   FROM "FinancialTransaction" t
   JOIN "SourceOccurrence" o ON o."acceptedTransactionId" = t.id AND o."withdrawnAt" IS NULL AND ${notDeleted("o")}
+  LEFT JOIN "SourceTransactionRecord" observation ON observation.id = o."currentObservationId"
   WHERE ${waitingOn("kind")} = ${"payment"}
     AND ${notDeleted("t")}
     AND t."amountMinor" = (${waitingOn("amountMinor")})::bigint
     AND coalesce(t."postedDate", t."transactionDate") BETWEEN (${waitingOn("on")})::date - 14 AND (${waitingOn("on")})::date + 14
     AND (${waitingOn("accountId")} IS NULL OR t."accountId"::text = ${waitingOn("accountId")})
   UNION ALL
-  SELECT greatest(
-      (SELECT max(accepted."createdAt") FROM ${acceptedOrdersBoundToSql((id) => sql`${id} = p.id`)} accepted),
-      (SELECT max(allocation."createdAt") FROM "FinancialTransactionAllocation" allocation
-        WHERE allocation."purchaseId" = p.id AND ${notDeleted("allocation")})),
-    'purchase:' || p.id::text
+  SELECT greatest(newest_accepted."createdAt", newest_allocation."createdAt"),
+    'purchase:' || p.id::text || ':' || coalesce(newest_accepted.id::text, '') || ':' || coalesce(newest_allocation.id::text, '')
   FROM ${purchase} p
+  LEFT JOIN LATERAL (SELECT accepted.id, accepted."createdAt" FROM ${acceptedOrdersBoundToSql((id) => sql`${id} = p.id`)} accepted
+    ORDER BY accepted."createdAt" DESC, accepted.id DESC LIMIT 1) newest_accepted ON true
+  LEFT JOIN LATERAL (SELECT allocation.id, allocation."createdAt" FROM "FinancialTransactionAllocation" allocation
+    WHERE allocation."purchaseId" = p.id AND ${notDeleted("allocation")}
+    ORDER BY allocation."createdAt" DESC, allocation.id DESC LIMIT 1) newest_allocation ON true
   WHERE ${waitingOn("kind")} = ${"purchase"}
     AND ${notDeleted("p")} AND p.id::text = ${waitingOn("purchaseId")}
   UNION ALL
-  SELECT greatest(p."createdAt", (SELECT max(accepted."createdAt") FROM ${acceptedOrdersBoundToSql((id) => sql`${id} = p.id`)} accepted)),
-    'purchase:' || p.id::text
+  SELECT greatest(p."createdAt", newest_accepted."createdAt"),
+    'purchase:' || p.id::text || ':' || coalesce(newest_accepted.id::text, '')
   FROM ${purchase} p
+  LEFT JOIN LATERAL (SELECT accepted.id, accepted."createdAt" FROM ${acceptedOrdersBoundToSql((id) => sql`${id} = p.id`)} accepted
+    ORDER BY accepted."createdAt" DESC, accepted.id DESC LIMIT 1) newest_accepted ON true
   WHERE ${waitingOn("kind")} = ${"receipt"}
     AND ${notDeleted("p")}
     AND p."vendorId"::text = ${waitingOn("vendorId")}
@@ -1732,8 +1760,10 @@ export async function importPendingEmails(
                 eq(orderMail.rawChecksum, emailTable.checksum),
               ),
             )
-            .innerJoin(run, eq(run.id, emailTable.runId))
-            .innerJoin(sql`LATERAL (${newestHolderOutcome}) newest`, sql`true`)
+            .innerJoin(sql`LATERAL (${newestWaitOutcome}) newest`, sql`true`)
+            // The Run that recorded the wait: an ended Mail import, or a
+            // Member session's receipt Run.
+            .innerJoin(run, sql`${run.id} = newest."runId"`)
             .innerJoin(
               sql`LATERAL (${waitedSourceSettledSql}) settled`,
               sql`true`,
@@ -1748,9 +1778,10 @@ export async function importPendingEmails(
                 eq(emailTable.mailboxId, target.mailboxId),
                 heldUnsettledSql(),
                 eq(emailTable.classification, "related"),
-                eq(run.purpose, "mail_import"),
+                inArray(run.purpose, ["mail_import", "file_import"]),
                 inArray(run.status, ENDED_MAIL_IMPORT_STATUSES),
                 notDeleted(run),
+                noLiveMailImportHolder,
                 notDeleted(emailTable),
                 retainedEmailImportContentCondition(),
                 sql`settled.at > newest."completedAt"`,

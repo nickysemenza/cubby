@@ -2415,7 +2415,10 @@ that holder recorded none, the holding Mail import Run (`importing` while active
 ended); `importOutcomeDetail` adds the gap category, its executor, reason, awaited source and Run by
 public code. A `missing_evidence` gap is an Evidence wait (executor automatic, outcome Waiting) whose
 awaited source is an Email, an order, a bank charge, a Purchase or a receipt identity; discovery's
-stage 2 re-admits it when that evidence is accepted, deduplicated by evidence identity and revision. Without published facts the outcome projects live. Negative boolean
+stage 2 re-admits it when that evidence is accepted, deduplicated by evidence identity and revision
+(the accepted observation, allocation or statement record that made it match). Stage 2 reads the
+Email's newest outcome from any Run, including a Member session's receipt Run, while no live Mail
+import holds the Email. Without published facts the outcome projects live. Negative boolean
 filters require an available publication, so missing facts never match Unlinked. A member's Email link
 or dismissal, and an automatic exact order link, republishes that Email's relationship snapshot inside
 the decision transaction with the pass's compute and publisher. Before a page of Emails publishes, the
