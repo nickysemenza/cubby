@@ -11,6 +11,7 @@ import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   auditLog,
+  email as emailTable,
   entityExternalId,
   externalSource,
   expense,
@@ -336,6 +337,8 @@ describe("member prepare and commit identity fences", () => {
           stableOrderId: "shared-domain",
           vendor: {
             name: "Synthetic Hardware Outlet",
+            // The outlet writes from its own site, so the mail proves its buyer.
+            website: "https://hardware.example",
             distinctFrom: [
               {
                 vendorId: vendor.shortcode,
@@ -470,6 +473,19 @@ describe("member prepare and commit identity fences", () => {
           checksum: checksum("d"),
           sender,
         });
+        // A platform relay proves no buyer: the member answers who bought it.
+        const [row] = await getDb(ctx.db)
+          .select({ shortcode: emailTable.shortcode })
+          .from(emailTable)
+          .where(eq(emailTable.orderMailId, mail.id));
+        const { purchaserQuestionActions } =
+          await import("~/server/domains/purchase-import/repo/purchaser-evidence");
+        const { applyGapAction } = await import("~/server/kernel/api");
+        const [answer] =
+          (await purchaserQuestionActions(ctx.db, [row!.shortcode])).get(
+            row!.shortcode,
+          ) ?? [];
+        await applyGapAction(ctx.db, ctx.actor, answer!);
         await memberImport(ctx.db, ctx.actor, {
           key,
           orders: [

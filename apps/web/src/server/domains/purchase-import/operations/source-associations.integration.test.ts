@@ -53,7 +53,7 @@ describe("retained mail source associations", () => {
       ledgerPartyId,
       mailboxId: "synthetic-mailbox",
       messageId,
-      sender: "receipts@example.test",
+      sender: "receipts@shop.example",
       subject: "Several workshop orders",
       receivedAt: new Date("2026-09-01T18:00:00Z"),
       checksum: checksum,

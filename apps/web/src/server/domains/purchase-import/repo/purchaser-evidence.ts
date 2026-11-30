@@ -118,17 +118,14 @@ export async function readPurchaserProof(
     email: { emailId: EmailId; checksum: string } | null;
   },
 ): Promise<PurchaserProof> {
-  const { readSenderAttributions } =
-    await import("~/server/domains/purchase-import/repo/sender-attribution-read");
+  const { senderProofVendor } =
+    await import("~/server/domains/purchase-import/repo/import-vendor");
   const [seller] = await getDb(tx)
-    .select({ website: vendor.website, shortcode: vendor.shortcode })
+    .select({ website: vendor.website })
     .from(vendor)
     .where(eq(vendor.id, input.vendorId))
     .limit(1);
   const address = senderAddress(input.mail?.sender ?? null);
-  const [attribution] = address
-    ? await readSenderAttributions(tx, [address])
-    : [];
   const site = vendorWebsiteDomain(seller?.website ?? null);
   const sessionSite = input.session
     ? vendorWebsiteDomain(input.session.url)
@@ -144,16 +141,14 @@ export async function readPurchaserProof(
         }
       : null,
     // Seller-bound: the sender writes from the Vendor's own website domain,
-    // or a member confirmed it as the Vendor's sender. A learned sender is
-    // not: an earlier import may have taught a relay's address.
+    // or Sender proof names this Vendor.
     sellerSender:
       !!address &&
       ((!!site &&
         !SHARED_SENDER_DOMAINS.has(site) &&
         distinctSenderDomain(address) === site) ||
-        (attribution?.state === "verified" &&
-          attribution.origin === "member" &&
-          attribution.vendorId === seller?.shortcode)),
+        (await senderProofVendor(tx, input.mail?.sender ?? null))?.vendor.id ===
+          input.vendorId),
     decision: input.email ? await readPurchaserDecision(tx, input.email) : null,
   });
 }

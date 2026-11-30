@@ -172,8 +172,10 @@ describe("accepted source financial reconciliation", () => {
       kind: "member",
       userId: ctx.actor.userId,
     });
+    // Its order mail comes from its own website domain (seller-bound).
     const vendor = await insertWithShortcode(ctx.db, "vendor", {
       name: "Synthetic reconciliation vendor",
+      website: "https://workshop.example",
     });
     const card = await insertWithShortcode(ctx.db, "financialAccount", {
       name: "Synthetic reconciliation account",
@@ -203,7 +205,7 @@ describe("accepted source financial reconciliation", () => {
           mailboxId: "synthetic-reconciliation-mailbox",
           messageId: key,
           checksum: checksum,
-          sender: "orders@example.test",
+          sender: "orders@workshop.example",
           subject: "Synthetic order receipt",
           receivedAt: new Date("2026-09-02T12:00:00Z"),
           content: {

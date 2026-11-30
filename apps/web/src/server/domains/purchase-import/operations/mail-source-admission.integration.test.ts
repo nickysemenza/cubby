@@ -515,22 +515,32 @@ describe("Mail import source admission", () => {
       .select({ email: user.email })
       .from(user)
       .where(eq(user.id, ctx.actor.userId));
-    const resent = (messageId: string, orderId: string) =>
+    const resent = (
+      messageId: string,
+      orderId: string,
+      sender = "Receipt Relay <relay@resend.example>",
+    ) =>
       retain(
         party.id,
         messageId,
         `Order ${orderId} Synthetic kettle USD 24.00`,
         {
-          sender: "Receipt Relay <relay@resend.example>",
+          sender,
           headers: {
-            from: "Receipt Relay <relay@resend.example>",
+            from: sender,
             to: recipient!.email,
             subject: `Your order ${orderId}`,
           },
         },
       );
     const answered = await resent("answered-resend", "SYN-31");
-    const unanswered = await resent("unanswered-resend", "SYN-32");
+    // Another relay: Sender proof the answered import teaches the first
+    // relay must not answer for it.
+    const unanswered = await resent(
+      "unanswered-resend",
+      "SYN-32",
+      "Other Relay <relay@other-resend.example>",
+    );
     const { id, actor } = await mailRun(
       party,
       [answered, unanswered],
