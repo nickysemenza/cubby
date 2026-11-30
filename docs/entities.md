@@ -849,7 +849,9 @@ in the same transaction, so a refused merge leaves the survivor unchanged and a 
 cannot collide with its own live unique key. The kernel `merge` verb is in `entity-kernel.json`
 wherever merge is kernel-owned, so native dispatches the same `entity.mutate` merge as web. The MCP
 `entity` merge action takes the same `survivorValues`; an agent reads candidate values with
-`entity_read` gets.
+`entity_read` gets. For Vendor merges, sessions call `entity_read.preview` with the merge command
+as `operation` to read the [Purchase folds and Vendor spend](import-evidence-convergence.md#mail-evidence-admission)
+before committing.
 
 Web record-level slot actions render once in the detail header through `DetailActionTarget`
 (`entity/entity-detail/detail-action-bar.tsx`). `reportDetailActions` identifies record-level report

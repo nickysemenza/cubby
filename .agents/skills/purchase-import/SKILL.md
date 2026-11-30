@@ -264,9 +264,10 @@ charge is not a settlement until the settlement checks establish the match.
    Commit refuses `VENDOR_IDENTITY_CHANGED` when a Vendor its preparation
    created now duplicates an older one it did not exclude; prepare again
    naming that `vendorId`.
-   Merge real duplicates from the duplicate-Vendor review (same spelling or
-   same website domain), which keeps the merged names as aliases. Sender proof refuses a
-   merchant name another Vendor already answers to; pass that order's
+   For Vendors proven to be the same seller, follow the
+   [duplicate Vendor merge preview](references/duplicates.md#purchases) before
+   merging. The merged names become aliases. Sender proof refuses a merchant
+   name another Vendor already answers to. Pass that order's
    `vendorId`. `entity_read.resolve {entity:"vendor", names}`
    shows a name's Vendor, or every Vendor sharing it, without creating one.
    A person-to-person payment-app counterparty is a shared-cost repayment

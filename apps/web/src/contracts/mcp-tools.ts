@@ -350,7 +350,7 @@ export const MCP_TOOLS = defineMcpTools({
         // A create preview asks the decision model for manifest-declared field suggestions.
         modelBacked: true,
         description:
-          'Preview without writing. `{entity, data, context?}` previews one create: contextual seeds merge first, explicit data wins, and manifest-declared decision suggestions come back with confidence and provenance. `{items: [...]}` previews up to 50 creates independently. `{operation: {action: "attach"|"detach", entity, relation, id, items}}` dry-runs a link change, returning `blockers`, `changes` and `sideEffects` with per-target breakdowns and `canProceed`; it is advisory, since the mutation re-validates in its own transaction.',
+          'Preview without writing. `{entity, data, context?}` previews one create: contextual seeds merge first, explicit data wins, and manifest-declared decision suggestions come back with confidence and provenance. `{items: [...]}` previews up to 50 creates independently. `{operation: {action: "attach"|"detach", entity, relation, id, items}}` dry-runs a link change, returning `blockers`, `changes` and `sideEffects` with per-target breakdowns and `canProceed`; it is advisory, since the mutation re-validates in its own transaction. `{operation: {action: "merge", entity: "vendor", data: {keepId, mergeIds}}}` previews the Vendor merge with each same-order Purchase fold, its booking and allocations before and after, blockers, and each Vendor’s spend before and after.',
       }),
       resolve: mcpAction({
         op: kernelAction("resolve", "query"),
@@ -381,7 +381,7 @@ export const MCP_TOOLS = defineMcpTools({
         op: kernelAction("merge", "mutation"),
         destructive: true,
         description:
-          'Merge duplicates into one survivor; `data` is that kind\'s merge input, e.g. {action:"merge", entity:"product", data:{keepId:"PRD-2ABC", mergeIds:["PRD-3DEF"]}}. Where the records disagree, the survivor keeps its own value unless `survivorValues` names another\'s, e.g. {name:"Synthetic name"}.',
+          'Merge duplicates into one survivor; `data` is that kind\'s merge input, e.g. {action:"merge", entity:"product", data:{keepId:"PRD-2ABC", mergeIds:["PRD-3DEF"]}}. Where the records disagree, the survivor keeps its own value unless `survivorValues` names another\'s, e.g. {name:"Synthetic name"}. Before a Vendor merge, call entity_read.preview with the merge command as `operation`.',
       }),
       bulkUpdate: mcpAction({
         op: kernelAction("bulkUpdate", "mutation"),

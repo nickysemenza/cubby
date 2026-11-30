@@ -182,9 +182,10 @@ after adding an FK, including ledger child tables; the owner guard loads the
 actual graph projection and catches module-initialization failures. Populate new
 child-table FKs in `delete-policy.integration.test.ts` staging fixtures so the
 matrix exercises their real block, detach or cascade behavior.
-Deletes and merges have no live preview — attempt the mutation and read its
-structured refusal. Attach/detach previews stay advisory, and mutations
-re-check transactionally regardless.
+Merges can report advisory impact and blockers before writing. Sessions
+preview a Vendor merge's Purchase bookings through `entity_read.preview`
+before calling `entity.merge`. Attach/detach previews stay advisory, and
+mutations re-check transactionally.
 
 Only the kernel's apply step writes a column a registered reconciler owns
 (ADR 0029 section 2): every traced pool refuses any other statement that

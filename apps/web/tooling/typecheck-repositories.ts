@@ -36,6 +36,8 @@ export const repositoryOwners = [
   "src/server/domains/purchase-import/policy/replacement-lines.ts",
   "src/server/domains/vendor/policy/booking-vendor.ts",
   "src/server/domains/vendor/policy/purchase-folds.ts",
+  "src/server/domains/purchase/repo/booking-fold.ts",
+  "src/server/domains/purchase/repo/booking-fold-lines.ts",
   "src/server/lib/merge-notes.ts",
   "src/server/domains/financial-transaction/policy/recorded-spending.ts",
   "src/server/domains/financial-transaction/policy/allocation-set.ts",

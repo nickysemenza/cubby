@@ -20,15 +20,20 @@ and every expense and payment leg is accounted for. Contractor progress payments
 and other deliberately separate transactions remain separate Purchases even
 when they share an order or project. Distinct shipments, refunds and adjustments
 may belong to one Purchase while representing different money: preserve those
-legs. A Purchase merge moves expenses and
-settlement allocations; it does not deduplicate booked money. If both Purchases
-book the same money, settle the duplicate expenses through the rule below and
-verify allocations before proceeding. Honor cross-vendor and order-identity
-refusals rather than changing identifiers to force a merge. Order ids compare
+legs. A direct merge moves all lines and allocations on Purchases without
+order ids. Same-Vendor Purchases with the same normalized order id use the
+[booking and settlement rules](../../../../docs/import-evidence-convergence.md#mail-evidence-admission).
+Honor cross-Vendor and conflicting order-id refusals. Order ids compare
 normalized (label, case and leading `#` removed), so `Trip ID: X` and `x` are
-one identity, and the survivor keeps the id without its label. A merge still
-refuses when two Purchases of that identity each hold lines, because folding
-would keep both line sets; converge them instead.
+one identity, and the survivor keeps the id without its label.
+
+For duplicates across Vendors, first establish the Vendor identity. Preview
+the Vendor merge in `entity_read.preview` with the merge command as
+`operation`. Review every Purchase fold, the reported blockers, and the
+predicted Vendor spend before committing. A pair of compatible accepted
+imports converges inside the Vendor merge. Check the predicted source and
+line moves. A source-claimed statement lump or a legacy receipt link that
+would retire needs reviewed, claim-preserving reconciliation.
 
 When two accepted source documents imported one order twice (a pre-payment
 notice and its receipt, both itemizing the same lines), read both originals,

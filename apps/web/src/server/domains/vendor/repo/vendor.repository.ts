@@ -19,6 +19,7 @@ import {
   createVendor,
   deleteVendors,
   mergeVendors,
+  previewVendorMerge,
   updateVendor,
   vendorScaffold,
 } from "./vendor";
@@ -40,6 +41,8 @@ export const vendorRepository = defineRepository("vendor", {
       mergeSummary: vendorMergeSummaryOut,
     }),
     item: (output) => output.vendor,
+    blockers: async (ctx, input) =>
+      (await previewVendorMerge(ctx.db, input)).blockers,
     summary: (output) => output.mergeSummary,
     execute: async (ctx, input) => {
       const { vendor, detachedImageKeys, mergeSummary } = await mergeVendors(

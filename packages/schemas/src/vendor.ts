@@ -59,6 +59,87 @@ export const mergeVendorsInput = z.object({
   mergeIds: z.array(vendorShortcode).min(1),
 });
 
+const purchaseBookingPreview = z.object({
+  purchaseId: z.string(),
+  lineCount: z.number().int().nonnegative(),
+  signedSum: z.number(),
+  statedTotal: z.number().nullable(),
+  allocations: z.array(
+    z.object({ transactionId: z.string(), amount: z.number() }),
+  ),
+});
+
+const vendorMergeSpend = z.array(
+  z.object({ vendorId: z.string(), spend: z.number() }),
+);
+
+export const vendorMergePreviewOut = z.object({
+  keepId: vendorShortcode,
+  notice: z.string(),
+  folds: z.array(
+    z
+      .object({
+        orderId: z.string(),
+        survivor: purchaseBookingPreview,
+        absorbed: purchaseBookingPreview,
+      })
+      .and(
+        z.discriminatedUnion("rule", [
+          z.object({
+            rule: z.literal(["a", "b"]),
+            mechanism: z.enum([
+              "keep_booked_lines",
+              "carry_duplicate_lines",
+              "source_convergence",
+            ]),
+            after: purchaseBookingPreview,
+            preservedInheritance: z.array(
+              z.object({
+                expenseId: z.string(),
+                projectId: z.string().optional(),
+                trade: z.string().optional(),
+              }),
+            ),
+            acceptedSourceMoves: z.array(
+              z.object({
+                sourceOrderId: z.string(),
+                lines: z.array(
+                  z.object({
+                    lineIndex: z.number(),
+                    fromExpenseId: z.string(),
+                    toExpenseId: z.string(),
+                  }),
+                ),
+              }),
+            ),
+            retiredExpenses: z.array(
+              z.object({
+                expenseId: z.string(),
+                carriedTo: z.array(
+                  z.object({
+                    expenseId: z.string(),
+                    fields: z.array(z.string()),
+                  }),
+                ),
+              }),
+            ),
+          }),
+          z.object({
+            rule: z.literal("c"),
+            mechanism: z.literal("blocked"),
+            after: z.null(),
+            reasons: z.array(z.string()),
+          }),
+        ]),
+      ),
+  ),
+  blockers: z.array(z.string()),
+  spendBefore: vendorMergeSpend,
+  spendAfter: vendorMergeSpend,
+});
+
+export type VendorMergePreviewOut = z.infer<typeof vendorMergePreviewOut>;
+
 /**
  * What a vendor merge actually moved or carried — populated straight from the
  * merge's own `VendorMergePlan` (`repo/vendor.ts`'s `planVendorMerge`), never

@@ -9,6 +9,10 @@ import {
   productResolveNamesInput,
   productResolveNamesOut,
 } from "@cubby/schemas/product";
+import {
+  mergeVendorsInput,
+  vendorMergePreviewOut,
+} from "@cubby/schemas/vendor";
 import { z } from "zod";
 
 import type { KernelActionName } from "~/contracts/mcp-define";
@@ -22,7 +26,10 @@ import { type ListEntity, listEntities } from "~/entity/model/list-contracts";
 import { resolveWithProductCandidatesWorkflow } from "~/server/domains/ingredient/operations.server";
 import { resolveOrCreatePlants } from "~/server/domains/plant/repo/plant";
 import { resolveProductNames } from "~/server/domains/product/repo/resolve-names";
-import { resolveVendorNames } from "~/server/domains/vendor/repo/vendor";
+import {
+  previewVendorMerge,
+  resolveVendorNames,
+} from "~/server/domains/vendor/repo/vendor";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import {
   type EntityCommand,
@@ -66,6 +73,7 @@ import {
 } from "~/server/generated/entity-relation-contracts.gen";
 import { previewOperation } from "~/server/generic/removal/repo/relation-preview";
 import type { Principal } from "~/server/http/authenticate";
+import { selectOperationContext } from "~/server/http/request-context";
 
 import {
   batchInputSchema,
@@ -292,6 +300,14 @@ const previewOperationInput = z.strictObject({
   operation: generatedMcpEntityRelationPreviewInputSchema,
 });
 
+const previewVendorMergeInput = z.strictObject({
+  operation: z.strictObject({
+    action: z.literal("merge"),
+    entity: z.literal("vendor"),
+    data: mergeVendorsInput.strict(),
+  }),
+});
+
 const commandsInput = batchInputSchema({
   key: "commands",
   itemInput: batchCommandItemInput,
@@ -443,22 +459,28 @@ export const createKernelMcpActions = (
       },
     },
     /**
-     * One create preview, a batch of up to 50 (`items`), or an attach/detach
-     * dry run (`operation`). None of them writes.
+     * A read-only preview of creation, relation changes, or a Vendor merge.
      */
     preview: {
       input: z.union([
         entityPreviewInputSchema,
         previewBatchInput,
         previewOperationInput,
+        previewVendorMergeInput,
       ]),
       output: z.union([
         entityPreviewOutputSchema,
         batchOutputSchema(entityPreviewOutputSchema),
         previewOperationSchema,
+        vendorMergePreviewOut,
       ]),
       run: async (raw, principal, name) => {
         const { context } = principal;
+        const vendorMerge = previewVendorMergeInput.safeParse(raw);
+        if (vendorMerge.success) {
+          const { db } = await selectOperationContext(context, "strong");
+          return previewVendorMerge(db, vendorMerge.data.operation.data);
+        }
         const operation = previewOperationInput.safeParse(raw);
         if (operation.success)
           return previewOperation(

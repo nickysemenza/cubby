@@ -1,5 +1,6 @@
 import type { PurchaseId, VendorId } from "@cubby/schemas/identifiers";
 
+import { normalizeOrderKey } from "~/server/domains/purchase-import/policy/order-identity";
 import { planSlotCollisions } from "~/server/generic/merge/repo/collisions";
 import { mergeNotes } from "~/server/lib/merge-notes";
 /** Reads: all live Purchases id/vendorId/orderId/notes on the keeper and ordered loser Vendors. Null order ids never collide. */
@@ -20,15 +21,19 @@ export function vendorPurchaseFolds<
   const slotted = planSlotCollisions({
     keeperRows: rows.filter((row) => row.vendorId === keepId),
     loserRows: rows.filter((row) => row.vendorId !== keepId),
-    slotKey: (row) => row.orderId,
+    slotKey: (row) =>
+      row.orderId === null ? null : normalizeOrderKey(row.orderId),
   });
   return {
     folded: slotted.absorb.flatMap(({ into, rows: donors }) => {
       const notes = mergeNotes(into.notes, ...donors.map((row) => row.notes));
+      const orderId = into.orderId;
+      if (orderId === null)
+        throw new Error("A Purchase fold requires an order ID");
       return donors.map((row) => ({
         deadId: row.id,
         survivorId: into.id,
-        vendorId: row.vendorId,
+        orderId,
         notes,
       }));
     }),

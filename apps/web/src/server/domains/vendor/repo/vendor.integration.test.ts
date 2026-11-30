@@ -4,9 +4,11 @@ import type {
   VendorShortcode,
 } from "@cubby/schemas/identifiers";
 import { parseEntityId } from "@cubby/schemas/identifiers";
+import { vendorMergePreviewOut } from "@cubby/schemas/vendor";
 import { and, eq, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { createRepoEntity } from "tooling/factories/repo";
+import { insertSettlementTransaction } from "tooling/settlement-fixtures";
 import { expectStatementBudget } from "tooling/statement-budget";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
@@ -17,41 +19,64 @@ import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { insertAndReturn } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { drift, recordKey } from "~/server/db/kernel-schema";
 import {
   auditLog,
   entityAttachment,
   expense,
   externalSource,
+  financialTransactionAllocation,
+  ledgerSourceClaim,
   purchase,
   product,
   vendor,
 } from "~/server/db/schema";
-import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
+import {
+  createPurchaseEventRecord,
+  updatePurchaseEventWhere,
+} from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
+import { householdContributionLedger } from "~/server/domains/household-contribution/repo/reports";
 import {
   updateProduct,
   deleteProducts,
 } from "~/server/domains/product/repo/crud";
+import {
+  mailSource,
+  memberImport,
+  memberImportWorld,
+  retainedMailFixture,
+  type MemberImportOrder,
+} from "~/server/domains/purchase-import/operations/order-import.fixtures";
+import { acceptedOrdersBoundTo } from "~/server/domains/purchase-import/repo/accepted-order-read";
 import {
   deletePurchases,
   findOrCreatePurchase,
   readPurchaseById,
   getPurchaseExpenses,
 } from "~/server/domains/purchase/repo/purchase";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { loadRelatedPreviews } from "~/server/generic/entity-links/repo/related-view";
 import { withListGroupBy } from "~/server/generic/list/repo/list";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { enterWriteTransaction } from "~/server/kernel/gate";
+import { createMcpServer } from "~/server/mcp/server";
+import {
+  callMcpTool,
+  kernelRequestContext,
+} from "~/server/testing/mcp-test-utils";
 import {
   createProductFixture,
   makeProductInput,
   makeExpenseInput,
 } from "~/server/testing/repo.fixtures";
+import { createTestRequestContext } from "~/server/testing/request-context";
 
 import {
   deleteVendors,
   findOrCreateVendor,
   readVendorById,
   mergeVendors,
+  previewVendorMerge,
   vendorScaffold,
   updateVendor,
 } from "./vendor";
@@ -497,19 +522,6 @@ describe("vendor repository — deletion guard", () => {
   });
 });
 
-/**
- * `mergeVendors` — the roster's dedupe path (`B&H` / `B&H Photo`).
- *
- * The load-bearing part is the partial-unique `(vendorId, orderId) WHERE orderId
- * IS NOT NULL AND live` index on `Purchase`: re-pointing every loser's charges at
- * the keeper collides whenever two merged vendors hold a charge with the SAME
- * non-null order id — the signature of the duplication being fixed (one order
- * imported twice under two spellings). Those two charges are one charge, so they
- * fold instead of throwing.
- *
- * Every test here also pins the money invariant: a merge moves spend between
- * charges and never creates or destroys any.
- */
 describe("vendor repository — mergeVendors", () => {
   const ctx = withTestDb();
 
@@ -765,7 +777,12 @@ describe("vendor repository — mergeVendors", () => {
   const vendorCode = async (id: VendorId): Promise<VendorShortcode> =>
     (await readVendorById(ctx.db, id)).id;
 
-  const addLine = async (name: string, cost: number, purchaseId: PurchaseId) =>
+  const addLine = async (
+    name: string,
+    cost: number,
+    purchaseId: PurchaseId,
+    overrides: Parameters<typeof makeExpenseInput>[0] = {},
+  ) =>
     createRepoEntity(
       ctx,
       "expense",
@@ -773,6 +790,7 @@ describe("vendor repository — mergeVendors", () => {
         name,
         cost,
         purchaseId: (await readPurchaseById(ctx.db, purchaseId)).id,
+        ...overrides,
       }),
     );
 
@@ -800,9 +818,10 @@ describe("vendor repository — mergeVendors", () => {
     vendorId: VendorId,
     orderId: string | null,
     statedTotal: number | null = null,
+    date = "2024-01-15",
   ): Promise<PurchaseId> => {
     const { output: created } = await createRepoEntity(ctx, "purchase", {
-      date: "2024-01-15",
+      date,
       vendorId: await vendorCode(vendorId),
       orderId,
       statedTotal,
@@ -913,21 +932,101 @@ describe("vendor repository — mergeVendors", () => {
     expect(await liveExpenseTotal()).toBe(moneyBefore);
   });
 
-  it("folds two charges sharing an order id rather than violating the partial-unique index", async () => {
-    // The signature case: one Amazon order imported under two spellings. Both
-    // charges carry the same non-null order id, so they CANNOT both survive
-    // under one vendor — re-pointing blind would raise a unique violation.
-    const keeper = await findOrCreateVendor(ctx.db, "Amazon");
-    const loser = await findOrCreateVendor(ctx.db, "Amazon.com");
-
-    const survivor = await charge(keeper, "111-AMZ-1");
-    const dead = await charge(loser, "111-AMZ-1");
-
-    await addLine("survivor line", 30, survivor);
-    await addLine("folded line", 70, dead);
+  it("folds two full bookings to the itemized booking and retains their sources", async () => {
+    const keeper = await findOrCreateVendor(ctx.db, "Synthetic Acme");
+    const { vendor: donorVendor, party } = await memberImportWorld(
+      ctx.db,
+      ctx.actor,
+    );
+    const loser = donorVendor.id;
+    const survivor = await charge(keeper, "SYN-1001", 40);
+    const { output: project } = await createRepoEntity(ctx, "project", {
+      name: "Synthetic project",
+    });
+    const funder = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic funder",
+      kind: "member",
+    });
+    const lump = await addLine("order total", 40, survivor, {
+      projectId: project.id,
+      beneficiaries: [{ partyId: party.shortcode, weight: 1 }],
+      funders: [{ partyId: funder.shortcode, weight: 1 }],
+    });
+    const payment = await settle(survivor, 40);
+    const mail = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      messageId: "synthetic-fold-receipt",
+      checksum: "b".repeat(64),
+    });
+    const importReceipt = (key: string, vendorId: VendorShortcode) =>
+      memberImport(ctx.db, ctx.actor, {
+        key,
+        defaultTrade: "other",
+        orders: [
+          {
+            stableOrderId: "synthetic-fold-receipt",
+            vendorId,
+            source: mailSource(mail),
+            extraction: {
+              status: "ready",
+              candidate: {
+                orderId: "SYN-1001",
+                orderedAt: "2024-01-15T12:00:00Z",
+                merchant: "Synthetic service merchant",
+                currency: "USD",
+                printedGrandTotal: 40,
+                lines: [
+                  {
+                    title: "first item",
+                    amount: 15,
+                    quantity: 1,
+                    lineKind: "principal",
+                  },
+                  {
+                    title: "second item",
+                    amount: 25,
+                    quantity: 1,
+                    lineKind: "fee",
+                  },
+                ],
+                payments: [],
+                allShipmentsDelivered: true,
+              },
+            },
+          },
+        ],
+      });
+    const ledger = await householdContributionLedger(ctx.db, {
+      asOf: "2026-11-30",
+    });
+    const imported = await importReceipt("initial", donorVendor.shortcode);
+    const donorCode = imported.committed.items[0]?.purchaseId;
+    if (!donorCode) throw new Error("Synthetic receipt did not book");
+    const dead = parseEntityId(
+      "purchase",
+      await resolveLiveShortcode(ctx.db, donorCode, "purchase"),
+    );
     const survivorDoc = await attachDocumentRow(survivor, "survivor-invoice");
     const deadDoc = await attachDocumentRow(dead, "folded-invoice");
 
+    const preview = await previewVendorMerge(ctx.db, {
+      keepId: await vendorCode(keeper),
+      mergeIds: [await vendorCode(loser)],
+    });
+    expect(preview.folds).toMatchObject([
+      {
+        retiredExpenses: [
+          {
+            expenseId: lump.output.id,
+            carriedTo: expect.arrayContaining([
+              expect.objectContaining({
+                fields: expect.arrayContaining(["projectId", "funders"]),
+              }),
+            ]),
+          },
+        ],
+      },
+    ]);
     const moneyBefore = await liveExpenseTotal();
     // Captured BEFORE the merge — see the earlier test's note on why.
     const keeperCode = await vendorCode(keeper);
@@ -940,7 +1039,7 @@ describe("vendor repository — mergeVendors", () => {
     );
 
     expect(merged.purchaseCount).toBe(1);
-    expect(merged.spend).toBe(100);
+    expect(merged.spend).toBe(40);
 
     expect(mergeSummary).toEqual({
       keepId: keeperCode,
@@ -948,17 +1047,38 @@ describe("vendor repository — mergeVendors", () => {
       merged: 1,
       purchasesRepointed: 0,
       purchasesFolded: 1,
-      vendorAccountsMoved: 0,
+      vendorAccountsMoved: 1,
       vendorAccountsFolded: 0,
-      carriedFields: [],
+      carriedFields: ["website"],
     });
 
     const lines = await getPurchaseExpenses(ctx.db, survivor);
     expect(lines.map((l) => l.name).sort()).toEqual([
-      "folded line",
-      "survivor line",
+      "first item",
+      "second item",
     ]);
 
+    expect(lines.find((line) => line.lineKind === "principal")?.projectId).toBe(
+      project.id,
+    );
+    expect(
+      Object.fromEntries(lines.map((line) => [line.name, line.funders])),
+    ).toEqual({
+      "first item": [{ partyId: funder.shortcode, weight: 1500 }],
+      "second item": [{ partyId: funder.shortcode, weight: 2500 }],
+    });
+    const afterLedger = await householdContributionLedger(ctx.db, {
+      asOf: "2026-11-30",
+    });
+    expect(ledger.parties).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          party: expect.objectContaining({ id: funder.shortcode }),
+          initiallyOutlaid: 40,
+        }),
+      ]),
+    );
+    expect(afterLedger.parties).toEqual(ledger.parties);
     const survivorDocs = await getDb(ctx.db).query.entityAttachment.findMany({
       where: {
         RAW: (table: PgTable) =>
@@ -985,9 +1105,515 @@ describe("vendor repository — mergeVendors", () => {
       reason: "PURCHASE_NOT_FOUND",
     });
 
-    // The folded charge's money moved to the survivor, it did not disappear
-    // with the charge.
-    expect(await liveExpenseTotal()).toBe(moneyBefore);
+    const [retired] = await getDb(ctx.db)
+      .select({ deletedAt: expense.deletedAt })
+      .from(expense)
+      .where(eq(expense.id, lump.entityId));
+    expect(retired?.deletedAt).not.toBeNull();
+    expect(await liveExpenseTotal()).toBe(moneyBefore - 4000);
+    const accepted = acceptedOrdersBoundTo((id) => eq(id, survivor));
+    expect(
+      await getDb(ctx.db).select({ emailId: accepted.emailId }).from(accepted),
+    ).toEqual([{ emailId: mail.emailId }]);
+    const [allocation] = await getDb(ctx.db)
+      .select()
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          eq(financialTransactionAllocation.transactionId, payment.id),
+          notDeleted(financialTransactionAllocation),
+        ),
+      );
+    expect(allocation).toMatchObject({
+      purchaseId: survivor,
+      amountMinor: 4000n,
+    });
+    const replay = await importReceipt("replay", keeperCode);
+    expect(replay.committed.items[0]?.purchaseId).toBe(
+      (await readPurchaseById(ctx.db, survivor)).id,
+    );
+    expect(await liveExpenseTotal()).toBe(moneyBefore - 4000);
+  });
+
+  async function importFoldOrder(
+    key: string,
+    vendorId: VendorShortcode,
+    source: MemberImportOrder["source"],
+    amounts = [15, 25],
+  ) {
+    const imported = await memberImport(ctx.db, ctx.actor, {
+      key,
+      defaultTrade: "other",
+      orders: [
+        {
+          stableOrderId:
+            source.kind === "vendor_export"
+              ? "synthetic-history"
+              : "synthetic-email",
+          source,
+          vendorId,
+          extraction: {
+            status: "ready",
+            candidate: {
+              orderId: "SYN-FOLD-IMPORT",
+              orderedAt: "2024-01-15T12:00:00Z",
+              merchant: "Synthetic service merchant",
+              currency: "USD",
+              printedGrandTotal: 40,
+              lines: amounts.map((amount, index) => ({
+                title: `synthetic item ${index + 1}`,
+                amount,
+                quantity: 1,
+                lineKind: "principal",
+              })),
+              payments: [],
+              allShipmentsDelivered: true,
+            },
+          },
+        },
+      ],
+    });
+    const code = imported.committed.items[0]?.purchaseId;
+    if (!code) throw new Error("Synthetic order did not book");
+    return {
+      code,
+      id: parseEntityId(
+        "purchase",
+        await resolveLiveShortcode(ctx.db, code, "purchase"),
+      ),
+    };
+  }
+
+  it("preserves the project cost and trade inherited by moving itemization", async () => {
+    const keeper = await findOrCreateVendor(
+      ctx.db,
+      "Synthetic attribution keeper",
+    );
+    const { vendor: donor, party } = await memberImportWorld(ctx.db, ctx.actor);
+    const survivor = await charge(keeper, "SYN-FOLD-IMPORT", 40);
+    await addLine("order total", 40, survivor, { trade: "electrical" });
+    const mail = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      messageId: "synthetic-default-receipt",
+      checksum: "b".repeat(64),
+    });
+    const imported = await importFoldOrder(
+      "default",
+      donor.shortcode,
+      mailSource(mail),
+    );
+    const { entityId, output: project } = await createRepoEntity(
+      ctx,
+      "project",
+      {
+        name: "Synthetic attributed project",
+      },
+    );
+    await updatePurchaseEventWhere(
+      ctx.db,
+      "purchase",
+      { defaultProjectId: entityId, defaultTrade: "electrical" },
+      eq(purchase.id, imported.id),
+      ctx.actor,
+    );
+    await updatePurchaseEventWhere(
+      ctx.db,
+      "expense",
+      { trade: null },
+      eq(expense.purchaseId, imported.id),
+      ctx.actor,
+    );
+    const projectCost = async (id: PurchaseId) =>
+      (await getPurchaseExpenses(ctx.db, id))
+        .filter(
+          (line) =>
+            line.projectId === project.id && line.trade === "electrical",
+        )
+        .reduce((sum, line) => sum + (line.cost ?? 0), 0);
+    const before = await projectCost(imported.id);
+    expect(before).toBe(40);
+    const input = {
+      keepId: await vendorCode(keeper),
+      mergeIds: [donor.shortcode],
+    };
+    const preview = await previewVendorMerge(ctx.db, input);
+    expect(preview.blockers).toEqual([]);
+    expect(preview.folds).toMatchObject([
+      {
+        rule: "b",
+        preservedInheritance: [
+          { projectId: entityId },
+          { projectId: entityId },
+        ],
+      },
+    ]);
+    await mergeVendors(ctx.db, input, ctx.actor);
+    expect(await projectCost(survivor)).toBe(before);
+  });
+
+  async function importedFoldPair(reviewedPurchaser = true) {
+    const keeper = await findOrCreateVendor(ctx.db, "Synthetic history Vendor");
+    const { vendor: donor, party } = await memberImportWorld(ctx.db, ctx.actor);
+    const historySource = {
+      kind: "vendor_export" as const,
+      externalKey: "history:synthetic-order",
+      checksum: "c".repeat(64),
+    };
+    const mail = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      messageId: "synthetic-import-fold",
+      checksum: "d".repeat(64),
+    });
+    const input = {
+      keepId: await vendorCode(keeper),
+      mergeIds: [donor.shortcode],
+    };
+    const history = await importFoldOrder(
+      "history",
+      input.keepId,
+      historySource,
+    );
+    // The export has reviewed purchaser attribution while the Email proves its
+    // purchaser through the retained mailbox.
+    if (reviewedPurchaser)
+      await updatePurchaseEventWhere(
+        ctx.db,
+        "purchase",
+        { purchaserOverrideId: party.id },
+        eq(purchase.id, history.id),
+        ctx.actor,
+      );
+    const receipt = await importFoldOrder(
+      "email",
+      donor.shortcode,
+      mailSource(mail),
+    );
+    return { input, history, receipt, historySource, mail };
+  }
+
+  it("converges two accepted imports across Vendors and both sources replay without booking again", async () => {
+    const { input, history, receipt, historySource, mail } =
+      await importedFoldPair();
+    expect(receipt.id).not.toBe(history.id);
+    const before = await liveExpenseTotal();
+    const preview = await previewVendorMerge(ctx.db, input);
+    expect(preview.blockers).toEqual([]);
+    expect(preview.folds).toMatchObject([
+      {
+        rule: "b",
+        mechanism: "source_convergence",
+        after: { purchaseId: history.code, lineCount: 2, signedSum: 40 },
+        acceptedSourceMoves: [{ lines: [{ lineIndex: 0 }, { lineIndex: 1 }] }],
+      },
+    ]);
+    await mergeVendors(ctx.db, input, ctx.actor);
+    expect(await liveExpenseTotal()).toBe(before - 4000);
+    const accepted = acceptedOrdersBoundTo((id) => eq(id, history.id));
+    expect(
+      await getDb(ctx.db).select({ emailId: accepted.emailId }).from(accepted),
+    ).toEqual(
+      expect.arrayContaining([{ emailId: null }, { emailId: mail.emailId }]),
+    );
+    expect(
+      (await importFoldOrder("history-replay", input.keepId, historySource))
+        .code,
+    ).toBe(history.code);
+    expect(
+      (await importFoldOrder("email-replay", input.keepId, mailSource(mail)))
+        .code,
+    ).toBe(history.code);
+    expect(await liveExpenseTotal()).toBe(before - 4000);
+    expect((await readPurchaseById(ctx.db, history.id)).expenseCount).toBe(2);
+  });
+
+  it("keeps a source-claimed statement lump and receipt intact when the claim cannot move", async () => {
+    const keeper = await findOrCreateVendor(
+      ctx.db,
+      "Synthetic statement Vendor",
+    );
+    const { vendor: donor, party } = await memberImportWorld(ctx.db, ctx.actor);
+    const survivor = await charge(keeper, "SYN-FOLD-IMPORT", 40);
+    const lump = await addLine("statement booking", 40, survivor);
+    const source = "synthetic-statement-feed";
+    await getDb(ctx.db)
+      .insert(externalSource)
+      .values({ slug: source, label: "Synthetic statement" });
+    await getDb(ctx.db)
+      .insert(ledgerSourceClaim)
+      .values({
+        expenseId: lump.entityId,
+        source,
+        sourceKey: "synthetic-statement-booking",
+        sourceKeyVersion: 1,
+        normalizedEvidence: {
+          amount: 40,
+          occurredOn: null,
+          description: null,
+          context: null,
+          disambiguator: null,
+        },
+        targetAmountMinor: 4000n,
+        reconciliationDecision: "amounts_match",
+      });
+    const mail = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      messageId: "synthetic-statement-receipt",
+      checksum: "e".repeat(64),
+    });
+    const receipt = await importFoldOrder(
+      "statement-receipt",
+      donor.shortcode,
+      mailSource(mail),
+    );
+    const input = {
+      keepId: await vendorCode(keeper),
+      mergeIds: [donor.shortcode],
+    };
+    const before = await liveExpenseTotal();
+    await expectRefused(
+      { input, survivor, absorbed: receipt.id },
+      /ledger source claim/,
+    );
+    expect(await liveExpenseTotal()).toBe(before);
+    expect(
+      await getDb(ctx.db)
+        .select({
+          expenseId: ledgerSourceClaim.expenseId,
+          deletedAt: ledgerSourceClaim.deletedAt,
+        })
+        .from(ledgerSourceClaim),
+    ).toEqual([{ expenseId: lump.entityId, deletedAt: null }]);
+  });
+
+  it("blocks accepted source convergence when the imports disagree on party attribution", async () => {
+    const { input, history, receipt } = await importedFoldPair(false);
+    const before = await liveExpenseTotal();
+    await expectRefused(
+      { input, survivor: history.id, absorbed: receipt.id },
+      /disagree on effective party attribution/,
+    );
+    expect(await liveExpenseTotal()).toBe(before);
+  });
+
+  async function duplicatePair(
+    statedTotal: number,
+    absorbedTotal = statedTotal,
+    absorbedDate?: string,
+  ) {
+    const keeper = await findOrCreateVendor(ctx.db, "Synthetic keeper");
+    const loser = await findOrCreateVendor(ctx.db, "Synthetic donor");
+    return {
+      input: {
+        keepId: await vendorCode(keeper),
+        mergeIds: [await vendorCode(loser)],
+      },
+      survivor: await charge(keeper, "SYN-PAIR", statedTotal),
+      absorbed: await charge(loser, "SYN-PAIR", absorbedTotal, absorbedDate),
+    };
+  }
+
+  async function settle(purchaseId: PurchaseId, amount: number) {
+    const account = await insertWithShortcode(ctx.db, "financialAccount", {
+      name: "Synthetic payment account",
+      identity: { kind: "credit_card", network: "visa" },
+    });
+    return insertSettlementTransaction(ctx.db, {
+      accountId: account.id,
+      purchaseId,
+      amount,
+      kind: "purchase",
+      status: "posted",
+      postedDate: "2024-01-15",
+      transactionDate: "2024-01-15",
+    });
+  }
+
+  async function expectRefused(
+    pair: Awaited<ReturnType<typeof duplicatePair>>,
+    reason: RegExp,
+  ) {
+    const preview = await previewVendorMerge(ctx.db, pair.input);
+    const survivorId = (await readPurchaseById(ctx.db, pair.survivor)).id;
+    const absorbedId = (await readPurchaseById(ctx.db, pair.absorbed)).id;
+    expect(preview.folds).toMatchObject([
+      {
+        rule: "c",
+        after: null,
+        survivor: { purchaseId: survivorId },
+        absorbed: { purchaseId: absorbedId },
+      },
+    ]);
+    expect(preview.spendAfter).toEqual(preview.spendBefore);
+    await expect(mergeVendors(ctx.db, pair.input, ctx.actor)).rejects.toThrow(
+      reason,
+    );
+    expect((await readPurchaseById(ctx.db, pair.survivor)).id).toBe(survivorId);
+    expect((await readPurchaseById(ctx.db, pair.absorbed)).id).toBe(absorbedId);
+    return preview.blockers.join("\n");
+  }
+
+  it("reports an unmatched refund and refuses to fold either Purchase", async () => {
+    const pair = await duplicatePair(40);
+    await addLine("purchase", 40, pair.survivor);
+    await addLine("purchase", 40, pair.absorbed);
+    await addLine("refund", -40, pair.absorbed);
+    expect(await expectRefused(pair, /equivalent amounts and refunds/)).toMatch(
+      /equivalent amounts and refunds/,
+    );
+  });
+
+  it("refuses different stated totals including a zero stored-value total", async () => {
+    const pair = await duplicatePair(40, 0);
+    await addLine("purchase", 40, pair.survivor);
+    await addLine("purchase", 40, pair.absorbed);
+    expect(await expectRefused(pair, /different stated totals/)).toMatch(
+      /different stated totals/,
+    );
+  });
+
+  it("reports conflicting projects without retiring either booking", async () => {
+    const pair = await duplicatePair(40);
+    const first = await createRepoEntity(ctx, "project", {
+      name: "Synthetic first project",
+    });
+    const second = await createRepoEntity(ctx, "project", {
+      name: "Synthetic second project",
+    });
+    await addLine("purchase", 40, pair.survivor, {
+      projectId: first.output.id,
+    });
+    await addLine("purchase", 40, pair.absorbed, {
+      projectId: second.output.id,
+    });
+    expect(await expectRefused(pair, /conflicting projects/)).toMatch(
+      /conflicting projects/,
+    );
+  });
+
+  it("refuses a reused order number more than 60 days apart", async () => {
+    const pair = await duplicatePair(40, 40, "2024-03-17");
+    await addLine("purchase", 40, pair.survivor);
+    await addLine("purchase", 40, pair.absorbed);
+    expect(
+      await expectRefused(pair, /same order number on different dates/),
+    ).toMatch(/same order number on different dates/);
+  });
+
+  it("refuses two different bank transactions even when the bookings agree", async () => {
+    const pair = await duplicatePair(40);
+    await addLine("purchase", 40, pair.survivor);
+    await addLine("purchase", 40, pair.absorbed);
+    await settle(pair.survivor, 40);
+    await settle(pair.absorbed, 40);
+    expect(await expectRefused(pair, /different bank transactions/)).toMatch(
+      /different bank transactions/,
+    );
+  });
+
+  it("refuses a fold with a pending Drift proposal on the absorbed Purchase", async () => {
+    const pair = await duplicatePair(40);
+    await addLine("purchase", 40, pair.survivor);
+    const [owner] = await getDb(ctx.db)
+      .select()
+      .from(recordKey)
+      .where(eq(recordKey.entityId, pair.absorbed));
+    if (!owner) throw new Error("Synthetic Purchase has no kernel owner");
+    const proposal = {
+      scopeKind: owner.scopeKind,
+      scopeKey: owner.scopeKey,
+      version: 1,
+      rules: "synthetic",
+      proposalHash: "synthetic-proposal",
+      inputsHash: "synthetic-input",
+      difference: [],
+    };
+    await getDb(ctx.db).insert(drift).values(proposal);
+    await expectRefused(pair, /pending Drift proposal/);
+    expect(await getDb(ctx.db).select().from(drift)).toMatchObject([proposal]);
+  });
+
+  it("previews the committed fold and collapses the same bank transaction to one allocation", async () => {
+    const pair = await duplicatePair(40);
+    await addLine("purchase", 40, pair.survivor);
+    await addLine("purchase", 40, pair.absorbed);
+    const bank = await settle(pair.survivor, 40);
+    await updatePurchaseEventWhere(
+      ctx.db,
+      "FinancialTransactionAllocation",
+      { amountMinor: 1500n },
+      eq(financialTransactionAllocation.transactionId, bank.id),
+      ctx.actor,
+    );
+    await createPurchaseEventRecord(ctx.db, "FinancialTransactionAllocation", {
+      purchaseId: pair.absorbed,
+      transactionId: bank.id,
+      amountMinor: 2500n,
+    });
+    const kernel = entityKernelContextSchema.parse(
+      createTestRequestContext(ctx.db, {
+        auth: { userId: ctx.actor.userId },
+      }),
+    );
+    const result = await callMcpTool(
+      createMcpServer(),
+      "entity_read",
+      {
+        action: "preview",
+        operation: { action: "merge", entity: "vendor", data: pair.input },
+      },
+      kernelRequestContext(kernel),
+      { entityKernel: kernel },
+    );
+    expect(result.isError).toBeFalsy();
+    const preview = vendorMergePreviewOut.parse(result.structuredContent);
+    expect(preview.folds).toMatchObject([
+      {
+        rule: "b",
+        survivor: {
+          lineCount: 1,
+          signedSum: 40,
+          statedTotal: 40,
+          allocations: [{ amount: 15 }],
+        },
+        absorbed: {
+          lineCount: 1,
+          signedSum: 40,
+          statedTotal: 40,
+          allocations: [{ amount: 25 }],
+        },
+        after: {
+          lineCount: 1,
+          signedSum: 40,
+          statedTotal: 40,
+          allocations: [{ amount: 40 }],
+        },
+      },
+    ]);
+    expect(preview.spendBefore.map(({ spend }) => spend)).toEqual([40, 40]);
+    expect(await readPurchaseById(ctx.db, pair.absorbed)).toMatchObject({
+      expenseTotal: 40,
+    });
+    const merged = await mergeVendors(ctx.db, pair.input, ctx.actor);
+    expect(preview.spendAfter).toEqual([
+      { vendorId: merged.vendor.id, spend: merged.vendor.spend },
+    ]);
+    expect(await readPurchaseById(ctx.db, pair.survivor)).toMatchObject({
+      expenseCount: 1,
+      expenseTotal: 40,
+      statedTotal: 40,
+    });
+    const after = await getDb(ctx.db)
+      .select()
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          eq(financialTransactionAllocation.transactionId, bank.id),
+          notDeleted(financialTransactionAllocation),
+        ),
+      );
+    expect(after).toMatchObject([
+      { purchaseId: pair.survivor, amountMinor: 4000n },
+    ]);
   });
 
   // Failure mode: repointing two issuers onto one survivor gives it two
@@ -1075,7 +1701,7 @@ describe("vendor repository — mergeVendors", () => {
     ]);
   });
 
-  it("writes the full audit trail for a merge that folds a charge", async () => {
+  it("keeps the absorbed booking when the survivor is empty and audits the move", async () => {
     const keeper = await findOrCreateVendor(ctx.db, "Audited Keeper");
     const { id: loser } = await insertWithShortcode(ctx.db, "vendor", {
       name: "Synthetic audited donor",
@@ -1085,11 +1711,15 @@ describe("vendor repository — mergeVendors", () => {
     const dead = await charge(loser, "AUD-1");
     const movedLine = await addLine("moved line", 12, dead);
 
-    await mergeVendors(
+    const { vendor: merged } = await mergeVendors(
       ctx.db,
       { keepId: await vendorCode(keeper), mergeIds: [await vendorCode(loser)] },
       ctx.actor,
     );
+    expect(merged.spend).toBe(12);
+    expect(
+      (await getPurchaseExpenses(ctx.db, survivor)).map((line) => line.id),
+    ).toEqual([movedLine.output.id]);
 
     // Every re-pointed expense records which charge it left and which it joined,
     // so the money's movement is reconstructible from the log alone.

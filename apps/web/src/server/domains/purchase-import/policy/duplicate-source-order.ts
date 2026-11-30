@@ -43,15 +43,22 @@ function pairOne(
 ): Pair | { error: string } {
   const keeps = (from: unknown, into: unknown) =>
     from === null || from === into;
-  if (
-    !keeps(line.productId, to.productId) ||
-    !keeps(line.projectId, to.projectId) ||
-    !keeps(line.productQuantity, to.productQuantity) ||
-    (line.attribution !== "[]" && line.attribution !== to.attribution) ||
-    line.effectiveAttribution !== to.effectiveAttribution
-  )
+  const conflict = [
+    ["Product", !keeps(line.productId, to.productId)],
+    ["Project", !keeps(line.projectId, to.projectId)],
+    ["quantity", !keeps(line.productQuantity, to.productQuantity)],
+    [
+      "recorded party shares",
+      line.attribution !== "[]" && line.attribution !== to.attribution,
+    ],
+    [
+      "effective party attribution",
+      line.effectiveAttribution !== to.effectiveAttribution,
+    ],
+  ].find(([, differs]) => differs)?.[0];
+  if (conflict)
     return {
-      error: `The duplicate line "${line.title}" carries a Product, Project, quantity or attribution the survivor's line does not.`,
+      error: `The duplicate line "${line.title}" and its survivor line disagree on ${conflict}.`,
     };
   const carry: Partial<Record<CarriedField, string>> = {};
   for (const field of CARRIED_FIELDS) {
