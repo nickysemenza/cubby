@@ -66,6 +66,9 @@ async function probe({ name, stub, run = null }: Probe) {
         ...empty,
         error: "Binding is unavailable in this runtime",
       };
+    // The census is household-wide on purpose: any member sees every sampled
+    // coordinator's storage metadata (status and table counts), never its
+    // transcript, which stays behind the Run-ownership proxy check.
     return { name, run, ...(await target.storageStats()), error: null };
   } catch (error) {
     return { name, run, ...empty, error: message(error) };

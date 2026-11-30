@@ -9,6 +9,7 @@ import { z } from "zod";
 
 import { getPurchaseImportRunAgentNamespace } from "~/server/cf-env";
 import {
+  controlRun,
   loadRunScopeByShortcode,
   recordRunControlEvent,
 } from "~/server/domains/run/repo/run-control";
@@ -22,17 +23,32 @@ const ACTIVE_STATUSES = new Set<string>(ACTIVE_RUN_STATUSES);
 
 const allowedSuffix = /^(?:|abort|stream)$/u;
 
+const FOREIGN_RUN = "Import Run does not belong to this member";
+
+/**
+ * Every read or control of a Run's agent holds the Run delegation rule: a
+ * photo Run may be owned by the other member's party. Callers check it before
+ * any dispatch or Run control.
+ */
+async function loadMemberAgentRunScope(input: {
+  publicId: string;
+  context: AuthenticatedRequestContext;
+  party: CurrentParty;
+}) {
+  const scope = await loadRunScopeByShortcode(input.context.db, input.publicId);
+  return delegatedRunHolds(scope, input.context.auth.userId, input.party)
+    ? scope
+    : null;
+}
+
 /** Inspect retained evidence without prompting, waking or controlling the Run. */
 export async function readPurchaseAgentConversation(input: {
   publicId: string;
   context: AuthenticatedRequestContext;
   party: CurrentParty;
 }) {
-  const scope = await loadRunScopeByShortcode(input.context.db, input.publicId);
-  // The same rule as Run delegation: a photo Run may be owned by the other
-  // member's party.
-  if (!delegatedRunHolds(scope, input.context.auth.userId, input.party))
-    throw new Error("Import Run does not belong to this member");
+  const scope = await loadMemberAgentRunScope(input);
+  if (!scope) throw new Error(FOREIGN_RUN);
   const agents = getPurchaseImportRunAgentNamespace();
   if (!agents)
     throw new Error("Purchase Agent conversation service is unavailable");
@@ -68,7 +84,8 @@ export async function proxyPurchaseAgentRequest(input: {
   party: CurrentParty;
 }) {
   const publicId = runShortcode.parse(input.publicId);
-  const scope = await loadRunScopeByShortcode(input.context.db, publicId);
+  const scope = await loadMemberAgentRunScope({ ...input, publicId });
+  if (!scope) return Response.json({ error: FOREIGN_RUN }, { status: 403 });
   const suffix = input.suffix?.replace(/^\/+|\/+$/gu, "") ?? "";
   if (!allowedSuffix.test(suffix)) {
     return Response.json(
@@ -88,6 +105,12 @@ export async function proxyPurchaseAgentRequest(input: {
       { status: 409 },
     );
   }
+
+  if (input.request.method === "POST" && suffix === "abort")
+    await controlRun(input.context.db, input.context.actorContext, {
+      runPublicId: publicId,
+      action: "cancel",
+    });
 
   const agents = getPurchaseImportRunAgentNamespace();
   if (!agents) {

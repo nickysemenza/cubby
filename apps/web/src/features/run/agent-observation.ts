@@ -131,6 +131,17 @@ export function openAgentObservation(
       signal,
     })
       .then(async (response) => {
+        // A refused viewer (another member's Run) stays refused: no retry.
+        if (response.status === 403) {
+          setSnapshot({
+            ...snapshot,
+            phase: "error",
+            error: new Error(
+              "Only the member who started this Run can follow its agent.",
+            ),
+          });
+          return;
+        }
         if (!response.ok || !response.body) {
           throw new Error(`Agent stream responded ${response.status}`);
         }
