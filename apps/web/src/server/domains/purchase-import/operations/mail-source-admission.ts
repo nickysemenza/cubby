@@ -4,7 +4,10 @@
  * membership: an original found while researching joins the roster only when
  * declared decisions establish the same purchase and the recipient's own
  * transaction. A Run without explicit member selection also needs recipient
- * attribution before an admitted Email becomes a Purchase.
+ * attribution before an admitted Email becomes a Purchase. Admission is not
+ * purchaser identity: which member's Vendor Account a source binds is the
+ * writer's purchaser check (`repo/purchaser-evidence.ts`), where `explicit`
+ * selection and a `recipient` label never count.
  */
 import type { ActorContext } from "@cubby/schemas/context";
 import type { RunId } from "@cubby/schemas/identifiers";
@@ -267,11 +270,3 @@ export async function applyMailSourceAdmissions(
       );
   }
 }
-
-/** Whether linking may record the recipient's relationship with the Vendor. */
-export const mailAttributedToRecipient = (
-  admission: MailSourceAdmission | undefined,
-) =>
-  !admission ||
-  admission.attribution === "explicit" ||
-  admission.attribution === "recipient";

@@ -13,10 +13,12 @@ import type { z } from "zod";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import type { Database } from "~/server/db";
+import { user } from "~/server/db/auth.schema";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   expense,
+  ledgerParty,
   orderMail,
   product,
   purchase,
@@ -214,6 +216,22 @@ export async function retainedMailFixture(
     classificationVersion?: string;
   },
 ) {
+  const sender =
+    input.sender === undefined ? "orders@shop.example" : input.sender;
+  // Retained Gmail always carries addressing headers. Without named ones the
+  // fixture is the vendor writing to the owner's sign-in address, which proves
+  // the owner as purchaser.
+  const [owner] = await getDb(db)
+    .select({ email: user.email })
+    .from(ledgerParty)
+    .innerJoin(user, eq(user.id, ledgerParty.userId))
+    .where(eq(ledgerParty.id, input.ledgerPartyId))
+    .limit(1);
+  const content = input.content ?? {
+    snippet: null,
+    bodyText: input.bodyText ?? `Synthetic ${input.messageId}`,
+    bodyHtml: null,
+  };
   const [mail] = await getDb(db)
     .insert(orderMail)
     .values({
@@ -221,11 +239,10 @@ export async function retainedMailFixture(
       ledgerPartyId: input.ledgerPartyId,
       vendorId: input.vendorId,
       rawChecksum: input.checksum,
-      content: input.content ?? {
-        snippet: null,
-        bodyText: input.bodyText ?? `Synthetic ${input.messageId}`,
-        bodyHtml: null,
-      },
+      content:
+        content.headers === undefined && sender && owner
+          ? { ...content, headers: { from: sender, to: owner.email } }
+          : content,
     })
     .returning();
   if (!mail) throw new Error("Synthetic mail fixture did not persist");
@@ -233,7 +250,7 @@ export async function retainedMailFixture(
     ledgerPartyId: input.ledgerPartyId,
     mailboxId: input.mailboxId ?? "synthetic-mailbox",
     messageId: input.messageId,
-    sender: input.sender === undefined ? "orders@shop.example" : input.sender,
+    sender,
     subject:
       input.subject === undefined
         ? `Synthetic ${input.messageId}`

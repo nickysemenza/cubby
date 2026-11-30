@@ -10,6 +10,7 @@ import {
   runEntityId,
 } from "@cubby/schemas/identifiers";
 import { decisionChannel } from "@cubby/schemas/kernel/stage";
+import { authenticatedPurchaserEvidence } from "@cubby/schemas/mailbox-research";
 import {
   commitPurchaseImportInput,
   commitPurchaseImportOut,
@@ -34,6 +35,7 @@ import { z } from "zod";
 
 import { scrubErrorMessage } from "~/lib/error-diagnostics";
 import type { DecisionPort } from "~/server/ai/decision-model";
+import { mailAttributionChoices } from "~/server/ai/policy/prompts/mail";
 import type { Database } from "~/server/db";
 import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
 import { textArrayParam } from "~/server/db/helpers/array-param";
@@ -127,11 +129,12 @@ import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 
 import { linkExactOrderEmails } from "../repo/email-purchase-decision";
 import { readExistingOrderCandidates } from "../repo/existing-order-candidates";
-import { ensureMailVendorAccount } from "../repo/gmail/mail-account";
 import {
   importVendorCandidates,
   resolveImportVendor,
 } from "../repo/import-vendor";
+import { readMailOwnerEvidence } from "../repo/mail-owner";
+import type { MailOwnerContext } from "../repo/mail-owner-types";
 import {
   appendOrderEvidence,
   orderEventKey,
@@ -143,9 +146,15 @@ import {
   normalizeOrderKey,
   reviewedVendorOrderOwner,
 } from "../repo/order-identity";
+import {
+  assertPurchaserBinding,
+  readPurchaserProof,
+  runVendorAccountFor,
+} from "../repo/purchaser-evidence";
 import { settleOrderEvidence } from "../repo/settle-order-evidence";
 import { lineIdentifierRequests } from "../repo/writer-decisions";
 import { planFallbackExpenses } from "../repo/writer-plan";
+import { mailJudgmentEvidence } from "../service/mail-source-judgment";
 import { attachOrderLineThumbnails } from "./line-thumbnails";
 import {
   prepareMailAttachmentDecisions,
@@ -674,8 +683,24 @@ const sourceOwnerObservation = z.object({
     .nullable(),
 });
 const SOURCE_OWNER_OBSERVATIONS = "sourceOwnerObservations";
+/**
+ * Purchaser evidence prepare saw for each order, for commit's binding check:
+ * the checksum-bound attribution label judged for its Email, and a member
+ * session's signed-in order page. Kept like the owner observations.
+ */
+const purchaserObservation = z.object({
+  stableOrderId: z.string(),
+  judgment: z.enum(mailAttributionChoices).nullable(),
+  authenticated: authenticatedPurchaserEvidence.nullable(),
+});
+const PURCHASER_OBSERVATIONS = "purchaserObservations";
+const PRIVATE_PREPARATION_KEYS = new Set<string>([
+  SOURCE_OWNER_OBSERVATIONS,
+  PURCHASER_OBSERVATIONS,
+]);
 const recordedPreparation = preparePurchaseImportOut.extend({
   [SOURCE_OWNER_OBSERVATIONS]: z.array(sourceOwnerObservation).optional(),
+  [PURCHASER_OBSERVATIONS]: z.array(purchaserObservation).optional(),
 });
 
 /**
@@ -743,6 +768,11 @@ async function prepareInRun(
   decisionPort?: DecisionPort,
 ) {
   assertRunCapability(scope.purpose, "prepare");
+  if (actor.runId && parsed.orders.some((order) => order.purchaser))
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "Only a member's own session supplies purchaser evidence from a signed-in vendor account; omit purchaser.",
+    );
   // Before the operation ledger: a nested attachment key and its stored form
   // are one source, so retries and the writer see a single identity.
   const input = {
@@ -1065,6 +1095,16 @@ async function prepareInRun(
               checksum: fence.checksum,
               holder: fence.holder,
             })),
+            [PURCHASER_OBSERVATIONS]: input.orders.map((order) => {
+              const mail = retainedMail.get(order);
+              return {
+                stableOrderId: order.stableOrderId,
+                judgment:
+                  admissions.find((row) => mail && row.mail.id === mail.id)
+                    ?.judgment?.label ?? null,
+                authenticated: order.purchaser ?? null,
+              };
+            }),
           }),
         );
         return result;
@@ -1301,6 +1341,9 @@ export async function commitPurchaseImport(
         string,
         PreparedMailAttachmentDecisions
       >();
+      /** Each Email's compact HTML text, for the purchaser check. */
+      const purchaserHtml = new Map<string, string | null>();
+      const purchaserMailboxes = new Set<string>();
       for (const { order } of await loadPreparation(
         db,
         scope.runId,
@@ -1316,7 +1359,7 @@ export async function commitPurchaseImport(
           },
           order.evidenceChecksum,
         );
-        if (mail && !preparedAttachments.has(mail.id))
+        if (mail && !preparedAttachments.has(mail.id)) {
           preparedAttachments.set(
             mail.id,
             await prepareMailAttachmentDecisions(
@@ -1326,7 +1369,17 @@ export async function commitPurchaseImport(
               _decisionPort,
             ),
           );
+          purchaserHtml.set(mail.id, mailJudgmentEvidence(mail).htmlText);
+          purchaserMailboxes.add(mail.mailboxId);
+        }
       }
+      // Owner evidence reads Gmail profiles: before the gate, never under it.
+      const ownerContext: MailOwnerContext | null = preparedAttachments.size
+        ? await readMailOwnerEvidence(db, {
+            ledgerPartyId: scope.ledgerPartyId,
+            mailboxIds: [...purchaserMailboxes],
+          })
+        : null;
       return householdWrite(db, async (database) => {
         // Cancellation locks the Run before the operation row too.
         await getDb(database)
@@ -1357,9 +1410,10 @@ export async function commitPurchaseImport(
         const publicPreparation = preparePurchaseImportOut.parse(
           recorded.result,
         );
-        const observedOwners = recordedPreparation.parse(recorded.result)[
-          SOURCE_OWNER_OBSERVATIONS
-        ];
+        const recordedPrivate = recordedPreparation.parse(recorded.result);
+        const observedOwners = recordedPrivate[SOURCE_OWNER_OBSERVATIONS];
+        const observedPurchasers =
+          recordedPrivate[PURCHASER_OBSERVATIONS] ?? [];
         /** Emails this commit takes over from the ended Run that held them. */
         const takeovers = new Map<
           string,
@@ -1427,6 +1481,8 @@ export async function commitPurchaseImport(
         const evidence: Array<
           Parameters<typeof appendOrderEvidence>[1][number]
         > = [];
+        /** Each mail order's proven purchaser, by prepared order id. */
+        const purchaserParties = new Map<string, LedgerPartyId>();
         async function loadPreparedEvidence() {
           for (const { order, lines } of stored) {
             const vendorId = order.vendorId ?? scope.vendorId;
@@ -1483,16 +1539,47 @@ export async function commitPurchaseImport(
               throw new Error(
                 "Prepared target or evidence changed before commit",
               );
-            const vendorAccountId =
-              scope.vendorAccountId ??
-              (mail
-                ? (
-                    await ensureMailVendorAccount(database, {
-                      vendorId,
-                      ledgerPartyId: scope.ledgerPartyId,
-                    })
-                  ).id
-                : null);
+            // Mail binds only the member its evidence proves bought the
+            // order; a Run-supplied account must be that member's.
+            const purchaser = observedPurchasers.find(
+              (row) => row.stableOrderId === order.stableOrderId,
+            );
+            const binding = mail
+              ? await assertPurchaserBinding(database, {
+                  vendorId,
+                  actorUserId: actor.userId,
+                  accountId: scope.vendorAccountId,
+                  proof: await readPurchaserProof(database, {
+                    sourcePartyId: scope.ledgerPartyId,
+                    mail,
+                    htmlText: purchaserHtml.get(mail.id) ?? null,
+                    owner: ownerContext,
+                    judgment: purchaser?.judgment ?? null,
+                    session:
+                      purchaser?.authenticated && !actor.runId
+                        ? {
+                            partyId: scope.ledgerPartyId,
+                            quote: purchaser.authenticated.quote,
+                          }
+                        : null,
+                    orderId: extraction.candidate.orderId,
+                    email: {
+                      emailId: mail.emailId,
+                      checksum: mail.rawChecksum,
+                    },
+                  }),
+                })
+              : null;
+            if (binding) purchaserParties.set(order.id, binding.partyId);
+            const vendorAccountId = binding
+              ? binding.accountId
+              : scope.vendorAccountId
+                ? await runVendorAccountFor(database, {
+                    accountId: scope.vendorAccountId,
+                    vendorId,
+                    ledgerPartyId: scope.ledgerPartyId,
+                  })
+                : null;
             const orderKey = sourceOrderKey({
               vendorId,
               orderId: extraction.candidate.orderId,
@@ -2334,6 +2421,7 @@ export async function commitPurchaseImport(
           const target = {
             event: extraction.candidate?.sourceEvent ?? "confirmation",
             purchaseId: saved.id,
+            purchaserPartyId: purchaserParties.get(order.id) ?? null,
           };
           // Thumbnails still attach to the Purchase this order reached.
           thumbnailWork.push({
@@ -2454,7 +2542,9 @@ function publicOperationResult(result: unknown) {
   if (!result || typeof result !== "object" || Array.isArray(result))
     return result;
   return Object.fromEntries(
-    Object.entries(result).filter(([key]) => key !== SOURCE_OWNER_OBSERVATIONS),
+    Object.entries(result).filter(
+      ([key]) => !PRIVATE_PREPARATION_KEYS.has(key),
+    ),
   );
 }
 

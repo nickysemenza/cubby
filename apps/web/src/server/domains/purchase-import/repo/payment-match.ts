@@ -17,6 +17,7 @@ import {
   purchasePaymentEvidence,
   sourceOrderObservation,
   vendor,
+  vendorAccount,
 } from "~/server/db/schema";
 import { allocationSetViolation } from "~/server/domains/financial-transaction/policy/allocation-set";
 import {
@@ -85,6 +86,12 @@ export type PaymentMatchInput = {
   vendorsByMerchant: ReadonlyMap<string, ReadonlySet<string>>;
   /** Each fact's effective binding, by fact kind and id. */
   effectiveBindings: ReadonlyMap<string, Binding>;
+  /**
+   * The purchaser of each order event whose import bound a live Vendor
+   * Account: that account's member. Other events' purchaser is the source's
+   * own party.
+   */
+  purchasers: ReadonlyMap<string, string>;
 };
 
 /** One payment scope's connected Orders and payments, followed through its own reads. */
@@ -392,8 +399,12 @@ function paymentChoices(
     const eligible: ChargeMatchRead[] = [];
     const explicit: ChargeMatchRead[] = [];
     let purchaseId: string | null | undefined;
+    // Only the purchaser's own card pays; funding by another member is a
+    // separate settlement decision.
+    const purchaser =
+      input.purchasers.get(orderEventKey(order)) ?? order.ledgerPartyId;
     for (const movement of roster) {
-      if (movement.party !== order.ledgerPartyId) continue;
+      if (movement.party !== purchaser) continue;
       const { transaction } = movement;
       const decision = decisions.get(movement.subject);
       if (decision === "distinct") continue;
@@ -632,6 +643,7 @@ export const paymentMatching: Pick<
       "deletedAt",
     ]),
     source.table(vendor, ["name", "aliases", "deletedAt"], [vendorMerchants]),
+    source.table(vendorAccount, ["ledgerPartyId", "deletedAt"]),
     source.table(recordKey, ["scopeKind", "scopeKey", "entity", "entityId"]),
     source.table(
       entityIdentity,
@@ -789,12 +801,14 @@ export const paymentMatching: Pick<
     // A scope's Orders name their charges and Purchases through in-force
     // decisions on their events and Emails. An identity `same` can select a
     // charge at an amount outside the closure; a `purchaseId` assignment
-    // chooses the Purchase whose owner the proof follows.
+    // chooses the Purchase whose owner the proof follows; a `vendorAccountId`
+    // assignment names the purchaser whose cards may pay.
     const subjectsOf = closures.map(
       (closure) =>
         new Set(
           closure.orders.flatMap((row) => [
             orderEventKey(row),
+            `purchaseEvent:${orderEventKey(row)}`,
             ...(row.emailId ? [recordSubject("email", row.emailId)] : []),
           ]),
         ),
@@ -814,7 +828,7 @@ export const paymentMatching: Pick<
       ),
       sql`${decision.id} = ANY(ARRAY(
         SELECT DISTINCT ON (d.subject, d.channel, d.slot) d.id FROM "Decision" d
-        WHERE (d.channel = ${decisionChannel.enum.assignment} AND d.slot = 'purchaseId'
+        WHERE (d.channel = ${decisionChannel.enum.assignment} AND d.slot IN ('purchaseId', 'vendorAccountId')
             AND d.subject = ANY(${textArrayParam(allSubjects)}))
           OR (d.channel = ${decisionChannel.enum.identity}
             AND (d.subject = ANY(${textArrayParam(allEvents)}) OR d.other = ANY(${textArrayParam(allEvents)})))
@@ -841,12 +855,32 @@ export const paymentMatching: Pick<
     const purchaseChoicesOf = subjectsOf.map((subjects) =>
       choices.flatMap((row) =>
         row.channel === decisionChannel.enum.assignment &&
+        row.field === "purchaseId" &&
         row.kind === "set" &&
         subjects.has(row.subject) &&
         typeof row.value === "string"
           ? [row.value]
           : [],
       ),
+    );
+    const accountChoicesOf = subjectsOf.map(
+      (subjects) =>
+        new Map(
+          choices.flatMap((row) =>
+            row.channel === decisionChannel.enum.assignment &&
+            row.field === "vendorAccountId" &&
+            row.kind === "set" &&
+            subjects.has(row.subject) &&
+            typeof row.value === "string"
+              ? [
+                  [
+                    row.subject.slice("purchaseEvent:".length),
+                    row.value.toLowerCase(),
+                  ] as const,
+                ]
+              : [],
+          ),
+        ),
     );
     // `c.reference` reads an id in any letter case and a shortcode in upper case.
     const uuidLike =
@@ -970,6 +1004,9 @@ export const paymentMatching: Pick<
             ]),
             closure.scoped.lookup(manualEntry, manualAllocations, ids),
             closure.scoped.lookup(decision, decidedAllocations, ids),
+            closure.scoped.rows(vendorAccount, [
+              ...new Set(accountChoicesOf[index]!.values()),
+            ]),
             closure.scoped.bindings({
               facts: [
                 ...closure.orders.map((row) => ({
@@ -1008,8 +1045,23 @@ export const paymentMatching: Pick<
     return new Map(
       closures.map(({ key, orders, payments }, index) => {
         const transactions = transactionsOf[index]!;
-        const [accounts, orderVendors, merchants, manuals, recorded, bindings] =
-          scopedReads[index]!;
+        const [
+          accounts,
+          orderVendors,
+          merchants,
+          manuals,
+          recorded,
+          vendorAccounts,
+          bindings,
+        ] = scopedReads[index]!;
+        const purchasers = new Map(
+          [...accountChoicesOf[index]!].flatMap(([event, accountId]) => {
+            const account = vendorAccounts.get(accountId);
+            return account && !account.deletedAt
+              ? [[event, account.ledgerPartyId] as const]
+              : [];
+          }),
+        );
         const owned = new Set(purchasesOf[index]!.owned);
         const records = owners.filter((row) => owned.has(row.entityId));
         const vendors = unique([...orderVendors.values(), ...merchants]);
@@ -1064,6 +1116,7 @@ export const paymentMatching: Pick<
             paymentsByOrder,
             vendorsByMerchant,
             effectiveBindings: effective,
+            purchasers,
           },
         ];
       }),

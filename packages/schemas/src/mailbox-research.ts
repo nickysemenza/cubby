@@ -1,6 +1,10 @@
 import { mailImportGapCategory } from "./email-fields";
 import { shipmentEvidence } from "./shipment-evidence";
 import { supportedDecisionModelSchema } from "@cubby/shared/ai/models";
+import {
+  DISTINCT_FROM_QUOTE_MAX,
+  DISTINCT_FROM_URL_MAX,
+} from "@cubby/shared/client-constants";
 import { z } from "zod";
 import {
   entityIdSchema,
@@ -592,6 +596,24 @@ export const mailFinancialAssociation = mailFinancialReview.extend({
   reviewedAccountDeleted: z.boolean(),
   accountChanged: z.boolean(),
 });
+/**
+ * Purchaser-identity evidence from a Member session: the order page of a
+ * vendor account signed in in the calling member's own browser, quoting the
+ * order id. Pi never supplies it.
+ */
+export const authenticatedPurchaserEvidence = z
+  .object({
+    kind: z.literal("authenticated_account"),
+    url: z.url().max(DISTINCT_FROM_URL_MAX),
+    quote: z.string().trim().min(1).max(DISTINCT_FROM_QUOTE_MAX),
+  })
+  .describe(
+    "The order page of the vendor account signed in in your own browser: its url and a quote naming the order id. It proves you bought the order, so Cubby binds your Vendor Account. Omit unless you read that page yourself.",
+  );
+export type AuthenticatedPurchaserEvidence = z.infer<
+  typeof authenticatedPurchaserEvidence
+>;
+
 const mailResolveDisposition = z.discriminatedUnion("kind", [
   z
     .object({
@@ -619,6 +641,7 @@ const mailResolveDisposition = z.discriminatedUnion("kind", [
         ),
       settlement: mailSettlementReview.optional(),
       via: mailAdmissionPath.optional(),
+      purchaser: authenticatedPurchaserEvidence.optional(),
     })
     .refine(
       (value) =>

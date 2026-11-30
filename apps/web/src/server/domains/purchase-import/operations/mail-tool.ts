@@ -6,6 +6,7 @@ import { buildActorContext, type ActorContext } from "@cubby/schemas/context";
  * Emails its Mail import Run admitted.
  */
 import {
+  type LedgerPartyId,
   parseEntityId,
   parseShortcodeFor,
   type RunId,
@@ -93,7 +94,6 @@ import {
   productionOrderMailAttachmentStorage,
   type OrderMailAttachmentStorage,
 } from "../repo/gmail/attachment-storage";
-import { ensureMailVendorAccount } from "../repo/gmail/mail-account";
 import { recordEmailClassificationObservation } from "../repo/gmail/observations";
 import { clearUnrelatedOriginal } from "../repo/gmail/persistence";
 import { gmailProviderForUser } from "../repo/gmail/provider";
@@ -115,8 +115,15 @@ import {
   mailOutcomeSnapshotFor,
   storedMailOutcome,
 } from "../repo/mail-outcome/outcome";
+import { readMailOwnerEvidence } from "../repo/mail-owner";
+import type { MailOwnerContext } from "../repo/mail-owner-types";
+import {
+  assertPurchaserBinding,
+  readPurchaserProof,
+} from "../repo/purchaser-evidence";
 import { ingestGmailMessages } from "../service/gmail/ingest";
 import { prepareMailFinancialEvent } from "../service/mail-financial-event";
+import { mailJudgmentEvidence } from "../service/mail-source-judgment";
 import {
   attachmentEvidenceFingerprint,
   prepareMailAttachmentDecisions,
@@ -124,7 +131,6 @@ import {
 } from "./mail-attachment-purpose";
 import {
   applyMailSourceAdmissions,
-  mailAttributedToRecipient,
   prepareMailSourceAdmissions,
   type MailSourceAdmission,
 } from "./mail-source-admission";
@@ -528,7 +534,8 @@ async function attachRetainedSource(
 /**
  * Record that an Email supports one lifecycle event of a Purchase. Keyed by
  * (Email, Purchase, event, checksum), so a replay adds nothing; a member's
- * dismissal of this Email for the Purchase refuses the link.
+ * dismissal of this Email for the Purchase refuses the link. Linking binds no
+ * Vendor Account: the caller binds the purchaser its evidence proves.
  */
 async function linkOrderMail(
   db: Database,
@@ -544,11 +551,10 @@ async function linkOrderMail(
     proposedBy: "agent" | "import" | "heuristic";
     rule?: { revision: string; runId: RunId };
     /**
-     * False for an Email whose transaction is not attributed to its
-     * recipient: it may evidence the Purchase, but a forwarded copy never
-     * establishes the recipient's Vendor relationship.
+     * The purchaser this copy's evidence proves. A Purchase on another
+     * member's Vendor Account takes the link only when that member is it.
      */
-    attributed?: boolean;
+    purchaserPartyId: LedgerPartyId | null;
     attachmentDecisions: PreparedMailAttachmentDecisions;
   },
 ) {
@@ -589,7 +595,8 @@ async function linkOrderMail(
     );
   if (
     chosen.accountPartyId &&
-    chosen.accountPartyId !== input.mail.ledgerPartyId
+    chosen.accountPartyId !== input.mail.ledgerPartyId &&
+    chosen.accountPartyId !== input.purchaserPartyId
   )
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
@@ -688,11 +695,6 @@ async function linkOrderMail(
       "automatic",
       undefined,
     );
-  if (input.attributed !== false)
-    await ensureMailVendorAccount(db, {
-      vendorId: chosen.vendorId,
-      ledgerPartyId: input.mail.ledgerPartyId,
-    });
   await attachRetainedSource(db, {
     orderMailId: input.mail.id,
     purchaseId: chosen.id,
@@ -1065,6 +1067,10 @@ export async function resolveMail(
   let attachmentDecisions: PreparedMailAttachmentDecisions | undefined;
   let admissions: MailSourceAdmission[] = [];
   let financialEvent: PreparedMailFinancialEvent | undefined;
+  /** Purchaser evidence read before the gate (Gmail profile addresses). */
+  let purchaserContext:
+    | { owner: MailOwnerContext; htmlText: string | null }
+    | undefined;
   if (disposition.kind === "financial" && actor.runId) {
     const { mail } = await ownedMail(db, input, actor, "share");
     const message = await mailboxRow(db, mail);
@@ -1118,6 +1124,13 @@ export async function resolveMail(
       actor,
       decisionPort,
     );
+    purchaserContext = {
+      owner: await readMailOwnerEvidence(db, {
+        ledgerPartyId: mail.ledgerPartyId,
+        mailboxIds: [mail.mailboxId],
+      }),
+      htmlText: mailJudgmentEvidence(mail).htmlText,
+    };
   }
   // The gate before the Purchase rows this locks; shipment intake takes it.
   const settled = await householdWrite(db, async (tdb) => {
@@ -1175,6 +1188,7 @@ export async function resolveMail(
         .select({
           id: purchase.id,
           vendorId: purchase.vendorId,
+          orderId: purchase.orderId,
           accountPartyId: vendorAccount.ledgerPartyId,
         })
         .from(purchase)
@@ -1204,10 +1218,47 @@ export async function resolveMail(
           "MAIL_REQUEST_REFUSED",
           "This Mail import is limited to its selected Vendor.",
         );
+      // Each target's purchaser, from this copy's evidence and the
+      // Purchase's order id; without proof the link binds nothing.
+      const judgment =
+        admissions.find((admission) => admission.mail.id === mail.id)?.judgment
+          ?.label ?? null;
+      const proofs = new Map<
+        string,
+        Awaited<ReturnType<typeof readPurchaserProof>>
+      >();
+      for (const target of targets)
+        proofs.set(
+          target.id,
+          await readPurchaserProof(tdb, {
+            sourcePartyId: mail.ledgerPartyId,
+            mail,
+            htmlText: purchaserContext?.htmlText ?? null,
+            owner: purchaserContext?.owner ?? null,
+            judgment,
+            session:
+              disposition.purchaser && !actor.runId
+                ? {
+                    partyId: mail.ledgerPartyId,
+                    quote: disposition.purchaser.quote,
+                  }
+                : null,
+            orderId: target.orderId,
+            email: { emailId: mail.emailId, checksum: mail.rawChecksum },
+          }),
+        );
+      const provenParty = (id: string) => {
+        const proof = proofs.get(id);
+        return proof && "partyId" in proof ? proof.partyId : null;
+      };
+      // A copy may evidence another member's Purchase only when its own
+      // evidence proves that member bought it.
       if (
         targets.some(
           (row) =>
-            row.accountPartyId && row.accountPartyId !== mail.ledgerPartyId,
+            row.accountPartyId &&
+            row.accountPartyId !== mail.ledgerPartyId &&
+            row.accountPartyId !== provenParty(row.id),
         )
       )
         throw createAppError(
@@ -1252,11 +1303,18 @@ export async function resolveMail(
                 ? { revision: rule.revision, runId: importRunId }
                 : undefined,
             attachmentDecisions,
-            attributed: mailAttributedToRecipient(
-              admissions.find((admission) => admission.mail.id === mail.id),
-            ),
+            purchaserPartyId: provenParty(id),
           }),
         );
+      for (const target of targets) {
+        const proof = proofs.get(target.id);
+        if (proof && "partyId" in proof)
+          await assertPurchaserBinding(tdb, {
+            vendorId: target.vendorId,
+            proof,
+            actorUserId: actor.userId,
+          });
+      }
       if (disposition.shipments?.length) {
         const message = await mailboxRow(tdb, mail);
         if (!message)
@@ -1435,7 +1493,12 @@ export async function linkImportedMail(
   db: Database,
   input: {
     mail: RetainedMail;
-    purchases: { event: MailEvent; purchaseId: string }[];
+    /** `purchaserPartyId`: the purchaser the commit proved and bound. */
+    purchases: {
+      event: MailEvent;
+      purchaseId: string;
+      purchaserPartyId: LedgerPartyId | null;
+    }[];
     actorUserId: UserId;
     runId: RunId;
     attachmentDecisions: PreparedMailAttachmentDecisions;
@@ -1464,6 +1527,7 @@ export async function linkImportedMail(
       event: target.event,
       actorUserId: input.actorUserId,
       proposedBy: "import",
+      purchaserPartyId: target.purchaserPartyId,
       attachmentDecisions: input.attachmentDecisions,
     });
   const vendorIds = await getDb(db)

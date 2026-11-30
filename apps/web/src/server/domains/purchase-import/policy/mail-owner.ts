@@ -35,7 +35,7 @@ export function normalizeMailAddress(address: string): string | null {
  * inside `<…>` counts when present; quoted display names, comments and group
  * labels never do, so `"owner@x" <friend@y>` names only friend@y.
  */
-function headerAddresses(value: string | undefined): Set<string> {
+export function headerAddresses(value: string | undefined): Set<string> {
   const found = new Set<string>();
   for (const mailbox of withoutQuotesAndComments(value ?? "").split(/[,;]/u)) {
     const angle = /<([^<>]*)>/u.exec(mailbox);
@@ -126,7 +126,7 @@ export function isOwnMail(
   return ![...senders].some((address) => household.has(address));
 }
 
-function addressSet(parties: readonly MailParty[]): Set<string> {
+export function addressSet(parties: readonly MailParty[]): Set<string> {
   return new Set(
     parties.flatMap((party) =>
       party.addresses.flatMap((address) => {

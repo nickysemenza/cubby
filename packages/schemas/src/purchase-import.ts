@@ -11,7 +11,11 @@ import { z } from "zod";
 import { agentImportRunPurpose } from "./import-run-agent";
 import { plainDate } from "./base-entity";
 
-import { mailAdmissionPath, mailEvent } from "./mailbox-research";
+import {
+  authenticatedPurchaserEvidence,
+  mailAdmissionPath,
+  mailEvent,
+} from "./mailbox-research";
 import { importSourceIdentity, importSourceKind } from "./import-source";
 export { importSourceIdentity, importSourceKind } from "./import-source";
 import { money } from "./money";
@@ -964,6 +968,7 @@ const preparedImportOrderInput = z
       .describe(
         "Reviewed existing-order candidates (the claim's known.existingOrders) this order is not, after reading their identifiers, lines, totals and dates. A mail order with a candidate needs targetPurchaseId or this.",
       ),
+    purchaser: authenticatedPurchaserEvidence.optional(),
     stableOrderId: stableImportItemId,
     itemOperationId: importItemOperationId,
     source: importSourceIdentity.extend({

@@ -17,7 +17,10 @@
  * without naming that Run, so the coordinator escalates instead of linking;
  * a Run holding a full 50-target batch refuses the supporting original its
  * notice needs, leaving the notice unresolved, or a looping coordinator grows
- * the roster past its backstop. Deterministic original checks precede all admission judgments.
+ * the roster past its backstop; a receipt the other household member
+ * forwarded binds the recipient's Vendor Account (mailbox custody taken as
+ * purchaser identity), at commit or through a link. Deterministic original
+ * checks precede all admission judgments.
  */
 import type { ActorContext } from "@cubby/schemas/context";
 import type { LedgerPartyId, RunId } from "@cubby/schemas/identifiers";
@@ -29,6 +32,7 @@ import {
   MAIL_RUN_ROSTER_LIMIT,
   mailResearchRunInput,
 } from "@cubby/schemas/run-fields";
+import { testUserId } from "@cubby/schemas/testing";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { and, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
@@ -36,6 +40,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { DecisionPort } from "~/server/ai/decision-model";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { account } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
@@ -49,6 +54,7 @@ import {
 } from "~/server/db/schema";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import type { RetainedMail } from "~/server/domains/mail/repo/retained-mail";
+import { setMailImport } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import { admitSupportingMailSource } from "~/server/domains/purchase-import/repo/mail-run-membership";
 
 import { commitPurchaseImport, preparePurchaseImport } from "./import-orders";
@@ -374,6 +380,129 @@ describe("Mail import source admission", () => {
     ).toEqual([]);
   });
 
+  it("never binds the recipient's Vendor Account for a receipt the other member forwarded", async () => {
+    const { party, vendor } = await world();
+    const otherUserId = testUserId("admission-other-member");
+    await getDb(ctx.db).insert(user).values({
+      id: otherUserId,
+      name: "Other Synthetic Member",
+      email: "other-member@example.test",
+      emailVerified: true,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Other Synthetic Member",
+      kind: "member",
+      userId: otherUserId,
+    });
+    // The other member's own mailbox runs Mail import: their original can
+    // supply the proof, so the forward waits for it.
+    await getDb(ctx.db).insert(account).values({
+      id: crypto.randomUUID(),
+      accountId: "synthetic-other-mailbox",
+      providerId: "google",
+      userId: otherUserId,
+      refreshToken: "synthetic-refresh",
+      updatedAt: new Date(),
+    });
+    await setMailImport(ctx.db, {
+      mailboxId: "synthetic-other-mailbox",
+      enabled: true,
+    });
+    const [recipient] = await getDb(ctx.db)
+      .select({ email: user.email })
+      .from(user)
+      .where(eq(user.id, ctx.actor.userId));
+    const forwarded = await retain(
+      party.id,
+      "household-forward",
+      "---------- Forwarded message ---------\nFrom: orders@kettle.example.test\nOrder SYN-21 Synthetic kettle USD 24.00",
+      {
+        headers: {
+          from: "Other Synthetic Member <other-member@example.test>",
+          to: recipient!.email,
+          subject: "Fwd: Order SYN-21",
+        },
+      },
+    );
+    const { id, actor } = await mailRun(party, [forwarded], "discovery");
+    // A household forward reads as the household's purchase to the model.
+    const port = decisions({ attribution: "recipient" });
+    await preparePurchaseImport(
+      ctx.db,
+      prepareInput(id, "household", vendor.shortcode, forwarded, "SYN-21"),
+      actor,
+      port,
+    );
+    await expect(
+      commitPurchaseImport(
+        ctx.db,
+        {
+          _runExecution: { runId: id, operationId: "commit:household" },
+          prepareOperationId: "prepare:household",
+          defaultTrade: "other",
+          resolutions: [
+            {
+              stableOrderId: "household",
+              stableLineId: "household:line-1",
+              resolution: { kind: "expense_only" },
+            },
+          ],
+        },
+        actor,
+        port,
+      ),
+    ).rejects.toMatchObject({
+      reason: "PURCHASER_EVIDENCE_REQUIRED",
+      message: expect.stringContaining("absent=household_forward"),
+    });
+    const ownAccounts = () =>
+      getDb(ctx.db)
+        .select()
+        .from(vendorAccount)
+        .where(
+          and(
+            eq(vendorAccount.ledgerPartyId, party.id),
+            notDeleted(vendorAccount),
+          ),
+        );
+    expect(await ownAccounts()).toEqual([]);
+    expect(
+      await getDb(ctx.db)
+        .select()
+        .from(purchase)
+        .where(and(eq(purchase.orderId, "SYN-21"), notDeleted(purchase))),
+    ).toEqual([]);
+
+    // A link to the order's existing Purchase evidences it and binds nothing.
+    const existing = await createPurchaseEventRecord(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      orderId: "SYN-21",
+    });
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "failed", endedAt: new Date() })
+      .where(eq(run.id, id));
+    await resolveMail(
+      ctx.db,
+      {
+        mailboxId,
+        messageId: forwarded.messageId,
+        checksum: forwarded.rawChecksum,
+        disposition: {
+          kind: "linked",
+          purchaseIds: [existing.shortcode],
+          event: "confirmation",
+        },
+      },
+      ctx.actor,
+      undefined,
+      port,
+    );
+    expect(await ownAccounts()).toEqual([]);
+  });
+
   async function ownInvoice(
     partyId: LedgerPartyId,
     messageId: string,
@@ -577,8 +706,13 @@ describe("Mail import source admission", () => {
   it("refuses a supporting original once the roster reaches its backstop", async () => {
     const { party } = await world();
     const roster = [];
+    // Named headers skip the fixture's owner lookup for each roster Email.
     for (let index = 0; index < MAIL_RUN_ROSTER_LIMIT; index += 1)
-      roster.push(await retain(party.id, `backstop-${index}`, `SYN-${index}`));
+      roster.push(
+        await retain(party.id, `backstop-${index}`, `SYN-${index}`, {
+          headers: { from: "orders@kettle.example.test" },
+        }),
+      );
     const extra = await retain(party.id, "backstop-extra", "Order SYN-999");
     const { id } = await mailRun(party, roster, "discovery");
     await expect(

@@ -236,6 +236,16 @@ export const AppErrors = {
   // A prepare naming an itemOperationId this Run already prepared under another
   // operation with different orders; the message names that preparation.
   PURCHASE_IMPORT_ITEM_PREPARED: "CONFLICT",
+  // A Vendor Account binding without evidence that this member bought from
+  // this seller; the message carries `absent=household_forward` (an Evidence
+  // wait on the other member's original) or `absent=ambiguous` (a Member hold).
+  PURCHASER_EVIDENCE_REQUIRED: "CONFLICT",
+  // A Vendor this preparation created now duplicates an older live Vendor by
+  // website domain or spelling; the message names it. Prepare again.
+  VENDOR_IDENTITY_CHANGED: "CONFLICT",
+  // A live Purchase that may hold this order appeared since preparation; the
+  // message names it. Review it as the target or in distinctFromPurchases.
+  ORDER_IDENTITY_CANDIDATE: "CONFLICT",
   // A replay id belongs to its exact stored request; a changed request needs a new id.
   RUN_OPERATION_REPLAY_CONFLICT: "CONFLICT",
   RUN_OPERATION_OUTCOME_UNCERTAIN: "CONFLICT",
