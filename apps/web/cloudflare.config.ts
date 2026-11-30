@@ -84,7 +84,7 @@ export const productionWorker = defineWorker({
     traces: {
       enabled: true,
       persist: true,
-      headSamplingRate: 1,
+      headSamplingRate: 0.01,
     },
     issues: {
       enabled: true,
