@@ -402,20 +402,6 @@ function citesDecisions(
   );
 }
 
-/** Scopes with a stored Drift proposal, which only its approval publishes. */
-async function driftedScopes(
-  q: Q,
-  computed: readonly Computed[],
-  options: ApplyOptions,
-): Promise<ReadonlySet<string>> {
-  if (options.releaseBaseline || !computed.length) return new Set();
-  const result = await q.execute<{ kind: string; key: string }>(sql`
-    SELECT p."scopeKind" AS kind, p."scopeKey" AS key FROM "Drift" p
-    JOIN unnest(${orderedTextArrayParam(computed.map((item) => item.scope.kind))}, ${orderedTextArrayParam(computed.map((item) => item.scope.key))}) AS wanted(kind, key)
-      ON p."scopeKind" = wanted.kind AND p."scopeKey" = wanted.key`);
-  return new Set(result.rows.map(scopeId));
-}
-
 /**
  * Accepted evidence stays bound while its booking waits: a decision or
  * baseline binding the derivation stopped emitting is kept when the run
@@ -807,9 +793,11 @@ async function claimedRows(
     seq: string | number;
     live: boolean;
     attempts: number;
+    drifted: boolean;
   }>(sql`
     SELECT d."scopeKind" AS kind, d."scopeKey" AS key, d.seq, d.attempts,
-      (d."claimToken" = wanted.token::uuid AND d."claimDeadline" > now()) AS live
+      (d."claimToken" = wanted.token::uuid AND d."claimDeadline" > now()) AS live,
+      EXISTS (SELECT 1 FROM "Drift" p WHERE p."scopeKind" = d."scopeKind" AND p."scopeKey" = d."scopeKey") AS drifted
     FROM "ScopeDirty" d JOIN unnest(
       ${orderedTextArrayParam(claimed.map((item) => item.kind))},
       ${orderedTextArrayParam(claimed.map((item) => item.key))},
@@ -898,6 +886,8 @@ async function fenceBatch(
     true,
   );
   const active: { computed: Computed; claim: ClaimedScope }[] = [];
+  // Scopes with a stored Drift proposal, which only its approval publishes.
+  const drifted = new Set<string>();
   const conflicted: ClaimedScope[] = [];
   const outcomes: Outcome[] = [];
   for (const { computed: item, claim, fenceSeq } of page) {
@@ -915,9 +905,10 @@ async function fenceBatch(
       continue;
     }
     active.push({ computed: item, claim });
+    if (row.drifted) drifted.add(scopeId(item.scope));
   }
   if (conflicted.length) await releaseClaims(q, conflicted, "conflict");
-  return { active, outcomes };
+  return { active, outcomes, drifted };
 }
 
 const CONFLICT_COUNT = {
@@ -1108,7 +1099,7 @@ async function applyBatch(
     ...membershipKeys(membershipsBefore, false),
     ...(await mergeOutputKeys(q, computed, options)),
   ]);
-  const drifted = await driftedScopes(q, computed, options);
+  const drifted = options.releaseBaseline ? new Set<string>() : fenced.drifted;
   const unshown = page.filter(
     ({ computed: item }) =>
       drifted.has(scopeId(item.scope)) &&

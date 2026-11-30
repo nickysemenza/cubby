@@ -139,9 +139,13 @@ export const acceptedDescriptorObservations = defineReadIndex(
         const observations = new Set<string>();
         const before = new Map<string, string>();
         const transactions: string[] = [];
+        // A new observation, or a new occurrence that accepted nothing, heads
+        // no accepted occurrence yet: the acceptance or head change that
+        // would make it one arrives as its own occurrence change.
         for (const change of changes) {
           if (change.table === getTableName(sourceTransactionRecord)) {
             if (
+              !change.before ||
               !changed(change, [
                 "source",
                 "accountDescriptor",
@@ -162,6 +166,7 @@ export const acceptedDescriptorObservations = defineReadIndex(
               );
           } else if (change.table === getTableName(sourceOccurrence)) {
             if (
+              (!change.before && !change.after?.acceptedTransactionId) ||
               !changed(change, [
                 "acceptedTransactionId",
                 "currentObservationId",
