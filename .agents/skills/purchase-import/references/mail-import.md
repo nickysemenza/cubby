@@ -244,8 +244,10 @@ researches it later through the Research queue.
    and the recipient's own transaction, within the Run's limits; otherwise
    the call refuses with a CONFLICT naming the missing link.
    A `mail_search` or `mail_read` `heldBy` names the live Run processing
-   that Email; a Run that ended (completed, failed or needs review) holds
-   nothing, and `heldBy` is null. Another live Run's Email cannot join yours,
+   that Email. An ended Run holds only while a live execution claim remains.
+   A member's own import can transfer an unchanged, unsettled Email from their
+   ended Run after checking for a protecting member decision.
+   Another live Run's Email cannot join yours,
    so say "held by RUN-…" in the unresolved reason, never "not admitted".
    `retryableMessageIds` lost a contention race: search again before treating
    them as missing.

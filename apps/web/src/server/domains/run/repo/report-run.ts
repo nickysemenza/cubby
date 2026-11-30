@@ -457,6 +457,10 @@ export const runFindingBlocks = (
       return row(finding.id, {
         title: finding.kind,
         body: finding.summary,
+        ref:
+          finding.target?.entity === "run"
+            ? undefined
+            : (finding.target ?? undefined),
         at: finding.createdAt,
         badges: [
           badge(finding.status, toneForState(finding.status)),

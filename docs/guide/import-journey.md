@@ -114,6 +114,9 @@ Every entry point should show the connected records, committed changes and
 remaining work. A missing website can wait for Claude/Codex research; a transfer
 can wait for its posted counterpart; ambiguous settlement can wait for a
 decision. Independent logo research never blocks an otherwise valid import.
+When an import books the spending and a finding remains open, the Email is
+imported and the Run counts the booking. The Run shows the finding against the
+record it concerns. Reusing the same evidence returns the accepted Purchase.
 The shared work model owns executor routing, prerequisite explanations and
 resumption after those gaps change.
 

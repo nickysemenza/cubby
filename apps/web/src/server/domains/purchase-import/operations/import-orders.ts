@@ -20,6 +20,7 @@ import {
   importSourceKind,
   preparePurchaseImportInput,
   preparePurchaseImportOut,
+  runFindingEntity,
   importOperationStatusInput,
   importOperationStatusOut,
   type CommitPurchaseImportInput,
@@ -31,7 +32,7 @@ import {
 import { minorToMoney, moneyToMinor } from "@cubby/shared";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { createLogger } from "@cubby/worker-tracing";
-import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, count, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { scrubErrorMessage } from "~/lib/error-diagnostics";
@@ -50,6 +51,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { recordKey, evidenceBinding } from "~/server/db/kernel-schema";
 import {
+  auditLog,
   expense,
   importPreparedLine,
   importPreparedOrder,
@@ -57,6 +59,7 @@ import {
   product,
   purchase,
   run as runTable,
+  runFinding,
   sourceOrderObservation,
   vendor,
 } from "~/server/db/schema";
@@ -102,7 +105,6 @@ import { emitEmailRunAssignment } from "~/server/domains/purchase-import/repo/ma
 import {
   MAIL_SOURCE_TRANSFER_OPERATION,
   mailSourceTransferReceipt,
-  releaseUnsettledMailRunSources,
 } from "~/server/domains/purchase-import/repo/mail-run-membership";
 import { settleMailRunInReview } from "~/server/domains/purchase-import/repo/mail-run-settlement";
 import {
@@ -121,9 +123,11 @@ import {
   assertRunCapability,
   runPurposePolicy,
 } from "~/server/domains/run/repo/purpose-policy";
+import { publishRunFinding } from "~/server/domains/run/repo/run-finding";
 import {
   insertOperation,
   readOperation,
+  setOperationResult,
 } from "~/server/domains/run/repo/run-operation";
 import { createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
@@ -1307,7 +1311,7 @@ async function priorPreparation(
  * import. Returns the Runs released. The commit's transaction holds each Run
  * and Email lock, and a later failure rolls the release back with it.
  */
-async function releaseTakenOverMailSources(
+async function transferImportedMailSources(
   db: Database,
   importRunId: RunId,
   commitOperationId: string,
@@ -1324,9 +1328,9 @@ async function releaseTakenOverMailSources(
   await withTransaction(db, async (tx) => {
     for (const [holderRunId, held] of byRun) {
       for (const source of held) {
-        const cleared = await tx
+        const assigned = await tx
           .update(emailTable)
-          .set({ runId: null })
+          .set({ runId: importRunId })
           .where(
             and(
               eq(emailTable.id, emailId.parse(source.emailId)),
@@ -1336,7 +1340,7 @@ async function releaseTakenOverMailSources(
             ),
           )
           .returning({ id: emailTable.id });
-        if (cleared.length !== 1)
+        if (assigned.length !== 1)
           throw createAppError(
             "MAIL_EVIDENCE_STALE",
             "Email ownership changed while importing; read it again and retry.",
@@ -1373,20 +1377,69 @@ async function finalizeReviewRun(
   runId: RunId,
   operationId: string,
 ) {
-  const [finished] = await getDb(db)
-    .select({ status: runTable.status, auditedAt: runTable.auditedAt })
+  const key = { runId, operationId };
+  const [run] = await getDb(db)
+    .select({ status: runTable.status })
     .from(runTable)
     .where(eq(runTable.id, runId));
-  // The saved commit can replay after its required audit ended the Run.
-  if (finished?.status === "needs_review" && finished.auditedAt !== null)
-    return;
-  await auditAllImportBatches(db, {
-    runId,
-    operationId: `${operationId}:required-audit`,
-  });
-  await withTransaction(db, async (tx) => {
+  if (run?.status === "running")
+    await auditAllImportBatches(db, {
+      runId,
+      operationId: `${operationId}:required-audit`,
+    });
+  return withTransaction(db, async (tx) => {
     await enterWriteTransaction(tx, { lane: "money", mode: "member" });
-    const [stopped] = await tx
+    const [current] = await tx
+      .select({ status: runTable.status })
+      .from(runTable)
+      .where(eq(runTable.id, runId))
+      .for("no key update");
+    const operation = await readOperation(tx, key, { forUpdate: true });
+    const receipt = recordedCommit.parse(operation?.result);
+    if (current?.status !== "running" || !receipt.requiresReview)
+      return commitPurchaseImportOut.parse(receipt);
+
+    // Count the same rows Run reads use, including audit findings about an Expense.
+    const counts = await tx
+      .select({ purchaseId: purchase.shortcode, count: count() })
+      .from(runFinding)
+      .leftJoin(
+        expense,
+        and(
+          eq(runFinding.entityKind, runFindingEntity.enum.expense),
+          eq(runFinding.entityId, expense.id),
+        ),
+      )
+      .innerJoin(
+        purchase,
+        or(
+          eq(purchase.id, expense.purchaseId),
+          and(
+            eq(runFinding.entityKind, runFindingEntity.enum.purchase),
+            eq(runFinding.entityId, purchase.id),
+          ),
+        ),
+      )
+      .where(eq(runFinding.runId, runId))
+      .groupBy(purchase.shortcode);
+    const result = commitPurchaseImportOut.parse({
+      ...receipt,
+      status: "needs_review",
+      items: receipt.items.map((item) => ({
+        ...item,
+        findingCount:
+          item.outcome === "replayed"
+            ? 0
+            : (counts.find((row) => row.purchaseId === item.purchaseId)
+                ?.count ?? item.findingCount),
+      })),
+    });
+    await setOperationResult(tx, key, {
+      ...receipt,
+      ...result,
+      requiresReview: false,
+    });
+    await tx
       .update(runTable)
       .set({
         status: "needs_review",
@@ -1394,35 +1447,22 @@ async function finalizeReviewRun(
         endedAt: new Date(),
         updatedAt: new Date(),
       })
-      .where(
-        and(
-          eq(runTable.id, runEntityId.parse(runId)),
-          eq(runTable.status, "running"),
-        ),
-      )
-      .returning({ purpose: runTable.purpose, input: runTable.input });
-    if (stopped)
-      await (
-        await import("~/server/kernel/api")
-      ).emitWrites(databaseForTransaction(tx), {
-        table: runTable,
-        entity: "run",
-        ids: [runId],
-        columns: ["status", "endedAt", "updatedAt"],
-      });
-    if (stopped?.purpose === "mail_import" && stopped.input !== null)
-      await emitEmailRunAssignment(
-        tx,
-        (
-          await releaseUnsettledMailRunSources(tx, runEntityId.parse(runId))
-        ).map((row) => row.id),
-      );
+      .where(eq(runTable.id, runId));
+    await (
+      await import("~/server/kernel/api")
+    ).emitWrites(databaseForTransaction(tx), {
+      table: runTable,
+      entity: "run",
+      ids: [runId],
+      columns: ["status", "endedAt", "updatedAt"],
+    });
+    return result;
   });
 }
 
 /**
- * A recorded commit result: the public result plus the `requiresReview` that
- * finalizes the Run on replay (absent on the oldest rows, which read false).
+ * A recorded commit result. `requiresReview` marks an audit still owed, so
+ * replay can finalize review without booking the order again.
  */
 const recordedCommit = commitPurchaseImportOut.extend({
   requiresReview: z.boolean().default(false),
@@ -2247,6 +2287,7 @@ export async function commitPurchaseImport(
         }
         const accepted = await getDb(database)
           .select({
+            observationId: acceptedOrders.id,
             emailId: acceptedOrders.emailId,
             purchaseId: acceptedOrders.purchaseId,
           })
@@ -2364,7 +2405,33 @@ export async function commitPurchaseImport(
               ),
             ),
           );
+        const bookedPurchases = new Set(
+          auditIds.length &&
+            outcomes.some((row) =>
+              row.gaps.some(
+                (gap) => gap.kind === "decision" || gap.kind === "unsupported",
+              ),
+            )
+            ? (
+                await getDb(database)
+                  .selectDistinct({ id: expense.purchaseId })
+                  .from(auditLog)
+                  .innerJoin(
+                    expense,
+                    and(eq(auditLog.entityId, expense.id), notDeleted(expense)),
+                  )
+                  .where(
+                    and(
+                      inArray(auditLog.id, auditIds),
+                      eq(auditLog.entityKind, "expense"),
+                      eq(auditLog.action, "create"),
+                    ),
+                  )
+              ).map(({ id }) => id)
+            : [],
+        );
         const sourceReviews = new Set<string>();
+        const gapReviews = new Map<string, string[]>();
         const items = preparation.acceptedOrders.map((prepared) => {
           const observation = observations.find(
             (row) => row.id === prepared.observationId,
@@ -2406,6 +2473,30 @@ export async function commitPurchaseImport(
             relatedOutcomes.some(
               (row) => row.status === "failed" || row.status === "conflict",
             );
+          // An independent payment decision can stay open after the canonical
+          // order booked its Expenses. An existing Purchase binding alone
+          // also covers held proposals and never proves that their money booked.
+          const bookedWithReview =
+            saved &&
+            needsDecision &&
+            bookedPurchases.has(saved.id) &&
+            accepted.some(
+              (row) =>
+                row.observationId === observation.id &&
+                row.purchaseId === saved.id,
+            ) &&
+            !disagrees &&
+            relatedOutcomes.every(
+              (row) =>
+                row.status !== "failed" &&
+                row.status !== "conflict" &&
+                ((row.scope.key !== key &&
+                  row.scope.key !== orderEventKey(observation)) ||
+                  !row.gaps.some(
+                    (gap) =>
+                      gap.kind === "decision" || gap.kind === "unsupported",
+                  )),
+            );
           const acceptedReplay =
             !!saved &&
             retainedFacts.has(observation.id) &&
@@ -2421,17 +2512,34 @@ export async function commitPurchaseImport(
             );
           if (
             !acceptedReplay &&
+            !bookedWithReview &&
             (decisionGaps.some(
               (gap) => gap.kind === "decision" && !gap.actions.length,
             ) ||
               (disagrees && !decisionGaps.length))
           )
             sourceReviews.add(observation.id);
+          if (!acceptedReplay && needsDecision)
+            gapReviews.set(observation.id, [
+              ...new Set([
+                ...decisionGaps.map((gap) => gap.input),
+                ...relatedOutcomes.flatMap((row) => row.disagreements ?? []),
+                ...relatedOutcomes.flatMap((row) =>
+                  row.status === "failed" || row.status === "conflict"
+                    ? [
+                        scrubErrorMessage(
+                          row.error ?? "The order could not be reconciled.",
+                        ),
+                      ]
+                    : [],
+                ),
+              ]),
+            ]);
           return {
             stableOrderId: prepared.stableOrderId,
             outcome: acceptedReplay
               ? "replayed"
-              : saved && !needsDecision
+              : saved && (!needsDecision || bookedWithReview)
                 ? saved.createdThisCommit
                   ? "created"
                   : retainedFacts.has(observation.id) &&
@@ -2443,9 +2551,7 @@ export async function commitPurchaseImport(
                     : "updated"
                 : "conflict",
             purchaseId: saved?.shortcode ?? null,
-            findingCount: acceptedReplay
-              ? 0
-              : Math.max(decisionGaps.length, disagrees ? 1 : 0),
+            findingCount: 0,
           };
         });
         async function publishAcceptedSources() {
@@ -2462,24 +2568,49 @@ export async function commitPurchaseImport(
             const order = stored.find(
               ({ order }) => order.stableOrderId === prepared.stableOrderId,
             )?.order;
-            if (
-              item?.outcome === "conflict" &&
-              saved &&
-              observation &&
-              sourceReviews.has(observation.id) &&
-              observation.extraction.candidate?.currency === "USD"
-            ) {
-              await (
-                await import("~/server/domains/purchase-import/repo/reconciliation-publication")
-              ).publishSourceOrderReconciliation(
-                database,
-                {
-                  observationId: observation.id,
-                  purchaseId: saved.id,
-                  runId: scope.runId,
-                },
-                actor,
-              );
+            if (item && observation) {
+              if (
+                item.outcome === "conflict" &&
+                saved &&
+                sourceReviews.has(observation.id) &&
+                observation.extraction.candidate?.currency === "USD"
+              ) {
+                const review = await (
+                  await import("~/server/domains/purchase-import/repo/reconciliation-publication")
+                ).publishSourceOrderReconciliation(
+                  database,
+                  {
+                    observationId: observation.id,
+                    purchaseId: saved.id,
+                    runId: scope.runId,
+                  },
+                  actor,
+                );
+                item.findingCount += Number(review.created);
+              } else {
+                for (const summary of gapReviews.get(observation.id) ?? []) {
+                  const review = await publishRunFinding(database, {
+                    runId: scope.runId,
+                    ledgerPartyId: scope.ledgerPartyId,
+                    entityKind: saved
+                      ? "purchase"
+                      : observation.emailId
+                        ? "email"
+                        : "run",
+                    entityId: saved?.id ?? observation.emailId ?? scope.runId,
+                    kind: "other",
+                    summary: summary.slice(0, 1_000),
+                    proposedFix: null,
+                    evidenceFingerprint: await sha256Hex(
+                      JSON.stringify({
+                        observationId: observation.id,
+                        summary,
+                      }),
+                    ),
+                  });
+                  item.findingCount += Number(review.created);
+                }
+              }
             }
             if (
               item &&
@@ -2544,8 +2675,6 @@ export async function commitPurchaseImport(
               !order
             )
               continue;
-            const { publishRunFinding } =
-              await import("~/server/domains/run/repo/run-finding");
             for (const choice of input.resolutions) {
               if (
                 choice.stableOrderId !== prepared.stableOrderId ||
@@ -2555,7 +2684,7 @@ export async function commitPurchaseImport(
               const lineIndex = prepared.lineIds.indexOf(choice.stableLineId);
               const line = observation.extraction.candidate?.lines[lineIndex];
               if (!line || line.lineKind !== "principal") continue;
-              await publishRunFinding(database, {
+              const review = await publishRunFinding(database, {
                 runId: scope.runId,
                 ledgerPartyId: scope.ledgerPartyId,
                 entityKind: "purchase",
@@ -2571,7 +2700,7 @@ export async function commitPurchaseImport(
                   }),
                 ),
               });
-              item.findingCount += 1;
+              item.findingCount += Number(review.created);
             }
             const vendorId = order.vendorId ?? scope.vendorId;
             if (!vendorId)
@@ -2636,8 +2765,11 @@ export async function commitPurchaseImport(
           });
           if (incompleteMail.has(mail.id)) continue;
           const current = importedMail.get(mail.id);
-          if (current) current.purchases.push(target);
-          else {
+          const newBooking = item.outcome !== "replayed";
+          if (current) {
+            current.purchases.push(target);
+            current.newBooking ||= newBooking;
+          } else {
             const attachmentDecisions = preparedAttachments.get(mail.id);
             if (!attachmentDecisions)
               throw new Error("Email attachment purposes were not reviewed.");
@@ -2646,11 +2778,12 @@ export async function commitPurchaseImport(
               purchases: [target],
               actorUserId: actor.userId,
               runId: scope.runId,
+              newBooking,
               attachmentDecisions,
             });
           }
         }
-        const released = await releaseTakenOverMailSources(
+        const released = await transferImportedMailSources(
           database,
           scope.runId,
           input._runExecution.operationId,
@@ -2684,14 +2817,14 @@ export async function commitPurchaseImport(
           );
         const requiresReview =
           scope.purpose !== "mail_import" &&
-          (input.resolutions.some(
-            (row) => row.resolution.kind === "unresolved",
-          ) ||
-            items.some((item) => item.outcome === "conflict"));
+          items.some(
+            (item) => item.outcome === "conflict" || item.findingCount > 0,
+          );
+        const memberImport = scope.purpose === "file_import" && !requiresReview;
         const result = commitPurchaseImportOut.parse({
           runId: scope.shortcode,
           operationId: input._runExecution.operationId,
-          status: requiresReview ? "needs_review" : "running",
+          status: memberImport ? "completed" : "running",
           items,
         });
         await ledger.complete(getDb(database), {
@@ -2699,13 +2832,16 @@ export async function commitPurchaseImport(
           requiresReview,
           auditIds,
         });
-        const memberImport = scope.purpose === "file_import" && !requiresReview;
         await getDb(database)
           .update(runTable)
           .set({
             status: memberImport ? "completed" : "running",
             endedAt: memberImport ? new Date() : null,
             failureCode: null,
+            ordersSeen: sql`${runTable.ordersSeen} + ${items.length}`,
+            imported: sql`${runTable.imported} + ${items.filter((item) => item.outcome === "created").length}`,
+            updated: sql`${runTable.updated} + ${items.filter((item) => item.outcome === "updated").length}`,
+            skipped: sql`${runTable.skipped} + ${items.filter((item) => item.outcome === "replayed").length}`,
             updatedAt: new Date(),
           })
           .where(eq(runTable.id, scope.runId));
@@ -2715,7 +2851,15 @@ export async function commitPurchaseImport(
           table: runTable,
           entity: "run",
           ids: [scope.runId],
-          columns: ["status", "endedAt", "updatedAt"],
+          columns: [
+            "status",
+            "endedAt",
+            "ordersSeen",
+            "imported",
+            "updated",
+            "skipped",
+            "updatedAt",
+          ],
         });
         await recordChange(database, { kind: "source", categories: ["run"] });
         return {
@@ -2729,8 +2873,9 @@ export async function commitPurchaseImport(
   );
   for (const work of transactionResult.thumbnailWork)
     await attachOrderLineThumbnails(db, work);
-  if (transactionResult.requiresReview)
-    await finalizeReviewRun(db, scope.runId, input._runExecution.operationId);
+  const result = transactionResult.requiresReview
+    ? await finalizeReviewRun(db, scope.runId, input._runExecution.operationId)
+    : transactionResult.result;
   if (transactionResult.createdProductIds.length && hooks?.onProductsCreated)
     await hooks
       .onProductsCreated(transactionResult.createdProductIds, scope.runId)
@@ -2740,7 +2885,7 @@ export async function commitPurchaseImport(
           error: scrubErrorMessage(String(error)),
         }),
       );
-  return transactionResult.result;
+  return result;
 }
 /** A stored result without the server's own observations. */
 function publicOperationResult(result: unknown) {

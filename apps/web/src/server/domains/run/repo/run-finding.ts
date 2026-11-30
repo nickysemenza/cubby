@@ -9,7 +9,7 @@ import { z } from "zod";
 import type { RunDetail } from "~/contracts/run.contract";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { databaseForTransaction, getDb } from "~/server/db/helpers/core";
-import { runFinding } from "~/server/db/schema";
+import { entityIdentity, runFinding } from "~/server/db/schema";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { canonicalJson } from "~/server/lib/canonical-json";
 
@@ -81,6 +81,8 @@ export async function loadRunFindings(
       id: runFindingColumns.id,
       kind: runFindingColumns.kind,
       summary: runFindingColumns.summary,
+      entityKind: runFindingColumns.entityKind,
+      shortcode: entityIdentity.shortcode,
       status: runFindingColumns.status,
       proposedFix: runFindingColumns.proposedFix,
       autoApplied: runFindingColumns.autoApplied,
@@ -89,10 +91,20 @@ export async function loadRunFindings(
       expiresAt: runFindingColumns.expiresAt,
     })
     .from(runFinding)
+    .leftJoin(
+      entityIdentity,
+      and(
+        eq(entityIdentity.id, runFinding.entityId),
+        eq(entityIdentity.kind, runFinding.entityKind),
+      ),
+    )
     .where(eq(runFinding.runId, runId))
     .orderBy(asc(runFinding.createdAt), asc(runFinding.id));
-  return findings.map((finding) => ({
+  return findings.map(({ entityKind, shortcode, ...finding }) => ({
     ...finding,
+    target: shortcode
+      ? { entity: runFindingEntity.parse(entityKind), id: shortcode }
+      : null,
     proposedFix: storedImportFix.parse(finding.proposedFix),
     createdAt: finding.createdAt.toISOString(),
     expiresAt: finding.expiresAt?.toISOString() ?? null,

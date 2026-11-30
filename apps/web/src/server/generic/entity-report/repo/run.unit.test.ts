@@ -365,6 +365,7 @@ describe("import report blocks", () => {
       id: FINDING_ID,
       kind: "wrong_product",
       summary: "Line 2 matched the wrong Product.",
+      target: { entity: "purchase", id: shortcode("PUR-2A3B") },
       status: "open",
       proposedFix: null,
       autoApplied: false,
@@ -405,6 +406,7 @@ describe("import report blocks", () => {
 
     it("offers only dismiss when the finding proposes no fix", () => {
       const row = firstRow([finding]);
+      expect(row).toMatchObject(finding.target);
       expect(row?.commands?.map((action) => action.request)).toEqual([
         {
           kind: "operation",
