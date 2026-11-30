@@ -956,11 +956,11 @@ client maps but skips the network upload. `SENTRY_IGNORED_ERRORS`
 error quota.
 
 The production Cloudflare configuration owns Workers Observability trace
-persistence and sampling. Cloudflare is the only trace destination; no Jaeger,
-Grafana Tempo or Sentry trace exporter is configured. Sentry continues to
-capture errors on web, Apple and auxiliary Workers. The web build excludes
-Sentry tracing and SDK debug statements through the upstream bundler options;
-error capture, raw application diagnostics and source maps remain enabled.
+persistence and samples 1% of Worker traces. Cloudflare is the only trace
+destination. Sentry continues to capture errors on web, Apple and auxiliary
+Workers. The web build excludes Sentry tracing and SDK debug statements through
+the upstream bundler options. Error capture, raw application diagnostics and
+source maps remain enabled.
 
 Worker logs also reference the account-level `grafana-logs` destination for
 Grafana Cloud Loki. `observability.redactQueryString` removes query strings
