@@ -256,6 +256,8 @@ export type ClaimedImageProcessingJob = {
   runId: RunId | null;
   /** Database-authoritative end of this attempt's presigned capabilities. */
   leaseExpiresAt: Date;
+  /** The Ask's funding wake version at claim; a funding wait compares it. */
+  askWakeVersion: number;
 };
 
 /**
@@ -887,6 +889,7 @@ export async function claimImageProcessingJob(
         derivativeKey,
         attemptId,
         leaseExpiresAt,
+        askWakeVersion: claim.wakeVersion,
       };
     },
   );
@@ -998,6 +1001,9 @@ export async function getLeasedImageProcessingJobContext(
       processorRevision: imageProcessingJob.processorRevision,
       runId: imageProcessingJob.runId,
       inputKey: receipt.inputKey,
+      askWakeVersion: sql<
+        number | null
+      >`(SELECT "wakeVersion" FROM "Ask" WHERE "claimToken" = ${input.attemptId}::uuid)`,
     })
     .from(imageProcessingJob)
     .innerJoinLateral(receipt, sql`true`)

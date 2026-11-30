@@ -158,7 +158,11 @@ export async function dispatchImageProcessingWakeup(
       if (
         await deferCloudAttemptForTypedWait(
           db,
-          { jobId: claimed.id, attemptId: claimed.attemptId },
+          {
+            jobId: claimed.id,
+            attemptId: claimed.attemptId,
+            askWakeVersion: claimed.askWakeVersion,
+          },
           error,
         )
       )
@@ -190,7 +194,11 @@ export async function dispatchImageProcessingWakeup(
  */
 export async function deferCloudAttemptForTypedWait(
   db: Database,
-  attempt: { jobId: ImageJobId; attemptId: string },
+  attempt: {
+    jobId: ImageJobId;
+    attemptId: string;
+    askWakeVersion: number | null;
+  },
   error: UnparsedError,
 ): Promise<boolean> {
   const deferred = findErrorCause(
