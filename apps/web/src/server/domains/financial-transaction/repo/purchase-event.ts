@@ -1374,7 +1374,12 @@ export function createPurchaseEvent({
           checked[0]!.some((result) => result.candidates.length > 0),
       });
       if (blocker) {
-        c.gap.decision(blocker, {
+        if (blocker.actor === "agent") {
+          c.gap.evidence(blocker.reason, "agent");
+          retained(c);
+          return c.done();
+        }
+        c.gap.decision(blocker.reason, {
           actions: input.vendors
             .filter((row) => !row.deletedAt)
             .map((row) => ({
@@ -1995,7 +2000,7 @@ export function createPurchaseEvent({
   return defineReconciler<Input | PaymentMatchInput>({
     scope: purchaseEvent.scope,
     lane: purchaseEvent.lane,
-    version: 3,
+    version: 4,
     after: [...purchaseEvent.after],
     reads: [...purchaseEvent.reads, ...paymentMatching.reads],
     writes: [...purchaseEvent.writes],

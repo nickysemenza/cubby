@@ -379,9 +379,17 @@ describe("statement spending review and re-import", () => {
     const [transaction] = await getDb(ctx.db)
       .select()
       .from(financialTransaction);
-    await reconcileNow(ctx.db, [
+    const [merchantResearch] = await reconcileNow(ctx.db, [
       { kind: "purchaseEvent", key: transaction!.id },
     ]);
+    expect(merchantResearch?.gaps).toContainEqual(
+      expect.objectContaining({
+        actor: "agent",
+        input:
+          "The merchant needs a supported business name before a Vendor can be created.",
+      }),
+    );
+    expect((await ledgerRows()).expenses).toHaveLength(0);
     expect(
       (await getDb(ctx.db).select().from(ask)).map((row) => row.feature),
     ).toContain("merchant-identity");

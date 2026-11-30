@@ -220,8 +220,9 @@ and there is no amount cap.
 
 The provider category stays verbatim evidence. Vendor name/alias resolution
 runs first; an unresolved merchant may propose a supported cleaned business
-name and keep the literal merchant alias. Person, processor-only, unsupported
-and competing identities need review. Both names resolve again before a Vendor
+name and keep the literal merchant alias. Missing business identity evidence
+goes to agent research. Person, processor-only and competing identities need
+review. Both names resolve again before a Vendor
 and its booking are created atomically; one charge never establishes a
 Vendor-wide spending default.
 
