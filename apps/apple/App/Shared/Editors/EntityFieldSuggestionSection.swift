@@ -131,6 +131,13 @@ struct EntityFieldSuggestionSection: View {
             case .resolved: return "The current inherited policy already resolves this field."
             case .unrecognized(let raw): return "Unsupported suggestion reason (\(raw))"
             }
+        case .failed(let outcome):
+            switch outcome.reason {
+            case .invalidChoice: return "No suggestion: the model chose an option that was not offered."
+            case .unknownOutcome:
+                return "No suggestion: an earlier request ended without an answer and is not sent again."
+            case .unrecognized(let raw): return "Unsupported suggestion reason (\(raw))"
+            }
         case .unrecognized(let raw):
             return "Unsupported suggestion outcome: \(raw)"
         case .evaluated(let outcome):

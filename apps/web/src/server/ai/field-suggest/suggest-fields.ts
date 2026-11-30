@@ -46,8 +46,10 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { SupportedDecisionModel } from "@cubby/shared/ai/models";
 import { z } from "zod";
 
+import type { UnparsedError } from "~/lib/error-utils";
 import { classifyWithDecisionModel } from "~/server/ai/classify";
 import {
+  DecisionChoiceViolationError,
   decisionChoiceFitsContext,
   runDecisionChoices,
   type DecisionChoiceResult,
@@ -92,6 +94,7 @@ import {
   lookupEntityLabels,
   resolveShortcodes,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { insideProduce } from "~/server/kernel/produce-ledger";
 
 /** A client-supplied basis value beyond this length is truncated, not rejected. */
 const MAX_BASIS_VALUE_LENGTH = 500;
@@ -415,6 +418,28 @@ function skipped(
     suggestion: null,
     rawValue: null,
     outcome: { kind: "skipped", reason },
+  };
+}
+
+/**
+ * A question with no usable answer fails its own target, so its siblings keep
+ * theirs. A background producer propagates instead: its Ask records the error
+ * and the raw answers.
+ */
+async function failedDecision(error: UnparsedError): Promise<TargetResolution> {
+  if (insideProduce()) throw error;
+  const { AskUnknownError } = await import("~/server/kernel/api");
+  const reason =
+    error instanceof DecisionChoiceViolationError
+      ? "invalid_choice"
+      : error instanceof AskUnknownError
+        ? "unknown_outcome"
+        : null;
+  if (!reason) throw error;
+  return {
+    suggestion: null,
+    rawValue: null,
+    outcome: { kind: "failed", reason },
   };
 }
 
@@ -1344,7 +1369,8 @@ export async function suggestFields(
               spec.kind !== "prune"
             ? await fieldPrecedents(db, input.entity, target, ports.recordId)
             : null;
-      const { suggestion, rawValue, outcome } = await resolve();
+      const { suggestion, rawValue, outcome } =
+        await resolve().catch(failedDecision);
       if (
         suggestion &&
         linkedContext &&

@@ -287,6 +287,29 @@ describe("suggestFields", () => {
       answer: "none",
     });
   });
+  it("fails only the target the model answers off the roster", async () => {
+    const decisionPort = decisionPortNone({ c99: 1 });
+    const out = await suggestFields(
+      fakeDb,
+      { runId: fixtureRunId },
+      {
+        entity: "financialAccount",
+        targets: ["network"],
+        basisMode: "provided",
+        basis: {
+          name: "Synthetic Platinum",
+          identity: '{"kind":"credit_card","network":null}',
+        },
+      },
+      { decisionPort },
+    );
+    expect(decisionPort).toHaveBeenCalledTimes(2);
+    expect(out.suggestions.network).toBeNull();
+    expect(fieldSuggestionsOut.parse(out).outcomes?.network).toEqual({
+      kind: "failed",
+      reason: "invalid_choice",
+    });
+  });
   it("lets an ambiguous Location decline without suggesting a replacement type", async () => {
     const decisionPort = decisionPortPicking("No listed choice");
     const out = await suggestFields(

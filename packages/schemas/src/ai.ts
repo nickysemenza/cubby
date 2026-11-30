@@ -747,7 +747,10 @@ export type FieldSuggestion = z.infer<typeof fieldSuggestionSchema>;
  * `fieldResolutions`). `evaluated` means it answered: `pick` chose a
  * candidate (the proposal is in `suggestions`), `none` declined every
  * candidate (a fill target), withheld a pick under suggestion policy, or kept
- * every entry (a prune target).
+ * every entry (a prune target). `failed` means the question has no usable
+ * answer: `invalid_choice` (the model picked outside the offered roster twice)
+ * or `unknown_outcome` (an earlier send of the same question ended without a
+ * recorded answer, so it is not sent again). Neither carries a proposal.
  */
 export const fieldSuggestionOutcomeSchema = z.discriminatedUnion("kind", [
   z.object({
@@ -755,6 +758,12 @@ export const fieldSuggestionOutcomeSchema = z.discriminatedUnion("kind", [
     semanticUnavailable: optionalAiUnavailableSchema.optional(),
     reviewStatus: z.literal("rejected").optional(),
     reason: z.enum(["no_signal", "no_candidates", "resolved"]),
+  }),
+  z.object({
+    kind: z.literal("failed"),
+    semanticUnavailable: optionalAiUnavailableSchema.optional(),
+    reviewStatus: z.literal("rejected").optional(),
+    reason: z.enum(["invalid_choice", "unknown_outcome"]),
   }),
   z.object({
     kind: z.literal("evaluated"),

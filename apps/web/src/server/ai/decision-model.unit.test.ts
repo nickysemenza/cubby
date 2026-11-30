@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   DECISION_MAX_CANDIDATES,
+  DecisionChoiceViolationError,
   type DecisionChoiceResponse,
   type DecisionPort,
   runDecisionChoice,
@@ -536,7 +537,39 @@ describe("runDecisionChoice", () => {
         allowNone: false,
         port: decisionPortFor("none", { c0: 0.1, none: 0.9 }),
       }),
-    ).rejects.toThrow(/probability key set/);
+    ).rejects.toThrow(DecisionChoiceViolationError);
+  });
+
+  // A choice outside the roster is a provider violation: ask the same roster
+  // once more, then fail with both raw answers and no stored choice.
+  it("asks once more after an off-roster choice, then fails with the raw answers", async () => {
+    const offRoster = answerFor("c7", { c0: 0.1, none: 0.9 });
+    const recovering = vi
+      .fn<DecisionPort>()
+      .mockResolvedValueOnce(offRoster)
+      .mockResolvedValueOnce(answerFor("c0", { c0: 0.9, none: 0.1 }));
+    await expect(
+      runDecisionChoice({ ...base, choices: ["red"], port: recovering }),
+    ).resolves.toMatchObject({ selectedIndex: 0 });
+    expect(recovering.mock.calls[1]).toEqual(recovering.mock.calls[0]);
+
+    const violating = vi.fn<DecisionPort>(async () => offRoster);
+    const failure = runDecisionChoice({
+      ...base,
+      choices: ["red"],
+      port: violating,
+    });
+    await expect(failure).rejects.toThrow(DecisionChoiceViolationError);
+    await expect(failure).rejects.toThrow(/"choice":"c7"/);
+    expect(violating).toHaveBeenCalledTimes(2);
+  });
+
+  it("refuses an empty roster without asking the model", async () => {
+    const port = decisionPortFor("none", { none: 1 });
+    await expect(
+      runDecisionChoice({ ...base, choices: [], port }),
+    ).rejects.toThrow(/at least one choice/);
+    expect(port).not.toHaveBeenCalled();
   });
 
   it("ranks every candidate desc by probability, excluding none", async () => {

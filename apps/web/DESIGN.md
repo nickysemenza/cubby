@@ -136,7 +136,8 @@ proposal renders beneath its detail fact row as "Cubby would pick X · 93%
 sure" with Use X and Keep Y; a prune proposal reads "Cubby would remove X".
 Review surfaces distinguish Current from Proposed with a quiet ochre action
 surface (destructive for a proposed removal); confidence appears once, as
-"N% sure" in sentences and accessible names. Accept stays the primary action, while reasons,
+"N% sure" in sentences and accessible names. A field whose question has no
+usable answer says why in one destructive line beneath it. Accept stays the primary action, while reasons,
 alternatives, source evidence and raw failures retain their existing review
 disclosure. Activity rows may stack provenance beneath the primary change; an
 arrow stays attached to its destination value rather than wrapping alone, is
