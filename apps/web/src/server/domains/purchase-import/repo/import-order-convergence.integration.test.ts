@@ -32,6 +32,7 @@ import { drizzleSchema as schema } from "~/server/db/drizzle-schema";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { withKernelApply } from "~/server/db/kernel-apply-context";
 import { evidenceBinding, recordKey } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { emailScaffold } from "~/server/domains/email/repo/email";
@@ -52,6 +53,7 @@ import {
   proposePhotoGroups,
 } from "~/server/domains/photo-import/repo/run/proposals";
 import { stagePhotoImport } from "~/server/domains/photo-import/service/photo-import-stage.service";
+import { mergeProducts } from "~/server/domains/product/repo/merge";
 import { acceptedOrders } from "~/server/domains/purchase-import/repo/accepted-order-read";
 import { loadRunDetail } from "~/server/domains/run/repo/run-detail";
 import {
@@ -767,6 +769,35 @@ describe("import order convergence", { timeout: 30_000 }, () => {
         { ...payment, basis: "proven" },
         { ...payment, basis: "decision" },
       ]);
+      let retainedProduct = parseShortcodeFor("product", result.productCode);
+      if (order[0] === "gmail") {
+        const survivor = await createFixtureWithContext(
+          buildKernelContext(ctx.db, ctx.actor.userId),
+          "product",
+          buildEntity("product", { name: "Synthetic surviving Product" }),
+        );
+        const survivorCode = parseShortcodeFor("product", survivor.id);
+        await mergeProducts(
+          ctx.db,
+          { keepId: survivorCode, mergeIds: [retainedProduct] },
+          ctx.actor,
+        );
+        retainedProduct = survivorCode;
+      }
+      const [historicalItem] = await withKernelApply(null, async () => {
+        return q
+          .update(schema.expense)
+          .set({ productQuantity: null })
+          .where(eq(schema.expense.purchaseId, result.purchase.id))
+          .returning({
+            id: schema.expense.id,
+            productId: schema.expense.productId,
+          });
+      });
+      expect(historicalItem?.productId).toBe(
+        await resolveOrThrow(ctx.db, "product", retainedProduct),
+      );
+
       const { registry } = await productionKernel();
       const [preview] = await computeBatch(
         q,
@@ -780,9 +811,16 @@ describe("import order convergence", { timeout: 30_000 }, () => {
         fact,
         eventKey: scope.key,
       });
+      const proposal = difference(preview, { releaseBaseline: true });
+      expect(proposal.bindingsRemove).not.toContainEqual({
+        fact,
+        eventKey: scope.key,
+        basis: "baseline",
+      });
       expect(
-        difference(preview, { releaseBaseline: true }).bindingsRemove,
-      ).not.toContainEqual({ fact, eventKey: scope.key, basis: "baseline" });
+        proposal.updates.find((row) => row.id === historicalItem?.id)?.set
+          .productQuantity,
+      ).toBeUndefined();
       expect(preview.desired.keptBaselineBindings).toContainEqual({
         fact: paymentFact,
         eventKey: payment.eventKey,

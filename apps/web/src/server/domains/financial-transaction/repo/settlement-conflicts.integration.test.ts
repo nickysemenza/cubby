@@ -138,10 +138,11 @@ describe("settlement conflicts", () => {
       ctx.actor,
     );
 
-  // Cubby approves a rewrite only when this read-back is unchanged: it must
-  // see each Expense's own split and the Purchase header, not totals.
-  it("reads back changed money when two same-day lines swap beneficiaries or the header moves", async () => {
+  it("reads back changes to attribution, the Purchase header and item quantity", async () => {
     const { buyer, other, order } = await world();
+    const product = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic ticket Product",
+    });
     const line = (name: string) =>
       createPurchaseEventRecord(ctx.db, "expense", {
         purchaseId: order.id,
@@ -154,7 +155,7 @@ describe("settlement conflicts", () => {
         trade: "other",
         projectId: null,
         economicRole: "vendor",
-        productId: null,
+        productId: product.id,
         productQuantity: null,
       });
     const first = await line("Synthetic ticket one");
@@ -192,6 +193,14 @@ describe("settlement conflicts", () => {
     expect(await facts()).not.toBe(before);
     await setBeneficiary(first.id, buyer.id);
     await setBeneficiary(second.id, other.id);
+    expect(await facts()).toBe(before);
+    await rewrite(
+      sql`UPDATE "Expense" SET "productQuantity" = 1 WHERE id = ${first.id}::uuid`,
+    );
+    expect(await facts()).not.toBe(before);
+    await rewrite(
+      sql`UPDATE "Expense" SET "productQuantity" = NULL WHERE id = ${first.id}::uuid`,
+    );
     expect(await facts()).toBe(before);
     await rewrite(
       sql`UPDATE "Purchase" SET date = '2026-09-15', "statedTotalMinor" = 20000 WHERE id = ${order.id}::uuid`,

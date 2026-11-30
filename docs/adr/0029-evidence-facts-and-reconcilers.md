@@ -919,8 +919,8 @@ The proposed effects determine who acts (`kernel/drift-ruling.ts`):
   money facts of every record the scope owns or would write inside its write
   transaction before and after its writes (for a Purchase: its date, stated
   total, Vendor and purchaser; each surviving Expense by id with its signed
-  cost, date and each party's beneficiary and funder cents; and every bank
-  allocation by id with its transaction and amount). Unequal reads, including
+  cost, date, Product, quantity and each party's beneficiary and funder cents;
+  and every bank allocation by id with its transaction and amount). Unequal reads, including
   a split or replaced Expense, or a removed or rewritten record a member's
   current Decision holds, roll it back.
 - **Member hold.** Anything else, including a rewrite Cubby tried and rolled

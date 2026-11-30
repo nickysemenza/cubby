@@ -890,6 +890,24 @@ export function reconcileOrderPurchase(
         const held = previousDecisions.get(field);
         if (held) provenance[field] = held.id;
       }
+      const linkedProductId = lumpChoices.get("productId")?.value ?? productId;
+      const quantityPrior =
+        prior ??
+        input.expenses.find(
+          (row) => row.id === c.recordId(expenseRecords, key),
+        );
+      const sourceProduct =
+        typeof linkedProductId === "string"
+          ? c.reference("product", linkedProductId)
+          : null;
+      const storedProduct = quantityPrior?.productId
+        ? c.reference("product", quantityPrior.productId)
+        : null;
+      // Replaying an accepted association does not infer a new quantity.
+      const carriedQuantity =
+        quantityPrior && sourceProduct && sourceProduct === storedProduct
+          ? quantityPrior.productQuantity
+          : (prior?.productQuantity ?? (order.policy.unpriced ? null : 1));
       const expenseId = write(
         expenseRecords,
         key,
@@ -928,12 +946,10 @@ export function reconcileOrderPurchase(
                 null)
               : null,
           notes: prior?.notes ?? carried?.notes ?? null,
-          productId: lumpChoices.get("productId")?.value ?? productId,
+          productId: linkedProductId,
           productQuantity:
             productId || lumpChoices.has("productId")
-              ? (line.quantity ??
-                prior?.productQuantity ??
-                (order.policy.unpriced ? null : 1))
+              ? (line.quantity ?? carriedQuantity)
               : null,
           url: line.productUrl ?? prior?.url ?? null,
           bookingTransactionCode:
