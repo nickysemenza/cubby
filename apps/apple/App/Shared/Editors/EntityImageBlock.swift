@@ -23,7 +23,7 @@ struct EntityImageBlock: View {
             guard let id = attachment["id"]?.stringValue else { continue }
             map[ImageCode(id)] = (
                 attachment.recordValue("url")?.stringValue.flatMap(URL.init(string:)),
-                attachment["filename"]?.stringValue ?? id
+                attachment["filename"]?.stringValue ?? "Photo"
             )
         }
         return map
@@ -35,7 +35,7 @@ struct EntityImageBlock: View {
             ForEach(model.imageOrder, id: \.rawValue) { id in
                 HStack(spacing: FieldGuideTokens.Space.md) {
                     Thumb(url: existing[id]?.url, size: 48)
-                    Text(existing[id]?.filename ?? id.rawValue).lineLimit(1)
+                    Text(existing[id]?.filename ?? "Photo").lineLimit(1)
                     Spacer()
                 }
                 .frame(minHeight: FieldGuideTokens.touchTarget)
@@ -45,7 +45,10 @@ struct EntityImageBlock: View {
                 .contextMenu {
                     Button("Remove", role: .destructive) { remove(id) }
                 }
-                .accessibilityLabel("Photo \(existing[id]?.filename ?? id.rawValue)")
+                .accessibilityLabel(
+                    existing[id].map { "Photo \($0.filename)" }
+                        ?? "Photo \((model.imageOrder.firstIndex(of: id) ?? 0) + 1)"
+                )
                 .accessibilityHint("Drag to reorder; swipe to remove")
             }
             .onMove { offsets, destination in

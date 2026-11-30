@@ -61,7 +61,10 @@ uploads; unknown outcomes offer Check status instead of another write.
 
 Import selected belongings is secondary inside review and carries the selected
 photos into the existing durable import setup. Ownership, location, processor and
-notification choices stay there. The new-import action remains in a fixed bottom
+notification choices stay there. The per-import alert choice sits beside the system's
+current notification permission, re-read whenever the app becomes active. A choice
+left on while permission is denied is kept, says it cannot alert, and offers Open
+System Settings. The new-import action remains in a fixed bottom
 bar while defaults and existing runs scroll. The sweep location stays visible and editable. Persist
 only its id in device preferences; restore it after a successful location load,
 and silently clear it if the location was deleted. Camera and Photos permission
@@ -151,7 +154,9 @@ Explain opens Why this value as the field scope of `MachineryPanel` for records 
 
 Editor rows use one label style: `LabeledContent` (label leading, value or field trailing) for every single-line field, picker, token list and reference, never a caption above the input; multi-line prose keeps its label above. A resolved field's control holds the stored choice, never the inherited or cached effective value, plus at most one secondary line: the state symbol, the effective value with its source record ("Alex, inherited from Kitchen refresh"), and a trailing menu holding the actions the saved envelope's controls allow and a read-only Why this value. A staged action is an ordinary draft edit; the editor adds no separate save notice. A token list is one disclosure row whose value lists the tokens. The record emoji draws one large glyph and keeps only the last character entered.
 
-Record pickers show names, thumbnails and declared subtitles rather than stored identifiers. A picker name may wrap to two lines at standard text sizes and grows freely at accessibility sizes. Stored selections resolve through the existing detail read; loading, missing records and failed reads stay explicit without replacing the saved selection. A failed selection read, search, refresh or next page has an in-place Retry. Search and list scope remain owned by the shared list models. Indexed search retains its pictures and distinguishing context and pages through the existing search API.
+Record pickers show names, thumbnails and declared subtitles rather than stored identifiers. A picker name may wrap to two lines at standard text sizes and grows freely at accessibility sizes. Every field, filter, report input and setup choice that holds a stored record resolves it through the existing detail read; loading, a missing record ("Missing vendor") and failed reads stay explicit without replacing the saved selection, and filter chips name their records. A failed selection read, search, refresh or next page has an in-place Retry. Search and list scope remain owned by the shared list models. Indexed search retains its pictures and distinguishing context and pages through the existing search API.
+
+Record codes are not picker or row chrome. They show where the code is the subject (a code field, a barcode result, machinery sources and Technical details), and where it is the only identity: an unnamed record's title, and merge or duplicate-image candidates. A reference that arrives without a name reads "Linked <kind>". Lists that filter still match codes.
 
 Single selection reveals the saved record once in the normal list order, loading successive pages only until it is found. Scrolling, keyboard navigation, a query or a scope change cancels the pending reveal; later updates never jump back. Single selection has no pinned duplicate.
 

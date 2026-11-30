@@ -152,6 +152,11 @@ struct EntityFieldSuggestionSection: View {
 
     private func valueText(_ value: JSONValue, field: FieldDescriptor) -> String {
         if let id = value.stringValue, let name = pickedTitles[id] { return name }
+        if let reference = field.reference, let id = value.stringValue, !id.isEmpty {
+            return review.editor.original.flatMap {
+                FieldEnvelopePresentation.referenceName(in: $0, field: field, effectiveID: id)
+            } ?? EntityCatalog[reference.entity].linkedRecordLabel
+        }
         return EntityFieldValue.text(value, field: field) ?? "None"
     }
 

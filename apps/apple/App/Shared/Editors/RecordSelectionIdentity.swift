@@ -11,10 +11,10 @@ final class RecordSelectionResolver {
     private(set) var errors: [String: String] = [:]
 
     func title(_ id: String, descriptor: EntityDescriptor) -> String {
-        if missing.contains(id) { return "\(descriptor.singular) no longer available" }
+        if missing.contains(id) { return "Missing \(descriptor.singular.lowercased())" }
         if errors[id] != nil { return "Unavailable \(descriptor.singular)" }
-        guard let row = rows[id], row.title != id,
-            !row.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard let row = rows[id] else { return "Loading \(descriptor.singular.lowercased())…" }
+        guard row.title != id, !row.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else {
             return "Unnamed \(descriptor.singular)"
         }
@@ -51,7 +51,8 @@ struct RecordSelectionIdentity: View {
     let id: String
     let descriptor: EntityDescriptor
     let resolver: RecordSelectionResolver
-    let retry: @MainActor () async -> Void
+    /// Nil where the identity sits inside a button, which cannot hold a Retry of its own.
+    var retry: (@MainActor () async -> Void)?
     @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
@@ -65,18 +66,44 @@ struct RecordSelectionIdentity: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         } else if resolver.missing.contains(id) {
-            Label("\(descriptor.singular) no longer available", systemImage: "questionmark.folder")
+            Label(resolver.title(id, descriptor: descriptor), systemImage: "questionmark.folder")
                 .foregroundStyle(.secondary)
         } else if let message = resolver.errors[id] {
-            InlineLoadFailure(message: message, retry: retry)
+            if let retry {
+                InlineLoadFailure(message: message, retry: retry)
+            } else {
+                Label(resolver.title(id, descriptor: descriptor), systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.secondary)
+            }
         } else {
             LoadingIndicator(label: "Loading selection")
         }
     }
 }
 
+/// A stored selection for a field that holds only the id: it reads the record itself. The whole
+/// field re-picks it, so a failed read stays a plain label and is read again on reappearance.
+struct StoredRecordSelection: View {
+    let id: String
+    let entity: EntityKey
+
+    @Environment(AppModel.self) private var appModel
+    @State private var resolver = RecordSelectionResolver()
+
+    var body: some View {
+        let descriptor = EntityCatalog[entity]
+        // The stack keeps one `.task` identity while the content changes state.
+        HStack {
+            RecordSelectionIdentity(id: id, descriptor: descriptor, resolver: resolver)
+        }
+        .task(id: id) {
+            await resolver.resolve(
+                [id], descriptor: descriptor, client: appModel.client, retry: resolver.errors[id] != nil)
+        }
+    }
+}
+
 #Preview("Loading stored selection") {
     RecordSelectionIdentity(
-        id: "synthetic-choice", descriptor: EntityCatalog[.vendor], resolver: RecordSelectionResolver(),
-        retry: {})
+        id: "synthetic-choice", descriptor: EntityCatalog[.vendor], resolver: RecordSelectionResolver())
 }

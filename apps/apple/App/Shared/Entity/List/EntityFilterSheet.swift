@@ -23,9 +23,16 @@ struct EntityFilterDraft: Hashable {
             + (filter.sentinels ?? [])
     }
 
-    /// The picked ids as shown to a person: a token reads as its label ("Me"), never `@me`.
-    static func displayName(forFilterValue value: String, in filter: FilterDescriptor) -> String {
-        tokens(filter).first { $0.value == value }?.label ?? value
+    /// What a record reference reads as; the views answer from their `RecordSelectionResolver`.
+    typealias RecordName = (EntityKey, String) -> String
+
+    /// A picked value as shown to a person: a token reads as its label ("Me"), never `@me`, and
+    /// a record reads as its name, never its code.
+    static func displayName(
+        forFilterValue value: String, in filter: FilterDescriptor, recordName: RecordName
+    ) -> String {
+        if let token = tokens(filter).first(where: { $0.value == value }) { return token.label }
+        return filter.targetEntity.map { recordName($0, value) } ?? value
     }
 
     /// The filters the sheet renders as sections. A reference filter's generated subtree toggle
@@ -102,7 +109,8 @@ struct EntityFilterDraft: Hashable {
 
     /// The "is not" side as one line: "Category is not Outerwear or Socks"; nil when none.
     static func excludedSummary(
-        _ filter: FilterDescriptor, in descriptor: EntityDescriptor, state: EntityFilterState
+        _ filter: FilterDescriptor, in descriptor: EntityDescriptor, state: EntityFilterState,
+        recordName: RecordName
     ) -> String? {
         guard let name = filter.excludeParam, let excluded = state[name], !excluded.isEmpty else {
             return nil
@@ -110,7 +118,9 @@ struct EntityFilterDraft: Hashable {
         let labels = Dictionary(
             options(for: filter, in: descriptor).map { ($0.value, $0.label) },
             uniquingKeysWith: { first, _ in first })
-        let values = excluded.map { labels[$0] ?? displayName(forFilterValue: $0, in: filter) }
+        let values = excluded.map {
+            labels[$0] ?? displayName(forFilterValue: $0, in: filter, recordName: recordName)
+        }
         return "\(label(for: filter, in: descriptor)) is not \(values.joined(separator: " or "))"
     }
 
@@ -128,13 +138,15 @@ struct EntityFilterDraft: Hashable {
         var id: String { "\(columnId).\(side)" }
     }
 
-    static func chips(in descriptor: EntityDescriptor, state: EntityFilterState) -> [Chip] {
+    static func chips(
+        in descriptor: EntityDescriptor, state: EntityFilterState, recordName: RecordName
+    ) -> [Chip] {
         sections(of: descriptor).flatMap { filter in
             [
-                includedSummary(filter, in: descriptor, state: state).map {
+                includedSummary(filter, in: descriptor, state: state, recordName: recordName).map {
                     Chip(columnId: filter.columnId, side: .include, label: $0)
                 },
-                excludedSummary(filter, in: descriptor, state: state).map {
+                excludedSummary(filter, in: descriptor, state: state, recordName: recordName).map {
                     Chip(columnId: filter.columnId, side: .exclude, label: $0)
                 },
             ].compactMap(\.self)
@@ -156,7 +168,8 @@ struct EntityFilterDraft: Hashable {
     /// Everything but the "is not" side as one line: "Category is Outerwear or No value",
     /// "Verified from 2026-01-01"; nil when that side is unset.
     static func includedSummary(
-        _ filter: FilterDescriptor, in descriptor: EntityDescriptor, state: EntityFilterState
+        _ filter: FilterDescriptor, in descriptor: EntityDescriptor, state: EntityFilterState,
+        recordName: RecordName
     ) -> String? {
         let draft = EntityFilterDraft(state)
         let label = label(for: filter, in: descriptor)
@@ -167,7 +180,7 @@ struct EntityFilterDraft: Hashable {
                 options(for: filter, in: descriptor).map { ($0.value, $0.label) },
                 uniquingKeysWith: { first, _ in first })
             var values = draft.values(filter).map {
-                labels[$0] ?? displayName(forFilterValue: $0, in: filter)
+                labels[$0] ?? displayName(forFilterValue: $0, in: filter, recordName: recordName)
             }
             switch draft.presence(filter) {
             case anyValue: values.append("Any value")
@@ -340,6 +353,20 @@ struct EntityFilterDraft: Hashable {
         }
     }
 
+    /// The record ids the active filters pick, by target: what a view resolves to name them.
+    static func recordIDs(
+        in descriptor: EntityDescriptor, state: EntityFilterState
+    ) -> [(EntityKey, [String])] {
+        let draft = EntityFilterDraft(state)
+        return sections(of: descriptor).compactMap { filter in
+            guard let target = filter.targetEntity else { return nil }
+            let tokens = Set(tokens(filter).map(\.value))
+            let ids = (draft.values(filter) + draft.values(filter, side: .exclude))
+                .filter { !tokens.contains($0) }
+            return ids.isEmpty ? nil : (target, ids)
+        }
+    }
+
     static func label(for filter: FilterDescriptor, in descriptor: EntityDescriptor) -> String {
         if let label = filter.label { return label }
         if let field = descriptor.field(filter.columnId) { return field.label }
@@ -347,6 +374,18 @@ struct EntityFilterDraft: Hashable {
         if stripped.lowercased().hasPrefix("filter by ") { return String(stripped.dropFirst(10)).capitalized }
         if stripped.lowercased().hasPrefix("filter ") { return String(stripped.dropFirst(7)).capitalized }
         return stripped.isEmpty ? filter.columnId : stripped
+    }
+}
+
+extension RecordSelectionResolver {
+    func name(_ entity: EntityKey, _ id: String) -> String {
+        title(id, descriptor: EntityCatalog[entity])
+    }
+
+    func resolve(filters: EntityFilterState, of descriptor: EntityDescriptor, client: CubbyClient) async {
+        for (target, ids) in EntityFilterDraft.recordIDs(in: descriptor, state: filters) {
+            await resolve(ids, descriptor: EntityCatalog[target], client: client)
+        }
     }
 }
 
@@ -362,7 +401,9 @@ struct EntityFilterSheet: View {
     let descriptor: EntityDescriptor
     let onApply: (EntityFilterState) async -> Void
 
+    @Environment(AppModel.self) private var appModel
     @Environment(\.dismiss) private var dismiss
+    @State private var names = RecordSelectionResolver()
     @State private var draft: EntityFilterDraft
     @State private var picking: FilterDescriptor?
     /// The side the open record picker writes.
@@ -420,6 +461,9 @@ struct EntityFilterSheet: View {
                 addFilter
             }
             .formStyle(.grouped)
+            .task(id: draft.state) {
+                await names.resolve(filters: draft.state, of: descriptor, client: appModel.client)
+            }
             .navigationTitle("Filters")
             #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
@@ -467,7 +511,8 @@ struct EntityFilterSheet: View {
     /// reads in full; the trailing Remove clears only that side, and its editor sits below.
     @ViewBuilder
     private var activeChips: some View {
-        let chips = EntityFilterDraft.chips(in: descriptor, state: draft.state)
+        let chips = EntityFilterDraft.chips(
+            in: descriptor, state: draft.state, recordName: names.name)
         if !chips.isEmpty {
             Section("Active") {
                 ForEach(chips) { chip in
@@ -615,7 +660,8 @@ struct EntityFilterSheet: View {
     @ViewBuilder
     private func excludedSummary(_ filter: FilterDescriptor) -> some View {
         if side(filter) == .include,
-            let summary = EntityFilterDraft.excludedSummary(filter, in: descriptor, state: draft.state)
+            let summary = EntityFilterDraft.excludedSummary(
+                filter, in: descriptor, state: draft.state, recordName: names.name)
         {
             HStack {
                 Text(summary).foregroundStyle(.secondary)
@@ -725,10 +771,17 @@ struct EntityFilterSheet: View {
             picking = filter
         } label: {
             LabeledContent("Choose…") {
-                Text(ids.isEmpty ? (side == .include ? "Any" : "None") : ids.joined(separator: ", "))
-                    .font(ids.isEmpty ? .fieldGuideBody : .fieldGuideCode)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                if let target = filter.targetEntity, !ids.isEmpty {
+                    VStack(alignment: .trailing, spacing: FieldGuideTokens.Space.xs) {
+                        // The sheet's `names` already reads every picked record for its chips.
+                        ForEach(ids, id: \.self) {
+                            RecordSelectionIdentity(
+                                id: $0, descriptor: EntityCatalog[target], resolver: names)
+                        }
+                    }
+                } else {
+                    Text(side == .include ? "Any" : "None").foregroundStyle(.secondary)
+                }
             }
             .frame(minHeight: FieldGuideTokens.touchTarget)
             .contentShape(Rectangle())

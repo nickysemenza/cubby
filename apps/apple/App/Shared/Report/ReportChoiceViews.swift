@@ -43,9 +43,7 @@ struct ReportChoiceView: View {
                     }
                     Spacer(minLength: FieldGuideTokens.Space.xs)
                     Button(suggestion.label) {
-                        answers.pick(
-                            choice, optionID: suggestion.optionID, id: suggestion.recordID,
-                            title: suggestion.name)
+                        answers.pick(choice, optionID: suggestion.optionID, id: suggestion.recordID)
                     }
                     .buttonStyle(.bordered)
                     .disabled(disabled)
@@ -65,12 +63,12 @@ struct ReportChoiceView: View {
                     picking = true
                 } label: {
                     LabeledContent(pick.label) {
-                        Text(answers.answer(for: choice.id)?.pickTitle ?? "None")
-                            .foregroundStyle(
-                                answers.answer(for: choice.id)?.pickID == nil
-                                    ? Color.secondary : FieldGuideTokens.graphite
-                            )
-                            .lineLimit(1)
+                        if let id = answers.answer(for: choice.id)?.pickID {
+                            StoredRecordSelection(id: id, entity: entity)
+                                .foregroundStyle(FieldGuideTokens.graphite)
+                        } else {
+                            Text("None").foregroundStyle(.secondary)
+                        }
                     }
                     .frame(minHeight: FieldGuideTokens.touchTarget)
                     .contentShape(Rectangle())
@@ -83,7 +81,7 @@ struct ReportChoiceView: View {
                         target: entity, selected: [answers.answer(for: choice.id)?.pickID].compactMap { $0 }
                     ) { picks in
                         guard let picked = picks.first, let optionID = self.option?.id else { return }
-                        answers.pick(choice, optionID: optionID, id: picked.id, title: picked.title)
+                        answers.pick(choice, optionID: optionID, id: picked.id)
                     }
                 }
             }

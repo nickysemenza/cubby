@@ -120,7 +120,7 @@ struct ReportChoiceAnswersTests {
         #expect(!answers.isAnswered(choice))
         answers.choose(choice, optionID: "existing")
         #expect(!answers.isAnswered(choice))
-        answers.pick(choice, optionID: "existing", id: "PRD-4K7M", title: "Exact thing")
+        answers.pick(choice, optionID: "existing", id: "PRD-4K7M")
         #expect(answers.isAnswered(choice))
         answers.choose(choice, optionID: "unresolved")
         #expect(!answers.isAnswered(choice))
@@ -142,7 +142,7 @@ struct ReportChoiceAnswersTests {
         let trade = form.choices[0]
         var answers = ReportChoiceAnswers()
         #expect(answers.commitInput(for: form) == nil)
-        answers.pick(first, optionID: "existing", id: "PRD-4K7M", title: "Exact thing")
+        answers.pick(first, optionID: "existing", id: "PRD-4K7M")
         answers.choose(second, optionID: "unresolved")
         answers.write(second, text: "  Cannot tell which  ")
         #expect(answers.commitInput(for: form) == nil)  // no trade yet

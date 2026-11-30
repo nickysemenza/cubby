@@ -34,6 +34,9 @@ public struct EntityRow: Identifiable, Sendable, Hashable {
 }
 
 extension EntityDescriptor {
+    /// What a reference to one of these reads as when no name came with it; never its code.
+    public var linkedRecordLabel: String { "Linked \(singular.lowercased())" }
+
     /// The glyph for a record without an emoji or image: a declared option glyph (a product
     /// category's family), then the entity named by `recordIconEntityField`, then the type's own.
     public func recordSymbol(in row: EntityRow) -> String {
@@ -76,18 +79,17 @@ extension EntityDescriptor {
                 if field.reference != nil {
                     if let envelope = FieldEnvelope.of(object, field: field) {
                         let id = envelope.effectiveValue?.stringValue
-                        value =
-                            id.flatMap {
-                                FieldEnvelopePresentation.referenceName(
-                                    in: object, field: field, effectiveID: $0)
-                            } ?? id
+                        // A code adds nothing a member can read, so an unnamed one is no subtitle.
+                        value = id.flatMap {
+                            FieldEnvelopePresentation.referenceName(
+                                in: object, field: field, effectiveID: $0)
+                        }
                     } else {
                         value =
                             field.labelPath.flatMap { object.pathText($0) }
                             ?? object[base]?["name"]?.stringValue
                             ?? object["\(base)Name"]?.stringValue
                             ?? object[field.key]?["name"]?.stringValue
-                            ?? object[field.key]?.stringValue
                     }
                 } else {
                     value = field.surfaceValue(in: object, surface: "list")?.stringValue.map { code in

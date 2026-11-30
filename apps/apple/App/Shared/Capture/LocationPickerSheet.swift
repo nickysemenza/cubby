@@ -24,7 +24,7 @@ struct LocationPickerSheet: View {
                 } label: {
                     CoverIdentityRow(
                         title: option.name, imageURL: option.imageURL,
-                        symbol: EntityCatalog[.location].sfSymbol, code: option.id.rawValue
+                        symbol: EntityCatalog[.location].sfSymbol
                     ) {
                         if let path = option.path, !path.isEmpty {
                             Text(path)

@@ -262,7 +262,8 @@ public enum FieldEnvelopePresentation {
 
     /// Allocated references can be complete even when there is no singular target.
     public static func allocatedReferenceLabel(in raw: JSONValue, field: FieldDescriptor) -> String? {
-        guard field.reference != nil, FieldEnvelope.of(raw, field: field)?.isAllocated == true else {
+        guard let reference = field.reference, FieldEnvelope.of(raw, field: field)?.isAllocated == true
+        else {
             return nil
         }
         let stem = field.key.hasSuffix("Id") ? String(field.key.dropLast(2)) : field.key
@@ -270,11 +271,12 @@ public enum FieldEnvelopePresentation {
         var labels: [String] = []
         var incomplete = shares.isEmpty
         for share in shares {
-            guard let id = share["\(stem)Id"]?.stringValue else {
+            guard share["\(stem)Id"]?.stringValue != nil else {
                 incomplete = true
                 continue
             }
-            let label = share["\(stem)Name"]?.stringValue ?? id
+            let label =
+                share["\(stem)Name"]?.stringValue ?? EntityCatalog[reference.entity].linkedRecordLabel
             if !labels.contains(label) { labels.append(label) }
             incomplete = incomplete || share["incomplete"]?.boolValue == true
         }

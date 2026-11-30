@@ -269,7 +269,6 @@ struct EntityRowPresentationTests {
             descriptor: descriptor, row: row, columns: ["tags", "brandId"])
 
         #expect(presentation.title == "Cast Iron Skillet")
-        #expect(presentation.shortcode == "PRD-1001")
         #expect(presentation.facts.map(\.id) == ["dataQuality", "tags", "brandId"])
         #expect(presentation.facts.contains { $0.value == "Lodge" })
         #expect(presentation.facts.contains { $0.value == "kitchen, cast-iron" })

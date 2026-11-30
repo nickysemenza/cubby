@@ -9,6 +9,38 @@ import UserNotifications
     import AppKit
 #endif
 
+/// The system's notification permission, as both notification surfaces read, word and open it.
+@MainActor
+enum NotificationSystemPermission {
+    static func status() async -> UNAuthorizationStatus {
+        await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+    }
+
+    static func label(_ status: UNAuthorizationStatus?) -> String {
+        switch status {
+        case .authorized: "Allowed"
+        case .denied: "Disabled in system settings"
+        case .notDetermined: "Not requested"
+        case .provisional: "Quiet delivery"
+        case .ephemeral: "Allowed temporarily"
+        case nil: "Checking…"
+        @unknown default: "Unknown"
+        }
+    }
+
+    static func openSystemSettings() {
+        #if os(iOS)
+            if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+        #else
+            if let url = NSWorkspace.shared.urlForApplication(
+                withBundleIdentifier: "com.apple.systempreferences")
+            {
+                NSWorkspace.shared.open(url)
+            }
+        #endif
+    }
+}
+
 struct NotificationSettingsSection: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var permission: UNAuthorizationStatus?
@@ -21,7 +53,7 @@ struct NotificationSettingsSection: View {
     var body: some View {
         let preferences = NotificationPreferences.shared
         Section {
-            LabeledContent("Notifications", value: permissionLabel)
+            LabeledContent("Notifications", value: NotificationSystemPermission.label(permission))
             Toggle(
                 "Import notifications",
                 isOn: Binding(
@@ -51,8 +83,10 @@ struct NotificationSettingsSection: View {
                     value: systemActivitiesEnabled.map { $0 ? "Allowed" : "Disabled in system settings" }
                         ?? "Checking…")
             #endif
-            Button("Open System Settings", systemImage: "arrow.up.forward.app", action: openSystemSettings)
-                .accessibilityIdentifier("settings.notificationSystemSettings")
+            Button("Open System Settings", systemImage: "arrow.up.forward.app") {
+                NotificationSystemPermission.openSystemSettings()
+            }
+            .accessibilityIdentifier("settings.notificationSystemSettings")
         } header: {
             SettingsSectionHeader(sectionTitle)
         } footer: {
@@ -75,18 +109,6 @@ struct NotificationSettingsSection: View {
         #else
             "Notifications"
         #endif
-    }
-
-    private var permissionLabel: String {
-        switch permission {
-        case .authorized: "Allowed"
-        case .denied: "Disabled in system settings"
-        case .notDetermined: "Not requested"
-        case .provisional: "Quiet delivery"
-        case .ephemeral: "Allowed temporarily"
-        case nil: "Checking…"
-        @unknown default: "Unknown"
-        }
     }
 
     private func setImportNotifications(_ enabled: Bool) {
@@ -130,22 +152,10 @@ struct NotificationSettingsSection: View {
     }
 
     private func refreshPermissions() async {
-        permission = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        permission = await NotificationSystemPermission.status()
         await PhotoImportNotificationCoordinator.shared.refreshRegistration()
         #if os(iOS)
             systemActivitiesEnabled = ActivityAuthorizationInfo().areActivitiesEnabled
-        #endif
-    }
-
-    private func openSystemSettings() {
-        #if os(iOS)
-            if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
-        #else
-            if let url = NSWorkspace.shared.urlForApplication(
-                withBundleIdentifier: "com.apple.systempreferences")
-            {
-                NSWorkspace.shared.open(url)
-            }
         #endif
     }
 }

@@ -18,7 +18,6 @@ public struct ReportChoiceAnswers: Equatable, Sendable {
         public var optionID: String
         /// The record picked, for an option that asks for one.
         public var pickID: String?
-        public var pickTitle: String?
         /// The reason written, for an option that asks for one.
         public var text: String?
         /// One Source per Distinct-from record of the chosen option, in the option's order. Only
@@ -46,18 +45,15 @@ public struct ReportChoiceAnswers: Equatable, Sendable {
         let previous = answers[choice.id]
         answers[choice.id] = Answer(
             optionID: option.id, pickID: option.pick == nil ? nil : previous?.pickID,
-            pickTitle: option.pick == nil ? nil : previous?.pickTitle,
             text: option.text == nil ? nil : previous?.text,
             distinctFrom: Self.sources(for: option, keeping: previous?.distinctFrom ?? []))
         operationID = UUID().uuidString
     }
 
-    public mutating func pick(
-        _ choice: ReportPresentation.Choice, optionID: String, id: String, title: String
-    ) {
+    public mutating func pick(_ choice: ReportPresentation.Choice, optionID: String, id: String) {
         let option = choice.options.first { $0.id == optionID }
         answers[choice.id] = Answer(
-            optionID: optionID, pickID: id, pickTitle: title, text: nil,
+            optionID: optionID, pickID: id, text: nil,
             distinctFrom: option.map { Self.sources(for: $0, keeping: []) } ?? [])
         operationID = UUID().uuidString
     }

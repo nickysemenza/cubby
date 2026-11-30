@@ -363,8 +363,7 @@ struct EntityFieldControl: View {
             case .money:
                 moneyControl
             case .ledgerAttributions:
-                LedgerAttributionsControl(
-                    field: field, model: model, pickedTitles: $pickedTitles)
+                LedgerAttributionsControl(field: field, model: model)
             }
         } else {
             EmptyView()

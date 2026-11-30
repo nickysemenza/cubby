@@ -1,8 +1,7 @@
 import SwiftUI
 
-/// A cover, a wrapping name, and an optional shortcode. The code stays one token and moves
-/// under the name at accessibility sizes. The subtitle and anything after the code (a checkmark,
-/// a chevron, a count) stay with the caller.
+/// A cover and a wrapping name. The subtitle and anything trailing (a checkmark, a chevron, a
+/// count) stay with the caller.
 struct CoverIdentityRow<Subtitle: View, Trailing: View>: View {
     let title: String
     var titleFont: Font = .fieldGuideBody
@@ -12,7 +11,6 @@ struct CoverIdentityRow<Subtitle: View, Trailing: View>: View {
     var imageURL: URL?
     var symbol: String
     var thumbnailSize: CGFloat = 40
-    var code: String?
     var minHeight: CGFloat = FieldGuideTokens.touchTarget
     private let subtitle: Subtitle
     private let trailing: Trailing
@@ -26,7 +24,6 @@ struct CoverIdentityRow<Subtitle: View, Trailing: View>: View {
         imageURL: URL?,
         symbol: String,
         thumbnailSize: CGFloat = 40,
-        code: String? = nil,
         minHeight: CGFloat = FieldGuideTokens.touchTarget,
         @ViewBuilder subtitle: () -> Subtitle,
         @ViewBuilder trailing: () -> Trailing
@@ -38,7 +35,6 @@ struct CoverIdentityRow<Subtitle: View, Trailing: View>: View {
         self.imageURL = imageURL
         self.symbol = symbol
         self.thumbnailSize = thumbnailSize
-        self.code = code
         self.minHeight = minHeight
         self.subtitle = subtitle()
         self.trailing = trailing()
@@ -54,28 +50,15 @@ struct CoverIdentityRow<Subtitle: View, Trailing: View>: View {
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : titleLineLimit)
                     .fixedSize(horizontal: false, vertical: true)
                 subtitle
-                if dynamicTypeSize.isAccessibilitySize, let code {
-                    codeText(code)
-                }
             }
             .layoutPriority(1)
             Spacer(minLength: FieldGuideTokens.Space.sm)
-            if !dynamicTypeSize.isAccessibilitySize, let code {
-                codeText(code)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-            }
             trailing
         }
         .frame(minHeight: minHeight)
         .contentShape(Rectangle())
     }
 
-    private func codeText(_ code: String) -> some View {
-        Text(code)
-            .font(.fieldGuideCode)
-            .foregroundStyle(FieldGuideTokens.graphiteSecondary)
-    }
 }
 
 extension CoverIdentityRow where Subtitle == EmptyView, Trailing == EmptyView {
@@ -87,12 +70,11 @@ extension CoverIdentityRow where Subtitle == EmptyView, Trailing == EmptyView {
         imageURL: URL?,
         symbol: String,
         thumbnailSize: CGFloat = 40,
-        code: String? = nil,
         minHeight: CGFloat = FieldGuideTokens.touchTarget
     ) {
         self.init(
             title: title, titleFont: titleFont, titleColor: titleColor, titleLineLimit: titleLineLimit,
-            imageURL: imageURL, symbol: symbol, thumbnailSize: thumbnailSize, code: code,
+            imageURL: imageURL, symbol: symbol, thumbnailSize: thumbnailSize,
             minHeight: minHeight
         ) {
             EmptyView()
@@ -105,8 +87,7 @@ extension CoverIdentityRow where Subtitle == EmptyView, Trailing == EmptyView {
 #Preview("Cover identity") {
     List {
         CoverIdentityRow(
-            title: "1/4\" hex bits", imageURL: nil, symbol: "mappin",
-            code: "LOC-2Q4Q"
+            title: "1/4\" hex bits", imageURL: nil, symbol: "mappin"
         ) {
             Text("PACKOUT stack")
                 .font(.fieldGuideLabel)

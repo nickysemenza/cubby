@@ -91,7 +91,6 @@ struct EntityRowPresentation: Sendable, Hashable {
 
     let title: String
     let facts: [Fact]
-    let shortcode: String
     let imageURL: URL?
 
     var factLine: String? {
@@ -139,8 +138,7 @@ struct EntityRowPresentation: Sendable, Hashable {
         for key in selectedKeys { append(key) }
 
         return EntityRowPresentation(
-            title: row.title, facts: facts, shortcode: row.id,
-            imageURL: row.imageURL)
+            title: row.title, facts: facts, imageURL: row.imageURL)
     }
 
     /// The caption declared for the identity column. Fields with their own list column are
@@ -283,7 +281,9 @@ struct EntityRowPresentation: Sendable, Hashable {
         let inherited = envelope?.isInherited ?? false
         if let reference = EntityFieldValue.reference(in: row.raw, field: field, surface: "list") {
             return Fact(
-                id: key, label: field.label, value: reference.name ?? reference.id, inherited: inherited)
+                id: key, label: field.label,
+                value: reference.name ?? EntityCatalog[reference.entity].linkedRecordLabel,
+                inherited: inherited)
         } else if let value = EntityFieldValue.text(in: row.raw, field: field, surface: "list")
             ?? envelope?.visibleEmptyLabel(field: field)
         {

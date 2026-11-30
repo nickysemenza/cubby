@@ -360,17 +360,19 @@ struct ReportCommandFormSheet: View {
                             .keyboardType(.decimalPad)
                         #endif
                         .accessibilityIdentifier("report.input.\(field.key)")
-                    case .record:
+                    case .record(let entity):
                         Button {
                             picking = field
                         } label: {
                             LabeledContent(field.label) {
-                                Text(draft.form.title(field.key) ?? "Choose…")
-                                    .foregroundStyle(
-                                        draft.form.text(field.key) == nil
-                                            ? Color.secondary : FieldGuideTokens.graphite
-                                    )
-                                    .lineLimit(1)
+                                if let id = draft.form.text(field.key),
+                                    let target = EntityKey(rawValue: entity)
+                                {
+                                    StoredRecordSelection(id: id, entity: target)
+                                        .foregroundStyle(FieldGuideTokens.graphite)
+                                } else {
+                                    Text("Choose…").foregroundStyle(.secondary)
+                                }
                             }
                             .frame(minHeight: FieldGuideTokens.touchTarget)
                             .contentShape(Rectangle())
@@ -437,7 +439,7 @@ struct ReportCommandFormSheet: View {
                     ) {
                         picks in
                         guard let picked = picks.first else { return }
-                        draft.form.setRecord(field.key, id: picked.id, title: picked.title)
+                        draft.form.setRecord(field.key, id: picked.id)
                     }
                 }
             }

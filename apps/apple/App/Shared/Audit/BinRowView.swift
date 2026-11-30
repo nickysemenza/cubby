@@ -143,6 +143,10 @@ private struct BinMoveToSheet: View {
         }
     }
 
+    private func parentPath(of id: LocationCode) -> String? {
+        session.tree?.breadcrumb(of: id).dropLast().map(\.name).joined(separator: " / ")
+    }
+
     var body: some View {
         NavigationStack {
             List(candidates, id: \.node.id) { entry in
@@ -152,8 +156,17 @@ private struct BinMoveToSheet: View {
                 } label: {
                     CoverIdentityRow(
                         title: entry.node.name, imageURL: entry.node.coverImageURL,
-                        symbol: EntityCatalog[.location].sfSymbol, code: entry.node.id.rawValue
-                    )
+                        symbol: EntityCatalog[.location].sfSymbol
+                    ) {
+                        // A filtered list loses the tree around a match, so say where it is.
+                        if let path = parentPath(of: entry.node.id), !path.isEmpty {
+                            Text(path)
+                                .font(.fieldGuideLabel)
+                                .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                        }
+                    } trailing: {
+                        EmptyView()
+                    }
                     .padding(.leading, CGFloat(entry.depth) * 14)
                 }
                 .buttonStyle(.plain)

@@ -106,7 +106,8 @@ struct PhotoRelatedCreateEditor: View {
             let id = model.draft[field]?.stringValue, !id.isEmpty
         else { return nil }
         return EntityRow(
-            id: id, title: pickedTitles[field] ?? id, subtitle: nil, imageURL: nil,
+            id: id, title: pickedTitles[id] ?? EntityCatalog[option.route.source].linkedRecordLabel,
+            subtitle: nil, imageURL: nil,
             raw: .object([field: .string(id)]))
     }
 

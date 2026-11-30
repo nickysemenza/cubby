@@ -407,7 +407,7 @@ struct ReportSlotModelTests {
         #expect(await model.run(command, confirmed: false, form: form) == nil)
         #expect(service.calls.withLock { $0.added.isEmpty })
 
-        form.setRecord("recipeId", id: "RCP-4K7M", title: "Synthetic stew")
+        form.setRecord("recipeId", id: "RCP-4K7M")
         form.setNumber("scale", 1.5)
         #expect(form.isComplete)
         #expect(await model.run(command, confirmed: false, form: form) != nil)
@@ -426,7 +426,7 @@ struct ReportSlotModelTests {
 
         let add: ReportCommand = try decode(addPortionCommand)
         var form = ReportCommandForm(command: add)
-        form.setRecord("ledgerPartyId", id: "LPY-4K7M", title: "Test eater")
+        form.setRecord("ledgerPartyId", id: "LPY-4K7M")
         form.setNumber("value", 250)
         form.setChoice("unit", "g")
         #expect(await model.run(add, confirmed: false, form: form) != nil)

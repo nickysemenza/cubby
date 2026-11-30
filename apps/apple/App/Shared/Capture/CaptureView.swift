@@ -216,7 +216,6 @@ private struct CaptureContent: View {
                         titleLineLimit: nil,
                         imageURL: capture.location?.imageURL,
                         symbol: EntityCatalog[.location].sfSymbol,
-                        code: capture.location?.id.rawValue,
                         minHeight: FieldGuideTokens.touchTarget + 8
                     ) {
                         if let path = capture.location?.path, !path.isEmpty {

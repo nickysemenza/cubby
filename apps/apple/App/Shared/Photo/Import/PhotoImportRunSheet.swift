@@ -1,5 +1,6 @@
 import CubbyKit
 import SwiftUI
+import UserNotifications
 
 /// The state behind the bulk "Add to import run" flow: pick or start a `photo_inventory` run,
 /// materialize the selection, then hand it to `PhotoImportRunSession`. There is no per-photo
@@ -30,10 +31,10 @@ final class PhotoImportRunFlow {
     var usesExternalProcessor = false
     private(set) var notifyWhenReady = false
     private(set) var notificationError: String?
+    /// What the system allows now; `notifyWhenReady` keeps the member's choice either way.
+    private(set) var notificationPermission: UNAuthorizationStatus?
     var selectedOwnerID: LedgerPartyShortcode?
-    var selectedOwnerName: String?
     var selectedLocationID: LocationCode?
-    var selectedLocationName: String?
     var ownsItemsNow = true
 
     let session: PhotoImportRunSession
@@ -90,15 +91,21 @@ final class PhotoImportRunFlow {
         guard enabled else { return }
         Task {
             do {
-                let granted = try await PhotoImportNotificationCoordinator.shared.requestPermission()
-                notifyWhenReady = granted
-                if !granted { notificationError = "Notifications are disabled in system settings." }
+                _ = try await PhotoImportNotificationCoordinator.shared.requestPermission()
+                await refreshNotificationPermission()
             } catch {
+                await refreshNotificationPermission()
+                // A refusal the system already records shows in the permission row instead.
+                guard notificationPermission != .denied else { return }
                 Diagnostics.report(error, context: "photos.import.notification.permission")
                 notificationError = error.userMessage
                 notifyWhenReady = false
             }
         }
+    }
+
+    func refreshNotificationPermission() async {
+        notificationPermission = await NotificationSystemPermission.status()
     }
 
     func recover(from checkpointURL: URL) throws {
@@ -446,6 +453,7 @@ struct PhotoImportRunSheet: View {
 
     @Environment(AppModel.self) private var appModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @State private var pickingOwner = false
     @State private var pickingLocation = false
 
@@ -469,13 +477,14 @@ struct PhotoImportRunSheet: View {
         }
         .nativeSheet(.photoImport)
         .task { await flow.loadOpenRuns(client: appModel.client) }
+        // Re-read on every activation, so a change made in System Settings shows on return.
+        .task(id: scenePhase) { await flow.refreshNotificationPermission() }
         .sheet(isPresented: $pickingOwner) {
             EntityPickerSheet(
                 target: .ledgerParty, selected: [flow.selectedOwnerID].compactMap { $0 }
             ) { picks in
                 guard let owner = picks.first else { return }
                 flow.selectedOwnerID = owner.id
-                flow.selectedOwnerName = owner.title
             }
         }
         .sheet(isPresented: $pickingLocation) {
@@ -485,7 +494,6 @@ struct PhotoImportRunSheet: View {
                 picks in
                 guard let location = picks.first else { return }
                 flow.selectedLocationID = LocationCode(location.id)
-                flow.selectedLocationName = location.title
             }
         }
     }
@@ -576,7 +584,13 @@ struct PhotoImportRunSheet: View {
                 Button {
                     pickingOwner = true
                 } label: {
-                    LabeledContent("Owner", value: flow.selectedOwnerName ?? "You (signed-in member)")
+                    LabeledContent("Owner") {
+                        if let id = flow.selectedOwnerID {
+                            StoredRecordSelection(id: id, entity: .ledgerParty)
+                        } else {
+                            Text("You (signed-in member)")
+                        }
+                    }
                 }
                 .accessibilityIdentifier("photos.run.owner")
                 Toggle("I own these items now", isOn: $flow.ownsItemsNow)
@@ -585,8 +599,13 @@ struct PhotoImportRunSheet: View {
                     Button {
                         pickingLocation = true
                     } label: {
-                        LabeledContent(
-                            "Storage location", value: flow.selectedLocationName ?? "Choose later on web")
+                        LabeledContent("Storage location") {
+                            if let id = flow.selectedLocationID {
+                                StoredRecordSelection(id: id.rawValue, entity: .location)
+                            } else {
+                                Text("Choose later on web")
+                            }
+                        }
                     }
                     .accessibilityIdentifier("photos.run.location")
                     Text(
@@ -605,6 +624,17 @@ struct PhotoImportRunSheet: View {
                     "Notify me for this import",
                     isOn: Binding(
                         get: { flow.notifyWhenReady }, set: { flow.setNotificationPreference($0) }))
+                LabeledContent(
+                    "Notifications",
+                    value: NotificationSystemPermission.label(flow.notificationPermission))
+                if flow.notifyWhenReady && flow.notificationPermission == .denied {
+                    Text("This import can't alert you while notifications are off. Your choice is kept.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Button("Open System Settings", systemImage: "arrow.up.forward.app") {
+                        NotificationSystemPermission.openSystemSettings()
+                    }
+                    .accessibilityIdentifier("photos.run.notificationSystemSettings")
+                }
                 if let error = flow.notificationError {
                     Text(error).foregroundStyle(FieldGuideTokens.destructive)
                 }
