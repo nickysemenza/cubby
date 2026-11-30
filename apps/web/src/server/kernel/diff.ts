@@ -295,10 +295,20 @@ export function addedOwnership(computed: Computed, diff: Difference) {
             record.naturalKey === entry.naturalKey,
         )?.authored,
       })),
-    ...(desired.attachments ?? []).map((entry) => ({
-      ...entry,
-      minted: false,
-    })),
+    // An attachment the scope already owns has its ownership row.
+    ...(desired.attachments ?? [])
+      .filter(
+        (entry) =>
+          !computed.owned.some(
+            (record) =>
+              record.target.name === entry.target.name &&
+              record.entityId === entry.id,
+          ),
+      )
+      .map((entry) => ({
+        ...entry,
+        minted: false,
+      })),
   ].map((entry) => ({
     scopeKind: computed.scope.kind,
     scopeKey: computed.scope.key,

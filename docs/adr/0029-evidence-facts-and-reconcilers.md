@@ -862,9 +862,11 @@ Optional revisions of accepted values can advance without an Ask when the
 scope has no consequential change. The sweep keeps accepted values and
 bindings and retains dependencies so new evidence can trigger reconciliation.
 An empty cutover baseline can also advance when the reconciler marks missing
-inference as historical, the scope owns no records and owes no linked Ask,
-and the proposed effect is unchanged. Reconciliation applies the same rule
-while those conditions hold. Explicit acceptance and independently owed work
+inference as historical, the scope owns no records, owes no linked Ask and
+holds no Drift proposal under the current rules, the proposed effect is unchanged, and its evidence is
+the evidence it was last deferred on. Reconciliation applies the same rule
+while those conditions hold; new evidence takes the ordinary path, where the
+baseline holds the scope for a member. Explicit acceptance and independently owed work
 follow the ordinary reconciliation path. An accepted posting date supported by a posted statement
 does not establish a separate transaction date.
 Otherwise the shape of the baseline-released difference decides who acts
@@ -881,7 +883,9 @@ Otherwise the shape of the baseline-released difference decides who acts
   wait in a priced proposal a member approves, and approval files them.
 - **Rewrite.** A record change whose reconciler declares a money read-back,
   with no ownership change, merge or non-fill ask. Cubby approves it in the
-  next routine window with a Decision citing the rule. The approval reads the
+  next routine window with a Decision citing the rule, only while the
+  proposal it recomputes in the approval transaction still rules a rewrite;
+  otherwise it becomes a Member hold under that hash. The approval reads the
   money facts of every record the scope owns or would write inside its write
   transaction before and after its writes (for a Purchase: its date, stated
   total, Vendor and purchaser; each surviving Expense by id with its signed
@@ -906,13 +910,16 @@ unknown, stored as NULL, when any ask has neither, and it stays outside the
 proposal hash. Approval is a decision
 bound to the proposal hash, by item or by class. Approval recomputes the
 scope with the baseline released under the household write gate. Its hash
-covers the difference, ownership effects, downstream work and exact Ask
-inputs, and it applies only when that computation re-derives the approved
-hash under the proposal's rules. Claim, publication and the approval receipt
-share a transaction. A refused approval can refresh the proposal under the
-input fence, which must then be approved again, and leaves the baseline, owed
-answers and independently pending work intact; it adds no dirty work of its
-own.
+covers the difference, the stored rows of every record it removes, rejects or
+merges, ownership effects, downstream work and exact Ask inputs, and it
+applies only when that computation re-derives the approved hash under the
+proposal's rules. Claim, publication and the approval receipt share a
+transaction, and an approval applies its reviewed merges or nothing: a merge
+the writer refuses rolls the approval back and leaves the proposal. A refused
+approval can refresh the proposal under the input fence, with the gaps of the
+refreshed proposal's own ruling, which must then be approved again, and
+leaves the baseline, owed answers and independently pending work intact; it
+adds no dirty work of its own.
 
 The `drift.reclassify` Pass (started by `machinery.reclassifyDrifts`) runs
 every stored proposal through these rules once, then reruns every other scope
@@ -942,9 +949,15 @@ for blank fields, and approving that drift releases the baseline for that
 scope. A scope with no stored
 records gets version 0 and an empty baseline.
 
-An input-triggered reconcile also protects accepted baselines. It applies a
-fill under the kept baseline, and advances without filing asks whose only
-effect would re-ask accepted history. Any other automatic difference records
+An input-triggered reconcile also protects accepted baselines, an empty
+cutover baseline included, so a scope's first booking under one waits on
+approval. It applies a fill under the kept baseline; asks that are not `fill`
+wait in the proposal. A stored Drift proposal holds the scope the same way,
+baseline or not, until it is approved or the change it proposed is gone. With
+no record change, an unattended run keeps every decision or baseline binding
+the derivation no longer emits: accepted evidence stays bound while the
+records it supports stay. Any other
+automatic difference records
 a Drift proposal, computed as approval computes it and classified as above,
 and applies no record changes or new asks. Decision changes still apply above the
 baseline, also while the scope has a gap, and are not part of the proposal: a

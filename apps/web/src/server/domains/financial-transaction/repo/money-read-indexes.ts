@@ -95,13 +95,13 @@ const acceptedBy = (id: SQL) => sql`
 export const descriptorAcceptedTransactions = (
   source: string,
   descriptor: string,
-  /** Observations under the same provider account identity, or none. */
-  providerAccountId: string | null,
+  /** Observations under the same provider account id; a missing id teaches nothing. */
+  providerAccountId: string,
 ) => sql`${financialTransaction.id} IN (
   SELECT DISTINCT ON (accepted."accountId") accepted.id
   FROM "SourceTransactionRecord" r CROSS JOIN LATERAL (${acceptedBy(sql`r.id`)}) accepted
   WHERE r.source = ${source} AND r."accountDescriptor" = ${descriptor} AND ${notDeleted("r")}
-    AND r."providerAccountId" IS NOT DISTINCT FROM ${providerAccountId})`;
+    AND r."providerAccountId" = ${providerAccountId})`;
 
 const changed = (change: IndexChange, columns: readonly string[]) =>
   !change.before ||

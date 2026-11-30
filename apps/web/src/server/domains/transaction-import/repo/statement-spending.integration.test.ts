@@ -47,6 +47,7 @@ import {
 } from "~/server/db/schema";
 import { updateExpense } from "~/server/domains/expense/repo/crud";
 import { updateFinancialAccount } from "~/server/domains/financial-account/repo/financial-account";
+import { seedBankTransaction } from "~/server/domains/financial-transaction/repo/bank.fixtures";
 import { updateFinancialTransaction } from "~/server/domains/financial-transaction/repo/financial-transaction";
 import { manualTransactionEvidence } from "~/server/domains/financial-transaction/repo/manual-evidence";
 import { expenseRecords } from "~/server/domains/financial-transaction/repo/purchase-event-records";
@@ -695,6 +696,160 @@ describe("statement spending review and re-import", () => {
       expect.objectContaining({ input: "the financial account" }),
     );
     expect((await ledgerRows()).transactions).toHaveLength(0);
+  });
+
+  // A synthetic statement row on its own import, keyed by its fingerprint.
+  const statementRow = async (
+    fingerprint: string,
+    row: {
+      accountDescriptor: string;
+      providerAccountId?: string;
+      amount: number;
+    },
+  ) => {
+    await recordSourceTransactionRecords(
+      ctx.db,
+      recordSourceTransactionRecordsInput.parse({
+        import: {
+          source: "monarch",
+          label: `${fingerprint}.csv`,
+          fingerprint,
+          dateKind: "posted",
+          rowCountDeclared: null,
+          notes: null,
+        },
+        rows: [
+          {
+            accountDescriptor: row.accountDescriptor,
+            statementDate: "2026-05-04",
+            providerAmount: -row.amount,
+            merchant: "Synthetic Orchard",
+            rawDescription: "SYNTHETIC ORCHARD",
+            sourceCategory: "Groceries",
+            providerTransactionId: row.providerAccountId ? fingerprint : null,
+            ...(row.providerAccountId
+              ? {
+                  providerAccountId: row.providerAccountId,
+                  providerData: {
+                    id: fingerprint,
+                    account_id: row.providerAccountId,
+                  },
+                }
+              : {}),
+            providerStatus: "posted",
+            providerNotes: null,
+            rowPosition: 1,
+          },
+        ],
+      }),
+      ctx.actor,
+    );
+    const [occurrence] = (
+      await repositoryQueries(ctx.db).execute<{ id: string }>(sql`
+        SELECT o.id FROM "SourceOccurrence" o
+        JOIN "SourceTransactionRecord" r ON r.id = o."currentObservationId"
+        JOIN "TransactionImport" i ON i.id = r."batchId"
+        WHERE i.fingerprint = ${fingerprint}`)
+    ).rows;
+    return occurrence!;
+  };
+
+  it("stops at a descriptor another provider account claims instead of a card match", async () => {
+    const owner = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic card member",
+      kind: "member",
+      userId: null,
+    });
+    const bank = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Bank",
+    });
+    const card = await insertWithShortcode(ctx.db, "financialAccount", {
+      name: "Synthetic bank card",
+      identity: { kind: "credit_card", network: "visa" },
+      ledgerPartyId: owner.id,
+      providerVendorId: bank.id,
+      cardNumbers: [
+        {
+          last4: "4242",
+          kind: "primary",
+          validFrom: null,
+          validTo: null,
+          note: null,
+        },
+      ],
+      sourceAliases: [
+        {
+          source: "monarch",
+          alias: "Synthetic Bank Visa 4242",
+          externalAccountId: "synthetic-provider-a",
+        },
+      ],
+    });
+    // Provider account B reports the descriptor provider account A claims.
+    const occurrence = await statementRow("synthetic-conflict-b", {
+      accountDescriptor: "Synthetic Bank Visa 4242",
+      providerAccountId: "synthetic-provider-b",
+      amount: 17.25,
+    });
+    const [outcome] = await reconcileNow(ctx.db, [
+      { kind: "bankEvent", key: occurrence.id },
+    ]);
+    expect(outcome?.gaps).toContainEqual(
+      expect.objectContaining({ input: "the financial account" }),
+    );
+    expect(
+      (await ledgerRows()).transactions.filter(
+        (row) => row.accountId === card.id,
+      ),
+    ).toEqual([]);
+  });
+
+  it("learns no account for a statement row without a provider account id", async () => {
+    const owner = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic checking member",
+      kind: "member",
+      userId: null,
+    });
+    const checking = (name: string) =>
+      insertWithShortcode(ctx.db, "financialAccount", {
+        name,
+        identity: { kind: "bank_account", accountType: "checking" },
+        ledgerPartyId: owner.id,
+      });
+    const first = await checking("Synthetic checking A");
+    await checking("Synthetic checking B");
+    // A's earlier row under the shared descriptor was accepted onto A.
+    const accepted = await statementRow("synthetic-everyday-a", {
+      accountDescriptor: "Everyday Checking",
+      amount: 11.5,
+    });
+    const transaction = await seedBankTransaction(ctx.db, {
+      accountId: first.id,
+      kind: "purchase",
+      status: "posted",
+      amount: 1150n,
+      transactionDate: null,
+      postedDate: "2026-05-04",
+      merchant: "Synthetic Orchard",
+    });
+    await householdWrite(ctx.db, (tx) =>
+      withKernelApply(null, async () => {
+        await repositoryQueries(tx).execute(
+          sql`UPDATE ${sourceOccurrence} SET "acceptedTransactionId" = ${transaction.id} WHERE id = ${accepted.id}`,
+        );
+      }),
+    );
+    // B's row carries the same descriptor and no provider account id.
+    const unscoped = await statementRow("synthetic-everyday-b", {
+      accountDescriptor: "Everyday Checking",
+      amount: 23.75,
+    });
+    const [outcome] = await reconcileNow(ctx.db, [
+      { kind: "bankEvent", key: unscoped.id },
+    ]);
+    expect(outcome?.gaps).toContainEqual(
+      expect.objectContaining({ input: "the financial account" }),
+    );
   });
 
   it("dirties a bank event when a matching transaction appears on another day of its posting window", async () => {

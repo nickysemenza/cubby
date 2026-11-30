@@ -52,17 +52,17 @@ export type StatementAccountMatch<A> =
 /**
  * The live account a statement row names, from the first rule that finds any
  * candidate; each rule decides only a unique candidate.
- * 1. A source alias carrying the row's provider account id.
- * 2. A source alias equal to the canonical descriptor. A provider account id
- *    no alias carries falls back here, unless an alias with another provider
- *    id claims that descriptor: then it names a different account.
+ * 1. A source alias carrying the row's provider account id. A row with one
+ *    is named by that id alone, never by a descriptor alias; an alias with
+ *    another provider id claiming its descriptor stops automatic resolution.
+ * 2. For a row without one, a source alias equal to the canonical descriptor.
  * 3. The descriptor's last four on a card the account carried on the row's
  *    date, excluding cards of another named network. It decides only with
  *    account-type and institution evidence too: a credit card of the
  *    network the descriptor names, from an institution the descriptor
  *    names. Otherwise its holders are candidates a member chooses among.
  * 4. \`learned\`: the accounts of the descriptor's accepted transactions under
- *    the row's provider account identity.
+ *    the row's provider account id. A row without one learns nothing.
  */
 export function matchStatementAccount<A extends StatementAccountCandidate>(
   row: {
@@ -110,16 +110,17 @@ export function matchStatementAccount<A extends StatementAccountCandidate>(
       )
     )
       return { kind: "none", learnable: false };
-  }
-  const aliased = decide(
-    accounts.filter((account) =>
-      sourceAlias(
-        account,
-        (alias) => canonicalDescriptor(alias.alias) === descriptor,
+  } else {
+    const aliased = decide(
+      accounts.filter((account) =>
+        sourceAlias(
+          account,
+          (alias) => canonicalDescriptor(alias.alias) === descriptor,
+        ),
       ),
-    ),
-  );
-  if (aliased) return aliased;
+    );
+    if (aliased) return aliased;
+  }
   const last4 = descriptorLast4(row.descriptor);
   const network = networkFromDescriptor(row.descriptor);
   const holders = last4

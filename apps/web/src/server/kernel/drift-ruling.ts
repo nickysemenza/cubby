@@ -69,29 +69,9 @@ export function newAttachments(computed: Computed) {
   );
 }
 
-/** Whether the scope owns a live record: accepted history a change could rewrite. */
-const ownsLiveRecords = (computed: Computed) =>
-  computed.owned.some(
-    (record) =>
-      !record.rejected &&
-      !!record.stored &&
-      (record.stored.deletedAt === undefined ||
-        record.stored.deletedAt === null),
-  );
-
-/**
- * Whether the scope's baseline protects accepted history. A cutover
- * placeholder for a scope that had no records protects nothing until the
- * scope owns a live record: its first booking is a normal run.
- */
-export function protectsHistory(computed: Computed): boolean {
-  const owns = ownsLiveRecords(computed);
-  return computed.storedBindings.some(
-    (binding) =>
-      binding.basis === "baseline" &&
-      (owns || !binding.eventKey.startsWith("baseline:empty:")),
-  );
-}
+/** Whether a cutover baseline protects the scope's accepted history. */
+export const protectsHistory = (computed: Computed): boolean =>
+  computed.storedBindings.some((binding) => binding.basis === "baseline");
 
 const emptyValue = (value: unknown) =>
   value === null ||
@@ -161,15 +141,6 @@ export function driftRuling(computed: Computed, diff: Difference): DriftRuling {
     return fillAsks ? "fill" : "hold";
   }
   if (!ownership && fillAsks && onlyFills(computed, diff)) return "fill";
-  // A scope that owns no live record has no history to rewrite: its first
-  // booking is a normal run. Asks a revision adds still wait on a member.
-  if (
-    !ownership &&
-    !diff.merges.length &&
-    fillAsks &&
-    !ownsLiveRecords(computed)
-  )
-    return "fill";
   // A Cubby approval never re-asks accepted history (ADR 0028 item 6).
   if (
     ownership ||

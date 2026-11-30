@@ -191,18 +191,24 @@ selection, category selection and `statementBookingRows`; exact minor-unit
 conservation is checked before apply.
 
 A statement row's account is the member's account decision, else the
-occurrence's account, else the first `statement-account` rule that finds any
-live candidate, deciding only a unique one: a source alias carrying the
-provider account id; a source alias equal to the NFKC, whitespace-collapsed,
-case-folded descriptor, also when no alias carries the provider id unless an
-alias with another provider id claims that descriptor; the descriptor's last
-standalone four digits on any card the account has carried or ending any of
-its aliases, excluding cards of another named network; the accounts of the
-same source and exact descriptor's accepted transactions. Two or more
-candidates, including accounts of different members, stay the member's
-"the financial account" decision with the candidates offered first. The
-statement preview applies the same rules except the accepted-transaction one,
-which only an unresolved `bankEvent` row reads.
+occurrence's account, else the account of the scope's own accepted
+transaction when the row replays it exactly, else the first
+`statement-account` rule that finds any live candidate, deciding only a
+unique one. The rules read the source aliases the alias index returns for the
+row, folded the same way (NFKC, whitespace-collapsed, case-folded): a source
+alias carrying the provider account id, which alone names a row that has one
+(an alias with another provider id claiming its descriptor stops automatic
+resolution); for a row without one, a source alias equal to the descriptor;
+the descriptor's last standalone four digits on a card the
+account carried on the row's date, excluding cards of another named network,
+deciding alone only for a credit card of the named network from an
+institution the descriptor names; the accounts of the same source, exact
+descriptor and provider account id's accepted transactions, which a row
+without a provider account id never reads. Two or more candidates, including
+accounts of different members, stay the member's "the financial account"
+decision with the candidates offered first. The statement preview applies the
+same rules except the accepted-transaction one, which only an unresolved
+`bankEvent` row reads.
 
 Both reconcilers load every key of a batch together. The kernel reserves linked
 identities, compares input revisions and applies records, dependencies and audit

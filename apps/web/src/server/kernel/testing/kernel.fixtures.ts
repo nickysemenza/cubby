@@ -157,7 +157,12 @@ export const receiptEvidence = defineEvidence({
 export type FixtureHooks = {
   /** Repeated requests exercise the published-change guard on own-scope follow-ups. */
   emitSelf?: boolean;
-  merge?: (key: string) => { a: string; b: string; keepId?: string } | null;
+  merge?: (key: string) => {
+    a: string;
+    b: string;
+    keepId?: string;
+    basis?: "proof" | "decision";
+  } | null;
   predicateReceipts?: boolean;
   linked?: boolean;
   authored?: boolean;
@@ -183,6 +188,17 @@ export type FixtureHooks = {
    * or the amount and merchant, so a merchant rewrite reads back changed.
    */
   conserved?: "amount" | "merchant";
+  /** When it returns true, the purchase scope also needs a non-fill ask. */
+  askMerchant?: () => boolean;
+  /** When it returns true, the purchase scope retires its records. */
+  removeAll?: () => boolean;
+  /** With `removeAll`, the empty scope still needs a historical ask. */
+  historicalAsk?: boolean;
+  /**
+   * When it returns true, a linked booking waits on an unsupported gap and
+   * stops re-emitting its decision bindings while keeping its records.
+   */
+  suspendLink?: () => boolean;
 };
 
 const newestFirst = <T extends { createdAt: Date }>(rows: readonly T[]) =>
@@ -312,6 +328,7 @@ export function fixtureModule(hooks: FixtureHooks = {}) {
         ? [expenseWrites, allocationWrites]
         : []),
     ],
+    ...(hooks.askMerchant || hooks.historicalAsk ? { asks: [categorize] } : {}),
     ...(hooks.conserved
       ? {
           drift: {
@@ -373,15 +390,27 @@ export function fixtureModule(hooks: FixtureHooks = {}) {
       );
       return new Map(entries);
     },
+    // oxlint-disable-next-line complexity -- each test hook adds one branch to the synthetic purchase plan.
     reconcile(input, c) {
       if (hooks.emitSelf) c.emit({ kind: PURCHASE_SCOPE, key: input.orderRef });
       const merge = hooks.merge?.(input.orderRef);
       if (merge) {
         for (const target of [purchaseWrites, expenseWrites, allocationWrites])
           for (const key of c.existing(target)) c.retire(target, key, "keep");
-        c.merge(purchaseWrites, merge.a, merge.b, "decision", {
+        c.merge(purchaseWrites, merge.a, merge.b, merge.basis ?? "decision", {
           keepId: merge.keepId,
         });
+        return c.done();
+      }
+      if (hooks.removeAll?.()) {
+        for (const key of c.existing(purchaseWrites))
+          c.retire(purchaseWrites, key, "remove");
+        if (hooks.historicalAsk)
+          c.answer(
+            categorize,
+            { merchant: input.orderRef },
+            { historical: true },
+          );
         return c.done();
       }
       for (const own of input.charges)
@@ -396,7 +425,12 @@ export function fixtureModule(hooks: FixtureHooks = {}) {
       const disagreement = hooks.disagreement?.();
       if (disagreement) c.disagree(disagreement);
       const attached = hooks.attach?.();
-      if (attached) c.attach(attachedVendor, `attached:${attached}`, attached);
+      if (attached) {
+        // As an order does: re-emit the attachment and keep the owned link.
+        c.attach(attachedVendor, `attached:${attached}`, attached);
+        for (const key of c.existing(attachedVendor))
+          c.retire(attachedVendor, key, "keep");
+      }
       const id = c.recordId(purchaseWrites, "event");
       const assigned = id
         ? (c.assignments(recordSubject(PURCHASE_TABLE, id)).get("merchant") ??
@@ -433,7 +467,9 @@ export function fixtureModule(hooks: FixtureHooks = {}) {
         ? c.decision("assignment", recordSubject(PURCHASE_TABLE, id), "linked")
         : null;
       // A member's link also binds the order's charges on the decision basis.
-      if (hooks.linkedDecision && linked?.value === true)
+      const suspended = hooks.suspendLink?.() ?? false;
+      if (suspended) c.gap.unsupported("the voided charge");
+      if (hooks.linkedDecision && linked?.value === true && !suspended)
         for (const own of input.charges)
           c.bind(
             { kind: chargeEvidence.kind, id: own.id },
@@ -486,6 +522,7 @@ export function fixtureModule(hooks: FixtureHooks = {}) {
             if (key.startsWith("merged:")) c.retire(target, key, "remove");
       if (!receipt)
         c.gap.evidence("the order receipt", sourceActor("Synthetic mailbox"));
+      if (hooks.askMerchant?.() && merchant) c.answer(categorize, { merchant });
       const desired = c.done();
       return hooks.linked
         ? { ...desired, records: [...desired.records].reverse() }

@@ -97,6 +97,7 @@ import {
   fillsEmpty,
   newAttachments,
   protectsHistory,
+  semanticallyEmpty,
   type DriftRuling,
 } from "./drift-ruling";
 import {
@@ -402,10 +403,58 @@ function citesDecisions(
   );
 }
 
+/** Scopes with a stored Drift proposal, which only its approval publishes. */
+async function driftedScopes(
+  q: Q,
+  computed: readonly Computed[],
+  options: ApplyOptions,
+): Promise<ReadonlySet<string>> {
+  if (options.releaseBaseline || !computed.length) return new Set();
+  const result = await q.execute<{ kind: string; key: string }>(sql`
+    SELECT p."scopeKind" AS kind, p."scopeKey" AS key FROM "Drift" p
+    JOIN unnest(${orderedTextArrayParam(computed.map((item) => item.scope.kind))}, ${orderedTextArrayParam(computed.map((item) => item.scope.key))}) AS wanted(kind, key)
+      ON p."scopeKind" = wanted.kind AND p."scopeKey" = wanted.key`);
+  return new Set(result.rows.map(scopeId));
+}
+
+/**
+ * Accepted evidence stays bound while the records it supports stay: with no
+ * record change, an unattended run keeps every decision or baseline binding
+ * the derivation no longer emits and publishes the rest.
+ */
+function retainAcceptedBindings(
+  proposed: Difference,
+  options: ApplyOptions,
+): Difference {
+  if (
+    options.releaseBaseline ||
+    proposed.inserts.some((entry) => !entry.target.projection) ||
+    proposed.updates.some((entry) => !entry.target.projection) ||
+    proposed.removals.length ||
+    proposed.rejections.length ||
+    proposed.merges.length
+  )
+    return proposed;
+  return {
+    ...proposed,
+    bindingsRemove: proposed.bindingsRemove.filter(
+      (binding) =>
+        (binding.basis !== "decision" && binding.basis !== "baseline") ||
+        proposed.bindingsAdd.some(
+          (added) =>
+            added.fact.kind === binding.fact.kind &&
+            added.fact.id === binding.fact.id &&
+            added.eventKey === binding.eventKey,
+        ),
+    ),
+  };
+}
+
 function holdsBaseline(
   computed: Computed,
   proposed: Difference,
   options: ApplyOptions,
+  drifted: ReadonlySet<string>,
 ): boolean {
   const desired = computed.desired!;
   const decisionIds = new Set(
@@ -413,6 +462,12 @@ function holdsBaseline(
   );
   return (
     desired.disagreements.length > 0 ||
+    // A stored proposal holds the scope, baseline or not, until it is
+    // approved or the change it proposed is gone.
+    (!options.releaseBaseline &&
+      drifted.has(scopeId(computed.scope)) &&
+      (!semanticallyEmpty(proposed) ||
+        computed.missing.some((missing) => !missing.fill))) ||
     (!options.releaseBaseline &&
       protectsHistory(computed) &&
       (proposed.inserts.some(
@@ -1003,11 +1058,13 @@ async function heldProposals(
   options: ApplyOptions,
 ): Promise<Proposals> {
   if (options.releaseBaseline) return new Map();
+  // A scope held only by its stored proposal is computed inside the apply,
+  // which reads the proposals under the gate.
   const held = computed.filter((item) => {
     if (item.error !== null || !item.desired) return false;
     if (item.desired.disagreements.length) return false;
     try {
-      return holdsBaseline(item, difference(item, options), options);
+      return holdsBaseline(item, difference(item, options), options, new Set());
     } catch {
       // SILENT: the apply reports this scope's contract error itself.
       return false;
@@ -1045,6 +1102,28 @@ async function applyBatch(
     ...membershipKeys(membershipsBefore, false),
     ...(await mergeOutputKeys(q, computed, options)),
   ]);
+  const drifted = await driftedScopes(q, computed, options);
+  const unshown = page.filter(
+    ({ computed: item }) =>
+      drifted.has(scopeId(item.scope)) &&
+      !proposals.has(scopeId(item.scope)) &&
+      item.error === null &&
+      !!item.desired,
+  );
+  const shownProposals: Proposals = unshown.length
+    ? new Map([
+        ...proposals,
+        ...(
+          await computeBatch(
+            q,
+            registry,
+            unshown[0]!.computed.reconciler,
+            unshown.map(({ computed: item }) => item.scope),
+            { db: tx, locked: false, hideBaseline: true },
+          )
+        ).map((item) => [scopeId(item.scope), item] as const),
+      ])
+    : proposals;
   const plans: Plan[] = [];
   const drifts: {
     computed: Computed;
@@ -1121,10 +1200,15 @@ async function applyBatch(
       });
       continue;
     }
-    const heldBaseline = holdsBaseline(item.computed, proposed, options);
+    const heldBaseline = holdsBaseline(
+      item.computed,
+      proposed,
+      options,
+      drifted,
+    );
     const diff = heldBaseline
       ? decisionUpdates(item.computed, proposed)
-      : proposed;
+      : retainAcceptedBindings(proposed, options);
     const disagrees = item.computed.desired.disagreements.length > 0;
     // A disagreement is shown as computed and cannot be approved. Otherwise
     // approval releases the baseline itself, and an input-triggered hold
@@ -1133,7 +1217,7 @@ async function applyBatch(
     const shown =
       options.releaseBaseline || disagrees
         ? item.computed
-        : proposals.get(scopeId(item.computed.scope));
+        : shownProposals.get(scopeId(item.computed.scope));
     const drift = heldBaseline
       ? heldDrift(shown, proposed, diff, disagrees)
       : null;
@@ -1149,7 +1233,7 @@ async function applyBatch(
           ? driftGaps(
               drift.computed,
               drift.ruling,
-              (await proposalOf(drift.computed, drift.diff)).proposalHash,
+              (await proposalOf(q, drift.computed, drift.diff)).proposalHash,
             )
           : disagreementGaps(
               item.computed.desired.gaps,
@@ -1364,6 +1448,11 @@ async function applyBatch(
               for (const key of verdict.keys) changed.add(key);
               discovered.push(...verdict.scopes);
               if (merge.target.entity) entities.add(merge.target.entity);
+            } else if (options.releaseBaseline) {
+              // An approval applies the reviewed merge or nothing.
+              throw new KernelRefusal(
+                `${plan.computed.scope.kind} ${plan.computed.scope.key}: merge refused (${verdict.reason})`,
+              );
             } else {
               const [first, second] = [
                 recordSubject(recordEntity(merge.target), merge.survivorId),

@@ -133,3 +133,27 @@ it("preserves image receipts and results, queues unsent work, and never queues a
     ).toEqual([{ old: null }]);
   });
 });
+
+it("deletes only stranded Asks older than an hour, keeping one between its insert and its link", async () => {
+  await withMigrationDatabase(async (client) => {
+    const db = drizzle({ client, paramsInErrors: true });
+    await migrateDatabase(db, {
+      through: "20261129234622_trigram_gin_fastupdate",
+    });
+    const insert = (inputHash: string, age: string) =>
+      client.query(
+        `INSERT INTO "Ask" ("inputHash", feature, producer, "promptVersion", input, "maxAttempts", "createdAt")
+        VALUES ($1, 'synthetic.feature', 'model', '1', '{}'::jsonb, 3, now() - $2::interval)`,
+        [inputHash, age],
+      );
+    await insert("synthetic-stranded", "2 hours");
+    await insert("synthetic-being-linked", "1 second");
+    await migrateDatabase(db, {
+      through: "20261130050426_delete_stranded_asks",
+    });
+    const left = await client.query<{ inputHash: string }>(
+      `SELECT "inputHash" FROM "Ask" ORDER BY "inputHash"`,
+    );
+    expect(left.rows).toEqual([{ inputHash: "synthetic-being-linked" }]);
+  });
+});

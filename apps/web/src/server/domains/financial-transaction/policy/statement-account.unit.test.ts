@@ -51,7 +51,13 @@ const outcome = (match: ReturnType<typeof matchStatementAccount>) =>
 
 describe("matchStatementAccount", () => {
   it("decides only a unique account and holds a last four two members share", () => {
-    // An unknown provider id falls back to the alias; NFKC folds the no-break space.
+    // NFKC folds the no-break space; a row with a provider account id no
+    // alias carries is not named by the descriptor alias.
+    expect(
+      outcome(
+        matchStatementAccount(row(`Sample${NBSP}Rewards (...7001)`), accounts),
+      ),
+    ).toBe("alex-card");
     expect(
       outcome(
         matchStatementAccount(
@@ -59,7 +65,7 @@ describe("matchStatementAccount", () => {
           accounts,
         ),
       ),
-    ).toBe("alex-card");
+    ).toEqual(["alex-card", "sam-card"]);
     // A unique last four without institution and card-type evidence is only
     // a candidate.
     expect(

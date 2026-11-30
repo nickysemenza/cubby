@@ -24,12 +24,14 @@ import {
   POSTING_WINDOW_DAYS,
   withinPostingDateWindow,
 } from "~/server/domains/financial-transaction/policy/settlement-window";
-import { matchStatementAccount } from "~/server/domains/financial-transaction/policy/statement-account";
+import {
+  canonicalDescriptor,
+  matchStatementAccount,
+} from "~/server/domains/financial-transaction/policy/statement-account";
 import { mergeBankEvents } from "~/server/domains/financial-transaction/repo/bank-merge";
 import { isTransferPairKind } from "~/server/domains/ledger-transfer/policy/transfer-kind";
 import { paymentAmountKey } from "~/server/domains/purchase-import/policy/payment-keys";
 import {
-  normalizeStatementAccount,
   statementEffectiveMovement,
   statementLoanInput,
 } from "~/server/domains/transaction-import/policy/statement-effective-movement";
@@ -126,8 +128,9 @@ const manualHistory = defineReadIndex(manualEntry, {
 const transferAliasKey = "transfer-roster";
 const externalAlias = (source: string, id: string) =>
   JSON.stringify(["external", source, id]);
+// The matcher compares descriptors with the same folding.
 const descriptionAlias = (source: string, label: string) =>
-  JSON.stringify(["descriptor", source, normalizeStatementAccount(label)]);
+  JSON.stringify(["descriptor", source, canonicalDescriptor(label)]);
 
 const accountAliases = defineReadIndex(financialAccount, {
   name: "financialAccount.statementAlias",
@@ -189,26 +192,32 @@ type BankInput = {
 const unlearned: readonly string[] = [];
 
 /**
- * Accounts whose source alias names this observation: its provider account
- * id when it carries one, else its descriptor.
+ * The live roster with the source aliases the alias index read for this row:
+ * the matcher applies its alias rules, provider-account conflicts included,
+ * to exactly the aliases the scope depends on.
  */
-const aliasMatches = (
+const withReadAliases = (
+  accounts: readonly Account[],
   aliasAccounts: readonly Account[],
+) =>
+  accounts.map((account) => ({
+    ...account,
+    sourceAliases:
+      aliasAccounts.find((candidate) => candidate.id === account.id)
+        ?.sourceAliases ?? [],
+  }));
+
+const statementRow = (
   observation: Pick<
     typeof sourceTransactionRecord.$inferSelect,
-    "source" | "providerAccountId" | "accountDescriptor"
+    "source" | "accountDescriptor" | "providerAccountId" | "statementDate"
   >,
-) =>
-  aliasAccounts.filter((candidate) =>
-    candidate.sourceAliases.some(
-      (alias) =>
-        alias.source === observation.source &&
-        (observation.providerAccountId
-          ? alias.externalAccountId === observation.providerAccountId
-          : alias.alias.trim().toLowerCase() ===
-            observation.accountDescriptor.trim().toLowerCase()),
-    ),
-  );
+) => ({
+  source: observation.source,
+  descriptor: observation.accountDescriptor,
+  providerAccountId: observation.providerAccountId,
+  date: observation.statementDate,
+});
 
 /** A member's decisions on the record's own fields still apply during a gap. */
 const retained = (c: Pure) => {
@@ -492,7 +501,7 @@ export function createBankEvent({
   const bankEvent = defineReconciler<BankInput>({
     scope: "bankEvent",
     lane: "money",
-    version: 6,
+    version: 7,
     reads: [
       source.evidence(occurrenceEvidence),
       source.evidence(statementEvidence),
@@ -720,9 +729,10 @@ export function createBankEvent({
             return sourceAliases ? [{ ...account, sourceAliases }] : [];
           });
           // Only a row no alias or card rule resolves reads its descriptor's
-          // acceptances, so resolved rows never depend on them.
+          // acceptances, so resolved rows never depend on them. A row with no
+          // provider account id names no account identity to learn within.
           const learnable =
-            current &&
+            current?.providerAccountId &&
             occurrence?.reviewState === "ready" &&
             occurrence.disposition !== "ignored" &&
             !occurrence.deletedAt &&
@@ -730,16 +740,10 @@ export function createBankEvent({
             !occurrence.supersededByOccurrenceId &&
             !occurrence.accountId &&
             !occurrence.acceptedTransactionId &&
-            !aliasMatches(aliasAccounts, current).length &&
             (() => {
               const match = matchStatementAccount(
-                {
-                  source: current.source,
-                  descriptor: current.accountDescriptor,
-                  providerAccountId: current.providerAccountId,
-                  date: current.statementDate,
-                },
-                accounts.map((account) => ({ ...account, sourceAliases: [] })),
+                statementRow(current),
+                withReadAliases(accounts, aliasAccounts),
               );
               return match.kind === "none" && match.learnable;
             })();
@@ -788,7 +792,7 @@ export function createBankEvent({
               ? {
                   source: current.source,
                   descriptor: current.accountDescriptor,
-                  providerAccountId: current.providerAccountId,
+                  providerAccountId: current.providerAccountId!,
                 }
               : null,
           ] as const;
@@ -800,7 +804,7 @@ export function createBankEvent({
       const learnerKey = (learn: {
         source: string;
         descriptor: string;
-        providerAccountId: string | null;
+        providerAccountId: string;
       }) =>
         JSON.stringify([
           learn.source,
@@ -812,7 +816,7 @@ export function createBankEvent({
         {
           source: string;
           descriptor: string;
-          providerAccountId: string | null;
+          providerAccountId: string;
           keys: string[];
         }
       >();
@@ -975,50 +979,47 @@ export function createBankEvent({
             candidate.id ===
             (manual ? c.reference("financialAccount", manual.accountId) : null),
         );
-      const aliased = account
-        ? [account]
-        : observation
-          ? aliasMatches(input.aliasAccounts, observation)
-          : [];
-      // With no alias, a card in force with its issuer and network named, or
-      // the descriptor's accepted transactions under the same provider
-      // account, name the account; otherwise its holders are offered first.
+      const acceptance = c.decision("assignment", subject, "accept");
+      const derive = (resolved: Account, acceptedAccountOnly: boolean) =>
+        deriveBankValues({
+          input,
+          observation,
+          manual,
+          resolved,
+          kindAssigned: assigned("kind") !== null,
+          historical: !existing && !owner?.acceptedTransactionId && !acceptance,
+          acceptedAccountOnly,
+          fill: !existing,
+          c,
+        });
+      // Exact replay of the owned accepted transaction comes before any
+      // matcher result: its own account replays its unchanged values. It
+      // does not establish an alias or authorize deriving changed values.
+      const replayAccount =
+        !account && !accountDecision && observation && existing
+          ? existing === input.accepted?.id
+            ? input.accounts.find(({ id }) => id === input.accepted?.accountId)
+            : undefined
+          : undefined;
+      const replayed = replayAccount ? derive(replayAccount, true) : null;
+      // Otherwise the statement account rules name the account: a provider
+      // account alias, a descriptor alias no other provider account claims,
+      // a card in force with its issuer and network named, or the
+      // descriptor's accepted transactions under the same provider account.
       const evidenced =
-        aliased.length || !observation
+        account || replayed || !observation
           ? null
           : matchStatementAccount(
-              {
-                source: observation.source,
-                descriptor: observation.accountDescriptor,
-                providerAccountId: observation.providerAccountId,
-                date: observation.statementDate,
-              },
-              input.accounts.map((candidate) => ({
-                ...candidate,
-                sourceAliases: [],
-              })),
+              statementRow(observation),
+              withReadAliases(input.accounts, input.aliasAccounts),
               input.learned,
             );
-      const matching =
-        evidenced?.kind === "matched" ? [evidenced.account] : aliased;
       const offered =
-        evidenced?.kind === "ambiguous"
-          ? evidenced.candidates
-          : aliased.length > 1
-            ? aliased
-            : [];
-      // The owned transaction supplies its own account for exact replay.
-      // It does not establish an alias or authorize deriving changed values.
-      const acceptedAccount =
-        !accountDecision &&
-        matching.length === 0 &&
-        !offered.length &&
-        observation &&
-        existing &&
-        existing === input.accepted?.id
-          ? input.accounts.find(({ id }) => id === input.accepted?.accountId)
-          : undefined;
-      const resolved = matching.length === 1 ? matching[0] : acceptedAccount;
+        evidenced?.kind === "ambiguous" ? evidenced.candidates : [];
+      const resolved = replayed
+        ? replayAccount
+        : (account ??
+          (evidenced?.kind === "matched" ? evidenced.account : undefined));
       const accountGap = (inputName = "the financial account") => {
         c.gap.decision(inputName, {
           actions: [
@@ -1038,19 +1039,8 @@ export function createBankEvent({
       if (!resolved) return accountGap();
       if (!observation && !manual)
         return accountGap("the current source observation");
-      const acceptance = c.decision("assignment", subject, "accept");
-      const values = deriveBankValues({
-        input,
-        observation,
-        manual,
-        resolved,
-        kindAssigned: assigned("kind") !== null,
-        historical: !existing && !owner?.acceptedTransactionId && !acceptance,
-        acceptedAccountOnly: acceptedAccount !== undefined,
-        fill: !existing,
-        c,
-      });
-      if (!values) return acceptedAccount ? accountGap() : retained(c);
+      const values = replayed ?? derive(resolved, false);
+      if (!values) return retained(c);
       const provenance: Record<string, string> = {};
       for (const field of bankTransactionWrites.columns) {
         const decision = assigned(field);
