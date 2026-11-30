@@ -6,7 +6,7 @@ import { ConnectionPaths } from "~/entity/relationships/connection-paths";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
-import { ConnectedRecordsSection } from "./connected-records-table";
+import { RecordRelations } from "./record-relations";
 
 describe("record connection evidence", () => {
   let harness: ReturnType<typeof createBrowserTestHarness>;
@@ -17,7 +17,7 @@ describe("record connection evidence", () => {
     harness.dispose();
   });
 
-  it("keeps distinct records with equal labels visibly identifiable and linked", () => {
+  it("keeps distinct records with equal labels visibly identifiable and linked", async () => {
     const source = { entityKind: "email", entityId: "EML-TEST" } as const;
     const targets = ["SHIP-ONE", "SHIP-TWO"].map(
       (entityId) =>
@@ -60,12 +60,12 @@ describe("record connection evidence", () => {
           ]),
         )}
       >
-        <ConnectedRecordsSection source="email" sourceId="EML-TEST" />
+        <RecordRelations entity="email" recordId="EML-TEST" relations={[]} />
       </EntityDisplayImagesProvider>,
       { wrapper: harness.wrapper },
     );
     expect(
-      screen.getByRole("link", { name: "Synthetic parcel · SHIP-ONE" }),
+      await screen.findByRole("link", { name: "Synthetic parcel · SHIP-ONE" }),
     ).toHaveAttribute("href", "/shipments/SHIP-ONE");
     expect(
       screen.getByRole("link", { name: "Synthetic parcel · SHIP-TWO" }),
