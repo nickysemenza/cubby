@@ -139,6 +139,9 @@ type BankInput = {
   shared: boolean;
 };
 
+/** The descriptor's accepted accounts, filled after every scope's own reads. */
+const unlearned: readonly string[] = [];
+
 /** A member's decisions on the record's own fields still apply during a gap. */
 const retained = (c: Pure) => {
   for (const key of c.existing(bankTransactionWrites)) {
@@ -487,164 +490,189 @@ export function createBankEvent({
         vendorAliases:
           providers.get(account.providerVendorId ?? "")?.aliases ?? null,
       }));
-      return new Map(
-        await Promise.all(
-          keys.map(async (key) => {
-            const scoped = reads.for(key);
-            const occurrence = key.startsWith("manual:")
-              ? null
-              : ((await scoped.rows(sourceOccurrence, [key])).get(key) ?? null);
-            const manualId = key.startsWith("manual:")
-              ? key.slice(7)
-              : occurrence?.acceptedTransactionId;
-            const [observations, manuals] = await Promise.all([
-              scoped.facts(
-                statementEvidence,
-                occurrence ? [`occurrence:${occurrence.id}`] : [],
-              ),
-              scoped.facts(
-                manualTransactionEvidence,
-                manualId ? [`manual:${manualId}`] : [],
-              ),
-            ]);
-            const observationsForScope =
-              observations.get(`occurrence:${key}`) ?? [];
-            const current = observationsForScope.find(
-              (row) => row.id === occurrence?.currentObservationId,
-            );
-            const dates = current
-              ? Array.from(
-                  { length: POSTING_WINDOW_DAYS * 2 + 1 },
-                  (_, index) =>
-                    shiftPlainDate(
-                      current.statementDate,
-                      index - POSTING_WINDOW_DAYS,
-                    ),
-                )
-              : [];
-            // The lookup spans accounts; later reads key only live-account rows.
-            const candidates = current
-              ? (
-                  await scoped.lookup(
-                    financialTransaction,
-                    transactionCandidates,
-                    dates.map((date) =>
-                      amountDayValue(current.providerAmount, date),
-                    ),
-                  )
-                ).filter((row) =>
-                  accounts.some((account) => account.id === row.accountId),
-                )
-              : [];
-            const past = current?.merchant
-              ? (
-                  await scoped.lookup(manualEntry, manualHistory, [
-                    statementMerchantKey(current.merchant),
-                  ])
-                ).filter((row) => {
-                  const saved = row.payload;
-                  return (
-                    saved &&
-                    typeof saved === "object" &&
-                    !Array.isArray(saved) &&
-                    accounts.some(
-                      (account) =>
-                        account.id === saved.accountId ||
-                        account.shortcode === saved.accountId,
-                    )
-                  );
-                })
-              : [];
-            const history = past.flatMap((row) => {
-              const saved = row.payload;
-              return saved &&
-                typeof saved === "object" &&
-                !Array.isArray(saved) &&
-                typeof saved.kind === "string"
-                ? [{ id: row.id, kind: saved.kind }]
-                : [];
-            });
-            const accepted = await scoped.lookup(
-              sourceOccurrence,
-              acceptedOccurrences,
-              candidates.map((row) => row.id),
-            );
-            // Only a row no other rule resolves reads its descriptor's
-            // acceptances, so resolved rows never depend on them.
-            const learnable =
-              current &&
-              occurrence?.reviewState === "ready" &&
-              occurrence.disposition !== "ignored" &&
-              !occurrence.deletedAt &&
-              !occurrence.withdrawnAt &&
-              !occurrence.supersededByOccurrenceId &&
-              !occurrence.accountId &&
-              !occurrence.acceptedTransactionId &&
-              (() => {
-                const match = matchStatementAccount(
-                  {
-                    source: current.source,
-                    descriptor: current.accountDescriptor,
-                    providerAccountId: current.providerAccountId,
-                  },
-                  accounts,
-                );
-                return match.kind === "none" && match.learnable;
-              })();
-            const learned = learnable
-              ? await scoped.select(
+      const loaded = await Promise.all(
+        keys.map(async (key) => {
+          const scoped = reads.for(key);
+          const occurrence = key.startsWith("manual:")
+            ? null
+            : ((await scoped.rows(sourceOccurrence, [key])).get(key) ?? null);
+          const manualId = key.startsWith("manual:")
+            ? key.slice(7)
+            : occurrence?.acceptedTransactionId;
+          const [observations, manuals] = await Promise.all([
+            scoped.facts(
+              statementEvidence,
+              occurrence ? [`occurrence:${occurrence.id}`] : [],
+            ),
+            scoped.facts(
+              manualTransactionEvidence,
+              manualId ? [`manual:${manualId}`] : [],
+            ),
+          ]);
+          const observationsForScope =
+            observations.get(`occurrence:${key}`) ?? [];
+          const current = observationsForScope.find(
+            (row) => row.id === occurrence?.currentObservationId,
+          );
+          const dates = current
+            ? Array.from({ length: POSTING_WINDOW_DAYS * 2 + 1 }, (_, index) =>
+                shiftPlainDate(
+                  current.statementDate,
+                  index - POSTING_WINDOW_DAYS,
+                ),
+              )
+            : [];
+          // The lookup spans accounts; later reads key only live-account rows.
+          const candidates = current
+            ? (
+                await scoped.lookup(
                   financialTransaction,
-                  [
-                    indexKey(
-                      acceptedDescriptorObservations.name,
-                      descriptorValue(
-                        current.source,
-                        current.accountDescriptor,
-                      ),
-                    ),
-                  ],
-                  descriptorAcceptedTransactions(
-                    current.source,
-                    current.accountDescriptor,
+                  transactionCandidates,
+                  dates.map((date) =>
+                    amountDayValue(current.providerAmount, date),
                   ),
                 )
+              ).filter((row) =>
+                accounts.some((account) => account.id === row.accountId),
+              )
+            : [];
+          const past = current?.merchant
+            ? (
+                await scoped.lookup(manualEntry, manualHistory, [
+                  statementMerchantKey(current.merchant),
+                ])
+              ).filter((row) => {
+                const saved = row.payload;
+                return (
+                  saved &&
+                  typeof saved === "object" &&
+                  !Array.isArray(saved) &&
+                  accounts.some(
+                    (account) =>
+                      account.id === saved.accountId ||
+                      account.shortcode === saved.accountId,
+                  )
+                );
+              })
+            : [];
+          const history = past.flatMap((row) => {
+            const saved = row.payload;
+            return saved &&
+              typeof saved === "object" &&
+              !Array.isArray(saved) &&
+              typeof saved.kind === "string"
+              ? [{ id: row.id, kind: saved.kind }]
               : [];
-            const own = owned.find((row) => row.scopeKey === key)?.entityId;
-            return [
-              key,
-              {
-                key,
-                occurrence,
-                observations: observations.get(`occurrence:${key}`) ?? [],
-                manual: manuals.get(`manual:${manualId}`)?.[0] ?? null,
+          });
+          const accepted = await scoped.lookup(
+            sourceOccurrence,
+            acceptedOccurrences,
+            candidates.map((row) => row.id),
+          );
+          // Only a row no other rule resolves reads its descriptor's
+          // acceptances, so resolved rows never depend on them.
+          const learnable =
+            current &&
+            occurrence?.reviewState === "ready" &&
+            occurrence.disposition !== "ignored" &&
+            !occurrence.deletedAt &&
+            !occurrence.withdrawnAt &&
+            !occurrence.supersededByOccurrenceId &&
+            !occurrence.accountId &&
+            !occurrence.acceptedTransactionId &&
+            (() => {
+              const match = matchStatementAccount(
+                {
+                  source: current.source,
+                  descriptor: current.accountDescriptor,
+                  providerAccountId: current.providerAccountId,
+                },
                 accounts,
-                history,
-                learned: [...new Set(learned.map((row) => row.accountId))],
-                shared:
-                  !!own &&
-                  (sharing.some(
-                    (row) => row.entityId === own && row.scopeKey !== key,
-                  ) ||
-                    accepting.some(
-                      (row) =>
-                        row.acceptedTransactionId === own &&
-                        row.id !== key &&
-                        !row.deletedAt &&
-                        !row.withdrawnAt &&
-                        !row.supersededByOccurrenceId,
-                    )),
-                candidates: candidates.filter(
-                  (row) =>
-                    !accepted.some(
-                      (owner) =>
-                        owner.acceptedTransactionId === row.id &&
-                        !owner.deletedAt,
-                    ),
-                ),
-              },
+              );
+              return match.kind === "none" && match.learnable;
+            })();
+          const own = owned.find((row) => row.scopeKey === key)?.entityId;
+          return [
+            key,
+            {
+              key,
+              occurrence,
+              observations: observations.get(`occurrence:${key}`) ?? [],
+              manual: manuals.get(`manual:${manualId}`)?.[0] ?? null,
+              accounts,
+              history,
+              learned: unlearned,
+              shared:
+                !!own &&
+                (sharing.some(
+                  (row) => row.entityId === own && row.scopeKey !== key,
+                ) ||
+                  accepting.some(
+                    (row) =>
+                      row.acceptedTransactionId === own &&
+                      row.id !== key &&
+                      !row.deletedAt &&
+                      !row.withdrawnAt &&
+                      !row.supersededByOccurrenceId,
+                  )),
+              candidates: candidates.filter(
+                (row) =>
+                  !accepted.some(
+                    (owner) =>
+                      owner.acceptedTransactionId === row.id &&
+                      !owner.deletedAt,
+                  ),
+              ),
+            },
+            learnable
+              ? {
+                  source: current.source,
+                  descriptor: current.accountDescriptor,
+                }
+              : null,
+          ] as const;
+        }),
+      );
+      // One read per descriptor, recorded only for the scopes that learn from it.
+      const learners = new Map<
+        string,
+        { source: string; descriptor: string; keys: string[] }
+      >();
+      for (const [key, , learn] of loaded) {
+        if (!learn) continue;
+        const value = descriptorValue(learn.source, learn.descriptor);
+        const group = learners.get(value) ?? { ...learn, keys: [] };
+        group.keys.push(key);
+        learners.set(value, group);
+      }
+      const learned = new Map(
+        await Promise.all(
+          [...learners].map(async ([value, group]) => {
+            const rows = await reads
+              .for(group.keys)
+              .select(
+                financialTransaction,
+                [indexKey(acceptedDescriptorObservations.name, value)],
+                descriptorAcceptedTransactions(group.source, group.descriptor),
+              );
+            return [
+              value,
+              [...new Set(rows.map((row) => row.accountId))],
             ] as const;
           }),
         ),
+      );
+      return new Map(
+        loaded.map(([key, input, learn]) => [
+          key,
+          {
+            ...input,
+            learned: learn
+              ? (learned.get(descriptorValue(learn.source, learn.descriptor)) ??
+                [])
+              : [],
+          },
+        ]),
       );
     },
     // oxlint-disable-next-line complexity -- bank identity, evidence and assignment refusals form one atomic money plan.
