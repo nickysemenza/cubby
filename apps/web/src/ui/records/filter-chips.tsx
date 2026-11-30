@@ -4,9 +4,9 @@ import { Row } from "~/ui/layout/row";
 import { Button } from "~/ui/primitives/button";
 
 /**
- * Shared chip primitives behind the /projects dashboard's toggle-style
- * filter rows — `FilterChipGroup` (multi-select) and `SingleSelectChipGroup`
- * (single-select). These are *toggle* chips (click to add/remove a filter
+ * Shared chip primitives behind toggle-style filter rows (the /projects
+ * dashboard and activity timelines) — `FilterChipGroup` (multi-select) and
+ * `SingleSelectChipGroup` (single-select). These are *toggle* chips (click to add/remove a filter
  * condition), not *removable* chips (an already-applied filter with a
  * dismiss affordance) — the list Filters bar's chips are a different
  * surface. They use the shared Button primitive so their pressed,
@@ -71,7 +71,7 @@ function ChipRow({
 }
 
 /** Multi-select chip row — any number of options may be active at once. */
-export function FilterChipGroup({
+export function FilterChipGroup<Value extends string>({
   label,
   options,
   selected,
@@ -79,11 +79,11 @@ export function FilterChipGroup({
   formatLabel = (v) => v,
 }: {
   label: string;
-  options: string[];
-  selected: Set<string>;
-  onToggle: (value: string) => void;
+  options: readonly Value[];
+  selected: ReadonlySet<Value>;
+  onToggle: (value: Value) => void;
   /** Human-facing label for a raw option value — defaults to identity. */
-  formatLabel?: (value: string) => string;
+  formatLabel?: (value: Value) => string;
 }) {
   if (options.length === 0) return null;
 

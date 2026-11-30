@@ -18,11 +18,19 @@ import {
 import { EmptyState } from "~/ui/feedback/empty-state";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
 import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 import { Spinner } from "~/ui/primitives/spinner";
 import { RecordHeading, RecordList } from "~/ui/records/record-list";
 import { DateDisplay } from "~/ui/values/date-display";
 
+import {
+  type ActivityFilter,
+  ActivityFilterChips,
+  isActivityFiltered,
+  matchesActivityFilter,
+  useActivityFilter,
+} from "./activity-filter";
 import { AuditRecordRow } from "./audit-log-entry";
 import { foldAuditEntries } from "./audit-log-fold";
 import { CubbyFieldActions } from "./cubby-field-actions";
@@ -50,6 +58,8 @@ interface AuditLogListProps {
   showEntityLink?: boolean;
   /** Number of entries per page (default 20) */
   limit?: number;
+  /** Chips owned by an enclosing timeline; without it the list draws its own. */
+  filter?: ActivityFilter;
   /** Remote audit-log descriptor; browser tests supply an in-memory transport. */
   operations?: AuditLogListOperations;
   /** Auth state is an external browser boundary, independent of the log query. */
@@ -64,6 +74,7 @@ export function AuditLogList({
   channel,
   showEntityLink = true,
   limit = 20,
+  filter: ownedFilter,
   operations = productionOperations,
   session: suppliedSession,
 }: AuditLogListProps) {
@@ -105,17 +116,28 @@ export function AuditLogList({
       ),
     [data],
   );
+  const [localFilter, setLocalFilter] = useActivityFilter();
+  // A fixed channel already names the writer; its chips are neither drawn nor
+  // applied.
+  const chosen = ownedFilter ?? localFilter;
+  const filter = useMemo(
+    () => (channel ? { ...chosen, writers: new Set<never>() } : chosen),
+    [channel, chosen],
+  );
   // The household day prints once as a heading; rows print only their time.
   const days = useMemo(() => {
     const result: { label: string; groups: (typeof entries)[] }[] = [];
-    for (const group of foldAuditEntries(entries)) {
+    const shown = entries.filter((entry) =>
+      matchesActivityFilter(filter, entry),
+    );
+    for (const group of foldAuditEntries(shown)) {
       const label = householdLocalDate(new Date(group[0]!.createdAt));
       const day = result.at(-1);
       if (day?.label === label) day.groups.push(group);
       else result.push({ label, groups: [group] });
     }
     return result;
-  }, [entries]);
+  }, [entries, filter]);
   useSectionDigest(
     entries.length
       ? `${entries.length}${hasNextPage ? "+" : ""} ${entries.length === 1 ? "change" : "changes"}`
@@ -178,32 +200,27 @@ export function AuditLogList({
     );
   }
 
-  return (
-    <RecordList
-      variant="timeline"
-      aria-label="Activity"
-      footer={
-        hasNextPage ? (
-          <Row justify="center" className="pt-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => fetchNextPage({ cancelRefetch: false })}
-              disabled={isFetchingNextPage}
-            >
-              {isFetchingNextPage ? (
-                <>
-                  <Spinner className="mr-2" aria-hidden="true" />
-                  Loading...
-                </>
-              ) : (
-                "Load more"
-              )}
-            </Button>
-          </Row>
-        ) : null
-      }
-    >
+  const loadMore = hasNextPage ? (
+    <Row justify="center" className="pt-2">
+      <Button
+        variant="outline"
+        size="sm"
+        onClick={() => fetchNextPage({ cancelRefetch: false })}
+        disabled={isFetchingNextPage}
+      >
+        {isFetchingNextPage ? (
+          <>
+            <Spinner className="mr-2" aria-hidden="true" />
+            Loading...
+          </>
+        ) : (
+          "Load more"
+        )}
+      </Button>
+    </Row>
+  ) : null;
+  const list = (
+    <RecordList variant="timeline" aria-label="Activity" footer={loadMore}>
       {days.map((day) => (
         <Fragment key={day.label}>
           <RecordHeading label={<DateDisplay start={day.label} />} />
@@ -220,5 +237,27 @@ export function AuditLogList({
         </Fragment>
       ))}
     </RecordList>
+  );
+
+  return (
+    <Stack gap="sm">
+      {ownedFilter ? null : (
+        <ActivityFilterChips
+          filter={localFilter}
+          onChange={setLocalFilter}
+          writers={channel === undefined}
+        />
+      )}
+      {days.length === 0 && isActivityFiltered(filter) ? (
+        <>
+          <p className="text-xs/5 text-muted-foreground">
+            No loaded changes match.
+          </p>
+          {loadMore}
+        </>
+      ) : (
+        list
+      )}
+    </Stack>
   );
 }
