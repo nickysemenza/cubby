@@ -534,6 +534,85 @@ describe("AiUsage accounting", () => {
     expect(legacy?.costEvidence).not.toHaveProperty("avoidedUsage");
   });
 
+  // A paid answer kept after a failed cache write is served by whichever Run
+  // asks next, either by writing it first or under that Run's own claim.
+  it.each([
+    { branch: "publishes the kept answer", failedWrites: 3, claims: 1 },
+    { branch: "reuses it under a new claim", failedWrites: 4, claims: 2 },
+  ])(
+    "books a hit to the consuming Run when it $branch",
+    async ({ failedWrites, claims }) => {
+      const payingRun = await ensureRun(ctx.db, ctx.actor, {
+        purpose: "ai_suggest",
+      });
+      const consumingRun = await ensureRun(ctx.db, ctx.actor, {
+        purpose: "mail_reclassify",
+        trigger: "manual",
+        status: "running",
+      });
+      let writes = 0;
+      const publish = vi.fn(async () => {
+        if (++writes <= failedWrites) throw new Error("synthetic outage");
+        return true;
+      });
+      const readOrClaim = vi.fn(() => ({
+        kind: "claimed" as const,
+        token: "synthetic-lease",
+      }));
+      const cfEnv = await import("~/server/cf-env");
+      vi.spyOn(cfEnv, "getAiResponseCacheNamespace").mockReturnValue(
+        fromPartial<
+          NonNullable<ReturnType<typeof cfEnv.getAiResponseCacheNamespace>>
+        >({ getByName: () => fromPartial({ readOrClaim, publish }) }),
+      );
+      const { withAiResponseCache } =
+        await import("~/server/ai/response-cache");
+      const compute = vi.fn();
+      const keyInput = {
+        feature: "test",
+        model: "test",
+        promptVersion: crypto.randomUUID(),
+      };
+      const ask = (runId: typeof payingRun) =>
+        withAiResponseCache({
+          enabled: true,
+          keyInput,
+          validate: (value) => value,
+          compute: async (_status, recordUsage) => {
+            compute();
+            recordUsage({ inputTokens: 100, outputTokens: 40 });
+            return "synthetic answer";
+          },
+          onHit: (durationMs, avoided) =>
+            recordApplicationCacheHit(
+              FIELD_SUGGESTION_FEATURE,
+              { db: ctx.db, runId, operation: "synthetic" },
+              durationMs,
+              avoided,
+            ),
+        });
+
+      await expect(ask(payingRun)).rejects.toThrow(/was not written/);
+      await expect(ask(consumingRun)).resolves.toBe("synthetic answer");
+
+      expect(compute).toHaveBeenCalledOnce();
+      expect(readOrClaim).toHaveBeenCalledTimes(claims);
+      expect(await usageRows()).toEqual([
+        expect.objectContaining({
+          runId: consumingRun,
+          applicationCacheStatus: "hit",
+          chargedCost: 0,
+          costEvidence: expect.objectContaining({
+            avoidedUsage: expect.objectContaining({
+              inputTokens: 100,
+              outputTokens: 40,
+            }),
+          }),
+        }),
+      ]);
+    },
+  );
+
   // A connected ChatGPT plan owns the call once selected: a failure before any
   // HTTP response (the plan's RPC throwing) is still a ChatGPT call, never an
   // API call, and never silently retried through the gateway.

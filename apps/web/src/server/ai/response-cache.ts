@@ -297,7 +297,10 @@ export async function withAiResponseCache<T>(args: {
     status: ApplicationCacheStatus,
     recordUsage: (usage: AiAvoidedUsage) => void,
   ): Promise<T>;
-  /** `avoided` is null for entries published before usage was retained. */
+  /**
+   * Runs for every answer served without `compute`, including a kept unwritten
+   * one. `avoided` is null for entries published before usage was retained.
+   */
   onHit?(durationMs: number, avoided: AiAvoidedUsage | null): Promise<void>;
   /** A batch may dispatch its owned misses while another request owns this key. */
   onWait?(): void;
@@ -309,9 +312,12 @@ export async function withAiResponseCache<T>(args: {
   const key = await aiResponseCacheKey(args.keyInput);
   const store = cacheStore(key);
   const start = performance.now();
+  const hit = (avoided: AiAvoidedUsage | null) =>
+    args.onHit?.(Math.max(0, Math.round(performance.now() - start)), avoided);
   const recovered = await publishUnwritten(store, key, args.validate);
   if (recovered) {
     args.batch?.batch.ready(args.batch.index);
+    await hit(recovered.avoided);
     return recovered.result;
   }
   const deadline = Date.now() + WAIT_DEADLINE_MS;
@@ -343,10 +349,7 @@ export async function withAiResponseCache<T>(args: {
         continue;
       }
       dropUnwritten(key);
-      await args.onHit?.(
-        Math.max(0, Math.round(performance.now() - start)),
-        avoided,
-      );
+      await hit(avoided);
       return result;
     }
     if (claim.kind === "busy") {
@@ -379,8 +382,9 @@ export async function withAiResponseCache<T>(args: {
       }, 15_000);
       let result: T;
       let value: string;
+      let kept: ReturnType<typeof keptAnswer<T>>;
       try {
-        const kept = keptAnswer(key, args.validate);
+        kept = keptAnswer(key, args.validate);
         if (kept) {
           ({ result, value } = kept);
         } else {
@@ -424,6 +428,7 @@ export async function withAiResponseCache<T>(args: {
         clearInterval(heartbeat);
       }
       dropUnwritten(key);
+      if (kept) await hit(kept.avoided);
       return result;
     } finally {
       finish?.();
@@ -477,11 +482,16 @@ function keepUnwritten(key: string, token: string, value: string) {
 function keptAnswer<T>(
   key: string,
   validate: (value: JsonValue) => T,
-): { result: T; value: string } | null {
+): { result: T; value: string; avoided: AiAvoidedUsage | null } | null {
   const kept = unwritten.get(key);
   if (!kept) return null;
   try {
-    return { result: validate(readEntry(kept.value).value), value: kept.value };
+    const entry = readEntry(kept.value);
+    return {
+      result: validate(entry.value),
+      value: kept.value,
+      avoided: entry.usage,
+    };
   } catch (error) {
     // SILENT: This caller's validation rejects the kept answer; it recomputes.
     log.warn("kept answer rejected", { error });
@@ -495,7 +505,7 @@ async function publishUnwritten<T>(
   store: CacheStore,
   key: string,
   validate: (value: JsonValue) => T,
-): Promise<{ result: T } | null> {
+): Promise<{ result: T; avoided: AiAvoidedUsage | null } | null> {
   const token = unwritten.get(key)?.token;
   const kept = token ? keptAnswer(key, validate) : null;
   if (!token || !kept) return null;
@@ -507,7 +517,7 @@ async function publishUnwritten<T>(
     return null;
   }
   dropUnwritten(key);
-  return { result: kept.result };
+  return { result: kept.result, avoided: kept.avoided };
 }
 
 function publish(store: CacheStore, key: string, token: string, value: string) {

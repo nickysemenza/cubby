@@ -72,12 +72,13 @@ A new answer is written before the call reports success. When the write still
 fails after its retries, the call defers with the cause, keeps the
 answer in its Worker isolate, and lets its claim expire instead of releasing
 it; a retry in that isolate writes the kept answer without another provider
-call. Kept answers are bounded (512 entries, about 32 MB, oldest dropped
-first) and dropped once written or replaced by a cached answer. The cache
-cannot remove a duplicate charge when the provider billed an answer that was
-never durably written and the retry runs in another isolate, after a restart,
-or after its kept answer was dropped: it computes the answer again. Injected
-test ports and live evaluation harnesses that set `cache: false` bypass it.
+call and books it as a cache hit on the Run it serves. Kept answers are bounded
+(512 entries, about 32 MB, oldest dropped first) and dropped once written or
+replaced by a cached answer. The cache cannot remove a duplicate charge when the
+provider billed an answer that was never durably written and the retry runs in
+another isolate, after a restart, or after its kept answer was dropped: it
+computes the answer again. Injected test ports and live evaluation harnesses
+that set `cache: false` bypass it.
 
 Summaries retain independent known subtotals and unpriced-call counts. A failed
 call that reported no usage had nothing to price: it is counted as failed
