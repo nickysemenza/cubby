@@ -36,3 +36,9 @@ _Avoid_: Hold, parked, deferred
 **Member hold**:
 An Email or record that stays open until a member makes a choice only they can make.
 _Avoid_: Hold, held for review
+
+## Decisions
+
+**Needs you**:
+The single list of decisions waiting on a member, answered one at a time in place; a record shows the part of it that concerns that record.
+_Avoid_: Inbox, triage, review queue, Pending
