@@ -66,6 +66,33 @@ describe("scrubSentryEvent", () => {
     );
   });
 
+  it.each(["/api/import/agent/oauth/callback", "/api/auth/callback/google"])(
+    "redacts OAuth code and state on the callback %s",
+    (path) => {
+      const event = scrubSentryEvent({
+        request: {
+          url: `https://cubby.example${path}?code=synthetic-code&view=month`,
+          query_string: "code=synthetic-code&view=month",
+        },
+      });
+
+      expect(event.request.url).toContain("?code=[REDACTED]&view=month");
+      expect(event.request.query_string).toBe("code=[REDACTED]&view=month");
+    },
+  );
+
+  it("keeps a code parameter outside an OAuth callback", () => {
+    const event = scrubSentryEvent({
+      request: {
+        url: "https://cubby.example/products/PRD-TEST?code=SAVE10",
+        query_string: "code=SAVE10",
+      },
+    });
+
+    expect(event.request.url).toContain("?code=SAVE10");
+    expect(event.request.query_string).toBe("code=SAVE10");
+  });
+
   it("scrubs credentials from exception and event messages", () => {
     const event = scrubSentryEvent({
       message: "client_secret: synthetic-client-secret-123",

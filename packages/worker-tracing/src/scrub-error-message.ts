@@ -23,9 +23,48 @@ const CREDENTIAL_QUERY_NAME = new RegExp(
   "iu",
 );
 
-/** Whether a decoded query parameter name carries a credential value. */
-export function isCredentialQueryParameter(name: string): boolean {
-  return CREDENTIAL_QUERY_NAME.test(name) || CREDENTIAL_PROPERTY.test(name);
+// `code` and `state` are ordinary words in most URLs, so they are credentials
+// only in an OAuth callback: on a redirect path (the purchase agent, a Better
+// Auth provider, a loopback or native sign-in), or beside each other or another
+// OAuth response parameter.
+const OAUTH_CALLBACK_PATH = /\/o?auth\/callback(?:\/[\w-]+)?\/?$/u;
+const OAUTH_VALUE_NAME = /^(?:code|state)$/u;
+const OAUTH_MARKER_NAME = /^(?:iss|scope|session_state)$/u;
+
+function decodeName(name: string): string {
+  try {
+    return decodeURIComponent(name);
+  } catch {
+    // SILENT: a malformed %-sequence must not throw out of a scrubber; credential names are plain ASCII.
+    return name;
+  }
+}
+
+/**
+ * Redact credential values in a query string (no leading `?`), keeping every
+ * other field. `path` is whatever precedes the query, when known.
+ */
+export function redactQueryString(query: string, path = ""): string {
+  const pairs = query.split("&").map((pair) => {
+    const equals = pair.indexOf("=");
+    const rawName = equals >= 0 ? pair.slice(0, equals) : pair;
+    return { pair, rawName, name: decodeName(rawName), valued: equals >= 0 };
+  });
+  const names = new Set(pairs.map(({ name }) => name));
+  const oauth =
+    OAUTH_CALLBACK_PATH.test(path) ||
+    (names.has("code") && names.has("state")) ||
+    pairs.some(({ name }) => OAUTH_MARKER_NAME.test(name));
+  return pairs
+    .map(({ pair, rawName, name, valued }) =>
+      valued &&
+      (CREDENTIAL_QUERY_NAME.test(name) ||
+        CREDENTIAL_PROPERTY.test(name) ||
+        (oauth && OAUTH_VALUE_NAME.test(name)))
+        ? `${rawName}=[REDACTED]`
+        : pair,
+    )
+    .join("&");
 }
 
 /** Whether a structured field or JSON property name labels a credential value. */
@@ -106,7 +145,8 @@ function scrubLabelledValues(message: string): string {
 
 /**
  * Preserve SQL text, parameters, and upstream bodies; redact only credential-shaped
- * values: labelled secrets, URL userinfo and secret query parameters, and
+ * values: labelled secrets, URL userinfo, secret query parameters and OAuth
+ * callback `code`/`state`, and
  * vendor-prefixed keys or JWTs wherever they appear unlabelled. Labels alone are
  * not enough: transcripts carry product names and prose ("Basic Tee",
  * "Cookie: Chocolate Chip"), so each value must also look like a credential.
@@ -151,6 +191,12 @@ export function scrubCredentialValues(message: string): string {
           "giu",
         ),
         "$1[REDACTED]",
+      )
+      // The path is read from a bounded window, so the pass stays linear.
+      .replace(
+        /\?([^\s#"'<>]+)/gu,
+        (_match, query: string, offset: number, text: string) =>
+          `?${redactQueryString(query, text.slice(Math.max(0, offset - 200), offset))}`,
       )
       .replace(
         /\b(?:sk-(?:[A-Za-z\d]{20,}|(?:ant|proj)-[\w-]{20,})|[sr]k_(?:live|test)_[A-Za-z\d]{16,}|gh[pousr]_[A-Za-z\d]{30,}|github_pat_\w{30,}|AKIA[\dA-Z]{16}(?![\w-])|AIza[\w-]{35}(?![\w-])|xox[abprs]-[A-Za-z\d-]{10,}|eyJ[\w-]{8,}\.eyJ[\w-]{8,}\.[\w-]+)/gu,

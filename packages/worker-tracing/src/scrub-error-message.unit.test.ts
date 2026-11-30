@@ -100,6 +100,30 @@ describe("scrubCredentialValues", () => {
     );
   });
 
+  it("redacts code and state only in an OAuth callback context", () => {
+    expect(
+      scrub(
+        "GET https://x.invalid/api/import/agent/oauth/callback?code=synthetic-code failed",
+      ),
+    ).toBe(
+      "GET https://x.invalid/api/import/agent/oauth/callback?code=[REDACTED] failed",
+    );
+    for (const query of [
+      "code=synthetic-code&state=synthetic-state",
+      "state=synthetic-state&iss=x.invalid",
+      "code=synthetic-code&scope=read",
+    ])
+      expect(scrub(`/return?${query}`)).not.toMatch(
+        /synthetic-(?:code|state)/u,
+      );
+    for (const ordinary of [
+      "https://shop.invalid/cart?code=SAVE10&page=2",
+      "/places?state=CA",
+      "why?token",
+    ])
+      expect(scrub(ordinary)).toBe(ordinary);
+  });
+
   it("keeps slugs and SKUs while redacting vendor-prefixed keys", () => {
     for (const text of [
       "sk-ultrawide-monitor-27in-2026",
