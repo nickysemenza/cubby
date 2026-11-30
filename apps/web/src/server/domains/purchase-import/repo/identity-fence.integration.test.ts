@@ -43,7 +43,7 @@ import {
   learnPurchaseProductExternalId,
   PurchaseProductExternalIdCollisionError,
 } from "./external-id-learning";
-import { senderProofVendor } from "./import-vendor";
+import { paymentNoticeIssuerVendors, senderProofVendor } from "./import-vendor";
 import {
   learnAcceptedSenders,
   setSenderAttribution,
@@ -534,6 +534,28 @@ describe("member prepare and commit identity fences", () => {
         ),
       ).toEqual({ more: false });
       expect((await senderProofVendor(ctx.db, second))?.vendor.id).toBe(betaId);
+      const paymentSender = "notices@synthetic-issuer.example";
+      await importReceipt("synthetic-platform-order", paymentSender, beta.id);
+      await withTransaction(ctx.db, async (tx) =>
+        learnAcceptedSenders(
+          tx,
+          ctx.actor,
+          await readSenderAttributions(tx, [paymentSender]),
+        ),
+      );
+      expect((await senderProofVendor(ctx.db, paymentSender))?.vendor.id).toBe(
+        betaId,
+      );
+      expect(await paymentNoticeIssuerVendors(ctx.db, paymentSender)).toEqual(
+        [],
+      );
+      const issuer = await insertWithShortcode(ctx.db, "vendor", {
+        name: "Synthetic Payment Issuer",
+        website: "https://synthetic-issuer.example",
+      });
+      expect(
+        await paymentNoticeIssuerVendors(ctx.db, paymentSender),
+      ).toMatchObject([{ id: issuer.id }]);
       await importReceipt("contradictory-seller", first, beta.id);
       expect(await senderProofVendor(ctx.db, first)).toBeNull();
       expect((await readSenderAttributions(ctx.db, [first]))[0]).toMatchObject({

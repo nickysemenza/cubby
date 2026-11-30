@@ -105,7 +105,7 @@ function paymentNoticeDate(text: string | null) {
 /** Outside the booking transaction: declared decisions, then literal verification. */
 export async function prepareMailFinancialEvent(
   db: Database,
-  input: { emailId: EmailId },
+  input: { emailId: EmailId; dryRun?: boolean },
   actor: ActorContext,
   ports: MailFinancialEventPorts = {},
 ): Promise<
@@ -119,10 +119,11 @@ export async function prepareMailFinancialEvent(
       reason: "The Email is not a retained, related original of this member.",
     };
   const { mail } = source;
-  const paymentNotice = !actor.runId && Boolean(actor.oauthClientId);
+  const paymentNotice =
+    !actor.runId && Boolean(actor.oauthClientId || input.dryRun);
   const usage: AiRunContext = {
     subscriptionRequired: paymentNotice,
-    db,
+    ...(input.dryRun ? { applicationCache: false } : { db }),
     ...aiCallOwner(actor),
     operation: "mail-financial-event",
   };
@@ -131,6 +132,7 @@ export async function prepareMailFinancialEvent(
     await readMailOwnerEvidence(db, {
       ledgerPartyId: mail.ledgerPartyId,
       mailboxIds: [mail.mailboxId],
+      readOnly: input.dryRun,
     }),
     usage,
     ports.decide,
@@ -155,11 +157,16 @@ export async function prepareMailFinancialEvent(
   const copied = [
     output.amountText,
     output.providerEventId,
-    output.sourceAccountLabel,
+    paymentNotice ? null : output.sourceAccountLabel,
     output.counterpartyLabel,
     output.occurredOn,
   ].filter((value): value is string => value !== null);
-  const missing = missingMailFinancialLiteral(mail, copied, paymentNotice);
+  const missing = missingMailFinancialLiteral(
+    mail,
+    copied,
+    paymentNotice,
+    paymentNotice ? output.sourceAccountLabel : null,
+  );
   if (missing !== undefined)
     return {
       status: "unverified",

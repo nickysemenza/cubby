@@ -19,16 +19,23 @@ import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test-setup";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import * as decisionModel from "~/server/ai/decision-model";
 import type { DecisionPort } from "~/server/ai/decision-model";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import * as runFeature from "~/server/ai/run-feature";
 import { getDb } from "~/server/db/helpers/core";
 import {
+  aiUsage,
+  ask,
+  auditLog,
   decision,
   email as emailTable,
   expense,
   financialTransactionAllocation,
   purchase,
+  run as runTable,
+  runOperation,
+  vendor,
 } from "~/server/db/schema";
 import { emailFinancialAssociationsRead as emailFinancialAssociation } from "~/server/domains/email/repo/email-decision-sql";
 import { emailReviewReport } from "~/server/domains/email/repo/report-email";
@@ -262,10 +269,14 @@ describe("financial-only Email evidence", () => {
       duplicate?: boolean;
       nonPayment?: boolean;
       printedLabel?: string;
+      reportedLabel?: string;
       network?: "amex" | "visa";
       secondNetwork?: "visa" | "mastercard";
       otherIssuer?: boolean;
+      legacySender?: boolean;
+      sharedDomain?: "one-card" | "two-cards";
       fundingAccount?: boolean;
+      fundingMatches?: 0 | 1 | 2;
     } = {},
   ) {
     const { party, vendor: issuer } = await memberImportWorld(
@@ -286,6 +297,13 @@ describe("financial-only Email evidence", () => {
         name: "Synthetic Bank B",
         website: "https://issuer-b.example",
       });
+    const merchant = options.legacySender
+      ? await insertWithShortcode(ctx.db, "vendor", {
+          name: "Synthetic Merchant",
+          website: "https://merchant.example",
+          orderEmailSenders: [sender],
+        })
+      : null;
     const printedLabel =
       options.printedLabel ??
       (options.fundingAccount ? "Synthetic checking" : label);
@@ -294,7 +312,7 @@ describe("financial-only Email evidence", () => {
       identity: options.fundingAccount
         ? { kind: "bank_account", accountType: "checking" }
         : { kind: "credit_card", network: options.network ?? "visa" },
-      providerVendorId: issuer.id,
+      providerVendorId: merchant?.id ?? issuer.id,
       sourceAliases: [
         {
           source: options.fundingAccount
@@ -325,6 +343,20 @@ describe("financial-only Email evidence", () => {
         ledgerPartyId: party.id,
         cardNumbers: card.cardNumbers,
       });
+    if (options.sharedDomain) {
+      const brand = await insertWithShortcode(ctx.db, "vendor", {
+        name: "Synthetic Card Brand",
+        website: "https://cards.issuer-a.example",
+      });
+      if (options.sharedDomain === "two-cards")
+        await insertWithShortcode(ctx.db, "financialAccount", {
+          name: "Synthetic brand card",
+          identity: { kind: "credit_card", network: "visa" },
+          providerVendorId: brand.id,
+          ledgerPartyId: party.id,
+          cardNumbers: card.cardNumbers,
+        });
+    }
     const other = options.anotherAccount
       ? await insertWithShortcode(ctx.db, "financialAccount", {
           name: "Synthetic second card",
@@ -342,6 +374,21 @@ describe("financial-only Email evidence", () => {
       });
     const posted = await payment();
     if (options.duplicate) await payment();
+    const funding = await insertWithShortcode(ctx.db, "financialAccount", {
+      name: "Synthetic checking",
+      identity: { kind: "bank_account", accountType: "checking" },
+      ledgerPartyId: party.id,
+    });
+    const fundingPayment = () =>
+      insertWithShortcode(ctx.db, "financialTransaction", {
+        accountId: funding.id,
+        kind: "credit_card_payment",
+        amount: 4000n,
+        postedDate: "2026-09-13",
+        status: "posted",
+      });
+    const debit = options.fundingMatches === 0 ? null : await fundingPayment();
+    if (options.fundingMatches === 2) await fundingPayment();
     const session = {
       ...ctx.actor,
       channel: "mcp" as const,
@@ -350,7 +397,7 @@ describe("financial-only Email evidence", () => {
     vi.spyOn(runFeature, "runStructuredFeature").mockResolvedValue(
       reported({
         kind: options.nonPayment ? "none" : "card_repayment",
-        sourceAccountLabel: printedLabel,
+        sourceAccountLabel: options.reportedLabel ?? printedLabel,
         providerEventId: null,
         occurredOn: "September 10, 2026",
         counterpartyLabel: null,
@@ -382,11 +429,20 @@ describe("financial-only Email evidence", () => {
           undefined,
           attribution("c0"),
         );
-      return { input, resolve, mail };
+      const preview = () =>
+        resolveMail(
+          ctx.db,
+          { ...input, expected, dryRun: true },
+          session,
+          undefined,
+          attribution("c0"),
+        );
+      return { input, resolve, preview, mail };
     }
     return {
       card,
       posted,
+      debit,
       session,
       notice,
       ...(await notice("synthetic-payment-notice")),
@@ -394,8 +450,79 @@ describe("financial-only Email evidence", () => {
   }
 
   it("links the one posted payment as agent evidence and replays without a member review or spending", async () => {
-    const { resolve, input, session, card, posted, mail } =
-      await paymentWorld();
+    const { resolve, input, session, card, posted, debit, mail } =
+      await paymentWorld({
+        sharedDomain: "one-card",
+        printedLabel: "Visa®\u00a0card  ending in 2048",
+        reportedLabel: label,
+      });
+    const before = (await readMail(ctx.db, input, session)).state;
+    const db = getDb(ctx.db);
+    const snapshot = async () => ({
+      runs: await db.select().from(runTable).orderBy(runTable.id),
+      operations: await db.select().from(runOperation).orderBy(runOperation.id),
+      audit: await db.select().from(auditLog).orderBy(auditLog.id),
+      decisions: await db.select().from(decision).orderBy(decision.id),
+      asks: await db.select().from(ask).orderBy(ask.id),
+      usage: await db.select().from(aiUsage).orderBy(aiUsage.id),
+      vendorSenders: await db
+        .select({
+          id: vendor.id,
+          senders: vendor.orderEmailSenders,
+          policies: vendor.orderEmailSenderPolicies,
+        })
+        .from(vendor)
+        .orderBy(vendor.id),
+    });
+    const beforePreview = await snapshot();
+    const [email] = await getDb(ctx.db)
+      .select({ shortcode: emailTable.shortcode })
+      .from(emailTable)
+      .where(eq(emailTable.orderMailId, mail.id));
+    const runChoices = decisionModel.runDecisionChoices;
+    vi.spyOn(decisionModel, "runDecisionChoices").mockImplementation((args) =>
+      runChoices(args.map((arg) => ({ ...arg, port: attribution("c0") }))),
+    );
+    const context = requireActor(
+      createTestRequestContext(ctx.db, {
+        auth: { userId: ctx.actor.userId },
+      }),
+    );
+    const principal = systemPrincipal(
+      {
+        ...context,
+        actorContext: { ...context.actorContext, channel: "api" },
+      },
+      { channel: "cli", credential: "bearer" },
+    );
+    const { handleOperationRequest } = createOperationDispatch({
+      authenticate: async () => principal,
+    });
+    const operation = "purchaseImport.mailResolve";
+    const dryRun = await handleOperationRequest(
+      new Request(`https://cubby.example/api/operations/${operation}`, {
+        method: "POST",
+        body: JSON.stringify({
+          operation,
+          input: { ...input, expected: before, dryRun: true },
+        }),
+      }),
+    );
+    expect(await dryRun.json()).toMatchObject({
+      ok: true,
+      data: {
+        preview: {
+          emailId: email?.shortcode,
+          transactionId: posted.shortcode,
+          matchedAccountId: card.shortcode,
+          fundingTransactionId: debit?.shortcode,
+        },
+        financialAssociations: [],
+      },
+    });
+    expect((await readMail(ctx.db, input, session)).state).toEqual(before);
+    expect(await associations()).toEqual([]);
+    expect(await snapshot()).toEqual(beforePreview);
     const result = await resolve();
     expect(await resolve()).toEqual(result);
     const { financialAssociations } = await readMail(ctx.db, input, session);
@@ -441,10 +568,6 @@ describe("financial-only Email evidence", () => {
     expect(await getDb(ctx.db).select().from(purchase)).toEqual([]);
     expect(await getDb(ctx.db).select().from(expense)).toEqual([]);
 
-    const [email] = await getDb(ctx.db)
-      .select({ shortcode: emailTable.shortcode })
-      .from(emailTable)
-      .where(eq(emailTable.orderMailId, mail.id));
     const report = await emailReviewReport(
       ctx.db,
       email!.shortcode,
@@ -506,13 +629,35 @@ describe("financial-only Email evidence", () => {
       { nonPayment: true },
       /does not confidently confirm one financial event/,
     ],
+    [
+      "a shared issuer domain with two matching cards",
+      { sharedDomain: "two-cards" },
+      /sender must uniquely identify/,
+    ],
+    [
+      "a reported account ending with different digits",
+      { reportedLabel: "Visa card ending in 2047" },
+      /A reported value is not in the original/,
+    ],
+    [
+      "a missing funding debit",
+      { fundingMatches: 0 },
+      /Exactly one posted funding debit/,
+    ],
+    [
+      "two candidate funding debits",
+      { fundingMatches: 2 },
+      /Exactly one posted funding debit/,
+    ],
   ] as const)("refuses %s as invalid input", async (_, options, message) => {
-    const { resolve } = await paymentWorld(options);
-    await expect(resolve()).rejects.toMatchObject({
+    const { resolve, preview } = await paymentWorld(options);
+    const refusal = {
       code: "BAD_REQUEST",
       reason: "MAIL_REQUEST_REFUSED",
       message: expect.stringMatching(message),
-    });
+    };
+    await expect(preview()).rejects.toMatchObject(refusal);
+    await expect(resolve()).rejects.toMatchObject(refusal);
     expect(await associations()).toEqual([]);
   });
 
@@ -525,6 +670,7 @@ describe("financial-only Email evidence", () => {
     ["Card ending in 2048", { secondNetwork: "mastercard" }, false],
     ["Visa ending in 2048", { secondNetwork: "mastercard" }, true],
     ["Mastercard ending in 2048", {}, false],
+    ["Master®card ending in 2048", {}, false],
   ] as const)(
     "matches scheduled payment label %s with %j (eligible %s)",
     async (printedLabel, options, eligible) => {
@@ -545,14 +691,20 @@ describe("financial-only Email evidence", () => {
     },
   );
 
-  it("refuses another issuer's notice even when its suffix, label and only posted payment fit the tracked card", async () => {
-    const { resolve } = await paymentWorld({ otherIssuer: true });
-    await expect(resolve()).rejects.toMatchObject({
-      reason: "MAIL_REQUEST_REFUSED",
-      message: expect.stringMatching(/verified issuer/),
-    });
-    expect(await associations()).toEqual([]);
-  });
+  it.each([
+    ["another issuer's notice", { otherIssuer: true }],
+    ["a notice listed as a legacy merchant sender", { legacySender: true }],
+  ] as const)(
+    "refuses %s even when the label and posted payment fit the tracked card",
+    async (_, options) => {
+      const { resolve } = await paymentWorld(options);
+      await expect(resolve()).rejects.toMatchObject({
+        reason: "MAIL_REQUEST_REFUSED",
+        message: expect.stringMatching(/verified issuer/),
+      });
+      expect(await associations()).toEqual([]);
+    },
+  );
 
   it.each([
     ["card-side reversal", { amount: 4000n }, /negative inflow/],

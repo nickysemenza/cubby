@@ -1,6 +1,7 @@
 import type { FinancialMailEvent } from "@cubby/schemas/financial-mail-event";
-import type { EmailId, VendorId } from "@cubby/schemas/identifiers";
-import { and, between, eq, ne, sql } from "drizzle-orm";
+import type { EmailId, UserId, VendorId } from "@cubby/schemas/identifiers";
+import { normalizeEvidenceText } from "@cubby/shared/evidence-text";
+import { and, between, eq, isNull, ne, or, sql } from "drizzle-orm";
 
 import { shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
@@ -9,18 +10,20 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   financialAccount,
   financialTransaction,
+  ledgerParty,
 } from "~/server/db/retained-tables";
 import { emailFinancialAssociationsRead } from "~/server/domains/email/repo/email-decision-sql";
 import { matchStatementAccount } from "~/server/domains/financial-transaction/policy/statement-account";
 import { createAppError } from "~/server/errors/app-error";
 
-/** The household gate holds while we verify the notice and record its association. */
+/** The household gate holds while we check the exact notice and posted payment. */
 export async function exactPaymentNotice(
   db: Database,
   emailId: EmailId,
-  issuer: { id: VendorId; shortcode: string } | null,
+  issuers: readonly { id: VendorId; shortcode: string }[],
   event: FinancialMailEvent | undefined,
   transaction: typeof financialTransaction.$inferSelect,
+  userId: UserId,
 ) {
   if (
     event?.kind !== "card_repayment" ||
@@ -36,11 +39,12 @@ export async function exactPaymentNotice(
       "MAIL_REQUEST_REFUSED",
       "The payment notice must name the account being paid and its payment or due date.",
     );
-  if (!issuer)
-    throw createAppError(
+  const issuerRefusal = () =>
+    createAppError(
       "MAIL_REQUEST_REFUSED",
       "The payment notice sender must uniquely identify its issuing Vendor.",
     );
+  if (!issuers.length) throw issuerRefusal();
   const tx = repositoryQueries(db);
   const accounts = await tx
     .select({
@@ -52,17 +56,29 @@ export async function exactPaymentNotice(
     })
     .from(financialAccount)
     .where(notDeleted(financialAccount));
-  const resolved = matchStatementAccount(
-    {
-      source: issuer.shortcode,
-      issuerVendorId: issuer.id,
-      descriptor: sourceAccountLabel,
-      providerAccountId: null,
-      date: occurredOn,
-    },
-    accounts,
-  );
-  if (resolved.kind !== "matched" || resolved.rule === "learned")
+  const descriptor = normalizeEvidenceText(sourceAccountLabel, {
+    ignoreBrandMarks: true,
+  });
+  const [resolved, ...otherMatches] = issuers
+    .map((issuer) =>
+      matchStatementAccount(
+        {
+          source: issuer.shortcode,
+          issuerVendorId: issuer.id,
+          descriptor,
+          providerAccountId: null,
+          date: occurredOn,
+        },
+        accounts,
+      ),
+    )
+    .filter((match) => match.kind !== "none");
+  if (
+    issuers.length > 1 &&
+    (resolved?.kind !== "matched" || otherMatches.length)
+  )
+    throw issuerRefusal();
+  if (resolved?.kind !== "matched" || resolved.rule === "learned")
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
       "The notice label and verified issuer must identify one account by an issuer-scoped alias or a unique active card ending consistent with any printed network.",
@@ -115,42 +131,76 @@ export async function exactPaymentNotice(
       "MAIL_REQUEST_REFUSED",
       "The posted payment must be dated on the notice's payment or due date or within three days after it.",
     );
-  if (transaction.ledgerTransferId) {
-    const legs = await tx
-      .select({
-        accountId: financialTransaction.accountId,
-        amount: financialTransaction.amount,
-        transactionDate: financialTransaction.transactionDate,
-        postedDate: financialTransaction.postedDate,
-      })
-      .from(financialTransaction)
-      .where(
-        and(
-          eq(
-            financialTransaction.ledgerTransferId,
-            transaction.ledgerTransferId,
-          ),
-          ne(financialTransaction.id, transaction.id),
-          notDeleted(financialTransaction),
-        ),
-      );
-    if (
-      legs.some((leg) => {
-        const day = leg.transactionDate ?? leg.postedDate;
-        return (
-          leg.accountId === account.id ||
-          leg.amount !== -transaction.amount ||
-          !day ||
-          day < occurredOn ||
-          day > lastDay
-        );
-      })
+  const date = sql<
+    string | null
+  >`coalesce(${financialTransaction.transactionDate}, ${financialTransaction.postedDate})`;
+  const fundingAccountAvailable = and(
+    notDeleted(financialAccount),
+    notDeleted(ledgerParty),
+    or(
+      eq(ledgerParty.kind, "household"),
+      and(eq(ledgerParty.kind, "member"), eq(ledgerParty.userId, userId)),
+    ),
+  );
+  const [funding, extraFunding] = await tx
+    .select({
+      shortcode: financialTransaction.shortcode,
+      accountId: financialTransaction.accountId,
+      amount: financialTransaction.amount,
+      status: financialTransaction.status,
+      kind: financialTransaction.kind,
+      date,
+      available: sql<boolean>`(${fundingAccountAvailable}) is true`,
+    })
+    .from(financialTransaction)
+    .leftJoin(
+      financialAccount,
+      eq(financialAccount.id, financialTransaction.accountId),
     )
-      throw createAppError(
-        "MAIL_REQUEST_REFUSED",
-        "The paired funding leg must have the opposite amount on another account within the notice's date window.",
-      );
-  }
+    .leftJoin(ledgerParty, eq(ledgerParty.id, financialAccount.ledgerPartyId))
+    .where(
+      and(
+        notDeleted(financialTransaction),
+        transaction.ledgerTransferId
+          ? and(
+              eq(
+                financialTransaction.ledgerTransferId,
+                transaction.ledgerTransferId,
+              ),
+              ne(financialTransaction.id, transaction.id),
+            )
+          : and(
+              isNull(financialTransaction.ledgerTransferId),
+              ne(financialTransaction.accountId, account.id),
+              eq(financialTransaction.kind, "credit_card_payment"),
+              eq(financialTransaction.status, "posted"),
+              eq(financialTransaction.amount, -transaction.amount),
+              between(date, occurredOn, lastDay),
+              fundingAccountAvailable,
+            ),
+      ),
+    )
+    .limit(2);
+  if (!funding || extraFunding)
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "Exactly one posted funding debit must pair with the card payment.",
+    );
+  if (
+    !funding.available ||
+    funding.status !== "posted" ||
+    (funding.kind !== "credit_card_payment" &&
+      funding.kind !== "account_transfer") ||
+    funding.accountId === account.id ||
+    funding.amount !== -transaction.amount ||
+    !funding.date ||
+    funding.date < occurredOn ||
+    funding.date > lastDay
+  )
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "The paired funding leg must have the opposite amount on another account within the notice's date window.",
+    );
   const [claimed] = await tx
     .select({ id: emailFinancialAssociationsRead.id })
     .from(emailFinancialAssociationsRead)
@@ -167,15 +217,18 @@ export async function exactPaymentNotice(
       "Another payment notice already evidences this transaction.",
     );
   return {
-    matchedAccountId: account.id,
-    sourceAccountLabel,
-    proposedBy: "agent" as const,
-    authority: "automatic" as const,
-    match: {
-      amountMinor: event.amount.minor,
-      currency: "USD" as const,
-      paymentDate: occurredOn,
-      accountRule: resolved.rule,
+    fundingTransactionShortcode: funding.shortcode,
+    proof: {
+      matchedAccountId: account.id,
+      sourceAccountLabel,
+      proposedBy: "agent" as const,
+      authority: "automatic" as const,
+      match: {
+        amountMinor: event.amount.minor,
+        currency: "USD" as const,
+        paymentDate: occurredOn,
+        accountRule: resolved.rule,
+      },
     },
   };
 }

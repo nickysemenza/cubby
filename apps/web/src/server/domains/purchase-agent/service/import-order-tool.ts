@@ -11,6 +11,7 @@ import {
   preparePurchaseImportOut,
   preparedProductResolution,
 } from "@cubby/schemas/purchase-import";
+import { normalizeEvidenceText } from "@cubby/shared/evidence-text";
 import { sha256Hex } from "@cubby/shared/sha256";
 import {
   defineTool,
@@ -89,9 +90,6 @@ function nestedValue<S extends z.ZodType>(
   }
 }
 
-const collapseWhitespace = (value: string) =>
-  value.replace(/\s+/gu, " ").trim();
-
 /** Pi supplies source facts once; code owns IDs, preparation and publication. */
 export function importExtractedOrderTool(
   runId: string,
@@ -167,9 +165,9 @@ export function importExtractedOrderTool(
         : [];
       // Excerpts copied across line breaks or table cells differ only in
       // whitespace; that refusal sent receipts to a stronger model (2026-11).
-      const text = collapseWhitespace(claimed.text);
+      const text = normalizeEvidenceText(claimed.text);
       const missing = quotes.filter(
-        (quote) => !text.includes(collapseWhitespace(quote)),
+        (quote) => !text.includes(normalizeEvidenceText(quote)),
       );
       if (
         !refs ||

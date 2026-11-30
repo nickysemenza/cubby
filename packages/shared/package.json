@@ -14,6 +14,7 @@
     "./client-constants": "./src/client-constants.ts",
     "./entity-keys": "./src/generated/shortcode-registry.gen.ts",
     "./enum-palette": "./src/enum-palette.ts",
+    "./evidence-text": "./src/evidence-text.ts",
     "./constants": "./src/constants.ts",
     "./external-fetch": "./src/external-fetch.ts",
     "./golden-vectors/*": "./golden-vectors/*",

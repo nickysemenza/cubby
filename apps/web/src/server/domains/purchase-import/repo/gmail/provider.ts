@@ -44,6 +44,7 @@ export async function gmailProviderForUser(
   db: Database,
   userId: UserId | string,
   expectedMailboxId?: string,
+  options: { readOnly?: boolean } = {},
 ): Promise<GmailProvider> {
   const worker = getGmailOAuthCredentials();
   const clientId = worker?.clientId ?? env.GOOGLE_CLIENT_ID;
@@ -54,6 +55,7 @@ export async function gmailProviderForUser(
     store: createBetterAuthGmailAccountStore(db, expectedMailboxId),
     clientId,
     clientSecret,
+    readOnly: options.readOnly,
     ...localGmailEndpoints(),
   })(userId);
   const identity = { userId, mailboxId: expectedMailboxId };
@@ -80,7 +82,8 @@ export async function gmailProviderForUser(
       if (!(error instanceof GmailApiError) || error.retryAt === undefined)
         throw error;
       const next = new Date(error.retryAt);
-      await recordGmailProviderRetryAt(db, { ...identity, until: next });
+      if (!options.readOnly)
+        await recordGmailProviderRetryAt(db, { ...identity, until: next });
       if (!inWorkContext()) throw error;
       const deferred = new WorkDeferredError(error.message, next, "rate_limit");
       deferred.cause = error;
