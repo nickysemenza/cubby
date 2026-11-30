@@ -281,7 +281,6 @@ export const manifestWire = {
       group: "SectionGroup",
       explanationField: "string~",
       leadsRunConsole: "boolean",
-      overview: "boolean",
       kind: "DetailSection.Kind",
     },
     { conformances: identifiable },

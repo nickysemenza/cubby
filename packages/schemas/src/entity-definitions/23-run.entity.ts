@@ -1738,12 +1738,6 @@ export const { definition, readSchemas } = defineEntityModel({
           fields: ["ledgerPartyId"],
         },
       ],
-      groups: [
-        { id: "timeline", title: "Timeline" },
-        { id: "results", title: "Results" },
-        { id: "evidence", title: "Evidence" },
-        { id: "technical", title: "Technical" },
-      ],
 
       activityRelations: [
         { relation: "purchases", dateField: "date" },
@@ -1880,19 +1874,16 @@ export const { definition, readSchemas } = defineEntityModel({
         {
           kind: "slot",
           id: "changes",
-          tab: "evidence",
           title: "Changes",
         },
         {
           kind: "slot",
           id: "ai-usage",
-          tab: "evidence",
           title: "AI usage",
         },
         {
           kind: "slot",
           id: "import-debug-log",
-          tab: "evidence",
           title: "System and agent log",
         },
         // Raw record facts and runtime identity.
@@ -1900,7 +1891,6 @@ export const { definition, readSchemas } = defineEntityModel({
           kind: "fields",
           id: "overview",
           title: "Record facts",
-          tab: "technical",
           fields: [
             "activityAt",
             "status",
@@ -1929,7 +1919,6 @@ export const { definition, readSchemas } = defineEntityModel({
         {
           kind: "fields",
           id: "runtime",
-          tab: "technical",
           title: "Runtime",
           fields: [
             "coordinatorModel",

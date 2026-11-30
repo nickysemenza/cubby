@@ -53,6 +53,16 @@ export type DetailSummarySlot = z.infer<typeof detailSummarySlotSchema>;
 export const detailSummarySchema = z.array(detailSummarySlotSchema).max(6);
 
 /**
+ * Band anchors every record page draws (`#evidence`, `#relations`,
+ * `#activity`). No declared section may take one of these ids.
+ */
+export const DETAIL_BAND_ANCHORS = [
+  "evidence",
+  "relations",
+  "activity",
+] as const;
+
+/**
  * The detail read's `breadcrumb`: the records above this one, outermost
  * first, projected from the declared `hero.breadcrumb` field.
  */

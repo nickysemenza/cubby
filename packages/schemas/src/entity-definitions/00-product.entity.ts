@@ -1272,22 +1272,6 @@ export const { definition, readSchemas } = defineEntityModel(
           { relation: "meals", dateField: "date" },
           { relation: "images", dateField: "capturedAt" },
         ],
-        overviewSections: [
-          "identity",
-          "names-and-tags",
-          "stock-and-price",
-          "identifiers",
-          "garden-source",
-          "coverage",
-          "ownership",
-          "notes",
-          "labels",
-          "owners",
-          "stocked-at",
-          "movements",
-          "purchases",
-          "expenses",
-        ],
         relationFilterOverrides: {
           // Seller history is distinct from the new branded-product filter.
           vendors: { descriptor: "productId" },

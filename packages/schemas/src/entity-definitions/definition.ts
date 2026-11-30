@@ -191,7 +191,6 @@ export type CompiledEntityPresentation = Omit<
   detail: Omit<EntityPresentation["detail"], "hero" | "sections"> & {
     sections: Array<
       NonNullable<EntityPresentation["detail"]["sections"]>[number] & {
-        overview: boolean;
         plan?: import("./relation-plan").CompiledRelationSectionPlan;
       }
     >;
@@ -349,17 +348,6 @@ export const optionPhase = (option: {
   readonly phase?: EntityPhase;
   readonly closed?: true;
 }): EntityPhase => option.phase ?? (option.closed ? "finished" : "active");
-/**
- * The detail tabs an entity gets without `detail.groups`. Sections without a
- * `tab` map into these from their kind and position.
- */
-export const DEFAULT_DETAIL_GROUPS = [
-  { id: "overview", title: "Overview" },
-  { id: "work", title: "Work" },
-  { id: "evidence", title: "Evidence" },
-  { id: "relations", title: "Relations" },
-  { id: "activity", title: "Activity" },
-] as const;
 /** At most this many `detail.lines` sit under a record's title. */
 const MAX_DETAIL_LINES = 3;
 const pivotShares = ["count", "row", "column", "total"] as const;
@@ -1560,21 +1548,19 @@ const buildMetadataSchemas = () => {
   const sectionId = z
     .string()
     .regex(/^[a-z][a-z0-9-]*$/u, { error: "must be a kebab-case id" });
-  /** `card` sections share one ruled card; a `standalone` section takes its own. */
+  /**
+   * The detail band a section renders in. A `standalone` section renders open,
+   * in declared order, between the lead and Relations; a `card` slot joins
+   * the closed Evidence band. Fields and relation sections are placed by kind.
+   */
   const sectionGroup = z
     .enum(["card", "standalone"])
     .optional()
     .default("card");
-  /**
-   * The `detail.groups` tab (or `DEFAULT_DETAIL_GROUPS` tab when the entity
-   * declares none) this section sits in; omission follows its kind and position.
-   */
-  const sectionTab = sectionId.optional();
   const sectionBase = {
     id: sectionId,
     title: nonEmptyString(),
     group: sectionGroup,
-    tab: sectionTab,
     surfaces: detailSurfacesSchema,
   };
   /**
@@ -1650,7 +1636,6 @@ const buildMetadataSchemas = () => {
       /** Native Run console only: this slot is the Run's next action, so it is
        * listed ahead of the other slots. */
       leadsRunConsole: flag(false),
-      tab: sectionTab,
       group: sectionGroup,
       surfaces: detailSurfacesSchema,
     }),
@@ -1842,9 +1827,6 @@ const buildMetadataSchemas = () => {
           )
           .optional()
           .default([]),
-        /** Null includes every declared section in Overview. A whitelist keeps
-         * supporting detail reachable through its existing section id. */
-        overviewSections: orNull(z.array(sectionId)),
         /**
          * Labelled lines under the record's title, in order. Each `field` is a
          * text, `labelField` or `displayItem` value; references stay links.
@@ -1856,15 +1838,6 @@ const buildMetadataSchemas = () => {
           .default([]),
         /** A stored AI-written summary of the record, drawn under the lines. */
         aiSummary: orNull(fieldKey),
-        /**
-         * The detail tabs, in order; sections join one through `tab`. Null
-         * gives the entity `DEFAULT_DETAIL_GROUPS`.
-         */
-        groups: orNull(
-          z
-            .array(z.strictObject({ id: sectionId, title: nonEmptyString() }))
-            .min(1),
-        ),
         /**
          * The detail side column. `needs` is a `displayItems` field listing
          * what waits on a member; the column also carries the summary facts
@@ -1916,10 +1889,8 @@ const buildMetadataSchemas = () => {
           sections,
           summary,
           activityRelations,
-          overviewSections,
           lines,
           aiSummary,
-          groups,
           side,
           relationFilterOverrides,
           variantOverride,
@@ -1937,10 +1908,8 @@ const buildMetadataSchemas = () => {
           heroMedia,
           sections,
           activityRelations,
-          overviewSections,
           lines,
           aiSummary,
-          groups,
           side,
           relationFilterOverrides,
           omitRelations,

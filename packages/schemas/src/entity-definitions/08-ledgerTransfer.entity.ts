@@ -244,7 +244,7 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         {
           kind: "fields",
-          id: "evidence",
+          id: "transfer-evidence",
           title: "Evidence transactions",
           fields: ["evidenceTransactionIds"],
         },

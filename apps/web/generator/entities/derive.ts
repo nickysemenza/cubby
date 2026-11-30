@@ -1,6 +1,5 @@
 import { z } from "zod";
 import { storedReference } from "@cubby/schemas/entity-definitions/field-policy";
-import { detailSectionInOverview } from "./presentation.ts";
 import {
   type CompiledEntity,
   type DeclarationObject,
@@ -559,7 +558,6 @@ export const deriveRelationSections = (
         id,
         title: relation.label,
         group: "card",
-        overview: detailSectionInOverview(detail.overviewSections, id),
         relation: relation.key,
         filter,
         columns: target.fieldModel.fields

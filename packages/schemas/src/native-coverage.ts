@@ -551,7 +551,10 @@ export const nativeCoverage = {
       "Transaction allocations are reviewed beside their evidence on web.",
     ),
     "ledgerTransfer.sourceClaims": handoff(
-      { section: "evidence", label: "Review transfer source claims on web" },
+      {
+        section: "transfer-evidence",
+        label: "Review transfer source claims on web",
+      },
       "Transfer source evidence and reconciliation are reviewed on web.",
     ),
     "meal.recipes": handoff(
