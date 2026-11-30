@@ -113,7 +113,7 @@ struct MachineryPanel: View {
                     }
                 }
                 if let drift = read.drift {
-                    Text("Drift").font(.headline)
+                    Text("Rule change").font(.headline)
                     Text(
                         "The current rules would change this record. Approving issues \(drift.askCount) \(drift.askCount == 1 ? "ask" : "asks") \(drift.estimatedCostMicros.map { "for about \(Words.costLabel($0))" } ?? "of unknown cost")."
                     )

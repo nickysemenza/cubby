@@ -546,11 +546,14 @@ struct EntityDetailContent: View {
             .inspector(
                 isPresented: Binding(get: { usesInspector }, set: { showsInspector = $0 })
             ) {
-                Form { propertySections(anchored: false) }
-                    .formStyle(.grouped)
-                    .navigationLinkIndicatorVisibility(.hidden)
-                    .inspectorColumnWidth(min: 260, ideal: 320, max: 420)
-                    .accessibilityIdentifier("detail.\(descriptor.key.rawValue).properties")
+                Form {
+                    propertySections(anchored: false)
+                    propertiesFoot
+                }
+                .formStyle(.grouped)
+                .navigationLinkIndicatorVisibility(.hidden)
+                .inspectorColumnWidth(min: 260, ideal: 320, max: 420)
+                .accessibilityIdentifier("detail.\(descriptor.key.rawValue).properties")
             }
             // Measured outside the inspector, so showing the column never changes the answer.
             .onGeometryChange(for: Bool.self) {
@@ -629,7 +632,10 @@ struct EntityDetailContent: View {
             if let lead = bands.lead {
                 leadSection(lead).detailContentsAnchor(lead.id)
             }
-            if !usesInspector { propertySections(anchored: true) }
+            if !usesInspector {
+                propertySections(anchored: true)
+                propertiesFoot
+            }
             ForEach(bands.prose + bands.standalone) { section in
                 declared(section).detailContentsAnchor(section.id)
             }
@@ -729,6 +735,14 @@ struct EntityDetailContent: View {
                     }
                 }
             }
+        }
+    }
+
+    /// Closes Properties: the quality score opening its checks, then the closed System group.
+    private var propertiesFoot: some View {
+        Section {
+            DetailQualityFoot(descriptor: descriptor, row: row, quality: quality)
+            DetailSystemGroup(row: row)
         }
     }
 

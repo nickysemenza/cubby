@@ -83,14 +83,7 @@ struct MachineryListLine: View {
         guard let value = raw["machinery"], value != .null,
             let read = try? value.decoded(MachineryListFields.self)
         else { return nil }
-        var words = [FieldEnvelopePresentation.stageLabel(read.stage.rawValue)]
-        if let actor = read.nextActor {
-            words.append(FieldEnvelopePresentation.actorLabel(actor))
-        }
-        if let gap = read.firstGap {
-            words.append(gap.split(whereSeparator: \.isWhitespace).prefix(6).joined(separator: " "))
-        }
-        return words.joined(separator: " · ")
+        return FieldEnvelopePresentation.listLine(read)
     }
     var body: some View {
         if let line = Self.text(raw) {

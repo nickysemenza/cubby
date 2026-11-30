@@ -803,8 +803,8 @@ struct ExplanationEvidenceValue: View {
 /// A `relation` section: the target's filtered rows as links, capped at the declared `limit`
 /// with "Open all" opening the target's list under the same filter. Creation lives in the detail
 /// menu. As the record's lead it is its own section; `grouped`, it is one group of the Relations
-/// section: a counted heading that opens the whole list over at most three preview rows, and
-/// nothing at all once it loads empty (Relations names it under "Nothing in").
+/// section: a counted heading over at most three preview rows, "Open all" when it holds more,
+/// and nothing at all once it loads empty (Relations names it under "Nothing in").
 struct RelationSectionView: View {
     let model: RelationSectionModel
     let row: EntityRow
@@ -836,11 +836,8 @@ struct RelationSectionView: View {
                 // The heading alone owns the loads: a modifier on the group would repeat them
                 // once per row.
                 loading(
-                    NavigationLink(value: Route.entityList(model.target.key, filters: model.list.filters)) {
-                        RelationGroupHeading(
-                            title: model.title, count: model.list.meta?.totalCount.map(ValueFormat.count))
-                    }
-                    .accessibilityIdentifier("relation.openAll.\(model.id)"))
+                    RelationGroupHeading(
+                        title: model.title, count: model.list.meta?.totalCount.map(ValueFormat.count)))
                 if fields.hasVisibleRows { fields }
                 content
             }
@@ -991,7 +988,7 @@ struct RelationSectionView: View {
             if let error = model.connectionError {
                 InlineLoadFailure(message: error) { await model.loadConnectionEvidence() }
             }
-            if list.hasMore, !grouped {
+            if list.hasMore || (grouped && list.rows.count > Self.previewRows) {
                 NavigationLink(value: Route.entityList(model.target.key, filters: list.filters)) {
                     Text(list.meta?.totalCount.map { "Open all · \(ValueFormat.count($0))" } ?? "Open all")
                         .frame(minHeight: FieldGuideTokens.touchTarget)

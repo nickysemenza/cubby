@@ -24,6 +24,8 @@ final class DetailQualityModel {
     let subject: EntityRef
     private let client: CubbyClient
     private(set) var failing: [Check] = []
+    /// How many checks the record is scored on; nil until its breakdown has been read.
+    private(set) var checkCount: Int?
     private(set) var error: String?
 
     init(subject: EntityRef, client: CubbyClient, failing: [Check] = []) {
@@ -40,11 +42,13 @@ final class DetailQualityModel {
     func load(row: EntityRow) async {
         guard row.raw.recordValue(Self.fieldKey)?["status"]?.stringValue == "needs_data" else {
             failing = []
+            checkCount = nil
             error = nil
             return
         }
         do {
             let explanation = try await client.fieldExplanation(subject: subject, field: Self.fieldKey)
+            checkCount = explanation.qualityBreakdown?.checks.count
             failing = (explanation.qualityBreakdown?.checks ?? []).filter { $0.state == .gap }.map {
                 Check(id: $0.check, label: $0.label, detail: $0.description)
             }
@@ -206,4 +210,91 @@ struct DetailNeedsRow: View {
                 failing: [.init(id: "cover", label: "Cover photo", detail: "Add a photo of the product.")]))
     }
     .environment(app)
+}
+
+/// The foot under Properties: the record's quality score and, once its breakdown is read, how
+/// many checks it is scored on. Opens the check list (Why this value for `dataQuality`).
+struct DetailQualityFoot: View {
+    let descriptor: EntityDescriptor
+    let row: EntityRow
+    var quality: DetailQualityModel?
+    @State private var showingChecks = false
+
+    private var field: FieldDescriptor? { descriptor.field(DetailQualityModel.fieldKey) }
+    private var subject: EntityRef { EntityRef(entity: descriptor.key, id: row.id) }
+
+    /// "Quality 86 · 12 checks", or the status word while the record has no score.
+    static func label(row: EntityRow, checkCount: Int?) -> String? {
+        guard let value = row.raw.recordValue(DetailQualityModel.fieldKey) else { return nil }
+        var words: [String]
+        if let score = value["score"]?.doubleValue {
+            words = ["Quality \(ValueFormat.count(score))"]
+        } else if let status = value["status"]?.stringValue {
+            words = ["Quality", FieldEnvelopePresentation.dataQualityLabel(status)]
+        } else {
+            return nil
+        }
+        if let checkCount {
+            words.append("\(ValueFormat.count(checkCount)) \(checkCount == 1 ? "check" : "checks")")
+        }
+        return words.joined(separator: " · ")
+    }
+
+    var body: some View {
+        if let field, let label = Self.label(row: row, checkCount: quality?.checkCount) {
+            Button {
+                showingChecks = true
+            } label: {
+                HStack {
+                    Text(label).monospacedDigit()
+                    Spacer(minLength: FieldGuideTokens.Space.sm)
+                    Image(systemName: "info.circle").accessibilityHidden(true)
+                }
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .frame(minHeight: FieldGuideTokens.touchTarget)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Shows the quality checks")
+            .accessibilityIdentifier("detail.quality")
+            .popover(isPresented: $showingChecks) {
+                NavigationStack {
+                    WhyThisValueView(field: field, subject: subject) { showingChecks = false }
+                        .navigationDestination(for: Route.self) { RouteDestinationView(route: $0) }
+                }
+            }
+        }
+    }
+}
+
+/// The record's bookkeeping facts, closed until asked for.
+struct DetailSystemGroup: View {
+    let row: EntityRow
+    @State private var expanded = false
+
+    private var created: String? { row.raw["createdAt"]?.stringValue }
+    private var updated: String? { row.raw["updatedAt"]?.stringValue }
+
+    var body: some View {
+        DisclosureGroup("System", isExpanded: $expanded) {
+            LabeledContent("ID") {
+                Text(row.id).monospaced().textSelection(.enabled)
+            }
+            if let created { LabeledContent("Created") { DateDisplay(created) } }
+            if let updated { LabeledContent("Updated") { DateDisplay(updated) } }
+        }
+        .accessibilityIdentifier("detail.system")
+    }
+}
+
+#Preview("Properties foot", traits: .modifier(SignedInPreview())) {
+    Form {
+        Section {
+            DetailQualityFoot(
+                descriptor: EntityCatalog[.product], row: EntityScreenFixture.product.detailRow)
+            DetailSystemGroup(row: EntityScreenFixture.product.detailRow)
+        }
+    }
+    .formStyle(.grouped)
 }

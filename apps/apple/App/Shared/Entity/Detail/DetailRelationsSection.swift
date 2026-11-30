@@ -81,7 +81,7 @@ struct ConnectedRecordRow: View {
     }
 }
 
-/// A Relations group's heading: its title and count, opening the complete list.
+/// A Relations group's heading: its title and count.
 struct RelationGroupHeading: View {
     let title: String
     var count: String? = nil
@@ -92,20 +92,17 @@ struct RelationGroupHeading: View {
             if let count {
                 Text(count).font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
             }
-            Spacer(minLength: FieldGuideTokens.Space.sm)
-            Text("Open all").font(.subheadline).foregroundStyle(.tint)
         }
         .frame(minHeight: FieldGuideTokens.touchTarget)
-        .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-        .accessibilityLabel([title, count, "Open all"].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityAddTraits(.isHeader)
     }
 }
 
 /// The record's one Relations section: every non-lead declared relation, then the connected
 /// records no declared relation already lists, then Similar where the entity has relatedness.
-/// Each is a counted group of at most three preview rows under a heading that opens the whole
-/// list; groups holding nothing end the section as one "Nothing in" line.
+/// Each is a counted group of at most three preview rows, closed by "Open all" when it holds
+/// more; groups holding nothing end the section as one "Nothing in" line.
 struct DetailRelationsSection: View {
     let descriptor: EntityDescriptor
     let row: EntityRow
@@ -166,12 +163,16 @@ struct ConnectedRecordGroups: View {
 
     var body: some View {
         ForEach(views.filter { $0.totalCount > 0 }, id: \.viewKey) { view in
-            NavigationLink(value: Route.connectedRecords(source, viewKey: view.viewKey)) {
-                RelationGroupHeading(title: view.title, count: ValueFormat.count(view.totalCount))
-            }
-            .accessibilityIdentifier("detail.relations.connected.\(view.viewKey)")
+            RelationGroupHeading(title: view.title, count: ValueFormat.count(view.totalCount))
             ForEach(view.items.prefix(RelationSectionView.previewRows), id: \.target.entityId) { item in
                 ConnectedRecordRow(item: item)
+            }
+            if view.totalCount > min(view.items.count, RelationSectionView.previewRows) {
+                NavigationLink(value: Route.connectedRecords(source, viewKey: view.viewKey)) {
+                    Text("Open all · \(ValueFormat.count(view.totalCount))")
+                        .frame(minHeight: FieldGuideTokens.touchTarget)
+                }
+                .accessibilityIdentifier("detail.relations.connected.\(view.viewKey)")
             }
         }
     }
