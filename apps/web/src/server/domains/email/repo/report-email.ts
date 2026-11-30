@@ -68,6 +68,7 @@ import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolv
  * its zero. Thread context never associates a Purchase; Purchase links have their own ledger.
  */
 function emailAssociationBlocks(
+  email: EmailRow,
   associations: Awaited<ReturnType<typeof readEmailAssociations>>,
 ): ReportBlock[] {
   const emails = (rows: typeof associations.samePurchaseEmails) =>
@@ -79,11 +80,17 @@ function emailAssociationBlocks(
       trailing: null,
       at: row.receivedAt?.toISOString(),
     }));
+  const reviews = associations.financialAssociations.filter(
+    (row) => "reviewedAt" in row,
+  );
+  const matches = associations.financialAssociations.filter(
+    (row) => "match" in row,
+  );
   const sets: [label: string, title: string, rows: ReportRecordRow[]][] = [
     [
       "Reviewed refunds",
       "Reviewed refunds",
-      associations.financialAssociations.map((row): ReportRecordRow => ({
+      reviews.map((row): ReportRecordRow => ({
         entity: row.transactionDeleted ? null : "financialTransaction",
         id: row.transactionDeleted ? null : row.transactionId,
         title: row.transactionId,
@@ -122,7 +129,7 @@ function emailAssociationBlocks(
     [
       "Reviewed financial accounts",
       "Reviewed financial accounts",
-      associations.financialAssociations.map((row): ReportRecordRow => ({
+      reviews.map((row): ReportRecordRow => ({
         entity: row.reviewedAccountDeleted ? null : "financialAccount",
         id: row.reviewedAccountDeleted ? null : row.reviewedAccountId,
         title: row.reviewedAccountId,
@@ -179,6 +186,85 @@ function emailAssociationBlocks(
       })),
     ],
   ];
+  if (matches.length)
+    sets.unshift([
+      "Payment notices",
+      "Matched payment notices",
+      matches.map((row) => ({
+        entity: row.transactionDeleted ? null : "financialTransaction",
+        id: row.transactionDeleted ? null : row.transactionId,
+        title: row.transactionId,
+        at: row.matchedAt,
+        trailing: row.matchedAccountId,
+        badges: [{ label: "Matched by Cubby", tone: "muted" }],
+        lines: [
+          { text: row.sourceAccountLabel },
+          { text: formatSmallCurrency(row.match.amountMinor / 100) },
+        ],
+        detail: { label: "Evidence checksum", text: row.evidenceChecksum },
+        commands:
+          row.evidenceChecksum === email.checksum
+            ? [
+                {
+                  id: `correct-payment:${row.transactionId}`,
+                  label: "Correct payment link",
+                  prominent: false,
+                  confirm: null,
+                  inputs: [
+                    {
+                      kind: "record",
+                      key: "transaction",
+                      label: "Posted transaction",
+                      entity: "financialTransaction",
+                    },
+                    {
+                      kind: "record",
+                      key: "account",
+                      label: "Reviewed account",
+                      entity: "financialAccount",
+                    },
+                    {
+                      kind: "text",
+                      key: "label",
+                      label: "Account label in the Email",
+                      initial: row.sourceAccountLabel,
+                    },
+                    {
+                      kind: "text",
+                      key: "reason",
+                      label: "Reason",
+                      initial: null,
+                    },
+                  ],
+                  request: operationCommandRequest(
+                    purchaseImportContract,
+                    "mailResolve",
+                    {
+                      mailboxId: email.mailboxId,
+                      messageId: email.messageId,
+                      checksum: email.checksum,
+                      disposition: {
+                        kind: "financial",
+                        transactionId: row.transactionId,
+                        reason: "",
+                        review: {
+                          reviewedAccountId: row.matchedAccountId,
+                          sourceAccountLabel: row.sourceAccountLabel,
+                        },
+                      },
+                    },
+                    {
+                      transaction: "disposition.transactionId",
+                      account: "disposition.review.reviewedAccountId",
+                      label: "disposition.review.sourceAccountLabel",
+                      reason: "disposition.reason",
+                    },
+                  ),
+                },
+              ]
+            : [],
+      })),
+    ]);
   return [
     {
       kind: "stats",
@@ -1110,7 +1196,7 @@ export async function emailReviewReport(
       true,
       associations.purchases.filter((row) => row.purchaseDeleted),
     ),
-    ...emailAssociationBlocks(associations),
+    ...emailAssociationBlocks(email, associations),
     {
       kind: "table",
       title: "Classification history",

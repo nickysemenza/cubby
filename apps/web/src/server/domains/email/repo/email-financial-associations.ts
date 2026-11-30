@@ -1,5 +1,8 @@
 import { parseShortcodeFor, type EmailId } from "@cubby/schemas/identifiers";
-import type { mailFinancialAssociation } from "@cubby/schemas/mailbox-research";
+import {
+  paymentNoticeMatch,
+  type mailFinancialAssociation,
+} from "@cubby/schemas/mailbox-research";
 import { desc, eq } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { z } from "zod";
@@ -40,7 +43,7 @@ export async function readEmailFinancialAssociations(
     )
     .innerJoin(
       financialAccount,
-      eq(financialAccount.id, emailFinancialAssociationsRead.reviewedAccountId),
+      eq(financialAccount.id, emailFinancialAssociationsRead.accountId),
     )
     .innerJoin(
       currentAccount,
@@ -52,26 +55,48 @@ export async function readEmailFinancialAssociations(
       emailFinancialAssociationsRead.id,
     );
   return rows.map(
-    ({ evidence, transaction, reviewedAccount, currentAccount: current }) => ({
-      transactionId: parseShortcodeFor(
-        "financialTransaction",
-        transaction.shortcode,
-      ),
-      reviewedAccountId: parseShortcodeFor(
+    ({
+      evidence,
+      transaction,
+      reviewedAccount: account,
+      currentAccount: current,
+    }) => {
+      const shared = {
+        transactionId: parseShortcodeFor(
+          "financialTransaction",
+          transaction.shortcode,
+        ),
+        currentAccountId:
+          transaction.deletedAt || current.deletedAt
+            ? null
+            : parseShortcodeFor("financialAccount", current.shortcode),
+        sourceAccountLabel: evidence.sourceAccountLabel,
+        evidenceChecksum: evidence.evidenceChecksum,
+        transactionDeleted: transaction.deletedAt !== null,
+        accountChanged: transaction.accountId !== account.id,
+      };
+      const accountId = parseShortcodeFor(
         "financialAccount",
-        reviewedAccount.shortcode,
-      ),
-      currentAccountId:
-        transaction.deletedAt || current.deletedAt
-          ? null
-          : parseShortcodeFor("financialAccount", current.shortcode),
-      sourceAccountLabel: evidence.sourceAccountLabel,
-      reviewReason: evidence.reviewReason,
-      evidenceChecksum: evidence.evidenceChecksum,
-      reviewedAt: evidence.createdAt.toISOString(),
-      transactionDeleted: transaction.deletedAt !== null,
-      reviewedAccountDeleted: reviewedAccount.deletedAt !== null,
-      accountChanged: transaction.accountId !== evidence.reviewedAccountId,
-    }),
+        account.shortcode,
+      );
+      const at = evidence.createdAt.toISOString();
+      return evidence.match
+        ? {
+            ...shared,
+            proposedBy: "agent",
+            authority: "automatic",
+            matchedAccountId: accountId,
+            matchedAccountDeleted: account.deletedAt !== null,
+            matchedAt: at,
+            match: paymentNoticeMatch.parse(evidence.match),
+          }
+        : {
+            ...shared,
+            reviewedAccountId: accountId,
+            reviewReason: evidence.reviewReason,
+            reviewedAt: at,
+            reviewedAccountDeleted: account.deletedAt !== null,
+          };
+    },
   );
 }

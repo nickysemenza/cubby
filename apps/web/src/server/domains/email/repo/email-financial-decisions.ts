@@ -1,4 +1,6 @@
 import type { ActorContext } from "@cubby/schemas/context";
+import type { paymentNoticeMatch } from "@cubby/schemas/mailbox-research";
+import type { z } from "zod";
 
 import type { Database } from "~/server/db/database";
 import type { emailFinancialAssociation } from "~/server/db/retained-tables";
@@ -9,13 +11,20 @@ export async function decideEmailFinancialAssociation(
   actor: ActorContext,
   input: Pick<
     typeof emailFinancialAssociation.$inferInsert,
-    | "emailId"
-    | "evidenceChecksum"
-    | "transactionId"
-    | "reviewedAccountId"
-    | "sourceAccountLabel"
-    | "reviewReason"
-  >,
+    "emailId" | "evidenceChecksum" | "transactionId" | "sourceAccountLabel"
+  > &
+    (
+      | Pick<
+          typeof emailFinancialAssociation.$inferInsert,
+          "reviewedAccountId" | "reviewReason"
+        >
+      | {
+          matchedAccountId: typeof emailFinancialAssociation.$inferSelect.reviewedAccountId;
+          proposedBy: "agent";
+          authority: "automatic";
+          match: z.infer<typeof paymentNoticeMatch>;
+        }
+    ),
 ) {
   await decide(db, actor, [
     {

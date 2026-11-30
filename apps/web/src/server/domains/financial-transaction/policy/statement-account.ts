@@ -32,6 +32,7 @@ export type StatementAccountCandidate = {
   identity: FinancialAccountIdentity;
   cardNumbers: readonly FinancialAccountCardNumber[];
   sourceAliases: readonly FinancialAccountSourceAlias[];
+  providerVendorId?: string | null;
   /** The issuing institution's names (its provider Vendor and aliases). */
   institutions?: readonly string[];
 };
@@ -43,7 +44,11 @@ const cardInForce = (card: FinancialAccountCardNumber, date: string | null) =>
   (card.validTo === null || date <= card.validTo);
 
 export type StatementAccountMatch<A> =
-  | { kind: "matched"; account: A }
+  | {
+      kind: "matched";
+      account: A;
+      rule: "account_alias" | "card_last_four" | "learned";
+    }
   /** Two or more accounts fit the strongest rule that matched: a member decides. */
   | { kind: "ambiguous"; candidates: A[] }
   /** `learnable`: accepted transactions on the same descriptor may still decide it. */
@@ -69,6 +74,8 @@ export type StatementAccountMatch<A> =
 export function matchStatementAccount<A extends StatementAccountCandidate>(
   row: {
     source: string;
+    /** An issuer proven independently by the original notice sender. */
+    issuerVendorId?: string;
     descriptor: string;
     providerAccountId: string | null;
     /** The row's statement date: a card number counts only while in force. */
@@ -80,7 +87,7 @@ export function matchStatementAccount<A extends StatementAccountCandidate>(
 ): StatementAccountMatch<A> {
   const decide = (candidates: A[]): StatementAccountMatch<A> | null =>
     candidates.length === 1
-      ? { kind: "matched", account: candidates[0]! }
+      ? { kind: "matched", account: candidates[0]!, rule: "account_alias" }
       : candidates.length
         ? { kind: "ambiguous", candidates }
         : null;
@@ -150,18 +157,20 @@ export function matchStatementAccount<A extends StatementAccountCandidate>(
     account.identity.kind === "credit_card" &&
     network !== null &&
     account.identity.network === network &&
-    (account.institutions ?? []).some((name) => {
-      const institution = canonicalDescriptor(name);
-      return institution.length > 0 && descriptor.includes(institution);
-    });
+    (row.issuerVendorId !== undefined
+      ? row.issuerVendorId === account.providerVendorId
+      : (account.institutions ?? []).some((name) => {
+          const institution = canonicalDescriptor(name);
+          return institution.length > 0 && descriptor.includes(institution);
+        }));
   const [holder] = holders;
   if (holder && holders.length === 1 && evidenced(holder))
-    return { kind: "matched", account: holder };
+    return { kind: "matched", account: holder, rule: "card_last_four" };
   if (holders.length) return { kind: "ambiguous", candidates: holders };
   const taught = [...new Set(learned)];
   const live = accounts.filter((account) => taught.includes(account.id));
   if (taught.length === 1 && live.length === 1)
-    return { kind: "matched", account: live[0]! };
+    return { kind: "matched", account: live[0]!, rule: "learned" };
   if (taught.length > 1) return { kind: "ambiguous", candidates: live };
   return { kind: "none", learnable: true };
 }

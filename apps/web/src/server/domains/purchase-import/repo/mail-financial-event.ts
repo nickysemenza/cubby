@@ -8,6 +8,7 @@ import type { ActorContext } from "@cubby/schemas/context";
 import type { FinancialMailEvent } from "@cubby/schemas/financial-mail-event";
 import type { EmailId } from "@cubby/schemas/identifiers";
 import { and, eq, inArray } from "drizzle-orm";
+import { escapeRegExp } from "es-toolkit";
 
 import { type Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -25,10 +26,12 @@ import {
   retainedMailProjection,
   type RetainedMail,
 } from "~/server/domains/mail/repo/retained-mail";
+import { createAppError } from "~/server/errors/app-error";
 import { wasm } from "~/server/wasm";
 
 export type PreparedMailFinancialEvent = Readonly<{
   event: FinancialMailEvent;
+  paymentNotice: boolean;
   emailId: EmailId;
   checksum: string;
   /** Every model-copied value the event rests on, verbatim. */
@@ -55,17 +58,32 @@ export function mintPreparedMailFinancialEvent(
 
 const collapse = (text: string) => text.replace(/\s+/gu, " ").trim();
 
-/** Readable text of the retained original, the only corpus literals may come from. */
-export function mailEvidenceText(content: RetainedMail["content"]) {
+/** Verify the same copied source spans before and inside the writer. */
+export function missingMailFinancialLiteral(
+  mail: Pick<RetainedMail, "subject" | "content">,
+  literals: readonly string[],
+  paymentNotice: boolean,
+) {
+  const { content } = mail;
   const html = content.bodyHtml
     ? wasm.compact_email_html(content.bodyHtml)
     : null;
-  return collapse([content.bodyText, html?.text].filter(Boolean).join("\n"));
-}
-
-export function mailEvidenceContains(corpus: string, literal: string) {
-  const needle = collapse(literal);
-  return needle.length > 0 && corpus.includes(needle);
+  const corpus = collapse(
+    [paymentNotice ? mail.subject : null, content.bodyText, html?.text]
+      .filter(Boolean)
+      .join("\n"),
+  );
+  return literals.find((literal) => {
+    const needle = collapse(literal);
+    if (!needle || !corpus.includes(needle)) return true;
+    if (!paymentNotice) return false;
+    // A partial amount or account number is not a copied payment fact.
+    const prefix = /^\d/u.test(needle) ? "(?<!\\d[.,]?)" : "";
+    const suffix = /\d$/u.test(needle) ? "(?![.,]?\\d)" : "";
+    return !new RegExp(prefix + escapeRegExp(needle) + suffix, "u").test(
+      corpus,
+    );
+  });
 }
 
 /** The actor's own related, retained original for one Email, optionally locked. */
@@ -130,16 +148,19 @@ export async function assertMailFinancialEvidenceCurrent(
     "share",
   );
   if (!current || current.mail.rawChecksum !== preparation.checksum)
-    throw new Error(
+    throw createAppError(
+      "MAIL_EVIDENCE_STALE",
       "The Email changed or is no longer retained; prepare its financial evidence again.",
     );
-  const corpus = mailEvidenceText(current.mail.content);
   if (
-    !preparation.literals.every((literal) =>
-      mailEvidenceContains(corpus, literal),
-    )
+    missingMailFinancialLiteral(
+      current.mail,
+      preparation.literals,
+      preparation.paymentNotice,
+    ) !== undefined
   )
-    throw new Error(
+    throw createAppError(
+      "MAIL_EVIDENCE_STALE",
       "The Email no longer shows the financial evidence its preparation read.",
     );
   return preparation.event;
