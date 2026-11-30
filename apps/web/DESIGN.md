@@ -1,13 +1,13 @@
 ---
 name: Cubby Dense Utility
-description: Dense, flat desktop workspaces that follow the system light or dark appearance, on a white or near-black surface with cool grey panels, one blue for links and primary controls, colour only for meaning, and record context beside every list.
+description: Dense, flat desktop workspaces in light or dark appearance, on a white or near-black surface with cool grey panels, one blue for links and primary controls, colour only for meaning, and record context beside every list.
 ---
 
 # Design System: Cubby
 
 ## Overview
 
-Cubby is a very dense desktop utility, because vertical space is the scarce resource on a desktop record tool and width is not. A flat white working surface (#FFFFFF), a cool grey sidebar (#F7F8FA), 1px dividers, aligned facts and state marks make household records easy to scan and edit. Colour carries meaning only: state, progress, links and the primary action, money direction, and the area marker in the sidebar and breadcrumb. Mobile web remains usable; native Swift apps own fieldwork. Web follows the system light or dark appearance (`prefers-color-scheme`) with no in-app toggle; the dark palette is defined in the design tokens and `src/styles.css`, and components take dark colour only from those tokens.
+Cubby is a very dense desktop utility, because vertical space is the scarce resource on a desktop record tool and width is not. A flat white working surface (#FFFFFF), a cool grey sidebar (#F7F8FA), 1px dividers, aligned facts and state marks make household records easy to scan and edit. Colour carries meaning only: state, progress, links and the primary action, money direction, and the area marker in the sidebar and breadcrumb. Mobile web remains usable; native Swift apps own fieldwork. Web follows the system light or dark appearance unless this browser's Settings → Appearance picks Light or Dark; hosted native workspaces always follow the system. The resolved scheme is `data-theme` on `<html>`, set before first paint; the dark palette is defined in the design tokens and `src/styles.css`, and components take dark colour only from those tokens.
 
 **Key Characteristics:**
 
@@ -16,7 +16,7 @@ Cubby is a very dense desktop utility, because vertical space is the scarce reso
 - Lists open records in a side inspector; the full record page lays white cards on a cool grey canvas and leads with key figures, what needs attention, and a merged activity timeline.
 - Restrained color, the system sans with system mono figures, and flat 1px separators; record pages, the inspector, Settings, Today and the Work queue group their content in flat bordered cards on the page canvas.
 
-The canonical token source, `packages/design-tokens/tokens.json`, owns the palette, spacing, fonts, and separate web geometry. Generation writes `packages/design-tokens/brand.css`; `src/styles.css` binds the web theme and carries the web workspace palette (Cool neutral: #FFFFFF surface, #F5F6F8 page canvas, #F7F8FA sidebar, #F4F5F7 inset, #1F2328 ink, #656D76 secondary ink, #E5E7EB hairline, #EEF0F3 current row, #2563EB link and primary) and its dark counterpart (#0D1117 surface, #010409 page canvas, #10151C sidebar, #181E26 inset, #E6EDF3 ink, #9198A1 secondary ink, #2A3038 hairline, #1C232C current row, #58A6FF link and primary), which override the shared colors on web only. Generation also writes each role's `dark` value into a `prefers-color-scheme: dark` block of `brand.css`. Change those sources rather than generated outputs. Native geometry and appearance remain independent.
+The canonical token source, `packages/design-tokens/tokens.json`, owns the palette, spacing, fonts, and separate web geometry. Generation writes `packages/design-tokens/brand.css`; `src/styles.css` binds the web theme and carries the web workspace palette (Cool neutral: #FFFFFF surface, #F5F6F8 page canvas, #F7F8FA sidebar, #F4F5F7 inset, #1F2328 ink, #656D76 secondary ink, #E5E7EB hairline, #EEF0F3 current row, #2563EB link and primary) and its dark counterpart (#0D1117 surface, #010409 page canvas, #10151C sidebar, #181E26 inset, #E6EDF3 ink, #9198A1 secondary ink, #2A3038 hairline, #1C232C current row, #58A6FF link and primary), which override the shared colors on web only. Generation also writes each role's `dark` value into a `:root[data-theme="dark"]` block of `brand.css`. Change those sources rather than generated outputs. Native geometry and appearance remain independent.
 
 ## Colors
 

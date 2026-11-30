@@ -21,6 +21,7 @@ import { createPortal } from "react-dom";
 
 import { EntityIcon, entityLabel } from "~/entity/entities";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
+import { useColorScheme } from "~/ui/hooks/use-appearance";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
@@ -212,6 +213,7 @@ export function GraphMapCanvas({
   onMoreBranch?: (branch: EntityGraphBranch) => void;
   onCollapseAll?: () => void;
 }) {
+  const colorScheme = useColorScheme();
   const [positions, setPositions] = useState(
     camera.positions ?? EMPTY_POSITIONS,
   );
@@ -556,7 +558,7 @@ export function GraphMapCanvas({
         aria-label="Relationship graph"
       >
         <ReactFlow<RecordNode>
-          colorMode="system"
+          colorMode={colorScheme}
           nodes={recordNodes}
           edges={flowEdges}
           nodeTypes={NODE_TYPES}
