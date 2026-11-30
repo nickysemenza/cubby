@@ -185,6 +185,20 @@ It composes spending prerequisites, candidates, blockers, recorded splits, Vendo
 selection, category selection and `statementBookingRows`; exact minor-unit
 conservation is checked before apply.
 
+A statement row's account is the member's account decision, else the
+occurrence's account, else the first `statement-account` rule that finds any
+live candidate, deciding only a unique one: a source alias carrying the
+provider account id; a source alias equal to the NFKC, whitespace-collapsed,
+case-folded descriptor, also when no alias carries the provider id unless an
+alias with another provider id claims that descriptor; the descriptor's last
+standalone four digits on any card the account has carried or ending any of
+its aliases, excluding cards of another named network; the accounts of the
+same source and exact descriptor's accepted transactions. Two or more
+candidates, including accounts of different members, stay the member's
+"the financial account" decision with the candidates offered first. The
+statement preview applies the same rules except the accepted-transaction one,
+which only an unresolved `bankEvent` row reads.
+
 Both reconcilers load every key of a batch together. The kernel reserves linked
 identities, compares input revisions and applies records, dependencies and audit
 rows as a bounded atomic batch. Natural keys preserve ids across replay. Baseline

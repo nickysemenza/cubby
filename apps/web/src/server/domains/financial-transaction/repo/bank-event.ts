@@ -23,6 +23,7 @@ import {
   POSTING_WINDOW_DAYS,
   withinPostingDateWindow,
 } from "~/server/domains/financial-transaction/policy/settlement-window";
+import { matchStatementAccount } from "~/server/domains/financial-transaction/policy/statement-account";
 import { mergeBankEvents } from "~/server/domains/financial-transaction/repo/bank-merge";
 import { isTransferPairKind } from "~/server/domains/ledger-transfer/policy/transfer-kind";
 import { paymentAmountKey } from "~/server/domains/purchase-import/policy/payment-keys";
@@ -43,6 +44,7 @@ import {
 import {
   defineReconciler,
   defineReadIndex,
+  indexKey,
   policyRemoval,
   recordSubject,
   source,
@@ -53,7 +55,10 @@ import { recordIdentity } from "~/server/kernel/keys";
 
 import { manualTransactionEvidence } from "./manual-evidence";
 import {
+  acceptedDescriptorObservations,
   amountDayValue,
+  descriptorAcceptedTransactions,
+  descriptorValue,
   transactionCandidates,
   acceptedOccurrences,
   merchantNameCandidatesSql,
@@ -128,6 +133,8 @@ type BankInput = {
   accounts: Account[];
   candidates: (typeof financialTransaction.$inferSelect)[];
   history: { id: string; kind: string | null }[];
+  /** Accounts of the descriptor's accepted transactions, read only while no other rule matches. */
+  learned: string[];
   /** Another bank event attaches, or another live occurrence accepts, this scope's transaction. */
   shared: boolean;
 };
@@ -177,6 +184,7 @@ export function createBankEvent({
     manual,
     resolved,
     kindAssigned,
+    fill,
     c,
   }: {
     input: BankInput;
@@ -184,6 +192,8 @@ export function createBankEvent({
     manual: FinancialTransactionCreateInput | null;
     resolved: Account;
     kindAssigned: boolean;
+    /** No transaction of this scope exists yet, so answers only fill new values. */
+    fill: boolean;
     c: Pure;
   }) {
     const movement = observation
@@ -235,10 +245,12 @@ export function createBankEvent({
           STATEMENT_TRANSACTION_KIND_FEATURE,
           JSON.stringify(question),
         ),
+        { fill },
       );
       const counterpartyAnswer = c.answer(
         counterpartyAsk,
         choiceRequest(STATEMENT_COUNTERPARTY_FEATURE, JSON.stringify(question)),
+        { fill },
       );
       const label =
         answer.status === "answered"
@@ -375,7 +387,7 @@ export function createBankEvent({
   const bankEvent = defineReconciler<BankInput>({
     scope: "bankEvent",
     lane: "money",
-    version: 1,
+    version: 2,
     reads: [
       source.evidence(occurrenceEvidence),
       source.evidence(statementEvidence),
@@ -411,9 +423,15 @@ export function createBankEvent({
         "identity",
         "providerVendorId",
         "sourceAliases",
+        "cardNumbers",
         "ledgerPartyId",
         "deletedAt",
       ]),
+      source.table(
+        sourceTransactionRecord,
+        [],
+        [acceptedDescriptorObservations],
+      ),
       source.table(ledgerParty, ["kind", "deletedAt"]),
       source.table(vendor, ["name", "aliases", "deletedAt"]),
       source.table(recordKey, ["scopeKind", "scopeKey", "entity", "entityId"]),
@@ -551,6 +569,46 @@ export function createBankEvent({
               acceptedOccurrences,
               candidates.map((row) => row.id),
             );
+            // Only a row no other rule resolves reads its descriptor's
+            // acceptances, so resolved rows never depend on them.
+            const learnable =
+              current &&
+              occurrence?.reviewState === "ready" &&
+              occurrence.disposition !== "ignored" &&
+              !occurrence.deletedAt &&
+              !occurrence.withdrawnAt &&
+              !occurrence.supersededByOccurrenceId &&
+              !occurrence.accountId &&
+              !occurrence.acceptedTransactionId &&
+              (() => {
+                const match = matchStatementAccount(
+                  {
+                    source: current.source,
+                    descriptor: current.accountDescriptor,
+                    providerAccountId: current.providerAccountId,
+                  },
+                  accounts,
+                );
+                return match.kind === "none" && match.learnable;
+              })();
+            const learned = learnable
+              ? await scoped.select(
+                  financialTransaction,
+                  [
+                    indexKey(
+                      acceptedDescriptorObservations.name,
+                      descriptorValue(
+                        current.source,
+                        current.accountDescriptor,
+                      ),
+                    ),
+                  ],
+                  descriptorAcceptedTransactions(
+                    current.source,
+                    current.accountDescriptor,
+                  ),
+                )
+              : [];
             const own = owned.find((row) => row.scopeKey === key)?.entityId;
             return [
               key,
@@ -561,6 +619,7 @@ export function createBankEvent({
                 manual: manuals.get(`manual:${manualId}`)?.[0] ?? null,
                 accounts,
                 history,
+                learned: [...new Set(learned.map((row) => row.accountId))],
                 shared:
                   !!own &&
                   (sharing.some(
@@ -704,24 +763,32 @@ export function createBankEvent({
             candidate.id ===
             (manual ? c.reference("financialAccount", manual.accountId) : null),
         );
-      const matching = account
-        ? [account]
-        : input.accounts.filter((candidate) =>
-            candidate.sourceAliases.some(
-              (alias) =>
-                alias.source === owner?.source &&
-                (observation?.providerAccountId
-                  ? alias.externalAccountId === observation.providerAccountId
-                  : alias.alias.trim().toLowerCase() ===
-                    observation?.accountDescriptor.trim().toLowerCase()),
-            ),
-          );
-      const resolved = matching.length === 1 ? matching[0] : null;
+      const match =
+        account || !observation
+          ? null
+          : matchStatementAccount(
+              {
+                source: observation.source,
+                descriptor: observation.accountDescriptor,
+                providerAccountId: observation.providerAccountId,
+              },
+              input.accounts,
+              input.learned,
+            );
+      const resolved =
+        account ?? (match?.kind === "matched" ? match.account : null);
       if (!resolved || (!observation && !manual)) {
+        // An ambiguous match offers its candidates first.
+        const candidates = match?.kind === "ambiguous" ? match.candidates : [];
         c.gap.decision(
           resolved ? "the current source observation" : "the financial account",
           {
-            actions: input.accounts.map((account) => ({
+            actions: [
+              ...candidates,
+              ...input.accounts.filter(
+                (account) => !candidates.includes(account),
+              ),
+            ].map((account) => ({
               channel: "assignment",
               kind: "set",
               subject,
@@ -739,6 +806,7 @@ export function createBankEvent({
         manual,
         resolved,
         kindAssigned: assigned("kind") !== null,
+        fill: !existing,
         c,
       });
       if (!values) return retained(c);

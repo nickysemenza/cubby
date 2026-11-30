@@ -14,6 +14,12 @@ import { uniqBy } from "es-toolkit";
 
 import { withinPostingDateWindow } from "~/server/domains/financial-transaction/policy/settlement-window";
 import {
+  canonicalDescriptor,
+  descriptorLast4,
+  matchStatementAccount,
+  networkFromDescriptor,
+} from "~/server/domains/financial-transaction/policy/statement-account";
+import {
   normalizeMerchant,
   type merchantVendorInferences,
 } from "~/server/domains/vendor/repo/merchant-vendor-inference";
@@ -24,14 +30,6 @@ import type {
   FinancialStatementPreviewPreparation,
 } from "./financial-statement-preview";
 
-/**
- * Deliberately *not* the identity module's canonicalizer, despite being the
- * same two lines: this one only sniffs a descriptor for a network name or last
- * four, so it must stay free to change. Sharing it would let a
- * descriptor-matching tweak silently re-hash every stored source ref.
- */
-const canonical = (value: string) =>
-  value.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
 const pairKey = (source: string, identity: string) =>
   JSON.stringify([source, identity]);
 
@@ -71,39 +69,24 @@ function nearbyStatementCandidate(
   if (policy.suggestionPolicy && transaction.status === "void") return false;
   // Providers such as Monarch MCP supply no statement text or merchant;
   // two empty values are absent evidence, not a match (#3396).
-  const description = canonical(row.description ?? "");
+  const description = canonicalDescriptor(row.description ?? "");
   const merchant = row.merchant ? normalizeMerchant(row.merchant) : "";
   return (
     // A settled tip or other amount correction without a provider ID
     // is a review candidate only with matching source description.
     (policy.sameAmountMatches && sameAmount) ||
     (description !== "" &&
-      canonical(transaction.rawDescription ?? "") === description) ||
+      canonicalDescriptor(transaction.rawDescription ?? "") === description) ||
     (merchant !== "" &&
       transaction.merchant !== null &&
       normalizeMerchant(transaction.merchant) === merchant)
   );
 }
 
-const networkFromDescriptor = (descriptor: string) => {
-  const normalized = canonical(descriptor);
-  if (normalized.includes("visa")) return "visa" as const;
-  if (normalized.includes("mastercard")) return "mastercard" as const;
-  if (normalized.includes("amex") || normalized.includes("american express"))
-    return "amex" as const;
-  if (normalized.includes("discover")) return "discover" as const;
-  return null;
-};
-
-const last4FromDescriptor = (descriptor: string) => {
-  const match = descriptor.match(/(\d{4})(?!.*\d)/);
-  return match?.[1] ?? null;
-};
-
 const newAccountFor = (
   row: FinancialTransactionImportPreviewInput["rows"][number],
 ) => {
-  const last4 = last4FromDescriptor(row.account);
+  const last4 = descriptorLast4(row.account);
   const network = networkFromDescriptor(row.account);
   const identity: FinancialAccountIdentity =
     last4 || network
@@ -163,58 +146,35 @@ export function financialRowAccounts(
       const stored = parsedAccounts.find((account) => account.id === hinted);
       if (stored) return stored;
     }
-    if (row.providerAccountId) {
-      const scoped = parsedAccounts.filter((account) =>
+    // Without an alias carrying the provider account id, a provider record of
+    // this transaction under another provider account names a different
+    // account, whatever the descriptor says.
+    if (
+      row.providerAccountId &&
+      !parsedAccounts.some((account) =>
         account.sourceAliases.some(
           (alias) =>
             alias.source === row.source &&
             alias.externalAccountId === row.providerAccountId,
         ),
-      );
-      if (scoped.length) return scoped.length === 1 ? scoped[0] : undefined;
-      // Descriptor fallback cannot overrule a known provider account scope.
-      const conflictingAlias = parsedAccounts.some((account) =>
-        account.sourceAliases.some(
-          (alias) =>
-            alias.source === row.source &&
-            canonical(alias.alias) === canonical(row.account) &&
-            alias.externalAccountId !== null &&
-            alias.externalAccountId !== row.providerAccountId,
-        ),
-      );
-      const conflictingRecord = providerObservations(row).some(
+      ) &&
+      providerObservations(row).some(
         (observation) =>
           observation.providerAccountId !== null &&
           observation.providerAccountId !== row.providerAccountId,
-      );
-      if (conflictingAlias || conflictingRecord) return undefined;
-    }
-    const descriptor = canonical(row.account);
-    const aliasMatches = parsedAccounts.filter((account) =>
-      account.sourceAliases.some(
-        (alias) =>
-          alias.source === row.source && canonical(alias.alias) === descriptor,
-      ),
+      )
+    )
+      return undefined;
+    const match = matchStatementAccount(
+      {
+        source: row.source,
+        descriptor: row.account,
+        providerAccountId: row.providerAccountId ?? null,
+      },
+      parsedAccounts,
     );
-    const last4 = last4FromDescriptor(row.account);
-    const network = networkFromDescriptor(row.account);
-    const identityMatches =
-      aliasMatches.length === 0 && last4
-        ? parsedAccounts.filter((account) => {
-            // Any card the account has carried, not just the current one: a
-            // provider that froze an older label still names this account.
-            const identity = account.identity;
-            return (
-              identity.kind === "credit_card" &&
-              account.cardNumbers.some((card) => card.last4 === last4) &&
-              (network === null || identity.network === network)
-            );
-          })
-        : [];
-    const accountMatches =
-      aliasMatches.length > 0 ? aliasMatches : identityMatches;
-    if (accountMatches.length > 0)
-      return accountMatches.length === 1 ? accountMatches[0] : null;
+    if (match.kind === "matched") return match.account;
+    if (match.kind === "ambiguous" || !match.learnable) return null;
     const settledAccount = options.settlementAccountHints?.get(row.key);
     return settledAccount
       ? (parsedAccounts.find((account) => account.id === settledAccount) ??
@@ -278,7 +238,7 @@ export function projectFinancialCandidates(
     JSON.stringify([
       row.source,
       row.providerTransactionId,
-      row.providerAccountId ?? canonical(row.account),
+      row.providerAccountId ?? canonicalDescriptor(row.account),
     ]);
   const providerInputCounts = new Map<string, number>();
   for (const row of providerPairs) {

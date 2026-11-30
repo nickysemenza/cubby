@@ -80,7 +80,11 @@ Keep existing actionable account/identity/correction review visible. Missing sou
 - Keep the provider account descriptor and full mask, raw description, merchant,
   category and notes. When bank-original description is unavailable, use an
   empty `rawDescription`; the cleansed text stays in `providerData` under its
-  original field name.
+  original field name. Cubby resolves the account itself from a unique alias,
+  provider account id, last four or accepted-transaction match
+  ([shared planner](../../../docs/import-evidence-convergence.md#shared-planner));
+  record an alias only for a descriptor none of those rules decides, since an
+  alias write re-reads every bank event.
   Set `dateKind` only from established date semantics; a
   date-shaped string alone establishes none. Unknown provider status is null,
   never an invented `posted` value. Include zero-value observations.
