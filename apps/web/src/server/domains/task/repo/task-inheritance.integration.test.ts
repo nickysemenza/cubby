@@ -1,16 +1,23 @@
+import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { buildEntity } from "tooling/factories/build";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
-import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import {
+  insertFieldsFixture as insertWithShortcode,
+  setFieldsFixture,
+} from "~/server/ai/fields/fields.fixtures";
 import {
   updateProject,
   readProjectById,
 } from "~/server/domains/project/repo/crud";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { loadRelatedPreviews } from "~/server/generic/entity-links/repo/related-view";
+import { explainField } from "~/server/generic/field-explanation/operations/field-explanation.server";
+import { createTestRequestContext } from "~/server/testing/request-context";
 
 import { readTask, updateTask } from "./crud";
 import { resolveDraftTaskFields } from "./task-project-inheritance";
@@ -272,5 +279,39 @@ describe("task inheritance", () => {
     expect(
       await readTask(ctx.db, parseShortcodeFor("task", task.output.id)),
     ).toMatchObject({ trade: "building" });
+  });
+
+  it("reads and explains a Task with no eligible trade source as unassigned", async () => {
+    const project = await createRepoEntity(ctx, "project", {
+      name: "Unassigned trade project",
+      defaultTrade: "building",
+    });
+    const created = await createRepoEntity(ctx, "task", {
+      name: "Unassigned trade task",
+      projectId: project.output.id,
+    });
+    // Writes refuse removing a required default; stored data can still lose it.
+    await setFieldsFixture(ctx.db, "project", project.entityId, {
+      defaultTrade: null,
+    });
+    const read = await readTask(ctx.db, created.output.id);
+    expect(read).toMatchObject({
+      trade: null,
+      fieldResolutions: { trade: { mode: "inherit", value: null } },
+    });
+    const explanation = await explainField(
+      entityKernelContextSchema.parse(
+        createTestRequestContext(ctx.db, {
+          auth: { userId: ctx.actor.userId },
+        }),
+      ),
+      {
+        entityKind: "task",
+        entityId: parseShortcodeFor("task", created.output.id),
+        field: "trade",
+        surface: "detail",
+      },
+    );
+    expect(fieldValueOf(explanation.envelope)).toBeNull();
   });
 });

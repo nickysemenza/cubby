@@ -14,7 +14,7 @@ import {
   externalSource,
   vendor,
 } from "~/server/db/retained-tables";
-import { createBlockedError } from "~/server/errors/app-error";
+import { createAppError, createBlockedError } from "~/server/errors/app-error";
 
 const canonicalHost = (url: string) => {
   const parsed = new URL(url);
@@ -266,6 +266,47 @@ export async function resolveProductIdentifierSource(
   if (!source)
     throw new Error("Identifier issuer registration returned no source");
   return source;
+}
+
+/** For each requested source a Vendor owns: that Vendor and its issuer slug
+ * (null when none is flagged). Unowned sources are absent. */
+export async function vendorSourceIssuers(
+  db: Database | DrizzleTransaction,
+  slugs: readonly string[],
+): Promise<Map<string, { vendor: string; issuer: string | null }>> {
+  if (!slugs.length) return new Map();
+  const rows = await unwrapDb(db)
+    .select({
+      slug: externalSource.slug,
+      vendor: vendor.shortcode,
+      issuer: sql<
+        string | null
+      >`(SELECT issuer.slug FROM "ExternalSource" issuer WHERE issuer."vendorId" = ${externalSource.vendorId} AND issuer.issuer)`,
+    })
+    .from(externalSource)
+    .innerJoin(vendor, eq(vendor.id, externalSource.vendorId))
+    .where(inArray(externalSource.slug, [...new Set(slugs)]));
+  return new Map(
+    rows.map((row) => [row.slug, { vendor: row.vendor, issuer: row.issuer }]),
+  );
+}
+
+/** Product identifiers for a Vendor live under its issuer source: exact
+ * matching and import duplicate checks read nothing else. Every Product
+ * identifier write path (create, full-array update, patch add) calls this. A
+ * Vendor with no flagged issuer is left to the issuer-drift Problem rather
+ * than refused, since nothing a member can do flags one. */
+export async function assertProductIdentifierIssuerSources(
+  db: Database | DrizzleTransaction,
+  slugs: readonly string[],
+) {
+  for (const [slug, owner] of await vendorSourceIssuers(db, slugs)) {
+    if (!owner.issuer || owner.issuer === slug) continue;
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      `Source ${slug} belongs to ${owner.vendor}, whose Product identifiers are written under its issuer source ${owner.issuer}.`,
+    );
+  }
 }
 
 /** A Vendor merge repoints every source; two issuers would leave the survivor

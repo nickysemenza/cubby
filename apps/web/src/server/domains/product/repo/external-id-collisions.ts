@@ -9,6 +9,7 @@ import { product } from "~/server/db/generated/identity-storage-tables.gen";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { requestedRows } from "~/server/db/helpers/requested";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { vendorSourceIssuers } from "~/server/domains/product/repo/product-identifier-source";
 
 const externalIdKey = (value: {
   source: string;
@@ -58,6 +59,10 @@ export const findProductExternalIdCollisions = async (
       ),
     );
   const owners = groupBy(rows, externalIdKey);
+  const sourceIssuers = await vendorSourceIssuers(
+    db,
+    identifiers.map((identifier) => identifier.source),
+  );
   return {
     results: identifiers.map((identifier) => {
       const owner = owners[externalIdKey(identifier)]?.[0];
@@ -81,6 +86,7 @@ export const findProductExternalIdCollisions = async (
               },
             ]
           : [],
+        issuer: sourceIssuers.get(identifier.source)?.issuer ?? null,
       };
     }),
   };

@@ -27,6 +27,7 @@ import { structuredSchemaFor } from "~/entity/editing/structured-schema";
 import { StructuredValueField } from "~/entity/editing/structured-value-field";
 import { PendingDocumentUpload } from "~/entity/entity-media/pending-document-upload";
 import type { PendingImage } from "~/entity/entity-media/pending-image-upload";
+import { useEntityOptions } from "~/entity/hooks/use-entity-options";
 import { useProductCategories } from "~/entity/hooks/use-product-categories";
 import { UsdaFoodSearchField } from "~/entity/picker/with-usda-food-search";
 import { basisValueOf } from "~/entity/suggestions/field-suggestion";
@@ -59,15 +60,34 @@ import { mergeOwnedIds } from "../../entity/editing/shared-id-field";
 import type { EntityEditRecord } from "../../entity/editing/types";
 import { useProductBrandIngress } from "./use-product-brand-ingress";
 
+/** The label of the Brand currently selected in the form's `brandId`, so
+ * name checks follow create, replace and clear rather than the loaded
+ * `brandName` projection. `undefined` while the Vendor roster is loading, so
+ * callers can wait instead of asking with no Brand. */
+function useSelectedBrandName(
+  form: UseFormReturn<FieldValues>,
+): string | null | undefined {
+  const brandId = basisValueOf(
+    useWatch({ control: form.control, name: "brandId" }),
+  );
+  const { items, isLoading } = useEntityOptions("vendor", {
+    enabled: brandId != null,
+  });
+  if (brandId == null) return null;
+  const label = items.find((item) => item.id === brandId)?.label;
+  return label ?? (isLoading ? undefined : null);
+}
+
 /** Compatibility tags with redundant-token suggestions. */
 export function ProductTagsField({
   form,
   field,
 }: SpecializedIntentRendererProps) {
   const tagsId = useId();
-  const [brandName, aliases, categoryId] = useWatch({
+  const brandName = useSelectedBrandName(form);
+  const [aliases, categoryId] = useWatch({
     control: form.control,
-    name: ["brandName", "aliases", "categoryId"],
+    name: ["aliases", "categoryId"],
   });
   const { categories } = useProductCategories();
   const category = useMemo(
@@ -84,7 +104,7 @@ export function ProductTagsField({
         redundantTokens({
           values: tags,
           restating: {
-            brandName: basisValueOf(brandName),
+            brandName: brandName ?? null,
             classification: (category
               ? (fieldValueOf(category.fields.path) ?? [])
               : []
@@ -176,10 +196,8 @@ export function ProductExternalIdsField({
   entity,
   mode,
 }: SpecializedIntentRendererProps) {
-  const [productName, brandName] = useWatch({
-    control: form.control,
-    name: ["name", "brandName"],
-  });
+  const productName = useWatch({ control: form.control, name: "name" });
+  const brandName = useSelectedBrandName(form);
   const queryClient = useQueryClient();
   const schema = structuredSchemaFor(queryClient, entity, field.key);
   const collection = "collection" in field ? field.collection : undefined;
@@ -261,7 +279,7 @@ export function ProductExternalIdsField({
           externalIdPath={`${path}.externalId`}
           urlPath={`${path}.url`}
           productName={basisValueOf(productName)}
-          brandName={basisValueOf(brandName)}
+          brandName={brandName}
         />
       )}
     />
@@ -546,7 +564,7 @@ interface ProductIdentityFormPort {
 }
 
 /**
- * `IdentifyProductButton` reads name/brandName/model off the form through
+ * `IdentifyProductButton` writes name/brandId/model into the form through
  * a small port, the same shape the retired `product-form-fields.tsx` used.
  */
 function productIdentityFormPort(

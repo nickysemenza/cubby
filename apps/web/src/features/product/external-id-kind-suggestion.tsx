@@ -36,7 +36,8 @@ export function ExternalIdKindSuggestion<TFieldValues extends FieldValues>({
   externalIdPath: Path<TFieldValues>;
   urlPath: Path<TFieldValues>;
   productName?: string | null;
-  brandName?: string | null;
+  /** `undefined` while the selected Brand's label is still loading. */
+  brandName: string | null | undefined;
 }) {
   // Watched together (not just source/identifier/url) so this re-renders on
   // its own suggestion write or a manual pick, the way a `Controller`-nested
@@ -49,8 +50,11 @@ export function ExternalIdKindSuggestion<TFieldValues extends FieldValues>({
   const source = basisValueOf(watched[1]);
   const identifier = basisValueOf(watched[2]);
   const url = basisValueOf(watched[3]);
+  // `brandName` is undefined while the Brand label is still loading.
   const enabled =
-    source != null && (identifier?.length ?? 0) >= MIN_IDENTIFIER_LENGTH;
+    brandName !== undefined &&
+    source != null &&
+    (identifier?.length ?? 0) >= MIN_IDENTIFIER_LENGTH;
 
   const basis = {
     source: source ?? "",

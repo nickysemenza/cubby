@@ -185,7 +185,7 @@ export async function hydrateTaskInheritanceRows<
         : null,
       projectId: extra.effectiveProjectId,
       subjectProductId: extra.effectiveSubjectProductId,
-      trade: tradeSchema.parse(extra.effectiveTrade),
+      trade: tradeSchema.nullable().parse(extra.effectiveTrade),
       project: extra.effectiveProjectId
         ? (refs.projects.get(extra.effectiveProjectId) ?? null)
         : null,

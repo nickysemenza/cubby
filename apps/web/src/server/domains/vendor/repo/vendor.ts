@@ -49,6 +49,7 @@ import { z } from "zod";
 import { vendorRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.vendor.gen";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
+import { externalSource } from "~/server/db/external-identifier-tables";
 import { DECLARED_EDGE_MERGE_POLICIES } from "~/server/db/generated/declared-edges.gen";
 import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/db/generated/declared-edges.gen";
 import {
@@ -355,7 +356,15 @@ export const vendorScaffold = listScaffold("vendor", vendor, {
     optionCount: "purchaseCount",
     search: vendorSearch,
     evidence: { purchaseCount: loadVendorPurchaseEvidence },
-    columns: { fieldResolutions: vendorEvidenceFieldResolutionsSql("Vendor") },
+    columns: {
+      fieldResolutions: vendorEvidenceFieldResolutionsSql("Vendor"),
+      // One correlated lookup in the row query rather than a second statement.
+      identifierIssuer: sql<string | null>`(
+        SELECT ${externalSource.slug} FROM ${externalSource}
+        WHERE ${externalSource.vendorId} = ${vendor.id} AND ${externalSource.issuer}
+        LIMIT 1
+      )`,
+    },
     references: {
       defaultSpendingCategoryId: {
         kind: "lookup",

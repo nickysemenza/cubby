@@ -1049,6 +1049,7 @@ export const { definition, readSchemas } = defineEntityModel({
             "orderEvidence",
             "orderEmailSenders",
             "browserDomains",
+            "identifierIssuer",
             "agentHints",
             "returnWindowDays",
           ],
@@ -1510,6 +1511,21 @@ export const { definition, readSchemas } = defineEntityModel({
         control: null,
         display: { columnGroup: "Purchasing" },
         validation: readOnly(z.array(z.string())),
+      },
+      {
+        key: "identifierIssuer",
+        kind: "text",
+        nullable: true,
+        provenance: {
+          kind: "derived",
+          sources: [
+            { label: "Issuer flag on the Vendor's identifier sources" },
+          ],
+        },
+        description:
+          "The identifier source that issues this Vendor's Product identifiers; null when none is flagged. Product externalIds for this Vendor go under this source: a new identifier under another source the Vendor owns is refused.",
+        display: { list: false },
+        validation: readOnly(z.string().nullable()),
       },
       {
         key: "aliases",

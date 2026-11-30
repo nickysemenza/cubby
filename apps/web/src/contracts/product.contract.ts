@@ -188,7 +188,7 @@ export const productContract = defineContract(
     externalIdCollisions: query({
       exposure: "capability",
       description:
-        "Who owns each exact (source, kind, externalId) Product identifier, in request order, including missing slots. An identifier has at most one live owner. Pass productId — the product you are about to write these onto — and `unique` splits into `owned_by_this` and `owned_by_other`; without it, `unique` only means the id has ONE live owner, which reads as a clean pass even when that owner is a different product.",
+        "Who owns each exact (source, kind, externalId) Product identifier, in request order, including missing slots. An identifier has at most one live owner. Pass productId — the product you are about to write these onto — and `unique` splits into `owned_by_this` and `owned_by_other`; without it, `unique` only means the id has ONE live owner, which reads as a clean pass even when that owner is a different product. Each result's `issuer` is the issuer source of the Vendor that owns `source` (null when no Vendor owns it); a new identifier under a Vendor-owned source other than its flagged issuer is refused.",
       input: productExternalIdCollisionInput,
       output: productExternalIdCollisionsOut,
     }),

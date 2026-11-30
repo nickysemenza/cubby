@@ -1369,3 +1369,29 @@ describe("suggestFields", () => {
     expect(explicitTradeCall?.state).toContain('Project: "Explicit Project"');
   });
 });
+
+describe("product.tags deterministic prune", () => {
+  const spec = FIELD_SUGGEST_REGISTRY["product.tags"];
+  const noCategories = async () => [];
+  const prune = (brandLabel: string | null) =>
+    spec.deterministic(
+      { brandId: brandLabel, categoryId: null, aliases: null },
+      {
+        brandId: brandLabel ? "VEN-AAAA" : null,
+        tags: JSON.stringify(["acme", "m18"]),
+      },
+      fakeDb,
+      noCategories,
+    );
+
+  it("flags a tag restating the selected Brand and keeps a compatibility tag", async () => {
+    expect(await prune("Acme")).toEqual([
+      { value: "acme", reason: "brandName", matched: "Acme" },
+    ]);
+  });
+
+  it("follows a switched or cleared Brand", async () => {
+    expect(await prune("Beta Tools")).toEqual([]);
+    expect(await prune(null)).toEqual([]);
+  });
+});

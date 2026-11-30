@@ -451,7 +451,8 @@ const FIELD_SUGGEST_OVERRIDES = {
   "product.tags": {
     ...FIELD_SUGGEST_DECISIONS["product.tags"],
     candidates: (_basis, raw) => pruneCandidates(raw, "tags"),
-    // The raw basis holds the shortlist's shortcode, not the display label.
+    // The resolved basis holds the selected Brand's label under its declared
+    // `brandId` key; the raw basis holds the shortcodes.
     deterministic: async (
       basis,
       raw,
@@ -469,7 +470,7 @@ const FIELD_SUGGEST_OVERRIDES = {
       return redundantTokens({
         values,
         restating: {
-          brandName: basis.brandName,
+          brandName: basis.brandId,
           classification: category?.path.map((node) => node.name) ?? null,
           feature: category?.feature ?? null,
           alias: parseJsonStringArray(basis.aliases),

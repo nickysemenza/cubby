@@ -666,6 +666,13 @@ export const productExternalIdCollisionsOut = z.object({
        */
       status: z.enum(["missing", "unique", "owned_by_this", "owned_by_other"]),
       products: z.array(productRefOut),
+      /**
+       * The issuer source of the Vendor that owns `source`: equal to `source`
+       * when it is the issuer, null when no Vendor owns `source` or its Vendor
+       * flags no issuer. A Product identifier write under a Vendor-owned
+       * source other than its issuer is refused.
+       */
+      issuer: z.string().nullable(),
     }),
   ),
 });

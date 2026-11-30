@@ -26,6 +26,7 @@ import {
   productUnitMappings,
 } from "~/server/db/schema";
 import { detachImagesFromEntity } from "~/server/domains/image/repo/image";
+import { assertProductIdentifierIssuerSources } from "~/server/domains/product/repo/product-identifier-source";
 import { unitMappingColumns } from "~/server/domains/product/repo/unit-mappings";
 import { createAppError } from "~/server/errors/app-error";
 import {
@@ -372,6 +373,25 @@ export async function syncProductExternalIds(
   const toUpdate = externalIds.filter(
     (e): e is ExternalIdInput & { id: string } => e.id !== undefined,
   );
+  // Rows already stored under another source stay editable in place; only a
+  // new or moved identifier must land under its Vendor's issuer.
+  const stored = (eid: ExternalIdInput) =>
+    existingExternalIds.some(
+      (existing) =>
+        existing.source === eid.source.trim().toLowerCase() &&
+        existing.kind === eid.kind &&
+        existing.externalId === eid.externalId,
+    );
+  await assertProductIdentifierIssuerSources(tx, [
+    ...toCreate.filter((eid) => !stored(eid)).map((eid) => eid.source),
+    ...toUpdate.flatMap((eid) => {
+      const source = eid.source.trim().toLowerCase();
+      return existingExternalIds.find((existing) => existing.id === eid.id)
+        ?.source === source
+        ? []
+        : [source];
+    }),
+  ]);
 
   if (toDelete.length > 0) {
     await tx
