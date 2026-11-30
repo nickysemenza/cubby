@@ -1,58 +1,143 @@
+import { buildActorContext } from "@cubby/schemas/context";
+import { DEFAULT_HISTORY_ROWS_PER_WINDOW } from "@cubby/schemas/kernel/work-windows";
+
 import { admitModel } from "~/server/ai/model-asks";
-import { STATEMENT_HISTORY_FEATURE } from "~/server/ai/policy/features";
+import { historyFeatures } from "~/server/ai/policy/features";
 import type { Database } from "~/server/db";
-import { statementAsks } from "~/server/domains/financial-transaction/service/purchase-asks";
 import {
   CLASSIFY_HISTORY,
-  historyHead,
+  historyCursor,
+  acceptPage,
+  nextHistoryOccurrence,
+  historyTransaction,
   historyWindowUsage,
-  historyScanPass,
-  readHistoryHead,
 } from "~/server/domains/transaction-import/repo/statement-history";
 import {
   definePass,
-  readAskAnswer,
-  withAsk,
+  runClaimedPages,
+  inspectScopes,
   reconcileNow,
+  withAsk,
+  type Claim,
+  type ScopeRef,
 } from "~/server/kernel/api";
+import { readWorkSchedule } from "~/server/kernel/work-schedule-context";
 import { admittingWorkWindow } from "~/server/kernel/work-window";
 
-const MAX_PER_WINDOW = 32;
+/** A committed answer can expose a new input, such as support for the
+ * merchant identity just returned. Every call shares the row's slot. */
+async function settleScope(
+  db: Database,
+  scope: ScopeRef,
+  claim: Claim,
+  selection: string,
+) {
+  for (;;) {
+    if (claim.windowClosed?.() || !(await admittingWorkWindow())) return false;
+    const [result] = await inspectScopes(db, scope.kind, [scope.key]);
+    const call = result!.hosted.find(({ kind }) =>
+      historyFeatures.some((feature) => feature.feature === kind.feature),
+    );
+    if (!call) {
+      const [outcome] = await claim.fenced((tx) => reconcileNow(tx, [scope]));
+      if (outcome?.status === "failed")
+        throw outcome.cause ?? new Error(outcome.error);
+      return (
+        !!outcome && (outcome.status !== "waiting" || outcome.gaps.length > 0)
+      );
+    }
+    if (!(await claim.renew())) return false;
+    await admitModel(db, "fast", undefined, true);
+    if (claim.windowClosed?.() || !(await admittingWorkWindow())) return false;
+    await withAsk(db, call.kind, call.input, {
+      pass: { name: CLASSIFY_HISTORY, key: selection },
+    });
+  }
+}
+
 export const historyPasses = [
-  historyScanPass,
   definePass({
     name: CLASSIFY_HISTORY,
     window: "routine",
     gate: "queued",
     claimLimit: { partition: CLASSIFY_HISTORY, slots: 1 },
-    async run(db: Database, cursor, claim) {
-      const head = historyHead.parse(cursor);
-      const row = await readHistoryHead(db, head);
-      if (!row) return { done: true, cursor };
-      const kind = statementAsks.historyAsk;
-      const input = statementAsks.historyInput(
-        row.observation,
-        row.identity.kind,
-      );
-      if (!(await readAskAnswer(db, kind, input))) {
+    run(db, cursor, claim) {
+      return runClaimedPages(claim, cursor, async (raw) => {
+        const cursor = historyCursor.parse(raw);
+        if (cursor.after) {
+          return claim.fenced(async (tx) => {
+            const { after, accepted, alreadyBooked, skipped } =
+              await acceptPage(
+                tx,
+                buildActorContext(cursor.member, cursor.channel, {
+                  oauthClientId: cursor.client,
+                }),
+                cursor,
+              );
+            const next = {
+              ...cursor,
+              after,
+              totals: { accepted, alreadyBooked, skipped },
+            };
+            await claim.checkpoint?.(tx, next);
+            return { done: !after && !accepted, cursor: next };
+          });
+        }
+        const id = cursor.active ?? (await nextHistoryOccurrence(db, cursor));
+        if (!id) return { done: true, cursor };
         const window = await admittingWorkWindow();
-        if (!window) return { done: false, cursor };
+        if (!window)
+          return {
+            done: false,
+            cursor,
+            availableAt: new Date(Date.now() + 1000),
+          };
+        if (!cursor.active || cursor.window !== window.occurrence) {
+          const pace =
+            (await readWorkSchedule()).historyRowsPerWindow ??
+            DEFAULT_HISTORY_ROWS_PER_WINDOW;
+          if ((await historyWindowUsage(db, window.occurrence)) >= pace)
+            return { done: false, cursor, availableAt: window.end };
+          cursor.used =
+            cursor.window === window.occurrence ? cursor.used + 1 : 1;
+          cursor.window = window.occurrence;
+          cursor.active = id;
+          await claim.fenced((tx) => claim.checkpoint!(tx, cursor));
+        }
         if (
-          (await historyWindowUsage(db, kind.feature, window.start)) >=
-          MAX_PER_WINDOW
+          !(await settleScope(
+            db,
+            { kind: "bankEvent", key: id },
+            claim,
+            cursor.selection,
+          ))
         )
-          return { done: false, cursor, availableAt: window.end };
-        await admitModel(db, STATEMENT_HISTORY_FEATURE.tier, undefined, true);
-        if (claim.windowClosed?.() || Date.now() >= window.admitUntil.getTime())
-          return { done: false, cursor };
-        await withAsk(db, kind, input, {
-          pass: { name: CLASSIFY_HISTORY, key: head.observationId },
-        });
-      }
-      await claim.fenced(async (tx) => {
-        await reconcileNow(tx, [{ kind: "bankEvent", key: head.occurrenceId }]);
+          return {
+            done: false,
+            cursor,
+            availableAt: new Date(Date.now() + 1000),
+          };
+        const charge = await historyTransaction(db, id);
+        if (
+          charge &&
+          !(await settleScope(
+            db,
+            { kind: "purchaseEvent", key: charge },
+            claim,
+            cursor.selection,
+          ))
+        )
+          return {
+            done: false,
+            cursor,
+            availableAt: new Date(Date.now() + 1000),
+          };
+        const next = { ...cursor, drained: id, active: null };
+        // Answer settlement wakes its host. Preserve progress even when that wake
+        // races this Pass's settlement and increments its wake version.
+        await claim.fenced((tx) => claim.checkpoint!(tx, next));
+        return { done: false, cursor: next };
       });
-      return { done: true, cursor };
     },
   }),
 ];

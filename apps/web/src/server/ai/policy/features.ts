@@ -293,6 +293,57 @@ export const LOAN_ESCROW_DISBURSEMENT_FEATURE = defineFeature({
   }),
 });
 
+export const HISTORY_MERCHANT_FEATURE = defineFeature({
+  ...MERCHANT_IDENTITY_FEATURE,
+  feature: "statement-history-merchant",
+  collectPayload: false,
+});
+
+/** Preserve the decision question and confidence requirement on the funded fast route. */
+function historyChoice(
+  feature:
+    | typeof MERCHANT_IDENTITY_SUPPORT_FEATURE
+    | typeof LOAN_ESCROW_DISBURSEMENT_FEATURE,
+) {
+  return defineFeature({
+    feature: `statement-history-${feature.feature}`,
+    promptVersion: feature.promptVersion,
+    tier: "fast",
+    maxTokens: 512,
+    effort: "low",
+    cache: true,
+    collectPayload: false,
+    request: (subject: string): AiChatRequest => ({
+      systemPrompts: [
+        feature.prompt(subject).rules,
+        `Select the zero-based index in ${JSON.stringify(feature.choices)}. Return null when uncertain.`,
+      ],
+      messages: [{ role: "user", content: subject }],
+    }),
+    schema: z.object({
+      selectedIndex: z
+        .number()
+        .int()
+        .min(0)
+        .max(feature.choices.length - 1)
+        .nullable(),
+      confidence: z.enum(["low", "high"]),
+    }),
+  });
+}
+export const HISTORY_SUPPORT_FEATURE = historyChoice(
+  MERCHANT_IDENTITY_SUPPORT_FEATURE,
+);
+export const HISTORY_ESCROW_FEATURE = historyChoice(
+  LOAN_ESCROW_DISBURSEMENT_FEATURE,
+);
+export const historyFeatures = [
+  STATEMENT_HISTORY_FEATURE,
+  HISTORY_MERCHANT_FEATURE,
+  HISTORY_SUPPORT_FEATURE,
+  HISTORY_ESCROW_FEATURE,
+];
+
 /** Person or business on the other side of a statement Transaction suggestion. */
 export const STATEMENT_COUNTERPARTY_FEATURE = defineFeature({
   prompt: statementCounterpartyPrompt,
@@ -659,7 +710,7 @@ export const AI_FEATURES = [
   MAIL_SOURCE_RELATION_FEATURE,
   MAIL_FINANCIAL_EVENT_FEATURE,
   STATEMENT_TRANSACTION_KIND_FEATURE,
-  STATEMENT_HISTORY_FEATURE,
+  ...historyFeatures,
   LOAN_ESCROW_DISBURSEMENT_FEATURE,
   STATEMENT_COUNTERPARTY_FEATURE,
   UPC_OFFER_COMPARABILITY_FEATURE,

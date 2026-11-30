@@ -14,7 +14,7 @@ import { decisionImageSchema } from "~/server/ai/policy/decision-choice";
 import {
   AI_FEATURES,
   RUN_SUMMARY_FEATURE,
-  STATEMENT_HISTORY_FEATURE,
+  historyFeatures,
 } from "~/server/ai/policy/features";
 import type {
   AiFeature,
@@ -186,6 +186,8 @@ const featureName = (feature: AiFeature) =>
   feature.feature === "field-suggestion"
     ? "field-suggestion.choice"
     : feature.feature;
+const isHistoryFeature = (feature: AiFeature) =>
+  historyFeatures.some((f) => f.feature === feature.feature);
 const declarations = [...AI_FEATURES, RUN_SUMMARY_FEATURE].filter(
   (feature) => feature.tier !== "embedding",
 );
@@ -194,7 +196,7 @@ export const modelAsks = declarations.map((feature) =>
   defineAsk({
     feature: featureName(feature),
     producer: "model",
-    hosted: feature === STATEMENT_HISTORY_FEATURE,
+    hosted: isHistoryFeature(feature),
     promptVersion: feature.promptVersion,
     input: modelInput,
     output: modelOutput,
@@ -209,12 +211,7 @@ export const modelAsks = declarations.map((feature) =>
     evidenceIdentity: (input) =>
       input.kind === "choice" ? [input.subject, input.images ?? []] : null,
     admit: (db, context) =>
-      admitModel(
-        db,
-        feature.tier,
-        context,
-        feature === STATEMENT_HISTORY_FEATURE,
-      ),
+      admitModel(db, feature.tier, context, isHistoryFeature(feature)),
     async produce(input, { db, runId, ask }) {
       const usage = {
         db,
@@ -270,7 +267,7 @@ export const modelAsks = declarations.map((feature) =>
         input.request,
         {
           ...usage,
-          planAndPaidOnly: feature === STATEMENT_HISTORY_FEATURE,
+          planAndPaidOnly: isHistoryFeature(feature),
           onProduced: (response) => {
             details = response;
           },
@@ -307,10 +304,8 @@ export function modelAskFor(
       admitModel(
         db,
         feature.tier,
-        feature === STATEMENT_HISTORY_FEATURE
-          ? { ...context, background: true }
-          : context,
-        feature === STATEMENT_HISTORY_FEATURE,
+        isHistoryFeature(feature) ? { ...context, background: true } : context,
+        isHistoryFeature(feature),
       ),
     policy: {
       ...found.policy,

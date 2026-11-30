@@ -32,9 +32,12 @@ export const statementDecisionOut = z.object({
 });
 export type StatementDecisionOut = z.infer<typeof statementDecisionOut>;
 
+export const STATEMENT_HISTORY_PASS = "statement.classify-history";
 const historyDates = {
   from: z.iso.date().optional(),
   to: z.iso.date().optional(),
+  preview: z.literal(true).optional(),
+  previewAfter: z.uuid().optional(),
 };
 export const statementHistorySelector = z
   .union([
@@ -44,6 +47,10 @@ export const statementHistorySelector = z
   .refine(
     ({ from, to }) => !from || !to || from <= to,
     "The start date must precede the end date.",
+  )
+  .refine(
+    (s) => !s.previewAfter || s.preview,
+    "A preview cursor requires preview mode.",
   );
 export const statementHistoryInput = z.strictObject({
   history: z.union([
@@ -56,4 +63,19 @@ export const statementHistoryOut = z.object({
   alreadyBooked: z.number().int(),
   skipped: z.record(z.string(), z.number().int()),
   continuation: z.string().nullable(),
+  preview: z
+    .object({
+      accounts: z.record(
+        z.string(),
+        z.object({
+          wouldAccept: z.int(),
+          provenCopies: z.int(),
+          duplicateHolds: z.int(),
+          newBookings: z.int(),
+          waitingForEvidence: z.int(),
+        }),
+      ),
+      nextAfter: z.uuid().nullable(),
+    })
+    .optional(),
 });

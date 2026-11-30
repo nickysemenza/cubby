@@ -131,8 +131,12 @@ with `action: "apply"` and `history: { accounts: "all" }`, or set
 `from` and `to` are inclusive statement dates. Read the accepted, already-booked
 and skipped counts. Submit `history: { continuation }` to follow the totals
 until the returned continuation is null.
-Background Work shows the continuation and the routine classification of accepted
-rows. Existing acceptances are safe to replay. Inspect likely duplicates through
+Set `history.preview` to `true` to inspect the selection without accepting it.
+Repeat the selector with `previewAfter` set to `preview.nextAfter` and sum
+the per-account counts until it is null. Distinguish proven copies of booked
+charges, likely-duplicate holds, new charges and other evidence waits.
+Background Work shows the selection draining under the household window pace
+and budget, including the merchant and loan questions its bookings require. Existing acceptances are safe to replay. Inspect likely duplicates through
 the bank-event identity actions. Leave unresolved evidence for its owning rule.
 
 ### Withdrawals

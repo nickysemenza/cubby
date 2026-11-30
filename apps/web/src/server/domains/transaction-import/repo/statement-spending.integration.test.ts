@@ -1,4 +1,5 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { WORK_WINDOW_SCHEDULE } from "@cubby/schemas/kernel/work-windows";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import {
   statementMerchantKey,
@@ -16,7 +17,11 @@ import { describe, expect, it, vi } from "vitest";
 import { shiftPlainDate } from "~/lib/household-date";
 import { setAiBudget } from "~/server/ai/budget";
 import { modelInput } from "~/server/ai/model-asks";
-import { MERCHANT_IDENTITY_SUPPORT_FEATURE } from "~/server/ai/policy/features";
+import {
+  MERCHANT_IDENTITY_SUPPORT_FEATURE,
+  STATEMENT_TRANSACTION_KIND_FEATURE,
+  STATEMENT_COUNTERPARTY_FEATURE,
+} from "~/server/ai/policy/features";
 import { recordFeatureUsage } from "~/server/ai/run-feature";
 import {
   withDatabaseOperationMetrics,
@@ -76,13 +81,10 @@ import { askEnvelope, inputHashOf } from "~/server/kernel/envelope";
 import { productionKernel } from "~/server/kernel/kernel";
 import { runOnePass } from "~/server/kernel/pass";
 import { createReads, KeyLedger } from "~/server/kernel/reads";
+import { withWorkScheduleReader } from "~/server/kernel/work-schedule-context";
 
 import { recordSourceTransactionRecords } from "./source-transaction-record";
-import {
-  acceptStatementHistory,
-  CLASSIFY_HISTORY,
-  historyScanPass,
-} from "./statement-history";
+import { acceptStatementHistory, CLASSIFY_HISTORY } from "./statement-history";
 
 // Failure modes: a clean accept writes only settlement evidence; a matched
 // charge disappears before its spending is booked; unchanged re-import skips
@@ -429,7 +431,7 @@ describe("statement spending review and re-import", () => {
       providerId,
       "member",
       42.5,
-      true,
+      scenario !== "follow-on",
       `Synthetic Orchard ${scenario}`,
     );
     if (providerId)
@@ -455,7 +457,7 @@ describe("statement spending review and re-import", () => {
           },
           rows: Array.from({ length: count - 1 }, (_, i) => ({
             ...setup.input.rows[0]!,
-            merchant: `Synthetic history shop ${i}`,
+            merchant: "Synthetic Orchard",
             providerAmount: -10 - i,
             rowPosition: i + 1,
           })),
@@ -540,8 +542,9 @@ describe("statement spending review and re-import", () => {
       expect(await getDb(ctx.db).select().from(ask)).toHaveLength(0);
       expect((await ledgerRows()).transactions).toHaveLength(0);
       vi.unstubAllGlobals();
-      expect(await history.page()).toBe(true);
-      expect(await history.page()).toBe(true);
+      while (await history.page()) {
+        /* The funded row settles before the selection parks. */
+      }
       expect(call).toHaveBeenCalledTimes(1);
       expect(await getDb(ctx.db).select().from(ask)).toHaveLength(1);
       expect((await ledgerRows()).transactions.map((t) => t.kind)).toEqual([
@@ -591,66 +594,248 @@ describe("statement spending review and re-import", () => {
     }
   });
   it("accepts a retained head only once and requires both funded votes", async () => {
-    const history = await retainedHistory("abstention", 33);
+    const history = await retainedHistory("abstention");
     const call = answerHistory(null);
     try {
-      const all = { accounts: "all" } as const;
-      expect(
-        await acceptStatementHistory(ctx.db, ctx.actor, {
-          ...all,
-          to: "2026-05-03",
-        }),
-      ).toMatchObject({ accepted: 0, continuation: null });
-      const first = await history.accept();
-      expect(first).toMatchObject({
-        accepted: 32,
-        continuation: expect.any(String),
-      });
-      const kernel = await productionKernel();
-      const scans = {
-        ...kernel.registry,
-        passes: new Map([[historyScanPass.name, historyScanPass]]),
-      };
-      expect(await runOnePass(ctx.db, scans)).toBe(true);
-      expect(
-        await acceptStatementHistory(ctx.db, ctx.actor, {
-          continuation: first.continuation!,
-        }),
-      ).toEqual({
-        accepted: 33,
-        alreadyBooked: 0,
-        skipped: {},
+      expect(await history.accept()).toMatchObject({
+        accepted: 1,
         continuation: null,
       });
-      const repeat = await history.accept();
-      expect(repeat).toMatchObject({
+      expect(await history.accept()).toMatchObject({
         accepted: 0,
-        skipped: { already_accepted: 32 },
+        skipped: { already_accepted: 1 },
       });
-      expect(await runOnePass(ctx.db, scans)).toBe(true);
-      expect(
-        await acceptStatementHistory(ctx.db, ctx.actor, {
-          continuation: repeat.continuation!,
-        }),
-      ).toEqual({
-        accepted: 0,
-        alreadyBooked: 0,
-        skipped: { already_accepted: 33 },
-        continuation: null,
-      });
-      while (await history.page()) {
-        // The last classification waits for the next window.
-      }
-      expect(call).toHaveBeenCalledTimes(32);
+      await history.page();
+      expect(call).toHaveBeenCalledOnce();
       expect((await ledgerRows()).transactions).toHaveLength(0);
-      expect(
-        await getDb(ctx.db)
-          .select()
-          .from(kernelPass)
-          .where(eq(kernelPass.name, CLASSIFY_HISTORY)),
-      ).toHaveLength(33);
+      await getDb(ctx.db)
+        .update(sourceOccurrence)
+        .set({ currentObservationId: null })
+        .where(eq(sourceOccurrence.id, history.rows[0]!.id));
+      while (await history.page()) {
+        /* The selection can finish after a replaced head. */
+      }
+      const work = await readBackgroundWork(ctx.db, ctx.actor, {});
+      expect(work.groups).toContainEqual(
+        expect.objectContaining({
+          workClass: "routine",
+          reason: "Waiting for fresh acceptance of the current observation",
+          samples: [
+            expect.objectContaining({
+              record: {
+                entity: "sourceOccurrence",
+                id: history.rows[0]!.shortcode,
+              },
+            }),
+          ],
+        }),
+      );
     } finally {
       call.mockRestore();
+    }
+  });
+  it("drains one selection across windows at the household row pace", async () => {
+    const history = await retainedHistory("selection", 2);
+    const call = answerHistory();
+    try {
+      await withWorkScheduleReader(
+        async () => ({
+          version: 1,
+          windows: WORK_WINDOW_SCHEDULE,
+          historyRowsPerWindow: 1,
+        }),
+        async () => {
+          await decide(
+            ctx.db,
+            ctx.actor,
+            history.rows.slice(0, 1).map((row) => ({
+              channel: "assignment",
+              kind: "set",
+              subject: `bank:${row.id}`,
+              field: "kind",
+              value: "purchase",
+            })),
+          );
+          const [prior] = await getDb(ctx.db)
+            .select()
+            .from(sourceTransactionRecord)
+            .where(
+              eq(sourceTransactionRecord.occurrenceId, history.rows[1]!.id),
+            );
+          const question = JSON.stringify({
+            descriptor: prior!.rawDescription,
+            merchant: prior!.merchant,
+            category: prior!.sourceCategory,
+            date: prior!.statementDate,
+            amount: Number(-prior!.providerAmount) / 100,
+            status: prior!.providerStatus,
+            accountKind: "credit_card",
+          });
+          for (const [kind, feature, choice] of [
+            [
+              statementAsks.statementKindAsk,
+              STATEMENT_TRANSACTION_KIND_FEATURE,
+              "purchase",
+            ],
+            [
+              statementAsks.counterpartyAsk,
+              STATEMENT_COUNTERPARTY_FEATURE,
+              "business",
+            ],
+          ] as const) {
+            const request = statementAsks.choiceRequest(feature, question);
+            const choices: readonly string[] = feature.choices;
+            await getDb(ctx.db)
+              .insert(answer)
+              .values({
+                inputHash: await inputHashOf(askEnvelope(kind, request)),
+                feature: kind.feature,
+                producer: kind.producer,
+                promptVersion: kind.promptVersion,
+                output: {
+                  value: {
+                    selectedIndex: choices.indexOf(choice),
+                    confidence: "high",
+                  },
+                  model: "synthetic",
+                },
+              });
+          }
+          const preview = await acceptStatementHistory(ctx.db, ctx.actor, {
+            accounts: "all",
+            preview: true,
+          });
+          expect(
+            preview.preview?.accounts[history.setup.account.output.id],
+          ).toMatchObject({ wouldAccept: 2, newBookings: 2 });
+          expect(
+            await getDb(ctx.db)
+              .select()
+              .from(kernelPass)
+              .where(eq(kernelPass.name, CLASSIFY_HISTORY)),
+          ).toHaveLength(0);
+          await history.accept();
+          await reconcileNow(
+            ctx.db,
+            history.rows.map((row) => ({ kind: "bankEvent", key: row.id })),
+          );
+          expect((await ledgerRows()).transactions).toHaveLength(0);
+          while (await history.page()) {
+            /* Run until the pace parks the selection. */
+          }
+          expect((await ledgerRows()).transactions).toHaveLength(1);
+          const [pass] = await getDb(ctx.db)
+            .select()
+            .from(kernelPass)
+            .where(eq(kernelPass.name, CLASSIFY_HISTORY));
+          expect(pass?.doneAt).toBeNull();
+          vi.stubGlobal(Symbol.for("cubby.kernel.work-window"), () => ({
+            occurrence: "next-window",
+            start: new Date("2000-01-01"),
+            end: new Date("2100-01-01"),
+            admitUntil: new Date("2100-01-01"),
+            opens: [],
+          }));
+          await getDb(ctx.db).execute(
+            sql`UPDATE "Pass" SET "availableAt"=now() WHERE name=${CLASSIFY_HISTORY}`,
+          );
+          while (await history.page()) {
+            /* Resume the same cursor. */
+          }
+          expect((await ledgerRows()).transactions).toHaveLength(2);
+          expect(call).not.toHaveBeenCalled();
+          expect(
+            await getDb(ctx.db)
+              .select()
+              .from(kernelPass)
+              .where(eq(kernelPass.name, CLASSIFY_HISTORY)),
+          ).toEqual([
+            expect.objectContaining({
+              key: pass!.key,
+              doneAt: expect.any(Date),
+            }),
+          ]);
+        },
+      );
+    } finally {
+      vi.unstubAllGlobals();
+      call.mockRestore();
+    }
+  });
+  it("admits merchant identity and support only with funding and an open window after history booking", async () => {
+    const history = await retainedHistory("follow-on");
+    await setAiBudget(ctx.db, { planLimitUsd: 0, paidLimitUsd: 0.1 });
+    const call = answerHistory();
+    const merchant = vi
+      .spyOn(purchaseAsks.historyMerchant, "produce")
+      .mockImplementation(async () => {
+        await recordFeatureUsage(
+          {
+            model: "gpt-6-luna",
+            feature: purchaseAsks.historyMerchant.feature,
+          },
+          { db: ctx.db, operation: "synthetic", planAndPaidOnly: true },
+          {
+            transport: "gateway",
+            durationMs: 1,
+            standardCost: 0.1,
+            chargedCost: 0.1,
+          },
+        );
+        return {
+          output: {
+            value: {
+              name: "Synthetic Orchard",
+              counterparty: "business",
+              confidence: "high",
+            },
+            model: "synthetic",
+          },
+        };
+      });
+    const support = vi
+      .spyOn(purchaseAsks.historySupport, "produce")
+      .mockResolvedValue({
+        output: {
+          value: { selectedIndex: 0, confidence: "high" },
+          model: "synthetic",
+        },
+      });
+    try {
+      await history.accept();
+      await history.page();
+      const [charge] = (await ledgerRows()).transactions;
+      expect(charge).toBeDefined();
+      vi.stubGlobal(Symbol.for("cubby.kernel.work-window"), () => null);
+      await reconcileNow(ctx.db, [{ kind: "purchaseEvent", key: charge!.id }]);
+      expect(merchant).toHaveBeenCalledOnce();
+      expect(support).not.toHaveBeenCalled();
+      expect(
+        (await getDb(ctx.db).select().from(ask)).map((a) => a.feature).sort(),
+      ).toEqual(
+        [
+          statementAsks.historyAsk.feature,
+          purchaseAsks.historyMerchant.feature,
+        ].sort(),
+      );
+      await getDb(ctx.db)
+        .update(aiUsage)
+        .set({ createdAt: new Date("2000-01-01T00:00:00Z") });
+      await getDb(ctx.db).execute(
+        sql`UPDATE "Pass" SET "availableAt"=now() WHERE name=${CLASSIFY_HISTORY}`,
+      );
+      expect(await history.page()).toBe(false);
+      vi.unstubAllGlobals();
+      await history.page();
+      expect(support).toHaveBeenCalledOnce();
+      expect(
+        (await getDb(ctx.db).select().from(ask)).every((a) => a.hosted),
+      ).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+      call.mockRestore();
+      merchant.mockRestore();
+      support.mockRestore();
     }
   });
   it("files the two immediate Asks for a single member acceptance outside a routine window", async () => {
@@ -685,13 +870,29 @@ describe("statement spending review and re-import", () => {
       vi.unstubAllGlobals();
     }
   });
-  it("attaches a bulk-accepted copy to the transaction already booked by another source", async () => {
+  async function crossSourceCandidate(
+    scenario:
+      | "same date"
+      | "different descriptors"
+      | "repeated same-source charge",
+  ) {
     const history = await retainedHistory("cross-source");
     const { setup } = history;
     await recordSourceTransactionRecords(
       ctx.db,
       {
         ...setup.input,
+        rows: setup.input.rows.map((row) => ({
+          ...row,
+          statementDate:
+            scenario === "same date" ? row.statementDate : "2026-05-06",
+          ...(scenario === "different descriptors"
+            ? {
+                rawDescription: "Synthetic Ferry Ticket",
+                merchant: "Synthetic Ferry",
+              }
+            : {}),
+        })),
         import: {
           ...setup.input.import,
           source: "mint",
@@ -714,12 +915,44 @@ describe("statement spending review and re-import", () => {
       }),
     );
     const [existing] = (await ledgerRows()).transactions;
+    const preview = await acceptStatementHistory(ctx.db, ctx.actor, {
+      accounts: "all",
+      preview: true,
+    });
+    return {
+      history,
+      setup,
+      existing: existing!,
+      counts: preview.preview?.accounts[setup.account.output.id],
+    };
+  }
+  async function expectDuplicateHold(key: string) {
+    const [result] = await reconcileNow(ctx.db, [{ kind: "bankEvent", key }]);
+    expect(result?.gaps.flatMap((g) => g.actions)).toContainEqual(
+      expect.objectContaining({ kind: "same" }),
+    );
+    expect(
+      await getDb(ctx.db)
+        .select()
+        .from(recordKey)
+        .where(eq(recordKey.scopeKey, key)),
+    ).toHaveLength(0);
+    expect((await ledgerRows()).transactions).toHaveLength(1);
+  }
+  it("attaches an exact-date cross-source copy to its booked charge", async () => {
+    const { history, existing, counts } =
+      await crossSourceCandidate("same date");
     const call = answerHistory();
     try {
-      expect(await history.accept()).toMatchObject({ accepted: 1 });
+      expect(counts).toMatchObject({
+        wouldAccept: 1,
+        provenCopies: 1,
+        duplicateHolds: 0,
+      });
+      await history.accept();
       await history.page();
       expect((await ledgerRows()).transactions.map((t) => t.id)).toEqual([
-        existing!.id,
+        existing.id,
       ]);
       expect(
         await getDb(ctx.db)
@@ -727,8 +960,86 @@ describe("statement spending review and re-import", () => {
           .from(recordKey)
           .where(eq(recordKey.scopeKey, history.rows[0]!.id)),
       ).toContainEqual(
-        expect.objectContaining({ entityId: existing!.id, minted: false }),
+        expect.objectContaining({ entityId: existing.id, minted: false }),
       );
+    } finally {
+      call.mockRestore();
+    }
+  });
+  it("holds equal money two days apart when the descriptors differ", async () => {
+    const { history, counts } = await crossSourceCandidate(
+      "different descriptors",
+    );
+    const call = answerHistory();
+    try {
+      expect(counts).toMatchObject({
+        wouldAccept: 1,
+        provenCopies: 0,
+        duplicateHolds: 1,
+      });
+      await history.accept();
+      await history.page();
+      await expectDuplicateHold(history.rows[0]!.id);
+    } finally {
+      call.mockRestore();
+    }
+  });
+  it("never attaches two charges four days apart from one source to the same transaction", async () => {
+    const { history, setup, existing } = await crossSourceCandidate(
+      "repeated same-source charge",
+    );
+    const call = answerHistory();
+    try {
+      await history.accept();
+      await history.page();
+      expect(
+        await getDb(ctx.db)
+          .select()
+          .from(recordKey)
+          .where(eq(recordKey.scopeKey, history.rows[0]!.id)),
+      ).toContainEqual(
+        expect.objectContaining({ entityId: existing.id, minted: false }),
+      );
+      await recordSourceTransactionRecords(
+        ctx.db,
+        {
+          ...setup.input,
+          import: {
+            ...setup.input.import,
+            fingerprint: "synthetic-recurring-charge",
+          },
+          rows: setup.input.rows.map((row) => ({
+            ...row,
+            statementDate: "2026-05-08",
+          })),
+        },
+        ctx.actor,
+      );
+      const [repeat] = await getDb(ctx.db)
+        .select()
+        .from(sourceTransactionRecord)
+        .where(eq(sourceTransactionRecord.statementDate, "2026-05-08"));
+      const key = repeat!.occurrenceId;
+      await getDb(ctx.db)
+        .insert(evidenceBinding)
+        .values({
+          factKind: "manualEntry",
+          factId: crypto.randomUUID(),
+          basis: "baseline",
+          scopeKind: "bankEvent",
+          scopeKey: key,
+          eventKey: `baseline:empty:bankEvent:${key}`,
+        });
+      expect(
+        await acceptStatementHistory(ctx.db, ctx.actor, {
+          accounts: "all",
+          from: "2026-05-08",
+        }),
+      ).toMatchObject({ accepted: 1 });
+      while (await history.page()) {
+        /* Finish both selections. */
+      }
+      await expectDuplicateHold(key);
     } finally {
       call.mockRestore();
     }
@@ -1843,7 +2154,12 @@ describe("statement spending review and re-import", () => {
       vendors: await getDb(ctx.db).select().from(vendorTable),
       bindings: await getDb(ctx.db).select().from(evidenceBinding),
       keys: await getDb(ctx.db).select().from(recordKey),
-      drift: (await getDb(ctx.db).select().from(drift)).map((row) => ({
+      drift: (
+        await getDb(ctx.db)
+          .select()
+          .from(drift)
+          .orderBy(drift.scopeKind, drift.scopeKey)
+      ).map((row) => ({
         scope: `${row.scopeKind}:${row.scopeKey}`,
         proposalHash: row.proposalHash,
       })),

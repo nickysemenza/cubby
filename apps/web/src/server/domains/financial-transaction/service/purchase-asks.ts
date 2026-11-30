@@ -12,6 +12,9 @@ import {
   STATEMENT_TRANSACTION_KIND_FEATURE,
   STATEMENT_HISTORY_FEATURE,
   STATEMENT_COUNTERPARTY_FEATURE,
+  HISTORY_MERCHANT_FEATURE,
+  HISTORY_SUPPORT_FEATURE,
+  HISTORY_ESCROW_FEATURE,
   MERCHANT_IDENTITY_FEATURE,
   MERCHANT_IDENTITY_SUPPORT_FEATURE,
   LOAN_ESCROW_DISBURSEMENT_FEATURE,
@@ -92,6 +95,7 @@ function historyClassificationInput(
     providerAmount: bigint;
   },
   accountKind: string,
+  amountMinor = -row.providerAmount,
 ) {
   return structuredModelInput(
     STATEMENT_HISTORY_FEATURE,
@@ -102,7 +106,7 @@ function historyClassificationInput(
         category: row.sourceCategory,
         date: row.statementDate,
         status: row.providerStatus,
-        amount: Number(-row.providerAmount) / 100,
+        amount: Number(amountMinor) / 100,
         accountKind,
       }),
     ),
@@ -120,6 +124,19 @@ export const statementAsks = {
   choiceAnswer,
 };
 export const purchaseAsks = {
+  historyMerchant: modelAskFor(HISTORY_MERCHANT_FEATURE),
+  historySupport: modelAskFor(HISTORY_SUPPORT_FEATURE),
+  historyEscrow: modelAskFor(HISTORY_ESCROW_FEATURE),
+  historySupportRequest: (input: Parameters<typeof supportRequest>[0]) =>
+    structuredModelInput(
+      HISTORY_SUPPORT_FEATURE,
+      HISTORY_SUPPORT_FEATURE.request(JSON.stringify(input)),
+    ),
+  historyEscrowRequest: (input: Parameters<typeof escrowRequest>[0]) =>
+    structuredModelInput(
+      HISTORY_ESCROW_FEATURE,
+      HISTORY_ESCROW_FEATURE.request(JSON.stringify(input)),
+    ),
   merchantIdentityAsk,
   merchantIdentityRequest,
   merchantAnswer,

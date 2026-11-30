@@ -164,7 +164,8 @@ export class DatabaseFreshnessDurableObject
   }
 
   async editWorkSchedule(input: EditWorkSchedule): Promise<ScheduleEditResult> {
-    const { expectedVersion, windows } = editWorkScheduleSchema.parse(input);
+    const { expectedVersion, windows, historyRowsPerWindow } =
+      editWorkScheduleSchema.parse(input);
     return this.ctx.storage.transaction(async (storage) => {
       const current = (await storage.get<StoredSchedule>("work-schedule")) ?? {
         version: 1,
@@ -174,6 +175,8 @@ export class DatabaseFreshnessDurableObject
       const saved: WorkSchedule = {
         version: current.version + 1,
         windows,
+        historyRowsPerWindow:
+          historyRowsPerWindow ?? current.historyRowsPerWindow,
         ...(current.oneOff ? { oneOff: current.oneOff } : {}),
       };
       const now = new Date();

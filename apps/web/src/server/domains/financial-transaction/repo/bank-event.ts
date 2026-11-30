@@ -4,13 +4,15 @@ import {
   type FinancialTransactionCreateInput,
 } from "@cubby/schemas/financial-transaction";
 import { statementMerchantKey } from "@cubby/schemas/statement-answers";
+import { STATEMENT_HISTORY_PASS } from "@cubby/schemas/statement-decision";
 import { minorToMoney, moneyToMinor } from "@cubby/shared";
 import { sql } from "drizzle-orm";
 
 import { shiftPlainDate } from "~/lib/household-date";
+import { sourceOccurrenceHasUnresolvedHistory } from "~/server/db/computed/source-occurrence-history-sql";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { manualEntry, recordKey } from "~/server/db/kernel-schema";
+import { decision, manualEntry, recordKey } from "~/server/db/kernel-schema";
 import {
   financialAccount,
   financialTransaction,
@@ -193,6 +195,8 @@ type BankInput = {
   transferAliases: Map<string, string[]>;
   candidates: (typeof financialTransaction.$inferSelect)[];
   acceptedCandidates: Set<string>;
+  sameSourceTargets: Set<string>;
+  pendingAcceptances: ReadonlySet<string>;
   peers: {
     inBatch: boolean;
     owner: typeof sourceOccurrence.$inferSelect;
@@ -391,7 +395,7 @@ export function createBankEvent({
         })
       : null;
     let kind = manual?.kind ?? rule?.kind ?? "other";
-    if (observation && (!kindAssigned || bulk)) {
+    if (observation && !kindAssigned) {
       const question = {
         descriptor: observation.rawDescription,
         merchant: observation.merchant,
@@ -402,24 +406,13 @@ export function createBankEvent({
         accountKind: resolved.identity.kind,
       };
       const votes = () => {
-        if (bulk) {
-          // Only the routine Pass may file and send this funded Ask.
-          const answer = c.answer(
-            historyAsk,
-            historyInput(observation, resolved.identity.kind),
-            { request: false },
-          );
-          return answer.status === "answered"
-            ? historyAnswer(answer.output)
-            : null;
-        }
         const answer = c.answer(
           statementKindAsk,
           choiceRequest(
             STATEMENT_TRANSACTION_KIND_FEATURE,
             JSON.stringify(question),
           ),
-          { historical, fill },
+          { historical, fill, request: !bulk },
         );
         const counterparty = c.answer(
           counterpartyAsk,
@@ -427,10 +420,22 @@ export function createBankEvent({
             STATEMENT_COUNTERPARTY_FEATURE,
             JSON.stringify(question),
           ),
-          { historical, fill },
+          { historical, fill, request: !bulk },
         );
-        if (answer.status === "missing" || counterparty.status === "missing")
+        if (answer.status === "missing" || counterparty.status === "missing") {
+          if (bulk) {
+            // Only the routine Pass may file and send this funded Ask.
+            const answer = c.answer(
+              historyAsk,
+              historyInput(observation, resolved.identity.kind, amount),
+              { request: false },
+            );
+            return answer.status === "answered"
+              ? historyAnswer(answer.output)
+              : null;
+          }
           return null;
+        }
         return {
           kind: choiceAnswer(
             answer.output,
@@ -606,13 +611,14 @@ export function createBankEvent({
         [acceptedDescriptorObservations, observationAmounts],
       ),
       source.table(ledgerParty, ["kind", "deletedAt"]),
+      source.table(decision, ["subject", "channel", "kind", "value"]),
       source.table(vendor, ["name", "aliases", "deletedAt"]),
       source.table(recordKey, ["scopeKind", "scopeKey", "entity", "entityId"]),
     ],
     writes: [bankTransactionWrites],
     asks: [statementKindAsk, counterpartyAsk, historyAsk],
     async load(reads, keys) {
-      const [accountRows, parties, owned] = await Promise.all([
+      const [accountRows, parties, owned, selections] = await Promise.all([
         reads.select(
           financialAccount,
           accountRosterColumns.map((column) =>
@@ -626,6 +632,20 @@ export function createBankEvent({
           recordKey,
           [],
           sql`${recordKey.scopeKind}='bankEvent' AND ${recordKey.entity}=${"financialTransaction"} AND ${recordKey.scopeKey}=ANY(${textArrayParam(keys)})`,
+        ),
+        // Each selection drives its active row explicitly. An ordinary replay
+        // must also observe its pace when old Answers already exist.
+        reads.select(
+          decision,
+          [],
+          sql`${decision.subject}=ANY(${textArrayParam(keys.map((key) => `bank:${key}`))})
+          AND ${decision.channel}=${"assignment"} AND ${decision.slot}=${"accept"} AND ${decision.value} ? 'selection'
+          AND (EXISTS (SELECT 1 FROM "Pass" p WHERE p.name=${STATEMENT_HISTORY_PASS} AND p.key=${decision.value}->>'selection'
+            AND p."doneAt" IS NULL AND p.cursor->>'active' IS DISTINCT FROM substr(${decision.subject},6)
+            AND substr(${decision.subject},6)>coalesce(p.cursor->>'drained',''))
+          OR EXISTS (SELECT 1 FROM "SourceOccurrence" o WHERE ${notDeleted("o")} AND 'bank:' || o.id=${decision.subject}
+            AND (o.disposition<>${"open"} OR o."replacementObservationId" IS NOT NULL OR
+              ${sourceOccurrenceHasUnresolvedHistory(sql`o.id`, sql`o."acceptedTransactionId"`)})))`,
         ),
       ]);
       const ownIds = [...new Set(owned.map((row) => row.entityId))];
@@ -828,6 +848,18 @@ export function createBankEvent({
                       !row.supersededByOccurrenceId,
                   )),
               candidates,
+              pendingAcceptances: new Set(selections.map((d) => d.id)),
+              sameSourceTargets: new Set(
+                accepted
+                  .filter(
+                    (row) =>
+                      row.source === occurrence?.source &&
+                      !row.deletedAt &&
+                      !row.withdrawnAt &&
+                      !row.supersededByOccurrenceId,
+                  )
+                  .map((row) => String(row.acceptedTransactionId)),
+              ),
               acceptedCandidates: new Set(
                 accepted
                   .filter((row) => !row.deletedAt)
@@ -863,6 +895,32 @@ export function createBankEvent({
           )
             return;
           const scoped = reads.for(key);
+          const targets = input.candidates.map((row) => row.id);
+          if (targets.length) {
+            const links = await scoped.select(
+              recordKey,
+              targets.map((id) => `record:financialTransaction:${id}`),
+              sql`${recordKey.scopeKind}='bankEvent' AND ${recordKey.entity}=${"financialTransaction"} AND ${recordKey.entityId}=ANY(${textArrayParam(targets)}::uuid[]) AND ${recordKey.mergedAt} IS NULL AND ${recordKey.rejectedAt} IS NULL`,
+            );
+            const occurrenceLinks = links.filter(
+              (link) => !link.scopeKey.startsWith("manual:"),
+            );
+            const linked = await scoped.rows(
+              sourceOccurrence,
+              occurrenceLinks.map((link) => link.scopeKey),
+            );
+            for (const link of occurrenceLinks) {
+              const row = linked.get(link.scopeKey);
+              if (
+                row &&
+                row.source === head.source &&
+                !row.deletedAt &&
+                !row.withdrawnAt &&
+                !row.supersededByOccurrenceId
+              )
+                input.sameSourceTargets.add(link.entityId);
+            }
+          }
           const nearby = await scoped.lookup(
             sourceTransactionRecord,
             observationAmounts,
@@ -1024,6 +1082,22 @@ export function createBankEvent({
           );
         return retained(c);
       }
+      const observation = input.observations.find(
+        (row) => row.id === owner?.currentObservationId,
+      );
+      const acceptance = c.decision("assignment", subject, "accept");
+      const history = acceptance?.value;
+      const bulk =
+        !!history && typeof history === "object" && !Array.isArray(history);
+      if (bulk && history.observationId !== observation?.id) {
+        if (existing) c.disagree("The accepted statement observation changed.");
+        else
+          c.gap.evidence(
+            "Waiting for fresh acceptance of the current statement observation",
+            "cubby",
+          );
+        return retained(c);
+      }
       if (owner && owner.reviewState !== "ready") {
         c.gap.decision(
           "the source occurrence identity and current observation",
@@ -1049,9 +1123,6 @@ export function createBankEvent({
         if (existing) c.emit({ kind: "purchaseEvent", key: existing });
         return retained(c);
       }
-      const observation = input.observations.find(
-        (row) => row.id === owner?.currentObservationId,
-      );
       const manual =
         input.manual && !input.occurrence
           ? financialTransactionCreateInput.parse(input.manual.payload)
@@ -1093,12 +1164,8 @@ export function createBankEvent({
             candidate.id ===
             (manual ? c.reference("financialAccount", manual.accountId) : null),
         );
-      const acceptance = c.decision("assignment", subject, "accept");
-      const history = acceptance?.value;
-      const bulk =
-        !!history && typeof history === "object" && !Array.isArray(history);
-      if (bulk && history.observationId !== observation?.id) {
-        if (existing) c.disagree("The accepted statement observation changed.");
+      if (!existing && bulk && input.pendingAcceptances.has(acceptance!.id)) {
+        c.gap.evidence("Routine admission for accepted bank history", "cubby");
         return retained(c);
       }
       const derive = (resolved: Account, acceptedAccountOnly: boolean) =>
@@ -1165,8 +1232,8 @@ export function createBankEvent({
           );
         else
           c.gap.evidence(
-            "The account reviewed for this statement observation",
-            "agent",
+            "Waiting for fresh acceptance of the current statement account",
+            "cubby",
           );
         return retained(c);
       }
@@ -1265,6 +1332,19 @@ export function createBankEvent({
         const copy =
           bulk &&
           unresolved.length === 1 &&
+          !input.sameSourceTargets.has(unresolved[0]!.id) &&
+          !!observation &&
+          (observation.statementDate === unresolved[0]!.postedDate ||
+            observation.statementDate === unresolved[0]!.transactionDate ||
+            [observation.rawDescription, observation.merchant].some((label) => {
+              const normalized = canonicalDescriptor(label ?? "");
+              return (
+                normalized.length > 0 &&
+                [unresolved[0]!.rawDescription, unresolved[0]!.merchant].some(
+                  (other) => canonicalDescriptor(other ?? "") === normalized,
+                )
+              );
+            })) &&
           peers.some((p) => p.transactionId === unresolved[0]!.id) &&
           peers.every(
             (p) =>

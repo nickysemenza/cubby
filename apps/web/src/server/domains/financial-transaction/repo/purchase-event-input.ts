@@ -18,6 +18,7 @@ import type { Binding } from "~/server/kernel/api";
 
 export type Input = {
   key: string;
+  historyBooking?: boolean;
   bindings: Binding[];
   orderBindings: Binding[];
   orders: OrderBookingInput[];

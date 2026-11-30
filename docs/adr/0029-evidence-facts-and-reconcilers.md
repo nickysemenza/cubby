@@ -893,8 +893,11 @@ applies the same rule while those conditions hold; new evidence takes the
 ordinary path, where the baseline holds the scope for a member. A prompt or
 model revision never lifts a deferral. A member can accept current statement heads
 for one resolved account or all accounts across an inclusive statement-date range.
-Each acceptance names the observation and account. A routine Pass obtains the
-kind and counterparty together within the household plan and paid budgets.
+Each acceptance names the observation, account and selection. One cursor per
+selection drains current heads in routine windows at the household row pace.
+Classification and follow-on merchant identity, support and loan escrow share
+the same slot and household plan and paid budgets. A changed head waits for
+fresh acceptance in Background Work.
 The bank reconciler uses their Answer and its ordinary identity check. The
 decision covers the first insertion or proven attachment. Later changes remain
 subject to the accepted baseline. Explicit acceptance and independently owed work

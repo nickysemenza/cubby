@@ -151,12 +151,32 @@ export async function readBackgroundWork(
       WHERE p.name = 'fields.reconcile' AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL ${passItem}
         AND p.cursor->>'key' ~ '^[A-Za-z][A-Za-z0-9_-]*:[0-9a-f-]{36}$'
       UNION ALL
-      SELECT p.name, p.key, ${"bankEvent"}::text, p.cursor->>'occurrenceId' FROM "Pass" p
+      SELECT p.name,p.key,'bankEvent',p.cursor->>'active' FROM "Pass" p
       WHERE p.name=${CLASSIFY_HISTORY} AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL ${passItem}
+    ), accepted_heads AS (
+      SELECT d.at,d.value,o."currentObservationId",o.id FROM "Decision" d JOIN "SourceOccurrence" o ON d.subject='bank:' || o.id
+      WHERE d.slot=${"accept"} AND d.channel=${"assignment"} AND d.value ? 'selection'
+        AND ${notDeleted("o")} AND o."withdrawnAt" IS NULL AND o."supersededByOccurrenceId" IS NULL
+        AND o.disposition=${"open"} AND o."acceptedTransactionId" IS NULL
+        AND NOT EXISTS (SELECT 1 FROM "Decision" newer WHERE newer.subject=d.subject AND newer.slot=d.slot
+          AND newer.channel=d.channel AND (newer.at,newer.id)>(d.at,d.id))
+        AND NOT EXISTS (SELECT 1 FROM "RecordKey" k WHERE k."scopeKind"='bankEvent' AND k."scopeKey"=o.id::text AND k.entity=${"financialTransaction"})
+        ${itemId ? sql`AND md5('scope:bankEvent:' || o.id)=${itemId}` : sql``}
+    ), history_rows AS (
+      SELECT a.id,a.at, p."availableAt",p."claimDeadline",p."claimToken",p."waitCause",p.attempts,p."maxAttempts",
+        a.value->>'observationId' IS DISTINCT FROM a."currentObservationId"::text OR
+          s."firstGap"=${"Waiting for fresh acceptance of the current statement account"} AS stale
+      FROM accepted_heads a LEFT JOIN "Pass" p ON p.name=${CLASSIFY_HISTORY} AND p.key=a.value->>'selection'
+      LEFT JOIN "ScopeState" s ON s."scopeKind"='bankEvent' AND s."scopeKey"=a.id::text
+      WHERE a.value->>'observationId' IS DISTINCT FROM a."currentObservationId"::text
+        OR s."firstGap"=${"Waiting for fresh acceptance of the current statement account"}
+        OR (p.key IS NOT NULL AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL
+          AND a.id::text > coalesce(p.cursor->>'drained',''))
     ), candidate_scopes AS MATERIALIZED (
       SELECT d."scopeKind", d."scopeKey" FROM "ScopeDirty" d WHERE true ${scopeItem}
       UNION SELECT "scopeKind", "scopeKey" FROM candidate_ask_links
       UNION SELECT "scopeKind", "scopeKey" FROM pass_targets
+      UNION SELECT 'bankEvent',id::text FROM history_rows
     ), candidate_evidence AS MATERIALIZED (
       SELECT DISTINCT input->${"fact"}::text->>${"kind"}::text AS kind, input->${"fact"}::text->>${"id"}::text AS id
       FROM candidate_scopes c JOIN "ScopeState" s USING ("scopeKind", "scopeKey")
@@ -234,6 +254,11 @@ export async function readBackgroundWork(
         d."scopeKind", d."scopeKey", d."createdAt", d.routine AS routine, true AS runnable, false AS settling,
         d."lastError" IS NOT NULL AS retrying, (${viewerCanRunNow} AND ${scopeCanRunNow(sql`d`, sql`now()`)}) AS "actionable"
       FROM "ScopeDirty" d JOIN kinds ON kinds.kind=d."scopeKind" WHERE true ${scopeItem}
+        AND NOT EXISTS (SELECT 1 FROM history_rows h WHERE d."scopeKind"='bankEvent' AND d."scopeKey"=h.id::text)
+      UNION ALL
+      SELECT ${"scope"}::text,'bankEvent',h.id::text,'Accepted bank history',CASE WHEN NOT coalesce(h.stale,false) THEN h."availableAt" END,
+        NULL,NULL,CASE WHEN h.stale THEN 'fresh_acceptance' ELSE h."waitCause" END,coalesce(h.attempts,0),coalesce(h."maxAttempts",1),
+        false,NULL,'bankEvent',h.id::text,h.at,true,NOT coalesce(h.stale,false),false,false,false FROM history_rows h
       UNION ALL
       SELECT ${"pass"}::text::text, p.name, p.key,
         CASE WHEN p.name='fields.reconcile' AND target."scopeKey" LIKE 'run:%' THEN 'Run summary'
@@ -278,7 +303,8 @@ export async function readBackgroundWork(
           WHEN settling THEN 'Waiting for an answer or claim recovery'
           WHEN attempts>=maximum THEN 'Attempt limit reached'
           WHEN "waitCause" IS NOT NULL AND ("availableAt" IS NULL OR "availableAt">${observed}) THEN
-            CASE "waitCause" WHEN ${"in_flight"}::text THEN 'Waiting for its answers'
+            CASE "waitCause" WHEN 'fresh_acceptance' THEN 'Waiting for fresh acceptance of the current observation'
+              WHEN ${"in_flight"}::text THEN 'Waiting for its answers'
               ELSE 'Waiting for ' || replace("waitCause", '_', ' ') END
           WHEN NOT runnable THEN 'Waiting for its producer'
           WHEN "availableAt" IS NULL THEN 'Waiting for a dependency'

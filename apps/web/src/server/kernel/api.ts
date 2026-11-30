@@ -18,7 +18,9 @@ import {
 
 import type { AskWaiters } from "./ask";
 import { cancelClaimable } from "./claim";
+import { computeBatch } from "./compute";
 import type { DecisionWriters } from "./decide";
+import type { DecisionInForce, Desired } from "./define";
 import type {
   AskKind,
   ColumnRef,
@@ -171,6 +173,61 @@ export async function reconcileNow(
   options?: { waitMs?: number; runId?: string },
 ): Promise<Outcome[]> {
   return (await productionKernel()).reconcileNow(db, scopes, options);
+}
+
+/** Inspect a scope's normal pure result and pending hosted calls without filing work or applying writes. */
+export async function inspectScopes(
+  db: Database,
+  kind: string,
+  keys: readonly string[],
+  assignments: ReadonlyMap<
+    string,
+    ReadonlyMap<string, DecisionInForce>
+  > = new Map(),
+): Promise<{ key: string; desired: Desired; hosted: Desired["asks"] }[]> {
+  const { registry } = await productionKernel();
+  const reconciler = registry.reconcilers.get(kind);
+  if (!reconciler) throw new Error(`Unknown scope ${kind}`);
+  const hosted = new Map<Desired, Desired["asks"]>();
+  const inspected = await computeBatch(
+    repositoryQueries(db),
+    registry,
+    {
+      ...reconciler,
+      reconcile(input, c) {
+        const calls: { kind: AskKind; input: unknown }[] = [];
+        const desired = reconciler.reconcile(input, {
+          ...c,
+          decision(channel, subject, slot) {
+            return (
+              (channel === "assignment" && slot
+                ? assignments.get(subject)?.get(slot)
+                : undefined) ?? c.decision(channel, subject, slot)
+            );
+          },
+          answer(ask, value, options) {
+            const result = c.answer(ask, value, options);
+            if (ask.hosted && result.status === "missing")
+              calls.push({ kind: ask, input: value });
+            return result;
+          },
+        });
+        hosted.set(desired, calls);
+        return desired;
+      },
+    },
+    keys.map((key) => ({ kind, key })),
+    { db, locked: false, hideBaseline: false },
+  );
+  return inspected.map((row) => {
+    if (!row.desired || row.error)
+      throw row.error ?? new Error("Missing inspected scope");
+    return {
+      key: row.scope.key,
+      desired: row.desired,
+      hosted: hosted.get(row.desired) ?? [],
+    };
+  });
 }
 
 /** A record's machinery from one snapshot, checked against the viewer. */

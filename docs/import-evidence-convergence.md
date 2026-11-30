@@ -1107,18 +1107,30 @@ statement dates. Each page scans up to 32 retained occurrences. The operation
 returns counts and a continuation key when more remain. Submit
 `history.continuation` to read the cumulative counts through completion. Continuations
 use the original retention cutoff and recheck the selected head under the money
-gate. Each eligible head receives its own bank acceptance and routine
-classification Pass. Background Work links waiting classifications to their source
-occurrences and reports window and funding waits.
+gate. Each eligible head receives its own bank acceptance. One routine Pass per
+selection scans and drains its members from a durable cursor. Background Work
+reports window and funding waits. A changed head requires fresh acceptance.
 
-One fast-tier Answer supplies both the kind and counterparty. Only routine
-windows admit these calls, one at a time, with at most 32 new classification
-Asks per window. Plan and paid admission applies before filing and again
-before sending. Each model attempt writes its usage to the household ledger
-before the next history classification can start. Unsupported votes keep the transaction unbooked. A first
-booking may attach a uniquely paired source copy. A competing transaction
-without proof of identity opens the same-or-distinct member decision. The
-acceptance covers the first booking on that observation and account.
+Set `history.preview` to `true` for read-only per-account counts of eligible
+heads, proven attachments, same-or-distinct holds, plain new bookings and
+other evidence waits. Repeat the selector with `previewAfter` set to
+`preview.nextAfter` and sum the pages until it is null. The preview compares
+against the transactions already booked at the time of each page.
+
+The budgeted fast tier supplies missing classification votes together and
+answers the spending questions a booking actually needs: merchant identity,
+support for a proposed business and escrow on a loan. A member-assigned kind
+or a stored pair of classification Answers avoids the combined call. One
+household slot admits up to `historyRowsPerWindow` rows, default 200, per
+routine window across all selections. Every model call checks plan and paid
+admission before filing and sending and accounts each attempt before the next
+call. Unsupported votes keep the transaction unbooked.
+
+A unique cross-source candidate at the same amount on the resolved account
+within three days can attach when the dates match exactly or a normalized
+descriptor matches. Every live owner of the target must come from another
+source. Other candidates open the same-or-distinct decision. The acceptance
+covers the first booking on the pinned observation and account.
 
 Acceptance and ordinary financial edits reserve command keys, then lock sorted
 occurrences before settlement-party, Purchase, FinancialTransaction and Expense

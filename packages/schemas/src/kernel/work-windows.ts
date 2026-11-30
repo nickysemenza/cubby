@@ -45,15 +45,19 @@ const oneOffWorkWindowSchema = z.object({
 });
 type OneOffWorkWindow = z.infer<typeof oneOffWorkWindowSchema>;
 
+export const DEFAULT_HISTORY_ROWS_PER_WINDOW = 200;
+const historyRowsPerWindow = z.int().positive().max(10000).optional();
 export const workScheduleSchema = z.object({
   version: z.int().positive(),
   windows: windowsSchema,
+  historyRowsPerWindow,
   /** Absent reads as none. */
   oneOff: z.array(oneOffWorkWindowSchema).max(16).optional(),
 });
 export const editWorkScheduleSchema = z.object({
   expectedVersion: z.int().positive(),
   windows: editedWindows,
+  historyRowsPerWindow,
 });
 export type WorkSchedule = z.infer<typeof workScheduleSchema>;
 export type EditWorkSchedule = z.infer<typeof editWorkScheduleSchema>;
