@@ -859,14 +859,31 @@ the same transaction. A changed vector or an invalidated check runs the exact
 eligibility query. A scan records a negative result only while its token is
 current, so an intervening write or another check can discard it.
 
-The sweep visits eligible scopes and computes the desired output from existing
-answers only and issues no asks.
-With no record difference and no missing answer it advances the scope's
-version and refreshes its gaps, input provenance and dependencies under the
-input revision fence. This metadata refresh creates no dirty work or asks.
-Optional revisions of accepted values can advance without an Ask when the
-scope has no consequential change. The sweep keeps accepted values and
-bindings and retains dependencies so new evidence can trigger reconciliation.
+The sweep computes each eligible scope with its accepted baseline visible and
+hidden, using retained answers. If both computations leave the records,
+ownership and evidence bindings unchanged and discover no new downstream scope,
+the scope can advance. For a legacy proposal, a recorded emit counts as
+covered if its exact target is queued or has since reconciled and still reads
+the source's ownership or an owned record. The
+publication keeps baseline bookkeeping in place and writes only the scope's
+version, inputs, dependencies and deferrals, retiring its Drift and the
+Drift's gap. It files no Ask and dirties no other scope.
+
+When such a change would create non-fill Asks, ScopeState keeps each Ask's
+feature and declared evidence identity with the facts it was deferred on.
+The fact set uses the visible computation's scope-local observations, accepted
+records, direct identity lookups and member decisions. Shared table dependency
+revisions still trigger recomputation. Lifting requires a change in the
+scope's own evidence. An ordinary run that sees new evidence follows normal
+Ask and hold rules even on the first run under new rules. A held publication
+keeps the previous evidence basis. An Ask whose deferral lifts still goes
+through ordinary baseline and Drift holds. An unchanged
+reconcile or a revision to the prompt, model or rendered policy keeps the
+deferral. Filing or withdrawing a question prunes its deferral. A stale
+approval that advances an unchanged scope reports the advance to the member.
+Existing Ask links and their stored gaps stay with the scope. A scope with
+another hold retains the Ask needs and gaps that explain it.
+
 An empty cutover baseline can also advance when the reconciler marks missing
 inference as historical, the scope owns no records, owes no linked Ask and
 holds no Drift proposal under the current rules, the proposed effect is
@@ -877,8 +894,7 @@ ordinary path, where the baseline holds the scope for a member. A prompt or
 model revision never lifts a deferral. Explicit acceptance and independently owed work
 follow the ordinary reconciliation path. An accepted posting date supported by a posted statement
 does not establish a separate transaction date.
-Otherwise the shape of the baseline-released difference decides who acts
-(`kernel/drift-ruling.ts`); only a money-changing rewrite needs a member:
+The proposed effects determine who acts (`kernel/drift-ruling.ts`):
 
 - **Fill.** Every change writes a projection or, on a lane other than money,
   fills an empty value; or every missing answer fills a value no accepted
@@ -886,9 +902,6 @@ Otherwise the shape of the baseline-released difference decides who acts
   A money lane fills nothing on accepted history without a proposal. The
   sweep dirties the scope; its normal run applies the fill and files those
   asks under the kept baseline.
-- **Asks only.** No record difference, only asks that are neither `fill`
-  nor deferred as optional or historical. The sweep files none of them; they
-  wait in a priced proposal a member approves, and approval files them.
 - **Rewrite.** A record change whose reconciler declares a money read-back,
   with no ownership change, merge or non-fill ask. Cubby approves it in the
   next routine window with a Decision citing the rule, only while the
@@ -905,6 +918,8 @@ Otherwise the shape of the baseline-released difference decides who acts
   back, and every ownership write (attaching an existing record, a
   rejection) or merge. The proposal names ownership writes so an approval
   covers them; while the hold is open the scope publishes no new ownership.
+  A proposal records the computation it will replay, retaining the baseline
+  when the proposed effect depends on seeing it.
 - **Disagreement.** The scope keeps the reconciler's own gaps, which name who
   resolves it.
 
@@ -938,9 +953,10 @@ then be approved again, and
 leaves the baseline, owed answers and independently pending work intact; it
 adds no dirty work of its own.
 
-The `drift.reclassify` Pass (started by `machinery.reclassifyDrifts`) runs
-every stored proposal through these rules once, then reruns every other scope
-with a member gap, inside routine windows.
+The `drift.reclassify` Pass advances only eligible no-change scopes with stored
+Drifts inside routine windows. Its optional `rerunMemberGaps` phase dirties
+other member-gap scopes and can create paid work through their ordinary
+reconcilers. The flag defaults to false and is fixed for the active scan.
 
 The sweep is deterministic and spends nothing: its pages queue for the write
 gate, and one claim publishes page after page, each with its cursor, until the
@@ -977,11 +993,12 @@ through a sweep and through approval of other changes on that scope.
 
 An input-triggered reconcile also protects accepted baselines, an empty
 cutover baseline included, so a scope's first booking under one waits on
-approval. It applies a fill under the kept baseline; asks that are not `fill`
-wait in the proposal. A stored Drift proposal holds the scope the same way,
-baseline or not, while the run would change anything: records, bindings,
-ownership or non-fill asks. Once current Decisions supply everything a held
-proposal had left, the run publishes them and retires the proposal. A first
+approval. Fills apply under the kept baseline. A stored Drift protects
+records, bindings and ownership even for scopes without a baseline.
+Non-fill asks in a substantive proposal wait for approval. A no-change
+proposal advances under the deferral rule in section 11. Once current
+Decisions supply everything a held proposal had left, the run publishes them
+and retires the proposal. A first
 booking with neither a proposal nor a baseline is a normal run. Any other
 automatic difference records
 a Drift proposal, computed as approval computes it and classified as above,

@@ -26,6 +26,11 @@ export const fieldAsk = defineAsk({
   output: fieldAnswer,
   policy: { tier: FIELD_SUGGESTION_FEATURE.tier },
   label: "Cubby's answer",
+  evidenceIdentity: ({ entity, recordId, field }) => ({
+    entity,
+    recordId,
+    field,
+  }),
   admit: async (db, context) =>
     (await import("~/server/ai/model-asks")).admitModel(
       db,
