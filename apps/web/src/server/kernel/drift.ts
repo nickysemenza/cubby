@@ -218,6 +218,7 @@ const bookkeepingDifference = z.object({
     ),
   }),
   emits: z.array(z.object({ kind: z.string(), key: z.string() })),
+  asks: noWrites.optional(),
   followups: noWrites.optional(),
 });
 
@@ -349,14 +350,15 @@ function scopeAdvance({
   const defer =
     deferred &&
     !deferred.lifted.size &&
-    canDeferDriftAsks(state, evidence, preserveWaits) &&
-    (!preserveWaits ||
-      !basis?.evidence ||
-      (canonicalJson(basis.evidence) === canonicalJson(evidence) &&
-        !evidenceChanged(
-          basis.evidence,
-          scopeEvidence(hidden, decisionRevision),
-        )));
+    ((preserveWaits && !deferred.missing.length) ||
+      (canDeferDriftAsks(state, evidence, preserveWaits) &&
+        (!preserveWaits ||
+          !basis?.evidence ||
+          (canonicalJson(basis.evidence) === canonicalJson(evidence) &&
+            !evidenceChanged(
+              basis.evidence,
+              scopeEvidence(hidden, decisionRevision),
+            )))));
   const historicalClean =
     noChangeDrift(visible, hidden) &&
     historical &&
@@ -368,9 +370,8 @@ function scopeAdvance({
     (mode === "reclassify" || newEmits || (!historicalClean && !staysClean))
   )
     return null;
-  const kept = preserveWaits
-    ? nonDriftGaps(state?.gaps ?? [])
-    : mode === "reclassify" || (defer && deferred.missing.length)
+  const kept =
+    mode === "reclassify" || (defer && deferred.missing.length)
       ? nonDriftGaps(state?.gaps ?? []).filter(
           (gap) => !gap.inputHash || !deferred?.deferred.has(gap.inputHash),
         )
@@ -389,7 +390,7 @@ function scopeAdvance({
     version: visible.reconciler.version,
     rules: visible.reconciler.rules,
     gaps: kept,
-    inputs: preserveWaits ? null : usedInputs(visible),
+    inputs: usedInputs(visible),
     stage: resolveStage({
       ended: false,
       stuck: keepsStuckAsk(state, kept),
@@ -400,17 +401,14 @@ function scopeAdvance({
     firstGap: kept[0]?.input ?? null,
     inputsHash: visible.inputsHash,
     durationMs: Math.round(visible.durationMs),
-    keys: preserveWaits
-      ? []
-      : [...new Set([...visible.keys.keys(), ...hidden.keys.keys()])],
+    keys: [...new Set([...visible.keys.keys(), ...hidden.keys.keys()])],
     preserveWaits,
     deferredAsks: defer
       ? deferred.added
       : pruneDeferrals(state, allMissing(visible, hidden)),
-    reconciliationBasis: (preserveWaits && basis) || {
-      evidence,
-      emits:
-        state?.reconciliationBasis?.emits ?? state?.legacyCoveredEmits ?? [],
+    reconciliationBasis: {
+      evidence: preserveWaits ? (basis?.evidence ?? evidence) : evidence,
+      emits: basis?.emits ?? state?.legacyCoveredEmits ?? [],
     },
   };
 }
@@ -511,10 +509,10 @@ async function proposeOrAdvance(
       WITH incoming AS (
         SELECT * FROM jsonb_to_recordset(${JSON.stringify(page)}::jsonb) AS incoming(
           kind text, key text, version int, rules text, gaps jsonb, inputs jsonb, stage text,
-          "nextActor" text, "firstGap" text, "inputsHash" text, "durationMs" int, keys jsonb, "deferredAsks" jsonb, "reconciliationBasis" jsonb, "preserveWaits" bool)
+          "nextActor" text, "firstGap" text, "inputsHash" text, "durationMs" int, keys jsonb, "deferredAsks" jsonb, "reconciliationBasis" jsonb)
       ), advanced AS (
         UPDATE "ScopeState" s SET version = incoming.version, rules = incoming.rules,
-          gaps = incoming.gaps, inputs = coalesce(incoming.inputs, s.inputs), stage = incoming.stage,
+          gaps = incoming.gaps, inputs = incoming.inputs, stage = incoming.stage,
           "deferredAsks" = nullif(incoming."deferredAsks", '[]'::jsonb),
           "reconciliationBasis" = incoming."reconciliationBasis",
           "nextActor" = incoming."nextActor", "firstGap" = incoming."firstGap",
@@ -524,8 +522,7 @@ async function proposeOrAdvance(
         WHERE s."scopeKind" = incoming.kind AND s."scopeKey" = incoming.key
           AND s."mergedIntoKey" IS NULL
           AND NOT EXISTS (SELECT 1 FROM "ScopeDirty" d WHERE d."scopeKind" = s."scopeKind" AND d."scopeKey" = s."scopeKey")
-        RETURNING s."scopeKind" AS kind, s."scopeKey" AS key,
-          CASE WHEN incoming."preserveWaits" THEN NULL ELSE incoming.keys END AS keys
+        RETURNING s."scopeKind" AS kind, s."scopeKey" AS key, incoming.keys
       ), ${scopeDependencyChanges("advanced")}
       DELETE FROM "Drift" p USING advanced
       WHERE p."scopeKind" = advanced.kind AND p."scopeKey" = advanced.key

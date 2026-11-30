@@ -974,10 +974,11 @@ baseline snapshots or order bindings. Each released order must resolve to the
 same single live Purchase with its baseline kept or released. The stored
 proposal's downstream targets must also be covered. The same agent and source
 waits must appear in both views in their stored order. The advance keeps the
-stored waits, inputs, dependencies and any recorded reconciliation basis.
-A legacy scope without a basis records the observed evidence and verified emit
-coverage. The advance deletes the Drift without releasing Evidence bindings
-or publishing downstream work.
+stored waits and any recorded evidence basis, records the current inputs, and
+refreshes dependencies from both views. A scope without an evidence basis
+can advance with no missing Asks and records the observed evidence and verified
+emit coverage. The advance deletes the Drift without releasing Evidence
+bindings or publishing downstream work.
 
 The optional `rerunMemberGaps` phase dirties
 other member-gap scopes and can create paid work through their ordinary
