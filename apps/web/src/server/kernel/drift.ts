@@ -75,6 +75,7 @@ import { householdWrite, type WriteMode } from "./gate";
 import {
   CUBBY_DRIFT_CHECK_INPUT,
   DRIFT_GAP_INPUTS,
+  MEMBER_WORK_GAP_PATH,
   cubbyDriftCheckGap,
   heldBaselineGap,
   disagreementGaps,
@@ -108,6 +109,20 @@ const SWEEP_PAGE = 20;
 const sweepCursor = z
   .object({ kind: z.string(), after: z.string() })
   .nullable();
+
+const versionSweepCursor = z.union([
+  z.object({
+    phase: z.literal("member"),
+    at: sweepCursor,
+    resume: sweepCursor,
+  }),
+  z.object({ phase: z.literal("all"), at: sweepCursor }),
+  sweepCursor.transform((resume) => ({
+    phase: "member" as const,
+    at: null,
+    resume,
+  })),
+]);
 
 /**
  * The stale-scope predicate the sweep and its trigger share. The trigger asks
@@ -833,17 +848,31 @@ export function versionSweepPass(registry: () => KernelRegistry): Pass {
     window: "routine",
     gate: "queued",
     run: (db, cursor, claim) =>
-      runClaimedPages(
-        claim,
-        cursor,
-        async (page) =>
-          (await sweepPage(
+      runClaimedPages(claim, cursor, async (cursor) => {
+        const current = registry();
+        const position = versionSweepCursor.parse(cursor);
+        if (position.phase === "member") {
+          const page = await sweepPage(
             db,
-            registry(),
-            (reconciler) => stale(reconciler),
-            page,
-          )) ?? { cursor: null, done: true },
-      ),
+            current,
+            (reconciler) => sql`${stale(reconciler)}
+              AND s."mergedIntoKey" IS NULL
+              AND jsonb_path_exists(s.gaps, ${MEMBER_WORK_GAP_PATH}::jsonpath)`,
+            position.at,
+          );
+          if (page)
+            return { ...page, cursor: { ...position, at: page.cursor } };
+        }
+        const page = await sweepPage(
+          db,
+          current,
+          (reconciler) => stale(reconciler),
+          position.phase === "member" ? position.resume : position.at,
+        );
+        return page
+          ? { ...page, cursor: { phase: "all", at: page.cursor } }
+          : { cursor: null, done: true };
+      }),
   });
 }
 

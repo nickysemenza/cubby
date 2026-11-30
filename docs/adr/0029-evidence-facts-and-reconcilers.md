@@ -853,9 +853,11 @@ runs under the current rules only when one of its own inputs changed.
 
 The hourly check starts the `version.sweep` Pass when a registered scope has
 different rules, has no dirty row and has no Drift proposal under the current
-rules. A negative check is stored in a reserved, unclaimable Pass row for the
-exact registry rules vector. Scope writes that can introduce an eligible scope invalidate it in
-the same transaction. A changed vector or an invalidated check runs the exact
+rules. The pass revisits stale scopes with actionable member gaps before
+continuing the full scan from its checkpoint. A negative check is stored in a
+reserved, unclaimable Pass row for the exact registry rules vector. Scope writes
+that can introduce an eligible scope invalidate it in the same transaction.
+A changed vector or an invalidated check runs the exact
 eligibility query. A scan records a negative result only while its token is
 current, so an intervening write or another check can discard it.
 
