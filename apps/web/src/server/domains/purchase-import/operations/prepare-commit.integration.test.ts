@@ -927,6 +927,66 @@ describe("caller-driven purchase import", () => {
   });
   // Failure: two Emails in different threads carrying one order without an
   // order id, both prepared before either commits, book it twice.
+  // Exact verification of an accepted source writes no binding, so it needs
+  // no fresh purchaser proof: the sender that proved it may no longer.
+  it("verifies an accepted mail source against its live Purchase without fresh purchaser proof", async () => {
+    const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor);
+    const mail = await retainedMail(
+      party.id,
+      "verified-receipt",
+      "Order SYN-VERIFY-1: Synthetic trowel $12.00",
+      "7",
+    );
+    const order = {
+      stableOrderId: "verified",
+      vendorId: vendor.shortcode,
+      source: mailSource(mail),
+      extraction: {
+        status: "ready" as const,
+        candidate: {
+          orderId: "SYN-VERIFY-1",
+          orderedAt: "2026-09-21T12:00:00Z",
+          merchant: vendor.name,
+          currency: "USD",
+          printedGrandTotal: 12,
+          lines: [
+            {
+              title: "Synthetic trowel",
+              amount: 12,
+              lineKind: "principal" as const,
+            },
+          ],
+          payments: [],
+          allShipmentsDelivered: false,
+        },
+      },
+    };
+    const first = await memberImport(ctx.db, ctx.actor, {
+      key: "verified-first",
+      orders: [order],
+      defaultTrade: "other",
+    });
+    const { householdWrite } = await import("~/server/kernel/api");
+    const { withKernelApply } =
+      await import("~/server/db/kernel-apply-context");
+    await householdWrite(ctx.db, (tx) =>
+      withKernelApply(null, async () => {
+        await getDb(tx).execute(
+          sql`UPDATE "Vendor" SET website = 'https://elsewhere.example', "orderEmailSenders" = '{}', "orderEmailSenderPolicies" = '{}'::jsonb WHERE id = ${vendor.id}::uuid`,
+        );
+      }),
+    );
+    const again = await memberImport(ctx.db, ctx.actor, {
+      key: "verified-again",
+      orders: [order],
+      defaultTrade: "other",
+    });
+    expect(again.committed.items[0]).toMatchObject({
+      outcome: "replayed",
+      purchaseId: first.committed.items[0]?.purchaseId,
+    });
+  });
+
   it("refuses a second commit of an id-less receipt another Email already booked", async () => {
     const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor, {
       vendor: { name: "Synthetic bakery" },

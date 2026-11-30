@@ -81,7 +81,10 @@ import {
   PRODUCT_IDENTITY_REVIEW_REASON,
 } from "~/server/domains/product/repo/resolve-names";
 import { auditAllImportBatches } from "~/server/domains/purchase-import/operations/run-review";
-import { acceptedOrders } from "~/server/domains/purchase-import/repo/accepted-order-read";
+import {
+  acceptedOrders,
+  acceptedOrdersForEmailSql,
+} from "~/server/domains/purchase-import/repo/accepted-order-read";
 import {
   type ImportScope,
   loadImportScope,
@@ -1691,57 +1694,6 @@ export async function commitPurchaseImport(
                 batch: batchReceipts,
                 stableOrderId: order.stableOrderId,
               });
-            // Mail binds only the member its evidence proves bought the
-            // order; a Run-supplied account must be that member's.
-            const purchaser = observedOrders.find(
-              (row) => row.stableOrderId === order.stableOrderId,
-            );
-            const binding = mail
-              ? await assertPurchaserBinding(database, {
-                  vendorId,
-                  actorUserId: actor.userId,
-                  accountId: scope.vendorAccountId,
-                  proof: await readPurchaserProof(database, {
-                    vendorId,
-                    sourcePartyId: scope.ledgerPartyId,
-                    mail,
-                    htmlText: purchaserHtml.get(mail.id) ?? null,
-                    owner: ownerContext,
-                    judgment: purchaser?.judgment ?? null,
-                    session:
-                      purchaser?.authenticated && !actor.runId
-                        ? {
-                            partyId: scope.ledgerPartyId,
-                            url: purchaser.authenticated.url,
-                            quote: purchaser.authenticated.quote,
-                          }
-                        : null,
-                    orderId: extraction.candidate.orderId,
-                    email: {
-                      emailId: mail.emailId,
-                      checksum: mail.rawChecksum,
-                    },
-                  }),
-                })
-              : null;
-            if (binding) {
-              await assertTargetOwnedBy(database, {
-                vendorId,
-                orderId: extraction.candidate.orderId,
-                targetPurchaseId: order.targetPurchaseId,
-                partyId: binding.partyId,
-              });
-              purchaserParties.set(order.id, binding.partyId);
-            }
-            const vendorAccountId = binding
-              ? binding.accountId
-              : scope.vendorAccountId
-                ? await runVendorAccountFor(database, {
-                    accountId: scope.vendorAccountId,
-                    vendorId,
-                    ledgerPartyId: scope.ledgerPartyId,
-                  })
-                : null;
             const orderKey = sourceOrderKey({
               vendorId,
               orderId: extraction.candidate.orderId,
@@ -1791,6 +1743,82 @@ export async function commitPurchaseImport(
               throw new Error(
                 "The accepted source and prepared Vendor have different identities",
               );
+            // The same bytes this member's accepted source already holds,
+            // with its canonical Purchase live, only verify: no new binding
+            // or attribution write, so no fresh purchaser proof.
+            const [exactReplay] = mail
+              ? (
+                  await getDb(database).execute<{
+                    vendorAccountId: string | null;
+                  }>(sql`
+                    SELECT p."vendorAccountId" FROM ${acceptedOrdersForEmailSql(
+                      sql`${mail.emailId}::uuid`,
+                      sql`${scope.ledgerPartyId}::uuid`,
+                    )} accepted
+                    JOIN ${purchase} p ON p.id = accepted."boundPurchaseId"
+                    WHERE accepted.checksum = ${source.checksum}
+                      AND accepted."sourceKind" = ${source.kind}
+                      AND accepted."sourceExternalKey" = ${source.externalKey}
+                      AND accepted."vendorId" = ${vendorId}::uuid
+                    LIMIT 1`)
+                ).rows
+              : [];
+            // Mail binds only the member its evidence proves bought the
+            // order; a Run-supplied account must be that member's.
+            const purchaser = observedOrders.find(
+              (row) => row.stableOrderId === order.stableOrderId,
+            );
+            const binding =
+              mail && !exactReplay
+                ? await assertPurchaserBinding(database, {
+                    vendorId,
+                    actorUserId: actor.userId,
+                    accountId: scope.vendorAccountId,
+                    proof: await readPurchaserProof(database, {
+                      vendorId,
+                      sourcePartyId: scope.ledgerPartyId,
+                      mail,
+                      htmlText: purchaserHtml.get(mail.id) ?? null,
+                      owner: ownerContext,
+                      judgment: purchaser?.judgment ?? null,
+                      session:
+                        purchaser?.authenticated && !actor.runId
+                          ? {
+                              partyId: scope.ledgerPartyId,
+                              url: purchaser.authenticated.url,
+                              quote: purchaser.authenticated.quote,
+                            }
+                          : null,
+                      orderId: extraction.candidate.orderId,
+                      email: {
+                        emailId: mail.emailId,
+                        checksum: mail.rawChecksum,
+                      },
+                    }),
+                  })
+                : null;
+            if (binding) {
+              await assertTargetOwnedBy(database, {
+                vendorId,
+                orderId: extraction.candidate.orderId,
+                targetPurchaseId: order.targetPurchaseId,
+                partyId: binding.partyId,
+              });
+              purchaserParties.set(order.id, binding.partyId);
+            }
+            const vendorAccountId = binding
+              ? binding.accountId
+              : exactReplay
+                ? exactReplay.vendorAccountId
+                  ? parseEntityId("vendorAccount", exactReplay.vendorAccountId)
+                  : null
+                : scope.vendorAccountId
+                  ? await runVendorAccountFor(database, {
+                      accountId: scope.vendorAccountId,
+                      vendorId,
+                      ledgerPartyId: scope.ledgerPartyId,
+                    })
+                  : null;
             if (retainedOrder) retainedProductReviews.add(order.stableOrderId);
             const evidenceVendorId = retainedOriginal?.vendorId ?? vendorId;
             if (
