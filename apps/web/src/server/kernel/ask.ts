@@ -33,6 +33,7 @@ import {
   type RepositoryQueryClient,
 } from "~/server/db/repository-access.boundary";
 import { findPgError } from "~/server/errors/db-errors";
+import { storedContentRejection } from "~/server/kernel/ask-rejection";
 import { PASS_ANSWER_WAKE_FLOOR_MS } from "~/server/kernel/pass-timing";
 import { isoText } from "~/server/kernel/sql-time";
 import {
@@ -59,11 +60,7 @@ import { markDirty } from "./dirty";
 import { askEnvelope, inputHashOf, type AskEnvelope } from "./envelope";
 import { enterHouseholdGate } from "./gate";
 import { answerKey } from "./keys";
-import {
-  rejectsContent,
-  runProduce,
-  storedContentRejection,
-} from "./produce-ledger";
+import { rejectsContent, runProduce } from "./produce-ledger";
 import { KernelContractError } from "./reads";
 import type { KernelRegistry } from "./registry";
 import { ASK, PASS_WAITER, RECORD_WAITER, RUN_WAITER } from "./vocab";
@@ -97,28 +94,6 @@ export class AskExhaustedError extends Error {
 export class AskRejectedError extends AskExhaustedError {
   override name = "AskRejectedError";
 }
-
-/** The provider's message when an Ask's stored last error rejected its content. */
-const rejectedContent = (raw: string | null): string | null => {
-  if (!raw) return null;
-  try {
-    const parsed = z
-      .object({
-        causes: z.array(
-          z.object({
-            name: z.string().optional(),
-            status: z.number().optional(),
-            message: z.string().optional(),
-          }),
-        ),
-      })
-      .safeParse(JSON.parse(raw));
-    return parsed.success ? storedContentRejection(parsed.data.causes) : null;
-  } catch {
-    // SILENT: an unparseable stored error is no proven rejection.
-    return null;
-  }
-};
 
 const IN_FLIGHT_WAIT_MS = 15_000;
 const RENEW_EVERY_MS = 20_000;
@@ -925,7 +900,7 @@ export async function withAsk<I, O>(
       );
     const rejection =
       row.attempts >= row.maxAttempts && !kind.hosted
-        ? rejectedContent(row.lastError)
+        ? storedContentRejection(row.lastError)
         : null;
     if (rejection)
       throw new AskRejectedError(
@@ -1058,7 +1033,9 @@ const LAPSED_SEND_ERROR = rawError(
 
 /**
  * Claim expiry for asks: a `sent` ask whose claim lapsed becomes `answered`
- * when its Answer committed, otherwise `unknown`; its waiting scopes rerun.
+ * when its Answer committed; one its executor proves never reached a
+ * provider (`AskKind.unsent`) is released for another attempt and wakes its
+ * waiting passes; any other becomes `unknown` and its waiting scopes rerun.
  */
 export async function expireAsks(
   db: Database,
@@ -1069,8 +1046,9 @@ export async function expireAsks(
     inputHash: string;
     feature: string;
     promptVersion: string;
+    token: string | null;
   }>(sql`
-    SELECT id, "inputHash", feature, "promptVersion" FROM "Ask"
+    SELECT id, "inputHash", feature, "promptVersion", "claimToken" AS token FROM "Ask"
     WHERE state = ${ASK.sent} AND "claimDeadline" <= now()`);
   for (const row of lapsed.rows) {
     const kind = registry.asks.get(row.feature);
@@ -1090,6 +1068,30 @@ export async function expireAsks(
   }
   return repositoryTransactionDatabase(db, async (tx) => {
     const q = repositoryQueries(tx);
+    const unsent: string[] = [];
+    for (const kind of registry.asks.values()) {
+      if (!kind.unsent) continue;
+      const claims = lapsed.rows.flatMap((row) =>
+        row.feature === kind.feature && row.token
+          ? [{ id: row.id, token: row.token }]
+          : [],
+      );
+      if (claims.length) unsent.push(...(await kind.unsent(tx, claims)));
+    }
+    const released = unsent.length
+      ? (
+          await q.execute<{ id: string }>(sql`
+            UPDATE "Ask" a SET state = ${ASK.queued}, "sentAt" = NULL, "claimToken" = NULL,
+              "claimDeadline" = NULL, "availableAt" = now()
+            WHERE a.id = ANY(${uuidArrayParam(unsent)}) AND a.state = ${ASK.sent}
+              AND a."claimDeadline" <= now() AND a."cancelledAt" IS NULL
+              AND NOT EXISTS (SELECT 1 FROM "Answer" WHERE "inputHash" = a."inputHash")
+            RETURNING a.id`)
+        ).rows
+      : [];
+    let woken = 0;
+    for (const row of released) woken += await wakeWaitingPasses(q, row.id);
+    if (woken) await wakeAfterCommit(tx);
     const result = await q.execute<{
       kind: string;
       key: string;
@@ -1120,7 +1122,7 @@ export async function expireAsks(
       ).count
     )
       await wakeAfterCommit(tx);
-    return new Set(result.rows.map((row) => row.id)).size;
+    return new Set(result.rows.map((row) => row.id)).size + released.length;
   });
 }
 

@@ -88,6 +88,7 @@ export {
   limitPassPageTransaction,
   PassPageBudgetError,
   rethrowPassPageControl,
+  runClaimedPages,
   withPassPageTransaction,
   openWorkWindowOnce,
   type PassPageTransaction,
@@ -289,8 +290,9 @@ export async function approveDriftClass(
 /** Start re-classifying every stored Drift proposal in routine windows. */
 export async function reclassifyDrifts(
   db: Database,
+  options?: { rerunMemberGaps?: boolean },
 ): Promise<{ proposals: number }> {
-  return (await productionKernel()).reclassifyDrifts(db);
+  return (await productionKernel()).reclassifyDrifts(db, options);
 }
 
 /** Apply one offered gap action: a Drift approval, or the Decision it names. */

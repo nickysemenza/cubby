@@ -10,6 +10,7 @@ import { sql, type SQL } from "drizzle-orm";
 import type { UnparsedError } from "~/lib/error-utils";
 import type { Database } from "~/server/db/database";
 import { withDatabaseRequestMetrics } from "~/server/db/db-observability";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import {
   repositoryQueries,
   repositoryTransactionDatabase,
@@ -33,7 +34,7 @@ import {
   type ClaimTarget,
 } from "./claim";
 import { withScopeWorkClass } from "./context";
-import type { Claim, Json, Pass } from "./define";
+import type { Claim, Json, Pass, PassResult } from "./define";
 import { enterHouseholdGate, type WriteMode } from "./gate";
 import type { KernelRegistry } from "./registry";
 import { wakeAfterCommit, wakeAtDeadline } from "./wake";
@@ -294,7 +295,57 @@ function passClaim(
     fenced: (work) => fencedPublication(db, target, claimed.token, work, mode),
     windowClosed: () =>
       claimed.windowEnd !== null && Date.now() >= claimed.windowEnd.getTime(),
+    async checkpoint(tx, cursor) {
+      const next = sql`${JSON.stringify(cursor)}::jsonb`;
+      await repositoryQueries(tx).execute(sql`
+        UPDATE "Pass" SET cursor = CASE WHEN jsonb_typeof(${next}) = 'object'
+          THEN ${next} || coalesce((SELECT jsonb_object_agg(kept.key, kept.value)
+            FROM jsonb_each(CASE WHEN jsonb_typeof(cursor) = 'object' THEN cursor ELSE '{}'::jsonb END) kept
+            WHERE kept.key = ANY(${textArrayParam(KERNEL_CURSOR_KEYS)})), '{}'::jsonb)
+          ELSE ${next} END,
+          "updatedAt" = now()
+        WHERE name = ${claimed.name} AND key = ${claimed.key} AND "claimToken" = ${claimed.token}::uuid`);
+    },
   };
+}
+
+/** Cursor keys the kernel owns beside a Pass's own position. */
+const KERNEL_CURSOR_KEYS = [
+  PASS_MEMBER_KEY,
+  "restartCursor",
+  "legacyJobs",
+  "censusStartedAt",
+];
+
+/**
+ * Run pages of one claim until a page finishes, waits or skips items, the
+ * claim nears its transaction deadline or its admitting window closes. Each
+ * page but the last publishes with its cursor in its own fenced transaction;
+ * the kernel settles the last as for any page. Bulk Passes use it so a claim
+ * is not one page per runner round.
+ */
+export async function runClaimedPages(
+  claim: Claim,
+  cursor: Json | null,
+  page: (cursor: Json | null) => Promise<PassResult>,
+): Promise<PassResult> {
+  let result = await page(cursor);
+  while (
+    claim.checkpoint &&
+    !result.done &&
+    result.availableAt === undefined &&
+    !result.itemError &&
+    passPageHasTime(claim) &&
+    !claim.windowClosed?.()
+  ) {
+    const settled = result;
+    await claim.fenced(async (tx) => {
+      await settled.publish?.(tx);
+      await claim.checkpoint!(tx, settled.cursor);
+    });
+    result = await page(settled.cursor);
+  }
+  return result;
 }
 
 /** Claim and run one due pass page; false when none was due. */

@@ -50,6 +50,10 @@ export const cloudImageAsk = defineAsk({
   ...deviceImageAsk,
   feature: IMAGE_CLOUD_ASK_FEATURE,
   label: "a cloud image result",
+  unsent: async (db, claims) =>
+    (
+      await import("~/server/domains/image-processing/repo/image-processing-history")
+    ).unsentCloudAttempts(db, claims),
 });
 export const imageExecutionEvidence = defineEvidence({
   kind: "image.execution",

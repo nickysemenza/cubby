@@ -46,10 +46,18 @@ rejection carrying the provider's message, and a caller that can finish
 without the answer settles without it (mail relevance keeps the Email
 uncertain with that reason). The produce
 ledger owns that classification; timeouts, aborts, other 4xx, 5xx and
-malformed 2xx responses stay `unknown`. A sent Ask whose claim lapses is `unknown`
-with a lapse error that replaces any earlier attempt's error. An Ask given up
-while still `queued` with no spent attempt sent nothing: it is not a member
-gap, and a scope that still needs it re-queues it for its next window. Only its in-line host produces a hosted Ask, so a
+malformed 2xx responses stay `unknown`. A non-hosted Ask that spent its
+attempts on a content rejection is settled: it is not Stuck, not a member gap
+and not unfinished work, a Run that waited on it counts it failed, and the
+record shows the provider's reason with an action to ask again. A sent Ask
+whose claim lapses is `unknown` with a lapse error that replaces any earlier
+attempt's error, unless its executor proves the claim never reached a
+provider: a cloud image attempt that recorded no provider request and no usage
+returns to `queued` without spending an attempt. An Ask given up while still
+`queued` with no spent attempt sent nothing: it is not a member gap, and a
+scope that still needs it re-queues it for its next window. Any other given-up
+Ask is a member's decision: the record shows it with an action to ask again,
+and it is neither a gap nor a Needs you entry. Only its in-line host produces a hosted Ask, so a
 hosted Ask left `queued` after a failed try retires its waiters and no longer
 reads as owed work; the same request filed again restores them, and a retry
 after a funding wait still finds and claims it. An Answer's `costMicros` is the charged cost of the usage rows its produce
@@ -194,12 +202,17 @@ recovery. Unknown outcomes await a member decision. Routine scope and retry
 eligibility resolves to a work window. The read creates no work. The page
 refreshes on open or demand and derives its observation age and countdown locally.
 
-The derived snapshot Pass walks views and typed snapshots in one scheduled bulk cycle. Reads use the last published page while the next snapshot waits for a work window; its page writes queue for the household write gate, so import Passes in the same window cannot starve the cycle. `machinery.gaps` re-evaluates its page's quality checks live without publishing, so a write that closes a gap drops the row before the next cycle. The cursor lives in Pass; current snapshot state is the derived progress read.
+The derived snapshot Pass walks views and typed snapshots in one scheduled bulk cycle. Reads use the last published page while the next snapshot waits for a work window; its page writes queue for the household write gate, Pass names take turns, and one claim runs pages until its lease or window runs short, so import Passes in the same window cannot starve the cycle. A window opening's start keeps an active cycle's cursor and its place in the claim order. A page's attempt record fences the claim without the gate. `machinery.gaps` re-evaluates its page's quality checks live without publishing, so a write that closes a gap drops the row before the next cycle. The cursor lives in Pass; current snapshot state is the derived progress read.
 
 Cloud image Passes claim only their linked Ask generation. Ask settlement wakes
 the Pass and creates any retry generation in the same transaction. Pending
 attempts wait for the later of the image job and Ask deadlines. Sent paid
 attempts wait for the lease deadline without being reclaimed by a cloud Pass.
+An attempt records its provider request just before sending; at lease expiry
+one with no such record and no usage row is released for another attempt, and
+any other becomes `unknown`. Settlement waits out a busy household gate; a
+failure that still cannot settle releases the attempt without spending it. A
+provider quota or credit refusal is a funding wait, not a failed attempt.
 Rendition arrival and funding reset can advance eligible queued attempts
 before their deadlines. A due dispatch that loses its claim race rechecks in
 one minute. Unknown outcomes recheck hourly for terminal changes without a

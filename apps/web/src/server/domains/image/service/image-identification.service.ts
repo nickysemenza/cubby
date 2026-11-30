@@ -136,6 +136,10 @@ export async function identifyOriginalImage(
     renditionHash: original.inspected.sha256,
   });
   if (retained) return { result: retained.result, fingerprint, cached: true };
+  // Committed before the request leaves, so a lapsed attempt without it is provably unsent.
+  await (
+    await import("~/server/domains/image-processing/repo/image-processing-history")
+  ).recordImageProviderRequest(db, input.attemptId);
   const usage: AiRunContext = {
     db,
     runId: input.runId,

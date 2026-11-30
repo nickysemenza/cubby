@@ -54,6 +54,41 @@ export async function recordImageProcessingEvent(
  FROM "ImageProcessingJob" WHERE (id = ${input.jobId}::uuid OR "askId"=${input.jobId}::uuid) ON CONFLICT DO NOTHING`);
 }
 
+const providerRequestKey = (attemptId: string) => `${attemptId}:request`;
+
+/**
+ * Recorded, and committed, just before a cloud attempt's provider request
+ * leaves: an attempt without it and without a usage row sent nothing.
+ */
+export async function recordImageProviderRequest(
+  db: Database,
+  attemptId: string,
+) {
+  await unwrapDb(db)
+    .execute(sql`INSERT INTO "ImageProcessingEvent" ("jobId", "eventKey", event, level, source)
+    SELECT id, ${providerRequestKey(attemptId)}, ${"dispatch.request"}, ${"info"}, ${"server"}
+    FROM "ImageProcessingJob" WHERE "attemptId" = ${attemptId}::uuid ON CONFLICT DO NOTHING`);
+}
+
+/**
+ * Lapsed cloud claims whose attempt provably sent nothing: the job still
+ * names the attempt, which recorded no provider request and no usage.
+ */
+export async function unsentCloudAttempts(
+  db: Database,
+  claims: readonly { id: string; token: string }[],
+): Promise<Set<string>> {
+  if (!claims.length) return new Set();
+  const { rows } = await unwrapDb(db).execute<{ id: string }>(sql`
+    SELECT c.id::text AS id FROM jsonb_to_recordset(${JSON.stringify(claims)}::jsonb) AS c(id uuid, token uuid)
+    JOIN "ImageProcessingJob" j ON j."attemptId" = c.token
+    WHERE NOT EXISTS (SELECT 1 FROM "ImageProcessingEvent" e
+        WHERE e."jobId" = j.id AND e."eventKey" = c.token::text || ${":request"})
+      AND NOT EXISTS (SELECT 1 FROM "AiUsage" u
+        WHERE u."jobKind" = ${"image_processing_attempt"} AND u."jobId" = c.token::text)`);
+  return new Set(rows.map((row) => row.id));
+}
+
 type ImageEventPruneCursor = { occurredAt: string; id: string };
 
 /** Walk the partial index and keep the timestamp's full precision in the cursor. */

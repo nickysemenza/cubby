@@ -7,10 +7,12 @@ import {
   imageProcessingCommand,
 } from "@cubby/schemas/image-processing";
 import type { ImageProcessingCommand } from "@cubby/schemas/image-processing";
+import { classifyFundingRefusal } from "@cubby/shared/ai/funding-refusal";
 import { providerFor } from "@cubby/shared/ai/models";
 
-import { findErrorCause } from "~/lib/error-diagnostics";
+import { describeErrorCauses, findErrorCause } from "~/lib/error-diagnostics";
 import type { UnparsedError } from "~/lib/error-utils";
+import { fundingResumeAt } from "~/server/ai/budget-window";
 import { IMAGE_DESCRIPTION_FEATURE } from "~/server/ai/policy/features";
 import {
   generatePresignedDownloadUrl,
@@ -22,6 +24,7 @@ import {
   assertImageLeaseHeld,
   claimImageProcessingJob,
   completeImageProcessingJob,
+  releaseImageProcessingLease,
 } from "~/server/domains/image-processing/repo/image-processing";
 import {
   assignImageProcessingExecutor,
@@ -30,6 +33,7 @@ import {
 import { IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION } from "~/server/domains/image-processing/repo/processor-policy";
 import { getVerifiedImageRendition } from "~/server/domains/image/repo/image-identification";
 import { reserveImageAnalysisInput } from "~/server/generic/activity/repo/activity-input";
+import { classifyWorkFailure } from "~/server/kernel/failure";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
 import { withExecutionFence } from "~/server/workflows/runs/execution";
 
@@ -58,6 +62,9 @@ export type CloudImageDispatchOptions = {
  * waits this long to retry, and the attempt fence protects a late publication.
  */
 const CLOUD_IMAGE_LEASE_MS = 16 * 60_000;
+
+/** A failure settlement the gate kept refusing retries its attempt after this. */
+const SETTLEMENT_RELEASE_DELAY_MS = 60_000;
 
 /**
  * An AVIF identification waits this long for a device to prepare its rendition.
@@ -163,19 +170,37 @@ export async function dispatchImageProcessingWakeup(
         )
       )
         return "deferred";
-      await completeImageProcessingJob(db, {
-        result: {
-          jobId: claimed.id,
-          attemptId: claimed.attemptId,
-          completedAt: new Date().toISOString(),
-          outcome: {
-            kind: claimed.kind,
-            status: "failed",
-            retryable: cloudFailureRetryable(error),
-            reason: safeImageProcessingError(error),
+      const reason = safeImageProcessingError(error);
+      try {
+        await completeImageProcessingJob(db, {
+          result: {
+            jobId: claimed.id,
+            attemptId: claimed.attemptId,
+            completedAt: new Date().toISOString(),
+            outcome: {
+              kind: claimed.kind,
+              status: "failed",
+              retryable: cloudFailureRetryable(error),
+              reason,
+            },
           },
-        },
-      });
+        });
+      } catch (settlement) {
+        // A failure that cannot settle through a busy gate is handed back
+        // without spending an attempt; left sent, it would lapse to unknown.
+        if (classifyWorkFailure(settlement).kind !== "transient")
+          throw settlement;
+        if (
+          !(await releaseImageProcessingLease(db, {
+            jobId: claimed.id,
+            attemptId: claimed.attemptId,
+            reason,
+            delayMs: SETTLEMENT_RELEASE_DELAY_MS,
+            event: "dispatch.released",
+          }))
+        )
+          throw settlement;
+      }
       // The cause is on the row and it backs off; the next claim retries.
       return "failed";
     }
@@ -193,10 +218,11 @@ export async function deferCloudAttemptForTypedWait(
   attempt: { jobId: ImageJobId; attemptId: string },
   error: UnparsedError,
 ): Promise<boolean> {
-  const deferred = findErrorCause(
-    error,
-    (cause): cause is WorkDeferredError => cause instanceof WorkDeferredError,
-  );
+  const deferred =
+    findErrorCause(
+      error,
+      (cause): cause is WorkDeferredError => cause instanceof WorkDeferredError,
+    ) ?? fundingWait(error);
   if (deferred) {
     await deferImageProcessingJob(db, {
       ...attempt,
@@ -207,6 +233,26 @@ export async function deferCloudAttemptForTypedWait(
     return true;
   }
   return false;
+}
+
+const FUNDING_SOURCES = ["paid", "openai_credit", "subscriber_credit"] as const;
+
+/**
+ * A provider quota or credit refusal that reached the image path as an
+ * ordinary failure (a stream's terminal message, say) is a funding wait,
+ * never a failed attempt.
+ */
+function fundingWait(error: UnparsedError): WorkDeferredError | null {
+  for (const { message } of describeErrorCauses(error).causes)
+    for (const funding of FUNDING_SOURCES) {
+      if (classifyFundingRefusal({ text: message, funding }))
+        return new WorkDeferredError(
+          safeImageProcessingError(error),
+          fundingResumeAt(),
+          executionWaitReason.enum.ai_funding_window,
+        );
+    }
+  return null;
 }
 
 /** Both transports mint exactly the same source/output capabilities. */

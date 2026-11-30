@@ -7,11 +7,13 @@ import type { Computed } from "./compute";
 import { isEmptyDifference, type Difference } from "./diff";
 
 /**
- * `clean`: nothing to write or ask. `fill`: only empty values filled, or asks
- * that fill them; a normal run applies it under the kept baseline. `rewrite`: a record change Cubby approves when the scope's
- * money facts read back unchanged. `hold`: a member decides. `disagreement`:
- * accepted inputs contradict each other; the reconciler's own gaps say who
- * resolves it.
+ * `clean`: no record, ownership or binding to change; any asks wait for the
+ * scope's inputs to change (a sweep defers them, a normal run files them).
+ * `fill`: only empty values filled, or asks that fill them; a normal run
+ * applies it under the kept baseline. `rewrite`: a record change Cubby
+ * approves when the scope's money facts read back unchanged. `hold`: a member
+ * decides. `disagreement`: accepted inputs contradict each other; the
+ * reconciler's own gaps say who resolves it.
  */
 export type DriftRuling =
   | "clean"
@@ -121,7 +123,8 @@ function onlyFills(computed: Computed, diff: Difference) {
 /**
  * Who decides a baseline-released derivation against what the scope owns.
  * Ownership writes (new attachments, rejections) and merges always wait on a
- * member: neither the conservation read nor a fill covers them.
+ * member: neither the conservation read nor a fill covers them. A difference
+ * that changes nothing holds nothing: asks alone never wait on a member.
  */
 export function driftRuling(computed: Computed, diff: Difference): DriftRuling {
   const desired = computed.desired!;
@@ -129,10 +132,8 @@ export function driftRuling(computed: Computed, diff: Difference): DriftRuling {
   const ownership =
     diff.rejections.length > 0 || newAttachments(computed).length > 0;
   const fillAsks = computed.missing.every((missing) => missing.fill);
-  if (!ownership && semanticallyEmpty(diff)) {
-    if (!computed.missing.length) return "clean";
-    return fillAsks ? "fill" : "hold";
-  }
+  if (!ownership && semanticallyEmpty(diff))
+    return computed.missing.length && fillAsks ? "fill" : "clean";
   if (!ownership && fillAsks && onlyFills(computed, diff)) return "fill";
   // A Cubby approval never re-asks accepted history (ADR 0028 item 6).
   if (

@@ -220,6 +220,10 @@ export async function describeOriginalImage(
       fingerprint,
       model: IMAGE_DESCRIPTION_FEATURE.model,
     };
+  // Committed before the request leaves, so a lapsed attempt without it is provably unsent.
+  await (
+    await import("~/server/domains/image-processing/repo/image-processing-history")
+  ).recordImageProviderRequest(db, input.attemptId);
   let model: SupportedChatModel = IMAGE_DESCRIPTION_FEATURE.model;
   const raw = await runStructuredFeature(
     IMAGE_DESCRIPTION_FEATURE,

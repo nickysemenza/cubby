@@ -245,8 +245,15 @@ export const machineryContract = defineContract(
     reclassifyDrifts: mutation({
       exposure: "capability",
       description:
-        "Re-derive Needs you under the current Drift rules, once, in routine windows: every stored change proposal is classified again (Cubby advances asks-only and fill changes, approves money-conserving rewrites, and leaves the rest as Member holds), then every other record with a member gap runs again. Returns how many proposals were stored when it started.",
-      input: z.strictObject({}),
+        "Re-derive Needs you under the current Drift rules, once, in routine windows: every stored change proposal is classified again, and one whose difference changes no record, ownership or binding advances with its asks deferred until the record's inputs change, clearing its hold; every other proposal stays as stored. This writes no record and files no ask. With rerunMemberGaps, every other record with a member gap then runs again, which can file paid asks. Returns how many proposals were stored when it started.",
+      input: z.strictObject({
+        rerunMemberGaps: z
+          .boolean()
+          .default(false)
+          .describe(
+            "Also re-run every other record with a member gap; this can file paid asks.",
+          ),
+      }),
       output: z.object({ proposals: z.number().int().nonnegative() }),
       invalidates: DECISION_INVALIDATES,
     }),

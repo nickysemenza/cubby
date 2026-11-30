@@ -170,6 +170,15 @@ export type AskKind<I = unknown, O = unknown> = {
   produce?(input: I, context: ProduceContext): Promise<Produced<O>>;
   /** Estimated cost of one call, for drift proposals. */
   estimateCostMicros?(input: I): number;
+  /**
+   * An external executor's proof, at lease expiry, of which lapsed claims
+   * never reached a provider (`expireAsks`): those are released for another
+   * attempt instead of becoming `unknown`. Read in the expiry transaction.
+   */
+  unsent?(
+    db: Database,
+    claims: readonly { id: string; token: string }[],
+  ): Promise<ReadonlySet<string>>;
 };
 
 export function defineAsk<I, O>(spec: {
@@ -189,6 +198,10 @@ export function defineAsk<I, O>(spec: {
   ): Promise<void>;
   produce?(input: I, context: ProduceContext): Promise<Produced<O>>;
   estimateCostMicros?(input: I): number;
+  unsent?(
+    db: Database,
+    claims: readonly { id: string; token: string }[],
+  ): Promise<ReadonlySet<string>>;
 }): AskKind<I, O> {
   return {
     type: "ask",
@@ -640,6 +653,12 @@ export type Claim = {
    * loops past its step checkpoints and returns, resuming next window.
    */
   windowClosed?(): boolean;
+  /**
+   * Store a Pass page's cursor inside a `fenced` transaction, keeping the
+   * kernel's own cursor keys, so the next page of the same claim resumes
+   * from it ({@link runClaimedPages}).
+   */
+  checkpoint?(tx: Database, cursor: Json | null): Promise<void>;
 };
 
 export type PassResult = {

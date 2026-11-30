@@ -23,6 +23,7 @@ export const repositoryOwners = [
   "src/server/kernel/sql-time.ts",
   "src/server/kernel/failure.ts",
   "src/server/kernel/page-work.ts",
+  "src/server/kernel/ask-rejection.ts",
   "src/server/domains/run/repo/run-rollup.ts",
   "src/server/domains/run/repo/work-attention.ts",
   "src/server/domains/run/repo/finding-expiry.ts",

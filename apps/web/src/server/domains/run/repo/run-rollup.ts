@@ -15,6 +15,7 @@ import { textArrayParam } from "~/server/db/helpers/array-param";
 import { outer, related } from "~/server/db/helpers/related";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { run } from "~/server/db/retained-tables";
+import { askStuckSql } from "~/server/kernel/ask-rejection";
 import { admittingWorkWindow } from "~/server/kernel/work-window";
 
 import {
@@ -41,8 +42,7 @@ export function runStalledSql(
   return sql<boolean>`(NOT ${runPassWorking(id)} AND (
     ${runPassStalled(id, now, STALL_MS, window)} OR EXISTS (
       SELECT 1 FROM "Ask" a JOIN "AskScope" s ON s."askId" = a.id
-      WHERE s."runId" = ${id} AND s."cancelledAt" IS NULL AND a."cancelledAt" IS NULL
-        AND (a.state = ${askState.enum.unknown} OR a.state = ${askState.enum.queued} AND a.attempts >= a."maxAttempts")
+      WHERE s."runId" = ${id} AND s."cancelledAt" IS NULL AND ${askStuckSql(sql`a`)}
     )))`;
 }
 export type RunRollup = {

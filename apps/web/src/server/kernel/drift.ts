@@ -2,9 +2,10 @@
  * Changes that would rewrite history (ADR 0029 section 11). The
  * `version.sweep` pass visits each scope derived under older rules and
  * computes its output from existing answers only; the ruling of the
- * difference decides who acts on it (`drift-ruling.ts`): clean scopes advance,
- * fills and asks-only scopes run normally under their kept baseline, a
- * rewrite Cubby approves itself under the reconciler's money read-back, and
+ * difference decides who acts on it (`drift-ruling.ts`): clean and asks-only
+ * scopes advance with their asks deferred, fills run normally under their
+ * kept baseline, a rewrite Cubby approves itself under the reconciler's money
+ * read-back, and
  * any other change becomes a `Drift` proposal that waits on a member.
  * Approval is a decision bound to the proposal hash, recomputed and applied
  * under the household gate with its claim and receipt in one transaction; it
@@ -74,7 +75,7 @@ import {
   recordSubject,
   scopeId,
 } from "./keys";
-import { startPass } from "./pass";
+import { runClaimedPages, startPass } from "./pass";
 import { KernelContractError } from "./reads";
 import type { KernelRegistry } from "./registry";
 import {
@@ -137,7 +138,8 @@ const historicalScope = (entry: Computed) =>
 /**
  * An empty legacy baseline can keep its evidence without opening fresh work,
  * while that evidence is what it was deferred on: changed evidence is new
- * work for the ordinary path, which holds the baseline for a member. A scope
+ * work for the ordinary path, which files the asks of a difference that
+ * changes nothing and holds any other for a member. A scope
  * that owes a linked Ask or holds a Drift proposal under the current rules
  * defers nothing.
  */
@@ -185,19 +187,22 @@ export async function historicalDeferrals(q: Q, computed: readonly Computed[]) {
 /**
  * Fence one page's input revisions, then publish it by ruling (ADR 0029
  * section 11): clean scopes advance with their dependencies and stale
- * proposals cleared; optional asks and the historical asks of an empty legacy
- * baseline are deferred rather than opened; in a sweep, fills go dirty so a normal run fills under the kept
- * baseline; the rest become proposals. A `refresh` (an approval found its
- * proposal changed) admits no work: it records the proposal with the gaps of
- * its new ruling, or retires one that is now clean. Sweep tables hold no
- * money-lane column; the caller's transaction opens with the write gate,
- * before any row this page locks, so the revision read here follows it.
+ * proposals cleared; optional asks, the historical asks of an empty legacy
+ * baseline and every ask of a difference that changes nothing are deferred
+ * rather than opened; in a sweep, fills go dirty so a normal run fills under
+ * the kept baseline; the rest become proposals. A `refresh` (an approval found
+ * its proposal changed) admits no work: it records the proposal with the gaps
+ * of its new ruling, or retires one that is now clean. A `reclassify` only
+ * advances clean scopes and leaves every other stored proposal as stored.
+ * Sweep tables hold no money-lane column; the caller's transaction opens with
+ * the write gate, before any row this page locks, so the revision read here
+ * follows it.
  */
 async function proposeOrAdvance(
   tx: Database,
   registry: KernelRegistry,
   computed: readonly Computed[],
-  mode: "sweep" | "refresh" = "sweep",
+  mode: "sweep" | "refresh" | "reclassify" = "sweep",
 ): Promise<void> {
   const q = repositoryQueries(tx);
   const historical = await historicalDeferrals(q, computed);
@@ -226,11 +231,11 @@ async function proposeOrAdvance(
     const needed = entry.missing.filter(
       (missing) => !deferred.has(missing.inputHash),
     );
-    const plan = (outcome: Outcome) => ({
+    const plan = (outcome: Outcome, unfiled = deferred) => ({
       computed: entry,
       diff,
       outcome,
-      unfiled: deferred,
+      unfiled,
     });
     if (unchanged && !needed.length) return [plan("clean")];
     if (
@@ -240,8 +245,16 @@ async function proposeOrAdvance(
       needed.every((missing) => missing.fill)
     )
       return [plan("fill")];
+    // A difference that changes nothing advances, and its asks wait until
+    // the scope next runs on changed inputs: nothing is spent or held.
+    const everyAsk = () =>
+      new Set(entry.missing.map((missing) => missing.inputHash));
+    if (unchanged) return [plan("clean", everyAsk())];
     const ruling = driftRuling(entry, diff);
-    if (ruling === "clean") return [plan("clean")];
+    if (ruling === "clean") return [plan("clean", everyAsk())];
+    // A re-classification only clears what now changes nothing; every other
+    // stored proposal stays as it is, so it spends nothing and writes no record.
+    if (mode === "reclassify") return [];
     if (ruling === "fill") return [plan(mode === "sweep" ? "fill" : "hold")];
     return [plan(ruling)];
   });
@@ -553,6 +566,7 @@ async function sweepPage(
   current: KernelRegistry,
   select: (reconciler: Reconciler) => SQL,
   cursor: Json | null,
+  mode: "sweep" | "reclassify" = "sweep",
 ): Promise<PassResult | null> {
   const kinds = [...current.reconcilers.keys()].sort();
   let position = sweepCursor.parse(cursor) ?? {
@@ -585,28 +599,35 @@ async function sweepPage(
       // The page publishes with its cursor, in the pass's fenced transaction.
       publish: (tx) =>
         withDatabaseOperationPhase("apply", () =>
-          proposeOrAdvance(tx, current, computed),
+          proposeOrAdvance(tx, current, computed, mode),
         ),
     };
   }
   return null;
 }
 
-/** The kernel's own pass: visit every scope derived under older rules. */
+/**
+ * The kernel's own pass: visit every scope derived under older rules. Its
+ * pages are deterministic and spend nothing, so like the derived snapshot
+ * they queue for the write gate and one claim runs many of them.
+ */
 export function versionSweepPass(registry: () => KernelRegistry): Pass {
   return definePass({
     name: VERSION_SWEEP,
     window: "routine",
-    run: async (db, cursor) =>
-      (await sweepPage(
-        db,
-        registry(),
-        (reconciler) => stale(reconciler),
+    gate: "queued",
+    run: (db, cursor, claim) =>
+      runClaimedPages(
+        claim,
         cursor,
-      )) ?? {
-        cursor: null,
-        done: true,
-      },
+        async (page) =>
+          (await sweepPage(
+            db,
+            registry(),
+            (reconciler) => stale(reconciler),
+            page,
+          )) ?? { cursor: null, done: true },
+      ),
   });
 }
 
@@ -614,71 +635,104 @@ const reclassifyCursor = z
   .object({
     phase: z.enum(["drift", "member"]),
     at: z.json().nullable(),
+    /** Whether the member phase runs; it can file paid asks. */
+    member: z.boolean().default(false),
   })
   .nullable();
 
 /**
  * Re-derive Needs you once under the current Drift rules, inside routine
- * windows: every stored proposal goes through the Drift rules, then every
- * other scope with a member gap runs normally, so gaps Cubby now routes to
- * itself or an agent leave Needs you. Pages stay at the sweep's size.
+ * windows. Every stored proposal goes through the Drift rules: one whose
+ * difference now changes no record, ownership or binding advances, its asks
+ * deferred, and its hold clears; every other proposal stays as stored. This
+ * phase writes no record and files no ask. With `member`, every other scope
+ * with a member gap then runs normally, which can file paid asks and fill
+ * empty values. Pages stay at the sweep's size and queue for the write gate.
  */
 export function driftReclassifyPass(registry: () => KernelRegistry): Pass {
   return definePass({
     name: DRIFT_RECLASSIFY,
     window: "routine",
-    async run(db, cursor) {
-      const current = registry();
-      const position = reclassifyCursor.parse(cursor) ?? {
-        phase: "drift" as const,
-        at: null,
-      };
-      if (position.phase === "drift") {
-        const page = await sweepPage(db, current, proposed, position.at);
-        if (page)
-          return { ...page, cursor: { phase: "drift", at: page.cursor } };
-      }
-      const after = z
-        .object({ kind: z.string(), key: z.string() })
-        .nullable()
-        .catch(null)
-        .parse(position.phase === "member" ? position.at : null);
-      const kinds = [...current.reconcilers.keys()];
-      const rows = await repositoryQueries(db).execute<{
-        kind: string;
-        key: string;
-      }>(sql`
-        SELECT s."scopeKind" AS kind, s."scopeKey" AS key FROM "ScopeState" s
-        WHERE s."scopeKind" = ANY(${textArrayParam(kinds)}) AND s."mergedIntoKey" IS NULL
-          AND s.gaps @> '[{"actor":"you"}]'::jsonb
-          AND (s."scopeKind", s."scopeKey") > (${after?.kind ?? ""}, ${after?.key ?? ""})
-          AND NOT EXISTS (SELECT 1 FROM "Drift" p
-            WHERE p."scopeKind" = s."scopeKind" AND p."scopeKey" = s."scopeKey")
-          AND NOT EXISTS (SELECT 1 FROM "ScopeDirty" d
-            WHERE d."scopeKind" = s."scopeKind" AND d."scopeKey" = s."scopeKey")
-        ORDER BY s."scopeKind", s."scopeKey" LIMIT ${SWEEP_PAGE}`);
-      if (!rows.rows.length) return { cursor: null, done: true };
-      const last = rows.rows.at(-1)!;
-      return {
-        cursor: { phase: "member", at: { kind: last.kind, key: last.key } },
-        done: false,
-        publish: async (tx) => {
-          const dirtied = await markDirty(repositoryQueries(tx), current, {
-            keys: [],
-            discovers: rows.rows,
-            reason: "drift-reclassify",
-          });
-          if (dirtied.count) await wakeAfterCommit(tx, dirtied);
-        },
-      };
-    },
+    gate: "queued",
+    run: (db, cursor, claim) =>
+      runClaimedPages(claim, cursor, (page) =>
+        reclassifyPage(db, registry(), page),
+      ),
   });
 }
 
-/** Start {@link driftReclassifyPass}; its pages wait for routine windows. */
+async function reclassifyPage(
+  db: Database,
+  current: KernelRegistry,
+  cursor: Json | null,
+): Promise<PassResult> {
+  const position = reclassifyCursor.parse(cursor) ?? {
+    phase: "drift" as const,
+    at: null,
+    member: false,
+  };
+  if (position.phase === "drift") {
+    const page = await sweepPage(
+      db,
+      current,
+      proposed,
+      position.at,
+      "reclassify",
+    );
+    if (page)
+      return {
+        ...page,
+        cursor: { phase: "drift", at: page.cursor, member: position.member },
+      };
+    if (!position.member) return { cursor: null, done: true };
+  }
+  const after = z
+    .object({ kind: z.string(), key: z.string() })
+    .nullable()
+    .catch(null)
+    .parse(position.phase === "member" ? position.at : null);
+  const kinds = [...current.reconcilers.keys()];
+  const rows = await repositoryQueries(db).execute<{
+    kind: string;
+    key: string;
+  }>(sql`
+    SELECT s."scopeKind" AS kind, s."scopeKey" AS key FROM "ScopeState" s
+    WHERE s."scopeKind" = ANY(${textArrayParam(kinds)}) AND s."mergedIntoKey" IS NULL
+      AND s.gaps @> '[{"actor":"you"}]'::jsonb
+      AND (s."scopeKind", s."scopeKey") > (${after?.kind ?? ""}, ${after?.key ?? ""})
+      AND NOT EXISTS (SELECT 1 FROM "Drift" p
+        WHERE p."scopeKind" = s."scopeKind" AND p."scopeKey" = s."scopeKey")
+      AND NOT EXISTS (SELECT 1 FROM "ScopeDirty" d
+        WHERE d."scopeKind" = s."scopeKind" AND d."scopeKey" = s."scopeKey")
+    ORDER BY s."scopeKind", s."scopeKey" LIMIT ${SWEEP_PAGE}`);
+  if (!rows.rows.length) return { cursor: null, done: true };
+  const last = rows.rows.at(-1)!;
+  return {
+    cursor: {
+      phase: "member",
+      at: { kind: last.kind, key: last.key },
+      member: true,
+    },
+    done: false,
+    publish: async (tx) => {
+      const dirtied = await markDirty(repositoryQueries(tx), current, {
+        keys: [],
+        discovers: rows.rows,
+        reason: "drift-reclassify",
+      });
+      if (dirtied.count) await wakeAfterCommit(tx, dirtied);
+    },
+  };
+}
+
+/**
+ * Start {@link driftReclassifyPass}; its pages wait for routine windows.
+ * `rerunMemberGaps` adds its member phase.
+ */
 export async function reclassifyDrifts(
   db: Database,
   registry: KernelRegistry,
+  options: { rerunMemberGaps?: boolean } = {},
 ): Promise<{ proposals: number }> {
   const pass = registry.passes.get(DRIFT_RECLASSIFY);
   if (!pass)
@@ -686,7 +740,13 @@ export async function reclassifyDrifts(
   const [count] = await repositoryQueries(db)
     .select({ proposals: sql<number>`count(*)::int` })
     .from(drift);
-  await startPass(db, pass);
+  await startPass(db, pass, {
+    cursor: {
+      phase: "drift",
+      at: null,
+      member: options.rerunMemberGaps ?? false,
+    },
+  });
   return { proposals: count?.proposals ?? 0 };
 }
 

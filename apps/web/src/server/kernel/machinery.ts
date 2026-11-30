@@ -42,7 +42,12 @@ import { isShortcodeEntity } from "~/server/entity-kernel/repo/entity-identity";
 import { inheritedResetPreview } from "~/server/generic/field-explanation/repo/inherited-reset-preview";
 import { isoText } from "~/server/kernel/sql-time";
 
-import { askGapState, askIsStuck, askMemberGap } from "./ask-gap";
+import {
+  askGapState,
+  askIsStuck,
+  askMemberGap,
+  askSettledGap,
+} from "./ask-gap";
 import { MAX_SCOPE_ATTEMPTS } from "./claim";
 import { computeBatch } from "./compute";
 import {
@@ -246,6 +251,7 @@ export async function machinery(
           maxAttempts: number;
           live: boolean;
           cancelled: boolean;
+          hosted: boolean;
           availableAt: string;
           createdAt: string;
           lastError: string | null;
@@ -259,7 +265,7 @@ export async function machinery(
           )
           SELECT s.kind, s.key, a.id::text AS "askId", a."inputHash", a.feature, a.state,
             a.attempts, a."maxAttempts", (a."claimToken" IS NOT NULL AND a."claimDeadline" > now()) AS live,
-            a."cancelledAt" IS NOT NULL AS cancelled,
+            a."cancelledAt" IS NOT NULL AS cancelled, a.hosted,
             ${isoText(sql`a."availableAt"`)} AS "availableAt", ${isoText(sql`a."createdAt"`)} AS "createdAt",
             a."lastError", ${isoText(sql`a."sentAt"`)} AS "sentAt", ${isoText(sql`a."answeredAt"`)} AS "answeredAt", queue.position, queue.of
           FROM (${askLinks}) s JOIN "Ask" a ON a.id = s."askId"
@@ -485,6 +491,24 @@ export async function machinery(
         for (const input of inputs)
           if (input.answer) input.answer.rawError = null;
 
+      // A settled ask shows with its reason and its action to ask again; it
+      // sets no stage, whatever gap the scope stored for it.
+      const settled = new Map<string, { scope: ScopeRef; gap: KernelGap }>();
+      for (const row of asks.rows) {
+        if (row.state === "answered" || settled.has(row.inputHash)) continue;
+        const gap = askSettledGap(
+          row,
+          registry.asks.get(row.feature)?.label ?? row.feature,
+          row.createdAt,
+        );
+        if (gap)
+          settled.set(row.inputHash, {
+            scope: { kind: row.kind, key: row.key },
+            gap,
+          });
+      }
+      const active = (gap: KernelGap) =>
+        !gap.inputHash || !settled.has(gap.inputHash);
       // An answer Cubby cannot settle alone reads as the member's gap, live.
       const memberGap = (gap: KernelGap) => {
         const ask = gap.inputHash
@@ -506,7 +530,7 @@ export async function machinery(
       const askGaps: { scope: ScopeRef; gap: KernelGap }[] = recordAsks.flatMap(
         (row) => {
           const label = registry.asks.get(row.feature)?.label ?? row.feature;
-          if (row.state === "answered") return [];
+          if (row.state === "answered" || settled.has(row.inputHash)) return [];
           return [
             {
               scope: recordWaiter,
@@ -523,85 +547,94 @@ export async function machinery(
           ];
         },
       );
-      const gaps: MachineryGap[] = [
+      const openGaps = [
         ...scopes.flatMap((scope) =>
-          (stateOf(scope)?.gaps ?? []).map((gap) => ({
+          (stateOf(scope)?.gaps ?? []).filter(active).map((gap) => ({
             scope,
             gap: memberGap(gap),
           })),
         ),
         ...askGaps,
-      ].map(({ scope, gap }): MachineryGap => {
-        const ask = gap.inputHash
-          ? asks.rows.find((row) => row.inputHash === gap.inputHash)
-          : undefined;
-        const scopeDirty = dirtyOf(scope);
-        const rank = ranks.get(`${scope.kind}\u0000${scope.key}`);
-        const queue =
-          gap.kind === "time" && gap.until
-            ? { position: 1, of: 1, eta: gap.until, basis: "timer" as const }
-            : ask?.position && ask.of
-              ? (() => {
-                  const ms = median(
-                    askMedians.rows.find((row) => row.feature === ask.feature),
-                  );
-                  return {
-                    position: ask.position,
-                    of: ask.of,
-                    eta: etaFrom(ask.position, ms),
-                    basis:
-                      ms === null
-                        ? ("insufficient-history" as const)
-                        : ("claim-order" as const),
-                  };
-                })()
-              : rank && gap.actor !== "you"
+      ];
+      const gaps: MachineryGap[] = [...openGaps, ...settled.values()].map(
+        ({ scope, gap }): MachineryGap => {
+          const ask = gap.inputHash
+            ? asks.rows.find((row) => row.inputHash === gap.inputHash)
+            : undefined;
+          const scopeDirty = dirtyOf(scope);
+          const rank = ranks.get(`${scope.kind}\u0000${scope.key}`);
+          const queue =
+            gap.kind === "time" && gap.until
+              ? { position: 1, of: 1, eta: gap.until, basis: "timer" as const }
+              : ask?.position && ask.of
                 ? (() => {
                     const ms = median(
-                      scopeMedians.rows.find((row) => row.kind === scope.kind),
+                      askMedians.rows.find(
+                        (row) => row.feature === ask.feature,
+                      ),
                     );
                     return {
-                      position: rank.position,
-                      of: rank.of,
-                      eta: etaFrom(rank.position, ms),
+                      position: ask.position,
+                      of: ask.of,
+                      eta: etaFrom(ask.position, ms),
                       basis:
                         ms === null
                           ? ("insufficient-history" as const)
                           : ("claim-order" as const),
                     };
                   })()
-                : null;
-        const state = stateOf(scope);
-        return {
-          ...gap,
-          askState: ask ? askGapState(ask) : null,
-          queue,
-          attempts: ask
-            ? {
-                n: ask.attempts,
-                max: ask.maxAttempts,
-                nextAt: ask.availableAt,
-              }
-            : scopeDirty
+                : rank && gap.actor !== "you"
+                  ? (() => {
+                      const ms = median(
+                        scopeMedians.rows.find(
+                          (row) => row.kind === scope.kind,
+                        ),
+                      );
+                      return {
+                        position: rank.position,
+                        of: rank.of,
+                        eta: etaFrom(rank.position, ms),
+                        basis:
+                          ms === null
+                            ? ("insufficient-history" as const)
+                            : ("claim-order" as const),
+                      };
+                    })()
+                  : null;
+          const state = stateOf(scope);
+          return {
+            ...gap,
+            askState: ask ? askGapState(ask) : null,
+            queue,
+            attempts: ask
               ? {
-                  n: scopeDirty.attempts,
-                  max: MAX_SCOPE_ATTEMPTS,
-                  nextAt: scopeDirty.availableAt,
+                  n: ask.attempts,
+                  max: ask.maxAttempts,
+                  nextAt: ask.availableAt,
                 }
-              : null,
-          lastError: ask?.lastError
-            ? {
-                class: "ask",
-                raw: hidden ? "" : (rawText(ask.lastError) ?? ""),
-              }
-            : state?.error
+              : scopeDirty
+                ? {
+                    n: scopeDirty.attempts,
+                    max: MAX_SCOPE_ATTEMPTS,
+                    nextAt: scopeDirty.availableAt,
+                  }
+                : null,
+            lastError: ask?.lastError
               ? {
-                  class: state.errorClass ?? "failed",
-                  raw: rawText(state.error) ?? "",
+                  class: "ask",
+                  raw: hidden ? "" : (rawText(ask.lastError) ?? ""),
                 }
-              : null,
-        };
-      });
+              : state?.error
+                ? {
+                    class: state.errorClass ?? "failed",
+                    raw: rawText(state.error) ?? "",
+                  }
+                : null,
+          };
+        },
+      );
+      // Settled asks follow the open gaps and set neither stage nor actor.
+      const openGapsOnly = gaps.slice(0, openGaps.length);
 
       // Only entities with public identity rows can be absorbed or deleted there.
       const ended =
@@ -621,7 +654,12 @@ export async function machinery(
         dirty.rows.some((row) => row.live) ||
         asks.rows.some((row) => row.live) ||
         passes.some((row) => row.stage === "working");
-      const resolved = resolveStage({ ended, stuck, working, gaps });
+      const resolved = resolveStage({
+        ended,
+        stuck,
+        working,
+        gaps: openGapsOnly,
+      });
       const stage =
         resolved === "done" &&
         (dirty.rows.length > 0 || passes.some((row) => row.stage === "waiting"))
@@ -635,7 +673,7 @@ export async function machinery(
       const proposal = drifts.rows[0];
       const result: Machinery = {
         stage,
-        nextActor: nextActor(gaps),
+        nextActor: nextActor(openGapsOnly),
         computedAt: times(states.rows.map((row) => row.reconciledAt)),
         inputsChangedAt: times([
           ...states.rows.map((row) => row.inputsChangedAt),

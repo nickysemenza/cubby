@@ -798,9 +798,45 @@ export const askRoutineSql = (a: SQL): SQL => sql`NOT EXISTS (
 const askEligibleAt = (a: SQL, window: WorkWindow | null): SQL =>
   windowedFreeAtSql(freeAt(a), askRoutineSql(a), window);
 
+/** The Pass name each isolate served last; the next claim starts after it. */
+let lastPassName: string | undefined;
+
+/**
+ * Due Pass names in claim order: a member's Run first, then every other name
+ * in turn after the one served last, so a name with many due rows cannot
+ * hold the others back. A new isolate starts at a random name, as scope
+ * batches do.
+ */
+function passTurnOrder(
+  due: readonly { name: string; member: boolean }[],
+  served: string | undefined,
+  random = Math.random,
+): string[] {
+  const names = [...new Set(due.map((row) => row.name))].sort();
+  if (!names.length) return [];
+  const after = served === undefined ? -1 : names.findIndex((n) => n > served);
+  const start =
+    served === undefined
+      ? Math.floor(random() * names.length)
+      : after < 0
+        ? 0
+        : after;
+  const turn = (name: string) =>
+    (names.indexOf(name) - start + names.length) % names.length;
+  const member = new Set(
+    due.filter((row) => row.member).map((row) => row.name),
+  );
+  return [...names].sort(
+    (a, b) =>
+      Number(member.has(b)) - Number(member.has(a)) || turn(a) - turn(b),
+  );
+}
+
 /**
  * Claim one due Pass page. Routine pages are due only inside a work window's
- * admission period, so a closed window claims only immediate work.
+ * admission period, so a closed window claims only immediate work. Pass names
+ * take turns ({@link passTurnOrder}); within a name, rows claim in
+ * {@link passOrder}.
  */
 export async function claimPass(
   db: Database,
@@ -810,19 +846,19 @@ export async function claimPass(
   if (window === undefined) window = await admittingWorkWindow();
   const candidates = await repositoryQueries(db).execute<{
     name: string;
-  }>(sql`SELECT name FROM (SELECT name,
-      row_number() OVER (PARTITION BY name ORDER BY ${passOrder()}) AS rank,
-      row_number() OVER (ORDER BY ${passOrder()}) AS position FROM "Pass"
+    member: boolean;
+  }>(sql`SELECT name, bool_or(${memberRunForPassSql(sql`"Pass"`)}) AS member FROM "Pass"
     WHERE ${runnerPass(
       sql`"Pass"`,
       passes.map((pass) => pass.name),
     )} AND ${passEligibleAt(sql`"Pass"`, passes, window)} <= now()
-    ) ranked WHERE rank = 1 ORDER BY position`);
-  for (const candidate of candidates.rows) {
-    const pass = passes.find((entry) => entry.name === candidate.name);
+    GROUP BY name`);
+  for (const name of passTurnOrder(candidates.rows, lastPassName)) {
+    const pass = passes.find((entry) => entry.name === name);
     if (!pass) continue;
     const claimed = await claimPassGroup(db, pass, window);
     if (claimed) {
+      lastPassName = claimed.name;
       const recovery = claimed.routine
         ? await routineWakeAt(claimed.recoveryAt)
         : claimed.recoveryAt;

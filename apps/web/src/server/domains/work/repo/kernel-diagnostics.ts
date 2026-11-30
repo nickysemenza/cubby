@@ -9,6 +9,7 @@ import type { z } from "zod";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { askRejectedSql } from "~/server/kernel/ask-rejection";
 import {
   askHasLiveWaiter,
   MAX_SCOPE_ATTEMPTS,
@@ -35,6 +36,8 @@ const unfinishedWork = sql`SELECT ${"scope"}::text AS type, "scopeKind" AS kind,
       -- on it, as the runner claims it; unknown and exhausted Asks always count.
       AND (state = ${ASK.unknown} OR attempts >= "maxAttempts" OR hosted OR executor IS NOT NULL
         OR ${askHasLiveWaiter(sql`"Ask"`)})
+      -- A content rejection settled the Ask: it is no unfinished work.
+      AND NOT ${askRejectedSql(sql`"Ask"`)}
     UNION ALL SELECT ${"pass"}, name, key, NULL::uuid, "availableAt", "createdAt", "updatedAt", "claimToken", "claimDeadline", attempts, "maxAttempts", "lastError", false
     FROM "Pass" WHERE "doneAt" IS NULL AND "cancelledAt" IS NULL`;
 const stuck = sql`attempts>=max OR unknown`;

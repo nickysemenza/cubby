@@ -635,12 +635,14 @@ async function queryWorkQueue(
   // Missing-input candidates lack a publication of the derived-data pass:
   // quality checks or Problem facts. Name the pass's state as the reason.
   let unpublished: Promise<string> | undefined;
+  // A running cycle has no finish of its own; its history keeps the last one.
   const unpublishedInputs = () =>
-    (unpublished ??= readSnapshotState(db).then((state) =>
-      state.error
+    (unpublished ??= readSnapshotState(db).then((state) => {
+      const finished = state.finishedAt ?? state.history.at(-1)?.finishedAt;
+      return state.error
         ? `Their derived inputs are unpublished; the derived-data pass failed: ${state.error}`
-        : `Their derived inputs are not published yet; the derived-data pass publishes them${state.finishedAt ? ` (its last full pass finished ${state.finishedAt})` : " (it has not finished a full pass)"}.`,
-    ));
+        : `Their derived inputs are not published yet; the derived-data pass publishes them${finished ? ` (its last full pass finished ${finished})` : " (it has not finished a full pass)"}.`;
+    }));
   return workQueueOutSchema.parse({
     items,
     meta: {

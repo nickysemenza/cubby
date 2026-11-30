@@ -187,7 +187,12 @@ const fieldEvaluate: StepDriversFor<"sweep">["field_evaluate"] = {
     });
     const { asks } = await kernel.runWork(db, run.id);
     const completed = asks.filter((ask) => ask.state === "answered").length;
-    const failed = asks.filter((ask) => ask.stage === "stuck").length;
+    // An ended Ask that was not given up was rejected for its content.
+    const failed = asks.filter(
+      (ask) =>
+        ask.stage === "stuck" ||
+        (ask.stage === "ended" && ask.state !== "abandoned"),
+    ).length;
     const skipped = asks.filter((ask) => ask.state === "abandoned").length;
     const pending = asks.length - completed - failed - skipped;
     if (pending === 0)
