@@ -501,7 +501,7 @@ export function createBankEvent({
   const bankEvent = defineReconciler<BankInput>({
     scope: "bankEvent",
     lane: "money",
-    version: 8,
+    version: 9,
     reads: [
       source.evidence(occurrenceEvidence),
       source.evidence(statementEvidence),
@@ -856,7 +856,18 @@ export function createBankEvent({
     reconcile(input, c) {
       const owner = input.occurrence;
       const subject = `bank:${input.key}`;
-      const naturalKey = c.existing(bankTransactionWrites)[0] ?? "transaction";
+      const [ownedKey] = c.existing(bankTransactionWrites);
+      const legacyManualKey = input.key.startsWith("manual:")
+        ? `legacy:${input.key.slice(7)}`
+        : null;
+      // The tombstoned legacy key still reserves this manual transaction.
+      if (
+        !ownedKey &&
+        legacyManualKey &&
+        c.recordId(bankTransactionWrites, legacyManualKey)
+      )
+        return retained(c);
+      const naturalKey = ownedKey ?? "transaction";
       const existing = c.recordId(bankTransactionWrites, naturalKey);
       const record = existing
         ? recordSubject("financialTransaction", existing)
@@ -1030,6 +1041,12 @@ export function createBankEvent({
         return accountGap("the current source observation");
       const values = replayed ?? derive(resolved, false);
       if (!values) return retained(c);
+      if (manual && naturalKey === legacyManualKey) {
+        const stored = c.stored(bankTransactionWrites, naturalKey);
+        Object.assign(values, {
+          spendingCategoryId: stored?.spendingCategoryId ?? null,
+        });
+      }
       const provenance: Record<string, string> = {};
       for (const field of bankTransactionWrites.columns) {
         const decision = assigned(field);

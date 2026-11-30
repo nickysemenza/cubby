@@ -50,6 +50,8 @@ const keep = (c: Pure) => {
 };
 const ownKeyFor = (c: Pure, target: ColumnRef, id: string) =>
   c.existing(target).find((key) => c.recordId(target, key) === id);
+const comparableTitle = (title: string) =>
+  title.trim().replace(/\s+/gu, " ").toLowerCase();
 
 /** Accepted order facts complete the same purchase event in either arrival order. */
 // oxlint-disable-next-line complexity -- source identity, recorded decisions and exact conservation are one atomic money plan.
@@ -335,7 +337,17 @@ export function reconcileOrderPurchase(
             ? headerValue("vendorAccountId", null)
             : null),
         orderId,
-        displayLabel: candidate.merchant,
+        displayLabel:
+          existingPurchase &&
+          existingPurchase.vendorId === accepted.observation.vendorId &&
+          input.expenses.some(
+            (row) =>
+              row.purchaseId === existingPurchase.id &&
+              !row.deletedAt &&
+              row.lineBasis === "item_line",
+          )
+            ? existingPurchase.displayLabel
+            : candidate.merchant,
         date: accepted.date ?? existingPurchase?.date ?? null,
         statedTotal:
           accepted.totalMinor ?? existingPurchase?.statedTotal ?? null,
@@ -883,7 +895,10 @@ export function reconcileOrderPurchase(
         expenseRecords,
         key,
         {
-          name: line.title,
+          name:
+            prior && comparableTitle(prior.name) === comparableTitle(line.title)
+              ? prior.name
+              : line.title,
           cost: order.policy.unpriced
             ? (prior?.cost ?? null)
             : line.amountMinor,

@@ -190,6 +190,11 @@ It composes spending prerequisites, candidates, blockers, recorded splits, Vendo
 selection, category selection and `statementBookingRows`; exact minor-unit
 conservation is checked before apply.
 
+A manual transaction's retained legacy key reserves its identity after
+deletion. Replaying that input keeps it retired. Manual history carries the
+existing legacy transaction's spending category forward, subject to the
+current field decision.
+
 A statement row's account is the member's account decision, else the
 occurrence's account, else the account of the scope's own accepted
 transaction when the row replays it exactly, else the first
@@ -1346,6 +1351,9 @@ ordinary line writes; a new Purchase is admitted from an empty snapshot. The
 source-reconciliation review owns replacement proposals with original lines,
 proposed identities and exact beneficiary/funder amounts. Approval binds the
 full proposal and original graph; changed proposals or edited originals fail.
+An itemized Purchase keeps its display label when the source resolves to its
+existing Vendor. A matched Expense keeps its title when only case or whitespace
+differs. The receipt retains its original text.
 The review's Run finding is a Work item only while the Purchase's own
 `purchaseEvent` scope still holds a Drift proposal or asks a member; once
 that settles (approved, reclassified by the Drift rules, or answered) the
