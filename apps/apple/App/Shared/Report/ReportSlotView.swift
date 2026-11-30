@@ -224,7 +224,7 @@ private struct CompactReportBlocksView: View {
                         RecordRowView(row: row, informational: true)
                     }
                     if let source = records.connectionSource, let key = records.connectionViewKey {
-                        NavigationLink("Related records", value: Route.connectedRecords(source, viewKey: key))
+                        NavigationLink("Open all", value: Route.connectedRecords(source, viewKey: key))
                             .frame(minHeight: FieldGuideTokens.touchTarget)
                     }
                     if let link = records.listLink {

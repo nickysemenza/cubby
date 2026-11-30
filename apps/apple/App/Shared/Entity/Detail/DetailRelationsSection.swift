@@ -297,7 +297,7 @@ struct ConnectedRecordsListView: View {
                 ContentUnavailableView("Unknown connected view", systemImage: "link")
             }
         }
-        .navigationTitle(spec?.title ?? "Connected records")
+        .navigationTitle(spec?.title ?? "Relations")
         #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
         #endif

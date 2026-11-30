@@ -7,40 +7,29 @@ struct LocationDetectionView: View {
     let model: LocationDetectionModel
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.lg) {
-                switch model.phase {
-                case .detecting:
-                    // The indicator's own label is the one visible and spoken loading text.
-                    Panel {
-                        LoadingIndicator(label: "Reading the photo…").controlSize(.small)
-                    }
-                case .failed(let message):
-                    LoadFailureView(title: "Couldn't read the photo", message: message) {
-                        await model.detect()
-                    }
-                case .ready:
-                    if !model.summary.isEmpty {
-                        Text(model.summary)
-                            .font(.fieldGuideBody)
-                            .foregroundStyle(FieldGuideTokens.graphiteSecondary)
-                    }
+        List {
+            switch model.phase {
+            case .detecting:
+                // The indicator's own label is the one visible and spoken loading text.
+                LoadingIndicator(label: "Reading the photo…").controlSize(.small)
+            case .failed(let message):
+                LoadFailureView(title: "Couldn't read the photo", message: message) {
+                    await model.detect()
+                }
+            case .ready:
+                Section {
                     if model.rows.isEmpty {
-                        Panel { Text("No items found in this photo.").font(.fieldGuideBody) }
-                    } else {
-                        Eyebrow("Found in \(model.locationTitle)")
-                        Panel(padding: 0, spacing: 0) {
-                            ForEach(model.rows) { row in
-                                if row.id != model.rows.first?.id { PanelDivider() }
-                                DetectedItemRow(row: row) { Task { await model.approve(row.id) } }
-                            }
-                        }
+                        Text("No items found in this photo.").font(.fieldGuideBody)
                     }
+                    ForEach(model.rows) { row in
+                        DetectedItemRow(row: row) { Task { await model.approve(row.id) } }
+                    }
+                } header: {
+                    Text("Found in \(model.locationTitle)")
+                } footer: {
+                    if !model.summary.isEmpty { Text(model.summary) }
                 }
             }
-            .padding(FieldGuideTokens.Space.lg)
-            .frame(maxWidth: FieldGuideTokens.readingWidth, alignment: .leading)
-            .frame(maxWidth: .infinity)
         }
         .fieldGuideScreen()
         .navigationTitle("Items in photo")
@@ -84,7 +73,6 @@ private struct DetectedItemRow: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(FieldGuideTokens.Space.md)
     }
 
     private var detail: String {
