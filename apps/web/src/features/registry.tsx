@@ -358,7 +358,15 @@ const detailSlots = {
       true,
     ),
     "import-timeline": runReportSlot("import-timeline", undefined, true),
-    "import-debug-log": runReportSlot("import-debug-log", undefined, true),
+    // Web interleaves the system and agent log into `changes`; native draws
+    // this section on its own.
+    "import-debug-log": slot(
+      () =>
+        import("~/features/run/slots").then((m) => ({
+          default: m.RunChanges,
+        })),
+      () => false,
+    ),
     suggestions: slot(
       () => named(import("~/features/run/slots"), "RunSuggestions"),
       (run) => run.purpose === "sweep",

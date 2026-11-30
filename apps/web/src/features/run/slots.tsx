@@ -1,15 +1,16 @@
 import type { ReportSlot } from "@cubby/schemas/entity-report";
 import { Link } from "@tanstack/react-router";
 
-import { AuditLogList } from "~/entity/audit-log/audit-log-list";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { EntityReportSlot } from "~/entity/entity-detail/report-slot";
 import { Stack } from "~/ui/layout/stack";
 
+import { RunActivity } from "./run-activity";
+
 /**
  * A Run detail slot that is nothing but its server-composed report (`run.<id>` in
- * `reportSlots`): progress, targets, findings, transcript, log, AI usage. Changes keep the audit list's field diffs. The record's status
+ * `reportSlots`): progress, targets, findings, transcript, AI usage. Changes keep the audit list's field diffs. The record's status
  * rides along so the page refreshes the Run when the report read a newer one.
  */
 const runReport =
@@ -28,7 +29,6 @@ export const runReportSlots = {
   "import-findings": runReport("run.import-findings"),
   "import-prepared-orders": runReport("run.import-prepared-orders"),
   "import-timeline": runReport("run.import-timeline"),
-  "import-debug-log": runReport("run.import-debug-log"),
   "ai-usage": runReport("run.ai-usage"),
 } as const;
 
@@ -52,9 +52,8 @@ export function RunSuggestions({ record }: { record: RunOut }) {
   );
 }
 
-/** Run detail slot: every audit entry the run wrote, with the full field diffs. */
 export function RunChanges({ record }: { record: RunOut }) {
-  return <AuditLogList runId={record.id} />;
+  return <RunActivity runId={record.id} />;
 }
 
 type RunOut = DetailRecordOf<"run">;
