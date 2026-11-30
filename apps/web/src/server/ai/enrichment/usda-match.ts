@@ -8,6 +8,8 @@
 import type { IngredientId } from "@cubby/schemas/identifiers";
 import { createLogger } from "@cubby/worker-tracing";
 
+import { describeErrorCauses } from "~/lib/error-diagnostics";
+import type { UnparsedError } from "~/lib/error-utils";
 import { settleDecisionWorkItems } from "~/server/ai/decision-model";
 import { type AiCallOwner } from "~/server/ai/policy/call-owner";
 import { USDA_FOOD_SUGGEST_FEATURE } from "~/server/ai/policy/features";
@@ -85,6 +87,14 @@ interface UsdaFoodBatchSuggestion extends UsdaFoodSuggestion {
   name: string;
 }
 
+/** The upstream HTTP status of a failed lookup; the logged `error` keeps its
+ * scrubbed cause chain, response body included. */
+function upstreamStatusOf(error: UnparsedError) {
+  return describeErrorCauses(error).causes.find(
+    ({ status }) => status !== undefined,
+  )?.status;
+}
+
 export interface UsdaMatchPorts<TDatabase> {
   suggest: (
     service: UsdaLookupPort,
@@ -131,7 +141,10 @@ async function suggestUsdaFoodBatchWithPorts<TDatabase>(
     if (result.status === "fulfilled") {
       out.push({ name: item.name, ...result.value });
     } else {
-      log.error(`${item.name} failed`, { error: result.reason });
+      log.error(`${item.name} failed`, {
+        upstreamStatus: upstreamStatusOf(result.reason),
+        error: result.reason,
+      });
       out.push({
         name: item.name,
         food: null,

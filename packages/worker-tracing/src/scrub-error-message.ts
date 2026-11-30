@@ -23,9 +23,168 @@ const CREDENTIAL_QUERY_NAME = new RegExp(
   "iu",
 );
 
-/** Whether a decoded query parameter name carries a credential value. */
-export function isCredentialQueryParameter(name: string): boolean {
-  return CREDENTIAL_QUERY_NAME.test(name) || CREDENTIAL_PROPERTY.test(name);
+// `code` and `state` are ordinary words in most URLs, so they are credentials
+// only in an OAuth callback: on a redirect path (the purchase agent, a Better
+// Auth provider, a loopback sign-in), a query carrying both, `state` beside an
+// OAuth `error`, `iss`, `session_state` or the native sign-in's
+// `code_challenge`, or `code` beside `iss` or `session_state`. A fragment needs
+// the path or a marker: `#code=…&state=…` is also an ordinary anchor.
+const OAUTH_CALLBACK_PATH = /\/o?auth\/callback(?:\/[\w-]+)?\/?$/u;
+const OAUTH_VALUE_NAME = /^(?:code|state)$/u;
+const OAUTH_STATE_MARKERS = ["error", "iss", "session_state", "code_challenge"];
+const OAUTH_CODE_MARKERS = ["iss", "session_state"];
+
+function decodeName(name: string): string {
+  try {
+    return decodeURIComponent(name);
+  } catch {
+    // SILENT: a malformed %-sequence must not throw out of a scrubber; credential names are plain ASCII.
+    return name;
+  }
+}
+
+/** A path's segments with encoded and literal dot segments resolved, lower-cased. */
+function normalizedPath(path: string): string {
+  const segments: string[] = [];
+  for (const segment of decodeName(path).toLowerCase().split("/")) {
+    if (segment === ".") continue;
+    if (segment === "..") segments.pop();
+    else segments.push(segment);
+  }
+  return segments.join("/");
+}
+
+/** A query parameter name as the scrubber classifies it. */
+function queryName(raw: string): string {
+  return decodeName(raw).toLowerCase();
+}
+
+/** Whether these (classified) names, under `path`, make an OAuth callback. */
+export function isOAuthQuery(
+  names: ReadonlySet<string>,
+  path = "",
+  { fragment = false }: { fragment?: boolean } = {},
+): boolean {
+  const any = (markers: readonly string[]) =>
+    markers.some((marker) => names.has(marker));
+  return (
+    OAUTH_CALLBACK_PATH.test(normalizedPath(path)) ||
+    (!fragment && names.has("code") && names.has("state")) ||
+    (names.has("state") && any(OAUTH_STATE_MARKERS)) ||
+    (names.has("code") && any(OAUTH_CODE_MARKERS))
+  );
+}
+
+/** Whether a query parameter's value is a credential, given the query's OAuth context. */
+export function isCredentialQueryName(
+  rawName: string,
+  oauth: boolean,
+): boolean {
+  const name = queryName(rawName);
+  return (
+    CREDENTIAL_QUERY_NAME.test(name) ||
+    CREDENTIAL_PROPERTY.test(name) ||
+    (oauth && OAUTH_VALUE_NAME.test(name))
+  );
+}
+
+/** Classified names of query pairs, for {@link isOAuthQuery}. */
+export function queryNames(rawNames: Iterable<string>): Set<string> {
+  return new Set([...rawNames].map(queryName));
+}
+
+const QUERY_SEPARATOR = /(&(?:amp;)?)/u;
+
+/** Classified parameter names of a query string or fragment. */
+export function queryStringNames(query: string): Set<string> {
+  return queryNames(
+    query
+      .split(QUERY_SEPARATOR)
+      .filter((_part, index) => index % 2 === 0)
+      .map((pair) => pair.split("=", 1)[0] ?? ""),
+  );
+}
+
+/**
+ * Redact credential values in a query string or parameter-shaped fragment (no
+ * leading `?` or `#`), keeping every other field and each separator's
+ * spelling (`&` or an HTML-escaped `&amp;`). `path` is the URL path it follows;
+ * `contextNames` are names seen elsewhere in the same request.
+ */
+export function redactQueryString(
+  query: string,
+  path = "",
+  contextNames: Iterable<string> = [],
+  options: { fragment?: boolean } = {},
+): string {
+  const oauth = isOAuthQuery(
+    new Set([...contextNames, ...queryStringNames(query)]),
+    path,
+    options,
+  );
+  return query
+    .split(QUERY_SEPARATOR)
+    .map((part, index) => {
+      if (index % 2 === 1) return part;
+      const equals = part.indexOf("=");
+      return equals >= 0 && isCredentialQueryName(part.slice(0, equals), oauth)
+        ? `${part.slice(0, equals)}=[REDACTED]`
+        : part;
+    })
+    .join("");
+}
+
+/** A URL's path, query and fragment. */
+export interface UrlParts {
+  path: string;
+  query?: string;
+  fragment?: string;
+}
+
+/** Splits a URL at its first `?` and first `#`. */
+export function splitUrl(url: string): UrlParts {
+  const hash = url.indexOf("#");
+  const beforeHash = hash >= 0 ? url.slice(0, hash) : url;
+  const fragment = hash >= 0 ? url.slice(hash + 1) : undefined;
+  const mark = beforeHash.indexOf("?");
+  return mark >= 0
+    ? {
+        path: beforeHash.slice(0, mark),
+        query: beforeHash.slice(mark + 1),
+        fragment,
+      }
+    : { path: beforeHash, fragment };
+}
+
+/**
+ * Redact a URL's query and parameter-shaped fragment together, classifying
+ * every name it carries (plus `contextNames` from the same request) once.
+ */
+export function redactUrlQueryParts(
+  url: string,
+  contextNames: Iterable<string> = [],
+): UrlParts {
+  const { path, query, fragment } = splitUrl(url);
+  // An anchor's names never make the query OAuth; the query's can make the fragment.
+  const names = new Set([
+    ...contextNames,
+    ...(query === undefined ? [] : queryStringNames(query)),
+  ]);
+  return {
+    path,
+    query:
+      query === undefined ? undefined : redactQueryString(query, path, names),
+    fragment:
+      fragment !== undefined && fragment.includes("=")
+        ? redactQueryString(fragment, path, names, { fragment: true })
+        : fragment,
+  };
+}
+
+function redactUrlToken(token: string): string {
+  if (!token.includes("?") && !token.includes("#")) return token;
+  const { path, query, fragment } = redactUrlQueryParts(token);
+  return `${path}${query === undefined ? "" : `?${query}`}${fragment === undefined ? "" : `#${fragment}`}`;
 }
 
 /** Whether a structured field or JSON property name labels a credential value. */
@@ -106,7 +265,8 @@ function scrubLabelledValues(message: string): string {
 
 /**
  * Preserve SQL text, parameters, and upstream bodies; redact only credential-shaped
- * values: labelled secrets, URL userinfo and secret query parameters, and
+ * values: labelled secrets, URL userinfo, secret query parameters and OAuth
+ * callback `code`/`state`, and
  * vendor-prefixed keys or JWTs wherever they appear unlabelled. Labels alone are
  * not enough: transcripts carry product names and prose ("Basic Tee",
  * "Cookie: Chocolate Chip"), so each value must also look like a credential.
@@ -152,6 +312,9 @@ export function scrubCredentialValues(message: string): string {
         ),
         "$1[REDACTED]",
       )
+      // Each whitespace-delimited token is split once, so a fragment keeps the
+      // path its query followed and the pass stays linear.
+      .replace(/[^\s"'<>]+/gu, redactUrlToken)
       .replace(
         /\b(?:sk-(?:[A-Za-z\d]{20,}|(?:ant|proj)-[\w-]{20,})|[sr]k_(?:live|test)_[A-Za-z\d]{16,}|gh[pousr]_[A-Za-z\d]{30,}|github_pat_\w{30,}|AKIA[\dA-Z]{16}(?![\w-])|AIza[\w-]{35}(?![\w-])|xox[abprs]-[A-Za-z\d-]{10,}|eyJ[\w-]{8,}\.eyJ[\w-]{8,}\.[\w-]+)/gu,
         "[REDACTED]",

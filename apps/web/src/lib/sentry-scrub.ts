@@ -3,22 +3,27 @@
 //
 // Sentry defaults to no PII, but callers can still attach request data manually.
 // `event.request.url` and `event.request.query_string` are the two places the
-// SDK serializes the request URL; credential query values are redacted with the
-// shared `scrubErrorMessage` vocabulary. The calendar feed puts its credential
+// SDK serializes the request URL; credential query values, including OAuth
+// callback `code`/`state`, are redacted by the shared scrubber's
+// `redactQueryString`. The calendar feed puts its credential
 // in the *path*, so paths are reduced to route templates too. Exception and
 // event messages go through `scrubErrorMessage`, which keeps the rest of the
 // raw diagnostic.
 
 import {
-  isCredentialQueryParameter,
+  isCredentialQueryName,
+  isOAuthQuery,
+  queryNames,
+  queryStringNames,
+  redactQueryString,
+  redactUrlQueryParts,
+  splitUrl,
   scrubErrorMessage,
 } from "@cubby/worker-tracing/scrub-error-message";
 import { z } from "zod";
 
 import { httpRouteTemplate } from "./http-route-template";
 import { sentryEnvironment } from "./sentry-environment";
-
-const REDACTED = "[REDACTED]";
 
 function redactPath(path: string): string {
   try {
@@ -30,46 +35,36 @@ function redactPath(path: string): string {
   }
 }
 
-function redactUrl(url: string): string {
-  // Split off the query string manually — the URL may be relative (no origin),
-  // which `new URL(url)` would reject. Fragment is preserved after redaction.
-  const hashIdx = url.indexOf("#");
-  const fragment = hashIdx >= 0 ? url.slice(hashIdx) : "";
-  const withoutFragment = hashIdx >= 0 ? url.slice(0, hashIdx) : url;
-
-  const queryIdx = withoutFragment.indexOf("?");
-  if (queryIdx < 0) return `${redactPath(withoutFragment)}${fragment}`;
-
-  const path = redactPath(withoutFragment.slice(0, queryIdx));
-  const query = withoutFragment.slice(queryIdx + 1);
-
-  const scrubbed = redactQueryString(query);
-  return scrubbed ? `${path}?${scrubbed}${fragment}` : `${path}${fragment}`;
+function redactUrl(url: string, contextNames: ReadonlySet<string>): string {
+  // The URL may be relative (no origin), which `new URL(url)` would reject. The
+  // raw path, not its template, identifies an OAuth callback; an implicit flow
+  // returns its parameters in the fragment, while an ordinary anchor stays.
+  const { path, query, fragment } = redactUrlQueryParts(url, contextNames);
+  return `${redactPath(path)}${query ? `?${query}` : ""}${fragment === undefined ? "" : `#${fragment}`}`;
 }
 
-function safeDecode(value: string): string {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
+/** Sentry's request `query_string` may be a string, an object or key/value pairs. */
+const queryPairs = z.union([
+  z.record(z.string(), z.string()),
+  z.array(z.tuple([z.string(), z.string()])),
+]);
+
+function pairEntries(query: z.infer<typeof queryPairs>) {
+  return Array.isArray(query) ? query : Object.entries(query);
 }
 
-function redactQueryString(query: string): string {
-  return query
-    .split("&")
-    .map((pair) => {
-      const eqIdx = pair.indexOf("=");
-      const rawName = eqIdx >= 0 ? pair.slice(0, eqIdx) : pair;
-      // A malformed %-sequence in a param name must not throw out of
-      // beforeSend — that would drop the whole event. Sensitive names are
-      // plain ASCII, so the undecoded fallback still matches them.
-      if (isCredentialQueryParameter(safeDecode(rawName))) {
-        return `${rawName}=${REDACTED}`;
-      }
-      return pair;
-    })
-    .join("&");
+function redactQueryPairs(
+  query: z.infer<typeof queryPairs>,
+  path: string | undefined,
+  names: ReadonlySet<string>,
+) {
+  const entries = pairEntries(query);
+  const oauth = isOAuthQuery(names, path);
+  const redacted = entries.map(([name, value]): [string, string] => [
+    name,
+    isCredentialQueryName(name, oauth) ? "[REDACTED]" : value,
+  ]);
+  return Array.isArray(query) ? redacted : Object.fromEntries(redacted);
 }
 
 /**
@@ -98,15 +93,29 @@ export function scrubSentryEvent<
   const request = event.request;
   if (!request) return event;
 
+  // Both request fields describe one request, so their names classify together.
+  const url = request.url === undefined ? undefined : splitUrl(request.url);
+  const queryString = z.string().safeParse(request.query_string);
+  const pairs = queryPairs.safeParse(request.query_string);
+  const names = new Set([
+    ...(url?.query === undefined ? [] : queryStringNames(url.query)),
+    ...(queryString.success ? queryStringNames(queryString.data) : []),
+    ...(pairs.success
+      ? queryNames(pairEntries(pairs.data).map(([name]) => name))
+      : []),
+  ]);
   if (request.url !== undefined) {
     event.environment = sentryEnvironment(request.url, event.environment);
-    request.url = redactUrl(request.url);
+    request.url = redactUrl(request.url, names);
   }
-
-  const queryString = z.string().safeParse(request.query_string);
-  if (queryString.success) {
-    request.query_string = redactQueryString(queryString.data);
-  }
+  if (queryString.success)
+    request.query_string = redactQueryString(
+      queryString.data,
+      url?.path,
+      names,
+    );
+  else if (pairs.success)
+    request.query_string = redactQueryPairs(pairs.data, url?.path, names);
 
   return event;
 }

@@ -100,6 +100,47 @@ describe("scrubCredentialValues", () => {
     );
   });
 
+  it("redacts code and state only in an OAuth callback context", () => {
+    expect(
+      scrub(
+        "GET https://x.invalid/api/import/agent/oauth/callback?code=synthetic-code failed",
+      ),
+    ).toBe(
+      "GET https://x.invalid/api/import/agent/oauth/callback?code=[REDACTED] failed",
+    );
+    for (const url of [
+      "/api/import/agent/oauth/callback#code=synthetic-code&state=synthetic-state",
+      "/api/import/agent/oauth/callback/.?code=synthetic-code",
+      "/api/import/agent/oauth/callback/%2e?code=synthetic-code",
+      "/api/import/agent/oauth/callback/sub/..?code=synthetic-code",
+      "/api/auth/callback/google?return=/search?q=a#code=synthetic-code",
+      `/api/auth/callback/google?${"x=1&".repeat(80)}#code=synthetic-code`,
+    ])
+      expect(scrub(url)).not.toMatch(/synthetic-(?:code|state)/u);
+    for (const query of [
+      "code=synthetic-code&state=synthetic-state",
+      "state=synthetic-state&iss=x.invalid",
+      "error=access_denied&state=synthetic-state",
+      "state=synthetic-state&code_challenge=c",
+      "CoDe=synthetic-code&StAtE=synthetic-state",
+      "code=synthetic-code&amp;state=synthetic-state",
+    ])
+      expect(scrub(`/return?${query}`)).not.toMatch(
+        /synthetic-(?:code|state)/u,
+      );
+    for (const ordinary of [
+      "https://shop.invalid/cart?code=SAVE10&page=2",
+      "/products?code=SAVE10&scope=household",
+      "/products?error=invalid_coupon&code=SAVE10",
+      "/products#code=javascript&state=expanded",
+      "/products?code=SAVE10#state=expanded",
+      "/places?state=CA",
+      "/docs#section-2",
+      "why?token",
+    ])
+      expect(scrub(ordinary)).toBe(ordinary);
+  });
+
   it("keeps slugs and SKUs while redacting vendor-prefixed keys", () => {
     for (const text of [
       "sk-ultrawide-monitor-27in-2026",
