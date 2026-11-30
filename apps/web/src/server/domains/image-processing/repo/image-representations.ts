@@ -1,5 +1,13 @@
 import type { ImageRepresentations } from "@cubby/schemas/image-summary";
-import { and, asc, eq, inArray, type SQL, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  eq,
+  inArray,
+  type SQL,
+  type SQLWrapper,
+  sql,
+} from "drizzle-orm";
 import { z } from "zod";
 
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
@@ -21,6 +29,19 @@ export const imageRepresentationRow = z.object({
   derivativeKey: z.string().nullable(),
 });
 
+/** The ready, current-hash cutout of one Image row. */
+export const readyCutoutWhere = (
+  source: { id: SQLWrapper; sha256: SQLWrapper },
+  revisions: readonly number[],
+): SQL =>
+  and(
+    eq(imageDerivative.imageId, source.id),
+    eq(imageDerivative.purpose, "transparent"),
+    eq(imageDerivative.sourceContentHash, source.sha256),
+    inArray(imageDerivative.processorRevision, [...revisions]),
+    eq(imageDerivative.status, "ready"),
+  )!;
+
 /** The same ready/current-hash policy serves standalone and embedded media reads. */
 export function imageRepresentationRowsSql(
   source: ImageReadScope | { attachedTo: SQL },
@@ -37,13 +58,7 @@ export function imageRepresentationRowsSql(
     SELECT ${image.shortcode} AS shortcode, ${image.key} AS key,
       ${image.useOriginal} AS "useOriginal", ${imageDerivative.key} AS "derivativeKey"
     FROM ${image}
-    LEFT JOIN ${imageDerivative} ON ${and(
-      eq(imageDerivative.imageId, image.id),
-      eq(imageDerivative.purpose, "transparent"),
-      eq(imageDerivative.sourceContentHash, image.sha256),
-      inArray(imageDerivative.processorRevision, [...revisions]),
-      eq(imageDerivative.status, "ready"),
-    )}
+    LEFT JOIN ${imageDerivative} ON ${readyCutoutWhere(image, revisions)}
     WHERE ${and(matching, notDeleted(image))}
     ORDER BY ${asc(imageDerivative.processorRevision)}, ${asc(imageDerivative.createdAt)}`;
 }

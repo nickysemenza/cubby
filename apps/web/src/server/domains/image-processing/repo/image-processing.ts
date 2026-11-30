@@ -92,6 +92,7 @@ import {
   imageRepresentationsFromRows,
 } from "~/server/domains/image-processing/repo/image-representations";
 import {
+  compatibleSubjectLiftOutputs,
   IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION,
   IMAGE_DESCRIPTION_PROCESSOR_REVISION,
   IMAGE_IDENTIFICATION_PROCESSOR_REVISION,
@@ -185,12 +186,6 @@ function imageProcessingLane(job: {
     return "device";
   return "cloud";
 }
-
-// This policy revision changes eligibility, not the cutout format or algorithm.
-export const compatibleSubjectLiftOutputs = [
-  1,
-  IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION,
-];
 
 const negativeSubjectLiftReasons = ["no_subject", "not_suitable"] as const;
 

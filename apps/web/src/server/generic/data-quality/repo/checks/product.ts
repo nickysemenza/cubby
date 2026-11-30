@@ -9,9 +9,13 @@ import { hasTextSql } from "~/server/db/computed/text-whitespace";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
+import { imageDerivative } from "~/server/db/retained-tables";
 import { product } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { readyCutoutWhere } from "~/server/domains/image-processing/repo/image-representations";
+import { compatibleSubjectLiftOutputs } from "~/server/domains/image-processing/repo/processor-policy";
 import { productHasDisplayableImageSql } from "~/server/domains/image/repo/image-displayability";
+import { categoryFeatureSql } from "~/server/domains/product-category/repo/category-feature";
 import { orphanedProductCondition } from "~/server/domains/product/repo/orphan-condition";
 import { loadProductPricing } from "~/server/domains/product/repo/pricing";
 import { serviceCategorySql } from "~/server/domains/product/repo/service-category";
@@ -46,6 +50,16 @@ const hasStock = (t: Product) => sql`EXISTS (
 // manual) also drives the image presence filter, the backfill selections and
 // the UPC-gap detector.
 const hasDisplayableImage = (t: Product) => productHasDisplayableImageSql(t.id);
+
+// The same cutout `representations.transparent` serves.
+const hasCutout = (t: Product) =>
+  productHasDisplayableImageSql(
+    t.id,
+    (source) => sql`EXISTS (
+      SELECT 1 FROM ${imageDerivative}
+      WHERE ${readyCutoutWhere(source, compatibleSubjectLiftOutputs)}
+    )`,
+  );
 
 const hasAmazonPurchase = (t: Product) => sql`EXISTS (
   SELECT 1
@@ -97,7 +111,7 @@ const hasLiveCategory = (t: Product) => sql`EXISTS (
 )`;
 
 /** Bump when the rules or their declared scoring metadata change. */
-const PRODUCT_QUALITY_RULES_VERSION = 2;
+const PRODUCT_QUALITY_RULES_VERSION = 3;
 
 type ProductQualityRecord = Awaited<
   ReturnType<typeof loadProductQualityRecords>
@@ -136,6 +150,12 @@ export const productChecks = defineStoredEntityChecks({
     product_image: when(
       (r) => r.hasInventory,
       observed((r) => r.hasProductImage),
+    ),
+    // Wardrobe cards compose apparel cutouts; with no photo at all there is
+    // nothing to cut out, and `product_image` owns that gap.
+    product_cutout: when(
+      (r) => r.apparel && r.hasInventory && r.hasProductImage,
+      observed((r) => r.hasCutout),
     ),
     product_display_image: observed((r) => r.hasDisplayImage),
     amazon_asin: when(
@@ -176,6 +196,8 @@ async function loadProductQualityRecords(
       hasExternalId: sql<boolean>`${hasExternalId(product)}`,
       hasLiveCategory: sql<boolean>`${hasLiveCategory(product)}`,
       hasProductImage: sql<boolean>`${hasDisplayableImage(product)}`,
+      hasCutout: sql<boolean>`${hasCutout(product)}`,
+      apparel: sql<boolean>`${categoryFeatureSql(sql`${product.categoryId}`, "apparel")}`,
       hasDisplayImage: sql<boolean>`${entityDisplayImagePresenceSql("product", sql`${product.id}`)}`,
       hasAmazonPurchase: sql<boolean>`${hasAmazonPurchase(product)}`,
       hasAmazonId: sql<boolean>`${hasAmazonId(product)}`,

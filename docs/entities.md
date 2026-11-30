@@ -3467,7 +3467,9 @@ gallery behavior, and labels are supporting evidence that never supply direct or
 Product reads keep separate item and label arrays with purposes. MCP detail exposes all attachments;
 `imageCount` counts every attachment for upload preconditions, while item/label counts count
 displayable images. A cutout is a rendition of one Image: original bytes stay the analysis source and
-fallback, and the original can be selected explicitly. Confirmed image descriptions stay
+fallback, and the original can be selected explicitly. A stocked apparel Product with its own
+displayable photos but no ready cutout on any of them has the `product_cutout` gap, listed by the
+"Wardrobe without cutouts" view; an `unavailable` or `not_applicable` waiver closes it. Confirmed image descriptions stay
 authoritative in display, classification and search even without generated analysis; see
 [Suggestions](#shared-proposal-queue-and-automatic-decisions) for confirmation.
 

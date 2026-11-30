@@ -40,6 +40,8 @@ const EXCEPTION_REASONS = {
   // dead ends. `not_applicable` covers a `misc:` bucket row, which is a
   // stocked pseudo-product that no single photograph describes.
   product_image: ["unavailable", "not_applicable"],
+  // A subject may not lift from its photo, and some stock never needs a cutout.
+  product_cutout: ["unavailable", "not_applicable"],
   // A regional or defunct vendor can have no mark or site worth recording.
   vendor_logo: ["unavailable"],
   vendor_website: ["unavailable", "not_applicable"],
