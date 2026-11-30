@@ -59,6 +59,11 @@ operation id.
 Respect an explicit member pause: do
 not retry or restart until imports are resumed. Follow the returned successor;
 the preceding attempt remains immutable.
+A member session may also, on the member's instruction, promote a Mail
+discovery Run waiting behind another Run's mailbox ownership
+(`run.promote_mail_discovery`) and open one bounded routine window now
+(`machinery.open_work_window`). Neither grants paid AI nor is available to the
+Pi.
 
 For a member-requested Vendor-only mailbox import, read
 `run_read.mail_coverage`. Use `run_read.mail_match_preview` with the chosen
@@ -72,8 +77,8 @@ active work finishes before the selected scope runs. Paid AI is allowed within
 the household budget, with no over-budget grant. Follow the returned Run;
 queued or completed discovery alone does not prove Purchase import completion.
 Vendor Account is the member/Vendor relationship for attributed purchase
-evidence; a mailbox identifies its source. Searching and coverage reporting
-do not create empty Vendor Accounts. See the
+evidence; a mailbox identifies its source, never its purchaser. Searching and
+coverage reporting do not create empty Vendor Accounts. See the
 [mail coverage contract](../../../docs/guide/import-journey.md#discover-from-financial-history)
 for count meanings and scope.
 `run.resume_controlled_mail_import` releases queued work and restores the
@@ -118,7 +123,16 @@ checksums, replay, money conservation and unresolved-identity review still apply
    and a leading `#`, so `Trip ID: X` and `x` are one order; `No. X` without
    `:` or `#` is not a label. An untargeted mail import beside a same-thread or
    unitemized statement Purchase without that id names it as
-   `targetPurchaseId` or, after review, in `distinctFromPurchases`. A receipt
+   `targetPurchaseId` or, after review, in `distinctFromPurchases`. So does a
+   receipt identity: without an order id, a Purchase at the same Vendor within
+   three days of the order's date holding the printed total (stated, else its
+   signed Expense sum), on either member's account. Prepare and commit both
+   refuse `ORDER_IDENTITY_CANDIDATE` naming it; commit refuses one that
+   appeared since preparation (another Email's commit), so two Emails of one
+   order book it once. A candidate with the same line amounts and an accepted
+   source is that order: link the Email to it instead of importing. A partial
+   match, or one on the other member's account, is a Member hold (likely
+   duplicate). A receipt
    targeting a statement lump files the reviewed lump replacement rather than
    adding lines. Shipping mail can establish
    an incomplete identified Purchase while itemization stays unknown. What an
@@ -190,6 +204,21 @@ same outcome without prescribing an agent runtime.
 - Imports are member-owned. The authenticated member owns the import Run, the
   retained Email (its mailbox) and any named VendorAccount through
   `LedgerParty.userId`.
+- Owning the mailbox, the Run or the Email never proves who bought an order.
+  Every automatic Vendor Account binding (commit, a link, a Run's own account)
+  needs purchaser evidence, checked in the writer's transaction: a member's
+  own purchaser decision for that Email, the order page of a vendor account
+  signed in in the calling member's own browser (prepare's or a linked
+  resolution's `purchaser`, quoting the order id; never the Pi), or vendor
+  mail addressed directly to the mailbox owner and no other member. Forwards,
+  Cc copies, household senders, the member's own selection and a
+  `recipient` attribution never do. Without it commit refuses
+  `PURCHASER_EVIDENCE_REQUIRED` (`absent=household_forward`: an Evidence wait
+  on the order, which the other member's Mail import supplies;
+  `absent=ambiguous`: a Member hold for identity ambiguity), and a link to an
+  existing Purchase binds nothing. With it Cubby always binds that member's
+  account. Funding by another member's card is a separate settlement
+  decision.
 - Public identifiers are shortcodes. Never expose private UUIDs to the user.
 - A source row is replay-safe only when its kind, external key, and checksum are
   stable. If the same source key changes, stop on the conflict.
@@ -214,10 +243,19 @@ charge is not a settlement until the settlement checks establish the match.
    at the website domain of exactly one Vendor; either saves the name as a
    Vendor alias), then by the Vendor's exact name or alias ignoring case. A
    shared mail, storefront, payment or relay domain never matches, and a name
-   two Vendors share is refused. A new Vendor beside a similar-name or
+   two Vendors share is refused. Name the seller the source prints, never the
+   marketplace, payment relay or storefront that sent it. Identity research
+   (the Pi's `research_web`, a session's browser) supplies `vendor.website`
+   and `vendor.sources`: Cubby reuses the one Vendor with the same registrable
+   website domain or the same normalized spelling, learning the printed name
+   as an alias, refuses several, and otherwise creates the Vendor with that
+   website and its sources in notes. A new Vendor beside a similar-name or
    same-domain candidate is refused until `vendor.distinctFrom` names each
-   with the URL and quoted text showing the difference; prepare returns them as `vendorCandidates`. Merge real
-   duplicates, which keeps the merged names as aliases. Sender proof refuses a
+   with the URL and quoted text showing the difference; prepare returns them as `vendorCandidates`.
+   Commit refuses `VENDOR_IDENTITY_CHANGED` when a Vendor its preparation
+   created now duplicates an older one; prepare again naming that `vendorId`.
+   Merge real duplicates from the duplicate-Vendor review (same spelling or
+   same website domain), which keeps the merged names as aliases. Sender proof refuses a
    merchant name another Vendor already answers to; pass that order's
    `vendorId`. `entity_read.resolve {entity:"vendor", names}`
    shows a name's Vendor, or every Vendor sharing it, without creating one.
@@ -321,11 +359,11 @@ charge is not a settlement until the settlement checks establish the match.
    `activity.resolve_run_finding` with `apply` and the returned `reviewedFingerprint`.
 6. Inspect every ordered result. `created`, `updated`, and `replayed` are
    terminal; `conflict` requires review.
-7. Resolve the Purchase's VendorAccount before reporting completion. List the
-   Vendor's existing accounts and reuse the account belonging to the evidenced
-   member; create one when the source establishes that relationship and none
-   exists. Link it through Purchase.vendorAccountId and read it back. A signed-in
-   account invoice is sufficient evidence; ambiguous ownership stays unresolved.
+7. Read back the Purchase's VendorAccount before reporting completion. Commit
+   binds the purchaser its evidence proves (see Invariants); read
+   Purchase.vendorAccountId back. A refusal for missing purchaser evidence
+   stays unresolved under its `absent` disposition; never bind the mailbox
+   owner by hand.
    Read back every principal merchandise line's Product binding and source
    association, the Expense row count and the printed
    total versus `SUM(Expense.cost)`, order/Expense dates and date provenance.
@@ -336,8 +374,15 @@ charge is not a settlement until the settlement checks establish the match.
 
 Mail import is Pi's version of this flow; [mail-import.md](references/mail-import.md)
 adds the Email dispositions (`purchase_import.mail_resolve`: a lifecycle `linked` event,
-`unresolved` with its gap, or `unrelated`). A member resolves an Email the same
-way.
+`unresolved` with its gap, or `unrelated`). A member's session resolves an
+Email the same way, with one stable `_runExecution.operationId` per intended
+outcome (naming the `run` its preparation returned, when it has one) and
+`expected`: the Email's `state` from `purchase_import_read.mail_read`. A
+changed state refuses `MAIL_EVIDENCE_STALE`, an Email a live Mail import Run
+holds refuses `MAIL_SOURCE_HELD_BY_RUN`, and an imported or linked Email never
+goes back to unresolved or unrelated. A retry with the same id and request
+replays; after a timeout read the receipt back with
+`purchase_import_read.operation_status` and that operation id.
 
 Lifecycle resolution names all supported `purchaseIds`. A combined refund
 may also carry a member-reviewed `settlement`: existing posted refund references,
@@ -462,7 +507,9 @@ coverage limits alongside accuracy.
 ## Agent authority
 
 Pi's Mail import mounts only Email reads, `mail.*`, `shipments.record`, `purchase_import` and read
-tools; any other write needs a member's approval. A member's Claude or Codex
+tools, including read-only bank transactions (`entity_read` `financialTransaction`)
+and `research_web` for public seller and item identity; any other write needs
+a member's approval. A member's Claude or Codex
 session writes with the member's authority and preserves research in notes.
 Evidence-backed interactive duplicate cleanup follows
 [duplicate bookkeeping](references/duplicates.md) without another confirmation.
