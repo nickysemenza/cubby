@@ -1476,7 +1476,15 @@ export async function resolveMail(
   let purchaserContext:
     | { owner: MailOwnerContext; htmlText: string | null }
     | undefined;
-  if (disposition.kind === "financial" && actor.runId) {
+  if (
+    disposition.kind === "financial" &&
+    (actor.runId || actor.oauthClientId)
+  ) {
+    if (!actor.runId && disposition.review)
+      throw createAppError(
+        "MAIL_REQUEST_REFUSED",
+        "A Member session must omit review so Cubby can verify the payment notice. Record a member account review in the app.",
+      );
     const { mail } = await ownedMail(db, input, actor, "share");
     const message = await mailboxRow(db, mail);
     if (!message || mail.rawChecksum !== input.checksum)

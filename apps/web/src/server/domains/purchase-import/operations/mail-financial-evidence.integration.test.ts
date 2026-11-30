@@ -7,10 +7,14 @@
  */
 import type { ActorContext } from "@cubby/schemas/context";
 import { parseShortcodeFor, type RunId } from "@cubby/schemas/identifiers";
-import type { MailFinancialEventModelOutput } from "@cubby/schemas/mailbox-research";
+import {
+  mailResolveInput,
+  type MailFinancialEventModelOutput,
+} from "@cubby/schemas/mailbox-research";
 import { mailResearchRunInput } from "@cubby/schemas/run-fields";
+import { workflowCommandBody } from "@cubby/schemas/workflow-command";
 import { sha256Hex } from "@cubby/shared/sha256";
-import { eq } from "drizzle-orm";
+import { eq, like } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test-setup";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -19,10 +23,21 @@ import type { DecisionPort } from "~/server/ai/decision-model";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import * as runFeature from "~/server/ai/run-feature";
 import { getDb } from "~/server/db/helpers/core";
-import { email as emailTable, expense, purchase } from "~/server/db/schema";
+import {
+  decision,
+  email as emailTable,
+  expense,
+  financialTransactionAllocation,
+  purchase,
+} from "~/server/db/schema";
 import { emailFinancialAssociationsRead as emailFinancialAssociation } from "~/server/domains/email/repo/email-decision-sql";
+import { emailReviewReport } from "~/server/domains/email/repo/report-email";
+import { systemPrincipal } from "~/server/http/authenticate";
+import { requireActor } from "~/server/http/request-context";
+import { createOperationDispatch } from "~/server/operation-runtime/operation-dispatch.server";
+import { createTestRequestContext } from "~/server/testing/request-context";
 
-import { resolveMail } from "./mail-tool";
+import { readMail, resolveMail } from "./mail-tool";
 import {
   memberImportWorld,
   retainedMailFixture,
@@ -237,10 +252,263 @@ describe("financial-only Email evidence", () => {
     },
   );
 
+  const label = "card ending in 2048";
+  const noticeBody =
+    "Your autopay of $40.00 to card ending in 2048 is scheduled for September 10, 2026.";
+  async function paymentWorld(
+    options: {
+      amount?: bigint;
+      anotherAccount?: boolean;
+      duplicate?: boolean;
+      nonPayment?: boolean;
+    } = {},
+  ) {
+    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const card = await insertWithShortcode(ctx.db, "financialAccount", {
+      name: "Synthetic card",
+      identity: { kind: "credit_card", network: "visa" },
+      ledgerPartyId: party.id,
+      cardNumbers: [
+        {
+          last4: "2048",
+          kind: "primary",
+          validFrom: null,
+          validTo: null,
+          note: null,
+        },
+      ],
+    });
+    const other = options.anotherAccount
+      ? await insertWithShortcode(ctx.db, "financialAccount", {
+          name: "Synthetic second card",
+          identity: { kind: "credit_card", network: "visa" },
+          ledgerPartyId: party.id,
+        })
+      : null;
+    const payment = () =>
+      insertWithShortcode(ctx.db, "financialTransaction", {
+        accountId: other?.id ?? card.id,
+        kind: "credit_card_payment",
+        amount: options.amount ?? -4000n,
+        postedDate: "2026-09-13",
+        status: "posted",
+      });
+    const posted = await payment();
+    if (options.duplicate) await payment();
+    const session = {
+      ...ctx.actor,
+      channel: "mcp" as const,
+      oauthClientId: "synthetic-session",
+    };
+    vi.spyOn(runFeature, "runStructuredFeature").mockResolvedValue(
+      reported({
+        kind: options.nonPayment ? "none" : "card_repayment",
+        sourceAccountLabel: label,
+        providerEventId: null,
+        occurredOn: "September 10, 2026",
+        counterpartyLabel: null,
+      }),
+    );
+    async function notice(messageId: string) {
+      const text = options.nonPayment
+        ? "Your monthly newsletter is ready."
+        : noticeBody;
+      const mail = await retainedMailFixture(ctx.db, {
+        ledgerPartyId: party.id,
+        mailboxId,
+        messageId,
+        checksum: await sha256Hex(text),
+        bodyText: text,
+      });
+      const input = resolveInput(mail, posted.shortcode);
+      const expected = (await readMail(ctx.db, input, session)).state;
+      const resolve = () =>
+        resolveMail(
+          ctx.db,
+          {
+            ...input,
+            expected,
+            _runExecution: { operationId: messageId },
+          },
+          session,
+          undefined,
+          attribution("c0"),
+        );
+      return { input, resolve, mail };
+    }
+    return {
+      card,
+      posted,
+      session,
+      notice,
+      ...(await notice("synthetic-payment-notice")),
+    };
+  }
+
+  it("links the one posted payment as agent evidence and replays without a member review or spending", async () => {
+    const { resolve, input, session, card, posted, mail } =
+      await paymentWorld();
+    const result = await resolve();
+    expect(await resolve()).toEqual(result);
+    const { financialAssociations } = await readMail(ctx.db, input, session);
+    expect(financialAssociations).toEqual([
+      {
+        proposedBy: "agent",
+        authority: "automatic",
+        matchedAccountId: card.shortcode,
+        transactionId: posted.shortcode,
+        sourceAccountLabel: label,
+        evidenceChecksum: mail.rawChecksum,
+        matchedAt: expect.any(String),
+        currentAccountId: card.shortcode,
+        matchedAccountDeleted: false,
+        transactionDeleted: false,
+        accountChanged: false,
+        match: {
+          amountMinor: 4000,
+          currency: "USD",
+          paymentDate: "2026-09-10",
+          accountRule: "card_last_four",
+        },
+      },
+    ]);
+    const assignments = await getDb(ctx.db)
+      .select({ actorKind: decision.actorKind, value: decision.value })
+      .from(decision)
+      .where(like(decision.field, "financial:%"));
+    expect(assignments).toHaveLength(1);
+    expect(assignments[0]).toMatchObject({
+      actorKind: "agent",
+      value: { proposedBy: "agent", authority: "automatic" },
+    });
+    expect(assignments[0]?.value).not.toHaveProperty("reviewedAccountId");
+    expect(runFeature.runStructuredFeature).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ subscriptionRequired: true }),
+    );
+    expect(
+      await getDb(ctx.db).select().from(financialTransactionAllocation),
+    ).toEqual([]);
+    expect(await getDb(ctx.db).select().from(purchase)).toEqual([]);
+    expect(await getDb(ctx.db).select().from(expense)).toEqual([]);
+
+    const [email] = await getDb(ctx.db)
+      .select({ shortcode: emailTable.shortcode })
+      .from(emailTable)
+      .where(eq(emailTable.orderMailId, mail.id));
+    const report = await emailReviewReport(
+      ctx.db,
+      email!.shortcode,
+      null,
+      ctx.actor,
+    );
+    const correction = report
+      .flatMap((block) => (block.kind === "records" ? block.rows : []))
+      .flatMap((row) => row.commands ?? [])
+      .find((command) => command.label === "Correct payment link");
+    if (correction?.request.kind !== "operation")
+      throw new Error("Missing payment correction command");
+    const replacement = await insertWithShortcode(
+      ctx.db,
+      "financialTransaction",
+      {
+        accountId: card.id,
+        kind: "credit_card_payment",
+        amount: -4000n,
+        postedDate: "2026-09-17",
+        status: "posted",
+      },
+    );
+    const corrected = await resolveMail(
+      ctx.db,
+      mailResolveInput.parse(
+        workflowCommandBody(correction.request, {
+          transaction: replacement.shortcode,
+          account: card.shortcode,
+          label,
+          reason: "Member verified the later posting",
+        }),
+      ),
+      ctx.actor,
+    );
+    expect(corrected.financialAssociations).toEqual([
+      expect.objectContaining({
+        transactionId: replacement.shortcode,
+        reviewedAccountId: card.shortcode,
+        reviewReason: "Member verified the later posting",
+      }),
+    ]);
+  });
+
+  it.each([
+    [
+      "two candidate payments",
+      { duplicate: true },
+      /more than one posted payment/i,
+    ],
+    ["an amount off by one cent", { amount: -4001n }, /to the cent/],
+    [
+      "a payment on another account",
+      { anotherAccount: true },
+      /different account/,
+    ],
+    [
+      "a non-payment Email",
+      { nonPayment: true },
+      /does not confidently confirm one financial event/,
+    ],
+  ] as const)("refuses %s as invalid input", async (_, options, message) => {
+    const { resolve } = await paymentWorld(options);
+    await expect(resolve()).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+      reason: "MAIL_REQUEST_REFUSED",
+      message: expect.stringMatching(message),
+    });
+    expect(await associations()).toEqual([]);
+  });
+
+  it("refuses a payment already associated with a different notice", async () => {
+    const { resolve, notice } = await paymentWorld();
+    await resolve();
+    const second = await notice("synthetic-second-notice");
+    await expect(second.resolve()).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+      message: expect.stringMatching(/another payment notice/i),
+    });
+    expect(await associations()).toHaveLength(1);
+  });
+
   it("records a member's explicit review without a model verdict", async () => {
     const { account, posted, mail } = await world({ ref: "SYN-UNRELATED" });
     await holdFor(mail, null);
     const structured = vi.spyOn(runFeature, "runStructuredFeature");
+    const principal = systemPrincipal(
+      requireActor(
+        createTestRequestContext(ctx.db, {
+          auth: { userId: ctx.actor.userId },
+        }),
+      ),
+      { channel: "cli", credential: "api-key" },
+    );
+    const { handleOperationRequest } = createOperationDispatch({
+      authenticate: async () => principal,
+    });
+    const operation = "purchaseImport.mailResolve";
+    const refusal = await handleOperationRequest(
+      new Request(`https://cubby.example/api/operations/${operation}`, {
+        method: "POST",
+        body: JSON.stringify({
+          operation,
+          input: resolveInput(mail, posted.output.id),
+        }),
+      }),
+    );
+    expect(refusal.status).toBe(400);
+    expect(await refusal.json()).toMatchObject({
+      reason: "MAIL_REQUEST_REFUSED",
+      message: expect.stringContaining("Name the reviewed account"),
+    });
     await resolveMail(
       ctx.db,
       {
@@ -257,6 +525,15 @@ describe("financial-only Email evidence", () => {
       },
       ctx.actor,
     );
+    expect(
+      (await readMail(ctx.db, resolveInput(mail, posted.output.id), ctx.actor))
+        .financialAssociations,
+    ).toEqual([
+      expect.objectContaining({
+        reviewedAccountId: account.output.id,
+        reviewReason: "Member matched the reimbursement deposit",
+      }),
+    ]);
     expect(structured).not.toHaveBeenCalled();
     expect(await associations()).toHaveLength(1);
   });

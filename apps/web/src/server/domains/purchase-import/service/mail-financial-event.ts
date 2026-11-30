@@ -11,6 +11,7 @@ import {
 } from "@cubby/schemas/financial-mail-event";
 import type { EmailId } from "@cubby/schemas/identifiers";
 import type { MailFinancialEventModelOutput } from "@cubby/schemas/mailbox-research";
+import { format, isValid, parse } from "date-fns";
 
 import { currencyMinorDigits } from "~/lib/number-format";
 import type { DecisionPort } from "~/server/ai/decision-model";
@@ -23,8 +24,7 @@ import {
 } from "~/server/ai/run-feature";
 import type { Database } from "~/server/db";
 import {
-  mailEvidenceContains,
-  mailEvidenceText,
+  missingMailFinancialLiteral,
   mintPreparedMailFinancialEvent,
   readMailFinancialSource,
   type PreparedMailFinancialEvent,
@@ -83,6 +83,25 @@ export function literalAmountMinor(text: string, currency: string) {
 const isoDate = (text: string | null) =>
   text && /^\d{4}-\d{2}-\d{2}$/u.test(text.trim()) ? text.trim() : null;
 
+/** A notice supplies a calendar day, including its year. Never infer it from receipt time. */
+function paymentNoticeDate(text: string | null) {
+  if (!text || !/\b\d{4}\b/u.test(text)) return null;
+  for (const pattern of [
+    "yyyy-MM-dd",
+    "M/d/yyyy",
+    "MMMM d, yyyy",
+    "MMM d, yyyy",
+    "MMMM d yyyy",
+    "MMM d yyyy",
+    "d MMM yyyy",
+    "d MMMM yyyy",
+  ]) {
+    const day = parse(text.trim(), pattern, new Date(2000, 0, 1));
+    if (isValid(day)) return format(day, "yyyy-MM-dd");
+  }
+  return null;
+}
+
 /** Outside the booking transaction: declared decisions, then literal verification. */
 export async function prepareMailFinancialEvent(
   db: Database,
@@ -100,7 +119,9 @@ export async function prepareMailFinancialEvent(
       reason: "The Email is not a retained, related original of this member.",
     };
   const { mail } = source;
+  const paymentNotice = !actor.runId && Boolean(actor.oauthClientId);
   const usage: AiRunContext = {
+    subscriptionRequired: paymentNotice,
     db,
     ...aiCallOwner(actor),
     operation: "mail-financial-event",
@@ -121,6 +142,7 @@ export async function prepareMailFinancialEvent(
     };
   const request = MAIL_FINANCIAL_EVENT_FEATURE.request(
     JSON.stringify(mailJudgmentEvidence(mail)),
+    paymentNotice,
   );
   const output = ports.extract
     ? await ports.extract(request, usage)
@@ -130,7 +152,6 @@ export async function prepareMailFinancialEvent(
       status: "unverified",
       reason: "The Email does not confidently confirm one financial event.",
     };
-  const corpus = mailEvidenceText(mail.content);
   const copied = [
     output.amountText,
     output.providerEventId,
@@ -138,7 +159,7 @@ export async function prepareMailFinancialEvent(
     output.counterpartyLabel,
     output.occurredOn,
   ].filter((value): value is string => value !== null);
-  const missing = copied.find((value) => !mailEvidenceContains(corpus, value));
+  const missing = missingMailFinancialLiteral(mail, copied, paymentNotice);
   if (missing !== undefined)
     return {
       status: "unverified",
@@ -158,13 +179,17 @@ export async function prepareMailFinancialEvent(
     amount: { minor, currency: output.currency },
     sourceAccountLabel: output.sourceAccountLabel?.trim() || null,
     providerEventId: output.providerEventId?.trim() || null,
-    occurredOn: isoDate(output.occurredOn),
+    occurredOn:
+      paymentNotice && output.kind === "card_repayment"
+        ? paymentNoticeDate(output.occurredOn)
+        : isoDate(output.occurredOn),
     counterpartyLabel: output.counterpartyLabel?.trim() || null,
   });
   return {
     status: "verified",
     preparation: mintPreparedMailFinancialEvent({
       event,
+      paymentNotice,
       emailId: input.emailId,
       checksum: mail.rawChecksum,
       literals: copied,

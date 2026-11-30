@@ -7,7 +7,7 @@ import type {
   PurchaseId,
 } from "@cubby/schemas/identifiers";
 import type { MailSettlementReview } from "@cubby/schemas/mailbox-research";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import type { z } from "zod";
 
 import type { Database } from "~/server/db";
@@ -15,7 +15,6 @@ import { minorToDollarsSql } from "~/server/db/computed/money";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
-  emailFinancialAssociation,
   financialAccount,
   financialTransaction,
   financialTransactionAllocation,
@@ -26,6 +25,7 @@ import { decideEmailFinancialAssociation } from "~/server/domains/email/repo/ema
 import { allocationDollars } from "~/server/domains/financial-transaction/repo/allocation-money";
 import { transactionDollars } from "~/server/domains/financial-transaction/repo/transaction-money";
 import type { FinancialTransactionDollars } from "~/server/domains/financial-transaction/repo/transaction-money";
+import { exactPaymentNotice } from "~/server/domains/purchase-import/repo/mail-payment-notice";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
@@ -40,7 +40,7 @@ function accountAvailable(
 }
 
 function sameReviewSet(
-  existing: (typeof emailFinancialAssociation.$inferSelect)[],
+  existing: readonly { transactionId: FinancialTransactionDollars["id"] }[],
   ids: FinancialTransactionDollars["id"][],
 ) {
   return (
@@ -59,6 +59,7 @@ const reviewedRefundAssociations = (
     .from(emailFinancialAssociationsRead)
     .where(
       and(
+        isNull(emailFinancialAssociationsRead.match),
         eq(emailFinancialAssociationsRead.emailId, input.emailId),
         eq(emailFinancialAssociationsRead.evidenceChecksum, input.checksum),
       ),
@@ -166,7 +167,10 @@ async function recordMailFinancialReview(
   actor: ActorContext,
 ) {
   if (actor.runId)
-    throw new Error("A refund account mapping requires a member's review.");
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "A refund account mapping requires a member's review.",
+    );
   const tx = getDb(db);
   const selected = await Promise.all(
     input.review.associations.map(async (row) => ({
@@ -180,7 +184,10 @@ async function recordMailFinancialReview(
     })),
   );
   if (new Set(selected.map((row) => row.id)).size !== selected.length)
-    throw new Error("Refund references must resolve to distinct transactions.");
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "Refund references must resolve to distinct transactions.",
+    );
   const transactions = await tx
     .select()
     .from(financialTransaction)
@@ -203,7 +210,10 @@ async function recordMailFinancialReview(
         row.kind !== "refund" || row.status !== "posted" || row.amount >= 0,
     )
   )
-    throw new Error("Every refund reference must name a live posted refund.");
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "Every refund reference must name a live posted refund.",
+    );
   const accounts = await tx
     .select({ account: financialAccount, party: ledgerParty })
     .from(financialAccount)
@@ -230,14 +240,16 @@ async function recordMailFinancialReview(
       (candidate) => candidate.account.id === row.accountId,
     );
     if (!accountAvailable(account?.party, actor))
-      throw new Error(
+      throw createAppError(
+        "MAIL_REQUEST_REFUSED",
         "The reviewed refund account is not available to this member.",
       );
     if (
       transactions.find((candidate) => candidate.id === row.id)?.accountId !==
       row.accountId
     )
-      throw new Error(
+      throw createAppError(
+        "MAIL_REQUEST_REFUSED",
         "The refund's current account differs from the reviewed account.",
       );
   }
@@ -245,7 +257,8 @@ async function recordMailFinancialReview(
     transactions.reduce((sum, row) => sum + Math.round(row.amount * 100), 0) !==
     Math.round(input.review.refundAmount * 100)
   )
-    throw new Error(
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
       "The existing refund legs do not equal the reviewed credit amount.",
     );
   await assertRefundAllocationsExplain(db, transactions, input.purchaseIds);
@@ -256,7 +269,10 @@ async function recordMailFinancialReview(
       selected.map((row) => row.id),
     )
   )
-    throw new Error("This Email already has a different reviewed refund set.");
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "This Email already has a different reviewed refund set.",
+    );
   for (const row of selected) {
     const previous = existing.find(
       (candidate) => candidate.transactionId === row.id,
@@ -267,7 +283,8 @@ async function recordMailFinancialReview(
         previous.sourceAccountLabel !== row.sourceAccountLabel ||
         previous.reviewReason !== row.reviewReason
       )
-        throw new Error(
+        throw createAppError(
+          "MAIL_REQUEST_REFUSED",
           "This refund already has a different account review for this Email checksum.",
         );
       continue;
@@ -321,7 +338,7 @@ export async function recordMailFinancialEvidence(
       reviewedAccountId: z.infer<typeof financialAccountShortcode>;
       sourceAccountLabel: string;
     };
-    /** Required under a Mail import Run: the revalidated event of this Email. */
+    /** The revalidated original for an automated financial association. */
     event?: FinancialMailEvent;
   },
   actor: ActorContext,
@@ -341,10 +358,10 @@ export async function recordMailFinancialEvidence(
         notDeleted(financialTransaction),
       ),
     )
-    .for("update")
-    .then((rows) => rows.map(transactionDollars));
+    .for("update");
   if (!transaction || transaction.status !== "posted")
-    throw new Error(
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
       "Financial Email evidence must name a live posted transaction.",
     );
   const [account] = await tx
@@ -365,12 +382,13 @@ export async function recordMailFinancialEvidence(
     )
     .for("update", { of: financialAccount });
   if (!account || !accountAvailable(account.party, actor))
-    throw new Error(
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
       "The transaction's account is not available to this member.",
     );
   let sourceAccountLabel: string;
   let reviewReason: string;
-  const existing = await tx
+  const associations = await tx
     .select()
     .from(emailFinancialAssociationsRead)
     .where(
@@ -379,40 +397,73 @@ export async function recordMailFinancialEvidence(
         eq(emailFinancialAssociationsRead.evidenceChecksum, input.checksum),
       ),
     );
+  if (!actor.runId && actor.oauthClientId) {
+    const proof = await exactPaymentNotice(
+      db,
+      input.emailId,
+      input.event,
+      transaction,
+    );
+    if (
+      !sameReviewSet(associations, [transaction.id]) ||
+      associations.some(
+        (row) =>
+          row.accountId !== proof.matchedAccountId ||
+          row.sourceAccountLabel !== proof.sourceAccountLabel,
+      )
+    )
+      throw createAppError(
+        "MAIL_REQUEST_REFUSED",
+        "This Email already has a different transaction or account mapping.",
+      );
+    if (!associations.length)
+      await decideEmailFinancialAssociation(db, actor, {
+        emailId: input.emailId,
+        evidenceChecksum: input.checksum,
+        transactionId,
+        ...proof,
+      });
+    return;
+  }
+  const reviews = associations.filter((row) => !row.match);
   if (actor.runId) {
     const event = input.event;
     if (!event || event.kind === "purchase_payment")
-      throw new Error(
+      throw createAppError(
+        "MAIL_REQUEST_REFUSED",
         "A Mail import Run associates only a verified non-purchase financial event; finance.converge books purchase payments.",
       );
     const match = FINANCIAL_ONLY_MATCHES[event.kind];
-    const cents = Math.round(transaction.amount * 100);
+    const cents = Number(transaction.amount);
     if (
       !match.kinds.some((kind) => kind === transaction.kind) ||
       (match.sign !== 0 && Math.sign(cents) !== match.sign) ||
       Math.abs(cents) !== event.amount.minor ||
       event.amount.currency !== "USD"
     )
-      throw new Error(
+      throw createAppError(
+        "MAIL_REQUEST_REFUSED",
         `The Email's ${event.kind} does not match the transaction's kind, direction or amount.`,
       );
-    const accepted = existing[0];
+    const accepted = reviews[0];
     if (
-      existing.length !== 1 ||
+      reviews.length !== 1 ||
       !accepted ||
       accepted.transactionId !== transaction.id ||
       accepted.reviewedAccountId !== transaction.accountId ||
       (event.sourceAccountLabel &&
         event.sourceAccountLabel !== accepted.sourceAccountLabel)
     )
-      throw new Error(
+      throw createAppError(
+        "MAIL_REQUEST_REFUSED",
         "Cannot verify a cross-provider financial association without current member-accepted Email, checksum, transaction and account evidence.",
       );
     sourceAccountLabel = accepted.sourceAccountLabel;
     reviewReason = accepted.reviewReason;
   } else {
     if (!input.review)
-      throw new Error(
+      throw createAppError(
+        "MAIL_REQUEST_REFUSED",
         "Name the reviewed account and its label as the Email shows it.",
       );
     const reviewedAccountId = await resolveOrThrow(
@@ -421,23 +472,26 @@ export async function recordMailFinancialEvidence(
       input.review.reviewedAccountId,
     );
     if (reviewedAccountId !== transaction.accountId)
-      throw new Error(
+      throw createAppError(
+        "MAIL_REQUEST_REFUSED",
         "The transaction's current account differs from the reviewed account.",
       );
     sourceAccountLabel = input.review.sourceAccountLabel;
     reviewReason = input.reason;
   }
-  if (!sameReviewSet(existing, [transaction.id]))
-    throw new Error(
+  if (!sameReviewSet(reviews, [transaction.id]))
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
       "This Email already evidences a different transaction set.",
     );
-  const [previous] = existing;
+  const [previous] = reviews;
   if (previous) {
     if (
       previous.reviewedAccountId !== transaction.accountId ||
       previous.sourceAccountLabel !== sourceAccountLabel
     )
-      throw new Error(
+      throw createAppError(
+        "MAIL_REQUEST_REFUSED",
         "This transaction already has a different account review for this Email checksum.",
       );
     return;
