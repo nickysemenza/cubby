@@ -76,13 +76,19 @@ export function clusterAction(
   return found.length === 1 ? found[0]! : null;
 }
 
+/** A Member hold's approval of one exact Drift proposal. */
+export const isDriftApproval = (template: { field: string | null }) =>
+  template.field === "approval";
+
 /**
  * Whether a cluster answer may stand for later items: never a merge, a
  * rejection or an identity answer, whose evidence differs per pair
- * (ADR 0029 section 9).
+ * (ADR 0029 section 9), and never a Drift approval, which approves only the
+ * exact proposals a member saw.
  */
 export const rememberable = (template: ActionTemplate) =>
-  template.channel === "assignment" || template.channel === "veto";
+  (template.channel === "assignment" || template.channel === "veto") &&
+  !isDriftApproval(template);
 
 const driftScope = (subject: string): ScopeRef | null => {
   const match = /^drift:([^:]+):(.+)$/u.exec(subject);
@@ -180,8 +186,8 @@ const PAGE = 20;
 /**
  * Cubby's routine decisions on Needs you: the rewrites its Drift rules leave
  * to it, approved under their money read-back, then later items of clusters
- * a member answered. A precedent applies only actions the kernel itself
- * writes: a Drift approval, or a Decision on a column a reconciler owns.
+ * a member answered. A precedent applies only Decisions on a column a
+ * reconciler owns; it never approves a Drift proposal.
  */
 export function needsYouDecidePass(registry: () => KernelRegistry): Pass {
   return definePass({
@@ -235,7 +241,7 @@ export function needsYouDecidePass(registry: () => KernelRegistry): Pass {
 
 /** An action the kernel writes without an entity's authored writer. */
 function kernelApplied(registry: KernelRegistry, action: KernelGapAction) {
-  if (action.field === "approval" && driftScope(action.subject)) return true;
+  if (isDriftApproval(action)) return false;
   if (!action.field) return true;
   const entity = action.subject.slice(0, action.subject.indexOf(":"));
   return [...registry.reconcilers.values()].some((reconciler) =>

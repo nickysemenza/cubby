@@ -8,7 +8,9 @@ cluster (same entity, gap and offered actions) with its size and first records.
 Home, Work, sidebar and MCP read that population directly; each row links its
 oldest record and carries the offered actions, and an action on a cluster of
 several answers every record once (`machinery.decideCluster`) and is kept as a
-precedent Cubby applies to later records of the cluster. Needs you holds only
+precedent Cubby applies to later records of the cluster. Approving a change to
+accepted records is per record: it approves the exact proposal shown and is
+never a precedent. Needs you holds only
 Member holds: likely duplicates, settlement conflicts and identity ambiguity. A failed read shows raw diagnostics and Retry.
 Waiting never implies failure. A Run's scopes, asks and passes appear on that
 Run; record machinery holds the complete execution and evidence details.

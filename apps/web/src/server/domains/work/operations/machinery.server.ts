@@ -190,8 +190,18 @@ async function decideCluster(
   input: z.output<typeof machineryContract.ops.decideCluster.input>,
 ) {
   const kernel = await import("~/server/kernel/api");
-  const { clusterAction, rememberable } =
+  const { clusterAction, isDriftApproval, rememberable } =
     await import("~/server/kernel/precedent");
+  // A Drift approval applies only to the exact proposals the member saw;
+  // approveDrift re-verifies each hash against the current proposal.
+  const shown = isDriftApproval(input.action)
+    ? new Set(input.proposalHashes ?? [])
+    : null;
+  if (shown && !shown.size)
+    throw createAppError(
+      "MACHINERY_DECISION_NOT_OFFERED",
+      "Approving changes for a cluster needs the proposal hashes shown",
+    );
   const page = await kernel.needsYou(db, {
     cluster: input.cluster,
     limit: CLUSTER_PAGE,
@@ -207,7 +217,10 @@ async function decideCluster(
   let offered = false;
   for (const item of page.items) {
     const action = clusterAction(item.actions, input.action);
-    if (!action) {
+    const proposalHash = z
+      .object({ proposalHash: z.string() })
+      .safeParse(action?.value).data?.proposalHash;
+    if (!action || (shown && (!proposalHash || !shown.has(proposalHash)))) {
       counts.skipped += 1;
       continue;
     }

@@ -4092,6 +4092,75 @@ describe("evidence-facts kernel", () => {
     expect(await dirtyCount(ctx.db)).toBe(0);
   });
 
+  // A member approves exact proposals; a remembered cluster answer must never
+  // approve a later money change the conservation check left to a member.
+  it("never replays a Drift approval as a cluster precedent onto a later held change", async () => {
+    // Needs you names a record: the held scope reads as a Vendor here.
+    const orderRef = crypto.randomUUID();
+    await repositoryQueries(ctx.db).insert(entityIdentity).values({
+      id: orderRef,
+      kind: "vendor",
+      shortcode: "VEN-HELD",
+    });
+    const heldKernel = (purchaseVersion: number) => {
+      const fixture = fixtureModule({
+        categorize: async () => "Groceries",
+        purchaseVersion,
+        conserved: "merchant",
+      });
+      const kernel = createKernel([
+        fixture.module,
+        defineModule({
+          name: "probe",
+          machinery: [
+            {
+              entity: "vendor",
+              owning: null,
+              scopes: [PURCHASE_SCOPE],
+              fields: false,
+              quality: false,
+            },
+          ],
+        }),
+      ]);
+      registerOwnedColumns(ownedColumns(kernel.registry));
+      return kernel;
+    };
+    const first = heldKernel(1);
+    await first.append(ctx.db, [
+      charge(orderRef, 1250),
+      receipt(orderRef, "Synthetic Grocer"),
+    ]);
+    await settle(first);
+    const later = heldKernel(2);
+    await settle(later);
+    const held = (await later.needsYou(ctx.db, {})).items.find(
+      (item) => item.firstGap === "approval of the change to accepted records",
+    );
+    expect(held?.actions).toEqual([
+      expect.objectContaining({ field: "approval" }),
+    ]);
+    // A member's remembered approval for this cluster, as an earlier
+    // harmless correction would have left it.
+    await later.recordPrecedent(ctx.db, ctx.actor, held!.cluster.key, {
+      channel: "assignment",
+      kind: "set",
+      field: "approval",
+      label: "Approve the change",
+    });
+    await settle(later);
+    expect(
+      (await purchases(ctx.db)).find((row) => row.orderRef === orderRef)
+        ?.merchant,
+    ).toBe("Synthetic Grocer");
+    expect(
+      await repositoryQueries(ctx.db)
+        .select({ key: drift.scopeKey })
+        .from(drift)
+        .where(eq(drift.scopeKey, orderRef)),
+    ).toHaveLength(1);
+  });
+
   it("advances a rules revision that only adds paid asks without filing them or holding the scope", async () => {
     const seller = await insertWithShortcode(ctx.db, "vendor", {
       name: "Synthetic priced input",

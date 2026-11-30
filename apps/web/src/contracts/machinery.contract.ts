@@ -215,7 +215,7 @@ export const machineryContract = defineContract(
     }),
     decideCluster: mutation({
       description:
-        "Answer a Needs you cluster once: apply each current record's own action matching the chosen template (channel, kind, field and label), up to 50 per call, and keep the answer as a precedent Cubby applies to later records of the cluster in routine windows. Merges, rejections, identity answers and picks among more than two actions are never precedents; a pick among more than two is refused. Repeat while `remaining` is above zero. Releasing the precedent is `decide` with an assignment release on its subject.",
+        "Answer a Needs you cluster once: apply each current record's own action matching the chosen template (channel, kind, field and label), up to 50 per call, and keep the answer as a precedent Cubby applies to later records of the cluster in routine windows. Merges, rejections, identity answers, Drift approvals and picks among more than two actions are never precedents; a pick among more than two is refused. A Drift approval needs `proposalHashes` and approves only those proposals. Repeat while `remaining` is above zero. Releasing the precedent is `decide` with an assignment release on its subject.",
       input: z.strictObject({
         cluster: z.string().min(1),
         action: z.strictObject({
@@ -225,6 +225,11 @@ export const machineryContract = defineContract(
           label: z.string().min(1),
         }),
         remember: z.boolean().default(true),
+        /**
+         * Required for a Drift approval: the exact proposals the member saw.
+         * Only those are approved, each re-verified at apply.
+         */
+        proposalHashes: z.array(z.string().min(1)).max(50).optional(),
       }),
       output: z.object({
         applied: z.number().int().nonnegative(),

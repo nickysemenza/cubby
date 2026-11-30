@@ -829,8 +829,10 @@ member answers a cluster once (`machinery.decideCluster`): each item's own
 matching action applies, and the answer is kept as a precedent Decision
 (subject `precedent:<cluster>`) that the routine `needs-you.decide` Pass applies
 to later items whose action the kernel writes itself. Merges, rejections,
-identity answers and picks among more than two actions are never precedents;
-releasing the precedent stops it. The same read with actor `agent` lists the
+identity answers, Drift approvals and picks among more than two actions are
+never precedents; a cluster's Drift approval names the exact proposal hashes
+the member saw, and each is re-verified when it applies. Releasing the
+precedent stops it. The same read with actor `agent` lists the
 research Cubby routes out of Needs you. A Run is the set of
 facts and asks that carry its `runId`; its page summarizes those scopes and
 offers the same retry and abandon decisions for an unknown Ask as other
