@@ -36,7 +36,8 @@ function touched(rows: Parameters<NonNullable<DriftPolicy["conserved"]>>[1]) {
  * The money and identity facts a Cubby-approved purchase rewrite keeps, per
  * Purchase: its header (date, stated total, Vendor and purchaser, the Vendor
  * Account's party), each surviving Expense by id with its signed cost, date
- * and every party's beneficiary and funder cents, and every bank allocation
+ * and every party's beneficiary and funder cents, its Product and quantity,
+ * and every bank allocation
  * by id with its transaction and amount. A rewrite that splits,
  * replaces or re-dates an Expense reads back changed, so only a member or a
  * reviewed correspondence approves it. Read inside the approval's write
@@ -77,9 +78,12 @@ export const purchaseMoneyFacts: NonNullable<DriftPolicy["conserved"]> = async (
         purchaseId: string;
         date: string | null;
         cost: string | null;
+        productId: string | null;
+        productQuantity: number | null;
       }>(sql`
         SELECT ${expense.id}::text AS id, ${expense.purchaseId}::text AS "purchaseId",
-          ${expense.date}::text AS date, ${expense.cost}::text AS cost
+          ${expense.date}::text AS date, ${expense.cost}::text AS cost,
+          ${expense.productId}::text AS "productId", ${expense.productQuantity} AS "productQuantity"
         FROM ${expense}
         WHERE ${expense.purchaseId}::text = ANY(${textArrayParam(ids)}) AND ${notDeleted(expense)}
         ORDER BY 1`),
@@ -140,6 +144,8 @@ export const purchaseMoneyFacts: NonNullable<DriftPolicy["conserved"]> = async (
             row.id,
             row.cost,
             row.date,
+            row.productId,
+            row.productQuantity,
             margins
               .filter((share) => share.expenseId === row.id)
               .map(

@@ -891,10 +891,22 @@ export function reconcileOrderPurchase(
         if (held) provenance[field] = held.id;
       }
       const linkedProductId = lumpChoices.get("productId")?.value ?? productId;
-      // A missing quantity on an accepted Product association is not a new acquisition.
+      const quantityPrior =
+        prior ??
+        input.expenses.find(
+          (row) => row.id === c.recordId(expenseRecords, key),
+        );
+      const sourceProduct =
+        typeof linkedProductId === "string"
+          ? c.reference("product", linkedProductId)
+          : null;
+      const storedProduct = quantityPrior?.productId
+        ? c.reference("product", quantityPrior.productId)
+        : null;
+      // Replaying an accepted association does not infer a new quantity.
       const carriedQuantity =
-        prior && prior.productId === linkedProductId
-          ? prior.productQuantity
+        quantityPrior && sourceProduct && sourceProduct === storedProduct
+          ? quantityPrior.productQuantity
           : (prior?.productQuantity ?? (order.policy.unpriced ? null : 1));
       const expenseId = write(
         expenseRecords,

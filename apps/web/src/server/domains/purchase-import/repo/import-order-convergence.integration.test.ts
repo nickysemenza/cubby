@@ -53,6 +53,7 @@ import {
   proposePhotoGroups,
 } from "~/server/domains/photo-import/repo/run/proposals";
 import { stagePhotoImport } from "~/server/domains/photo-import/service/photo-import-stage.service";
+import { mergeProducts } from "~/server/domains/product/repo/merge";
 import { acceptedOrders } from "~/server/domains/purchase-import/repo/accepted-order-read";
 import { loadRunDetail } from "~/server/domains/run/repo/run-detail";
 import {
@@ -768,6 +769,18 @@ describe("import order convergence", { timeout: 30_000 }, () => {
         { ...payment, basis: "proven" },
         { ...payment, basis: "decision" },
       ]);
+      if (order[0] === "gmail") {
+        const survivor = await createFixtureWithContext(
+          buildKernelContext(ctx.db, ctx.actor.userId),
+          "product",
+          buildEntity("product", { name: "Synthetic surviving Product" }),
+        );
+        await mergeProducts(
+          ctx.db,
+          { keepId: survivor.id, mergeIds: [result.productCode] },
+          ctx.actor,
+        );
+      }
       const [historicalItem] = await withKernelApply(null, async () => {
         return q
           .update(schema.expense)
