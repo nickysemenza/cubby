@@ -6,7 +6,6 @@ import { TEST_ACTOR, withTestDb } from "tooling/test-setup";
 import { describe, expect, it, vi } from "vitest";
 
 import { AiBudgetExhaustedError } from "~/server/ai/budget";
-import { resumeFundingPausedRuns } from "~/server/ai/funding-wait";
 import * as storage from "~/server/clients/s3";
 import { getDb } from "~/server/db/helpers/core";
 import { ask, kernelPass } from "~/server/db/kernel-schema";
@@ -31,7 +30,6 @@ import {
   updateImageExecution,
 } from "~/server/domains/image-processing/repo/image-execution.fixtures";
 import * as cloudDescription from "~/server/domains/image-processing/service/cloud-description";
-import { dispatchImageProcessingWakeup } from "~/server/domains/image-processing/service/dispatch";
 import {
   scheduleImageProcessingJobs,
   completeCompanionImageProcessingResult,
@@ -713,60 +711,6 @@ describe("image execution history conservation", () => {
     expect(await cloudAskPassState(ctx.db, jobId, saved.askId)).toEqual({
       kind: "done",
     });
-  });
-
-  it("releases a cloud funding wait when a funding reset lands during the refusal", async () => {
-    const { jobId } = await setup();
-    const windowEnd = new Date(Date.now() + 6 * 60 * 60_000);
-    const resumeAt = new Date(windowEnd.getTime() + 60_000);
-    const refuse = (reset: boolean) => async () => {
-      // The member's reset commits after the refusal and before the wait is recorded.
-      if (reset) await resumeFundingPausedRuns(ctx.db, { anyWindow: true });
-      throw new AiBudgetExhaustedError(
-        fromPartial<ConstructorParameters<typeof AiBudgetExhaustedError>[0]>({
-          windowEnd: windowEnd.toISOString(),
-        }),
-        "Synthetic AI budget reached",
-      );
-    };
-    const readAsk = async () => {
-      const [saved] = await getDb(ctx.db)
-        .select()
-        .from(imageProcessingJob)
-        .where(eq(imageProcessingJob.id, jobId));
-      if (!saved?.askId) throw new Error("Missing funding Ask");
-      const [row] = await getDb(ctx.db)
-        .select()
-        .from(ask)
-        .where(eq(ask.id, saved.askId));
-      return row;
-    };
-
-    expect(
-      await dispatchImageProcessingWakeup(ctx.db, jobId, {
-        describe: refuse(true),
-      }),
-    ).toBe("deferred");
-    const [released] = await readImageExecutions(ctx.db, jobId);
-    expect(released).toMatchObject({ waitReason: null, attempts: 0 });
-    expect(released?.availableAt.getTime()).toBeLessThanOrEqual(Date.now());
-    const releasedAsk = await readAsk();
-    expect(releasedAsk).toMatchObject({ state: "queued", claimToken: null });
-    expect(releasedAsk?.availableAt.getTime()).toBeLessThanOrEqual(Date.now());
-
-    // Unraced, the refusal waits out the funding window.
-    expect(
-      await dispatchImageProcessingWakeup(ctx.db, jobId, {
-        describe: refuse(false),
-      }),
-    ).toBe("deferred");
-    const [waiting] = await readImageExecutions(ctx.db, jobId);
-    expect(waiting).toMatchObject({
-      waitReason: "ai_funding_window",
-      attempts: 0,
-    });
-    expect(waiting?.availableAt).toEqual(resumeAt);
-    expect((await readAsk())?.availableAt).toEqual(resumeAt);
   });
 
   it("preserves the retry deadline and fences a late cloud Pass to its original Ask", async () => {

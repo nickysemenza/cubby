@@ -194,9 +194,7 @@ the Pass and creates any retry generation in the same transaction. Pending
 attempts wait for the later of the image job and Ask deadlines. Sent paid
 attempts wait for the lease deadline without being reclaimed by a cloud Pass.
 Rendition arrival and funding reset can advance eligible queued attempts
-before their deadlines. A reset that lands while an attempt is leased raises
-its Ask's wake version, so that attempt's funding refusal is due now rather
-than at the window end. A due dispatch that loses its claim race rechecks in
+before their deadlines. A due dispatch that loses its claim race rechecks in
 one minute. Unknown outcomes recheck hourly for terminal changes without a
 settlement wake.
 

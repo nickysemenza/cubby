@@ -1158,8 +1158,6 @@ export type ExternalAskClaim<I> = {
   deadline: Date;
   executor: string;
   input: I;
-  /** A funding release raises it while the claim is held (`releaseFundingWaits`). */
-  wakeVersion: number;
 };
 
 /** Claim external work. Replay-safe executors may replace a lapsed token; paid calls keep unknown outcomes. */
@@ -1188,7 +1186,6 @@ export async function claimExternalAsk<I, O>(
     token: row.token,
     executor: options.executor,
     deadline: row.deadline,
-    wakeVersion: row.wakeVersion,
     input: kind.input.parse(
       z.object({ input: z.unknown() }).parse(row.input).input,
     ),

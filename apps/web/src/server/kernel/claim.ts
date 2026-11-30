@@ -572,14 +572,12 @@ export async function claimExternalAskRow(
   token: string;
   input: unknown;
   deadline: Date;
-  wakeVersion: number;
 } | null> {
   const token = crypto.randomUUID();
   const row = await withPartition<{
     id: string;
     input: unknown;
     deadline: string;
-    wakeVersion: number;
   } | null>(
     db,
     kind.claimLimit,
@@ -589,7 +587,6 @@ export async function claimExternalAskRow(
         id: string;
         input: unknown;
         deadline: string;
-        wakeVersion: number;
       }>(sql`
         UPDATE "Ask" SET state=${ASK.sent}, "sentAt"=now(), "claimToken"=${token}::uuid,
           "claimPartition"=${kind.claimLimit?.partition ?? null},
@@ -600,7 +597,7 @@ export async function claimExternalAskRow(
           AND ((state=${ASK.queued} AND "claimToken" IS NULL) OR
             (${options.reclaimExpired === true} AND "claimToken" IS NOT NULL AND
               ((state=${ASK.sent} AND "claimDeadline"<=clock_timestamp()) OR state=${ASK.unknown})))
-        RETURNING id, input, "wakeVersion", ${isoText(sql`"claimDeadline"`)} AS deadline`);
+        RETURNING id, input, ${isoText(sql`"claimDeadline"`)} AS deadline`);
       return result.rows[0] ?? null;
     },
     async (q) => {

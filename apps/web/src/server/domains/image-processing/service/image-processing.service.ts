@@ -334,13 +334,7 @@ async function completeNormalizedImageInput(
     // the provider call waits, without spending an attempt.
     const { deferCloudAttemptForTypedWait } =
       await import("~/server/domains/image-processing/service/dispatch");
-    if (
-      await deferCloudAttemptForTypedWait(
-        db,
-        { ...result, askWakeVersion: context.askWakeVersion },
-        error,
-      )
-    )
+    if (await deferCloudAttemptForTypedWait(db, result, error))
       return { adopted: false };
     const completion = await completeImageProcessingJob(db, {
       result: {

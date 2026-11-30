@@ -355,11 +355,6 @@ export async function lockImageProcessingSubmissionSource(
  * A typed wait (AI funding, provider capacity, a device preparing input)
  * never spends the failure budget: the lease is released with its stored wait
  * reason and the attempt is kept as released history.
- *
- * A funding release skips a leased row but raises its held Ask's wake version
- * (`releaseFundingWaits`). A funding wait whose Ask moved past
- * `askWakeVersion` lost that race and is due now instead of at the window end.
- * Locking the Ask orders this check against a concurrent release.
  */
 export async function deferImageProcessingJob(
   db: Database,
@@ -369,7 +364,6 @@ export async function deferImageProcessingJob(
     until: Date;
     reason: string;
     waitReason: ExecutionWaitReason;
-    askWakeVersion?: number | null;
   },
 ): Promise<boolean> {
   return withTransaction(db, async (tx) => {
@@ -396,42 +390,19 @@ export async function deferImageProcessingJob(
     const [row] = rows;
     if (!row) return false;
     const { releaseExternalAsk } = await import("~/server/kernel/api");
-    const found = await tx.execute<{
-      id: string;
-      executor: string;
-      wakeVersion: number;
-    }>(
-      sql`SELECT id,executor,"wakeVersion" FROM "Ask" WHERE "claimToken"=${input.attemptId}::uuid FOR UPDATE`,
+    const found = await tx.execute<{ id: string; executor: string }>(
+      sql`SELECT id,executor FROM "Ask" WHERE "claimToken"=${input.attemptId}::uuid`,
     );
     const held = found.rows[0];
-    if (!held) return false;
-    const fundingReleased =
-      input.waitReason === executionWaitReason.enum.ai_funding_window &&
-      input.askWakeVersion != null &&
-      held.wakeVersion !== input.askWakeVersion;
-    if (fundingReleased)
-      await tx
-        .update(imageProcessingJob)
-        .set({ runAt: sql`now()`, waitReason: null })
-        .where(eq(imageProcessingJob.id, row.id));
     if (
+      !held ||
       !(await releaseExternalAsk(
         databaseForTransaction(tx),
         { id: held.id, token: input.attemptId, executor: held.executor },
-        fundingReleased ? undefined : input.until,
+        input.until,
       ))
     )
       return false;
-    if (fundingReleased && row.lane === "cloud") {
-      await bringCloudImagePassesForward(
-        databaseForTransaction(tx),
-        [held.id],
-        true,
-      );
-      await (
-        await import("~/server/kernel/wake")
-      ).wakeAfterCommit(databaseForTransaction(tx));
-    }
     // Parked device work waits out the deferral; the ring covers its end.
     if (row.lane === "device") await ringDeviceWorkAt(tx, input.until);
     const currentReceipt = latestImageExecutionReceipt(row.id, input.attemptId);
