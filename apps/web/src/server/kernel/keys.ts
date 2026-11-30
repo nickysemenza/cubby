@@ -24,6 +24,9 @@ export const rowKey = (table: string, id: string): Key => `row:${table}:${id}`;
 export const tableKey = (table: string): Key => `table:${table}`;
 /** Every decision on one subject, across channels. */
 export const decisionKey = (subject: string): Key => `decision:${subject}`;
+/** Member decisions explicitly addressed to a scope or one of its records. */
+export const scopeDecisionKey = (scope: ScopeRef): Key =>
+  `scope-decision:${scope.kind}:${scope.key}`;
 export const answerKey = (inputHash: string): Key => `answer:${inputHash}`;
 export const bindingEventKey = (eventKey: string): Key =>
   `binding:event:${eventKey}`;

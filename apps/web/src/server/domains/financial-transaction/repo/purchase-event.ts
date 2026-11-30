@@ -1274,7 +1274,7 @@ export function createPurchaseEvent({
         ? c.answer(
             merchantIdentityAsk,
             merchantIdentityRequest(identityInput),
-            { historical },
+            { historical, evidence: identityInput },
           )
         : null;
       const identity =

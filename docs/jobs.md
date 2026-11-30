@@ -2,6 +2,13 @@
 
 The kernel owns durable work under one claim protocol ([ADR 0029](adr/0029-evidence-facts-and-reconcilers.md)). Domain rows retain evidence, outcomes and member decisions. Run and RunStep retain workflow history, checkpoints and cost evidence.
 
+A no-change Drift advances the scope's bookkeeping and defers its new
+non-fill Asks in ScopeState against the evidence they would use. A deferred
+Ask becomes eligible when that evidence changes. The routine Drift
+reclassification Pass advances these scopes without filing Asks. Its
+`rerunMemberGaps` option also schedules ordinary reconciliation of other
+member-gap scopes.
+
 ## Scopes, Asks and Passes
 
 A dirty scope reconciles a record from its declared inputs. An Ask owns a

@@ -4,7 +4,7 @@
  * sweep and the held apply classify the same way.
  */
 import type { Computed } from "./compute";
-import { isEmptyDifference, type Difference } from "./diff";
+import { difference, isEmptyDifference, type Difference } from "./diff";
 
 /**
  * `clean`: nothing to write or ask. `fill`: only empty values filled, or asks
@@ -26,7 +26,7 @@ const factEvent = (entry: {
 }) => `${entry.fact.kind}:${entry.fact.id}:${entry.eventKey}`;
 
 /** A baseline binding replaced by an equal derived one is not a disagreement. */
-export function semanticallyEmpty(diff: Difference): boolean {
+function semanticallyEmpty(diff: Difference): boolean {
   const added = new Set(diff.bindingsAdd.map(factEvent));
   const agreeing = new Set(
     diff.bindingsRemove
@@ -54,13 +54,11 @@ export function semanticallyEmpty(diff: Difference): boolean {
 }
 
 /**
- * New attachments without a current decision authorizing ownership. Their
- * RecordKey writes fall outside the field difference and need a separate ruling.
+ * New RecordKey attachments fall outside the field difference.
  */
 export function newAttachments(computed: Computed) {
   return (computed.desired?.attachments ?? []).filter(
     (entry) =>
-      !computed.decisions.some((decision) => decision.id === entry.decision) &&
       !computed.owned.some(
         (record) =>
           record.target.name === entry.target.name &&
@@ -69,9 +67,106 @@ export function newAttachments(computed: Computed) {
   );
 }
 
+/** Member approval for a first booking can authorize its proven attachment. */
+export function needsAttachmentApproval(computed: Computed): boolean {
+  return newAttachments(computed).some(
+    (entry) =>
+      !computed.decisions.some((decision) => decision.id === entry.decision),
+  );
+}
+
 /** Whether a cutover baseline protects the scope's accepted history. */
 export const protectsHistory = (computed: Computed): boolean =>
   computed.storedBindings.some((binding) => binding.basis === "baseline");
+
+/** Baseline snapshots remain in place on a bookkeeping-only publication. */
+function noEffects(computed: Computed, diff: Difference): boolean {
+  return (
+    !newAttachments(computed).length &&
+    isEmptyDifference({
+      ...diff,
+      bindingsRemove: diff.bindingsRemove.filter(
+        (entry) =>
+          entry.basis !== "baseline" ||
+          !(
+            entry.fact.kind === "manualEntry" ||
+            entry.eventKey.startsWith("baseline:empty:") ||
+            entry.eventKey.startsWith("baseline:snapshot:")
+          ),
+      ),
+    })
+  );
+}
+
+export type DriftPlan = {
+  computed: Computed;
+  diff: Difference;
+  releaseBaseline: boolean;
+  ruling: DriftRuling;
+};
+
+/** The computation whose effects a proposal can replay, including visible-only writes. */
+export function driftPlan(visible: Computed, hidden: Computed): DriftPlan {
+  const kept = difference(visible, { releaseBaseline: false });
+  const released = difference(hidden, { releaseBaseline: true });
+  if (
+    visible.desired?.disagreements.length ||
+    (noEffects(visible, kept) &&
+      noEffects(hidden, released) &&
+      !hidden.desired?.disagreements.length &&
+      visible.missing.some(
+        (ask) =>
+          !ask.fill &&
+          !hidden.missing.some((other) => other.inputHash === ask.inputHash),
+      )) ||
+    (!noEffects(visible, kept) &&
+      (noEffects(hidden, released) ||
+        newAttachments(visible).some(
+          (attachment) =>
+            !newAttachments(hidden).some(
+              (other) =>
+                other.target.name === attachment.target.name &&
+                other.id === attachment.id,
+            ),
+        ) ||
+        kept.bindingsRemove.some(
+          (binding) =>
+            binding.basis !== "baseline" &&
+            !released.bindingsRemove.some(
+              (other) =>
+                other.basis === binding.basis &&
+                factEvent(other) === factEvent(binding),
+            ),
+        )))
+  ) {
+    return {
+      computed: visible,
+      diff: kept,
+      releaseBaseline: false,
+      ruling: visible.desired?.disagreements.length ? "disagreement" : "hold",
+    };
+  }
+  return {
+    computed: hidden,
+    diff: released,
+    releaseBaseline: true,
+    ruling: driftRuling(hidden, released),
+  };
+}
+
+export function noChangeDrift(visible: Computed, hidden: Computed): boolean {
+  if (
+    !visible.desired ||
+    !hidden.desired ||
+    visible.desired.disagreements.length ||
+    hidden.desired.disagreements.length
+  )
+    return false;
+  return (
+    noEffects(visible, difference(visible, { releaseBaseline: false })) &&
+    noEffects(hidden, difference(hidden, { releaseBaseline: true }))
+  );
+}
 
 const emptyValue = (value: unknown) =>
   value === null ||
@@ -128,7 +223,7 @@ export function driftRuling(computed: Computed, diff: Difference): DriftRuling {
   const desired = computed.desired!;
   if (desired.disagreements.length) return "disagreement";
   const ownership =
-    diff.rejections.length > 0 || newAttachments(computed).length > 0;
+    diff.rejections.length > 0 || needsAttachmentApproval(computed);
   const fillAsks = computed.missing.every((missing) => missing.fill);
   if (!ownership && semanticallyEmpty(diff)) {
     if (!computed.missing.length) return "clean";

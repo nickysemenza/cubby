@@ -94,18 +94,34 @@ import {
   startCubbyDriftDecisions,
 } from "./drift";
 import {
+  allMissing,
+  driftStates,
+  evidenceChanged,
+  filingsAfterDeferral,
+  hasIndependentGap,
+  noChangeAsks,
+  keptGaps,
+  keepsStuckAsk,
+  nonDriftGaps,
+  pruneDeferrals,
+  scopeEvidence,
+  type DriftState,
+} from "./drift-deferral";
+import {
+  driftPlan,
   driftRuling,
+  noChangeDrift,
   fillsEmpty,
   newAttachments,
+  needsAttachmentApproval,
   protectsHistory,
-  type DriftRuling,
+  type DriftPlan,
 } from "./drift-ruling";
 import {
   enterWriteTransaction,
   HouseholdWriteBusyError,
   type WriteMode,
 } from "./gate";
-import { disagreementGaps } from "./held-gap";
 import { mergeRecords, removeRecords } from "./identity";
 import { identityKeys } from "./identity-keys";
 import {
@@ -123,6 +139,7 @@ import {
   ownerKey,
   recordOwnerKeys,
   scopeId,
+  scopeDecisionKey,
   scopeOwnerKey,
   recordSubject,
   rowKey,
@@ -174,6 +191,7 @@ export type ApplyGuard = (
 export type ApplyOptions = {
   /** Drift approval: the scope's baseline bindings give way to the derivation. */
   releaseBaseline: boolean;
+  approval?: DriftPlan;
   guard?: ApplyGuard;
 };
 
@@ -417,12 +435,14 @@ function holdsBaseline(
     desired.disagreements.length > 0 ||
     // A stored proposal holds the scope, baseline or not, while anything it
     // could propose remains: records, bindings, ownership or non-fill asks.
-    (!options.releaseBaseline &&
+    (!options.approval &&
+      !options.releaseBaseline &&
       drifted.has(scopeId(computed.scope)) &&
       (!isEmptyDifference(proposed) ||
         newAttachments(computed).length > 0 ||
         computed.missing.some((missing) => !missing.fill))) ||
-    (!options.releaseBaseline &&
+    (!options.approval &&
+      !options.releaseBaseline &&
       protectsHistory(computed) &&
       (proposed.inserts.some(
         (insert) =>
@@ -433,7 +453,7 @@ function holdsBaseline(
         ) ||
         proposed.merges.length > 0 ||
         proposed.rejections.length > 0 ||
-        newAttachments(computed).length > 0 ||
+        needsAttachmentApproval(computed) ||
         computed.missing.some((missing) => !missing.fill) ||
         proposed.updates.some((update) =>
           Object.keys(update.set).some((field) => {
@@ -459,6 +479,19 @@ function holdsBaseline(
               )
             );
           }),
+        ) ||
+        proposed.bindingsRemove.some(
+          (binding) =>
+            binding.basis !== "baseline" &&
+            !(
+              binding.basis === "decision" &&
+              proposed.bindingsAdd.some(
+                (added) =>
+                  added.basis === "decision" &&
+                  added.fact.kind === binding.fact.kind &&
+                  added.fact.id === binding.fact.id,
+              )
+            ),
         ) ||
         proposed.bindingsAdd.some(
           (binding) =>
@@ -595,22 +628,32 @@ function withoutApplied(proposed: Difference, applied: Difference): Difference {
   };
 }
 
-// The proposal a held apply records: a disagreement as computed, otherwise
-// the baseline-released difference beyond what this apply publishes.
+// The held publication applies Decision-authorized writes first. The proposal
+// covers the selected computation's remaining effects after those writes.
 function heldDrift(
-  shown: Computed | undefined,
+  visible: Computed,
+  hidden: Computed | undefined,
   proposed: Difference,
   applied: Difference,
-  disagrees: boolean,
-): { computed: Computed; diff: Difference; ruling: DriftRuling } | null {
-  if (!shown?.desired || shown.error !== null) return null;
-  if (disagrees)
-    return { computed: shown, diff: proposed, ruling: "disagreement" };
-  const diff = withoutApplied(
-    difference(shown, { releaseBaseline: true }),
-    applied,
-  );
-  return { computed: shown, diff, ruling: driftRuling(shown, diff) };
+): DriftPlan {
+  const selected = hidden?.desired
+    ? driftPlan(visible, hidden)
+    : {
+        computed: visible,
+        diff: proposed,
+        releaseBaseline: false,
+        ruling: visible.desired?.disagreements.length
+          ? ("disagreement" as const)
+          : ("hold" as const),
+      };
+  const diff = withoutApplied(selected.diff, applied);
+  return {
+    ...selected,
+    diff,
+    ruling: selected.releaseBaseline
+      ? driftRuling(selected.computed, diff)
+      : selected.ruling,
+  };
 }
 
 type Plan = {
@@ -618,6 +661,10 @@ type Plan = {
   claim: ClaimedScope;
   diff: Difference;
   heldBaseline: boolean;
+  bookkeepingOnly?: boolean;
+  keepAskLinks?: boolean;
+  evidence?: ReturnType<typeof scopeEvidence>;
+  deferredAsks?: DriftState["deferredAsks"];
   /** The publication settles the scope's Drift proposal. */
   clearDrift: boolean;
   gaps: KernelGap[];
@@ -756,15 +803,19 @@ async function claimedRows(
     live: boolean;
     attempts: number;
     drifted: boolean;
+    rules: string | null;
+    hasDeferrals: boolean;
   }>(sql`
     SELECT d."scopeKind" AS kind, d."scopeKey" AS key, d.seq, d.attempts,
       (d."claimToken" = wanted.token::uuid AND d."claimDeadline" > now()) AS live,
-      EXISTS (SELECT 1 FROM "Drift" p WHERE p."scopeKind" = d."scopeKind" AND p."scopeKey" = d."scopeKey") AS drifted
+      EXISTS (SELECT 1 FROM "Drift" p WHERE p."scopeKind" = d."scopeKind" AND p."scopeKey" = d."scopeKey") AS drifted,
+      s.rules, s."deferredAsks" IS NOT NULL AS "hasDeferrals"
     FROM "ScopeDirty" d JOIN unnest(
       ${orderedTextArrayParam(claimed.map((item) => item.kind))},
       ${orderedTextArrayParam(claimed.map((item) => item.key))},
       ${orderedTextArrayParam(claimed.map((item) => item.token))}
     ) AS wanted(kind, key, token) ON d."scopeKind" = wanted.kind AND d."scopeKey" = wanted.key
+    LEFT JOIN "ScopeState" s ON s."scopeKind" = d."scopeKind" AND s."scopeKey" = d."scopeKey"
     ORDER BY d."scopeKind", d."scopeKey" ${lock ? sql`FOR UPDATE OF d` : sql``}`);
   return new Map(rows.rows.map((row) => [scopeId(row), row]));
 }
@@ -834,10 +885,15 @@ async function fenceBatch(
   q: Q,
   page: readonly PendingPublication[],
   outputKeys: readonly Key[],
+  proposals: Proposals,
 ) {
   const keys = [
     ...new Set([
       ...page.flatMap(({ computed }) => [...computed.keys.keys()]),
+      ...page.map(({ computed }) => scopeDecisionKey(computed.scope)),
+      ...[...proposals.values()].flatMap((computed) => [
+        ...computed.keys.keys(),
+      ]),
       ...outputKeys,
     ]),
   ].sort();
@@ -870,7 +926,7 @@ async function fenceBatch(
     if (row.drifted) drifted.add(scopeId(item.scope));
   }
   if (conflicted.length) await releaseClaims(q, conflicted, "conflict");
-  return { active, outcomes, drifted };
+  return { active, outcomes, drifted, current, revisions };
 }
 
 const CONFLICT_COUNT = {
@@ -908,7 +964,9 @@ async function releaseClaims(
 
 /** Queue the union of missing envelopes and replace all scope links together. */
 async function fileBatchAsks(q: Q, plans: readonly Plan[]) {
-  const active = plans.filter((plan) => !plan.heldBaseline);
+  const active = plans.filter(
+    (plan) => !plan.heldBaseline && !plan.bookkeepingOnly,
+  );
   if (!active.length) return;
   const wanted = active.flatMap(({ computed }) =>
     computed.missing.map((missing) => ({
@@ -952,9 +1010,11 @@ async function fileBatchAsks(q: Q, plans: readonly Plan[]) {
   // it and no waiter reads it. Delete it while nothing started it; cancelling
   // would read as a member's abandonment once it is filed again. Any link,
   // a cancelled Run's included, keeps it for that Run's retry.
+  const unlinkable = active.filter((plan) => !plan.keepAskLinks);
+  if (!unlinkable.length) return;
   await q.execute(sql`
     WITH unlinked AS (
-      DELETE FROM "AskScope" links USING unnest(${orderedTextArrayParam(active.map((plan) => plan.computed.scope.kind))}, ${orderedTextArrayParam(active.map((plan) => plan.computed.scope.key))}) AS scopes(kind, key)
+      DELETE FROM "AskScope" links USING unnest(${orderedTextArrayParam(unlinkable.map((plan) => plan.computed.scope.kind))}, ${orderedTextArrayParam(unlinkable.map((plan) => plan.computed.scope.key))}) AS scopes(kind, key)
       WHERE links."scopeKind" = scopes.kind AND links."scopeKey" = scopes.key
         AND NOT EXISTS (
           SELECT 1 FROM "Ask" a JOIN jsonb_to_recordset(${JSON.stringify(wanted)}::jsonb) AS w("scopeKind" text, "scopeKey" text, "inputHash" text) ON a."inputHash" = w."inputHash"
@@ -984,7 +1044,9 @@ const strandedAsk = (a: SQL) =>
 async function batchAsks(q: Q, plans: readonly Plan[]) {
   // Filing removes every old link for active plans with no missing answers.
   const pending = plans.filter(
-    (plan) => plan.heldBaseline || plan.computed.missing.length > 0,
+    (plan) =>
+      !plan.bookkeepingOnly &&
+      (plan.heldBaseline || plan.computed.missing.length > 0),
   );
   if (!pending.length) return new Map<string, AskCondition[]>();
   const result = await q.execute<
@@ -1017,7 +1079,7 @@ async function heldProposals(
   computed: readonly Computed[],
   options: ApplyOptions,
 ): Promise<Proposals> {
-  if (options.releaseBaseline) return new Map();
+  if (options.approval || options.releaseBaseline) return new Map();
   // A scope held only by its stored proposal is computed inside the apply,
   // which reads the proposals under the gate.
   const held = computed.filter((item) => {
@@ -1041,6 +1103,207 @@ async function heldProposals(
   return new Map(hidden.map((item) => [scopeId(item.scope), item]));
 }
 
+function historicalPlan(
+  item: { computed: Computed; claim: ClaimedScope },
+  proposed: Difference,
+): Plan | undefined {
+  const desired = item.computed.desired!;
+  if (
+    item.computed.missing.every((missing) => missing.historical) &&
+    isEmptyDifference(proposed) &&
+    !desired.disagreements.length &&
+    !desired.attachments?.length &&
+    !desired.emits.length &&
+    !desired.changeFollowups.length
+  ) {
+    const deferred = new Set(
+      item.computed.missing.map(({ inputHash }) => inputHash),
+    );
+    return {
+      ...item,
+      computed: { ...item.computed, missing: [] },
+      diff: proposed,
+      heldBaseline: false,
+      clearDrift: true,
+      gaps: desired.gaps.filter(
+        (gap) => gap.inputHash === null || !deferred.has(gap.inputHash),
+      ),
+    };
+  }
+}
+
+function bookkeepingPlan(
+  item: { computed: Computed; claim: ClaimedScope },
+  {
+    state,
+    hidden,
+    deferrals,
+    defersNew,
+    linked,
+  }: {
+    state: DriftState | undefined;
+    hidden: Computed | undefined;
+    deferrals: ReturnType<typeof noChangeAsks> | undefined;
+    defersNew: boolean;
+    linked: ReadonlySet<string>;
+  },
+): Plan | undefined {
+  const missingToDefer = defersNew ? deferrals?.deferred : deferrals?.retained;
+  if (
+    deferrals &&
+    hidden &&
+    missingToDefer &&
+    !deferrals.lifted.size &&
+    (defersNew || missingToDefer.size || linked.size) &&
+    deferrals.missing.every(
+      (ask) => linked.has(ask.inputHash) || missingToDefer.has(ask.inputHash),
+    )
+  ) {
+    return {
+      ...item,
+      computed: {
+        ...item.computed,
+        keys: new Map([...hidden.keys, ...item.computed.keys]),
+      },
+      diff: emptyDifference(),
+      bookkeepingOnly: true,
+      heldBaseline: false,
+      clearDrift: true,
+      deferredAsks: deferrals.added,
+      gaps: nonDriftGaps(state?.gaps ?? []).filter(
+        (gap) => !gap.inputHash || !missingToDefer.has(gap.inputHash),
+      ),
+    };
+  }
+}
+
+/** Choose the scope's publishable writes and its reviewable remainder together. */
+async function planScope(
+  q: Q,
+  item: { computed: Computed; claim: ClaimedScope },
+  {
+    options,
+    drifted,
+    historical,
+    state,
+    hidden,
+    decisionRevision,
+  }: {
+    options: ApplyOptions;
+    drifted: ReadonlySet<string>;
+    historical: boolean;
+    state: DriftState | undefined;
+    hidden: Computed | undefined;
+    decisionRevision: number;
+  },
+): Promise<{ plan: Plan; proposal?: DriftPlan }> {
+  const proposed = options.approval?.diff ?? difference(item.computed, options);
+  const desired = item.computed.desired!;
+  const wasHeld = drifted.has(scopeId(item.computed.scope));
+  if (historical && !wasHeld) {
+    const previous = historicalPlan(item, proposed);
+    if (previous) return { plan: previous };
+  }
+  const evidence = scopeEvidence(item.computed, decisionRevision);
+  const deferrals =
+    hidden && noChangeAsks(item.computed, hidden, state, evidence);
+  const linked = new Set(state?.links);
+  const defersNew =
+    (wasHeld || state?.rules !== item.computed.reconciler.rules) &&
+    !!state?.reconciliationBasis?.evidence &&
+    !evidenceChanged(state.reconciliationBasis.evidence, evidence);
+  const bookkeeping = bookkeepingPlan(item, {
+    state,
+    hidden,
+    deferrals,
+    defersNew,
+    linked,
+  });
+  if (bookkeeping) return { plan: { ...bookkeeping, evidence } };
+  // Only consider an existing deferral after ruling out a substantive
+  // change or independent hold. A held publication retains the full plan.
+  const eligible = filingsAfterDeferral(
+    item.computed,
+    hidden,
+    deferrals ?? null,
+  );
+  const effective = deferrals
+    ? {
+        ...item.computed,
+        missing: eligible.missing.filter((ask) => !linked.has(ask.inputHash)),
+      }
+    : item.computed;
+  const heldBaseline =
+    holdsBaseline(effective, proposed, options, drifted) ||
+    (wasHeld && !!hidden?.desired && !noChangeDrift(item.computed, hidden));
+  const diff = heldBaseline
+    ? decisionUpdates(item.computed, proposed)
+    : proposed;
+  const drift = heldBaseline
+    ? heldDrift(item.computed, hidden, proposed, diff)
+    : null;
+  // When Decisions settle the selected proposal they still cannot unlock a
+  // write from the other computation.
+  const clear =
+    drift?.ruling === "clean" &&
+    isEmptyDifference(withoutApplied(proposed, diff)) &&
+    !newAttachments(item.computed).length &&
+    !hasIndependentGap(desired.gaps);
+  const keepAskLinks =
+    !heldBaseline && !!deferrals?.lifted.size && linked.size > 0;
+  const filings = heldBaseline
+    ? { missing: item.computed.missing, gaps: [...desired.gaps] }
+    : eligible;
+  const proposal =
+    drift && !clear
+      ? {
+          ...drift,
+          ruling: drift.ruling === "clean" ? ("hold" as const) : drift.ruling,
+        }
+      : undefined;
+  return {
+    proposal,
+    plan: {
+      ...item,
+      computed: {
+        ...item.computed,
+        missing: filings.missing,
+        keys:
+          keepAskLinks || (deferrals && !heldBaseline)
+            ? new Map([...(hidden?.keys ?? []), ...item.computed.keys])
+            : item.computed.keys,
+      },
+      diff,
+      evidence,
+      keepAskLinks,
+      heldBaseline: heldBaseline && !clear,
+      clearDrift: !heldBaseline || clear === true,
+      deferredAsks:
+        options.approval || diff.removals.length
+          ? []
+          : state &&
+            pruneDeferrals(
+              state,
+              allMissing(item.computed, hidden),
+              heldBaseline ? [] : filings.missing,
+            ),
+      gaps:
+        drift && !clear
+          ? keptGaps(state, [
+              ...driftGaps(
+                drift.computed,
+                drift.ruling,
+                (await proposalOf(q, drift)).proposalHash,
+              ),
+              ...nonDriftGaps(desired.gaps),
+            ])
+          : keepAskLinks
+            ? keptGaps(state, filings.gaps, true)
+            : filings.gaps,
+    },
+  };
+}
+
 /** One coherent batch publishes against the same locked input snapshot. */
 async function applyBatch(
   tx: Database,
@@ -1057,39 +1320,58 @@ async function applyBatch(
     registry,
     indexChanges(computed, options),
   );
-  const fenced = await fenceBatch(q, page, [
-    ...plannedKeys(computed, options, registry),
-    ...membershipKeys(membershipsBefore, false),
-    ...(await mergeOutputKeys(q, computed, options)),
-  ]);
-  const drifted = options.releaseBaseline ? new Set<string>() : fenced.drifted;
-  const unshown = page.filter(
-    ({ computed: item }) =>
-      drifted.has(scopeId(item.scope)) &&
-      !proposals.has(scopeId(item.scope)) &&
-      item.error === null &&
-      !!item.desired,
+  const fenced = await fenceBatch(
+    q,
+    page,
+    [
+      ...plannedKeys(computed, options, registry),
+      ...membershipKeys(membershipsBefore, false),
+      ...(await mergeOutputKeys(q, computed, options)),
+    ],
+    proposals,
   );
-  const shownProposals: Proposals = unshown.length
-    ? new Map([
-        ...proposals,
-        ...(
-          await computeBatch(
-            q,
-            registry,
-            unshown[0]!.computed.reconciler,
-            unshown.map(({ computed: item }) => item.scope),
-            { db: tx, locked: false, hideBaseline: true },
-          )
-        ).map((item) => [scopeId(item.scope), item] as const),
-      ])
-    : proposals;
+  const ordinary = !options.approval && !options.releaseBaseline;
+  const drifted = ordinary ? fenced.drifted : new Set<string>();
+  const candidates = ordinary
+    ? fenced.active.filter(({ computed: item }) => {
+        const id = scopeId(item.scope);
+        const state = fenced.current.get(id);
+        return (
+          item.desired &&
+          (drifted.has(id) ||
+            proposals.has(id) ||
+            state?.hasDeferrals ||
+            (item.missing.some((ask) => !ask.fill) &&
+              state?.rules &&
+              state.rules !== item.reconciler.rules))
+        );
+      })
+    : [];
+  const { states: driftStateByScope } = await driftStates(
+    q,
+    candidates.map(({ computed }) => computed.scope),
+  );
+  const shownProposals = new Map(proposals);
+  const unshown = candidates.filter(({ computed: item }) => {
+    const shown = shownProposals.get(scopeId(item.scope));
+    return (
+      !shown ||
+      [...shown.keys].some(
+        ([key, revision]) => fenced.revisions.get(key) !== revision,
+      )
+    );
+  });
+  if (unshown.length)
+    for (const item of await computeBatch(
+      q,
+      registry,
+      unshown[0]!.computed.reconciler,
+      unshown.map(({ computed }) => computed.scope),
+      { db: tx, locked: false, hideBaseline: true },
+    ))
+      shownProposals.set(scopeId(item.scope), item);
   const plans: Plan[] = [];
-  const drifts: {
-    computed: Computed;
-    diff: Difference;
-    ruling: DriftRuling;
-  }[] = [];
+  const drifts: DriftPlan[] = [];
   const outcomes = [...fenced.outcomes];
   const first = fenced.active[0]?.computed;
   if (
@@ -1109,7 +1391,7 @@ async function applyBatch(
       )),
     ];
   }
-  const historical = options.releaseBaseline
+  const historical = !ordinary
     ? new Set<string>()
     : await historicalDeferrals(
         q,
@@ -1133,86 +1415,18 @@ async function applyBatch(
       );
       continue;
     }
-    const proposed = difference(item.computed, options);
-    const desired = item.computed.desired;
-    if (
-      desired &&
-      historical.has(scopeId(item.computed.scope)) &&
-      item.computed.missing.every((missing) => missing.historical) &&
-      isEmptyDifference(proposed) &&
-      !desired.disagreements.length &&
-      !desired.attachments?.length &&
-      !desired.emits.length &&
-      !desired.changeFollowups.length
-    ) {
-      const deferred = new Set(
-        item.computed.missing.map(({ inputHash }) => inputHash),
-      );
-      plans.push({
-        ...item,
-        computed: { ...item.computed, missing: [] },
-        diff: proposed,
-        heldBaseline: false,
-        clearDrift: true,
-        gaps: desired.gaps.filter(
-          (gap) => gap.inputHash === null || !deferred.has(gap.inputHash),
-        ),
-      });
-      continue;
-    }
-    const heldBaseline = holdsBaseline(
-      item.computed,
-      proposed,
+    const id = scopeId(item.computed.scope);
+    const planned = await planScope(q, item, {
       options,
       drifted,
-    );
-    const diff = heldBaseline
-      ? decisionUpdates(item.computed, proposed)
-      : proposed;
-    const disagrees = item.computed.desired.disagreements.length > 0;
-    // A disagreement is shown as computed and cannot be approved. Otherwise
-    // approval releases the baseline itself, and an input-triggered hold
-    // shows the baseline-released computation approval applies, without the
-    // decision changes this apply makes, or nothing it cannot apply.
-    const shown =
-      options.releaseBaseline || disagrees
-        ? item.computed
-        : shownProposals.get(scopeId(item.computed.scope));
-    const held = heldBaseline
-      ? heldDrift(shown, proposed, diff, disagrees)
-      : null;
-    // Once decisions supply everything a held proposal had left, nothing
-    // waits on approval: the run publishes them and retires the proposal.
-    if (held?.ruling === "clean") {
-      plans.push({
-        ...item,
-        diff,
-        heldBaseline: false,
-        clearDrift: true,
-        gaps: [...item.computed.desired.gaps],
-      });
-      continue;
-    }
-    const drift = held;
-    if (drift) drifts.push(drift);
-    plans.push({
-      ...item,
-      diff,
-      heldBaseline,
-      clearDrift: !heldBaseline,
-      gaps: !heldBaseline
-        ? [...item.computed.desired.gaps]
-        : drift
-          ? driftGaps(
-              drift.computed,
-              drift.ruling,
-              (await proposalOf(q, drift.computed, drift.diff)).proposalHash,
-            )
-          : disagreementGaps(
-              item.computed.desired.gaps,
-              item.computed.desired.disagreements,
-            ),
+      historical: historical.has(id),
+      state: driftStateByScope.get(id),
+      hidden: shownProposals.get(id),
+      decisionRevision:
+        fenced.revisions.get(scopeDecisionKey(item.computed.scope)) ?? 0,
     });
+    plans.push(planned.plan);
+    if (planned.proposal) drifts.push(planned.proposal);
   }
   if (!plans.length) return outcomes;
   await withDatabaseOperationPhase("apply", () => recordDrifts(q, drifts));
@@ -1237,6 +1451,7 @@ async function applyBatch(
   // baseline publishes only attachments the scope already owns, and an
   // approval or unprotected run publishes the rest.
   const recordKeys = plans.flatMap((plan) => {
+    if (plan.bookkeepingOnly) return [];
     const fresh = plan.heldBaseline
       ? new Set(newAttachments(plan.computed).map((entry) => entry.id))
       : new Set<string>();
@@ -1282,9 +1497,9 @@ async function applyBatch(
       .filter((row) => !row.minted)
       .map((row) => `record:${row.entity}:${row.entityId}`),
   );
-  const discovered: ScopeRef[] = plans.flatMap((plan) => [
-    ...plan.computed.desired!.emits,
-  ]);
+  const discovered: ScopeRef[] = plans.flatMap((plan) =>
+    plan.bookkeepingOnly ? [] : [...plan.computed.desired!.emits],
+  );
   const entities = new Set<string>();
   const touch = (target: ColumnRef, row: ColumnValues) => {
     changed.add(tableKey(target.name));
@@ -1421,7 +1636,7 @@ async function applyBatch(
               for (const key of verdict.keys) changed.add(key);
               discovered.push(...verdict.scopes);
               if (merge.target.entity) entities.add(merge.target.entity);
-            } else if (options.releaseBaseline) {
+            } else if (options.approval || options.releaseBaseline) {
               // An approval applies the reviewed merge or nothing.
               throw new KernelRefusal(
                 `${plan.computed.scope.kind} ${plan.computed.scope.key}: merge refused (${verdict.reason})`,
@@ -1529,6 +1744,11 @@ async function applyBatch(
       // A settled ask (given up, or rejected for its content) is no gap:
       // the record shows it with its reason, and nothing waits on it.
       const gaps = plan.gaps.flatMap((gap) => {
+        if (
+          (plan.heldBaseline || plan.keepAskLinks) &&
+          gap.askState !== undefined
+        )
+          return [gap];
         const ask = gap.inputHash
           ? pending.find((entry) => entry.inputHash === gap.inputHash)
           : undefined;
@@ -1545,9 +1765,31 @@ async function applyBatch(
         rules: computed.reconciler.rules,
         gaps,
         inputs: usedInputs(computed),
+        deferredAsks: plan.deferredAsks ?? null,
+        reconciliationBasis: {
+          // A hold may publish downstream work, but it has not accepted the
+          // evidence that triggered review. Null marks a hold with no prior basis.
+          evidence: plan.heldBaseline
+            ? (driftStateByScope.get(scopeId(computed.scope))
+                ?.reconciliationBasis?.evidence ?? null)
+            : (plan.evidence ??
+              scopeEvidence(
+                computed,
+                fenced.revisions.get(scopeDecisionKey(computed.scope)) ?? 0,
+              )),
+          emits: computed.desired!.emits.filter(
+            (scope) => scopeId(scope) !== scopeId(computed.scope),
+          ),
+        },
         stage: resolveStage({
           ended: false,
-          stuck: pending.some(askIsStuck),
+          stuck:
+            pending.some(askIsStuck) ||
+            (plan.bookkeepingOnly === true &&
+              keepsStuckAsk(
+                driftStateByScope.get(scopeId(computed.scope)),
+                gaps,
+              )),
           working: false,
           gaps,
         }),
@@ -1561,12 +1803,14 @@ async function applyBatch(
         inputsChangedAt: claim.dirtiedAt,
       };
     });
-    const downstream = await markDirty(q, registry, {
-      keys: [...changed],
-      discovers: discovered,
-      excludes: plans.map((plan) => plan.computed.scope),
-      reason: `output:${plans[0]!.computed.scope.kind}`,
-    });
+    const downstream = plans.every((plan) => plan.bookkeepingOnly)
+      ? null
+      : await markDirty(q, registry, {
+          keys: [...changed],
+          discovers: discovered,
+          excludes: plans.map((plan) => plan.computed.scope),
+          reason: `output:${plans[0]!.computed.scope.kind}`,
+        });
     // A requested follow-up is a new turn even if its scope is on a later page.
     await captureSiblings?.();
     const followups = plans.flatMap((plan) => {
@@ -1592,10 +1836,10 @@ async function applyBatch(
           [],
         )
       : null;
-    if (downstream.count || followup?.count)
+    if (downstream?.count || followup?.count)
       await wakeAfterCommit(tx, {
         routine:
-          (!downstream.count || downstream.routine) &&
+          (!downstream?.count || downstream.routine) &&
           (!followup?.count || followup.routine),
       });
     const metadata = plans.map((plan) => ({
@@ -1614,6 +1858,10 @@ async function applyBatch(
         states.slice(start, end),
         sql`ON CONFLICT ("scopeKind", "scopeKey") DO UPDATE SET
         version = excluded.version, rules = excluded.rules, gaps = CASE WHEN "ScopeState"."mergedIntoKey" IS NOT NULL THEN '[]'::jsonb ELSE excluded.gaps END, inputs = excluded.inputs, stage = CASE WHEN "ScopeState"."mergedIntoKey" IS NOT NULL THEN ${kernelStage.enum.ended} ELSE excluded.stage END,
+        "deferredAsks" = CASE WHEN "ScopeState"."mergedIntoKey" IS NOT NULL THEN NULL
+          WHEN excluded."deferredAsks" = '[]'::jsonb THEN NULL
+          ELSE coalesce(excluded."deferredAsks", "ScopeState"."deferredAsks") END,
+        "reconciliationBasis" = excluded."reconciliationBasis",
         "nextActor" = CASE WHEN "ScopeState"."mergedIntoKey" IS NOT NULL THEN NULL ELSE excluded."nextActor" END, "firstGap" = CASE WHEN "ScopeState"."mergedIntoKey" IS NOT NULL THEN NULL ELSE excluded."firstGap" END, "inputsHash" = excluded."inputsHash", "durationMs" = excluded."durationMs",
         "errorClass" = NULL, error = NULL, "reconciledAt" = excluded."reconciledAt", "inputsChangedAt" = excluded."inputsChangedAt"`,
       );

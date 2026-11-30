@@ -65,8 +65,10 @@ asked where they do not apply (a grocery asked which plant it grows).
    prune reviews may propose removals from a person-held array and wait for
    that person's decision. A model,
    prompt or policy revision alone places no asks: the version sweep advances
-   what retained answers already settle, applies fills and money-conserving
-   rewrites itself, and proposes the rest for a member (ADR 0029 section 11).
+   scopes whose records, ownership and bindings stay the same and defers their
+   new non-fill Asks until evidence changes. It applies fills and
+   money-conserving rewrites and proposes the remaining changes for a member
+   (ADR 0029 section 11).
    Page views schedule nothing.
    Edit forms ask live on their unsaved basis.
 7. **Only questions that apply are asked.** An unclassified record is not asked a

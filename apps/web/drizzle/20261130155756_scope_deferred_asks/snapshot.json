@@ -1,0 +1,81 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "f395ffc4-ba97-4d6a-b653-87b1d7cfc392",
+  "prevIds": [
+    "cf9ff952-3b6d-4ce8-965e-4f2bdac6ebf0"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ScopeState",
+        "deferredAsks"
+      ],
+      "writes": [
+        "s|col|public.ScopeState.deferredAsks",
+        "n|col|public.ScopeState.deferredAsks",
+        "e|col|public.ScopeState.deferredAsks"
+      ],
+      "reads": [
+        "n|tbl|public.ScopeState",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ScopeState",
+        "reconciliationBasis"
+      ],
+      "writes": [
+        "s|col|public.ScopeState.reconciliationBasis",
+        "n|col|public.ScopeState.reconciliationBasis",
+        "e|col|public.ScopeState.reconciliationBasis"
+      ],
+      "reads": [
+        "n|tbl|public.ScopeState",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ScopeState",
+        "name": "deferredAsks",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ScopeState",
+        "name": "reconciliationBasis",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

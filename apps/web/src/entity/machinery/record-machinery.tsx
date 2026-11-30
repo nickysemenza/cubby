@@ -51,11 +51,13 @@ export function useMachineryActions(ref: MachineryRef) {
   return {
     pending: decide.isPending || approve.isPending,
     decided:
-      decide.isSuccess || (approve.isSuccess && approve.data.applied > 0),
+      decide.isSuccess ||
+      (approve.isSuccess &&
+        (approve.data.applied > 0 || approve.data.advanced > 0)),
     notice: approve.isSuccess
       ? machineryApprovalNote(approve.data)
       : decide.isSuccess
-        ? MACHINERY_DECIDED_NOTE
+        ? (decide.data.notice ?? MACHINERY_DECIDED_NOTE)
         : null,
     error: decide.error ?? approve.error,
     retry: () => {
