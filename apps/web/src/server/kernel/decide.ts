@@ -35,6 +35,7 @@ import { rowIndexKeys } from "./index-keys";
 import {
   columnKey,
   decisionKey,
+  scopeDecisionKey,
   hashCanonical,
   ownerKey,
   scopeOwnerKey,
@@ -313,6 +314,9 @@ export async function decide(
             ...(decision.other ? [decisionKey(decision.other)] : []),
           ]),
         ),
+        ...(actorKind(actor) === "member"
+          ? discovered.map(scopeDecisionKey)
+          : []),
         ...removalKeys,
         // Decisions are insert-only: a row's read-index membership is fixed.
         ...rows.flatMap((row) => rowIndexKeys(registry, "Decision", row)),

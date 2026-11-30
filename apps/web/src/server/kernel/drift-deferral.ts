@@ -1,0 +1,303 @@
+import type { KernelGap } from "@cubby/schemas/kernel/stage";
+import { sql } from "drizzle-orm";
+
+import type { scopeState } from "~/server/db/kernel-schema";
+import type { RepositoryQueryClient } from "~/server/db/repository-access.boundary";
+import { sha256Text } from "~/server/lib/sha256-text";
+
+import type { Computed } from "./compute";
+import type { ScopeRef } from "./define";
+import { noChangeDrift } from "./drift-ruling";
+import { holdsHouseholdGate } from "./gate";
+import { isDriftGap } from "./held-gap";
+import { canonicalJson, scopeDecisionKey, scopeId } from "./keys";
+import { parseRevisions, revisionsOnce, revisionsSource } from "./reads";
+
+type DeferredAsk = NonNullable<
+  typeof scopeState.$inferSelect.deferredAsks
+>[number];
+type Missing = Computed["missing"][number];
+type Evidence = DeferredAsk["evidence"];
+
+export type DriftState = {
+  rules: string | null;
+  gaps: KernelGap[];
+  stuck: boolean;
+  deferredAsks: DeferredAsk[] | null;
+  links: string[];
+};
+
+export async function driftStates(
+  q: Pick<RepositoryQueryClient, "execute">,
+  scopes: readonly ScopeRef[],
+  keys: readonly string[] = [],
+) {
+  if (!scopes.length)
+    return {
+      states: new Map<string, DriftState>(),
+      revisions: new Map<string, number>(),
+    };
+  const result = await q.execute<
+    DriftState &
+      ScopeRef & {
+        revs: Record<string, number | string> | null;
+        held: boolean;
+      }
+  >(sql`
+    SELECT wanted.kind, wanted.key, s.rules, coalesce(s.gaps, '[]'::jsonb) AS gaps,
+      coalesce(s.stage = ${"stuck"}, false) AS stuck, s."deferredAsks", ARRAY(
+        SELECT a."inputHash" FROM "AskScope" l JOIN "Ask" a ON a.id = l."askId"
+        WHERE l."scopeKind" = wanted.kind AND l."scopeKey" = wanted.key
+      ) AS links,
+      ${keys.length ? sql`${revisionsOnce} AS revs, ${holdsHouseholdGate} AS held` : sql`NULL AS revs, true AS held`}
+    FROM jsonb_to_recordset(${JSON.stringify(scopes)}::jsonb) AS wanted(kind text, key text)
+    LEFT JOIN "ScopeState" s ON s."scopeKind" = wanted.kind AND s."scopeKey" = wanted.key
+    ${keys.length ? sql`CROSS JOIN ${revisionsSource(keys)}` : sql``}`);
+  if (!result.rows[0]?.held)
+    throw new Error("A Drift snapshot requires the household write gate");
+  return {
+    states: new Map(result.rows.map((row) => [scopeId(row), row])),
+    revisions: parseRevisions(keys, result.rows.find((row) => row.revs)?.revs),
+  };
+}
+
+export const nonDriftGaps = (gaps: readonly KernelGap[]) =>
+  gaps.filter((gap) => !isDriftGap(gap));
+
+/** The stored gap for a linked Ask owns its retry actions and its outcome. */
+export function keptGaps(
+  state: DriftState | undefined,
+  fresh: readonly KernelGap[],
+  linkedOnly = false,
+) {
+  const previous = nonDriftGaps(state?.gaps ?? []);
+  const matching = (left: KernelGap, right: KernelGap) =>
+    left.inputHash || right.inputHash
+      ? left.inputHash === right.inputHash
+      : left.input === right.input;
+  const unique = [
+    ...new Map(fresh.map((gap) => [gap.inputHash ?? gap.input, gap])).values(),
+  ];
+  const freshWithLinked = unique.map(
+    (gap) =>
+      previous.find(
+        (old) =>
+          old.inputHash !== null &&
+          state?.links.includes(old.inputHash) &&
+          matching(old, gap),
+      ) ?? gap,
+  );
+  return [
+    ...freshWithLinked,
+    ...previous.filter(
+      (old) =>
+        (!linkedOnly ||
+          (!!old.inputHash && state?.links.includes(old.inputHash))) &&
+        !fresh.some((gap) => matching(old, gap)),
+    ),
+  ];
+}
+
+/** Keep a stuck linked Ask's stage when the Drift gap itself retires. */
+export function keepsStuckAsk(
+  state: DriftState | undefined,
+  gaps: readonly KernelGap[],
+): boolean {
+  return gaps.some(
+    (gap) =>
+      gap.askState === "unknown" ||
+      (!!state?.stuck &&
+        !!gap.inputHash &&
+        state.links.includes(gap.inputHash)),
+  );
+}
+
+const identify = (ask: Missing) => ({
+  feature: ask.kind.feature,
+  identity: canonicalJson(
+    ask.kind.evidenceIdentity
+      ? ask.kind.evidenceIdentity(ask.envelope.input)
+      : ask.envelope.input,
+  ),
+});
+
+const askKey = ({
+  feature,
+  identity,
+}: Pick<DeferredAsk, "feature" | "identity">) =>
+  canonicalJson([feature, identity]);
+
+/** A prompt change or answer arrival is not a mutation of the scope's evidence. */
+function deferralEvidence(
+  visible: Computed,
+  hidden: Computed,
+  decisionRevision: number,
+): Evidence {
+  const observed = (entry: Computed, view: string): [string, string][] => [
+    ...[...entry.keys].flatMap(([key, revision]): [string, string][] =>
+      key.startsWith("answer:")
+        ? []
+        : [[`${view}:key:${key}`, String(revision)]],
+    ),
+    ...[...entry.observations].map(([key, facts]): [string, string] => [
+      `${view}:facts:${key}`,
+      canonicalJson(facts.map((fact) => fact.id).sort()),
+    ]),
+    ...entry.reconciler.writes.map((target): [string, string] => [
+      `${view}:owned:${target.name}`,
+      sha256Text(
+        canonicalJson(
+          entry.owned
+            .filter((row) => row.target.name === target.name)
+            .sort((left, right) => left.entityId.localeCompare(right.entityId))
+            .map(({ entityId, rejected, stored }) => ({
+              entityId,
+              rejected,
+              stored,
+            })),
+        ),
+      ),
+    ]),
+    ...[...entry.references].map(([ref, value]): [string, string] => [
+      `${view}:reference:${ref}`,
+      value,
+    ]),
+  ];
+  const facts: [string, string][] = [
+    [scopeDecisionKey(visible.scope), String(decisionRevision)],
+    ...observed(visible, "visible"),
+    ...observed(hidden, "hidden"),
+  ];
+  return facts.sort(([a], [b]) => a.localeCompare(b));
+}
+
+/** A changed read shape alone does not prove that a fact changed. */
+function evidenceChanged(previous: Evidence, current: Evidence) {
+  const known = new Map(previous);
+  return current.some(
+    ([key, value]) => known.has(key) && known.get(key) !== value,
+  );
+}
+
+function askDeferrals(
+  state: DriftState | undefined,
+  asks: readonly Missing[],
+  evidence: Evidence,
+) {
+  const current = new Map(evidence);
+  const entries = new Map(
+    (state?.deferredAsks ?? []).map((entry) => [askKey(entry), entry]),
+  );
+  const deferred = new Set<string>();
+  const lifted = new Set<string>();
+  const retained = new Set<string>();
+  const added = new Map<string, DeferredAsk>();
+  const filings = new Map<string, Missing>();
+  for (const ask of asks) {
+    if (ask.fill || state?.links.includes(ask.inputHash)) continue;
+    const identity = identify(ask);
+    const key = askKey(identity);
+    const prior = entries.get(key);
+    if (prior && evidenceChanged(prior.evidence, evidence)) {
+      lifted.add(ask.inputHash);
+      filings.set(key, ask);
+      continue;
+    }
+    deferred.add(ask.inputHash);
+    if (prior) retained.add(ask.inputHash);
+    added.set(key, {
+      ...identity,
+      evidence: [
+        ...(prior?.evidence ?? []).filter(([key]) => !current.has(key)),
+        ...evidence,
+      ],
+    });
+  }
+  const settle = (recordNew: boolean) => [
+    ...new Map([
+      ...[...entries].filter(([key]) => !filings.has(key)),
+      ...(recordNew ? added : []),
+    ]).values(),
+  ];
+  return { deferred, lifted, filings: [...filings.values()], retained, settle };
+}
+
+function allMissing(visible: Computed, hidden: Computed) {
+  return [
+    ...new Map(
+      [...hidden.missing, ...visible.missing].map((ask) => [
+        ask.inputHash,
+        ask,
+      ]),
+    ).values(),
+  ];
+}
+
+/** Both views must agree there is no publishable effect and no independent gap. */
+export function noChangeAsks(
+  visible: Computed,
+  hidden: Computed,
+  state: DriftState | undefined,
+  decisionRevision: number,
+) {
+  if (!noChangeDrift(visible, hidden)) return null;
+  const gaps = [
+    ...(visible.desired?.gaps ?? []),
+    ...(hidden.desired?.gaps ?? []),
+  ];
+  const missing = allMissing(visible, hidden);
+  const knownAsks = new Set([
+    ...(state?.links ?? []),
+    ...missing.map((ask) => ask.inputHash),
+  ]);
+  if (
+    nonDriftGaps(gaps).some(
+      (gap) => !gap.inputHash || !knownAsks.has(gap.inputHash),
+    )
+  )
+    return null;
+  if (missing.some((ask) => ask.fill)) return null;
+  return {
+    missing,
+    ...askDeferrals(
+      state,
+      missing,
+      deferralEvidence(visible, hidden, decisionRevision),
+    ),
+  };
+}
+
+export function hasIndependentGap(gaps: readonly KernelGap[]) {
+  return nonDriftGaps(gaps).some((gap) => gap.inputHash === null);
+}
+
+/** The new filings and their gaps, after the full plan has cleared holds. */
+export function filingsAfterDeferral(
+  visible: Computed,
+  hidden: Computed | undefined,
+  deferrals: ReturnType<typeof noChangeAsks>,
+) {
+  const gaps = [...(visible.desired?.gaps ?? [])];
+  if (!deferrals) return { missing: visible.missing, gaps };
+  const { retained, lifted, filings } = deferrals;
+  const fresh = new Set(filings.map((ask) => ask.inputHash));
+  const missing = [
+    ...visible.missing.filter(
+      (ask) => !retained.has(ask.inputHash) && !lifted.has(ask.inputHash),
+    ),
+    ...filings,
+  ];
+  const retainedGaps = gaps.filter(
+    (gap) =>
+      !gap.inputHash ||
+      (!retained.has(gap.inputHash) && !lifted.has(gap.inputHash)),
+  );
+  const newGaps = new Map(
+    [...(hidden?.desired?.gaps ?? []), ...gaps].flatMap((gap) =>
+      gap.inputHash && fresh.has(gap.inputHash)
+        ? [[gap.inputHash, gap] as const]
+        : [],
+    ),
+  );
+  return { missing, gaps: [...retainedGaps, ...newGaps.values()] };
+}

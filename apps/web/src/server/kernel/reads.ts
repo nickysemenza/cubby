@@ -140,6 +140,27 @@ export function rowIdentity(table: PgTable, row: ColumnValues): string {
 export class KeyLedger {
   private readonly scopes = new Map<string, Map<Key, number>>();
   private readonly facts = new Map<string, Map<string, FactRef>>();
+  private readonly observations = new Map<
+    string,
+    Map<string, readonly FactRef[]>
+  >();
+
+  recordObservation(
+    scopes: readonly string[],
+    read: string,
+    facts: readonly FactRef[],
+  ) {
+    for (const scope of scopes) {
+      const observations =
+        this.observations.get(scope) ?? new Map<string, readonly FactRef[]>();
+      observations.set(read, facts);
+      this.observations.set(scope, observations);
+    }
+  }
+
+  observationsOf(scope: string): ReadonlyMap<string, readonly FactRef[]> {
+    return this.observations.get(scope) ?? new Map();
+  }
 
   recordFacts(scopeKeys: readonly string[], facts: readonly FactRef[]) {
     for (const scopeKey of scopeKeys) {
@@ -666,13 +687,14 @@ export function createReads(
       }
       // SAFETY: rows come from `select().from(evidence.table)`.
       const rows = (await reader(scopes, keys)) as Map<Key, ColumnValues[]>;
-      ledger.recordFacts(
-        scopes,
-        [...rows.values()].flat().map((row) => ({
+      for (const [key, entries] of rows) {
+        const facts = entries.map((row) => ({
           kind: evidence.kind,
           id: String(row.id),
-        })),
-      );
+        }));
+        ledger.recordFacts(scopes, facts);
+        ledger.recordObservation(scopes, `${evidence.kind}:${key}`, facts);
+      }
       // SAFETY: as above; the same rows, typed as this table's select model.
       return rows as Map<Key, InferSelectModel<T>[]>;
     },

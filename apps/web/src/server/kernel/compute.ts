@@ -43,9 +43,13 @@ import {
   inputHashOf,
   type AskEnvelope,
 } from "./envelope";
+import { entityShortcodes } from "./identity-keys";
 import {
   answerKey,
+  canonicalJson,
   decisionKey,
+  indexKey,
+  rowKey,
   recordIdentity,
   recordShortcode,
   VETO_SEPARATOR,
@@ -116,6 +120,9 @@ export type Computed = {
   storedBindings: readonly Binding[];
   /** Evidence facts the load read, in read order. */
   facts: readonly FactRef[];
+  observations: ReadonlyMap<string, readonly FactRef[]>;
+  /** Direct identity lookups, including misses and redirects. */
+  references: ReadonlyMap<string, string>;
   /** Stored rows of records the scope patches, by table name then id. */
   patched: ReadonlyMap<string, ReadonlyMap<string, ColumnValues>>;
   missing: readonly MissingAnswer[];
@@ -156,7 +163,7 @@ type Tracked = {
     }
   >;
   subjects: Set<string>;
-  references: Set<string>;
+  references: Map<string, string[]>;
 };
 
 async function computeBatchInPhase(
@@ -279,11 +286,16 @@ async function computeBatchInPhase(
       {
         answers: new Map(),
         subjects: new Set<string>(),
-        references: new Set<string>(),
+        references: new Map<string, string[]>(),
       },
     ]),
   );
 
+  const identityKey = (ref: string) =>
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(ref)
+      ? rowKey("Entity", ref.toLowerCase())
+      : indexKey(entityShortcodes.name, ref.toUpperCase());
+  const fencesIdentity = Boolean(reconciler.identityKinds?.length);
   const shortcodeOwners = new Map<string, string>();
   const entityReferences = new Map<string, EntityReference>();
   const loadedReferences = new Set<string>();
@@ -341,7 +353,7 @@ async function computeBatchInPhase(
       } catch (error) {
         results.set(scope.key, { desired: null, error });
       }
-      for (const ref of tracked.references)
+      for (const ref of tracked.references.keys())
         if (!loadedReferences.has(ref)) wantedReferences.add(ref);
       for (const [text, request] of tracked.answers)
         if (!answers.has(text)) {
@@ -387,12 +399,23 @@ async function computeBatchInPhase(
           const codes = pending
             .filter((ref) => !ids.includes(ref))
             .map((ref) => ref.toUpperCase());
-          const rows = await q
-            .select()
-            .from(entityIdentity)
-            .where(
-              sql`${entityIdentity.id} = ANY(${columnArrayParam(ids)}) OR ${entityIdentity.shortcode} = ANY(${textArrayParam(codes)})`,
-            );
+          const predicate = sql`${entityIdentity.id} = ANY(${columnArrayParam(ids)}) OR ${entityIdentity.shortcode} = ANY(${textArrayParam(codes)})`;
+          const keys = fencesIdentity ? pending.map(identityKey) : [];
+          const held = keys.length ? revisions.held(keys) : null;
+          const result =
+            keys.length && !held
+              ? await q
+                  .select({ revs: revisionsOnce, row: entityIdentity })
+                  .from(revisionsSource(keys))
+                  .leftJoin(entityIdentity, predicate)
+              : (await q.select().from(entityIdentity).where(predicate)).map(
+                  (row) => ({ row, revs: null }),
+                );
+          revisions.observe(
+            held ??
+              parseRevisions(keys, result.find((entry) => entry.revs)?.revs),
+          );
+          const rows = result.flatMap(({ row }) => (row ? [row] : []));
           pending = [];
           for (const row of rows) {
             entityReferences.set(row.id, row);
@@ -425,6 +448,9 @@ async function computeBatchInPhase(
       const tracked = usedBy.get(scope.key)!;
       ledger.record(scope.key, loadedRevisions, [
         ...[...tracked.subjects].map(decisionKey),
+        ...(fencesIdentity
+          ? [...tracked.references.values()].flat().map(identityKey)
+          : []),
         ...[...tracked.answers.keys()].flatMap((text) => {
           const known = answers.get(text);
           return known ? [answerKey(known.inputHash)] : [];
@@ -454,6 +480,21 @@ async function computeBatchInPhase(
         owned: owned.get(scope.key) ?? [],
         storedBindings: storedBindings.get(scope.key) ?? [],
         facts: ledger.factsOf(scope.key),
+        observations: ledger.observationsOf(scope.key),
+        references: new Map(
+          [...tracked.references].map(([ref, chain]) => [
+            ref,
+            canonicalJson(
+              chain.map(
+                (key) =>
+                  entityReferences.get(key) ??
+                  entityReferences.get(key.toUpperCase()) ??
+                  entityReferences.get(key.toLowerCase()) ??
+                  null,
+              ),
+            ),
+          ]),
+        ),
         patched,
         missing,
         answers: used,
@@ -486,6 +527,8 @@ function failed(
     owned: [],
     storedBindings: [],
     facts: [],
+    observations: new Map(),
+    references: new Map(),
     patched: new Map(),
     missing: [],
     answers: [],
@@ -909,7 +952,8 @@ function createPure(
       if (!options?.asked) gap("decision", input, "you");
     },
     reference(entity, ref, options) {
-      state.tracked.references.add(ref);
+      const chain = [ref];
+      state.tracked.references.set(ref, chain);
       let row =
         state.entityReferences.get(ref) ??
         state.entityReferences.get(ref.toLowerCase()) ??
@@ -921,6 +965,7 @@ function createPure(
             "Entity identity redirects contain a cycle",
           );
         visited.add(row.id);
+        chain.push(row.mergedIntoId);
         row = state.entityReferences.get(row.mergedIntoId);
       }
       return row && row.kind === entity && !row.deletedAt
@@ -1038,7 +1083,7 @@ function createPure(
     },
     attach(target, naturalKey, id) {
       const declared = requireTarget(target);
-      state.tracked.references.add(id);
+      state.tracked.references.set(id, [id]);
       if (!state.entityReferences.has(id)) return;
       const reference = state.entityReferences.get(id)!;
       if (

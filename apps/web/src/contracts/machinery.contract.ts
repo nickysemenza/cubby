@@ -245,8 +245,8 @@ export const machineryContract = defineContract(
     reclassifyDrifts: mutation({
       exposure: "capability",
       description:
-        "Re-derive Needs you under the current Drift rules, once, in routine windows: every stored change proposal is classified again (Cubby advances asks-only and fill changes, approves money-conserving rewrites, and leaves the rest as Member holds), then every other record with a member gap runs again. Returns how many proposals were stored when it started.",
-      input: z.strictObject({}),
+        "In routine windows, advance stored Drift scopes with unchanged records, ownership and bindings, deferring their new Asks. Set rerunMemberGaps to also rerun other member-gap scopes, which can file paid Asks. Returns the stored proposal count at start.",
+      input: z.strictObject({ rerunMemberGaps: z.boolean().optional() }),
       output: z.object({ proposals: z.number().int().nonnegative() }),
       invalidates: DECISION_INVALIDATES,
     }),
