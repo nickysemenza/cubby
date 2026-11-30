@@ -608,7 +608,7 @@ export const RESPOND_TOOL_NAME = "respond";
  * The narrow subset of JSON Schema this module actually has to walk:
  * `$ref`/`$defs` resolution, the union keywords, array `items`, and object
  * `properties`/`required`. `z.toJSONSchema()`'s output carries many more
- * keywords (`description`, `enum`, `minLength`, …) that this never reads;
+ * keywords (`description`, `enum`, `format`, …) that this never reads;
  * `looseObject` keeps them on the parsed value — unchanged — rather than
  * stripping them, since the parsed value is also the exact object handed to
  * the provider as the tool's `parameters`.
@@ -743,7 +743,15 @@ function respondToolFor(schema: z.ZodType): RespondTool {
   // Parsed at the boundary where the dynamically-generated schema becomes a
   // domain value this module actually walks; `$schema` (the generated
   // dialect marker) is the one key callers never want on the wire.
-  const { $schema: _dialect, ...rest } = z.toJSONSchema(schema);
+  const { $schema: _dialect, ...rest } = z.toJSONSchema(schema, {
+    // Strict constrained sampling rejects string length bounds on some
+    // providers (Anthropic 400s the whole request), and pi-ai still sends
+    // such a schema strict. Zod enforces the bounds on the answer.
+    override: ({ jsonSchema: node }) => {
+      delete node.minLength;
+      delete node.maxLength;
+    },
+  });
   const jsonSchema = aiJsonSchemaNode.parse(rest);
   const optionalPaths = new Set<string>();
   collectOptionalPaths(
