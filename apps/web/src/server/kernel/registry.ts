@@ -40,6 +40,7 @@ export class KernelGraphError extends Error {
 }
 
 export type KernelRegistry = {
+  readonly fencedIdentityKinds: ReadonlySet<string>;
   readonly indexes: ReadonlyMap<string, readonly ReadIndex[]>;
   readonly modules: readonly DomainModule[];
   readonly evidence: ReadonlyMap<string, EvidenceKind>;
@@ -262,6 +263,11 @@ export function buildRegistry(
       indexes.set(ref.name, known);
     }
   return {
+    fencedIdentityKinds: new Set(
+      [...reconcilers.values()].flatMap(
+        (reconciler) => reconciler.identityKinds ?? [],
+      ),
+    ),
     indexes,
     modules,
     evidence: unique(

@@ -1,4 +1,5 @@
 import { dateTime } from "@cubby/schemas/codec";
+import type { DetailBreadcrumb } from "@cubby/schemas/entity-detail-summary";
 /**
  * Location tree and hierarchy operations.
  * Build location trees, type counts, and import updates.
@@ -519,3 +520,27 @@ export const wouldCreateParentCycle = async (
 
   return false;
 };
+
+/** A location and the locations above it, outermost first. */
+export async function locationBreadcrumb(
+  db: Database,
+  shortcode: string,
+): Promise<DetailBreadcrumb> {
+  // Deleted rows stay in the walk, matching `loadLocationAncestorsWithIds`.
+  const [row] = await getDb(db)
+    .select({ id: location.id, name: location.name })
+    .from(location)
+    .where(eq(location.shortcode, shortcode))
+    .limit(1);
+  if (row === undefined) return [];
+  const ancestors =
+    (await loadLocationAncestorsWithIds(db, [row.id])).get(row.id) ?? [];
+  return [
+    ...ancestors.map((rung) => ({
+      entity: "location",
+      id: rung.id,
+      name: rung.name,
+    })),
+    { entity: "location", id: shortcode, name: row.name },
+  ];
+}

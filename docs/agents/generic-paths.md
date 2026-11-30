@@ -26,9 +26,16 @@ and retain their behavior checks; passing the helper's own tests proves only tha
   labels, graph labels and filter options use it. `read.optionCount` names a
   declared rollup and `read.optionKind` supplies an optional picker kind.
   `read.optionSearch` replaces the title as the text an option is searched and
-  ordered by, `read.optionDetail` lists the parts of its detail line (joined
-  with " · ", each with an optional formatter), and `read.optionDates` loads
-  per-option date windows. Filter options name no entity.
+  ordered by, `read.optionDetail` lists the parts of its detail line by request source
+  (joined with " · ", each with an optional formatter), and `read.optionDates` loads
+  per-option date windows. Detail breadcrumbs can expand a reference or a row
+  value through the repository breadcrumb hook. Graph reads use `read.graphMetadata` for public
+  metadata keys. Activity amounts opt into the stored rail money field
+  through `read.activityRailAmount`. Allocation-scoped charts bind their
+  Expense filters through `read.monthlySpendScope`. Computed suggestion inputs
+  opt into the write fence through `read.fencedSuggestionInputs` and share
+  the declared column SQL. Image policies declare excluded attachment purposes
+  and domain-owned gallery projections. Filter options name no entity.
 - Reference names and composed display labels: use the typed `display.labelPath`
   contract in [entities](../entities.md), consumed by `readReferenceField` on
   web and `FieldResolutionPresentation.referenceName` on native. Declare
@@ -107,7 +114,7 @@ and retain their behavior checks; passing the helper's own tests proves only tha
 
 ## Server
 
-- Purchase and Transaction target eligibility: `server/generic/suggestions/repo/eligible-targets.ts`.
+- Purchase and Transaction target eligibility: `server/domains/connection/repo/eligible-targets.ts`.
 
 - Kernel commands: `executeEntity` / `executeEntityAs`
   (`apps/web/src/server/entity-kernel/execute.ts`).
@@ -145,7 +152,8 @@ and retain their behavior checks; passing the helper's own tests proves only tha
   `vendorLogoKeySql`, `entityMembership(list).has`. `cubby/no-entity-roster` fences new
   entity-keyed maps in generic server code; its baseline only shrinks.
 - Search source reads: declare `read.search` (document SQL and embedding
-  text) on the owning scaffold. Generic search consumers find the port through
+  text) on the owning scaffold. The port also supplies keyword expansion, batched
+  search-hit facts, product grouping roles and place intent. Generic search consumers find the port through
   `kernelScaffold(entity)`, loaded with `await import` because domain
   repositories import them. Stored-quality evaluators live in
   `generic/data-quality/repo/checks/<entity>.ts`; generation wires them into

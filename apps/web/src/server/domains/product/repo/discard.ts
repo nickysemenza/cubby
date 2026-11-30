@@ -50,6 +50,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { amountFromColumns } from "~/server/db/helpers/transform";
 import { inventoryEntry, product } from "~/server/db/schema";
+import { validateProductPolicy } from "~/server/domains/expense/repo/inheritance-validation";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { describeDiscard } from "~/server/domains/product/repo/discard-preview";
 import { loadProductInventoryEntries } from "~/server/domains/product/repo/lookup";
@@ -60,7 +61,6 @@ import {
 import { loadEffectiveProductPricesById } from "~/server/domains/product/repo/pricing";
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
-import { validateProductPolicy } from "~/server/generic/inheritance/repo/inheritance-validation";
 import { cascadeRemoval } from "~/server/generic/removal/repo/core";
 import { enterRemovalGate } from "~/server/generic/removal/repo/kernel-writes";
 

@@ -213,6 +213,11 @@ export const expenseScaffold = listScaffold("expense", expense, {
   scopes: { projectScope: () => projectScaffold },
   read: {
     search: expenseSearch,
+    activityRailAmount: true,
+    graphMetadata: (column) => ({
+      date: sql`${column(expense.date.name)}::text`,
+      amount: sql`(${column(expense.cost.name)}::float8 / 100)::text`,
+    }),
     media: true,
     // Write receipts select these through `valueSql` against the bare
     // "Expense" table, so list reads and receipts share one owner per key.
@@ -316,6 +321,8 @@ export const expenseScaffold = listScaffold("expense", expense, {
             });
           },
         ),
+        // These facts reuse the page's joined Purchases and Vendors. Applying
+        // the URL template here also shares the canonical order URL formatter.
         bind
           .ids(async (page) => ({
             rows: await joined.load(page),

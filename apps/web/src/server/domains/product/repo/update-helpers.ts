@@ -26,13 +26,11 @@ import {
   productUnitMappings,
 } from "~/server/db/schema";
 import { detachImagesFromEntity } from "~/server/domains/image/repo/image";
+import { lockProductIdentifierParents } from "~/server/domains/product/repo/identifier-locks";
 import { assertProductIdentifierIssuerSources } from "~/server/domains/product/repo/product-identifier-source";
 import { unitMappingColumns } from "~/server/domains/product/repo/unit-mappings";
 import { createAppError } from "~/server/errors/app-error";
-import {
-  ensureExternalSources,
-  lockExternalIdentifierParents,
-} from "~/server/generic/entity-links/repo/entity-external-ids";
+import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 import {
   resolveAllPresent,
   resolveLiveShortcodes,
@@ -182,7 +180,7 @@ export async function ensureSlotPrimaries(
   productId: ProductId,
   slots: Iterable<{ source: string; kind: string }>,
 ): Promise<void> {
-  await lockExternalIdentifierParents(tx, [
+  await lockProductIdentifierParents(tx, [
     { entityId: productId, entityKind: "product" },
   ]);
   const seen = new Set<string>();
@@ -319,7 +317,7 @@ export async function syncProductExternalIds(
   productId: ProductId,
   externalIds: ExternalIdInput[],
 ): Promise<void> {
-  await lockExternalIdentifierParents(tx, [
+  await lockProductIdentifierParents(tx, [
     { entityId: productId, entityKind: "product" },
   ]);
   const existingExternalIds = await tx.query.entityExternalId.findMany({

@@ -7,7 +7,7 @@ import { getDb, unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { entityAttachment, expense, image } from "~/server/db/schema";
 import { importImageFromUrl } from "~/server/domains/image/repo/image-storage";
-import { lockExternalIdentifierParents } from "~/server/generic/entity-links/repo/entity-external-ids";
+import { lockProductIdentifierParents } from "~/server/domains/product/repo/identifier-locks";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import { retainLiteralLineLinks } from "./agents/extract";
@@ -59,7 +59,7 @@ export async function attachOrderLineThumbnails(
       if (!imported) continue;
       const imageId = await resolveOrThrow(db, "image", imported.imageId);
       await withTransaction(db, async (tx) => {
-        await lockExternalIdentifierParents(tx, [
+        await lockProductIdentifierParents(tx, [
           { entityId: productId, entityKind: "product" },
         ]);
         // A concurrent edit may have added an image since the check above.

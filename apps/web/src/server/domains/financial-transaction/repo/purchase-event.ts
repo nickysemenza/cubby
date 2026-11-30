@@ -1989,6 +1989,8 @@ export function createPurchaseEvent({
     lane: purchaseEvent.lane,
     version: 2,
     after: [...purchaseEvent.after],
+    // Payment decisions resolve saved Purchase references inside the fence.
+    identityKinds: ["purchase"],
     reads: [...purchaseEvent.reads, ...paymentMatching.reads],
     writes: [...purchaseEvent.writes],
     asks: purchaseEvent.asks,

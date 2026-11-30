@@ -43,6 +43,7 @@ import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { expense, product, purchase } from "~/server/db/schema";
 import { replaceExpenseAttributionRole } from "~/server/domains/expense/repo/expense-attribution";
+import { validateProductPolicy } from "~/server/domains/expense/repo/inheritance-validation";
 import {
   requireLineRoleClassifier,
   type ExpenseLineRoleClassifier,
@@ -80,7 +81,6 @@ import {
   logAuditEntries,
   logAuditEntry,
 } from "~/server/generic/audit-log/repo/audit-log";
-import { validateProductPolicy } from "~/server/generic/inheritance/repo/inheritance-validation";
 import { deleteByPolicy } from "~/server/generic/removal/repo/dispositions";
 import {
   resolveAllOrThrow,

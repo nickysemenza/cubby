@@ -7,10 +7,8 @@ import type { DrizzleTransaction } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { entityExternalId } from "~/server/db/schema";
-import {
-  ensureExternalSources,
-  lockExternalIdentifierParents,
-} from "~/server/generic/entity-links/repo/entity-external-ids";
+import { lockProductIdentifierParents } from "~/server/domains/product/repo/identifier-locks";
+import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 
 export class PurchaseProductExternalIdCollisionError extends Error {
   readonly source: string;
@@ -52,7 +50,7 @@ export async function learnPurchaseProductExternalId(
     url?: string | null;
   },
 ): Promise<"learned" | "already_present"> {
-  await lockExternalIdentifierParents(tx, [
+  await lockProductIdentifierParents(tx, [
     { entityId: input.productId, entityKind: "product" },
   ]);
   const source = input.source.trim().toLowerCase();

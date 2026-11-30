@@ -1,3 +1,4 @@
+import type { DiagnosticKey } from "@cubby/schemas/entity-definitions/problems/problem-query";
 /**
  * Derived Problem execution adapters.
  *
@@ -8,8 +9,6 @@
  * an explicit sample or count intent. SQL-heavy adapters may share their
  * canonical relation internally, but count callers never invoke sample.
  */
-
-import type { DiagnosticKey } from "@cubby/schemas/entity-definitions/problems/problem-query";
 import { problemQueryDeclarations } from "@cubby/schemas/entity-definitions/problems/problem-registry";
 import { ProblemItem } from "@cubby/schemas/problems-raw-read";
 import type { ProjectAttentionReport } from "@cubby/schemas/project";
@@ -17,6 +16,7 @@ import type { ProjectAttentionReport } from "@cubby/schemas/project";
 import { isUnknownBrandName } from "~/lib/brand-name-utils";
 import type { Database } from "~/server/db";
 import type { UpcLookupService } from "~/server/domains/product/service/upc-lookup";
+import { projectAttention } from "~/server/domains/project/repo/lookup";
 import type { loadProjectDateWindows } from "~/server/domains/project/repo/subtree";
 
 // Selecting a diagnostic must not initialize every other detector or provider.
@@ -70,6 +70,14 @@ export type DiagnosticRunOptions = {
     | Awaited<ReturnType<typeof loadProjectDateWindows>>
     | ReturnType<typeof loadProjectDateWindows>;
 };
+
+/** Reuse a prepared diagnostic relation wherever the list declares the same context. */
+export const diagnosticListSeeds = (
+  options: DiagnosticRunOptions | undefined,
+) =>
+  options?.attentionItems
+    ? [[projectAttention, options.attentionItems] as const]
+    : [];
 
 type DiagnosticAdapter = {
   sample: (

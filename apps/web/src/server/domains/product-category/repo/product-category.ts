@@ -389,7 +389,13 @@ export const productCategoryScaffold = listScaffold(
     derived: {
       needsClassification: sql`(${categoryMapping()}->>'state' = ${unmappedState})`,
     },
-    read: { ...categoryRead },
+    read: {
+      ...categoryRead,
+      monthlySpendScope: (shortcode) => ({
+        productCategoryId: parseShortcodeFor("productCategory", shortcode),
+        includeSubProductCategories: true,
+      }),
+    },
   },
 );
 
@@ -490,7 +496,7 @@ const assertAffectedProductsRemainAdmissible = async (
     }
   }
   const { validateLiveInheritedPolicies } =
-    await import("~/server/generic/inheritance/repo/inheritance-validation");
+    await import("~/server/domains/expense/repo/inheritance-validation");
   await validateLiveInheritedPolicies(tx, {
     kind: "productCategory",
     ids: [categoryId],
