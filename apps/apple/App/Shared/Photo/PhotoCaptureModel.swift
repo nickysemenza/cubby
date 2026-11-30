@@ -345,3 +345,7 @@ final class PhotoCaptureModel {
         lifecycleGeneration == generation && !Task.isCancelled
     }
 }
+
+extension PhotoCaptureModel: Identifiable {
+    var id: String { "\(entity.rawValue)/\(entityID)" }
+}

@@ -79,7 +79,7 @@ struct RunConsoleView: View {
                     }
                 }
                 if !descriptor.presentation.summarySlots.isEmpty {
-                    Section { DetailSummaryGrid(descriptor: descriptor, row: row) }
+                    Section { DetailGlanceGrid(descriptor: descriptor, row: row) }
                 }
                 if snapshot.purpose == .photoInventory {
                     RunPhotoProgressSection(runID: runID, session: session)

@@ -318,19 +318,30 @@ public struct ReportPresentation: Hashable, Sendable {
     public let status: String?
     /// More of the same report; pass it back as the next request's cursor.
     public let nextCursor: String?
+    /// The server's one-figure reading of the report for a glance cell, with its context line.
+    public let glance: Glance?
+
+    /// A glance cell's figure and the line under it, both worded by the server.
+    public struct Glance: Hashable, Sendable {
+        public let figure: String
+        public let context: String?
+    }
 
     public init(_ report: EntityReportOut) {
         blocks = report.blocks.map(Self.block)
         live = report.live ?? false
         status = report.status
         nextCursor = report.nextCursor
+        // A report without a figure reads as its whole digest line.
+        glance = (report.figure ?? report.digest).map { Glance(figure: $0, context: report.context) }
     }
 
-    private init(blocks: [Block], live: Bool, status: String?, nextCursor: String?) {
+    private init(blocks: [Block], live: Bool, status: String?, nextCursor: String?, glance: Glance?) {
         self.blocks = blocks
         self.live = live
         self.status = status
         self.nextCursor = nextCursor
+        self.glance = glance
     }
 
     /// The report with `page` (the next cursor's read) stacked under it: records blocks with the
@@ -347,7 +358,8 @@ public struct ReportPresentation: Hashable, Sendable {
             }
         }
         return ReportPresentation(
-            blocks: merged, live: page.live, status: page.status, nextCursor: page.nextCursor)
+            blocks: merged, live: page.live, status: page.status, nextCursor: page.nextCursor,
+            glance: glance)
     }
 
     private static func block(_ block: ReportBlock) -> Block {

@@ -7,6 +7,8 @@ import SwiftUI
 struct RecordHeaderFacts: View {
     let descriptor: EntityDescriptor
     let row: EntityRow
+    /// A host with its own Needs you row (the generic record detail) leaves the needs to it.
+    var showsNeeds = true
 
     private var presentation: EntityPresentation { descriptor.presentation }
 
@@ -80,7 +82,7 @@ struct RecordHeaderFacts: View {
     private var aiSummary: String? { presentation.detailAISummary.flatMap(text) }
 
     private var needs: [DetailDisplayRow] {
-        presentation.detailNeeds.flatMap(descriptor.field)?.detailItems(in: row.raw) ?? []
+        showsNeeds ? descriptor.declaredNeeds(in: row.raw) : []
     }
 
     private var kindExplanation: (LabeledOption, OptionExplanation)? {
