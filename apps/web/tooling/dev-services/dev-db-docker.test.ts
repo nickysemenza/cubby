@@ -45,11 +45,15 @@ test("Docker dev down stops the owned server and refuses a foreign one", async (
             ...(address ? { CUBBY_DEV_DB_ADDRESS: address } : {}),
           },
           encoding: "utf8",
-          timeout: 10_000,
+          // A loaded host needs more than 10 s to start one child; the test
+          // limit below covers every child at this bound.
+          timeout: 25_000,
         },
       );
     for (const command of ["ready", "migrate", "reset"]) {
       const rejected = run(false, "192.168.1.50:5432", command);
+      // A killed child also has a non-zero status; only a real exit counts.
+      assert.equal(rejected.error, undefined);
       assert.notEqual(rejected.status, 0);
       assert.match(rejected.stderr, /Refusing inherited CUBBY_DEV_DB_ADDRESS/u);
       const rejectedCalls: string[][] = (await readFile(log, "utf8"))
@@ -76,6 +80,7 @@ test("Docker dev down stops the owned server and refuses a foreign one", async (
     );
     await writeFile(log, "");
     const foreign = run(true);
+    assert.equal(foreign.error, undefined);
     assert.notEqual(foreign.status, 0);
     assert.match(foreign.stderr, /Refusing to operate/);
     const foreignCalls: string[][] = (await readFile(log, "utf8"))
@@ -88,4 +93,5 @@ test("Docker dev down stops the owned server and refuses a foreign one", async (
   } finally {
     await rm(directory, { recursive: true, force: true, maxRetries: 5 });
   }
-});
+  // Five children run in sequence, each bounded at 25 s.
+}, 150_000);

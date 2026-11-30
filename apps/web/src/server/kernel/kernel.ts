@@ -452,10 +452,16 @@ let production: Promise<Kernel> | null = null;
 
 /** The production kernel over every module in `modules.ts`. */
 export function productionKernel(): Promise<Kernel> {
-  production ??= import("./modules").then(({ KERNEL_MODULES }) => {
-    const kernel = createKernel(KERNEL_MODULES);
-    registerOwnedColumns(ownedColumns(kernel.registry));
-    return kernel;
-  });
+  // A failed load is retried by the next caller instead of cached.
+  production ??= import("./modules")
+    .then(({ KERNEL_MODULES }) => {
+      const kernel = createKernel(KERNEL_MODULES);
+      registerOwnedColumns(ownedColumns(kernel.registry));
+      return kernel;
+    })
+    .catch((error: unknown) => {
+      production = null;
+      throw error;
+    });
   return production;
 }

@@ -322,6 +322,11 @@ export default defineConfig({
             // worker receives more than one file; server instances remain
             // test-owned and are still constructed as needed.
             isolate: false,
+            // The first test or hook in a worker pays the complete server
+            // import and catalog build, which outlast the fast tiers' budget on
+            // a loaded host.
+            testTimeout: 30_000,
+            hookTimeout: 30_000,
             maxWorkers: nodeMaxWorkers,
             sequence: { groupOrder: 1 },
           },
