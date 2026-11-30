@@ -37,6 +37,7 @@ import { EmptyState } from "~/ui/feedback/empty-state";
 import { Row } from "~/ui/layout/row";
 import { Overlay } from "~/ui/overlays/overlay";
 import { Input } from "~/ui/primitives/input";
+import { ActionGlyph } from "~/ui/text/action-chip";
 import { Description } from "~/ui/text/description";
 import { NoneValue } from "~/ui/text/none-value";
 
@@ -191,9 +192,10 @@ export function LinkProductsDialog({
         searchQuery.data?.note ?? "Record which products this purchase bought."
       }
       summary={
-        <Description size="xs" className="mr-auto">
-          {selected.size} selected
-        </Description>
+        <Row align="center" gap="xs" className="mr-auto">
+          {selected.size > 0 && <ActionGlyph outcome="link" />}
+          <Description size="xs">{selected.size} selected</Description>
+        </Row>
       }
       onCancel={() => resetAndClose(false)}
       primary={{

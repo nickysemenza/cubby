@@ -45,6 +45,7 @@ import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
 import { Overlay } from "~/ui/overlays/overlay";
 import { Input } from "~/ui/primitives/input";
+import { ActionGlyph } from "~/ui/text/action-chip";
 import { Description } from "~/ui/text/description";
 import { NoneValue } from "~/ui/text/none-value";
 import { StatusText } from "~/ui/text/status-text";
@@ -73,7 +74,8 @@ function AttachSummary({
 }) {
   return (
     <Stack gap="tight" className="mr-auto text-left">
-      <span className="font-mono text-xs tabular-nums">
+      <span className="flex items-center gap-1 font-mono text-xs tabular-nums">
+        {count > 0 && <ActionGlyph outcome="link" />}
         {count === 0 ? "0 selected" : (note ?? `${count} selected`)}
       </span>
       {confirmation ? (

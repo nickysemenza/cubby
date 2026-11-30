@@ -22,18 +22,29 @@ import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Alert } from "~/ui/reui/alert";
 import { Badge } from "~/ui/reui/badge";
+import { ActionChip } from "~/ui/text/action-chip";
 import { Description } from "~/ui/text/description";
 
 /** Display text comes from `mergeable.rowLabel`/`rowStat`, not a hardcoded
  * `name` field — a row shape like `PurchaseOut` (no `name`) works here too. */
 type MergeRow = MergeDisplayRow;
 
+/** Keeping the survivor's value changes nothing, so it carries no action. */
 const MERGE_ACTION = {
-  keep: { label: "Keep left", variant: "secondary" },
-  fill: { label: "Fill from right", variant: "positive" },
-  combine: { label: "Merge both", variant: "positive" },
-  dedupe: { label: "Merge unique", variant: "positive" },
+  keep: { label: "Keep left", outcome: null },
+  fill: { label: "Fill from right", outcome: "change" },
+  combine: { label: "Merge both", outcome: "link" },
+  dedupe: { label: "Merge unique", outcome: "link" },
 } as const;
+
+function MergeActionChip({ action }: { action: keyof typeof MERGE_ACTION }) {
+  const { label, outcome } = MERGE_ACTION[action];
+  return outcome ? (
+    <ActionChip outcome={outcome}>{label}</ActionChip>
+  ) : (
+    <Badge variant="secondary">{label}</Badge>
+  );
+}
 
 const isCopyFactory = (
   value: ReactNode | ((keeperLabel: ReactNode) => ReactNode),
@@ -155,9 +166,7 @@ function ProductMergeDecisions({
               <div key={decision.field} className="space-y-1.5 p-2 text-xs">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-semibold">{decision.field}</span>
-                  <Badge variant={MERGE_ACTION[decision.action].variant}>
-                    {MERGE_ACTION[decision.action].label}
-                  </Badge>
+                  <MergeActionChip action={decision.action} />
                 </div>
                 <div className="grid grid-cols-[4.5rem_minmax(0,1fr)] gap-x-2 gap-y-1 break-words">
                   <span className="text-muted-foreground">Keep</span>
@@ -216,9 +225,7 @@ function ProductMergeDecisions({
                   headProps: { scope: "col", className: "w-30 p-2" },
                   cellClassName: "p-2",
                   cell: (decision) => (
-                    <Badge variant={MERGE_ACTION[decision.action].variant}>
-                      {MERGE_ACTION[decision.action].label}
-                    </Badge>
+                    <MergeActionChip action={decision.action} />
                   ),
                 },
                 {

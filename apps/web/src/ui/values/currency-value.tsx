@@ -2,6 +2,7 @@ import { cn } from "cn";
 import { type ReactNode, useId, useState } from "react";
 
 import { formatCurrency, formatExactCurrency } from "~/lib/number-format";
+import { useCellSurface } from "~/ui/data-table/cell-surface";
 import {
   Tooltip,
   TooltipContent,
@@ -69,8 +70,15 @@ export function CurrencyValue({
   /** Sign tone (credit positive, zero muted); off for totals and prose. */
   tone?: boolean;
 }) {
-  // `money` lets table cells set amounts in mono (styles.css).
-  const className = cn("money", tone && moneyToneClass(value), callerClassName);
+  const surface = useCellSurface();
+  // `money` lets a page header set its amounts in mono. A table cell does the
+  // same here so columns of money align by digit.
+  const className = cn(
+    "money",
+    tone && moneyToneClass(value),
+    callerClassName,
+    surface === "table" && "font-mono text-xs",
+  );
   const displayed = formatCurrency(value, decimals);
   const exact = formatExactCurrency(value);
   if (displayed === exact)

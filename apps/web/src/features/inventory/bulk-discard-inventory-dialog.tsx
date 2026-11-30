@@ -182,6 +182,7 @@ export const BulkDiscardInventoryDialog: FC<
       onOpenChange={close}
       items={items}
       action="Discard"
+      outcome="remove"
       actionLabel="Discard"
       pendingLabel="Discarding..."
       itemNoun="Entry"

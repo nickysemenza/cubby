@@ -898,18 +898,10 @@ export function RunPhotoBatch({ record }: { record: RunOut }) {
             </Section>
           ) : null}
           <Panel tone="default">
-            <Disclosure summary="Timeline and system log">
-              <div className="grid gap-4 pt-2">
-                <h3 className="text-sm font-medium">Durable transcript</h3>
+            <Disclosure summary="Durable transcript">
+              <div className="pt-2">
                 <EntityReportSlot
                   slot="run.import-timeline"
-                  id={run.publicId}
-                  status={run.status}
-                  nested
-                />
-                <h3 className="text-sm font-medium">System log</h3>
-                <EntityReportSlot
-                  slot="run.import-debug-log"
                   id={run.publicId}
                   status={run.status}
                   nested

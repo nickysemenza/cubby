@@ -1,5 +1,5 @@
 import { render, waitFor } from "@testing-library/react";
-import { type ReactNode, useRef } from "react";
+import { type ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 
@@ -18,7 +18,7 @@ import { HeaderLabel } from "../../entity/table/table-header-layout";
 import { CELL_RAIL_BUTTON_CLASS, CellFrame } from "./cell-frame";
 import { rowLineClasses } from "./density";
 import { RowActiveProvider } from "./row-activity";
-import { useCellSpill } from "./use-cell-spill";
+import { TABLE_SPILL_CELLS, useCellSpill } from "./use-cell-spill";
 
 // At the fixed row height, overflow must keep values and nested controls reachable.
 
@@ -36,10 +36,9 @@ function Fixture({
   header?: string;
   active?: boolean;
 }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useCellSpill(ref);
+  useCellSpill();
   return (
-    <div ref={ref} style={{ width: 900 }}>
+    <div data-spill-root={TABLE_SPILL_CELLS} style={{ width: 900 }}>
       <Table className="table-fixed border-separate border-spacing-0 text-sm">
         <TableHeader>
           <TableRow>

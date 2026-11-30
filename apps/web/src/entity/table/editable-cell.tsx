@@ -49,11 +49,12 @@ import type {
 } from "../../ui/data-table/cell-clipboard";
 import { CellEditTrigger } from "../../ui/data-table/cell-edit-trigger";
 import { CellEditorOverlay } from "../../ui/data-table/cell-editor-overlay";
-import {
-  CELL_EDIT_GROUP_CLASS,
-  CELL_EDIT_PENCIL_CLASS,
-} from "../../ui/data-table/cell-frame";
 import { CellSelectionContext } from "../../ui/data-table/cell-selection-context";
+import {
+  cellEditGroup,
+  cellEditPencil,
+  useCellSurface,
+} from "../../ui/data-table/cell-surface";
 import { useRowActive } from "../../ui/data-table/row-activity";
 import { DatePickerInput } from "../../ui/dates/date-picker-input";
 import {
@@ -351,9 +352,10 @@ function EditableDisplay<TSaved>({
   children: React.ReactNode;
 }) {
   const rowActive = useRowActive();
+  const surface = useCellSurface();
   if (mode !== "wrap") {
     return (
-      <span className={CELL_EDIT_GROUP_CLASS}>
+      <span className={cellEditGroup({ surface })}>
         <span
           className={
             mode === "pencil-wrap"
@@ -369,7 +371,7 @@ function EditableDisplay<TSaved>({
           clipboard={clipboard}
           hidePencilIcon
           aria-label="Edit value"
-          className={CELL_EDIT_PENCIL_CLASS}
+          className={cellEditPencil({ surface })}
         >
           {/* Idle rows keep the trigger (editor anchor, clipboard) but not its glyph. */}
           {rowActive && (

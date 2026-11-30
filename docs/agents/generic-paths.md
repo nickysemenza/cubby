@@ -349,7 +349,8 @@ and retain their behavior checks; passing the helper's own tests proves only tha
   direct `setColumnOrder` / `setColumnPinning` / `column.pin` calls. Cell
   content that needs a second line uses `StackedValue` (value over muted
   context) or `ChipCluster` (two chip lines, then "+N"); clipped codes and
-  paths use `MiddleTruncate`; `useCellSpill` already shows any clipped value.
+  paths use `MiddleTruncate`; `useCellSpill` already shows any clipped value
+  in a container that opts in with `data-spill-root`.
 - Formatting: `lib/number-format` formatters (`formatCurrency`, `formatCount`,
   `formatPercent`, `roundTo`, compact variants) and the WASM amount formatter.
   Currency, bare numbers, amounts, kcal, and estimates (compact cell

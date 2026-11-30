@@ -31,6 +31,7 @@ function renderDialog(
       onOpenChange={() => {}}
       items={rows}
       action="Set Trade"
+      outcome="change"
       actionLabel="Update"
       itemNoun="Task"
       description="Set a new trade."
@@ -101,6 +102,7 @@ describe("BulkActionDialog effect projection", () => {
         onOpenChange={() => {}}
         items={rows}
         action="Set Trade"
+        outcome="change"
         actionLabel="Update"
         itemNoun="Task"
         description="Set a new trade."

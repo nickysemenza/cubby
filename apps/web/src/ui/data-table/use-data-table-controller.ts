@@ -20,7 +20,6 @@ import { useTableVirtualizer } from "./hooks/use-table-virtualizer";
 import { useInfinitePrefetch } from "./infinite-prefetch";
 import type { CubbyTable as ITable, CubbyRow as Row } from "./table-features";
 import { useCellSelection } from "./use-cell-selection";
-import { useCellSpill } from "./use-cell-spill";
 import { useDesktopGroupedRows } from "./use-desktop-grouped-rows";
 import type { GroupConfig } from "./use-grouped-list";
 import {
@@ -374,7 +373,6 @@ export function useDataTableController<TItem extends RowData>({
     .map((c) => c.id)
     .join(",");
   const desktopLayout = !isMobile && hydrated;
-  useCellSpill(tableContainerRef, desktopLayout);
   useScrollEdges(tableContainerRef, desktopLayout);
   const columnSizeVars = useMemo(
     () =>

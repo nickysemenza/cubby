@@ -13,9 +13,10 @@ import { NoneValue } from "~/ui/text/none-value";
 import { useDenseCell } from "~/ui/values/stacked-value";
 
 import {
-  CELL_EDIT_GROUP_CLASS,
-  CELL_EDIT_PENCIL_CLASS,
-} from "../../ui/data-table/cell-frame";
+  cellEditGroup,
+  cellEditPencil,
+  useCellSurface,
+} from "../../ui/data-table/cell-surface";
 import {
   entityCellClipboard,
   type InventoryEntryBase,
@@ -88,6 +89,7 @@ function InventoryEntriesCellBody<
   const displayImages = useEntityDisplayImageMap();
   // A dense cell stacks the amount under the name instead of "1 each @".
   const dense = useDenseCell();
+  const surface = useCellSurface();
 
   const renderRelatedEntity = (
     related: InventoryRelatedEntity["data"],
@@ -167,7 +169,7 @@ function InventoryEntriesCellBody<
     <Button
       size="icon"
       variant="ghost"
-      className={CELL_EDIT_PENCIL_CLASS}
+      className={cellEditPencil({ surface })}
       aria-label="Quick edit"
       onClick={(e) => {
         e.stopPropagation();
@@ -270,7 +272,7 @@ function InventoryEntriesCellBody<
 
     if (!quickEditButton) return list;
     return (
-      <span className={CELL_EDIT_GROUP_CLASS}>
+      <span className={cellEditGroup({ surface })}>
         {list}
         {quickEditButton}
       </span>

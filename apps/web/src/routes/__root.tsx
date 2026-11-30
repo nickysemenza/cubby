@@ -35,6 +35,7 @@ import {
 import { PerfProfiler } from "~/lib/perf/perf-profiler";
 import { seedClientSession } from "~/lib/session-seed";
 import { useNavAuthed } from "~/lib/use-nav-authed";
+import { useCellSpill } from "~/ui/data-table/use-cell-spill";
 import { ErrorDetailsDialogHost } from "~/ui/feedback/error-details-dialog";
 import { RouteErrorComponent } from "~/ui/feedback/route-error";
 import { RouteNotFound } from "~/ui/feedback/route-not-found";
@@ -182,6 +183,7 @@ export const Route = createRootRouteWithContext<MyRouterContext>()({
 });
 
 function RootComponent() {
+  useCellSpill();
   const nativeWorkspaceParam = Route.useSearch({
     select: (search) => search.nativeWorkspace,
   });
