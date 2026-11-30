@@ -4,7 +4,14 @@
  * the version sweep turns it into a Drift proposal.
  */
 import type { Computed } from "./compute";
-import type { Desired, ColumnRef, ColumnValues, FactRef, Json } from "./define";
+import type {
+  Binding,
+  Desired,
+  ColumnRef,
+  ColumnValues,
+  FactRef,
+  Json,
+} from "./define";
 import { canonicalJson } from "./keys";
 import { KernelContractError } from "./reads";
 
@@ -72,6 +79,23 @@ function mergedPatches(input: Desired["patches"]) {
     });
   }
   return patches;
+}
+
+function keepsBinding(
+  binding: Binding,
+  desired: Desired,
+  releaseBaseline: boolean,
+) {
+  return (
+    binding.basis === "baseline" &&
+    (!releaseBaseline ||
+      desired.keptBaselineBindings?.some(
+        ({ fact, eventKey }) =>
+          fact.kind === binding.fact.kind &&
+          fact.id === binding.fact.id &&
+          eventKey === binding.eventKey,
+      ))
+  );
 }
 
 export function difference(
@@ -262,7 +286,7 @@ export function difference(
   }
   for (const [id, binding] of stored) {
     if (wanted.has(id)) continue;
-    if (binding.basis === "baseline" && !options.releaseBaseline) continue;
+    if (keepsBinding(binding, desired, options.releaseBaseline)) continue;
     result.bindingsRemove.push({
       fact: binding.fact,
       eventKey: binding.eventKey,

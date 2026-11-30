@@ -3,7 +3,7 @@ import { emailPurchaseLink } from "@cubby/schemas/email-fields";
 import { financialBookingInput } from "@cubby/schemas/financial-booking";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, like } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import {
   completeDescribeImageJobs,
@@ -32,6 +32,8 @@ import { drizzleSchema as schema } from "~/server/db/drizzle-schema";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { evidenceBinding, recordKey } from "~/server/db/kernel-schema";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { emailScaffold } from "~/server/domains/email/repo/email";
 import {
   commitFinancialBooking,
@@ -61,6 +63,9 @@ import { recordSourceTransactionRecords } from "~/server/domains/transaction-imp
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { buildCrudServices } from "~/server/http/request-context";
+import { computeBatch } from "~/server/kernel/compute";
+import { difference } from "~/server/kernel/diff";
+import { productionKernel } from "~/server/kernel/kernel";
 import {
   captureBackgroundQueue,
   drainStoredDerived,
@@ -685,6 +690,79 @@ describe("import order convergence", { timeout: 30_000 }, () => {
         { filename: `${token}-label.png`, purpose: "label" },
         { filename: `${token}-shirt.png`, purpose: "item" },
       ]);
+      const q = repositoryQueries(ctx.db);
+      const [proof] = await q
+        .select({
+          factId: evidenceBinding.factId,
+          eventKey: evidenceBinding.eventKey,
+        })
+        .from(evidenceBinding)
+        .innerJoin(
+          recordKey,
+          and(
+            eq(recordKey.scopeKind, "purchaseEvent"),
+            eq(recordKey.scopeKey, evidenceBinding.eventKey),
+            eq(recordKey.entity, "purchase"),
+            isNull(recordKey.rejectedAt),
+            isNull(recordKey.mergedAt),
+          ),
+        )
+        .where(
+          and(
+            eq(evidenceBinding.factKind, "orderObservation"),
+            eq(evidenceBinding.basis, "proven"),
+            like(evidenceBinding.scopeKey, "payment:%"),
+          ),
+        )
+        .limit(1);
+      if (!proof) throw new Error("The settled order has no payment proof");
+      const scope = { kind: "purchaseEvent", key: proof.eventKey };
+      const fact = { kind: "orderObservation", id: proof.factId };
+      await q.insert(evidenceBinding).values({
+        factKind: fact.kind,
+        factId: fact.id,
+        basis: "baseline",
+        eventKey: scope.key,
+        scopeKind: scope.kind,
+        scopeKey: scope.key,
+      });
+      const { registry } = await productionKernel();
+      const [preview] = await computeBatch(
+        q,
+        registry,
+        registry.reconcilers.get(scope.kind)!,
+        [scope],
+        { db: ctx.db, locked: false, hideBaseline: true },
+      );
+      if (!preview?.desired) throw new Error("The order Drift preview failed");
+      expect(preview.desired.keptBaselineBindings).toContainEqual({
+        fact,
+        eventKey: scope.key,
+      });
+      expect(
+        difference(preview, { releaseBaseline: true }).bindingsRemove,
+      ).not.toContainEqual({ fact, eventKey: scope.key, basis: "baseline" });
+      await q
+        .update(evidenceBinding)
+        .set({ eventKey: "order:synthetic:different-owner" })
+        .where(
+          and(
+            eq(evidenceBinding.factKind, fact.kind),
+            eq(evidenceBinding.factId, fact.id),
+            eq(evidenceBinding.basis, "proven"),
+          ),
+        );
+      const [changed] = await computeBatch(
+        q,
+        registry,
+        registry.reconcilers.get(scope.kind)!,
+        [scope],
+        { db: ctx.db, locked: false, hideBaseline: true },
+      );
+      expect(changed?.desired?.keptBaselineBindings).not.toContainEqual({
+        fact,
+        eventKey: scope.key,
+      });
     },
   );
 });

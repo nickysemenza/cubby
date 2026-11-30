@@ -125,11 +125,13 @@ export function reconcileOrderPurchase(
     heads.some((head) => head.id === row.observation.id),
   );
   const bindings = input.orderBindings;
+  const acceptedOrders = new Map(
+    effectiveBindings(bindings)
+      .filter(({ fact }) => fact.kind === "orderObservation")
+      .map((binding) => [binding.fact.id, binding]),
+  );
   const sourceScope = (id: string) => {
-    const accepted = effectiveBindings(bindings).find(
-      (binding) =>
-        binding.fact.kind === "orderObservation" && binding.fact.id === id,
-    );
+    const accepted = acceptedOrders.get(id);
     return accepted?.basis === "baseline" &&
       accepted.scope.kind === "purchaseEvent"
       ? accepted.scope.key
@@ -271,6 +273,26 @@ export function reconcileOrderPurchase(
   const existingPurchase = input.purchases.find(
     (row) => row.id === purchaseIdentity.id && !row.deletedAt,
   );
+  if (
+    existingPurchase &&
+    c.existing(purchaseRecords).includes(purchaseKey) &&
+    c.reference("purchase", existingPurchase.id) === existingPurchase.id
+  ) {
+    // The payment scope already proved this order for our live Purchase.
+    // Its proof can change independently, so keep our accepted authority.
+    for (const { observation } of ownOrders) {
+      const proof = bindings.find(
+        (binding) =>
+          binding.fact.kind === "orderObservation" &&
+          binding.fact.id === observation.id &&
+          binding.basis === "proven" &&
+          binding.scope.kind === "purchaseEvent" &&
+          binding.scope.key.startsWith("payment:") &&
+          binding.eventKey === input.key,
+      );
+      if (proof) c.keepBaselineBinding(proof.fact, proof.eventKey);
+    }
+  }
   const scopeChoices = new Map(c.assignments(`purchaseEvent:${input.key}`));
   for (const key of new Set([
     input.key,
