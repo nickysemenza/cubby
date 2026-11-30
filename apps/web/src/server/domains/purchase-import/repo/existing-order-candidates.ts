@@ -42,30 +42,58 @@ export const EXISTING_ORDER_CANDIDATES_MAX = 5;
 /** Days before and after an Email that a statement booking may sit. */
 const LUMP_DAYS_BEFORE = 10;
 const LUMP_DAYS_AFTER = 3;
+/**
+ * Days either side of the order's date that another source of the same
+ * order may have dated it (order vs. receipt or shipment day).
+ */
+const RECEIPT_DAYS = 3;
 
 /**
  * A live Purchase that may be the order this Email describes, shown to the
  * coordinator so it targets the Purchase instead of creating a second one.
  * Candidacy proves nothing: `thread` means another Email in the same mailbox
  * thread already produced or links it; `statement_lump` means a card or bank
- * booking holds it as one unitemized line. The coordinator confirms the same
- * order from the Email's own content (identifier, lines, total, date).
+ * booking holds it as one unitemized line; `receipt_identity` means a
+ * Purchase at this Vendor near the order's date, without a differing order
+ * id, holds the printed total (stated, else its signed Expense sum), on any
+ * member's account. The coordinator confirms the same order from the Email's
+ * own content (identifier, lines, total, date).
  */
 export type ExistingOrderCandidate = {
   id: ShortcodeFor<"purchase">;
-  basis: "thread" | "statement_lump";
+  basis: "thread" | "statement_lump" | "receipt_identity";
   orderId: string | null;
   date: string | null;
   /** The Purchase's printed total, or the lump line's amount. */
   amount: number | null;
+  /** `receipt_identity`: its live Expense amounts equal the order's lines. */
+  sameLines?: boolean;
+  /** `receipt_identity`: it sits on another member's Vendor Account. */
+  otherMember?: boolean;
 };
+
+/**
+ * An id-less order's receipt identity: canonical Vendor, household-local
+ * date, printed total and currency (USD only), with the sorted line amounts
+ * as the stronger key.
+ */
+export type ReceiptIdentity = {
+  date: string;
+  totalMinor: bigint;
+  lineAmountsMinor: readonly bigint[];
+  orderId: string | null;
+};
+
+const sortedAmounts = (values: readonly bigint[]) =>
+  [...values].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join(",");
 
 const line = alias(expense, "candidate_line");
 
 /**
  * Existing-order candidates for one retained Email at its sender-proven
  * Vendor: Purchases linked from other Emails in its thread, and statement
- * lump Purchases near its date. Both are read-only hints for the coordinator.
+ * lump Purchases near its date, and with `receipt`, Purchases holding the
+ * order's receipt identity. All are read-only hints for the coordinator.
  * `limit` bounds only a display; the prepare guard reads every candidate, and
  * `lumpAmount` keeps only lumps of that exact total before any limit.
  */
@@ -79,7 +107,11 @@ export async function readExistingOrderCandidates(
     threadId: string | null;
     receivedAt: Date | null;
   },
-  options: { limit?: number; lumpAmount?: number | null } = {},
+  options: {
+    limit?: number;
+    lumpAmount?: number | null;
+    receipt?: ReceiptIdentity | null;
+  } = {},
 ): Promise<ExistingOrderCandidate[]> {
   const limit = options.limit ?? Number.MAX_SAFE_INTEGER;
   const database = getDb(db);
@@ -230,6 +262,53 @@ export async function readExistingOrderCandidates(
           .orderBy(purchase.date, purchase.shortcode)
           .limit(limit)
       : [];
+  const { receipt } = options;
+  const spent = sql<string>`(${database
+    .select({ total: sql`coalesce(sum(${line.cost}), 0)` })
+    .from(line)
+    .where(liveLines)})`;
+  const receipts = receipt
+    ? await database
+        .select({
+          shortcode: purchase.shortcode,
+          orderId: purchase.orderId,
+          date: purchase.date,
+          statedTotal: purchase.statedTotal,
+          spent,
+          lines: sql<string[] | null>`(${database
+            .select({ costs: sql`array_agg(${line.cost}::text)` })
+            .from(line)
+            .where(liveLines)})`,
+          accountPartyId: vendorAccount.ledgerPartyId,
+        })
+        .from(purchase)
+        .leftJoin(
+          vendorAccount,
+          and(
+            eq(vendorAccount.id, purchase.vendorAccountId),
+            notDeleted(vendorAccount),
+          ),
+        )
+        .where(
+          and(
+            eq(purchase.vendorId, input.vendorId),
+            notDeleted(purchase),
+            between(
+              purchase.date,
+              shiftPlainDate(receipt.date, -RECEIPT_DAYS),
+              shiftPlainDate(receipt.date, RECEIPT_DAYS),
+            ),
+            receipt.orderId === null ? undefined : isNull(purchase.orderId),
+            sql`coalesce(${purchase.statedTotal}, ${spent}) = ${receipt.totalMinor}`,
+          ),
+        )
+        .orderBy(purchase.date, purchase.shortcode)
+        .limit(limit)
+    : [];
+  const listed = new Set([
+    ...thread.map((row) => row.shortcode),
+    ...lumps.map((row) => row.shortcode),
+  ]);
   return [
     ...thread.map((row) => ({
       id: parseShortcodeFor("purchase", row.shortcode),
@@ -245,5 +324,22 @@ export async function readExistingOrderCandidates(
       date: row.date,
       amount: row.amount === null ? null : Number(row.amount),
     })),
+    ...receipts
+      .filter((row) => !listed.has(row.shortcode))
+      .map((row) => ({
+        id: parseShortcodeFor("purchase", row.shortcode),
+        basis: "receipt_identity" as const,
+        orderId: row.orderId,
+        date: row.date,
+        amount: minorToMoney(row.statedTotal ?? BigInt(row.spent)),
+        sameLines:
+          receipt !== null &&
+          receipt !== undefined &&
+          sortedAmounts((row.lines ?? []).map((cost) => BigInt(cost))) ===
+            sortedAmounts(receipt.lineAmountsMinor),
+        otherMember:
+          row.accountPartyId !== null &&
+          row.accountPartyId !== input.ledgerPartyId,
+      })),
   ];
 }

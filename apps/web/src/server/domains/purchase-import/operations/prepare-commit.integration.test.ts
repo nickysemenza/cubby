@@ -925,6 +925,111 @@ describe("caller-driven purchase import", () => {
       orderMailId: newsletter.id,
     });
   });
+  // Failure: two Emails in different threads carrying one order without an
+  // order id, both prepared before either commits, book it twice.
+  it("refuses a second commit of an id-less receipt another Email already booked", async () => {
+    const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor, {
+      vendor: { name: "Synthetic bakery" },
+    });
+    const receipt = (key: string) => ({
+      vendorId: vendor.shortcode,
+      stableOrderId: key,
+      itemOperationId: `item:${key}`,
+      evidenceChecksum: "",
+      extractionRevision: "synthetic@1",
+      extraction: {
+        status: "ready" as const,
+        candidate: {
+          orderId: null,
+          orderedAt: "2026-09-20",
+          merchant: "Synthetic bakery",
+          currency: "USD",
+          printedGrandTotal: 14.25,
+          lines: [
+            {
+              title: "Synthetic loaf",
+              amount: 9,
+              lineKind: "principal" as const,
+            },
+            {
+              title: "Synthetic roll",
+              amount: 5.25,
+              lineKind: "principal" as const,
+            },
+          ],
+          payments: [],
+          allShipmentsDelivered: false,
+        },
+      },
+      lineIds: [`${key}:line-1`, `${key}:line-2`],
+      primaryDocumentImageId: null,
+      screenshotImageId: null,
+    });
+    const prepare = async (key: string, digit: string) => {
+      const mail = await retainedMail(
+        party.id,
+        `${key}-receipt`,
+        "Synthetic loaf $9.00, Synthetic roll $5.25, total $14.25",
+        digit,
+      );
+      const prepared = await preparePurchaseImport(
+        ctx.db,
+        {
+          _runExecution: { operationId: `prepare:${key}` },
+          orders: [
+            {
+              ...receipt(key),
+              evidenceChecksum: mail.rawChecksum,
+              source: {
+                kind: "mail_message",
+                externalKey: `gmail:${mailboxId}:${mail.messageId}`,
+                checksum: mail.rawChecksum,
+              },
+            },
+          ],
+        },
+        ctx.actor,
+      );
+      return () =>
+        commitPurchaseImport(
+          ctx.db,
+          {
+            _runExecution: {
+              run: prepared.runId,
+              operationId: `commit:${key}`,
+            },
+            prepareOperationId: `prepare:${key}`,
+            defaultTrade: "other",
+            resolutions: [1, 2].map((line) => ({
+              stableOrderId: key,
+              stableLineId: `${key}:line-${line}`,
+              resolution: { kind: "expense_only" as const },
+            })),
+          },
+          ctx.actor,
+        );
+    };
+    const first = await prepare("bakery-first", "1");
+    const second = await prepare("bakery-second", "2");
+    await first();
+    await expect(second()).rejects.toMatchObject({
+      reason: "ORDER_IDENTITY_CANDIDATE",
+      message: expect.stringContaining("line amounts"),
+    });
+    const booked = await getDb(ctx.db)
+      .select({ cost: expenseCostDollarsSql() })
+      .from(expense)
+      .innerJoin(purchase, eq(purchase.id, expense.purchaseId))
+      .where(
+        and(
+          eq(purchase.vendorId, parseEntityId("vendor", vendor.id)),
+          isNull(expense.deletedAt),
+        ),
+      );
+    expect(booked.reduce((total, row) => total + Number(row.cost), 0)).toBe(
+      14.25,
+    );
+  });
 });
 
 // Ported write-boundary regressions through the member's prepare/commit:

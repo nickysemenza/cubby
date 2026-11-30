@@ -23,17 +23,19 @@ import {
   importOperationStatusInput,
   importOperationStatusOut,
   type CommitPurchaseImportInput,
+  type ExtractedOrderCandidate,
   type ExtractedPurchaseLine,
   type PreparePurchaseImportInput,
   type PurchaseImportRunExecution,
 } from "@cubby/schemas/purchase-import";
-import { minorToMoney } from "@cubby/shared";
+import { minorToMoney, moneyToMinor } from "@cubby/shared";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { createLogger } from "@cubby/worker-tracing";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { scrubErrorMessage } from "~/lib/error-diagnostics";
+import { householdLocalDate } from "~/lib/household-date";
 import type { DecisionPort } from "~/server/ai/decision-model";
 import { mailAttributionChoices } from "~/server/ai/policy/prompts/mail";
 import type { Database } from "~/server/db";
@@ -128,7 +130,10 @@ import { enterWriteTransaction } from "~/server/kernel/gate";
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 
 import { linkExactOrderEmails } from "../repo/email-purchase-decision";
-import { readExistingOrderCandidates } from "../repo/existing-order-candidates";
+import {
+  type ExistingOrderCandidate,
+  readExistingOrderCandidates,
+} from "../repo/existing-order-candidates";
 import {
   assertCreatedVendorIdentity,
   importVendorCandidates,
@@ -298,30 +303,38 @@ async function soleLinkedPurchase(
 /**
  * A mail order with no target must not silently become a second Purchase of
  * an order Cubby already holds. When no Purchase carries its order id, every
- * existing-order candidate the claim showed (a Purchase from the same thread
- * whose order id does not differ, or a statement lump of the printed total)
- * must be the target or named in `distinctFromPurchases`. Candidacy alone
- * never chooses the target.
+ * existing-order candidate (a Purchase from the same thread whose order id
+ * does not differ, a statement lump of the printed total, or a Purchase with
+ * the order's receipt identity on any member's account) must be the target
+ * or named in `distinctFromPurchases`. Candidacy alone never chooses the
+ * target. Prepare runs it and commit runs it again under the gate, where a
+ * candidate that appeared since preparation refuses.
  */
 async function assertExistingOrdersReviewed(
   db: Database,
   input: {
     mail: RetainedMailSource | null;
     vendorId: VendorId;
-    orderId: string | null;
-    total: number | null;
+    candidate: ExtractedOrderCandidate;
     distinctFrom: readonly string[];
+    phase: "prepare" | "commit";
   },
 ) {
-  const { mail } = input;
+  const { mail, candidate: order } = input;
   if (!mail) return;
-  const orderId = canonicalOrderId(input.orderId);
+  const orderId = canonicalOrderId(order.orderId);
   if (
     orderId &&
     (await findVendorOrderOwner(db, { vendorId: input.vendorId, orderId }))
       .kind !== "none"
   )
     return;
+  const total = order.currency === "USD" ? order.printedGrandTotal : null;
+  const receiptDate = order.orderedAt
+    ? householdLocalDate(new Date(order.orderedAt))
+    : mail.receivedAt
+      ? householdLocalDate(mail.receivedAt)
+      : null;
   // Every candidate, not the claim's display: a hidden match must still block.
   const candidates = await readExistingOrderCandidates(
     db,
@@ -333,7 +346,20 @@ async function assertExistingOrdersReviewed(
       threadId: mail.threadId,
       receivedAt: mail.receivedAt,
     },
-    { lumpAmount: input.total },
+    {
+      lumpAmount: total,
+      receipt:
+        total !== null && receiptDate
+          ? {
+              date: receiptDate,
+              totalMinor: moneyToMinor(total),
+              orderId,
+              lineAmountsMinor: order.lines.flatMap((line) =>
+                line.amount === null ? [] : [moneyToMinor(line.amount)],
+              ),
+            }
+          : null,
+    },
   );
   const distinct = new Set(input.distinctFrom);
   const unreviewed = candidates.filter(
@@ -343,11 +369,26 @@ async function assertExistingOrdersReviewed(
         ? candidate.orderId === null ||
           orderId === null ||
           normalizeOrderKey(candidate.orderId) === normalizeOrderKey(orderId)
-        : input.total !== null),
+        : total !== null),
   );
+  const describe = (candidate: ExistingOrderCandidate) =>
+    `${candidate.id} (${
+      candidate.basis === "thread"
+        ? "same Email thread"
+        : candidate.basis === "statement_lump"
+          ? "statement booking"
+          : `same Vendor, date window and total${candidate.sameLines ? " and line amounts" : ""}${candidate.otherMember ? ", on the other member's account" : ""}`
+    })`;
   if (unreviewed.length)
-    throw new Error(
-      `${unreviewed.map((candidate) => `${candidate.id} (${candidate.basis === "thread" ? "same Email thread" : "statement booking"})`).join(", ")} may already hold this order. Compare identifiers, lines, totals and dates, then set targetPurchaseId to the same order or name each in distinctFromPurchases.`,
+    throw createAppError(
+      "ORDER_IDENTITY_CANDIDATE",
+      `${unreviewed.map(describe).join(", ")} may already hold this order${
+        input.phase === "commit"
+          ? ", created since this import was prepared"
+          : ""
+      }. Compare identifiers, lines, totals and dates, then ${
+        input.phase === "commit" ? "prepare again with " : "set "
+      }targetPurchaseId to the same order or name each in distinctFromPurchases. A Purchase with the same line amounts and an accepted source is this order: link the Email to it instead of importing.`,
     );
 }
 
@@ -703,6 +744,7 @@ const orderObservation = z.object({
   judgment: z.enum(mailAttributionChoices).nullable(),
   authenticated: authenticatedPurchaserEvidence.nullable(),
   createdVendor: z.boolean().default(false),
+  distinctFromPurchases: z.array(z.string()).default([]),
 });
 const ORDER_OBSERVATIONS = "orderObservations";
 const PRIVATE_PREPARATION_KEYS = new Set<string>([
@@ -974,12 +1016,9 @@ async function prepareInRun(
             await assertExistingOrdersReviewed(transactionDb, {
               mail: retainedMail.get(order) ?? null,
               vendorId,
-              orderId: candidate.orderId,
-              total:
-                candidate.currency === "USD"
-                  ? candidate.printedGrandTotal
-                  : null,
+              candidate,
               distinctFrom: order.distinctFromPurchases ?? [],
+              phase: "prepare",
             });
           const targetFingerprint = await computeTargetFingerprint(
             transactionDb,
@@ -1119,6 +1158,7 @@ async function prepareInRun(
                     ?.judgment?.label ?? null,
                 authenticated: order.purchaser ?? null,
                 createdVendor: createdVendors.has(order.stableOrderId),
+                distinctFromPurchases: order.distinctFromPurchases ?? [],
               };
             }),
           }),
@@ -1560,6 +1600,19 @@ export async function commitPurchaseImport(
               throw new Error(
                 "Prepared target or evidence changed before commit",
               );
+            // A Purchase that may hold this order and appeared since
+            // preparation (another Email's commit, a reopened wait's import).
+            if (!order.targetPurchaseId)
+              await assertExistingOrdersReviewed(database, {
+                mail,
+                vendorId,
+                candidate: extraction.candidate,
+                distinctFrom:
+                  observedOrders.find(
+                    (row) => row.stableOrderId === order.stableOrderId,
+                  )?.distinctFromPurchases ?? [],
+                phase: "commit",
+              });
             // Mail binds only the member its evidence proves bought the
             // order; a Run-supplied account must be that member's.
             const purchaser = observedOrders.find(
