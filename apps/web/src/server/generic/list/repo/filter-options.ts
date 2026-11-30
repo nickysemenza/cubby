@@ -60,7 +60,9 @@ type OptionRow = {
  */
 type DecorableRow = OptionRow & { internalId: LocationId };
 
-type OptionDetailParts = EntityListScaffold["optionDetail"];
+type OptionDetailParts = NonNullable<
+  EntityListScaffold["optionDetail"]
+>["entity"];
 
 /** The declared detail parts as one text array, in declaration order. */
 const detailSql = (parts: OptionDetailParts): SQL =>
@@ -128,7 +130,7 @@ const optionSpec = (
     label,
     // Only the entity's own roster shows its declared detail; derived kinds
     // (`locationIdentityProduct`, ...) keep their own shape.
-    ...(kind === entity ? { detail: scaffold?.optionDetail } : {}),
+    ...(kind === entity ? { detail: scaffold?.optionDetail?.kind } : {}),
   };
   if (kind === "ingredientWithProduct")
     return {
@@ -307,7 +309,7 @@ async function loadEntityRows(
   const label =
     scaffold?.optionSearch ??
     sql<string>`coalesce(${labelColumn}, ${table.shortcode})`;
-  const detail = scaffold?.optionDetail;
+  const detail = scaffold?.optionDetail?.entity;
   const count = input.include.includes("count")
     ? scaffold?.optionCount()
     : undefined;

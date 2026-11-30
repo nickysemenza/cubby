@@ -18,7 +18,6 @@ import { isNull, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { normalizeSearchText } from "~/lib/search-normalization";
-import { wasm } from "~/lib/wasm";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { normalizeSearchTextSql } from "~/server/db/computed/search-normalization";
 import {
@@ -236,11 +235,13 @@ async function searchDocumentSourceSql(
   // Lazy: domain repositories import this module, and the scaffold registry
   // imports every repository.
   const { kernelScaffold } = await import("~/server/entity-kernel/scaffolds");
-  const ports = selectedKinds.map((kind) => {
-    const port = kernelScaffold(kind)?.search;
-    if (!port) throw new Error(`${kind} has no search read port`);
-    return port;
-  });
+  const ports = new Map(
+    selectedKinds.map((kind) => {
+      const port = kernelScaffold(kind)?.search;
+      if (!port) throw new Error(`${kind} has no search read port`);
+      return [kind, port] as const;
+    }),
+  );
 
   // An empty typed arm owns the shared columns independently of the first
   // requested kind. Only requested source builders are constructed/planned.
@@ -249,7 +250,7 @@ async function searchDocumentSourceSql(
     NULL::text AS "typeHint", ARRAY[]::text[] AS aliases,
     ARRAY[]::text[] AS keywords WHERE false`;
   const union = sql.join(
-    [header, ...ports.map((port) => port.document(context))],
+    [header, ...Array.from(ports.values(), (port) => port.document(context))],
     sql` UNION ALL `,
   );
 
@@ -258,10 +259,12 @@ async function searchDocumentSourceSql(
     : sql``;
   const limit = page?.pageSize ? sql`LIMIT ${page.pageSize}` : sql``;
   const sourcePrefix = sql.join(
-    ports.flatMap((port) => (port.prefix ? [port.prefix(context)] : [])),
+    [...ports.values()].flatMap((port) =>
+      port.prefix ? [port.prefix(context)] : [],
+    ),
     sql` `,
   );
-  return { sourcePrefix, union, cursor, limit };
+  return { sourcePrefix, union, cursor, limit, ports };
 }
 
 /** One COUNT over the sources a repair pass pages, under the same cutoff. */
@@ -312,15 +315,8 @@ async function getSearchDocumentSources(
       ...row,
       aliases: textList(row.aliases ?? []),
       keywords:
-        row.entityKind === "product" || row.entityKind === "inventory"
-          ? [
-              ...new Set(
-                keywords.flatMap((keyword) =>
-                  wasm.product_code_search_terms(keyword),
-                ),
-              ),
-            ]
-          : keywords,
+        query.ports.get(row.entityKind)?.normalizeKeywords?.(keywords) ??
+        keywords,
     };
   });
 }

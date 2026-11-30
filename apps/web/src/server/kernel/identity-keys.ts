@@ -13,6 +13,7 @@ import { textArrayParam } from "~/server/db/helpers/array-param";
 
 import { defineReadIndex, type Key } from "./define";
 import { indexKey, rowKey } from "./keys";
+import type { KernelRegistry } from "./registry";
 
 /** Matches `Entity_shortcode_unique`. */
 export const entityShortcodes = defineReadIndex(entityIdentity, {
@@ -22,19 +23,13 @@ export const entityShortcodes = defineReadIndex(entityIdentity, {
     sql`${entityIdentity.shortcode} = ANY(${textArrayParam(values)})`,
 });
 
-/**
- * The kinds whose saved references a reconciler resolves through fenced reads:
- * a Purchase chosen for an Order. Another kind's reference resolves to no
- * Purchase whatever its identity row holds, so its changes raise nothing.
- */
-const FENCED_KINDS: ReadonlySet<string> = new Set(["purchase"]);
-
 /** The keys an identity row's insert, redirect or tombstone raises. */
 export const identityKeys = (
+  registry: KernelRegistry,
   rows: readonly { id: string; kind: string; shortcode: string | null }[],
 ): Key[] =>
   rows.flatMap((row) =>
-    FENCED_KINDS.has(row.kind)
+    registry.fencedIdentityKinds.has(row.kind)
       ? [
           rowKey("Entity", row.id),
           ...(row.shortcode

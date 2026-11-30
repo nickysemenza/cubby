@@ -79,6 +79,7 @@ import {
   vendor,
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { validateProductPolicy } from "~/server/domains/expense/repo/inheritance-validation";
 import { reapUnreferencedImages } from "~/server/domains/image/repo/image";
 import { displayableImageSql } from "~/server/domains/image/repo/image-displayability";
 import { repointVendorIdentifierSources } from "~/server/domains/product/repo/product-identifier-source";
@@ -126,7 +127,6 @@ import { createAppError } from "~/server/errors/app-error";
 import { ENTITY_STORED_WRITES } from "~/server/generated/entity-write-bindings.gen";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { loadVendorPurchaseEvidence } from "~/server/generic/field-explanation/repo/field-explanation-evidence";
-import { validateProductPolicy } from "~/server/generic/inheritance/repo/inheritance-validation";
 import { listPrepare } from "~/server/generic/list/repo/field-compiler";
 import { declaredRollup } from "~/server/generic/list/repo/field-compiler";
 import { listScaffold } from "~/server/generic/list/repo/list";

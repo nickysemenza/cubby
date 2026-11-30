@@ -2783,6 +2783,7 @@ export const { definition, readSchemas } = defineEntityModel({
     },
     images: {
       storage: "gallery",
+      preserveGalleryProjection: true,
       displaySources: [
         {
           relationPath: ["products"],

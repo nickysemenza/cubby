@@ -25,13 +25,15 @@ import {
   getProductConversionCoverageFreshness,
   type ProductConversionCoverageFreshness,
 } from "~/server/domains/product/repo/conversion-coverage";
-import { projectAttention } from "~/server/domains/project/repo/lookup";
 import { kernelScaffold } from "~/server/entity-kernel/scaffolds";
 import { selectedListProjection } from "~/server/generic/list/repo/list-projection";
 import { selectListReadRows } from "~/server/generic/list/repo/list-read-schema";
 import { compileProblemFilters } from "~/server/generic/problems/repo/problem-filter-semantics";
 import { validateCompleteProblemRegistry } from "~/server/generic/problems/repo/problem-registry-validation";
-import { diagnosticAdapters } from "~/server/generic/problems/service/problem-diagnostics.service";
+import {
+  diagnosticAdapters,
+  diagnosticListSeeds,
+} from "~/server/generic/problems/service/problem-diagnostics.service";
 import {
   PROBLEM_SAMPLE_SIZE as SAMPLE_SIZE,
   type ListRow,
@@ -105,11 +107,11 @@ const readEntityProblem = async (
         ? ["id"]
         : fields && selectedListProjection(scaffold.readSchema, fields),
   } as const;
-  const seeds =
-    source.entity === "project" && diagnostic?.attentionItems
-      ? [[projectAttention, diagnostic.attentionItems] as const]
-      : [];
-  const context = await scaffold.context(db, request, seeds);
+  const context = await scaffold.context(
+    db,
+    request,
+    diagnosticListSeeds(diagnostic),
+  );
   const page = await scaffold.read(db, request, { context });
   return fields
     ? {

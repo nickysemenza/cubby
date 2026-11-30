@@ -26,11 +26,13 @@ export async function reportIdentityWrites(
   rows: readonly { id: string; kind: string; shortcode: string | null }[],
 ): Promise<void> {
   if (!rows.length) return;
-  const [{ identityKeys }, { raiseKeys }] = await Promise.all([
-    import("~/server/kernel/identity-keys"),
-    import("~/server/kernel/api"),
-  ]);
-  const keys = identityKeys(rows);
+  const [{ identityKeys }, { raiseKeys }, { productionKernel }] =
+    await Promise.all([
+      import("~/server/kernel/identity-keys"),
+      import("~/server/kernel/api"),
+      import("~/server/kernel/kernel"),
+    ]);
+  const keys = identityKeys((await productionKernel()).registry, rows);
   if (keys.length) await raiseKeys(tx, keys, "identity");
 }
 

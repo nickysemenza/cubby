@@ -34,6 +34,7 @@ import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { productCategory } from "~/server/db/schema";
 import { spendingCategory } from "~/server/db/schema";
 import { effectiveExpenseSpendingCategorySql } from "~/server/domains/expense/repo/expense-category-resolution";
+import { validateProductPolicy } from "~/server/domains/expense/repo/inheritance-validation";
 import { resolveStockTrackingField } from "~/server/domains/inventory/repo/stock-tracking";
 import { loadCategoryConnections } from "~/server/domains/product-category/repo/category-connections";
 import { assertReviewedSpendingClassification } from "~/server/domains/spending-category/repo/spending-classification-review-authorization";
@@ -48,7 +49,6 @@ import {
 } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
-import { validateProductPolicy } from "~/server/generic/inheritance/repo/inheritance-validation";
 import { listScaffold } from "~/server/generic/list/repo/list";
 import { type ListReadOptions } from "~/server/generic/list/repo/list-projection";
 import {
@@ -174,7 +174,13 @@ export const spendingCategoryScaffold = listScaffold(
   spendingCategory,
   {
     readSchema: spendingCategoryRepositoryReadSchema,
-    read: { ...categoryRead },
+    read: {
+      ...categoryRead,
+      monthlySpendScope: (shortcode) => ({
+        spendingCategoryId: parseShortcodeFor("spendingCategory", shortcode),
+        includeSubSpendingCategories: true,
+      }),
+    },
   },
 );
 const crud = createEntityCrud({

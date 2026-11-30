@@ -43,6 +43,7 @@ export const imageIngressRouteById: Readonly<ImageIngressRouteIndex> =
   // SAFETY: the loop above visits every catalog route, and
   // ImageIngressRouteId is exactly the union of those routes' routeIds.
   routesById as ImageIngressRouteIndex;
+export const imageDisplayPolicy = imagePolicyCatalog;
 export const imageDisplayBindings: Record<
   Entity,
   readonly ImageDisplayBinding[]
@@ -81,6 +82,8 @@ const imageStorage = z.union([
 ]);
 const imagePolicy = z.object({
   storage: imageStorage,
+  excludedDisplayPurpose: z.literal("label").nullable().optional(),
+  preserveGalleryProjection: z.boolean().optional(),
   displaySources: z
     .array(
       z.object({

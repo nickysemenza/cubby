@@ -137,6 +137,7 @@ import {
   task,
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { validateLiveInheritedPolicies } from "~/server/domains/expense/repo/inheritance-validation";
 import { loadImageAnalysisSummaries } from "~/server/domains/image/repo/image-analysis-summary";
 import { productHasDisplayableImageSql } from "~/server/domains/image/repo/image-displayability";
 import { hydrateImageReadProjection } from "~/server/domains/image/repo/image-read-projection";
@@ -144,7 +145,10 @@ import { getRecipeUsagesForIngredient } from "~/server/domains/ingredient/repo/r
 import { productOwnerFilterSql } from "~/server/domains/inventory/repo/ownership";
 import { loadStoredInventoryValuations } from "~/server/domains/inventory/repo/valuation";
 import { parseLocationType } from "~/server/domains/location/repo/parse-type";
-import { loadLocationAncestorsWithIds } from "~/server/domains/location/repo/tree";
+import {
+  loadLocationAncestorsWithIds,
+  locationBreadcrumb,
+} from "~/server/domains/location/repo/tree";
 import { categoryFeatureSql } from "~/server/domains/product-category/repo/category-feature";
 import {
   resolveProductCategory,
@@ -159,6 +163,7 @@ import {
   productHasGtin,
   productMatchesGtinTerm,
 } from "~/server/domains/product/repo/gtin";
+import { lockProductIdentifierParents } from "~/server/domains/product/repo/identifier-locks";
 import { projectProductUnitPriceBatch } from "~/server/domains/product/repo/list-enrichment";
 import { buildNutritionDisplay } from "~/server/domains/product/repo/nutrition-display";
 import { productSellerMembershipsSql } from "~/server/domains/product/repo/product-counterparties";
@@ -179,16 +184,12 @@ import {
   logAuditEntry,
 } from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import {
-  ensureExternalSources,
-  lockExternalIdentifierParents,
-} from "~/server/generic/entity-links/repo/entity-external-ids";
+import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 import {
   loadProductComponentEvidence,
   loadProductExpenseEvidence,
 } from "~/server/generic/field-explanation/repo/field-explanation-evidence";
-import { validateLiveInheritedPolicies } from "~/server/generic/inheritance/repo/inheritance-validation";
 import { hierarchyDescendantsSql } from "~/server/generic/list/repo/hierarchy";
 import { listScaffold } from "~/server/generic/list/repo/list";
 import {
@@ -428,7 +429,19 @@ export const productScaffold = listScaffold<
   },
   read: {
     search: productSearchRead,
-    optionDetail: [{ value: productBrandNameSql(product.brandId) }],
+    fencedSuggestionInputs: ["classificationEvidence"],
+    breadcrumb: {
+      value: (db, value) => {
+        const placement = z
+          .object({ locationId: z.string() })
+          .nullish()
+          .parse(value);
+        return placement
+          ? locationBreadcrumb(db, placement.locationId)
+          : Promise.resolve([]);
+      },
+    },
+    optionDetail: { kind: [{ value: productBrandNameSql(product.brandId) }] },
     evidence: {
       componentCount: loadProductComponentEvidence,
       expenseCount: loadProductExpenseEvidence,
@@ -1628,7 +1641,7 @@ export async function createProductRecord<TOutput>(
         fields.values,
       );
       await fields.settle(tx, actor, newProduct.id);
-      await lockExternalIdentifierParents(tx, [
+      await lockProductIdentifierParents(tx, [
         { entityId: newProduct.id, entityKind: "product" },
       ]);
 
@@ -1925,7 +1938,7 @@ export async function updateProduct<TOutput>(
         productData.brandId === undefined
           ? undefined
           : await resolveProductBrand(tx, productData.brandId);
-      await lockExternalIdentifierParents(tx, [
+      await lockProductIdentifierParents(tx, [
         { entityId: id, entityKind: "product" },
       ]);
       const beforeProduct = await tx.query.product.findFirst({
@@ -2282,7 +2295,7 @@ const applyProductExternalIdPatch = async (
   id: ProductId,
   patch: ExternalIdPatch,
 ): Promise<void> => {
-  await lockExternalIdentifierParents(tx, [
+  await lockProductIdentifierParents(tx, [
     { entityId: id, entityKind: "product" },
   ]);
   const items = normalizedExternalIdPatch(patch);
@@ -2698,7 +2711,7 @@ export const deleteProducts = (
       actor,
       overrides: DECLARED_EDGE_DELETE_HOOKS.product.overrides,
       beforeDelete: (tx, ids) =>
-        lockExternalIdentifierParents(
+        lockProductIdentifierParents(
           tx,
           ids.map((entityId) => ({ entityId, entityKind: "product" })),
         ),

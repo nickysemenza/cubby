@@ -18,6 +18,7 @@ import type {
   SearchableEntityText,
   SearchReadPort,
 } from "~/server/generic/search/repo/search-read-port";
+import { liveAliasSql } from "~/server/lib/live-row";
 
 async function loadEmbeddingText(
   db: Database | DrizzleTransaction,
@@ -67,6 +68,15 @@ async function loadEmbeddingText(
   }));
 }
 export const expenseSearch = {
+  productGrouping: {
+    role: "activity",
+    productId: (candidateId) => sql`(
+            SELECT e."productId"
+            FROM "Expense" e
+            JOIN "Product" p ON p.id = e."productId" AND ${liveAliasSql("p")}
+            WHERE e.id = ${candidateId} AND ${liveAliasSql("e")}
+    )`,
+  },
   document: ({ types, requested, bounded, entityIds, page }) => {
     const expenseNameIds = entityIds
       ? uuidArrayParam(entityIds)

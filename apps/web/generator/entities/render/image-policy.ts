@@ -236,6 +236,10 @@ export const renderImagePolicyArtifacts = (
       entity.key,
       {
         storage: entity.imagePolicy.storage,
+        excludedDisplayPurpose:
+          entity.imagePolicy.excludedDisplayPurpose ?? null,
+        preserveGalleryProjection:
+          entity.imagePolicy.preserveGalleryProjection ?? false,
         displaySources: displayBindings[entity.key] ?? [],
         ingress: routes.filter((route) => route.sourceEntity === entity.key),
         routing: routingPolicies[entity.key] ?? null,
@@ -253,7 +257,7 @@ export const renderImagePolicyArtifacts = (
     `export type ImageDisplayBinding = { readonly relationPath: readonly string[]; readonly targetEntity: Entity; readonly priority: number; readonly ordering: ${unionType(DISPLAY_ORDERINGS)}; readonly identityEvidence: false };\n\n` +
     `type ImageVisualEvidenceBinding = { readonly relationPath: readonly string[]; readonly targetEntity: Entity; readonly priority: number; readonly ordering: ${unionType(DISPLAY_ORDERINGS)} };\n\n` +
     "export type ImageRoutingPolicy = { readonly candidateFields: readonly string[]; readonly temporalFields: readonly string[]; readonly lifecycleFilters: readonly ({ readonly field: string; readonly equals: string | boolean } | { readonly field: string; readonly oneOf: readonly (string | boolean)[] })[]; readonly signals: { readonly ocrFields: readonly string[]; readonly classifierLabels: readonly string[] }; readonly visualEvidence: readonly ImageVisualEvidenceBinding[]; readonly abstention: { readonly minimumScore: number; readonly minimumMargin: number }; readonly category: PhotoCategoryKey };\n" +
-    "export type ImagePolicy = { readonly storage: ImageStorage; readonly displaySources: readonly ImageDisplayBinding[]; readonly ingress: readonly ImageIngressRoute[]; readonly routing: ImageRoutingPolicy | null };\n\n" +
+    'export type ImagePolicy = { readonly storage: ImageStorage; readonly excludedDisplayPurpose: "label" | null; readonly preserveGalleryProjection: boolean; readonly displaySources: readonly ImageDisplayBinding[]; readonly ingress: readonly ImageIngressRoute[]; readonly routing: ImageRoutingPolicy | null };\n\n' +
     `export const imagePolicyCatalog = ${JSON.stringify(policyCatalog)} as const satisfies Record<Entity, ImagePolicy>;\n\n` +
     "export type PhotoCategory = { readonly key: PhotoCategoryKey; readonly label: string; readonly emoji: string; readonly classifierLabels: readonly string[]; readonly entities: readonly Entity[] };\n" +
     `export const photoCategories = ${JSON.stringify(categoryCatalog)} as const satisfies Record<PhotoCategoryKey, PhotoCategory>;\n`;

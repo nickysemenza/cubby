@@ -6,6 +6,7 @@
  */
 import type { ActorContext } from "@cubby/schemas/context";
 import type { EdgeDefinition } from "@cubby/schemas/entity-definitions/edges";
+import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import type { MachineryCapability } from "@cubby/schemas/kernel/capability";
 import type {
   AskProducer,
@@ -551,6 +552,8 @@ export type Reconciler<In = unknown> = {
   readonly after: readonly string[];
   readonly reads: readonly SourceRef[];
   readonly writes: readonly ColumnRef[];
+  /** Identity kinds whose saved references this reconciler resolves under a fence. */
+  readonly identityKinds?: readonly ShortcodeEntity[];
   /** The asks `reconcile` may read; their prompt versions are part of its rules. */
   readonly asks: readonly AskKind[];
   /** The version and ask prompt versions a `ScopeState` was derived under. */
@@ -566,6 +569,7 @@ export function defineReconciler<In>(spec: {
   after?: string[];
   reads: SourceRef[];
   writes: ColumnRef[];
+  identityKinds?: readonly ShortcodeEntity[];
   asks?: readonly AskKind[];
   load(reads: Reads, keys: readonly string[]): Promise<Map<string, In>>;
   reconcile(input: In, c: Pure): Desired;

@@ -118,7 +118,11 @@ import {
   locationInventoryFields,
 } from "./helpers";
 import { loadStockItemsByLocation } from "./stock-items";
-import { loadLocationAncestors, wouldCreateParentCycle } from "./tree";
+import {
+  locationBreadcrumb,
+  loadLocationAncestors,
+  wouldCreateParentCycle,
+} from "./tree";
 import { loadStoredLocationValuations } from "./valuation";
 
 /**
@@ -766,6 +770,7 @@ export const locationScaffold = listScaffold("location", location, {
   },
   read: {
     search: locationSearchRead,
+    breadcrumb: { reference: locationBreadcrumb },
     columns: {
       // Not a column: the current fields-scope Answer text. A single-table select
       // renders an interpolated column bare, so the row is qualified by hand.

@@ -37,6 +37,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { product, task } from "~/server/db/schema";
+import { validateLiveEffectiveTrades } from "~/server/domains/expense/repo/inheritance-validation";
 import { syncEntityImages } from "~/server/domains/image/repo/entity-image-sync";
 import { resolveMemberAssignee } from "~/server/domains/ledger-party/repo/ledger-party-reference";
 import {
@@ -52,7 +53,6 @@ import {
 } from "~/server/generic/audit-log/repo/audit-log";
 import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";
 import { replaceDependencyEdges } from "~/server/generic/entity-links/repo/dependency-edges";
-import { validateLiveEffectiveTrades } from "~/server/generic/inheritance/repo/inheritance-validation";
 import { selectListReadFields } from "~/server/generic/list/repo/list-read-schema";
 /**
  * Task CRUD operations.

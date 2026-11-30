@@ -29,6 +29,7 @@ import {
   type ExpenseJointAllocationRawRow,
   type ExpenseJointAllocationRow,
 } from "~/server/domains/expense/repo/expense-project-allocation";
+import { validateProductPolicy } from "~/server/domains/expense/repo/inheritance-validation";
 import {
   assertValidParent,
   getCategoryFeature,
@@ -44,7 +45,6 @@ import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { constraintViolation } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { validateProductPolicy } from "~/server/generic/inheritance/repo/inheritance-validation";
 import {
   resolveAllOrThrow,
   resolveOrThrow,
