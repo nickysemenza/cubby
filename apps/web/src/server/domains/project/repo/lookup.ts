@@ -24,6 +24,7 @@ import { projectSearch } from "~/server/domains/project/repo/search-read-project
 import { storedDerivedSql } from "~/server/generic/derived/repo/read";
 import { listPrepare } from "~/server/generic/list/repo/field-compiler";
 import { listScaffold } from "~/server/generic/list/repo/list";
+import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import {
   projectContentDates,
@@ -114,6 +115,23 @@ export const projectScaffold = listScaffold("project", project, {
   },
   read: {
     search: projectSearch,
+    // Reuses `projectNameOptions`, so the picker's window cannot drift from
+    // the expense→project suggestion ranking that reads the same fold.
+    optionDates: async (db, { excludeExpenseId }) => {
+      const excluded = excludeExpenseId
+        ? await resolveLiveShortcode(db, excludeExpenseId, "expense")
+        : null;
+      const options = await projectNameOptions(db, excluded ?? undefined);
+      return new Map(
+        options.map((row) => [
+          String(row.id),
+          {
+            effectiveStart: row.effectiveStart,
+            effectiveEnd: row.effectiveEnd,
+          },
+        ]),
+      );
+    },
     media: true,
     columns: projectExternalUrlColumns,
     bindings: (bind) => {

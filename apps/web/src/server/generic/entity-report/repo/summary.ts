@@ -1,5 +1,6 @@
 import type { ConnectedRecordsOutput } from "@cubby/schemas/connected-records";
 import { emailOut } from "@cubby/schemas/entities/email";
+import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import type { ReportBlock } from "@cubby/schemas/entity-report";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { ProductId } from "@cubby/schemas/identifiers";
@@ -259,18 +260,19 @@ export async function productContextSummary(
   return blocks;
 }
 
-/** Derived relations use their canonical scoped list readers, without inventing graph paths. */
+/**
+ * Derived relations use their canonical scoped list readers, without inventing graph paths.
+ * The owning domain names the Email list filter key and the Mail coverage query key that
+ * scope to its record.
+ */
 export async function emailSummary(
   db: Database,
   code: string,
-  entity: "vendor" | "vendorAccount",
+  scope: { entity: ShortcodeEntity; filter: string; coverageParam: string },
 ): Promise<ReportBlock[]> {
-  await resolveOrThrow(db, entity, code);
+  await resolveOrThrow(db, scope.entity, code);
   const result = await emailScaffold.read(db, {
-    filters:
-      entity === "vendor"
-        ? { vendorId: [parseShortcodeFor("vendor", code)] }
-        : { vendorAccountId: [parseShortcodeFor("vendorAccount", code)] },
+    filters: { [scope.filter]: [parseShortcodeFor(scope.entity, code)] },
     sorts: [{ orderBy: "receivedAt", direction: "desc" }],
     pagination: { pageIndex: 0, pageSize: 3 },
     projection: selectedListProjection(emailRepositoryReadSchema, [
@@ -295,14 +297,13 @@ export async function emailSummary(
       totalCount: result.count,
       listLink: {
         entity: "email",
-        filters:
-          entity === "vendor" ? { vendorId: code } : { vendorAccountId: code },
+        filters: { [scope.filter]: code },
       },
       footer: `${result.count} total`,
       links: [
         {
           label: "Mail coverage",
-          href: `/emails/coverage?${entity === "vendor" ? "vendor" : "account"}=${encodeURIComponent(code)}`,
+          href: `/emails/coverage?${scope.coverageParam}=${encodeURIComponent(code)}`,
         },
       ],
       empty: "No related Emails.",

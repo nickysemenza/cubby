@@ -428,6 +428,7 @@ export const productScaffold = listScaffold<
   },
   read: {
     search: productSearchRead,
+    optionDetail: [{ value: productBrandNameSql(product.brandId) }],
     evidence: {
       componentCount: loadProductComponentEvidence,
       expenseCount: loadProductExpenseEvidence,

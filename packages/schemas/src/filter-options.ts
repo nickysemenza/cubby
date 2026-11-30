@@ -66,10 +66,9 @@ const entityFilterOptionsInput = filterOptionRequest.extend({
 
 /**
  * A tag roster, keyed by the entity whose free-text `tags` column is being
- * enumerated. Recipe tags are a plain distinct list; Product and Location tags carry usage
- * counts (via `include: ["count"]`-shaped output — always populated, not
- * gated behind `include`, since the picker label needs it to tell near-dup
- * tags apart).
+ * enumerated. Every roster carries usage counts (always populated, not gated
+ * behind `include`, since the picker label needs them to tell near-dup tags
+ * apart).
  */
 export const tagFilterEntity = z.enum(["recipe", "product", "location"]);
 const tagsFilterOptionsInput = filterOptionRequest.extend({
@@ -95,8 +94,7 @@ const filterOptionItem = z.object({
   id: z.string(),
   label: z.string(),
   detail: z.string().optional(),
-  /** Present when requested through `include` (or always, for a tags roster
-   * over an entity whose tags carry usage counts). */
+  /** Present when requested through `include`, and always for a tags roster. */
   count: z.number().int().optional(),
   logo: imageUrlSummary.nullable().optional(),
   /** Present when requested through `include` (`ledgerParty`'s kind). */

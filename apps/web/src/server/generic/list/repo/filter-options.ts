@@ -23,10 +23,8 @@ import {
 import type { PgColumn, PgTable } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
-import { formatCalendarDay } from "~/lib/date-format";
 import type { Database } from "~/server/db";
 import { stockOnly } from "~/server/db/computed/inventory-placement";
-import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
 import { nonEmptyTextValuesSql } from "~/server/db/computed/text-whitespace";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -36,16 +34,12 @@ import {
   inventoryEntry,
   location,
   product,
-  purchase,
-  vendor,
 } from "~/server/db/schema";
 import { loadLocationAncestors } from "~/server/domains/location/repo/tree";
-import { projectNameOptions } from "~/server/domains/project/repo/lookup";
-import { getAllTags as getAllRecipeTags } from "~/server/domains/recipe/repo/queries";
 import { resolveEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
 import type { kernelScaffold as kernelScaffoldType } from "~/server/entity-kernel/scaffolds";
 import { loadRelatedOptions } from "~/server/generic/entity-links/repo/related-view";
-import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import type { EntityListScaffold } from "~/server/generic/list/repo/list";
 import {
   SHORTCODE_TABLE,
   type ShortcodeTable,
@@ -66,12 +60,28 @@ type OptionRow = {
  */
 type DecorableRow = OptionRow & { internalId: LocationId };
 
-type FilterOptionSelection = {
-  id: PgColumn;
-  label: SQL;
-  detail?: PgColumn | SQL;
-  internalId?: PgColumn;
-};
+type OptionDetailParts = EntityListScaffold["optionDetail"];
+
+/** The declared detail parts as one text array, in declaration order. */
+const detailSql = (parts: OptionDetailParts): SQL =>
+  parts?.length
+    ? sql`ARRAY[${sql.join(
+        parts.map((part) => sql`(${part.value})::text`),
+        sql`, `,
+      )}]`
+    : sql`NULL::text[]`;
+
+const detailValues = z.array(z.string().nullable()).nullable();
+
+/** One row's detail parts, non-empty values joined with " · ". */
+const detailOf = (parts: OptionDetailParts, selected: unknown): string | null =>
+  (detailValues.parse(selected) ?? [])
+    .map((value, index) => {
+      const format = parts?.[index]?.format;
+      return value && format ? format(value) : value;
+    })
+    .filter(Boolean)
+    .join(" · ") || null;
 
 /**
  * How one dropdown roster is read. Every kind is the same query — scan a table,
@@ -85,7 +95,7 @@ type FilterOptionSpec = {
   id: PgColumn;
   /** Searched, and the primary ordering column. */
   label: SQL;
-  detail?: PgColumn | SQL;
+  detail?: OptionDetailParts;
   /** Set when a join can multiply rows, so the roster stays one row per option. */
   distinct?: boolean;
   joins?: readonly { table: PgTable; on: SQL | undefined }[];
@@ -110,10 +120,16 @@ const optionSpec = (
           ? "location"
           : kind;
   const table: ShortcodeTable = SHORTCODE_TABLE[entity];
-  const label = kernelScaffold(entity)?.title() ?? sql`${table.shortcode}`;
-  const base = { from: table, id: table.shortcode, label };
-  if (kind === "product")
-    return { ...base, detail: productBrandNameSql(product.brandId) };
+  const scaffold = kernelScaffold(entity);
+  const label = scaffold?.title() ?? sql`${table.shortcode}`;
+  const base = {
+    from: table,
+    id: table.shortcode,
+    label,
+    // Only the entity's own roster shows its declared detail; derived kinds
+    // (`locationIdentityProduct`, ...) keep their own shape.
+    ...(kind === entity ? { detail: scaffold?.optionDetail } : {}),
+  };
   if (kind === "ingredientWithProduct")
     return {
       ...base,
@@ -223,12 +239,12 @@ async function loadRows(
   const limit = selectedOnly ? undefined : input.limit + 1;
   const selected = selectedOnly ? input.selectedIds : [];
 
-  const selection: FilterOptionSelection = {
+  const selection = {
     id: spec.id,
     label: spec.label,
+    details: detailSql(spec.detail),
+    ...(spec.internalId ? { internalId: spec.internalId } : {}),
   };
-  if (spec.detail) selection.detail = spec.detail;
-  if (spec.internalId) selection.internalId = spec.internalId;
 
   let query = (
     spec.distinct
@@ -259,7 +275,10 @@ async function loadRows(
     .limit(limit ?? 50)
     .offset(offset);
 
-  const parsedRows = rows.map(parseOptionQueryRow);
+  const parsedRows = rows.map((row) => ({
+    ...parseOptionQueryRow(row),
+    detail: detailOf(spec.detail, row.details),
+  }));
   if (!spec.decorate) return parsedRows.map(toOptionRow);
   return spec.decorate(
     db,
@@ -285,11 +304,10 @@ async function loadEntityRows(
   const table: ShortcodeTable = SHORTCODE_TABLE[entity];
   const scaffold = kernelScaffold(entity);
   const labelColumn = scaffold?.title() ?? sql`${table.shortcode}`;
-  // Purchase identity is computed from receipt facts, rather than a name column.
   const label =
-    entity === "purchase"
-      ? sql<string>`concat_ws(' ', ${purchase.displayLabel}, ${purchase.orderId}, ${vendor.name}, ${purchase.date})`
-      : sql<string>`coalesce(${labelColumn}, ${table.shortcode})`;
+    scaffold?.optionSearch ??
+    sql<string>`coalesce(${labelColumn}, ${table.shortcode})`;
+  const detail = scaffold?.optionDetail;
   const count = input.include.includes("count")
     ? scaffold?.optionCount()
     : undefined;
@@ -303,29 +321,20 @@ async function loadEntityRows(
     throw new Error(`Filter option kind is not defined for ${entity}`);
   const emojiColumn = getTableColumns(table).emoji;
   const withDates = input.include.includes("dates");
-  if (withDates && entity !== "project")
+  if (withDates && !scaffold?.optionDates)
     throw new Error(`Filter option dates are not defined for ${entity}`);
   const selected = selectedOnly ? input.selectedIds : [];
-  let query = getDb(db)
+  const rows = await getDb(db)
     .select({
+      details: detailSql(detail),
       entityId: table.id,
       id: table.shortcode,
       label: sql`coalesce(${labelColumn}, ${table.shortcode})`,
-      vendorName: entity === "purchase" ? vendor.name : sql<null>`NULL::text`,
-      purchaseDate:
-        entity === "purchase" ? purchase.date : sql<null>`NULL::text`,
       count: count ?? sql<null>`NULL::int`,
       kind: kindColumn ?? sql<null>`NULL::text`,
       emoji: emojiColumn ?? sql<null>`NULL::text`,
     })
     .from(table)
-    .$dynamic();
-  if (entity === "purchase")
-    query = query.leftJoin(
-      vendor,
-      and(eq(vendor.id, purchase.vendorId), notDeleted(vendor)),
-    );
-  const rows = await query
     .where(
       and(
         notDeleted(table),
@@ -356,16 +365,7 @@ async function loadEntityRows(
     const option: EntityOptionRow = toOptionRow(
       parseOptionQueryRow({ id: row.id, label: row.label }),
     );
-    if (entity === "purchase") {
-      option.detail = [
-        row.vendorName,
-        row.purchaseDate
-          ? formatCalendarDay(row.purchaseDate, "dateShort")
-          : null,
-      ]
-        .filter(Boolean)
-        .join(" · ");
-    }
+    if (detail) option.detail = detailOf(detail, row.details);
     if (count) option.count = Number(row.count);
     if (withLogo)
       option.logo = images.get(entityRefKey(entity, row.entityId)) ?? null;
@@ -381,28 +381,19 @@ type EntityOptionRow = OptionRow &
     "count" | "logo" | "kind" | "emoji" | "dateWindow"
   >;
 
-/**
- * Merges `project`'s effective content-date window onto rows already read by
- * `loadEntityRows`. Reuses `projectNameOptions` (and, through it,
- * `projectContentDates`/`aggregateSubtreeDates`) rather than re-deriving the
- * fold here, so the picker's window can never drift from the expense→project
- * suggestion ranking that depends on the same computation.
- */
-async function withProjectDates(
+/** Merges the entity's declared option date window onto rows already read. */
+async function withOptionDates(
   db: Database,
   input: Extract<FilterOptionsInput, { source: "entity" }>,
   rows: EntityOptionRow[],
 ): Promise<EntityOptionRow[]> {
-  const excludeExpenseId = input.excludeExpenseId
-    ? await resolveLiveShortcode(db, input.excludeExpenseId, "expense")
-    : null;
-  const windows = await projectNameOptions(db, excludeExpenseId ?? undefined);
-  const byShortcode = new Map(
-    windows.map((row) => [
-      String(row.id),
-      { effectiveStart: row.effectiveStart, effectiveEnd: row.effectiveEnd },
-    ]),
-  );
+  const { kernelScaffold } = await import("~/server/entity-kernel/scaffolds");
+  const optionDates = kernelScaffold(input.entity)?.optionDates;
+  if (!optionDates)
+    throw new Error(`Filter option dates are not defined for ${input.entity}`);
+  const byShortcode = await optionDates(db, {
+    excludeExpenseId: input.excludeExpenseId,
+  });
   return rows.map((row) => ({
     ...row,
     dateWindow: byShortcode.get(row.id) ?? {
@@ -413,22 +404,18 @@ async function withProjectDates(
 }
 
 /**
- * Tag rosters share no shortcode with the `entity`
- * source: they're a distinct list folded from a free-text array column, not
- * a scanned reference table. Loaded whole (these are small, personal-household
- * vocabularies) and paginated/
- * filtered in memory, same cursor contract as every other source.
+ * Tag rosters share no shortcode with the `entity` source: they're a distinct
+ * list folded from a free-text array column, not a scanned reference table,
+ * each tag carrying its live-record usage count. Loaded whole (these are
+ * small, personal-household vocabularies) and paginated/filtered in memory,
+ * same cursor contract as every other source.
  */
-type TagOptionRow = OptionRow & { count?: number };
+type TagOptionRow = OptionRow & { count: number };
 
 async function loadTagRows(
   db: Database,
   input: Extract<FilterOptionsInput, { source: "tags" }>,
 ): Promise<TagOptionRow[]> {
-  if (input.entity === "recipe") {
-    const tags = await getAllRecipeTags(db);
-    return tags.map((tag) => ({ id: tag, label: tag }));
-  }
   const table = SHORTCODE_TABLE[input.entity];
   const tagsColumn = getTableColumns(table).tags;
   if (!tagsColumn) throw new Error(`${input.entity} has no stored tags column`);
@@ -463,14 +450,11 @@ async function getTagFilterOptions(
     if (selected) byId.set(id, selected);
   }
   return {
-    items: [...byId.values()].map((row) => {
-      const item: FilterOptionsOut["items"][number] = {
-        id: row.id,
-        label: row.label,
-      };
-      if (row.count !== undefined) item.count = row.count;
-      return item;
-    }),
+    items: [...byId.values()].map(({ id, label, count }) => ({
+      id,
+      label,
+      count,
+    })),
     nextCursor: hasNextPage ? String(offset + input.limit) : null,
   };
 }
@@ -488,7 +472,7 @@ export async function getFilterOptions(
       input.selectedIds.length > 0 ? loadEntityRows(db, input, true) : [],
     ]);
     const datedRows = withDates
-      ? await withProjectDates(db, input, [...pageRowsRaw, ...selectedRowsRaw])
+      ? await withOptionDates(db, input, [...pageRowsRaw, ...selectedRowsRaw])
       : null;
     const pageRows = datedRows
       ? datedRows.slice(0, pageRowsRaw.length)

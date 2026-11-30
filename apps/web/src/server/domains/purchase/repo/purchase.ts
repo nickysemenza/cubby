@@ -58,6 +58,7 @@ import { uniq } from "es-toolkit";
 import { z } from "zod";
 
 import { purchaseRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.purchase.gen";
+import { formatCalendarDay } from "~/lib/date-format";
 import { purchaseLabel } from "~/lib/purchase-label";
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -403,6 +404,15 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
       ELSE COALESCE((SELECT v."name" FROM "Vendor" v WHERE v."id" = "Purchase"."vendorId"), 'Unknown vendor')
     END) || COALESCE(' (' || NULLIF(${trimTextSql(purchase.displayLabel)}, '') || ')', '')`,
     search: purchaseSearch,
+    // Picker identity is computed from receipt facts, rather than the title.
+    optionSearch: sql`concat_ws(' ', ${purchase.displayLabel}, ${purchase.orderId}, ${purchaseVendorName}, ${purchase.date})`,
+    optionDetail: [
+      { value: purchaseVendorName },
+      {
+        value: purchase.date,
+        format: (date) => formatCalendarDay(date, "dateShort"),
+      },
+    ],
     evidence: {
       expenseCount: loadPurchaseExpenseEvidence,
       documentCount: loadPurchaseDocumentEvidence,

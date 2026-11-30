@@ -28,6 +28,10 @@ import type {
 } from "@cubby/schemas/entity-projection-types";
 import { generatedEntitySort } from "@cubby/schemas/entity-sort";
 import { entitySummary } from "@cubby/schemas/entity-summary";
+import type {
+  FilterOptionItem,
+  FilterOptionsInput,
+} from "@cubby/schemas/filter-options";
 import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
 import {
   buildTakeSkip,
@@ -444,6 +448,12 @@ type ListScaffoldOptions<E extends Entity, Row> = ([
     read?: ListReadDeclaration<Row>;
   };
 
+/** One value of a picker option's detail line, rendered by `format` when set. */
+type OptionDetailPart = {
+  value: PgColumn | SQL;
+  format?: (value: string) => string;
+};
+
 /**
  * The entity's read, stated once: list pages, selected projections and the
  * single-record read all select through it. Stored columns and every
@@ -455,6 +465,20 @@ type ListReadDeclaration<Row> = ListReadOptions<Row> & {
   title?: SQL;
   optionCount?: string;
   optionKind?: PgColumn;
+  /** Text a picker option is searched and ordered by, in place of the title. */
+  optionSearch?: SQL;
+  /** A picker option's secondary line: its non-empty parts joined with " · ". */
+  optionDetail?: readonly OptionDetailPart[];
+  /** Each option shortcode's date window, for the `dates` projection. */
+  optionDates?: (
+    db: Database,
+    request: Pick<
+      Extract<FilterOptionsInput, { source: "entity" }>,
+      "excludeExpenseId"
+    >,
+  ) => Promise<
+    ReadonlyMap<string, NonNullable<FilterOptionItem["dateWindow"]>>
+  >;
   evidence?: Readonly<Record<string, EvidenceLoader>>;
   search?: SearchReadPort;
   columns?: Readonly<
@@ -2437,6 +2461,9 @@ export function listScaffold<
       return key ? declaredRollup(entity, key, table) : undefined;
     },
     optionKind: readDeclaration.optionKind,
+    optionSearch: readDeclaration.optionSearch,
+    optionDetail: readDeclaration.optionDetail,
+    optionDates: readDeclaration.optionDates,
     search: readDeclaration.search,
     title(): SQL | undefined {
       if (readDeclaration.title) return sql`(${readDeclaration.title})::text`;

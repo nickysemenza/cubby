@@ -857,15 +857,19 @@ export const rawProblemDetectors = {
     "defect",
     referentialLivenessViolationSchema,
   ),
-  // Project/Task blocked-by edges are DAGs. New writes are locked and checked,
-  // so a reported cycle is out-of-band corruption that can make actionable
-  // work and tracker chains contradict one another or terminate defensively.
+  // Links declared acyclic (Project/Task blocked-by, Product components) are
+  // DAGs. New writes are locked and checked, so a reported cycle is
+  // out-of-band corruption that can make actionable work, tracker chains and
+  // kit rollups contradict one another or terminate defensively. The detector
+  // checks every acyclic link kind whose entity this row admits.
   dependencyCycles: detector(
     "fast",
     "defect",
     z.object({
-      entity: z.enum(["project", "task"]),
-      path: z.array(z.union([projectShortcode, taskShortcode])).min(2),
+      entity: z.enum(["product", "project", "task"]),
+      path: z
+        .array(z.union([productShortcode, projectShortcode, taskShortcode]))
+        .min(2),
       description: z.string().min(1),
     }),
   ),

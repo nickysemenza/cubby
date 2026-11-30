@@ -3,6 +3,10 @@ import { emailSummary } from "~/server/generic/entity-report/repo/summary";
 
 export const reportBindings = {
   "vendorAccount.email-summary": reportBuilder((db, code) =>
-    emailSummary(db, code, "vendorAccount"),
+    emailSummary(db, code, {
+      entity: "vendorAccount",
+      filter: "vendorAccountId",
+      coverageParam: "account",
+    }),
   ),
 };

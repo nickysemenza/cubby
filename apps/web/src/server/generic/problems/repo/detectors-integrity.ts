@@ -56,10 +56,22 @@ import type {
   EdgeSemantics,
   ReferentialLivenessViolation,
 } from "@cubby/schemas/entity-integrity";
+import {
+  ENTITY_LINK_KINDS,
+  entityLinkKinds,
+  type EntityLinkKind,
+} from "@cubby/schemas/entity-link-catalog";
 import { allEntities, entityManifest } from "@cubby/schemas/entity-manifest";
 import type { EntityRef } from "@cubby/schemas/identifiers";
-import { parseEntityRef, parseShortcodeFor } from "@cubby/schemas/identifiers";
-import type { ProblemsFast } from "@cubby/schemas/problems-raw-read";
+import {
+  ENTITY_LABEL,
+  parseEntityRef,
+  parseShortcodeFor,
+} from "@cubby/schemas/identifiers";
+import {
+  problemDetectors,
+  type ProblemsFast,
+} from "@cubby/schemas/problems-raw-read";
 import { getColumnTable } from "drizzle-orm";
 import { is, type SQL, sql } from "drizzle-orm";
 import { getTableConfig, PgTable } from "drizzle-orm/pg-core";
@@ -344,39 +356,52 @@ export const findReferentialLivenessViolations = async (
 
 type DependencyCycle = ProblemsFast["dependencyCycles"][number];
 
+/**
+ * Every link kind declared `acyclic`, ordered by kind. The dependencyCycles
+ * row contract names the entities a reported cycle may hold; an acyclic kind
+ * over any other entity stays unchecked until that contract admits it.
+ */
+const ACYCLIC_LINK_FAMILIES = [...entityLinkKinds].sort().flatMap((kind) => {
+  const declaration = ENTITY_LINK_KINDS[kind];
+  if (!declaration.acyclic) return [];
+  const entity = problemDetectors.dependencyCycles.item.shape.entity.safeParse(
+    declaration.from,
+  );
+  return entity.success ? [{ kind, entity: entity.data }] : [];
+});
+
 async function dependencyCyclePaths(
   db: Database,
-  entity: "project" | "task",
+  kind: EntityLinkKind,
 ): Promise<string[][]> {
   const rows = await getDb(db)
     .select({ from: entityLink.fromEntityId, to: entityLink.toEntityId })
     .from(entityLink)
-    .where(
-      liveLinks(entity === "project" ? "projectDependency" : "taskDependency"),
-    );
+    .where(liveLinks(kind));
   return findDirectedDependencyCycles(
     rows.map((row) => ({ from: String(row.from), to: String(row.to) })),
   );
 }
 
+const acyclicFamilyPaths = (db: Database) =>
+  Promise.all(
+    ACYCLIC_LINK_FAMILIES.map(async ({ kind, entity }) => ({
+      entity,
+      paths: await dependencyCyclePaths(db, kind),
+    })),
+  );
+
 /** Out-of-band cycles that bypassed the locked repository replacement path. */
 export async function findDependencyCycles(
   db: Database,
 ): Promise<DependencyCycle[]> {
-  const [projectPaths, taskPaths] = await Promise.all([
-    dependencyCyclePaths(db, "project"),
-    dependencyCyclePaths(db, "task"),
-  ]);
-  const families = [
-    ["project", projectPaths],
-    ["task", taskPaths],
-  ] as const;
-  const refs: EntityRef[] = families.flatMap(([entity, paths]) =>
+  const families = await acyclicFamilyPaths(db);
+  const refs: EntityRef[] = families.flatMap(({ entity, paths }) =>
     paths.flatMap((path) => path.map((id) => parseEntityRef(entity, id))),
   );
   const shortcodes = await lookupShortcodes(db, refs);
 
-  return families.flatMap(([entity, paths]) =>
+  return families.flatMap(({ entity, paths }) =>
     paths.map((path): DependencyCycle => {
       const publicPath = path.map((id) => {
         const code = shortcodes.get(entityRefKey(entity, id));
@@ -387,20 +412,16 @@ export async function findDependencyCycles(
         }
         return parseShortcodeFor(entity, code);
       });
-      const label = entity === "project" ? "Project" : "Task";
       return {
         entity,
         path: publicPath,
-        description: `${label} dependency cycle: ${publicPath.join(" → ")}.`,
+        description: `${ENTITY_LABEL[entity]} dependency cycle: ${publicPath.join(" → ")}.`,
       };
     }),
   );
 }
 
 export async function countDependencyCycles(db: Database): Promise<number> {
-  const [projectPaths, taskPaths] = await Promise.all([
-    dependencyCyclePaths(db, "project"),
-    dependencyCyclePaths(db, "task"),
-  ]);
-  return projectPaths.length + taskPaths.length;
+  const families = await acyclicFamilyPaths(db);
+  return families.reduce((total, { paths }) => total + paths.length, 0);
 }
