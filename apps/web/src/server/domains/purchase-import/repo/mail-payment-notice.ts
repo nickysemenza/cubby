@@ -1,9 +1,6 @@
-import { cardLastFoursOn } from "@cubby/schemas/financial-account";
 import type { FinancialMailEvent } from "@cubby/schemas/financial-mail-event";
-import type { EmailId, FinancialAccountId } from "@cubby/schemas/identifiers";
-import type { paymentNoticeMatch } from "@cubby/schemas/mailbox-research";
-import { and, between, eq, inArray, ne, sql } from "drizzle-orm";
-import type { z } from "zod";
+import type { EmailId, VendorId } from "@cubby/schemas/identifiers";
+import { and, between, eq, ne, sql } from "drizzle-orm";
 
 import { shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
@@ -14,17 +11,14 @@ import {
   financialTransaction,
 } from "~/server/db/retained-tables";
 import { emailFinancialAssociationsRead } from "~/server/domains/email/repo/email-decision-sql";
-import {
-  canonicalDescriptor,
-  descriptorLast4,
-  networkFromDescriptor,
-} from "~/server/domains/financial-transaction/policy/statement-account";
+import { matchStatementAccount } from "~/server/domains/financial-transaction/policy/statement-account";
 import { createAppError } from "~/server/errors/app-error";
 
 /** The household gate holds while we verify the notice and record its association. */
 export async function exactPaymentNotice(
   db: Database,
   emailId: EmailId,
+  issuer: { id: VendorId; shortcode: string } | null,
   event: FinancialMailEvent | undefined,
   transaction: typeof financialTransaction.$inferSelect,
 ) {
@@ -36,71 +30,71 @@ export async function exactPaymentNotice(
       "MAIL_REQUEST_REFUSED",
       "A session can link only a card payment notice to a posted credit card payment.",
     );
-  if (
-    event.amount.currency !== "USD" ||
-    (transaction.amount < 0n ? -transaction.amount : transaction.amount) !==
-      BigInt(event.amount.minor)
-  )
-    throw createAppError(
-      "MAIL_REQUEST_REFUSED",
-      "The notice amount must equal the posted payment in USD to the cent.",
-    );
   const { sourceAccountLabel, occurredOn } = event;
   if (!sourceAccountLabel || !occurredOn)
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
       "The payment notice must name the account being paid and its payment or due date.",
     );
+  if (!issuer)
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "The payment notice sender must uniquely identify its issuing Vendor.",
+    );
   const tx = repositoryQueries(db);
   const accounts = await tx
     .select({
       id: financialAccount.id,
-      name: financialAccount.name,
+      providerVendorId: financialAccount.providerVendorId,
       identity: financialAccount.identity,
       cardNumbers: financialAccount.cardNumbers,
       sourceAliases: financialAccount.sourceAliases,
     })
     .from(financialAccount)
     .where(notDeleted(financialAccount));
-  const label = canonicalDescriptor(sourceAccountLabel);
-  const digits = descriptorLast4(label);
-  const network = networkFromDescriptor(label);
-  const resolved = accounts.flatMap<{
-    id: FinancialAccountId;
-    rule: z.infer<typeof paymentNoticeMatch>["accountRule"];
-  }>((account) => {
-    if (
-      network &&
-      account.identity.kind === "credit_card" &&
-      account.identity.network &&
-      account.identity.network !== network
-    )
-      return [];
-    if (
-      account.sourceAliases.some(
-        (alias) => canonicalDescriptor(alias.alias) === label,
-      )
-    )
-      return [{ id: account.id, rule: "account_alias" }];
-    if (canonicalDescriptor(account.name) === label)
-      return [{ id: account.id, rule: "account_name" }];
-    if (
-      digits &&
-      cardLastFoursOn(account.cardNumbers, occurredOn).includes(digits)
-    )
-      return [{ id: account.id, rule: "card_last_four" }];
-    return [];
-  });
-  const [account] = resolved;
-  if (!account || resolved.length !== 1)
+  const resolved = matchStatementAccount(
+    {
+      source: issuer.shortcode,
+      issuerVendorId: issuer.id,
+      descriptor: sourceAccountLabel,
+      providerAccountId: null,
+      date: occurredOn,
+    },
+    accounts,
+  );
+  if (resolved.kind !== "matched" || resolved.rule === "learned")
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
-      "The notice's account label must resolve to exactly one live account.",
+      "The notice label and verified issuer must identify one account by an issuer-scoped alias or by card network and last four.",
+    );
+  const { account } = resolved;
+  if (account.identity.kind !== "credit_card")
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "The notice must identify the credit-card account receiving the payment.",
+    );
+  if (account.providerVendorId && account.providerVendorId !== issuer.id)
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "The matched account belongs to a different issuer from the notice sender.",
     );
   if (account.id !== transaction.accountId)
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
       "The posted payment is on a different account from the notice's label.",
+    );
+  if (transaction.amount >= 0n)
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "A card payment received must be a negative inflow on the credit-card account.",
+    );
+  if (
+    event.amount.currency !== "USD" ||
+    -transaction.amount !== BigInt(event.amount.minor)
+  )
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "The notice amount must equal the posted payment in USD to the cent.",
     );
   const lastDay = shiftPlainDate(occurredOn, 3);
   const candidates = await tx
@@ -111,10 +105,7 @@ export async function exactPaymentNotice(
         eq(financialTransaction.accountId, account.id),
         eq(financialTransaction.status, "posted"),
         eq(financialTransaction.kind, "credit_card_payment"),
-        inArray(financialTransaction.amount, [
-          transaction.amount,
-          -transaction.amount,
-        ]),
+        eq(financialTransaction.amount, transaction.amount),
         between(
           sql`coalesce(${financialTransaction.transactionDate}, ${financialTransaction.postedDate})`,
           occurredOn,
@@ -194,7 +185,7 @@ export async function exactPaymentNotice(
       amountMinor: event.amount.minor,
       currency: "USD" as const,
       paymentDate: occurredOn,
-      accountRule: account.rule,
+      accountRule: resolved.rule,
     },
   };
 }

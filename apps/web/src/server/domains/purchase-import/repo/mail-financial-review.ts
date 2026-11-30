@@ -2,6 +2,7 @@ import type { ActorContext } from "@cubby/schemas/context";
 import type { FinancialMailEvent } from "@cubby/schemas/financial-mail-event";
 import type {
   EmailId,
+  VendorId,
   financialAccountShortcode,
   financialTransactionShortcode,
   PurchaseId,
@@ -340,6 +341,7 @@ export async function recordMailFinancialEvidence(
     };
     /** The revalidated original for an automated financial association. */
     event?: FinancialMailEvent;
+    issuer?: { id: VendorId; shortcode: string } | null;
   },
   actor: ActorContext,
 ) {
@@ -401,6 +403,7 @@ export async function recordMailFinancialEvidence(
     const proof = await exactPaymentNotice(
       db,
       input.emailId,
+      input.issuer ?? null,
       input.event,
       transaction,
     );

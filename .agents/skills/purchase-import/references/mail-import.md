@@ -192,9 +192,12 @@ researches it later through the Research queue.
      that refusal.
    - **A financial notice without an order.** A Member session can use
      `financial` without `review` for a card payment, autopay or statement-payment
-     notice. Name the one posted card payment for the printed amount on the
-     account uniquely identified by the notice's label, dated on its payment
-     or due date or within three days after. Any paired funding leg must show
+     notice. Preserve a member's judgment on an unresolved Email. Name the
+     one posted inflow on the paid credit-card account for the printed amount.
+     The sender must prove the issuer Vendor. The label must identify the card
+     through an alias scoped to that Vendor's shortcode, or through the printed
+     network and a last four in force at that issuer. The bank transaction must
+     be dated on the notice's payment or due date or within three days after. Any paired funding leg must show
      the opposite amount within that window. Another notice already linked to
      the payment prevents the match. Cubby records the notice, transaction and
      account evidence as agent work with automatic authority. A member can

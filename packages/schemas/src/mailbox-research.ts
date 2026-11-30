@@ -599,7 +599,7 @@ export const paymentNoticeMatch = z.strictObject({
   amountMinor: z.number().int().positive(),
   currency: z.literal("USD"),
   paymentDate: z.iso.date(),
-  accountRule: z.enum(["card_last_four", "account_alias", "account_name"]),
+  accountRule: z.enum(["card_last_four", "account_alias"]),
 });
 
 const reviewedMailAssociation = mailFinancialReview.extend({
