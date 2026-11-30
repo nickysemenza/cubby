@@ -1564,7 +1564,7 @@ async function applyBatch(
   return [
     ...outcomes,
     ...plans.map((plan) => {
-      const disagreements = plan.computed.desired.disagreements;
+      const disagreements = plan.computed.desired?.disagreements ?? [];
       return {
         ...outcome(
           plan.computed.scope,

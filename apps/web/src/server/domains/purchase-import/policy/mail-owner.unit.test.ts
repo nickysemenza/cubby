@@ -247,8 +247,8 @@ describe("purchaserProof", () => {
       purchaserProof({
         ...base,
         orderId: null,
-        mail: mail(vendorToOwner),
-        sellerSender: true,
+        mail: resend,
+        sellerSender: false,
         session: {
           partyId: "LPY-SAM" as LedgerPartyId,
           quote: "Order placed",

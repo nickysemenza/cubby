@@ -37,10 +37,10 @@ import {
   vendor,
   vendorAccount,
 } from "~/server/db/schema";
+import { normalizeOrderKey } from "~/server/domains/purchase-import/policy/order-identity";
 import { createAppError } from "~/server/errors/app-error";
 import { recordSubject, resolveForWrite } from "~/server/kernel/api";
 
-import { normalizeOrderKey } from "../policy/order-identity";
 import {
   purchaserProof,
   type PurchaserEvidenceInput,
@@ -49,7 +49,7 @@ import {
 import { ensureMailVendorAccount } from "./gmail/mail-account";
 
 /** The Decision field a member's purchaser answer for one Email holds. */
-export const PURCHASER_DECISION_FIELD = "purchaser";
+const PURCHASER_DECISION_FIELD = "purchaser";
 const purchaserAnswer = z.object({
   partyId: ledgerPartyId,
   checksum: z.string(),
@@ -118,7 +118,8 @@ export async function readPurchaserProof(
     email: { emailId: EmailId; checksum: string } | null;
   },
 ): Promise<PurchaserProof> {
-  const { readSenderAttributions } = await import("./sender-attribution-read");
+  const { readSenderAttributions } =
+    await import("~/server/domains/purchase-import/repo/sender-attribution-read");
   const [seller] = await getDb(tx)
     .select({ website: vendor.website, shortcode: vendor.shortcode })
     .from(vendor)
