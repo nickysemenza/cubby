@@ -1012,6 +1012,11 @@ for blank fields, and approving that drift releases the baseline bindings
 listed in the proposal. A scope with no stored
 records gets version 0 and an empty baseline.
 
+When manual input supplies a Purchase, a cutover snapshot keeps its accepted
+binding at the original identity if the retired record key and the current
+merge redirect agree on the same live Purchase. That replay preserves any
+stored proof and adds none. An explicit record decision retains its authority.
+
 An order publication keeps its exact accepted binding when a payment scope
 already proves that order for the same live Purchase owner. It also keeps an
 accepted payment binding when the payment scope independently proves the same

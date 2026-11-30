@@ -1135,6 +1135,7 @@ export function createPurchaseEvent({
         }
         for (const seed of seeds) c.identity(seed.target, seed.naturalKey);
         const seeded = new Set<string>();
+        const livePurchaseKeys = new Set(c.existing(purchaseRecords));
         for (const seed of seeds) {
           const key = `${seed.target.name}:${seed.naturalKey}`;
           seeded.add(key);
@@ -1153,7 +1154,37 @@ export function createPurchaseEvent({
             seed.values,
             provenance,
           );
-          if (seed.fact) c.bind({ kind: "manualEntry", id: seed.fact }, id);
+          if (!seed.fact) continue;
+          const fact = { kind: "manualEntry", id: seed.fact };
+          const originalPurchaseId =
+            seed.baseline &&
+            seed.target === purchaseRecords &&
+            seed.naturalKey.startsWith("legacy:")
+              ? seed.naturalKey.slice("legacy:".length)
+              : null;
+          const retiredPurchase = originalPurchaseId
+            ? c.stored(purchaseRecords, seed.naturalKey)
+            : null;
+          // A retired Purchase key preserves its snapshot and cannot prove a new binding.
+          if (
+            originalPurchaseId &&
+            originalPurchaseId !== id &&
+            retiredPurchase &&
+            retiredPurchase.deletedAt === null &&
+            !livePurchaseKeys.has(seed.naturalKey) &&
+            c.reference("purchase", originalPurchaseId) === id
+          ) {
+            c.keepBaselineBinding(fact, originalPurchaseId);
+            const proof = input.bindings.find(
+              (binding) =>
+                binding.fact.kind === fact.kind &&
+                binding.fact.id === fact.id &&
+                binding.basis === "proven",
+            );
+            if (proof) c.bind(fact, proof.eventKey);
+            continue;
+          }
+          c.bind(fact, id);
         }
         for (const target of targets)
           for (const key of c.existing(target))
@@ -2078,7 +2109,7 @@ export function createPurchaseEvent({
   return defineReconciler<Input | PaymentMatchInput>({
     scope: purchaseEvent.scope,
     lane: purchaseEvent.lane,
-    version: 9,
+    version: 10,
     after: [...purchaseEvent.after],
     // Payment decisions resolve saved Purchase references inside the fence.
     identityKinds: ["purchase"],

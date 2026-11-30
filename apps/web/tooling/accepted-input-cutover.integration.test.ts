@@ -611,6 +611,38 @@ it("runs the registered scopes without changing accepted money and proposes the 
           )
         ).rows[0].n,
       ).toBe(1);
+      const retiredSnapshot = (
+        await client.query<{ factId: string; scopeKey: string }>(
+          `SELECT b."factId", b."scopeKey"
+          FROM "EvidenceBinding" b JOIN "ManualEntry" m ON m.id::text=b."factId"
+          WHERE b."scopeKind"='purchaseEvent' AND b.basis='baseline'
+            AND m.payload->>'naturalKey'=$1`,
+          [`legacy:${cutoverId(6)}`],
+        )
+      ).rows[0];
+      if (!retiredSnapshot)
+        throw new Error("Synthetic Purchase snapshot missing");
+      const { computeBatch } = await import("../src/server/kernel/compute");
+      const { difference } = await import("../src/server/kernel/diff");
+      const { repositoryQueries } =
+        await import("../src/server/db/repository-access.boundary");
+      const [retiredReplay] = await computeBatch(
+        repositoryQueries(database),
+        kernel.registry,
+        kernel.registry.reconcilers.get("purchaseEvent")!,
+        [{ kind: "purchaseEvent", key: retiredSnapshot.scopeKey }],
+        { db: database, locked: false, hideBaseline: true },
+      );
+      if (!retiredReplay?.desired)
+        throw new Error("The snapshot replay failed");
+      const proposal = difference(retiredReplay, { releaseBaseline: true });
+      const snapshotFact = { kind: "manualEntry", id: retiredSnapshot.factId };
+      expect(proposal.bindingsAdd).not.toContainEqual(
+        expect.objectContaining({ fact: snapshotFact }),
+      );
+      expect(proposal.bindingsRemove).not.toContainEqual(
+        expect.objectContaining({ fact: snapshotFact, basis: "baseline" }),
+      );
       const oldCode = (
         await client.query(`SELECT shortcode FROM "Entity" WHERE id=$1`, [
           cutoverId(6),
