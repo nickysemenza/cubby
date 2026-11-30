@@ -32,6 +32,7 @@ export async function listAuditLog(
     entityKind: input.entityKind,
     entityId: entity?.id,
     channel: input.channel,
+    action: input.action,
     oauthClientId: input.oauthClient,
     deviceId: device ? deviceId.parse(device.id) : undefined,
     runId: run ? runEntityId.parse(run.id) : undefined,

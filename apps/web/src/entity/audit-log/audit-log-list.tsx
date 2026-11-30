@@ -18,11 +18,18 @@ import {
 import { EmptyState } from "~/ui/feedback/empty-state";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
 import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 import { Spinner } from "~/ui/primitives/spinner";
 import { RecordHeading, RecordList } from "~/ui/records/record-list";
 import { DateDisplay } from "~/ui/values/date-display";
 
+import {
+  ActivityFilterChips,
+  activityFilterQuery,
+  isActivityFiltered,
+  useActivityFilter,
+} from "./activity-filter";
 import { AuditRecordRow } from "./audit-log-entry";
 import { foldAuditEntries } from "./audit-log-fold";
 import { CubbyFieldActions } from "./cubby-field-actions";
@@ -77,6 +84,8 @@ export function AuditLogList({
     isAuthenticated: hydrated && !!authSession.data?.user,
     isPending: authSession.isPending,
   };
+  const [filter, setFilter] = useActivityFilter();
+  const query = activityFilterQuery(filter);
   const {
     data,
     error,
@@ -91,7 +100,9 @@ export function AuditLogList({
       entityKind,
       entityId,
       runId,
-      channel,
+      // A fixed channel already names the writer, so its writer chips are hidden.
+      channel: channel ?? query.channel,
+      action: query.action,
       limit,
     }),
     enabled: session.isAuthenticated,
@@ -126,7 +137,8 @@ export function AuditLogList({
       !isError &&
       !isLoading &&
       !session.isPending &&
-      entries.length === 0,
+      entries.length === 0 &&
+      !isActivityFiltered(filter),
   );
 
   // Pre-hydration renders the empty state on both sides; isPending only
@@ -166,7 +178,7 @@ export function AuditLogList({
     );
   }
 
-  if (entries.length === 0) {
+  if (entries.length === 0 && !isActivityFiltered(filter)) {
     return (
       <EmptyState
         size="page"
@@ -178,32 +190,27 @@ export function AuditLogList({
     );
   }
 
-  return (
-    <RecordList
-      variant="timeline"
-      aria-label="Activity"
-      footer={
-        hasNextPage ? (
-          <Row justify="center" className="pt-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => fetchNextPage({ cancelRefetch: false })}
-              disabled={isFetchingNextPage}
-            >
-              {isFetchingNextPage ? (
-                <>
-                  <Spinner className="mr-2" aria-hidden="true" />
-                  Loading...
-                </>
-              ) : (
-                "Load more"
-              )}
-            </Button>
-          </Row>
-        ) : null
-      }
-    >
+  const loadMore = hasNextPage ? (
+    <Row justify="center" className="pt-2">
+      <Button
+        variant="outline"
+        size="sm"
+        onClick={() => fetchNextPage({ cancelRefetch: false })}
+        disabled={isFetchingNextPage}
+      >
+        {isFetchingNextPage ? (
+          <>
+            <Spinner className="mr-2" aria-hidden="true" />
+            Loading...
+          </>
+        ) : (
+          "Load more"
+        )}
+      </Button>
+    </Row>
+  ) : null;
+  const list = (
+    <RecordList variant="timeline" aria-label="Activity" footer={loadMore}>
       {days.map((day) => (
         <Fragment key={day.label}>
           <RecordHeading label={<DateDisplay start={day.label} />} />
@@ -220,5 +227,20 @@ export function AuditLogList({
         </Fragment>
       ))}
     </RecordList>
+  );
+
+  return (
+    <Stack gap="sm">
+      <ActivityFilterChips
+        filter={filter}
+        onChange={setFilter}
+        writers={channel === undefined}
+      />
+      {days.length === 0 && isActivityFiltered(filter) ? (
+        <p className="text-xs/5 text-muted-foreground">No changes match.</p>
+      ) : (
+        list
+      )}
+    </Stack>
   );
 }

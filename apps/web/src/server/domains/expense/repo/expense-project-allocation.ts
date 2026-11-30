@@ -28,6 +28,7 @@ import {
   spendingCategoryCatalogSql,
   type ExpenseSpendingCategoryResolutionDraft,
 } from "~/server/domains/expense/repo/expense-category-resolution";
+import { requestedIdsSql } from "~/server/generic/list/repo/declared-filters";
 
 import { principalExpenseInheritanceSql } from "./expense-inheritance";
 
@@ -352,12 +353,21 @@ export const expenseJointAllocationSql = (
 `;
 };
 
+/**
+ * Ids a caller already holds, or the requested public codes: each statement
+ * resolves those to live records, and their descendants, itself. An unknown or
+ * soft-deleted code matches nothing.
+ */
+export type ExpenseScopeSet<Id extends string> =
+  | readonly Id[]
+  | Readonly<{ codes: readonly string[]; includeDescendants: boolean }>;
+
 export type ExpenseAllocationProjectScope = {
-  projectIds?: readonly ProjectId[];
+  projectIds?: ExpenseScopeSet<ProjectId>;
   presence?: "has" | "none";
-  spendingCategoryIds?: readonly SpendingCategoryId[];
+  spendingCategoryIds?: ExpenseScopeSet<SpendingCategoryId>;
   categoryPresence?: "has" | "none";
-  productCategoryIds?: readonly ProductCategoryId[];
+  productCategoryIds?: ExpenseScopeSet<ProductCategoryId>;
   productCategoryPresence?: "has" | "none";
   productCategoryRemainders?: readonly ExpenseProductCategoryRemainder[];
   trades?: readonly Trade[];
@@ -371,68 +381,67 @@ export const expenseAllocationScopeConditionSql = (
   scope: ExpenseAllocationProjectScope,
 ): SQL | undefined => {
   const allocation = sql.raw(alias);
-  const projectMatch = scope.projectIds
-    ? scope.projectIds.length === 0
+  const columnOf = (column: string) =>
+    sql`${allocation}.${sql.raw(`"${column}"`)}`;
+  const idMatch = (
+    column: string,
+    entity: "project" | "spendingCategory" | "productCategory",
+    set: ExpenseScopeSet<string> | undefined,
+  ) => {
+    if (set === undefined) return undefined;
+    if ("codes" in set)
+      return sql`${columnOf(column)} IN ${requestedIdsSql(entity, set.codes, set.includeDescendants)}`;
+    return set.length === 0
       ? sql`false`
-      : sql`${allocation}."projectId" = ANY(${uuidArrayParam(scope.projectIds)})`
-    : undefined;
-  const presenceMatch =
-    scope.presence === "has"
-      ? sql`${allocation}."projectId" IS NOT NULL`
-      : scope.presence === "none"
-        ? sql`${allocation}."projectId" IS NULL`
-        : undefined;
-  const projectCondition =
-    projectMatch && presenceMatch
-      ? sql`(${projectMatch} OR ${presenceMatch})`
-      : (projectMatch ?? presenceMatch);
-  const categoryMatch = scope.spendingCategoryIds
-    ? scope.spendingCategoryIds.length === 0
-      ? sql`false`
-      : sql`${allocation}."spendingCategoryId" = ANY(${uuidArrayParam(scope.spendingCategoryIds)})`
-    : undefined;
-  const categoryPresence =
-    scope.categoryPresence === "has"
-      ? sql`${allocation}."spendingCategoryId" IS NOT NULL`
-      : scope.categoryPresence === "none"
-        ? sql`${allocation}."spendingCategoryId" IS NULL`
-        : undefined;
-  const categoryCondition =
-    categoryMatch && categoryPresence
-      ? sql`(${categoryMatch} OR ${categoryPresence})`
-      : (categoryMatch ?? categoryPresence);
+      : sql`${columnOf(column)} = ANY(${uuidArrayParam(set)})`;
+  };
   const shareMatch = (column: string, values?: readonly string[]) =>
     values === undefined
       ? undefined
       : values.length === 0
         ? sql`false`
-        : sql`${allocation}.${sql.raw(`"${column}"`)} = ANY(${columnArrayParam(values)})`;
+        : sql`${columnOf(column)} = ANY(${columnArrayParam(values)})`;
   // Picked values OR with the column's presence, as the list's filters do.
-  const valuesOrPresence = (
+  const orPresence = (
     column: string,
-    values: readonly string[] | undefined,
+    match: SQL | undefined,
     presence: "has" | "none" | undefined,
   ) => {
-    const match = shareMatch(column, values);
     const present =
       presence === undefined
         ? undefined
-        : sql`${allocation}.${sql.raw(`"${column}"`)} IS ${sql.raw(presence === "has" ? "NOT NULL" : "NULL")}`;
+        : sql`${columnOf(column)} IS ${sql.raw(presence === "has" ? "NOT NULL" : "NULL")}`;
     return match && present
       ? sql`(${match} OR ${present})`
       : (match ?? present);
   };
   const conditions = [
-    projectCondition,
-    categoryCondition,
-    valuesOrPresence(
+    orPresence(
+      "projectId",
+      idMatch("projectId", "project", scope.projectIds),
+      scope.presence,
+    ),
+    orPresence(
+      "spendingCategoryId",
+      idMatch(
+        "spendingCategoryId",
+        "spendingCategory",
+        scope.spendingCategoryIds,
+      ),
+      scope.categoryPresence,
+    ),
+    orPresence(
       "productCategoryId",
-      scope.productCategoryIds,
+      idMatch("productCategoryId", "productCategory", scope.productCategoryIds),
       scope.productCategoryPresence,
     ),
     shareMatch("productCategoryRemainder", scope.productCategoryRemainders),
-    valuesOrPresence("trade", scope.trades, scope.tradePresence),
-    valuesOrPresence("costType", scope.costTypes, scope.costTypePresence),
+    orPresence("trade", shareMatch("trade", scope.trades), scope.tradePresence),
+    orPresence(
+      "costType",
+      shareMatch("costType", scope.costTypes),
+      scope.costTypePresence,
+    ),
   ].filter((condition) => condition !== undefined);
   return conditions.length === 0
     ? undefined

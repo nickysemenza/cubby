@@ -13,6 +13,10 @@ import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
 import { Overlay } from "~/ui/overlays/overlay";
 import { Button } from "~/ui/primitives/button";
+import {
+  FilterChipGroup,
+  SingleSelectChipGroup,
+} from "~/ui/records/filter-chips";
 
 import {
   activeFilterCount,
@@ -20,7 +24,6 @@ import {
   type Filters,
   hasActiveFilters,
 } from "./dashboard-filter-state";
-import { FilterChipGroup, SingleSelectChipGroup } from "./filter-chips";
 
 const DATE_PRESET_LABELS = new Map<string, string>(
   DATE_RANGE_PRESETS.map(({ key, label }) => [key, label]),

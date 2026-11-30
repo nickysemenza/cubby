@@ -1042,7 +1042,9 @@ the whole-ledger path. Trade and cost-type scopes do not resolve spending catego
 trade inheritance follows the canonical Project policy even when Project output is omitted.
 Membership projects Expense ids without aggregating costs. Prepared selections stay SQL relations:
 analytical callers use `expenseSelectionForWhere`; batch contexts accept relational selections or
-literal ids, never `ARRAY(SELECT ...)`, which hides cardinality and repeats allocation scans. Scope
+literal ids, never `ARRAY(SELECT ...)`, which hides cardinality and repeats allocation scans. A
+scope's requested project and category codes resolve, with their descendants, inside each statement
+that applies them, so no lookup precedes the read; callers that already hold ids pass them. Scope
 filters apply to rounded shares, unknown costs stay null, and unscoped totals sum original costs.
 Unclassified receipt roles keep one unresolved allocation with the original signed amount and never
 enter adjustment weighting; role completeness is reported separately from amount completeness.

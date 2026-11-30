@@ -23,6 +23,7 @@ import {
   type ExpenseIdRelation,
   type ExpenseAllocationProjectScope,
   type ExpenseJointAllocationRow,
+  type ExpenseScopeSet,
 } from "./expense-project-allocation";
 
 /** Each read declares its allocation dimensions before execution. Scope is
@@ -256,14 +257,9 @@ export async function prepareExpenseDerivedRead(
   filters: ExpenseFilters,
   prepared?: { scope: ExpenseAllocationProjectScope | undefined },
 ) {
-  const {
-    analyticsFilters,
-    expenseScaffold,
-    resolveExpenseProjectAllocationScope,
-  } = await import("./lookup");
-  const scope = prepared
-    ? prepared.scope
-    : await resolveExpenseProjectAllocationScope(db, filters);
+  const { analyticsFilters, expenseAllocationScope, expenseScaffold } =
+    await import("./lookup");
+  const scope = prepared ? prepared.scope : expenseAllocationScope(filters);
   const where = await expenseScaffold.prepareWhere(
     db,
     analyticsFilters(filters),
@@ -349,6 +345,17 @@ export async function executeExpenseDerivedBatches<
   return result[0] as DerivedProjectionResults<Queries>;
 }
 
+/** Order-insensitive identity of one scope set, so equal scopes share relations. */
+const maskScopeSet = (set: ExpenseScopeSet<string> | undefined) =>
+  set === undefined
+    ? undefined
+    : "codes" in set
+      ? {
+          codes: [...set.codes].sort(),
+          includeDescendants: set.includeDescendants,
+        }
+      : [...set].sort();
+
 /** The executed statement is also available to EXPLAIN at the real batch boundary. */
 export function expenseDerivedBatchesSql<
   Queries extends Record<string, DerivedProjectionQuery>,
@@ -367,17 +374,11 @@ export function expenseDerivedBatchesSql<
       const scope = context.scope;
       const mask = scope
         ? JSON.stringify({
-            projectIds: scope.projectIds
-              ? [...scope.projectIds].sort()
-              : undefined,
+            projectIds: maskScopeSet(scope.projectIds),
             presence: scope.presence,
-            spendingCategoryIds: scope.spendingCategoryIds
-              ? [...scope.spendingCategoryIds].sort()
-              : undefined,
+            spendingCategoryIds: maskScopeSet(scope.spendingCategoryIds),
             categoryPresence: scope.categoryPresence,
-            productCategoryIds: scope.productCategoryIds
-              ? [...scope.productCategoryIds].sort()
-              : undefined,
+            productCategoryIds: maskScopeSet(scope.productCategoryIds),
             productCategoryPresence: scope.productCategoryPresence,
             productCategoryRemainders: scope.productCategoryRemainders
               ? [...scope.productCategoryRemainders].sort()

@@ -25,7 +25,7 @@ import {
   expenseDerivedMembershipSql,
   prepareExpenseDerivedRead,
 } from "~/server/domains/expense/repo/expense-derived-read";
-import { resolveExpenseProjectAllocationScope } from "~/server/domains/expense/repo/lookup";
+import { expenseAllocationScope } from "~/server/domains/expense/repo/lookup";
 import { insertPurchaseEventRows } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { scheduleImageProcessingJobs } from "~/server/domains/image-processing/service/image-processing.service";
 import { createUploadedImageRecord } from "~/server/domains/image/repo/image";
@@ -633,7 +633,7 @@ describe("row-set filters", () => {
      * trade presence read the line's own column, which changed (below).
      */
     const retired = async (filters: ExpenseFilters) => {
-      const scope = await resolveExpenseProjectAllocationScope(ctx.db, filters);
+      const scope = expenseAllocationScope(filters);
       return and(
         sql`"Expense"."deletedAt" IS NULL`,
         scope === undefined

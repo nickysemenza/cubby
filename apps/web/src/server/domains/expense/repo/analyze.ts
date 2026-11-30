@@ -71,7 +71,7 @@ import { recordEmojiByCode } from "~/server/entity-kernel/repo/entity-emoji";
 import {
   analyticsFilters,
   expenseScaffold,
-  resolveExpenseProjectAllocationScope,
+  expenseAllocationScope,
 } from "./lookup";
 import {
   rootSpendingCategoryBucketFilter,
@@ -1351,7 +1351,7 @@ export async function loadExpenseFacetCounts(
     let prepared = preparedByFilters.get(key);
     if (!prepared) {
       prepared = (async () => {
-        const scope = await resolveExpenseProjectAllocationScope(db, filters);
+        const scope = expenseAllocationScope(filters);
         const where = await expenseScaffold.prepareWhere(
           db,
           analyticsFilters(filters),
