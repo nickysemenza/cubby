@@ -32,13 +32,14 @@ its `capturedAtOffsetMinutes`, `position` (picker order within one upload),
 `description`, and `recognizedText` (on-device Vision OCR plus the cloud
 description, when either has run). Read those summaries and capture-order
 adjacency first; match `capturedAt`, read as local time through its offset,
-against time windows in the run's `notes` to place each item. If you can view images, pass
-`withImageUrls: true` and open the image bytes directly (`originalUrl` or `cutoutUrl`) when the host
-supports image viewing, or use the browser image viewer only
-when the summary leaves the item, its label text, or a group boundary
-unclear — most groups resolve from the summary alone. Browser screenshots
-are a fallback for visual questions, not a required step per photo. Read OCR
-and descriptions as leads; the actual label takes precedence when they conflict. Background
+against time windows in the run's `notes` to place each item. When the summary leaves the item, its label text, or a group boundary unclear
+and you can view images, pass `withImageUrls: true` and open that photo's `viewUrl` with the
+host's image viewer or an HTTP download: a JPEG bounded to 2048 px with HEIC converted and
+orientation applied, large enough to read a label. `cutoutUrl` is the transparent PNG cutout and
+`originalUrl` the source bytes. Most groups resolve from the summary alone. Browser screenshots
+are a last fallback: they can be blank or show the previous image before decoding finishes. Read OCR
+and descriptions as leads: object type, brand and country readings can contradict the photo,
+and the actual label takes precedence when they conflict. Background
 removal is queued for every image automatically; cutouts appear only while
 image processing is enabled and a paired Apple device is connected, so a
 missing cutout is not an import failure.

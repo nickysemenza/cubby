@@ -48,6 +48,7 @@ grouping, ownership, and location rules.
    approval.
 
 Use photos only to identify physical items. Retailer browsing and purchase
-inference belong to the purchase workflow. Use Cubby MCP tools for records. For image inspection, prefer host-supported
-image bytes; use the browser viewer only when needed. Shell, SQL, scripts, and
+inference belong to the purchase workflow. Use Cubby MCP tools for records. For image inspection, open `run_read.run_context`
+`viewUrl` (with `withImageUrls: true`) as host-supported image bytes; use the browser viewer only
+when needed: screenshots can be blank or show the previous image before decoding finishes. Shell, SQL, scripts, and
 arbitrary browser evaluation are outside the hosted run.
