@@ -147,7 +147,6 @@
         "cubby/no-large-radius": "error",
         "cubby/no-shadow-utility": "error",
         "cubby/no-arbitrary-font-size": "error",
-        "cubby/no-dark-variant": "error",
         "cubby/no-hand-rolled-panel": "error"
       }
     },

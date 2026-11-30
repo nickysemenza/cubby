@@ -85,6 +85,14 @@ export function renderBrandCss(
     "  --rule-ink: 1px solid var(--brand-hairline);",
     "}",
     "",
+    "@media (prefers-color-scheme: dark) {",
+    "  :root {",
+    ...Object.entries(roles).map(
+      ([name, role]) => `    --brand-${name}: ${role.dark.toLowerCase()};`,
+    ),
+    "  }",
+    "}",
+    "",
   ];
   return lines.join("\n");
 }

@@ -556,6 +556,7 @@ export function GraphMapCanvas({
         aria-label="Relationship graph"
       >
         <ReactFlow<RecordNode>
+          colorMode="system"
           nodes={recordNodes}
           edges={flowEdges}
           nodeTypes={NODE_TYPES}

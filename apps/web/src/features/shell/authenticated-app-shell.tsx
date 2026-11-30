@@ -481,7 +481,7 @@ function SidebarFullLeaf({ item, active }: { item: NavItem; active: boolean }) {
     <Link
       {...navItemLinkProps(item, active)}
       className={cn(
-        "flex h-(--nav-row-height) min-w-0 items-center gap-2 rounded-lg px-2 text-sm transition-colors hover:bg-black/[0.04] hover:text-foreground-strong",
+        "flex h-(--nav-row-height) min-w-0 items-center gap-2 rounded-lg px-2 text-sm transition-colors hover:bg-sidebar-accent hover:text-foreground-strong",
         active && ["font-medium text-foreground-strong", navActiveClass(item)],
       )}
     >

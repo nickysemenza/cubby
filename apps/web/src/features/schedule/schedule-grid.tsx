@@ -607,7 +607,7 @@ export function ScheduleGrid({
                         aria-label={segmentDescription(segment)}
                         title={segmentDescription(segment)}
                         className={cn(
-                          "absolute top-[8px] flex h-4 max-w-none items-center overflow-hidden rounded-[2px] border px-1 text-2xs leading-none font-medium whitespace-nowrap text-white",
+                          "absolute top-[8px] flex h-4 max-w-none items-center overflow-hidden rounded-[2px] border px-1 text-2xs leading-none font-medium whitespace-nowrap text-primary-foreground",
                           segment.variant === "reference" &&
                             "border-dashed bg-transparent! text-foreground",
                         )}

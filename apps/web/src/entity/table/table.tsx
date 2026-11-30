@@ -1502,8 +1502,8 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
                       ["identity", "image", "selection"].includes(
                         column.columnDef.meta?.entityColumnRole ?? "",
                       )
-                        ? "size-3.5 rounded-xs bg-[#EFEFEF]"
-                        : "h-2 w-2/3 rounded-xs bg-[#EFEFEF]"
+                        ? "size-3.5 rounded-xs bg-muted"
+                        : "h-2 w-2/3 rounded-xs bg-muted"
                     }
                   />
                 </TableCell>

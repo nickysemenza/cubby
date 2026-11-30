@@ -32,7 +32,6 @@ import {
   noLargeRadiusRule,
   noShadowUtilityRule,
   noArbitraryFontSizeRule,
-  noDarkVariantRule,
   noHandRolledPanelRule,
   noRawKbdRule,
 } from "./rules/visual-conventions.ts";
@@ -45,7 +44,6 @@ const cubbyPlugin = eslintCompatPlugin({
     "no-large-radius": noLargeRadiusRule,
     "no-shadow-utility": noShadowUtilityRule,
     "no-arbitrary-font-size": noArbitraryFontSizeRule,
-    "no-dark-variant": noDarkVariantRule,
     "no-hand-rolled-panel": noHandRolledPanelRule,
     "no-raw-kbd": noRawKbdRule,
     "no-ordinary-dialog-bypass": noOrdinaryDialogBypassRule,
