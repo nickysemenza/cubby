@@ -73,7 +73,7 @@ describe("EntityEditDialog generic create", () => {
       />,
       { wrapper: harness.wrapper },
     );
-    expect(await screen.findByText("New Garden Entry")).toBeInTheDocument();
+    expect(await screen.findByText("New Log entry")).toBeInTheDocument();
     // The seeded planting shows as a chip that resolves to its record, never
     // its code.
     expect(

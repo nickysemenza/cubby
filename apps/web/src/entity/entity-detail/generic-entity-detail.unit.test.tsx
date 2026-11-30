@@ -324,7 +324,7 @@ describe("GenericEntityDetail", () => {
     expect(categoryRecord.contains(categoryFilter)).toBe(false);
   });
 
-  it("lists every singular fact once in the facts card, ahead of the sections", () => {
+  it("lists every singular fact once in Properties", () => {
     const record = recordFor("product");
     const { container, rerender } = render(
       <GenericEntityDetail
@@ -344,17 +344,15 @@ describe("GenericEntityDetail", () => {
       />,
       { wrapper: harness.wrapper },
     );
-    const facts = container.querySelector("[data-record-facts]");
-    const work = container.querySelector(".record-main [data-detail-section]");
-    if (!(facts instanceof HTMLElement) || !(work instanceof HTMLElement)) {
-      throw new Error("The facts card and a section must render");
-    }
-    const fact = within(container).getByText("Category", {
-      selector: '[data-slot="fact-label"]',
-    });
+    const properties = container.querySelector<HTMLElement>(
+      "[data-record-properties]",
+    );
+    if (!properties) throw new Error("Properties must render");
     expect(
-      fact.compareDocumentPosition(work) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
+      within(properties).getByText("Category", {
+        selector: '[data-slot="fact-label"]',
+      }),
+    ).toBeInTheDocument();
     // The title already says the name; Edit keeps it editable.
     expect(
       within(container).queryByText("Name", {
@@ -368,7 +366,7 @@ describe("GenericEntityDetail", () => {
       }),
     ).toHaveLength(1);
     expect(container.querySelector("#coverage")).not.toBeNull();
-    // An empty fact folds in the facts card, which keeps it fillable; one a
+    // An empty fact folds in Properties, which keeps it fillable; one a
     // quality check is placed on stays a row.
     rerender(
       <GenericEntityDetail
@@ -389,10 +387,10 @@ describe("GenericEntityDetail", () => {
       />,
     );
     expect(
-      within(container.querySelector<HTMLElement>("[data-record-facts]")!)
-        .getAllByText(/not recorded:/)
-        .map((line) => line.parentElement?.textContent)
-        .join(" "),
+      Array.from(
+        properties.querySelectorAll("[data-folded-facts]"),
+        (line) => line.textContent,
+      ).join(" "),
     ).toMatch(/not recorded:(?!.*Brand).*Model/);
   });
 
@@ -433,7 +431,9 @@ describe("GenericEntityDetail", () => {
       />,
       { wrapper: harness.wrapper },
     );
-    fireEvent.click(screen.getByRole("button", { name: /^All \d+ facts$/ }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /^All \d+ properties$/ }),
+    );
     expect(screen.getByText("ISBN-13")).toBeVisible();
     expect(screen.getByText("9780306406157")).toBeVisible();
     expect(screen.queryByText("UPC", { exact: true })).not.toBeInTheDocument();
@@ -493,24 +493,5 @@ describe("GenericEntityDetail", () => {
     expect(
       within(stockedAt).getByRole("button", { name: /Open all/ }),
     ).toBeInTheDocument();
-  });
-
-  // Empty relations retain a discoverable heading, a 0 count, and their create action.
-  it("keeps a real empty relation section discoverable once its first page resolves", async () => {
-    await harness.router.navigate({ to: "/", hash: "plantings" });
-    const { container } = render(
-      <GenericEntityDetail
-        entity="product"
-        record={recordFor("product")}
-        operations={operations}
-      />,
-      { wrapper: harness.wrapper },
-    );
-    await waitFor(() => {
-      const section = container.querySelector<HTMLElement>("section#plantings");
-      expect(section).toBeVisible();
-      if (!section) throw new Error("Expected the plantings section");
-      expect(within(section).getByText("0", { exact: true })).toBeVisible();
-    });
   });
 });

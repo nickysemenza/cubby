@@ -1,5 +1,5 @@
 import { cn } from "cn";
-import { Fragment, type ReactNode, useId } from "react";
+import { type CSSProperties, Fragment, type ReactNode, useId } from "react";
 
 import { ChangedValue, type ValueChange } from "~/ui/derived/value-change";
 import { Skeleton } from "~/ui/primitives/skeleton";
@@ -16,12 +16,16 @@ export interface KeyNumber {
   change?: ValueChange;
   /** Strip only: a quiet line under the number ("8 days ago"). */
   context?: ReactNode;
+  /** Strip only: a small trend beside the number (a twelve-bar spark). */
+  spark?: ReactNode;
   /** Money reads in mono inline (CurrencyValue's `.money` does the same). */
   money?: boolean;
   /** A real condition on the number (a warning, a credit); never decoration. */
   tone?: RecordTone;
   /** Drill-through: the number becomes a button that filters its owner. */
   onSelect?: () => void;
+  /** Strip only: `value` is its own control, stretched over the cell. */
+  interactive?: boolean;
   /** The drill-through this number currently applies. */
   active?: boolean;
   /** Tallies only: the count asks for a member (needs review), marked in signal. */
@@ -44,6 +48,11 @@ type KeyNumbersProps = {
   chart?: ReactNode;
   /** Strip only: placeholder cells while the figures load. */
   loadingCount?: number;
+  /**
+   * Strip only: a record's glance. Every cell on one row from 62rem of the
+   * strip's own width, three to a row from 40rem, else two.
+   */
+  glance?: boolean;
   className?: string;
   "data-testid"?: string;
 };
@@ -58,6 +67,7 @@ export function KeyNumbers({
   label,
   chart,
   loadingCount,
+  glance = false,
   className,
   "data-testid": testId,
 }: KeyNumbersProps) {
@@ -98,19 +108,33 @@ export function KeyNumbers({
   }
   const placeholders = items.length === 0 ? (loadingCount ?? 0) : 0;
   if (items.length === 0 && placeholders === 0 && chart == null) return null;
+  // SAFETY: React CSSProperties has no index signature for custom
+  // properties; the glance grid class reads this one as its track list.
+  const glanceColumns = {
+    "--glance-columns": `repeat(${Math.max(items.length, 1)}, minmax(0, 1fr))`,
+  } as CSSProperties;
   return (
     <section
       aria-label={label}
       aria-busy={placeholders > 0 || undefined}
       className={cn(
-        "min-w-0 overflow-hidden border-y border-border",
+        "min-w-0 overflow-hidden",
+        glance ? "@container/numbers" : "border-y border-border",
         className,
       )}
       data-testid={testId}
     >
       {/* Cells draw their start and top hairlines; the -1px offset hides the
           outer ones so wrapped rows stay ruled at any width. */}
-      <dl className="-mt-px -ml-px grid grid-cols-[repeat(auto-fit,minmax(8.5rem,1fr))]">
+      <dl
+        className={cn(
+          "-mt-px -ml-px grid",
+          glance
+            ? "grid-cols-2 @min-[40rem]/numbers:grid-cols-3 @min-[62rem]/numbers:grid-cols-(--glance-columns)"
+            : "grid-cols-[repeat(auto-fit,minmax(8.5rem,1fr))]",
+        )}
+        style={glance ? glanceColumns : undefined}
+      >
         {items.map((item) => (
           <StripNumber key={item.id ?? item.label} item={item} />
         ))}
@@ -142,7 +166,12 @@ const CELL_CLASS = "min-w-0 border-t border-l border-border px-3 py-2.5";
 function StripNumber({ item }: { item: KeyNumber }) {
   const labelId = useId();
   return (
-    <div className={cn(CELL_CLASS, item.onSelect && "relative hover:bg-muted")}>
+    <div
+      className={cn(
+        CELL_CLASS,
+        (item.onSelect || item.interactive) && "relative hover:bg-muted",
+      )}
+    >
       <dt id={labelId} className="truncate text-xs/4.5 text-muted-foreground">
         {item.label}
       </dt>
@@ -153,7 +182,18 @@ function StripNumber({ item }: { item: KeyNumber }) {
           item.active && "text-link",
         )}
       >
-        <Value item={item} labelId={labelId} />
+        {item.spark != null ? (
+          <span className="flex min-w-0 items-end gap-2">
+            <span className="min-w-0">
+              <Value item={item} labelId={labelId} />
+            </span>
+            <span aria-hidden className="mb-1 shrink-0">
+              {item.spark}
+            </span>
+          </span>
+        ) : (
+          <Value item={item} labelId={labelId} />
+        )}
       </dd>
       {item.context != null && (
         <dd className="min-w-0 text-xs/4.5 break-words text-muted-foreground">
@@ -227,16 +267,20 @@ function Value({ item, labelId }: { item: KeyNumber; labelId: string }) {
   const valueId = useId();
   const value = <ChangedValue change={item.change}>{item.value}</ChangedValue>;
   if (!item.onSelect) return value;
+  // The cell's button covers it as a sibling: a value may hold its own
+  // control (a date's tooltip), which a button cannot contain.
   return (
-    <button
-      type="button"
-      id={valueId}
-      onClick={item.onSelect}
-      aria-pressed={item.active}
-      aria-labelledby={`${labelId} ${valueId}`}
-      className="rounded-sm text-inherit outline-none after:absolute after:inset-0 after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset"
-    >
-      {value}
-    </button>
+    <>
+      <span id={valueId} className="min-w-0">
+        {value}
+      </span>
+      <button
+        type="button"
+        onClick={item.onSelect}
+        aria-pressed={item.active}
+        aria-labelledby={`${labelId} ${valueId}`}
+        className="absolute inset-0 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+      />
+    </>
   );
 }

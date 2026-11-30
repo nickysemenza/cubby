@@ -1,4 +1,3 @@
-import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
 import { InfoIcon } from "@phosphor-icons/react/dist/csr/Info";
 import { cn } from "cn";
 import {
@@ -134,9 +133,10 @@ export function AddFactValue({
 }
 
 /**
- * A section's unrecorded facts as one quiet line, "N fields not recorded: A,
- * B", that expands to `children` (the same fact rows, with their Add controls).
- * The body stays mounted so find-in-page reaches it.
+ * A group's unrecorded facts as one quiet line, "+ N not recorded", that
+ * expands to `children` (the same fact rows, with their Add controls). The
+ * line names the facts for assistive tech and on hover; the body stays mounted
+ * so find-in-page reaches it.
  */
 export function FoldedFacts({
   labels,
@@ -147,23 +147,23 @@ export function FoldedFacts({
 }) {
   if (labels.length === 0) return null;
   return (
-    <details data-folded-facts className="group/folded min-w-0 text-sm">
-      <summary className="flex min-h-(--fact-row-height) cursor-default list-none items-baseline gap-1.5 rounded-sm py-1 text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11 [&::-webkit-details-marker]:hidden">
-        <CaretRightIcon
-          aria-hidden
-          weight="bold"
-          className="size-3 shrink-0 translate-y-0.5 transition-transform duration-(--brand-motion-standard) group-open/folded:rotate-90 motion-reduce:transition-none"
-        />
-        <span className="min-w-0">
-          <strong className="font-semibold text-foreground">
-            {labels.length === 1
-              ? "1 field not recorded:"
-              : `${labels.length} fields not recorded:`}
-          </strong>{" "}
-          {labels.join(", ")}
+    <details data-folded-facts className="group/folded min-w-0">
+      <summary
+        title={labels.join(", ")}
+        className="flex min-h-(--fact-row-height) w-fit cursor-default list-none items-center gap-1 rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11 [&::-webkit-details-marker]:hidden"
+      >
+        <span aria-hidden className="group-open/folded:hidden">
+          +
+        </span>
+        <span aria-hidden className="hidden group-open/folded:inline">
+          −
+        </span>
+        <span>
+          {labels.length} not recorded
+          <span className="sr-only">: {labels.join(", ")}</span>
         </span>
       </summary>
-      <div className="pt-1">{children}</div>
+      <div>{children}</div>
     </details>
   );
 }

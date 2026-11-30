@@ -3,27 +3,32 @@
   pages draw white cards on the cool grey page canvas. Every width below is
   the record pane's (the `record` container), never the viewport's.
 
-  The stack is the base: phones, coarse pointers, the inspector and narrow
-  panes read the title, the summary, Needs you, the facts, the section cards
-  and the ledger card, then Activity. A fine-pointer pane of 1040px or more
-  puts the summary column beside the main column.
+  A record is one sheet: the identity row, the glance strip, the Needs you bar,
+  then the main card (lead, standalone sections, notes, Relations, Evidence,
+  Activity) beside the Properties rail. The stack is the base: phones, coarse
+  pointers, the inspector and narrow panes read the rail as a card after the
+  lead. A pane of 62rem or more puts the rail beside the main card.
 */
 :root {
   --record-card-gap: 0.875rem;
   --record-card-pad: 1rem;
-  --record-side-width: 18.75rem;
+  --record-rail-width: 20rem;
+  --record-band-gap: 1.5rem;
+  --record-sticky-height: 1.75rem;
 }
 .record-workspace {
   min-width: 0;
-  min-height: calc(100dvh - var(--app-chrome-top));
+  display: flex;
+  flex-direction: column;
+  gap: var(--record-card-gap);
   background: var(--page-canvas);
   padding: var(--record-card-gap);
   color: var(--foreground);
 }
-.record-workspace[data-record-workspace="inspector"] {
-  --record-card-pad: 0.75rem;
-  min-height: 0;
-  padding: 0.5rem;
+/* A record that owns its page fills the pane; beside a list it is as tall as
+   its content. */
+[data-record-page] .record-workspace {
+  min-height: calc(100dvh - var(--app-chrome-top));
 }
 
 .record-cards {
@@ -48,13 +53,34 @@
   border-bottom: 0;
   padding-bottom: 0;
 }
-.record-card[data-folded] {
-  padding-block: 0.625rem;
-}
 
 .record-title {
   min-width: 0;
-  padding: 0.25rem 0.25rem var(--record-card-gap);
+  padding-inline: 0.25rem;
+}
+
+/* The glance: one card, its cells ruled by the strip's own hairlines. */
+.record-glance {
+  overflow: hidden;
+  padding: 0;
+}
+
+/* Needs you: one row of numbered items, each with its own action. */
+.record-needs {
+  padding-block: 0.5rem;
+}
+
+/* "Jump to" stands in for the sticky line where the pane is a single stack. */
+.record-jump {
+  display: none;
+}
+@container record (max-width: 40rem) {
+  .record-jump {
+    display: block;
+  }
+  .record-jump:empty {
+    display: none;
+  }
 }
 
 .record-columns {
@@ -63,38 +89,169 @@
   flex-direction: column;
   gap: var(--record-card-gap);
 }
-/* Stacked, the summary column's cards take their places in the one column:
-   summary and Needs you lead, Activity closes the page. */
-.record-side {
-  display: contents;
-}
-.record-summary-slot {
-  order: 1;
-}
-.record-checklist-slot {
-  order: 2;
-}
 .record-main {
-  order: 3;
   display: flex;
   min-width: 0;
   flex-direction: column;
-  gap: var(--record-card-gap);
+  gap: var(--record-band-gap);
 }
-.record-activity {
-  order: 4;
+/* Bands share the main card: space and one hairline between them. */
+.record-band {
   min-width: 0;
+  scroll-margin-top: calc(
+    var(--app-chrome-top) + var(--record-sticky-height) + 0.75rem
+  );
+}
+.record-band:focus {
+  outline: none;
+}
+.record-band + .record-band {
+  border-top: 1px solid var(--hairline-soft);
+  padding-top: var(--record-band-gap);
+}
+.record-band > [data-slot="section-heading"] :is(h2),
+.record-band
+  > [data-detail-section]
+  > [data-slot="section-heading"]
+  :is(h2, h3),
+.record-band
+  > [data-detail-section]
+  > div
+  > [data-slot="section-heading"]
+  :is(h2, h3) {
+  font-size: var(--text-lg);
+  line-height: var(--text-lg--line-height);
 }
 .record-main [data-detail-section],
-.record-activity [data-detail-section] {
-  scroll-margin-top: calc(var(--app-chrome-top) + 0.75rem);
+.record-rail [data-rail-section] {
+  scroll-margin-top: calc(
+    var(--app-chrome-top) + var(--record-sticky-height) + 0.75rem
+  );
 }
 
-/* Activity shows its latest entries until the member opens the whole timeline. */
-.record-activity:not([data-expanded]) [data-record-card] > div:last-child {
-  max-height: 15rem;
+/* Prose reads at a book measure, never the card's width. */
+.record-prose {
+  max-width: 68ch;
+  text-wrap: pretty;
+}
+
+/* Properties: every singular fact as label and value on one value edge. */
+.record-rail {
+  --fact-row-height: 1.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  padding: 0.75rem;
+  scroll-margin-top: calc(
+    var(--app-chrome-top) + var(--record-sticky-height) + 0.75rem
+  );
+}
+.record-rail:focus {
+  outline: none;
+}
+.record-rail-cover {
+  display: block;
   overflow: hidden;
-  mask-image: linear-gradient(to bottom, #000 80%, transparent);
+  aspect-ratio: 4 / 3;
+  border-radius: 0.5rem;
+  background: var(--muted);
+  box-shadow: inset 0 0 0 1px
+    color-mix(in srgb, var(--foreground) 8%, transparent);
+  position: relative;
+}
+.record-rail-group {
+  min-width: 0;
+}
+.record-rail-group:focus {
+  outline: none;
+}
+.record-rail-foot {
+  display: grid;
+  gap: 0.125rem;
+  border-top: 1px solid var(--border);
+  padding-top: 0.5rem;
+}
+/* A stacked rail shows its first group until the member asks for the rest. */
+.record-rail [data-properties-more][hidden] {
+  display: none;
+}
+
+/* The line that stands for the title once it scrolls away. It takes no room
+   in the flow, so showing it moves nothing. */
+.record-sticky {
+  position: sticky;
+  top: var(--app-chrome-top);
+  z-index: 20;
+  height: 0;
+  margin-bottom: calc(-1 * var(--record-card-gap));
+}
+.record-sticky-line {
+  position: absolute;
+  inset-inline: calc(-1 * var(--record-card-gap));
+  top: calc(-1 * var(--record-card-gap));
+  display: flex;
+  height: var(--record-sticky-height);
+  align-items: center;
+  gap: 0.125rem;
+  overflow: hidden;
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
+  padding-inline: var(--record-card-gap);
+  white-space: nowrap;
+  visibility: hidden;
+  opacity: 0;
+  transition:
+    opacity var(--brand-motion-fast) ease-out,
+    visibility var(--brand-motion-fast);
+}
+.record-sticky[data-stuck] .record-sticky-line {
+  visibility: visible;
+  opacity: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .record-sticky-line {
+    transition: none;
+  }
+}
+.record-sticky-identity {
+  display: flex;
+  min-width: 0;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 0.5rem;
+  margin-inline-end: 0.5rem;
+  border-inline-end: 1px solid var(--border);
+  padding-inline-end: 0.75rem;
+  font-weight: 600;
+  color: var(--foreground-strong);
+}
+.record-anchor {
+  display: inline-flex;
+  height: 1.375rem;
+  flex: none;
+  align-items: center;
+  gap: 0.3125rem;
+  border-radius: 0.375rem;
+  padding-inline: 0.5rem;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--muted-foreground);
+  outline: none;
+}
+.record-anchor:hover {
+  color: var(--foreground);
+}
+.record-anchor:focus-visible {
+  box-shadow: 0 0 0 2px var(--ring);
+}
+.record-anchor[aria-current] {
+  background: var(--row-current);
+  color: var(--foreground-strong);
+}
+@container record (max-width: 40rem) {
+  .record-sticky {
+    display: none;
+  }
 }
 
 /* The J/K cursor: one row, marked on its leading edge. */
@@ -134,7 +291,7 @@
   column-gap: 0.625rem;
   border-radius: 0.25rem;
   padding-inline: 0.125rem;
-  text-align: left;
+  text-align: start;
   font-size: var(--text-base);
   line-height: var(--text-base--line-height);
   outline: none;
@@ -212,85 +369,16 @@
   }
 }
 
-/* Facts: every singular fact as a label over its value, four to a row in
-   the main column and two in the inspector and on a narrow pane. */
-.record-facts {
-  container: facts / inline-size;
-}
-.record-facts-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 0.75rem 1.25rem;
-}
-@container facts (max-width: 48rem) {
-  .record-facts-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
-@container facts (max-width: 36rem) {
-  .record-facts-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-.record-facts-grid :is(.ledger-container, .ledger, [data-facts-group]) {
-  display: contents;
-}
-.record-facts-grid [data-facts-more]:not([hidden]) {
-  display: contents;
-}
-.record-facts-grid .ledger[data-ledger] > .ledger-row {
-  display: grid;
-  grid-column: auto;
-  min-width: 0;
-  min-height: 0;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-content: start;
-  column-gap: 0.25rem;
-  row-gap: 0.125rem;
-  padding: 0;
-  border-top: 0;
-}
-.record-facts-grid .ledger[data-ledger] > .ledger-row[data-full-width="true"],
-.record-facts-grid :is([data-folded-facts], [data-rail-section]) {
-  grid-column: 1 / -1;
-}
-.record-facts-grid
-  .ledger[data-ledger]
-  > .ledger-row
-  > [data-ledger-slot="primary"] {
-  grid-row: 1;
-  grid-column: 1 / -1;
-  font-size: var(--text-xs);
-  line-height: var(--text-xs--line-height);
-}
-.record-facts-grid
-  .ledger[data-ledger]
-  > .ledger-row
-  > [data-ledger-slot="secondary"] {
-  grid-row: 2;
-  grid-column: 1;
-  font-weight: 500;
-}
-.record-facts-grid
-  .ledger[data-ledger]
-  > .ledger-row
-  > [data-ledger-slot="actions"] {
-  grid-row: 2;
-  grid-column: 2;
-}
-.record-facts-grid [data-rail-section]:empty {
-  display: none;
-}
-
 /* The hint line names the keys; only a fine-pointer page has them. */
 .record-hints {
   display: none;
 }
 
 /* A hosted native workspace keeps the look the Apple apps shipped with: no
-   canvas and no card boxes; the title, the sections, then the facts. */
+   canvas and no card boxes. */
 :root[data-hosted-workspace] .record-workspace {
   min-height: 0;
+  gap: 0;
   padding: 0;
 }
 :root[data-hosted-workspace] .record-card {
@@ -304,32 +392,101 @@
 :root[data-hosted-workspace] .record-columns {
   gap: 0;
 }
-:root[data-hosted-workspace] .record-main {
-  display: contents;
-}
-:root[data-hosted-workspace] [data-record-facts] {
-  order: 5;
+:root[data-hosted-workspace] .record-rail {
   border-top: 1px solid var(--border);
+}
+
+@container record (min-width: 62rem) {
+  .record-columns[data-rail] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) var(--record-rail-width);
+    grid-template-rows: auto 1fr;
+    align-items: start;
+    column-gap: var(--record-card-gap);
+    row-gap: 0;
+  }
+  .record-columns[data-rail] > .record-main {
+    grid-column: 1;
+  }
+  /* Beside the rail the lead and the bands under it read as one card. */
+  .record-lead[data-joined] {
+    border-bottom: 0;
+    border-end-start-radius: 0;
+    border-end-end-radius: 0;
+    padding-bottom: var(--record-band-gap);
+  }
+  .record-rest[data-joined] {
+    border-top: 0;
+    border-start-start-radius: 0;
+    border-start-end-radius: 0;
+    padding-top: 0;
+  }
+  .record-rest[data-joined] > .record-band:first-child {
+    border-top: 1px solid var(--hairline-soft);
+    padding-top: var(--record-band-gap);
+  }
+  .record-columns[data-rail] > .record-rail {
+    position: sticky;
+    top: calc(
+      var(--app-chrome-top) + var(--record-sticky-height) +
+        var(--record-card-gap)
+    );
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    max-height: calc(
+      100dvh - var(--app-chrome-top) - var(--record-sticky-height) - 3rem
+    );
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .record-anchor[data-stacked-only] {
+    display: none;
+  }
+  .record-rail [data-properties-more][hidden] {
+    display: block;
+  }
+  .record-rail [data-properties-toggle] {
+    display: none;
+  }
+}
+/* Stacked without a rail beside them, the lead and the rest are one card
+   when nothing sits between them. */
+.record-columns:not([data-rail]) > .record-lead[data-joined] {
+  border-bottom: 0;
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+  margin-bottom: calc(-1 * var(--record-card-gap));
+}
+.record-columns:not([data-rail]) > .record-rest[data-joined] {
+  border-top: 0;
+  border-start-start-radius: 0;
+  border-start-end-radius: 0;
 }
 
 @media (min-width: 48rem) and (hover: hover) and (pointer: fine) {
   :root:not([data-hosted-workspace]) {
-    --record-card-pad: 1.125rem 1.25rem;
+    --record-card-pad: 1rem 1.25rem;
   }
-  :root:not([data-hosted-workspace]) .record-workspace,
   :root:not([data-hosted-workspace]) .record-cards {
     font-size: 0.875rem;
     line-height: 1.25rem;
   }
-  :root:not([data-hosted-workspace])
-    .record-workspace[data-record-workspace="page"] {
-    padding: 1.25rem 1.5rem 0;
+  :root:not([data-hosted-workspace]) .record-workspace {
+    font-size: var(--text-base);
+    line-height: var(--text-base--line-height);
+  }
+  :root:not([data-hosted-workspace]) [data-record-page] .record-workspace {
+    --record-card-gap: 0.875rem;
+    padding: 0.75rem 1rem 0;
   }
   :root:not([data-hosted-workspace])
     :is(.record-ledger-trigger, .record-ledger-line) {
     min-height: 2.25rem;
   }
-  :root:not([data-hosted-workspace]) .record-hints {
+  :root:not([data-hosted-workspace]) .record-band .record-ledger-trigger {
+    min-height: 1.625rem;
+  }
+  :root:not([data-hosted-workspace]) [data-record-page] .record-hints {
     position: sticky;
     bottom: 0;
     z-index: 20;
@@ -338,48 +495,10 @@
     align-items: center;
     gap: 0.75rem;
     overflow: hidden;
-    margin: var(--record-card-gap) -1.5rem 0;
+    margin: auto -1rem 0;
     border-top: 1px solid var(--border);
     background: var(--sidebar);
-    padding-inline: 1.5rem;
+    padding-inline: 1rem;
     white-space: nowrap;
   }
-
-  @container record (min-width: 60rem) {
-    :root:not([data-hosted-workspace])
-      [data-record-workspace="page"]
-      .record-columns {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) var(--record-side-width);
-      align-items: start;
-      column-gap: 1.125rem;
-    }
-    :root:not([data-hosted-workspace])
-      [data-record-workspace="page"]
-      .record-side {
-      position: sticky;
-      top: calc(var(--app-chrome-top) + var(--record-card-gap));
-      display: flex;
-      max-height: calc(100dvh - var(--app-chrome-top) - 3rem);
-      grid-column: 2;
-      grid-row: 1;
-      flex-direction: column;
-      gap: var(--record-card-gap);
-      overflow-y: auto;
-      overscroll-behavior: contain;
-    }
-    :root:not([data-hosted-workspace])
-      [data-record-workspace="page"]
-      .record-main {
-      grid-column: 1;
-      grid-row: 1;
-    }
-  }
-}
-
-/* The summary card leads with its first figure on a quiet link tint. */
-.record-summary-hero {
-  border-bottom: 1px solid var(--border);
-  background: color-mix(in srgb, var(--link) 7%, var(--card));
-  padding: 0.875rem 1rem;
 }

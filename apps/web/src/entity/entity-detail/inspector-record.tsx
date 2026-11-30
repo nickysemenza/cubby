@@ -95,13 +95,12 @@ function ResolvedInspectorRecord<E extends GenericDetailEntity>({
       <div className="px-2 empty:hidden">
         <RecordMachineryHeader entity={entity} id={record.id} />
       </div>
-      {/* The record page's cards in one narrow column: summary, Needs you,
-          facts, section cards and ledger rows. */}
+      {/* The record page's sheet at the panel's width. */}
       <RecordDetailBody
         entity={entity}
         record={record}
         onEdit={editable ? () => setEditing(true) : null}
-        variant="inspector"
+        page={false}
       />
       {EditOverride && editing ? (
         <EditOverride

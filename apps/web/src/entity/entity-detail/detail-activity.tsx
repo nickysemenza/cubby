@@ -1,38 +1,25 @@
 import type { Entity } from "@cubby/schemas/entity";
 import type { DetailActivityEvent } from "@cubby/schemas/entity-detail-data";
-import type { AuditableEntity } from "@cubby/schemas/entity-manifest";
 import { isAuditableEntity } from "@cubby/schemas/entity-manifest";
-import { useState } from "react";
+import { Fragment } from "react";
 
 import { EntityAuditLink } from "~/entity/components/entity-ref-link";
 import { EntityDisplayImagesProvider } from "~/entity/entity-media/entity-display-images";
-import { useEntityMetadata } from "~/entity/metadata";
-import { formatCalendarDay, formatInstant } from "~/lib/date-format";
-import { dateSpanParts } from "~/lib/date-span";
+import { formatInstant } from "~/lib/date-format";
 import { householdLocalDate } from "~/lib/household-date";
 import { formatCurrency } from "~/lib/number-format";
-import { useHouseholdToday } from "~/lib/use-household-today";
-import { QuerySection } from "~/ui/feedback/query-section";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
 import { VisibleContent } from "~/ui/hooks/visible-content";
 import {
-  RecordDot,
+  RecordHeading,
   RecordList,
   RecordMore,
   RecordRow,
 } from "~/ui/records/record-list";
+import { DateDisplay } from "~/ui/values/date-display";
 
 import { AuditLogList } from "../audit-log/audit-log-list";
 import { useDetailActivity } from "./use-detail-data";
-
-const changeVerb = (action: string) =>
-  action === "create"
-    ? "Created"
-    : action === "update"
-      ? "Updated"
-      : action === "delete"
-        ? "Deleted"
-        : action;
 
 function activityDay(event: DetailActivityEvent) {
   return event.allDay
@@ -51,30 +38,55 @@ function groupActivityByDay(events: readonly DetailActivityEvent[]) {
   return groups;
 }
 
-/** Each change can name an entity outside the route's direct dependencies. */
-function ChangeSubtitle({ event }: { event: DetailActivityEvent }) {
-  const fields: readonly { key: string; label: string }[] = useEntityMetadata(
-    event.entity,
-  ).fields.fields;
-  return event.subtitle
-    ?.split(", ")
-    .map((key) => fields.find((field) => field.key === key)?.label ?? key)
-    .join(", ");
+/** A dated record's row: the linked record, its context, then amount or time. */
+function ActivityRecordRow({ event }: { event: DetailActivityEvent }) {
+  return (
+    <RecordRow
+      stacked
+      primary={
+        event.shortcode ? (
+          <EntityAuditLink
+            entityKind={event.entity}
+            entityId={event.shortcode}
+            name={event.title}
+            displayImage={event.image ?? null}
+            layout="row"
+          />
+        ) : (
+          <span className="font-medium text-foreground-strong">
+            {event.title}
+          </span>
+        )
+      }
+      secondary={event.subtitle}
+      trailing={
+        event.amountCents !== undefined ? (
+          <span className="font-mono text-foreground-strong tabular-nums">
+            {formatCurrency(event.amountCents / 100)}
+          </span>
+        ) : event.allDay ? undefined : (
+          <time
+            dateTime={event.date}
+            className="font-mono text-xs text-muted-foreground tabular-nums"
+          >
+            {formatInstant(event.date, "clock")}
+          </time>
+        )
+      }
+    />
+  );
 }
 
 /**
- * One newest-first timeline: dated records from the entity's declared
- * activity relations merged with the record's own change history.
+ * One newest-first timeline: the record's own change history with the dated
+ * records from the entity's declared activity relations merged in by time.
  */
 export function DetailActivity({ entity, id }: { entity: Entity; id: string }) {
-  // The workspace section supplies the Activity heading and `#history` anchor.
+  // The workspace band supplies the Activity heading and `#activity` anchor.
   return (
     <VisibleContent
       fallback={
-        <RecordList
-          aria-label="Recent changes and spend"
-          state={{ status: "pending" }}
-        />
+        <RecordList aria-label="Activity" state={{ status: "pending" }} />
       }
     >
       <DetailActivityContent entity={entity} id={id} />
@@ -85,200 +97,79 @@ export function DetailActivity({ entity, id }: { entity: Entity; id: string }) {
 function DetailActivityContent({ entity, id }: { entity: Entity; id: string }) {
   const hydrated = useHydrated();
   const activity = useDetailActivity(
-    { source: { entityKind: entity, entityId: id }, limit: 8 },
+    { source: { entityKind: entity, entityId: id }, limit: 50 },
     hydrated,
   );
-  const events = activity.data?.pages.flatMap((page) => page.items) ?? [];
-  const groups = groupActivityByDay(events);
-  const today = useHouseholdToday() ?? householdLocalDate();
-  return (
-    <>
-      {activity.isError || activity.isPending ? (
-        <RecordList
-          aria-label="Recent changes and spend"
-          state={
-            activity.isError
-              ? { status: "error", error: activity.error, title: "activity" }
-              : { status: "pending" }
-          }
-        />
-      ) : events.length === 0 ? (
-        <RecordList
-          aria-label="Recent changes and spend"
-          empty="No activity yet."
-        />
-      ) : (
-        <EntityDisplayImagesProvider
-          refs={events.flatMap((event) =>
-            event.kind === "record" && event.shortcode
-              ? [{ entityKind: event.entity, entityId: event.shortcode }]
-              : [],
-          )}
-        >
-          <div
-            // The Activity column is narrow: there each day leads its entries
-            // as a line, and the date gutter returns from 26rem.
-            className="@container/activity space-y-1.5"
-            aria-label="Recent changes and spend"
-          >
-            {groups.map(({ day, events: dayEvents }) => (
-              <div
-                key={day}
-                className="grid grid-cols-1 items-start @min-[26rem]/activity:grid-cols-[6.5rem_minmax(0,1fr)]"
-              >
-                <div className="flex flex-wrap items-baseline gap-x-1.5 pt-0.5">
-                  <time
-                    dateTime={day}
-                    className="text-xs/4 font-medium text-foreground-strong tabular-nums"
-                  >
-                    {formatCalendarDay(
-                      day,
-                      day.startsWith(today.slice(0, 4))
-                        ? "monthDay"
-                        : "dateShort",
-                    )}
-                  </time>
-                  <div className="text-xs/4 text-muted-foreground">
-                    {dateSpanParts(day, null, today).relative}
-                  </div>
-                </div>
-                <RecordList
-                  variant="timeline"
-                  aria-label={`${formatCalendarDay(day, "dateShort")} activity`}
-                >
-                  {dayEvents.map((event) => {
-                    const title =
-                      event.kind === "change"
-                        ? changeVerb(event.title)
-                        : event.title;
-                    const subtitle = event.subtitle;
-                    const primary =
-                      event.kind === "record" && event.shortcode ? (
-                        <EntityAuditLink
-                          entityKind={event.entity}
-                          entityId={event.shortcode}
-                          name={title}
-                          displayImage={event.image ?? null}
-                          layout="row"
-                        />
-                      ) : (
-                        <span className="font-medium text-foreground-strong">
-                          {title}
-                        </span>
-                      );
-                    return (
-                      <RecordRow
-                        key={event.id}
-                        stacked
-                        leading={
-                          event.kind === "change" ? (
-                            <RecordDot
-                              label={title}
-                              color={
-                                event.title === "update"
-                                  ? "var(--action-change)"
-                                  : undefined
-                              }
-                              spoken={false}
-                              tone={
-                                event.title === "create"
-                                  ? "positive"
-                                  : event.title === "delete"
-                                    ? "destructive"
-                                    : undefined
-                              }
-                            />
-                          ) : undefined
-                        }
-                        primary={
-                          <>
-                            {primary}
-                            {event.kind === "change" && subtitle ? (
-                              <span className="text-xs text-muted-foreground">
-                                <QuerySection
-                                  title="activity fields"
-                                  resetKey={event.entity}
-                                  fallback={subtitle}
-                                >
-                                  <ChangeSubtitle event={event} />
-                                </QuerySection>
-                              </span>
-                            ) : null}
-                          </>
-                        }
-                        secondary={
-                          event.kind === "record" ? subtitle : undefined
-                        }
-                        trailing={
-                          event.amountCents !== undefined ? (
-                            <span className="font-mono text-foreground-strong tabular-nums">
-                              {formatCurrency(event.amountCents / 100)}
-                            </span>
-                          ) : event.allDay ? undefined : (
-                            <time
-                              dateTime={event.date}
-                              className="font-mono text-xs text-muted-foreground tabular-nums"
-                            >
-                              {formatInstant(event.date, "clock")}
-                            </time>
-                          )
-                        }
-                      />
-                    );
-                  })}
-                </RecordList>
-              </div>
-            ))}
-            {activity.hasNextPage ? (
-              <div className="grid grid-cols-1 @min-[26rem]/activity:grid-cols-[6.5rem_minmax(0,1fr)]">
-                <span aria-hidden />
-                <RecordList aria-label="Older activity">
-                  <RecordMore
-                    label={
-                      activity.isFetchingNextPage ? "Loading…" : "Show older"
-                    }
-                    onClick={() => void activity.fetchNextPage()}
-                  />
-                </RecordList>
-              </div>
-            ) : null}
-          </div>
-        </EntityDisplayImagesProvider>
-      )}
-      {isAuditableEntity(entity) ? (
-        <ChangeDetails entity={entity} id={id} />
-      ) : null}
-    </>
+  const records = (
+    activity.data?.pages.flatMap((page) => page.items) ?? []
+  ).filter((event) => event.kind === "record");
+  const more = activity.hasNextPage ? (
+    <RecordList aria-label="Older records">
+      <RecordMore
+        label={activity.isFetchingNextPage ? "Loading…" : "Show older records"}
+        onClick={() => void activity.fetchNextPage()}
+      />
+    </RecordList>
+  ) : null;
+  const images = records.flatMap((event) =>
+    event.shortcode
+      ? [{ entityKind: event.entity, entityId: event.shortcode }]
+      : [],
   );
-}
-
-/** The full audit trail behind the summarized change rows: previous and
- * applied values, actor, and Run provenance. Queried only once opened. */
-function ChangeDetails({
-  entity,
-  id,
-}: {
-  entity: AuditableEntity;
-  id: string;
-}) {
-  const [open, setOpen] = useState(false);
-  return (
-    <details
-      className="mt-1 text-sm"
-      onToggle={(event) => setOpen(event.currentTarget.open)}
-    >
-      <summary className="w-fit cursor-pointer rounded-sm text-xs text-muted-foreground outline-none hover:text-foreground-strong focus-visible:ring-2 focus-visible:ring-ring">
-        Change details
-      </summary>
-      {open ? (
-        <div className="mt-2">
-          <AuditLogList
-            entityKind={entity}
-            entityId={id}
-            showEntityLink={false}
+  if (isAuditableEntity(entity))
+    return (
+      <EntityDisplayImagesProvider refs={images}>
+        {activity.isError ? (
+          <RecordList
+            aria-label="Dated records"
+            state={{
+              status: "error",
+              error: activity.error,
+              title: "dated records",
+            }}
           />
-        </div>
-      ) : null}
-    </details>
+        ) : null}
+        <AuditLogList
+          record
+          entityKind={entity}
+          entityId={id}
+          showEntityLink={false}
+          extra={{
+            rows: records.map((event) => ({
+              id: event.id,
+              at: new Date(event.date),
+              node: <ActivityRecordRow event={event} />,
+            })),
+            pending: activity.isPending && !activity.isError,
+          }}
+        />
+        {more}
+      </EntityDisplayImagesProvider>
+    );
+  // An entity without a change history lists its dated records by day.
+  return activity.isError || activity.isPending ? (
+    <RecordList
+      aria-label="Activity"
+      state={
+        activity.isError
+          ? { status: "error", error: activity.error, title: "activity" }
+          : { status: "pending" }
+      }
+    />
+  ) : records.length === 0 ? (
+    <RecordList aria-label="Activity" empty="No activity yet." />
+  ) : (
+    <EntityDisplayImagesProvider refs={images}>
+      <RecordList variant="timeline" aria-label="Activity" footer={more}>
+        {groupActivityByDay(records).map(({ day, events }) => (
+          <Fragment key={day}>
+            <RecordHeading label={<DateDisplay start={day} />} />
+            {events.map((event) => (
+              <ActivityRecordRow key={event.id} event={event} />
+            ))}
+          </Fragment>
+        ))}
+      </RecordList>
+    </EntityDisplayImagesProvider>
   );
 }

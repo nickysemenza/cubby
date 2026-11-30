@@ -8,9 +8,10 @@ import { displayItem } from "@cubby/schemas/entity-definitions/label-field";
 import type { EntityFieldModel } from "@cubby/schemas/entity-fields";
 import { runWaitingOn, type RunWaitingOn } from "@cubby/schemas/execution";
 import { kernelStage, type KernelStage } from "@cubby/schemas/kernel/stage";
-import type { QueryClient } from "@tanstack/react-query";
+import { SparkleIcon } from "@phosphor-icons/react/dist/csr/Sparkle";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { z } from "zod";
 
 import { renderDetailFieldValue } from "~/entity/display/entity-display";
@@ -200,6 +201,34 @@ export function headerLinesOf<E extends GenericDetailEntity>(
   });
 }
 
+/**
+ * The declared lines as the identity row's context: `Label value` runs on one
+ * muted line, each wrapping whole.
+ */
+export function RecordContextLines<E extends GenericDetailEntity>({
+  entity,
+  record,
+}: {
+  entity: E;
+  record: DetailRecordOf<E>;
+}) {
+  const queryClient = useQueryClient();
+  return headerLinesOf(queryClient, entity, record).map((line) => (
+    <span key={line.label} className="min-w-0">
+      {line.label}{" "}
+      <span
+        className={
+          line.figure
+            ? "font-mono font-medium text-foreground tabular-nums"
+            : "font-medium text-foreground"
+        }
+      >
+        {line.value}
+      </span>
+    </span>
+  ));
+}
+
 const storedSummary = z.object({
   text: z.string().min(1),
   model: z.string().min(1),
@@ -223,4 +252,50 @@ export function aiSummaryOf<E extends GenericDetailEntity>(
     field ? readField(record, field) : undefined,
   );
   return parsed.success ? parsed.data : null;
+}
+
+/**
+ * The labelled AI-written summary, held to three lines until the member asks
+ * for the rest.
+ */
+export function RecordAiSummary({
+  text,
+  attribution,
+}: {
+  text: string;
+  attribution: string;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <section
+      aria-label="AI-written summary"
+      className="record-prose min-w-0 pt-1 text-sm"
+    >
+      <p className="mb-0.5 flex items-start gap-1 text-xs text-muted-foreground">
+        <SparkleIcon
+          aria-hidden
+          weight="bold"
+          className="mt-0.5 size-3 shrink-0"
+        />
+        {attribution}
+      </p>
+      <p
+        className={
+          open
+            ? "whitespace-pre-line text-foreground"
+            : "line-clamp-3 whitespace-pre-line text-foreground"
+        }
+      >
+        {text}
+      </p>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+        className="rounded-sm text-xs text-link outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
+      >
+        {open ? "Less" : "More"}
+      </button>
+    </section>
+  );
 }
