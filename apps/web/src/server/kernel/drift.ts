@@ -65,7 +65,6 @@ import {
   CUBBY_DRIFT_CHECK_INPUT,
   DRIFT_GAP_INPUTS,
   cubbyDriftCheckGap,
-  disagreementGaps,
   heldBaselineGap,
 } from "./held-gap";
 import {
@@ -325,13 +324,16 @@ async function proposeOrAdvance(
 }
 
 /**
- * A scope's gaps other than a Drift proposal's own, in order: replacing a
- * proposal's gaps keeps member Ask gaps, retries and Evidence waits.
+ * A scope's gaps other than a Drift proposal's own and other than those the
+ * same computation just produced (`fresh`), in order: replacing a proposal's
+ * gaps keeps member Ask gaps, retries and Evidence waits.
  */
-const otherGaps = (gaps: SQL) => sql`coalesce((
+const otherGaps = (gaps: SQL, fresh: SQL = sql`'[]'::jsonb`) => sql`coalesce((
   SELECT jsonb_agg(e.gap ORDER BY e.position)
   FROM jsonb_array_elements(${gaps}) WITH ORDINALITY AS e(gap, position)
   WHERE NOT (e.gap->>'input' = ANY(${textArrayParam([...DRIFT_GAP_INPUTS])}))
+    AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(${fresh}) n
+      WHERE n->>'input' = e.gap->>'input')
 ), '[]'::jsonb)`;
 
 /** Recent answers per feature and tier that set a proposal's cost estimate. */
@@ -432,11 +434,12 @@ export function driftGaps(
   ruling: DriftRuling,
   proposalHash: string,
 ): KernelGap[] {
+  // A disagreement shows the member hold beside the gaps that resolve it.
   if (ruling === "disagreement")
-    return disagreementGaps(
-      computed.desired?.gaps ?? [],
-      computed.desired?.disagreements ?? [],
-    );
+    return [
+      heldBaselineGap(computed.scope, proposalHash),
+      ...(computed.desired?.gaps ?? []),
+    ];
   if (ruling === "rewrite") return [cubbyDriftCheckGap()];
   return [heldBaselineGap(computed.scope, proposalHash)];
 }
@@ -467,12 +470,7 @@ export async function recordDrifts(
   const rows = await Promise.all(
     proposals.map(async ({ computed, diff, ruling }) => {
       const proposal = await proposalOf(q, computed, diff);
-      // A stored proposal's one gap of its own: a disagreement reads as the
-      // member hold it is, beside the reconciler's own gaps already shown.
-      const gaps =
-        ruling === "disagreement"
-          ? [heldBaselineGap(computed.scope, proposal.proposalHash)]
-          : driftGaps(computed, ruling, proposal.proposalHash);
+      const gaps = driftGaps(computed, ruling, proposal.proposalHash);
       return {
         scopeKind: computed.scope.kind,
         scopeKey: computed.scope.key,
@@ -525,7 +523,7 @@ export async function recordDrifts(
         ON history.feature = filed.feature AND history.tier IS NOT DISTINCT FROM filed.tier
       GROUP BY filed."scopeKind", filed."scopeKey"
     ), held AS (
-      UPDATE "ScopeState" s SET gaps = incoming.gaps || ${otherGaps(sql`s.gaps`)},
+      UPDATE "ScopeState" s SET gaps = incoming.gaps || ${otherGaps(sql`s.gaps`, sql`incoming.gaps`)},
         stage = CASE WHEN s.stage = ${"stuck"} THEN s.stage ELSE incoming.stage END,
         "nextActor" = incoming."nextActor", "firstGap" = incoming."firstGap"
       FROM incoming
@@ -949,8 +947,10 @@ export async function approveByCubby(
   if (outcome !== "stale") return outcome;
   const gaps = [heldBaselineGap(scope, proposalHash)];
   // Only a proposal still waiting on Cubby's check becomes a Member hold;
-  // the scope's other gaps stay.
-  const held = await repositoryQueries(db).execute<{ found: number }>(sql`
+  // the scope's other gaps stay. The write gate orders it with any refresh,
+  // so it never names a hash a refresh has replaced.
+  const held = await householdWrite(db, (tx) =>
+    repositoryQueries(tx).execute<{ found: number }>(sql`
     UPDATE "ScopeState" s SET gaps = ${JSON.stringify(gaps)}::jsonb || ${otherGaps(sql`s.gaps`)},
       stage = ${resolveStage({ ended: false, stuck: false, working: false, gaps })},
       "nextActor" = ${nextActor(gaps)}, "firstGap" = ${gaps[0]!.input}
@@ -958,7 +958,8 @@ export async function approveByCubby(
       AND s.gaps @> ${JSON.stringify([{ input: CUBBY_DRIFT_CHECK_INPUT }])}::jsonb
       AND EXISTS (SELECT 1 FROM "Drift" p WHERE p."scopeKind" = s."scopeKind"
         AND p."scopeKey" = s."scopeKey" AND p."proposalHash" = ${proposalHash})
-    RETURNING 1 AS found`);
+    RETURNING 1 AS found`),
+  );
   return held.rows.length ? "held" : outcome;
 }
 

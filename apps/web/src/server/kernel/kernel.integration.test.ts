@@ -4712,6 +4712,71 @@ describe("evidence-facts kernel", () => {
     ]);
   });
 
+  it("keeps the agent wait a settled scope's refresh to an itemization disagreement computes", async () => {
+    let contradiction: string | null = null;
+    const hooks = {
+      disagreement: () => contradiction,
+      disagreementWait: true,
+    };
+    const { kernel: first } = kernelWith(hooks);
+    await first.append(ctx.db, [
+      charge("ORD-ITEMIZE", 1250),
+      receipt("ORD-ITEMIZE", "Synthetic Grocer"),
+    ]);
+    await settle(first);
+    const { kernel } = kernelWith({ ...hooks, purchaseVersion: 2 });
+    await settle(kernel);
+    const stored = async () =>
+      (
+        await repositoryQueries(ctx.db).execute<{
+          hash: string;
+          gaps: {
+            input: string;
+            actor: string;
+            actions: { value: unknown }[];
+          }[];
+        }>(sql`
+          SELECT p."proposalHash" AS hash, s.gaps FROM "Drift" p JOIN "ScopeState" s
+            ON s."scopeKind" = p."scopeKind" AND s."scopeKey" = p."scopeKey"
+          WHERE p."scopeKey" = 'ORD-ITEMIZE'`)
+      ).rows[0];
+    const held = await stored();
+    expect(held?.gaps.map((gap) => gap.input)).toEqual([
+      "approval of the change to accepted records",
+    ]);
+    // The new itemization contradicts the recorded lines with equal totals.
+    contradiction = "synthetic lines contradict the recorded itemization";
+    await expect(
+      kernel.approveDrift(
+        ctx.db,
+        ctx.actor,
+        { kind: PURCHASE_SCOPE, key: "ORD-ITEMIZE" },
+        held!.hash,
+      ),
+    ).resolves.toBe("stale");
+    const refreshed = await stored();
+    expect(refreshed?.hash).not.toBe(held!.hash);
+    expect(
+      refreshed?.gaps.filter(
+        (gap) => gap.input === "approval of the change to accepted records",
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        actions: [
+          expect.objectContaining({
+            value: { proposalHash: refreshed!.hash },
+          }),
+        ],
+      }),
+    ]);
+    expect(refreshed?.gaps).toContainEqual(
+      expect.objectContaining({
+        input: "the line correspondence",
+        actor: "agent",
+      }),
+    );
+  });
+
   it("never lets Cubby approve a refreshed proposal that now needs a member", async () => {
     let asks = false;
     const hooks = {

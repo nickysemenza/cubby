@@ -128,7 +128,12 @@ import {
 import { createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { householdWrite, decide, recordSubject } from "~/server/kernel/api";
+import {
+  householdWrite,
+  decide,
+  isDriftGap,
+  recordSubject,
+} from "~/server/kernel/api";
 import { enterWriteTransaction } from "~/server/kernel/gate";
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 
@@ -2384,13 +2389,16 @@ export async function commitPurchaseImport(
                 .map((gap) => [`${gap.kind}:${gap.input}`, gap] as const),
             ).values(),
           ];
-          const decisionGaps = gaps.filter(
-            (gap) => gap.kind === "decision" || gap.kind === "unsupported",
-          );
           // A disagreement whose question an agent owns (equal totals, only
-          // the line mapping open) still needs the source-order review.
+          // the line mapping open) still needs the source-order review; its
+          // Drift's own approval gap is not that question.
           const disagrees = relatedOutcomes.some(
             (row) => !!row.disagreements?.length,
+          );
+          const decisionGaps = gaps.filter(
+            (gap) =>
+              (gap.kind === "decision" || gap.kind === "unsupported") &&
+              !(disagrees && isDriftGap(gap)),
           );
           const needsDecision =
             decisionGaps.length > 0 ||

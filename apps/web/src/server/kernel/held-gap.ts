@@ -43,6 +43,10 @@ export const DRIFT_GAP_INPUTS = [
   CUBBY_DRIFT_CHECK_INPUT,
 ] as const;
 
+/** Whether a gap is a Drift proposal's own, not one its reconciler raised. */
+export const isDriftGap = (gap: Pick<KernelGap, "input">) =>
+  DRIFT_GAP_INPUTS.some((input) => input === gap.input);
+
 /** A rewrite Cubby approves itself in the next routine window. */
 export const cubbyDriftCheckGap = (): KernelGap => ({
   kind: "evidence",

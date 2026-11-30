@@ -402,45 +402,6 @@ function citesDecisions(
   );
 }
 
-/**
- * Accepted evidence stays bound while its booking waits: a decision or
- * baseline binding the derivation stopped emitting is kept when the run
- * changes no record, the scope waits on a member or on evidence, and the run
- * binds nothing else for that fact. A successor's binding replaces it, and
- * withdrawn evidence goes once nothing waits.
- */
-function retainWaitingBindings(
-  computed: Computed,
-  proposed: Difference,
-  options: ApplyOptions,
-): Difference {
-  if (
-    options.releaseBaseline ||
-    !proposed.bindingsRemove.length ||
-    proposed.inserts.some((entry) => !entry.target.projection) ||
-    proposed.updates.some((entry) => !entry.target.projection) ||
-    proposed.removals.length ||
-    proposed.rejections.length ||
-    proposed.merges.length ||
-    !computed.desired!.gaps.some(
-      (gap) => gap.actor === "you" || gap.kind === "evidence",
-    )
-  )
-    return proposed;
-  return {
-    ...proposed,
-    bindingsRemove: proposed.bindingsRemove.filter(
-      (binding) =>
-        (binding.basis !== "decision" && binding.basis !== "baseline") ||
-        proposed.bindingsAdd.some(
-          (added) =>
-            added.fact.kind === binding.fact.kind &&
-            added.fact.id === binding.fact.id,
-        ),
-    ),
-  };
-}
-
 function holdsBaseline(
   computed: Computed,
   proposed: Difference,
@@ -1205,7 +1166,7 @@ async function applyBatch(
     );
     const diff = heldBaseline
       ? decisionUpdates(item.computed, proposed)
-      : retainWaitingBindings(item.computed, proposed, options);
+      : proposed;
     const disagrees = item.computed.desired.disagreements.length > 0;
     // A disagreement is shown as computed and cannot be approved. Otherwise
     // approval releases the baseline itself, and an input-triggered hold

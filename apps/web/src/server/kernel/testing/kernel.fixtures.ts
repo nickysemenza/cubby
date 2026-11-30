@@ -170,6 +170,8 @@ export type FixtureHooks = {
   linkedDecision?: boolean;
   onRemove?: () => Promise<void>;
   disagreement?: () => string | null;
+  /** With a disagreement, an agent maps the conflicting lines. */
+  disagreementWait?: boolean;
   /** An existing Vendor the purchase scope takes ownership of. */
   attach?: () => string | null;
   /** Runs inside each `load`, before it reads; tests mutate inputs here. */
@@ -420,6 +422,8 @@ export function fixtureModule(hooks: FixtureHooks = {}) {
       }
       const disagreement = hooks.disagreement?.();
       if (disagreement) c.disagree(disagreement);
+      if (disagreement && hooks.disagreementWait)
+        c.gap.evidence("the line correspondence", "agent");
       const attached = hooks.attach?.();
       if (attached) {
         // As an order does: re-emit the attachment and keep the owned link.
