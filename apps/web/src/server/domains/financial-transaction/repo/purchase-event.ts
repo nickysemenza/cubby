@@ -1162,14 +1162,17 @@ export function createPurchaseEvent({
             seed.naturalKey.startsWith("legacy:")
               ? seed.naturalKey.slice("legacy:".length)
               : null;
+          const retiredPurchase = originalPurchaseId
+            ? c.stored(purchaseRecords, seed.naturalKey)
+            : null;
           // A retired Purchase key preserves its snapshot and cannot prove a new binding.
           if (
             originalPurchaseId &&
             originalPurchaseId !== id &&
-            c.recordId(purchaseRecords, seed.naturalKey) === id &&
+            retiredPurchase &&
+            retiredPurchase.deletedAt === null &&
             !livePurchaseKeys.has(seed.naturalKey) &&
-            c.reference("purchase", originalPurchaseId) === id &&
-            input.purchases.some((row) => row.id === id && !row.deletedAt)
+            c.reference("purchase", originalPurchaseId) === id
           ) {
             c.keepBaselineBinding(fact, originalPurchaseId);
             const proof = input.bindings.find(
