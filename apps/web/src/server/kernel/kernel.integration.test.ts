@@ -3859,7 +3859,10 @@ describe("evidence-facts kernel", () => {
               return new Map(keys.map((key) => [key, null]));
             },
             reconcile(_input, c) {
-              if (version > 1) c.gap.decision("a reviewed current rule");
+              if (version > 1) {
+                c.gap.decision("a reviewed current rule");
+                c.emit(scope);
+              }
               return c.done();
             },
           }),
@@ -3919,6 +3922,81 @@ describe("evidence-facts kernel", () => {
         })),
       ),
     );
+  });
+
+  it("previews an ownership-only attach and retires it when the evidence no longer calls for it", async () => {
+    const seller = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic existing seller",
+    });
+    const scope = { kind: "fixture.reviewedAttach", key: seller.id };
+    const target = writes(vendor, [], { entity: "vendor" });
+    let attach = false;
+    const kernelAt = (version: number) =>
+      createKernel([
+        defineModule({
+          name: "reviewedAttach",
+          reconcilers: [
+            defineReconciler({
+              scope: scope.kind,
+              lane: "money",
+              version,
+              reads: [source.table(vendor, ["name"])],
+              writes: [target],
+              load: async (_reads, keys) =>
+                new Map(keys.map((key) => [key, key])),
+              reconcile(key, c) {
+                if (attach) c.attach(target, "seller", key);
+                return c.done();
+              },
+            }),
+          ],
+        }),
+      ]);
+    const initial = kernelAt(1);
+    await initial.emitWrites(ctx.db, {
+      table: vendor,
+      ids: [seller.id],
+      columns: ["name"],
+      discovers: [scope],
+    });
+    await settle(initial);
+    const proposals = () =>
+      repositoryQueries(ctx.db)
+        .select()
+        .from(drift)
+        .where(eq(drift.scopeKind, scope.kind));
+    const owners = () =>
+      repositoryQueries(ctx.db)
+        .select()
+        .from(recordKey)
+        .where(eq(recordKey.scopeKind, scope.kind));
+    attach = true;
+    const second = kernelAt(2);
+    await settle(second);
+    const [proposal] = await proposals();
+    expect(proposal?.difference).toMatchObject({
+      inserts: [],
+      updates: [],
+      ownership: { add: [{ entityId: seller.id, minted: false }] },
+    });
+    expect(await owners()).toEqual([]);
+    attach = false;
+    await expect(
+      second.approveDrift(ctx.db, ctx.actor, scope, proposal!.proposalHash),
+    ).resolves.toBe("stale");
+    expect(await proposals()).toEqual([]);
+    expect(await owners()).toEqual([]);
+
+    attach = true;
+    const third = kernelAt(3);
+    await settle(third);
+    const [current] = await proposals();
+    await expect(
+      third.approveDrift(ctx.db, ctx.actor, scope, current!.proposalHash),
+    ).resolves.toBe("applied");
+    expect(await owners()).toMatchObject([
+      { entityId: seller.id, minted: false },
+    ]);
   });
 
   it("turns a version change alone into a Drift proposal, not a record change", async () => {

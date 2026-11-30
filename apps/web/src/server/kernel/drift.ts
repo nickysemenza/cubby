@@ -142,18 +142,19 @@ async function proposeOrAdvance(
   tx: Database,
   registry: KernelRegistry,
   computed: readonly Computed[],
+  mode: "sweep" | "refresh" = "sweep",
 ): Promise<void> {
   const q = repositoryQueries(tx);
   const historical = await historicalDeferrals(q, computed);
   const plans = computed.flatMap((entry) => {
     if (entry.error !== null || !entry.desired) return [];
     const diff = difference(entry, { releaseBaseline: true });
+    // A clean sweep publishes no work. Routine triggers still belong in the
+    // approval hash when another effect makes publication necessary.
     const unchanged =
       semanticallyEmpty(diff) &&
       !entry.desired.disagreements.length &&
-      !entry.desired.attachments?.length &&
-      !entry.desired.emits.length &&
-      !entry.desired.changeFollowups.length;
+      !entry.desired.attachments?.length;
     // A rules sweep can leave accepted values in place without re-asking for
     // enrichment. Blank fills still run through their reconciler.
     const deferHistorical = historical.has(scopeId(entry.scope));
@@ -176,6 +177,7 @@ async function proposeOrAdvance(
         deferred,
         clean: unchanged && !needed.length,
         fill:
+          mode === "sweep" &&
           unchanged &&
           !deferred.size &&
           needed.every((missing) => missing.fill),
@@ -247,7 +249,7 @@ async function proposeOrAdvance(
     if (dirtied.count) await wakeAfterCommit(tx, dirtied);
   }
   const drifts = fenced.filter((plan) => !plan.clean && !plan.fill);
-  await recordDrifts(q, drifts, { hold: true });
+  await recordDrifts(q, drifts, { hold: mode === "sweep" });
 }
 
 /** Recent answers per feature and tier that set a proposal's cost estimate. */
@@ -576,8 +578,8 @@ async function approveOne(
         current.rules !== reconciler.rules ||
         candidate.proposalHash !== proposalHash
       ) {
-        // Refresh the proposal without publishing a reconciliation or filing asks.
-        await recordDrifts(writes, [{ computed, diff }]);
+        // Refresh without admitting work, or retire a proposal that is now clean.
+        await proposeOrAdvance(tx, registry, [computed], "refresh");
         return "stale";
       }
       const claimed = await claimForApproval(writes, registry, scope);
