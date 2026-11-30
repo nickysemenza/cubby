@@ -444,17 +444,19 @@ scopes and member grants unchanged:
   requires a separate client per workflow. Adopting a Workspace MCP server
   means creating a new agentic OAuth client for the agent path, never marking
   or replacing the sign-in client.
-- From February 1, 2027, a tool that "is or is driven by an AI Agent" must use a
-  Google MCP server, and an AI agent calling Workspace REST APIs directly is
-  limited to Standard Tier quotas
+- From February 1, 2027, a tool that "is or is driven by an AI Agent, an AI
+  Harness or an AI model or service employing an AI model" must use Google's MCP
+  servers or the Google Workspace CLI, and an AI agent calling Workspace REST
+  APIs directly is limited to Standard Tier quotas
   ([Workspace AI Tools Addendum](https://workspace.google.com/terms/ai-tools),
-  [usage tiers](https://developers.google.com/workspace/tools-safety),
+  [usage tiers](https://developers.google.com/workspace/guides/quota-usage-tiers),
   [Workspace Updates](https://workspaceupdates.googleblog.com/2026/11/mcp-servers-cli-standardized-usage-tiers-now-available.html)).
-  Scheduled Gmail discovery is not agent-driven, but the `mail` tool's live
-  Gmail calls (`purchase-import/operations/mail-tool.ts`) run for the Mail
-  import coordinator and member Claude/Codex sessions, so that path falls under
-  the addendum. These pages do not say whether consumer Gmail accounts
-  are covered.
+  The `mail` tool's live Gmail calls (`purchase-import/operations/mail-tool.ts`)
+  run for the Mail import coordinator and member Claude/Codex sessions, so that
+  path falls under the addendum. Scheduled Gmail discovery fetches over REST and
+  classifies mail with the relevance model, so whether the "AI model or service"
+  wording covers it is undecided. These pages do not say whether consumer Gmail
+  accounts are covered.
 
 ## AI providers
 
