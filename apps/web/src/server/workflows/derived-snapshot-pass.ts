@@ -9,6 +9,7 @@ import { derivedComputes } from "./derived-computes";
 // claim runs pages until its lease or window runs short.
 export const derivedSnapshotPass = definePass({
   name: DERIVED_SNAPSHOT_PASS,
+  activeStart: "restart",
   window: "routine",
   gate: "queued",
   run: (db, cursor, claim) =>

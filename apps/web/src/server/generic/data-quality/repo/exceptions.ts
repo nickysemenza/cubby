@@ -157,7 +157,6 @@ const mutateException = async (
     await tx.execute(
       sql`UPDATE ${table} SET "updatedAt" = ${now} WHERE ${table.id} = ${id}`,
     );
-    // A waiver changes the published check state; enroll the quality family.
     await recordChange(tx, { kind: "source", categories: [entityKind] });
     const changes = computeChanges(
       { dataExceptions: current },
