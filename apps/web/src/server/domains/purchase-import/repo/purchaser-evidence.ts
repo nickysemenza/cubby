@@ -33,8 +33,7 @@ import {
 import { ensureMailVendorAccount } from "./gmail/mail-account";
 
 /** The Decision slot a member's purchaser answer for one Email checksum holds. */
-export const purchaserDecisionSlot = (checksum: string) =>
-  `purchaser:${checksum}`;
+const purchaserDecisionSlot = (checksum: string) => `purchaser:${checksum}`;
 
 /**
  * P1: the newest purchaser assignment for this Email at this checksum, when a
@@ -78,7 +77,7 @@ function purchaserPrecedent(_email: {
   return null;
 }
 
-export const purchaserEvidenceRequired = (
+const purchaserEvidenceRequired = (
   absent: "household_forward" | "ambiguous",
   detail: string,
 ) =>

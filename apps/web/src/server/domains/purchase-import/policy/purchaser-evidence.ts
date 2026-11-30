@@ -20,17 +20,14 @@ import type {
   MailOwnerContext,
 } from "~/server/domains/purchase-import/repo/mail-owner-types";
 
-export type PurchaserBasis =
-  | "decision"
-  | "authenticated_account"
-  | "direct_mail";
+type PurchaserBasis = "decision" | "authenticated_account" | "direct_mail";
 
 /**
  * `household_forward`: the other member sent or forwarded it and their own
  * mailbox runs Mail import, so their original can supply the proof (an
  * Evidence wait). `ambiguous`: nothing will (a Member hold).
  */
-export type PurchaserAbsence = "household_forward" | "ambiguous";
+type PurchaserAbsence = "household_forward" | "ambiguous";
 
 export type PurchaserProof =
   | { partyId: LedgerPartyId; basis: PurchaserBasis }

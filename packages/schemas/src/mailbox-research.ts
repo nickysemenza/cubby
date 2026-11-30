@@ -617,9 +617,6 @@ export const authenticatedPurchaserEvidence = z
   .describe(
     "The order page of the vendor account signed in in your own browser: its url and a quote naming the order id. It proves you bought the order, so Cubby binds your Vendor Account. Omit unless you read that page yourself.",
   );
-export type AuthenticatedPurchaserEvidence = z.infer<
-  typeof authenticatedPurchaserEvidence
->;
 
 const mailResolveDisposition = z.discriminatedUnion("kind", [
   z
@@ -717,7 +714,6 @@ export const mailState = z.strictObject({
   outcome: emailImportOutcome.nullable(),
   runId: runShortcode.nullable(),
 });
-export type MailState = z.infer<typeof mailState>;
 export const mailResolveInput = mailMessageRef.extend({
   checksum: sha256.describe(
     "The checksum purchase_import_read.mail_read returned for this Email.",

@@ -14,10 +14,10 @@ import { account, user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { ledgerParty } from "~/server/db/schema";
+import { readMailImportSettings } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import type { MailOwnerContext } from "~/server/domains/purchase-import/repo/mail-owner-types";
 
 import { gmailOAuthConfigured, gmailProviderForUser } from "./gmail/provider";
-import { readMailImportSettings } from "./mail-import-settings";
 
 // A Google account's address never changes under its id; a failed read is
 // not cached so the next judgment retries it.
