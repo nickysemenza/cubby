@@ -732,7 +732,11 @@ export function WhyValueContents({
             Refresh value and explanation
           </Button>
           {refresh.isError ? (
-            <ErrorDisplay error={refresh.error} title="refreshing this value" />
+            <ErrorDisplay
+              live="alert"
+              error={refresh.error}
+              title="refreshing this value"
+            />
           ) : null}
         </Stack>
       ) : (

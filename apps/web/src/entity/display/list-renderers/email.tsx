@@ -5,8 +5,8 @@ import { cn } from "cn";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { createCubbyColumnCollection } from "~/ui/data-table/table-features";
 import { FieldValueMark } from "~/ui/derived/value-mark";
+import { ChipCluster } from "~/ui/records/chip-cluster";
 import { NoneValue } from "~/ui/text/none-value";
-import { TruncatedList } from "~/ui/text/truncated-list";
 
 import type { ListRenderer } from "../list-renderer-types";
 
@@ -42,26 +42,27 @@ const purchaseLinks: ListRenderer<"email"> = (helper) =>
             return (
               <FieldValueMark envelope={envelope}>
                 {links.length ? (
-                  <TruncatedList
-                    items={links}
-                    maxItems={2}
-                    renderItem={(link) => (
-                      <span
-                        key={link.purchaseId}
-                        className="inline-flex items-center gap-1"
-                      >
-                        <EntityRefLink
-                          entity="purchase"
-                          id={link.purchaseId}
-                          name={link.purchaseId}
-                        />
-                        <span
-                          className={cn("text-2xs", STATE_CLASS[link.state])}
-                        >
-                          {EMAIL_LINK_STATE_LABEL[link.state]}
+                  <ChipCluster
+                    lines={1}
+                    limit={2}
+                    items={links.map((link) => ({
+                      key: link.purchaseId,
+                      label: link.purchaseId,
+                      node: (
+                        <span className="inline-flex items-center gap-1">
+                          <EntityRefLink
+                            entity="purchase"
+                            id={link.purchaseId}
+                            name={link.purchaseId}
+                          />
+                          <span
+                            className={cn("text-2xs", STATE_CLASS[link.state])}
+                          >
+                            {EMAIL_LINK_STATE_LABEL[link.state]}
+                          </span>
                         </span>
-                      </span>
-                    )}
+                      ),
+                    }))}
                   />
                 ) : (
                   <NoneValue />

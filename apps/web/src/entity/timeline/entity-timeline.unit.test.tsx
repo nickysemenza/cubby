@@ -367,13 +367,15 @@ describe("timeline query lifecycle", () => {
     await act(async () => {
       await harness.queryClient.refetchQueries();
     });
-    expect(await screen.findByRole("alert")).toHaveTextContent(
+    expect(await screen.findByRole("status")).toHaveTextContent(
       "SQLSTATE 08006 synthetic timeline refresh",
     );
     expect(screen.getByText("Bench vise")).toBe(content);
     fail = false;
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    await waitFor(() =>
+      expect(screen.queryByText(/SQLSTATE 08006/)).toBeNull(),
+    );
     expect(screen.getByText("Bench vise")).toBe(content);
   });
   it("removes loaded history immediately when the date scope changes", async () => {

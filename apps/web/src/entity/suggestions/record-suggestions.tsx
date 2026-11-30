@@ -168,7 +168,11 @@ function FieldProposal({
         {review.data?.status === "waiting" ? "Cubby is reworking this" : null}
       </output>
       {review.error ? (
-        <ErrorDisplay error={review.error} title="this suggestion" />
+        <ErrorDisplay
+          live="alert"
+          error={review.error}
+          title="this suggestion"
+        />
       ) : null}
     </span>
   );

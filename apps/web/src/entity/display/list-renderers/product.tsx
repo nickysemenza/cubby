@@ -3,9 +3,9 @@ import { Link } from "@tanstack/react-router";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { createCubbyColumnCollection } from "~/ui/data-table/table-features";
+import { ChipCluster } from "~/ui/records/chip-cluster";
 import { Badge } from "~/ui/reui/badge";
 import { NoneValue } from "~/ui/text/none-value";
-import { TruncatedList } from "~/ui/text/truncated-list";
 
 import type { ListRenderer } from "../list-renderer-types";
 
@@ -50,22 +50,25 @@ const tagLinks: ListRenderer<"product"> = (helper) =>
             const tags = info.getValue();
             if (!tags.length) return <NoneValue />;
             return (
-              <TruncatedList
-                items={tags}
-                maxItems={2}
+              <ChipCluster
+                lines={1}
+                limit={2}
                 // `stopPropagation`: rows carry the preview onRowClick and
                 // TanStack's Link preventDefaults without stopping propagation,
                 // so the chip would also open the sheet.
-                renderItem={(tag) => (
-                  <Link
-                    key={tag}
-                    to="/products"
-                    search={{ tags: tag }}
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <Badge variant="outline">{tag}</Badge>
-                  </Link>
-                )}
+                items={tags.map((tag) => ({
+                  key: tag,
+                  label: tag,
+                  node: (
+                    <Link
+                      to="/products"
+                      search={{ tags: tag }}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <Badge variant="outline">{tag}</Badge>
+                    </Link>
+                  ),
+                }))}
               />
             );
           },

@@ -162,6 +162,7 @@ export function MachineryPanelFor({
       </output>
       {actions.error ? (
         <ErrorDisplay
+          live="alert"
           error={actions.error}
           title="this decision"
           onRetry={actions.retry}
@@ -249,6 +250,7 @@ function MachineryHeader({
       </output>
       {actions.error ? (
         <ErrorDisplay
+          live="alert"
           error={actions.error}
           title="this decision"
           onRetry={actions.retry}
