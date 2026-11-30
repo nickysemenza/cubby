@@ -25,6 +25,7 @@ import {
 } from "~/server/domains/household-contribution/repo/allocation";
 import {
   matchCompletePaymentSet,
+  sameLineTitle,
   sourceFinancialFacts,
 } from "~/server/domains/purchase-import/policy/import-lines";
 import {
@@ -352,7 +353,7 @@ async function reviewResolution(
           row.productQuantity ?? originalExpenseQuantity(state, row.id);
         if (
           !line ||
-          line.title !== row.name ||
+          !sameLineTitle(line.title, row.name) ||
           line.lineKind !== row.lineKind ||
           (line.quantity !== undefined &&
             quantity !== null &&

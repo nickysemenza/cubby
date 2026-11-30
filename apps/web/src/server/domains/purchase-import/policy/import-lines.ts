@@ -78,8 +78,11 @@ const linesTotal = (lines: ExtractedPurchaseLine[]): number | null =>
     ? null
     : lines.reduce((total, line) => total + cents(line.amount ?? 0), 0);
 
+const lineTitleKey = (title: string) =>
+  title.trim().replace(/\s+/gu, " ").toLowerCase();
+
 export const sameLineTitle = (left: string, right: string) =>
-  left.trim().replace(/\s+/gu, " ") === right.trim().replace(/\s+/gu, " ");
+  lineTitleKey(left) === lineTitleKey(right);
 
 /** Original amounts describe evidence, independent of the USD Expense valuation. */
 export const originalItemFacts = (candidate: ExtractedOrderCandidate) => ({
@@ -134,7 +137,7 @@ export const decideLineWrite = (
     values
       .map((line) =>
         JSON.stringify([
-          line.title.trim().replace(/\s+/gu, " "),
+          lineTitleKey(line.title),
           line.amount === null ? null : cents(line.amount),
           line.lineKind,
         ]),

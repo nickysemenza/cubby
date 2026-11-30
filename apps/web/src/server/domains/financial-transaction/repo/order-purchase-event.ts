@@ -17,6 +17,7 @@ import {
   retainPurchaseValue,
 } from "~/server/domains/financial-transaction/repo/purchase-record";
 import { planLineMatch } from "~/server/domains/purchase-import/policy/accepted-source";
+import { sameLineTitle } from "~/server/domains/purchase-import/policy/import-lines";
 import {
   canonicalOrderId,
   normalizeOrderKey,
@@ -50,8 +51,6 @@ const keep = (c: Pure) => {
 };
 const ownKeyFor = (c: Pure, target: ColumnRef, id: string) =>
   c.existing(target).find((key) => c.recordId(target, key) === id);
-const comparableTitle = (title: string) =>
-  title.trim().replace(/\s+/gu, " ").toLowerCase();
 
 /** Accepted order facts complete the same purchase event in either arrival order. */
 // oxlint-disable-next-line complexity -- source identity, recorded decisions and exact conservation are one atomic money plan.
@@ -896,7 +895,7 @@ export function reconcileOrderPurchase(
         key,
         {
           name:
-            prior && comparableTitle(prior.name) === comparableTitle(line.title)
+            prior && sameLineTitle(prior.name, line.title)
               ? prior.name
               : line.title,
           cost: order.policy.unpriced
