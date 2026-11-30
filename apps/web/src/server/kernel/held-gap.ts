@@ -37,6 +37,12 @@ export const heldBaselineGap = (
   inputHash: null,
 });
 
+/** The inputs of the gaps a Drift proposal itself puts on its scope. */
+export const DRIFT_GAP_INPUTS = [
+  HELD_BASELINE_INPUT,
+  CUBBY_DRIFT_CHECK_INPUT,
+] as const;
+
 /** A rewrite Cubby approves itself in the next routine window. */
 export const cubbyDriftCheckGap = (): KernelGap => ({
   kind: "evidence",

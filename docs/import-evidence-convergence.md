@@ -188,7 +188,9 @@ and reads stored answers for its declared statement-kind ask. The `purchaseEvent
 reconciler owns one bank event's Purchases, Expenses, allocations and attributions.
 It composes spending prerequisites, candidates, blockers, recorded splits, Vendor
 selection, category selection and `statementBookingRows`; exact minor-unit
-conservation is checked before apply.
+conservation is checked before apply. A booking a member decision holds after
+its charge is voided waits with its records and keeps its reviewed evidence
+bound; a superseded observation's binding moves to its successor.
 
 A statement row's account is the member's account decision, else the
 occurrence's account, else the account of the scope's own accepted
@@ -208,7 +210,8 @@ without a provider account id never reads. Two or more candidates, including
 accounts of different members, stay the member's "the financial account"
 decision with the candidates offered first. The statement preview applies the
 same rules except the accepted-transaction one, which only an unresolved
-`bankEvent` row reads.
+`bankEvent` row reads, and also names a row whose provider account id no
+alias carries by a unique descriptor alias.
 
 Both reconcilers load every key of a batch together. The kernel reserves linked
 identities, compares input revisions and applies records, dependencies and audit

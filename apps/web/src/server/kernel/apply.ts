@@ -97,7 +97,6 @@ import {
   fillsEmpty,
   newAttachments,
   protectsHistory,
-  semanticallyEmpty,
   type DriftRuling,
 } from "./drift-ruling";
 import {
@@ -417,39 +416,6 @@ async function driftedScopes(
   return new Set(result.rows.map(scopeId));
 }
 
-/**
- * Accepted evidence stays bound while the records it supports stay: with no
- * record change, an unattended run keeps every decision or baseline binding
- * the derivation no longer emits and publishes the rest.
- */
-function retainAcceptedBindings(
-  proposed: Difference,
-  options: ApplyOptions,
-): Difference {
-  if (
-    options.releaseBaseline ||
-    proposed.inserts.some((entry) => !entry.target.projection) ||
-    proposed.updates.some((entry) => !entry.target.projection) ||
-    proposed.removals.length ||
-    proposed.rejections.length ||
-    proposed.merges.length
-  )
-    return proposed;
-  return {
-    ...proposed,
-    bindingsRemove: proposed.bindingsRemove.filter(
-      (binding) =>
-        (binding.basis !== "decision" && binding.basis !== "baseline") ||
-        proposed.bindingsAdd.some(
-          (added) =>
-            added.fact.kind === binding.fact.kind &&
-            added.fact.id === binding.fact.id &&
-            added.eventKey === binding.eventKey,
-        ),
-    ),
-  };
-}
-
 function holdsBaseline(
   computed: Computed,
   proposed: Difference,
@@ -462,11 +428,12 @@ function holdsBaseline(
   );
   return (
     desired.disagreements.length > 0 ||
-    // A stored proposal holds the scope, baseline or not, until it is
-    // approved or the change it proposed is gone.
+    // A stored proposal holds the scope, baseline or not, while anything it
+    // could propose remains: records, bindings, ownership or non-fill asks.
     (!options.releaseBaseline &&
       drifted.has(scopeId(computed.scope)) &&
-      (!semanticallyEmpty(proposed) ||
+      (!isEmptyDifference(proposed) ||
+        newAttachments(computed).length > 0 ||
         computed.missing.some((missing) => !missing.fill))) ||
     (!options.releaseBaseline &&
       protectsHistory(computed) &&
@@ -667,6 +634,8 @@ type Plan = {
   /** The publication settles the scope's Drift proposal. */
   clearDrift: boolean;
   gaps: KernelGap[];
+  /** Missing answers recorded as inputs but not filed as Asks. */
+  unfiled?: ReadonlySet<string>;
 };
 
 const emptyDifference = (): Difference => ({
@@ -951,18 +920,20 @@ async function releaseClaims(
 async function fileBatchAsks(q: Q, plans: readonly Plan[]) {
   const active = plans.filter((plan) => !plan.heldBaseline);
   if (!active.length) return;
-  const wanted = active.flatMap(({ computed }) =>
-    computed.missing.map((missing) => ({
-      scopeKind: computed.scope.kind,
-      scopeKey: computed.scope.key,
-      inputHash: missing.inputHash,
-      feature: missing.kind.feature,
-      producer: missing.kind.producer,
-      promptVersion: missing.kind.promptVersion,
-      input: missing.envelope,
-      maxAttempts: missing.kind.maxAttempts,
-      optional: missing.optional,
-    })),
+  const wanted = active.flatMap(({ computed, unfiled }) =>
+    computed.missing
+      .filter((missing) => !unfiled?.has(missing.inputHash))
+      .map((missing) => ({
+        scopeKind: computed.scope.kind,
+        scopeKey: computed.scope.key,
+        inputHash: missing.inputHash,
+        feature: missing.kind.feature,
+        producer: missing.kind.producer,
+        promptVersion: missing.kind.promptVersion,
+        input: missing.envelope,
+        maxAttempts: missing.kind.maxAttempts,
+        optional: missing.optional,
+      })),
   );
   if (wanted.length)
     await q.execute(sql`
@@ -1188,9 +1159,10 @@ async function applyBatch(
       const deferred = new Set(
         item.computed.missing.map(({ inputHash }) => inputHash),
       );
+      // The deferred questions stay in the scope's inputs, unfiled.
       plans.push({
         ...item,
-        computed: { ...item.computed, missing: [] },
+        unfiled: deferred,
         diff: proposed,
         heldBaseline: false,
         clearDrift: true,
@@ -1208,7 +1180,7 @@ async function applyBatch(
     );
     const diff = heldBaseline
       ? decisionUpdates(item.computed, proposed)
-      : retainAcceptedBindings(proposed, options);
+      : proposed;
     const disagrees = item.computed.desired.disagreements.length > 0;
     // A disagreement is shown as computed and cannot be approved. Otherwise
     // approval releases the baseline itself, and an input-triggered hold
@@ -1218,9 +1190,22 @@ async function applyBatch(
       options.releaseBaseline || disagrees
         ? item.computed
         : shownProposals.get(scopeId(item.computed.scope));
-    const drift = heldBaseline
+    const held = heldBaseline
       ? heldDrift(shown, proposed, diff, disagrees)
       : null;
+    // Once decisions supply everything a held proposal had left, nothing
+    // waits on approval: the run publishes them and retires the proposal.
+    if (held?.ruling === "clean") {
+      plans.push({
+        ...item,
+        diff,
+        heldBaseline: false,
+        clearDrift: true,
+        gaps: [...item.computed.desired.gaps],
+      });
+      continue;
+    }
+    const drift = held;
     if (drift) drifts.push(drift);
     plans.push({
       ...item,

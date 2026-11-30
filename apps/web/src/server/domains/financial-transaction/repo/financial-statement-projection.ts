@@ -173,6 +173,8 @@ export function financialRowAccounts(
         date: row.date,
       },
       parsedAccounts,
+      [],
+      { descriptorFallback: true },
     );
     if (match.kind === "matched") return match.account;
     if (match.kind === "ambiguous" || !match.learnable) return null;

@@ -51,8 +51,8 @@ const outcome = (match: ReturnType<typeof matchStatementAccount>) =>
 
 describe("matchStatementAccount", () => {
   it("decides only a unique account and holds a last four two members share", () => {
-    // NFKC folds the no-break space; a row with a provider account id no
-    // alias carries is not named by the descriptor alias.
+    // NFKC folds the no-break space. A row with a provider account id no
+    // alias carries is named by a unique descriptor alias only in preview.
     expect(
       outcome(
         matchStatementAccount(row(`Sample${NBSP}Rewards (...7001)`), accounts),
@@ -87,6 +87,16 @@ describe("matchStatementAccount", () => {
         ]),
       ),
     ).toEqual(["alex-card", "sam-card"]);
+    expect(
+      outcome(
+        matchStatementAccount(
+          row(`Sample${NBSP}Rewards (...7001)`, "p-1"),
+          accounts,
+          [],
+          { descriptorFallback: true },
+        ),
+      ),
+    ).toBe("alex-card");
   });
 
   // A new unregistered card ending 4321 must not land on the only stored

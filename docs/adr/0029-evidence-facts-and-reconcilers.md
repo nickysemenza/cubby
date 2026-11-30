@@ -863,10 +863,12 @@ scope has no consequential change. The sweep keeps accepted values and
 bindings and retains dependencies so new evidence can trigger reconciliation.
 An empty cutover baseline can also advance when the reconciler marks missing
 inference as historical, the scope owns no records, owes no linked Ask and
-holds no Drift proposal under the current rules, the proposed effect is unchanged, and its evidence is
-the evidence it was last deferred on. Reconciliation applies the same rule
-while those conditions hold; new evidence takes the ordinary path, where the
-baseline holds the scope for a member. Explicit acceptance and independently owed work
+holds no Drift proposal under the current rules, the proposed effect is
+unchanged, and each historical question is the one its feature was last
+deferred on, or one its feature never asked (a question is its feature and
+declared input, without prompt or producer revisions). Reconciliation applies the same rule while those conditions hold;
+a question derived from changed evidence, such as a new current observation,
+takes the ordinary path. Explicit acceptance and independently owed work
 follow the ordinary reconciliation path. An accepted posting date supported by a posted statement
 does not establish a separate transaction date.
 Otherwise the shape of the baseline-released difference decides who acts
@@ -903,7 +905,10 @@ Otherwise the shape of the baseline-released difference decides who acts
 A `Drift` proposal stores the exact difference, the number of asks the change
 would issue and their estimated cost. A Member hold carries the member gap a
 held apply records, which offers the approval, so it reads Needs you until an
-approval or a later run replaces its gaps. Each ask costs the
+approval or a later run replaces its gaps. Storing or refreshing a proposal
+replaces only the proposal's own gaps (the approval and Cubby's check), first
+in the list, and keeps the scope's other gaps: member Ask gaps, retries and
+Evidence waits. Each ask costs the
 median of the most recent priced Answers for its feature and requested tier,
 else its ask kind's declared estimate; a source ask is free. The estimate is
 unknown, stored as NULL, when any ask has neither, and it stays outside the
@@ -917,7 +922,8 @@ proposal's rules. Claim, publication and the approval receipt share a
 transaction, and an approval applies its reviewed merges or nothing: a merge
 the writer refuses rolls the approval back and leaves the proposal. A refused
 approval can refresh the proposal under the input fence, with the gaps of the
-refreshed proposal's own ruling, which must then be approved again, and
+refreshed proposal's own ruling, also on a scope that went dirty, which must
+then be approved again, and
 leaves the baseline, owed answers and independently pending work intact; it
 adds no dirty work of its own.
 
@@ -953,10 +959,10 @@ An input-triggered reconcile also protects accepted baselines, an empty
 cutover baseline included, so a scope's first booking under one waits on
 approval. It applies a fill under the kept baseline; asks that are not `fill`
 wait in the proposal. A stored Drift proposal holds the scope the same way,
-baseline or not, until it is approved or the change it proposed is gone. With
-no record change, an unattended run keeps every decision or baseline binding
-the derivation no longer emits: accepted evidence stays bound while the
-records it supports stay. Any other
+baseline or not, while the run would change anything: records, bindings,
+ownership or non-fill asks. Once current Decisions supply everything a held
+proposal had left, the run publishes them and retires the proposal. A first
+booking with neither a proposal nor a baseline is a normal run. Any other
 automatic difference records
 a Drift proposal, computed as approval computes it and classified as above,
 and applies no record changes or new asks. Decision changes still apply above the

@@ -194,11 +194,6 @@ export type FixtureHooks = {
   removeAll?: () => boolean;
   /** With `removeAll`, the empty scope still needs a historical ask. */
   historicalAsk?: boolean;
-  /**
-   * When it returns true, a linked booking waits on an unsupported gap and
-   * stops re-emitting its decision bindings while keeping its records.
-   */
-  suspendLink?: () => boolean;
 };
 
 const newestFirst = <T extends { createdAt: Date }>(rows: readonly T[]) =>
@@ -405,10 +400,11 @@ export function fixtureModule(hooks: FixtureHooks = {}) {
       if (hooks.removeAll?.()) {
         for (const key of c.existing(purchaseWrites))
           c.retire(purchaseWrites, key, "remove");
+        // The question names the newest receipt, as a statement's names its head.
         if (hooks.historicalAsk)
           c.answer(
             categorize,
-            { merchant: input.orderRef },
+            { merchant: input.receipts[0]?.merchant ?? input.orderRef },
             { historical: true },
           );
         return c.done();
@@ -467,9 +463,7 @@ export function fixtureModule(hooks: FixtureHooks = {}) {
         ? c.decision("assignment", recordSubject(PURCHASE_TABLE, id), "linked")
         : null;
       // A member's link also binds the order's charges on the decision basis.
-      const suspended = hooks.suspendLink?.() ?? false;
-      if (suspended) c.gap.unsupported("the voided charge");
-      if (hooks.linkedDecision && linked?.value === true && !suspended)
+      if (hooks.linkedDecision && linked?.value === true)
         for (const own of input.charges)
           c.bind(
             { kind: chargeEvidence.kind, id: own.id },

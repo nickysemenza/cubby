@@ -456,6 +456,162 @@ describe("statement spending review and re-import", () => {
       .select()
       .from(financialTransactionAllocation),
   });
+  it("rebinds a superseded observation's booking to its successor and keeps it bound while a voided charge waits", async () => {
+    const setup = await fixture("superseded-binding");
+    await applyKernelCharge(setup);
+    const [transaction] = await getDb(ctx.db)
+      .select()
+      .from(financialTransaction);
+    const scope = { kind: "purchaseEvent", key: transaction!.id };
+    const reviewed = async () =>
+      (
+        await getDb(ctx.db)
+          .select({ id: evidenceBinding.factId })
+          .from(evidenceBinding)
+          .where(
+            sql`${evidenceBinding.scopeKind} = ${"purchaseEvent"} AND ${evidenceBinding.basis} = ${"decision"}
+              AND ${evidenceBinding.factKind} = ${"statementObservation"}`,
+          )
+      ).map((row) => row.id);
+    const [original] = await getDb(ctx.db)
+      .select()
+      .from(sourceTransactionRecord);
+    expect(await reviewed()).toEqual([original!.id]);
+    // The successor changes provider notes only; the booking is unchanged.
+    await recordSourceTransactionRecords(
+      ctx.db,
+      recordSourceTransactionRecordsInput.parse({
+        ...setup.input,
+        import: {
+          ...setup.input.import,
+          fingerprint: "synthetic-superseded-notes",
+          observedAt: "2026-06-01T00:00:00Z",
+        },
+        rows: setup.input.rows.map((row) => ({
+          ...row,
+          providerNotes: "Synthetic revised note",
+        })),
+      }),
+      ctx.actor,
+    );
+    const successor = (
+      await getDb(ctx.db).select().from(sourceTransactionRecord)
+    ).find((row) => row.id !== original!.id)!;
+    await getDb(ctx.db)
+      .update(sourceOccurrence)
+      .set({ currentObservationId: successor.id, reviewState: "ready" })
+      .where(eq(sourceOccurrence.id, original!.occurrenceId));
+    await emitWrites(ctx.db, {
+      table: sourceOccurrence,
+      ids: [original!.occurrenceId],
+      columns: ["currentObservationId", "reviewState"],
+    });
+    await reconcileNow(ctx.db, [
+      { kind: "bankEvent", key: original!.occurrenceId },
+      scope,
+    ]);
+    expect(await reviewed()).toEqual([successor.id]);
+
+    // A member decision holds the booking; the charge is then voided.
+    const [lump] = (await ledgerRows()).expenses;
+    await updateExpense(
+      ctx.db,
+      parseShortcodeFor("expense", lump!.shortcode),
+      { spendingCategoryId: setup.categoryId },
+      ctx.actor,
+    );
+    await householdWrite(ctx.db, (tx) =>
+      withKernelApply(null, async () => {
+        await getDb(tx)
+          .update(financialTransaction)
+          .set({ status: "void" })
+          .where(eq(financialTransaction.id, transaction!.id));
+      }),
+    );
+    const [waiting] = await reconcileNow(ctx.db, [scope]);
+    expect(waiting?.gaps).toContainEqual(
+      expect.objectContaining({
+        input: expect.stringContaining("no longer supports this spending"),
+      }),
+    );
+    expect(await reviewed()).toEqual([successor.id]);
+  });
+
+  it("lifts a historical deferral when a statement row's current observation changes", async () => {
+    const setup = await fixture("historical-head", "member", 42.5, false);
+    // A revision is retained before the first run, behind the original head.
+    await recordSourceTransactionRecords(
+      ctx.db,
+      recordSourceTransactionRecordsInput.parse({
+        ...setup.input,
+        import: {
+          ...setup.input.import,
+          fingerprint: "synthetic-historical-revision",
+          observedAt: "2026-06-01T00:00:00Z",
+        },
+        rows: setup.input.rows.map((row) => ({ ...row, providerAmount: -50 })),
+      }),
+      ctx.actor,
+    );
+    const observations = await getDb(ctx.db)
+      .select()
+      .from(sourceTransactionRecord);
+    const original = observations.find((row) => row.providerAmount === -4250n)!;
+    const revision = observations.find((row) => row.providerAmount === -5000n)!;
+    const head = async (id: typeof original.id) => {
+      await getDb(ctx.db)
+        .update(sourceOccurrence)
+        .set({ currentObservationId: id, reviewState: "ready" })
+        .where(eq(sourceOccurrence.id, original.occurrenceId));
+      await emitWrites(ctx.db, {
+        table: sourceOccurrence,
+        ids: [original.occurrenceId],
+        columns: ["currentObservationId", "reviewState"],
+      });
+    };
+    await head(original.id);
+    await getDb(ctx.db)
+      .insert(evidenceBinding)
+      .values({
+        factKind: "manualEntry",
+        factId: crypto.randomUUID(),
+        basis: "baseline",
+        eventKey: `baseline:empty:bankEvent:${original.occurrenceId}`,
+        scopeKind: "bankEvent",
+        scopeKey: original.occurrenceId,
+      });
+    const scope = { kind: "bankEvent", key: original.occurrenceId };
+    // The member names the account; the row's kind stays an open question.
+    await decide(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "set",
+        subject: `bank:${original.occurrenceId}`,
+        field: "accountId",
+        value: setup.account.output.id,
+      },
+    ]);
+    const opened = async () => ({
+      asks: (
+        await repositoryQueries(ctx.db).execute<{ n: number }>(
+          sql`SELECT count(*)::int AS n FROM "AskScope" WHERE "scopeKind" = 'bankEvent' AND "scopeKey" = ${original.occurrenceId}`,
+        )
+      ).rows[0]!.n,
+      drift: (
+        await getDb(ctx.db)
+          .select()
+          .from(drift)
+          .where(eq(drift.scopeKey, original.occurrenceId))
+      ).length,
+    });
+    await reconcileNow(ctx.db, [scope]);
+    expect(await opened()).toEqual({ asks: 0, drift: 0 });
+    await head(revision.id);
+    await reconcileNow(ctx.db, [scope]);
+    // A new head is a new question: the row files its Asks instead of deferring.
+    expect((await opened()).asks).toBeGreaterThan(0);
+  });
+
   it("retains a statement rejection through a kernel replay", async () => {
     const setup = await fixture("kernel-reject");
     const [observation] = await getDb(ctx.db)

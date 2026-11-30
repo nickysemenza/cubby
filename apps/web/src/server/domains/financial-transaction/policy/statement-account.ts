@@ -52,10 +52,12 @@ export type StatementAccountMatch<A> =
 /**
  * The live account a statement row names, from the first rule that finds any
  * candidate; each rule decides only a unique candidate.
- * 1. A source alias carrying the row's provider account id. A row with one
- *    is named by that id alone, never by a descriptor alias; an alias with
- *    another provider id claiming its descriptor stops automatic resolution.
- * 2. For a row without one, a source alias equal to the canonical descriptor.
+ * 1. A source alias carrying the row's provider account id. An alias with
+ *    another provider id claiming the row's descriptor stops automatic
+ *    resolution.
+ * 2. A source alias equal to the canonical descriptor: for a row without a
+ *    provider account id, or, with \`descriptorFallback\` (the statement
+ *    preview), a unique such alias for a row whose id no alias carries.
  * 3. The descriptor's last four on a card the account carried on the row's
  *    date, excluding cards of another named network. It decides only with
  *    account-type and institution evidence too: a credit card of the
@@ -74,6 +76,7 @@ export function matchStatementAccount<A extends StatementAccountCandidate>(
   },
   accounts: readonly A[],
   learned: readonly string[] = [],
+  options: { descriptorFallback?: boolean } = {},
 ): StatementAccountMatch<A> {
   const decide = (candidates: A[]): StatementAccountMatch<A> | null =>
     candidates.length === 1
@@ -82,6 +85,15 @@ export function matchStatementAccount<A extends StatementAccountCandidate>(
         ? { kind: "ambiguous", candidates }
         : null;
   const descriptor = canonicalDescriptor(row.descriptor);
+  const descriptorAlias = () =>
+    decide(
+      accounts.filter((account) =>
+        sourceAlias(
+          account,
+          (alias) => canonicalDescriptor(alias.alias) === descriptor,
+        ),
+      ),
+    );
   const sourceAlias = (
     account: A,
     test: (alias: FinancialAccountSourceAlias) => boolean,
@@ -110,15 +122,12 @@ export function matchStatementAccount<A extends StatementAccountCandidate>(
       )
     )
       return { kind: "none", learnable: false };
+    if (options.descriptorFallback) {
+      const aliased = descriptorAlias();
+      if (aliased?.kind === "matched") return aliased;
+    }
   } else {
-    const aliased = decide(
-      accounts.filter((account) =>
-        sourceAlias(
-          account,
-          (alias) => canonicalDescriptor(alias.alias) === descriptor,
-        ),
-      ),
-    );
+    const aliased = descriptorAlias();
     if (aliased) return aliased;
   }
   const last4 = descriptorLast4(row.descriptor);

@@ -1153,6 +1153,10 @@ export function createPurchaseEvent({
           c.gap.unsupported(
             "the charge no longer supports this spending, and the booking carries member decisions",
           );
+          // The reviewed evidence stays bound while its booking waits.
+          for (const binding of c.bound())
+            if (binding.basis === "decision")
+              c.bind(binding.fact, binding.eventKey, "decision");
           retained(c);
           return c.done();
         }
@@ -2010,7 +2014,7 @@ export function createPurchaseEvent({
   return defineReconciler<Input | PaymentMatchInput>({
     scope: purchaseEvent.scope,
     lane: purchaseEvent.lane,
-    version: 4,
+    version: 5,
     after: [...purchaseEvent.after],
     // Payment decisions resolve saved Purchase references inside the fence.
     identityKinds: ["purchase"],
