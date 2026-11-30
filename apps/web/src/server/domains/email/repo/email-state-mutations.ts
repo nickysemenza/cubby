@@ -64,6 +64,7 @@ async function writeEmailState(
   const { emailStateColumns, emailPredictionEvidence } =
     await import("~/server/domains/email/repo/email-state");
   const {
+    assertPublicationEmailStateProjected,
     gmailPublicationTransaction,
     deferEmailStateReconcile,
     reconcileDeferredEmailState,
@@ -166,11 +167,14 @@ async function writeEmailState(
         source,
         rows.map((row) => row.id),
       )
-    )
-      await reconcileNow(
+    ) {
+      const outcomes = await reconcileNow(
         database,
         rows.map((row) => ({ kind: "emailState", key: row.id })),
       );
+      if (gmailPublicationTransaction(source))
+        assertPublicationEmailStateProjected(outcomes);
+    }
     return settle === "readBack" && rows.length
       ? q
           .select()

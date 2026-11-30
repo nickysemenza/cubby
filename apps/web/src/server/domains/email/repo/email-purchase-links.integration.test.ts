@@ -398,6 +398,31 @@ describe("Email Purchase link decisions", () => {
       ctx.db,
       keys.map((key) => ({ kind: "emailState", key })),
     );
+    // Moving that dismissal to the other Email's replacement original
+    // supersedes the slot this Email read, though it names another event.
+    const [replacement] = await getDb(ctx.db)
+      .insert(orderMailEvent)
+      .values({
+        orderMailId: other.id,
+        event: "placed",
+        orderId: "SYNTHETIC-ORDER",
+        sourceKey: "synthetic-replacement-event",
+      })
+      .returning();
+    await decide(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "set",
+        subject: recordSubject("email", second.id),
+        field: `link:${f.purchase.id}`,
+        value: { decision: "dismissed", eventId: replacement!.id },
+      },
+    ]);
+    expect((await dirty()).sort()).toEqual([f.mail.id, second.id].sort());
+    await reconcileNow(
+      ctx.db,
+      keys.map((key) => ({ kind: "emailState", key })),
+    );
     // A Run assignment changes the Run an import outcome reads.
     await emitEmailRunAssignment(ctx.db, [f.mail.id]);
     expect(await dirty()).toEqual([f.mail.id]);

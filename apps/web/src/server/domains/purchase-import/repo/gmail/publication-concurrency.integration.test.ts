@@ -12,18 +12,24 @@ import {
   getDb,
   withTransaction,
 } from "~/server/db/helpers/core";
+import { scopeDirty } from "~/server/db/kernel-schema";
 import {
   email as emailTable,
   ledgerParty,
   orderMail,
   orderMailAttachment,
   emailCandidateObservation,
+  emailClassificationObservation,
 } from "~/server/db/schema";
-import { updateEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
+import {
+  updateEmailStateWhere,
+  writeEmailStateWhere,
+} from "~/server/domains/email/repo/email-state-mutations";
 import { startMailImport } from "~/server/domains/purchase-import/repo/mail-import-run";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { findPgError } from "~/server/errors/db-errors";
 import { classifyWorkFailure } from "~/server/kernel/failure";
+import { HouseholdWriteBusyError } from "~/server/kernel/gate";
 import { readPasses } from "~/server/kernel/pass.fixtures";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
 import { mailDiscoveryBackpressure } from "~/server/workflows/runs/lifecycle";
@@ -40,7 +46,7 @@ import {
 } from "./attachment-storage";
 import { originalChecksum } from "./checksum";
 import { normalizeMessage } from "./normalize";
-import { disposeUnrelatedOriginals } from "./persistence";
+import { disposeUnrelatedOriginals, saveEmail } from "./persistence";
 import * as providers from "./provider";
 import { exactMemberEmail } from "./real-time";
 import { correctEmailRelevance } from "./relevance-correction";
@@ -460,6 +466,80 @@ describe("Gmail final publication concurrency", () => {
       read,
     };
   }
+  it("fails a publication whose Email reconcile another claimant holds without committing its decision", async () => {
+    const f = await fixture();
+    await updateEmailStateWhere(
+      ctx.db,
+      { status: "completed" },
+      eq(emailTable.orderMailId, f.source.id),
+    );
+    const [settled] = await getDb(ctx.db)
+      .select()
+      .from(emailTable)
+      .where(eq(emailTable.orderMailId, f.source.id));
+    if (!settled) throw new Error("Synthetic settled Email missing");
+    // A background worker holds this Email's emailState lease.
+    await getDb(ctx.db)
+      .insert(scopeDirty)
+      .values({
+        scopeKind: "emailState",
+        scopeKey: settled.id,
+        lane: "money",
+        reason: "synthetic-worker",
+        claimedSeq: 1,
+        claimToken: crypto.randomUUID(),
+        claimDeadline: new Date(Date.now() + 60_000),
+      });
+    const before = {
+      ...(await state()),
+      predictions: await getDb(ctx.db)
+        .select()
+        .from(emailClassificationObservation),
+    };
+    const save = vi.fn(saveEmail);
+    await expect(
+      publishGmailEvidence(
+        ctx.db,
+        {
+          ledgerPartyId: f.party.id,
+          mailboxId: f.mailboxId,
+          messageId: f.messageId,
+          executionPolicy: "classification_only",
+          expected: settled,
+          recordHandlingReceipt: false,
+        },
+        async (tx) => {
+          // The new verdict defers its reconcile; routing reads it next.
+          await writeEmailStateWhere(
+            tx,
+            {
+              classification: "unrelated",
+              classificationStage: "model",
+              classificationVersion: "synthetic-next",
+            },
+            eq(emailTable.id, settled.id),
+          );
+          await save(tx, {
+            ledgerPartyId: f.party.id,
+            mailboxId: f.mailboxId,
+            messageId: f.messageId,
+            checksum: settled.checksum,
+            classification: "related",
+            classificationStage: "model",
+            status: "pending",
+          });
+        },
+      ),
+    ).rejects.toBeInstanceOf(HouseholdWriteBusyError);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect({
+      ...(await state()),
+      predictions: await getDb(ctx.db)
+        .select()
+        .from(emailClassificationObservation),
+    }).toEqual(before);
+  });
+
   it("defers a waiter when the member lock times out", async () => {
     const party = await insertWithShortcode(ctx.db, "ledgerParty", {
       name: "Synthetic lock-timeout member",

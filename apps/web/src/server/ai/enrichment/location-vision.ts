@@ -685,7 +685,6 @@ export async function approveDetectedInventoryItem(
       productShortcode = created.id;
       productNameForToast = created.name;
       createdProduct = true;
-      await recordChange(db, { kind: "source", categories: ["product"] });
     }
   }
 
@@ -710,7 +709,6 @@ export async function approveDetectedInventoryItem(
     },
     actor,
   );
-  await recordChange(db, { kind: "source", categories: ["inventory"] });
 
   return {
     inventoryId: createdInventory.shortcode,

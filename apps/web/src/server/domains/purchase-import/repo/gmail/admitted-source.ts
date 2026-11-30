@@ -27,7 +27,11 @@ import {
   type EmailEvidenceWriteScope,
 } from "~/server/domains/purchase-import/repo/email-evidence-write-scope";
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/server/domains/purchase-import/repo/mail-source-identity";
-import { reportHouseholdBusy } from "~/server/kernel/gate";
+import type { Outcome } from "~/server/kernel/api";
+import {
+  HouseholdWriteBusyError,
+  reportHouseholdBusy,
+} from "~/server/kernel/gate";
 
 /** Refresh does not transfer, repair or readmit an assigned import source. */
 async function classificationRefreshDisposition(
@@ -171,12 +175,40 @@ async function reconcileEmailState(db: Database, emails: Set<string>) {
   if (!emails.size) return;
   const keys = [...emails];
   emails.clear();
-  await (
-    await import("~/server/kernel/api")
-  ).reconcileNow(
-    db,
-    keys.map((key) => ({ kind: "emailState", key })),
+  assertPublicationEmailStateProjected(
+    await (
+      await import("~/server/kernel/api")
+    ).reconcileNow(
+      db,
+      keys.map((key) => ({ kind: "emailState", key })),
+    ),
   );
+}
+
+/**
+ * A publication decides only from Email rows its reconcile projected. A scope
+ * another claimant holds comes back waiting without gaps, and a failed
+ * reconcile leaves the stored derived columns stale; either fails the whole
+ * publication for retry while the scope stays dirty.
+ */
+export function assertPublicationEmailStateProjected(
+  outcomes: readonly Outcome[],
+) {
+  const failed = outcomes.find((outcome) => outcome.status === "failed");
+  if (failed)
+    throw failed.cause instanceof Error
+      ? failed.cause
+      : new Error(
+          `Email state reconcile failed for ${failed.scope.key}: ${failed.error ?? "unknown error"}`,
+        );
+  if (
+    outcomes.some(
+      (outcome) =>
+        outcome.status === "conflict" ||
+        (outcome.status === "waiting" && !outcome.gaps.length),
+    )
+  )
+    throw new HouseholdWriteBusyError();
 }
 
 /**
