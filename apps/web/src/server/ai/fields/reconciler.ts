@@ -80,7 +80,7 @@ import {
 } from "./research";
 
 /** The version of the rules below; a change is swept, never re-asked (ADR 0029 section 11). */
-const FIELDS_VERSION = 3;
+const FIELDS_VERSION = 4;
 
 type Row = FieldsRow;
 
@@ -905,13 +905,7 @@ export function fieldsReconciler(
           }
           c.patch(target, input.id, { [field.key]: verdict.value });
           changedFields.add(field.key);
-        } else if (
-          proposal &&
-          field.apply !== "offer" &&
-          (!assignment || prune) &&
-          !vetoed.includes(valueKey(proposal.value)) &&
-          valueKey(proposal.value) !== valueKey(current)
-        )
+        } else if (verdict.kind === "review")
           c.gap.decision(
             `Review ${entityFieldModels[plan.entity].fields.find((candidate) => candidate.key === field.key)?.label ?? "this value"}`,
             {
@@ -921,7 +915,7 @@ export function fieldsReconciler(
                   kind: "set",
                   subject,
                   field: field.key,
-                  value: proposal.value,
+                  value: verdict.proposal.value,
                   label: "Use this value",
                 },
                 {
@@ -929,7 +923,7 @@ export function fieldsReconciler(
                   kind: "veto",
                   subject,
                   field: field.key,
-                  value: proposal.value,
+                  value: verdict.proposal.value,
                   label: "Wrong",
                 },
               ],
