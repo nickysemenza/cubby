@@ -769,17 +769,20 @@ describe("import order convergence", { timeout: 30_000 }, () => {
         { ...payment, basis: "proven" },
         { ...payment, basis: "decision" },
       ]);
+      let retainedProduct = parseShortcodeFor("product", result.productCode);
       if (order[0] === "gmail") {
         const survivor = await createFixtureWithContext(
           buildKernelContext(ctx.db, ctx.actor.userId),
           "product",
           buildEntity("product", { name: "Synthetic surviving Product" }),
         );
+        const survivorCode = parseShortcodeFor("product", survivor.id);
         await mergeProducts(
           ctx.db,
-          { keepId: survivor.id, mergeIds: [result.productCode] },
+          { keepId: survivorCode, mergeIds: [retainedProduct] },
           ctx.actor,
         );
+        retainedProduct = survivorCode;
       }
       const [historicalItem] = await withKernelApply(null, async () => {
         return q
@@ -791,7 +794,9 @@ describe("import order convergence", { timeout: 30_000 }, () => {
             productId: schema.expense.productId,
           });
       });
-      expect(historicalItem?.productId).toBeTruthy();
+      expect(historicalItem?.productId).toBe(
+        await resolveOrThrow(ctx.db, "product", retainedProduct),
+      );
 
       const { registry } = await productionKernel();
       const [preview] = await computeBatch(
