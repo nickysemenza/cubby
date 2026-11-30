@@ -48,17 +48,18 @@ function detailSourceId(
     : undefined;
 }
 
-type DetailPlacement = "primary" | "full";
+type DetailSectionGroup = "card" | "standalone";
 
 export interface DetailSection extends IndexedSection {
-  /** Explicit narrative role; there is deliberately no automatic default. */
-  placement: DetailPlacement;
+  /** Shares the ruled card (`card`) or takes its own (`standalone`); there is
+   * deliberately no automatic default. */
+  group: DetailSectionGroup;
   /**
-   * The group this section sits in. An undeclared supporting group
-   * (relations, activity, evidence) is the Evidence group, else the last; any
+   * The tab this section sits in. An undeclared supporting tab
+   * (relations, activity, evidence) is the Evidence tab, else the last; any
    * other unknown id, or none, is the first.
    */
-  group?: string;
+  tab?: string;
   /** Specialized workflows can supply their own internal surface while retaining
    * the shared relationship, activity, and debug extensions. */
   surface?: "card" | "plain";
@@ -89,8 +90,8 @@ interface DetailSectionsProps {
 }
 
 /**
- * Each section in its group; groups with no sections leave. A section naming a
- * group the entity did not declare joins Evidence when it is supporting
+ * Each section in its tab's group; groups with no sections leave. A section naming a
+ * tab the entity did not declare joins Evidence when it is supporting
  * (relations, activity, evidence) and the entity declares one, else the last
  * group; any other section joins the first. Group ids take the
  * `detail-group-` prefix, so `#<group>` still reaches them.
@@ -108,18 +109,17 @@ function groupSections(
       : (id !== undefined && supporting.has(id) ? evidence : declared[0])?.id;
   const placed = sections.map((section) => ({
     section,
-    group: resolve(section.group),
+    tab: resolve(section.tab),
   }));
   return declared.flatMap((tab) => {
     const members = placed
-      .filter((entry) => entry.group === tab.id)
+      .filter((entry) => entry.tab === tab.id)
       .map((entry) => entry.section);
     return members.length > 0
       ? [
           {
             id: `detail-group-${tab.id}`,
             title: tab.title,
-            // A `full` section is a workspace: it takes a whole row.
             sections: members,
           },
         ]
@@ -143,8 +143,8 @@ function resolveRelationshipDetail(
     id: RELATIONS_SECTION_ID,
     title: "Relationships",
     icon: relationshipsSectionIcon,
-    placement: "full",
-    group: "relations",
+    group: "standalone",
+    tab: "relations",
     content: (
       <EntityRelations
         entity={pageDetail.entity}
@@ -179,8 +179,8 @@ function resolveActivityDetail(
     id: ACTIVITY_SECTION_ID,
     title: "History",
     icon: ClockIcon,
-    placement: "primary",
-    group: "activity",
+    group: "card",
+    tab: "activity",
     content: (
       <AuditLogList
         entityKind={pageDetail.entity}

@@ -27,15 +27,15 @@ it("opens a ledger line through its fragment and keeps drafts", async () => {
           id: "facts",
           title: "Facts",
           icon: CircleIcon,
-          placement: "primary",
+          group: "card",
           content: <input aria-label="Review draft" />,
         },
         {
           id: "source",
           title: "Source evidence",
           icon: CircleIcon,
-          placement: "full",
-          group: "evidence",
+          group: "standalone",
+          tab: "evidence",
           content: <p>Source evidence body</p>,
         },
       ]}
@@ -64,10 +64,10 @@ it("opens folded execution evidence through its fragment", async () => {
       sections={[
         {
           id: "execution-log",
-          placement: "primary",
+          group: "card",
           title: "Execution log",
           icon: CircleIcon,
-          group: "evidence",
+          tab: "evidence",
           collapsed: true,
           content: <p>Recorded execution evidence</p>,
         },

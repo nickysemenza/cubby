@@ -233,9 +233,9 @@ export const manifestWire = {
     },
     { conformances: codable },
   ),
-  SectionPlacement: raw({
-    primary: "primary",
-    full: "full",
+  SectionGroup: raw({
+    card: "card",
+    standalone: "standalone",
   }),
   SectionSort: record({ field: "string", direction: "SectionSort.Direction" }),
   "SectionSort.Direction": raw({ asc: "asc", desc: "desc" }),
@@ -278,8 +278,9 @@ export const manifestWire = {
     {
       id: "string",
       title: "string~",
-      placement: "SectionPlacement",
+      group: "SectionGroup",
       explanationField: "string~",
+      leadsRunConsole: "boolean",
       overview: "boolean",
       kind: "DetailSection.Kind",
     },

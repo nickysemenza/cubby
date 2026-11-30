@@ -52,8 +52,8 @@ struct RunConsoleView: View {
             imageURL: detail?.imageURL, raw: raw)
     }
 
-    /// The declared slots. A full-width slot is a specialist review — the Run's next action — so
-    /// it leads the reports rather than sitting below a long progress log (DESIGN.md: nothing
+    /// The declared slots. A `leadsRunConsole` slot is a specialist review — the Run's next action —
+    /// so it leads the reports rather than sitting below a long progress log (DESIGN.md: nothing
     /// pushes the next action off the useful first screen). A handed-off one keeps that lead as
     /// its web row.
     private var sections: [DetailSection] {
@@ -61,7 +61,7 @@ struct RunConsoleView: View {
             if case .slot = $0.kind { return true }
             return false
         }
-        return slots.filter { $0.placement == .full } + slots.filter { $0.placement != .full }
+        return slots.filter(\.leadsRunConsole) + slots.filter { !$0.leadsRunConsole }
     }
 
     var body: some View {
@@ -86,8 +86,8 @@ struct RunConsoleView: View {
                 }
                 ForEach(sections) { section in
                     if let view = DetailSlotRegistry.view(slot: section.id, row: row) {
-                        // A full-width native slot draws its own sections; a handoff is one row.
-                        if section.placement == .full,
+                        // A standalone native slot draws its own sections; a handoff is one row.
+                        if section.group == .standalone,
                             NativePresentationCoverage.detailSlot(section.id) == .implemented
                         {
                             Section {

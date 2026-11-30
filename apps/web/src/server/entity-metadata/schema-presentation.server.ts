@@ -256,14 +256,12 @@ export function loadSchemaEntity(entity: Entity) {
     repository: metadata.ports.repository,
     detail: {
       variant: metadata.detail.variant,
-      sections: metadata.detail.sections.map(
-        ({ id, kind, title, placement }) => ({
-          id,
-          kind,
-          title,
-          placement,
-        }),
-      ),
+      sections: metadata.detail.sections.map(({ id, kind, title, group }) => ({
+        id,
+        kind,
+        title,
+        group,
+      })),
     },
     filters: metadata.filterDescriptors.map(
       ({ urlKey, kind, field, label }) => ({

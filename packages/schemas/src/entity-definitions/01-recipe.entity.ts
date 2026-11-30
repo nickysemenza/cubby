@@ -567,7 +567,7 @@ export const { definition, readSchemas } = defineEntityModel(
             title: "Recipe",
             fields: ["sections", "totals"],
           },
-          { kind: "slot", id: "workflow", placement: "full" },
+          { kind: "slot", id: "workflow", group: "standalone" },
         ],
       },
       list: {

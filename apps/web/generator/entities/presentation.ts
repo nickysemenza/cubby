@@ -715,13 +715,13 @@ const checkSections = (
 
 /**
  * The detail header and tabs: `lines` and `aiSummary` name readable fields
- * once each, `groups` ids are unique, every section `group` names one of
+ * once each, `groups` ids are unique, every section `tab` names one of
  * them (or a default group), and `side.needs` reads. Returns the fields the
  * header and side column place.
  */
 const checkDetailLayout = (
   detail: EntityPresentation["detail"],
-  sections: ReadonlyArray<{ id: string; group?: string }>,
+  sections: ReadonlyArray<{ id: string; tab?: string }>,
   lookup: FieldLookup,
 ): Set<string> => {
   const { context } = lookup;
@@ -748,9 +748,9 @@ const checkDetailLayout = (
     groupIds.add(group.id);
   }
   for (const section of sections)
-    if (section.group !== undefined && !groupIds.has(section.group))
+    if (section.tab !== undefined && !groupIds.has(section.tab))
       throw new EntityDeclarationError(
-        `${context}.detail.sections[${section.id}].group names ${section.group}, which is not a ${detail.groups === null ? "default" : "declared"} detail group.`,
+        `${context}.detail.sections[${section.id}].tab names ${section.tab}, which is not a ${detail.groups === null ? "default" : "declared"} detail group.`,
       );
   return placed;
 };
@@ -1127,7 +1127,7 @@ export const compilePresentation = (
             kind: "fields" as const,
             id: "record-identity",
             title: "Identity",
-            placement: "primary" as const,
+            group: "card" as const,
             fields: [emojiField],
           },
         ]
