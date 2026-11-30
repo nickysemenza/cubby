@@ -46,6 +46,7 @@ import {
   vendor as vendorTable,
 } from "~/server/db/schema";
 import { updateExpense } from "~/server/domains/expense/repo/crud";
+import { updateFinancialAccount } from "~/server/domains/financial-account/repo/financial-account";
 import { updateFinancialTransaction } from "~/server/domains/financial-transaction/repo/financial-transaction";
 import { manualTransactionEvidence } from "~/server/domains/financial-transaction/repo/manual-evidence";
 import { expenseRecords } from "~/server/domains/financial-transaction/repo/purchase-event-records";
@@ -274,7 +275,13 @@ describe("statement spending review and re-import", () => {
         value: setup.account.output.id,
       },
     ]);
-    await reconcileNow(ctx.db, [scope]);
+    const [waitingForEvidence] = await reconcileNow(ctx.db, [scope]);
+    expect(waitingForEvidence?.gaps).toEqual(
+      expect.arrayContaining([expect.objectContaining({ kind: "answer" })]),
+    );
+    expect(waitingForEvidence?.gaps.every((gap) => gap.actor !== "you")).toBe(
+      true,
+    );
     const kernel = await productionKernel();
     let kind: string | null = null;
     let party = "business";
@@ -379,9 +386,17 @@ describe("statement spending review and re-import", () => {
     const [transaction] = await getDb(ctx.db)
       .select()
       .from(financialTransaction);
-    await reconcileNow(ctx.db, [
+    const [merchantResearch] = await reconcileNow(ctx.db, [
       { kind: "purchaseEvent", key: transaction!.id },
     ]);
+    expect(merchantResearch?.gaps).toContainEqual(
+      expect.objectContaining({
+        actor: "agent",
+        input:
+          "The merchant needs a supported business name before a Vendor can be created.",
+      }),
+    );
+    expect((await ledgerRows()).expenses).toHaveLength(0);
     expect(
       (await getDb(ctx.db).select().from(ask)).map((row) => row.feature),
     ).toContain("merchant-identity");
@@ -621,6 +636,66 @@ describe("statement spending review and re-import", () => {
     );
     return Number(dirty.rows[0]!.seq);
   };
+
+  it("replays only statements that can use an updated provider alias", async () => {
+    const setup = await fixture("synthetic-alias-first");
+    const otherAccountId = "synthetic-unrelated-account";
+    await recordSourceTransactionRecords(
+      ctx.db,
+      recordSourceTransactionRecordsInput.parse({
+        ...setup.input,
+        import: { ...setup.input.import, fingerprint: "synthetic-alias-other" },
+        rows: setup.input.rows.map((row) => ({
+          ...row,
+          accountDescriptor: "Synthetic unrelated card",
+          providerTransactionId: "synthetic-alias-other",
+          providerAccountId: otherAccountId,
+          providerData: {
+            id: "synthetic-alias-other",
+            account_id: otherAccountId,
+          },
+        })),
+      }),
+      ctx.actor,
+    );
+    const occurrences = await getDb(ctx.db).select().from(sourceOccurrence);
+    const first = occurrences.find(
+      (row) => row.providerIdentity === "synthetic-alias-first",
+    )!;
+    const other = occurrences.find(
+      (row) => row.providerIdentity === "synthetic-alias-other",
+    )!;
+    const inputs = [first, other].map((row) => ({
+      kind: "bankEvent",
+      key: row.id,
+    }));
+    await reconcileNow(ctx.db, inputs);
+    expect(await bankEventSeq(first.id)).toBe(0);
+    expect(await bankEventSeq(other.id)).toBe(0);
+
+    await updateFinancialAccount(
+      ctx.db,
+      setup.account.output.id,
+      {
+        sourceAliases: [
+          {
+            source: "monarch",
+            alias: "Synthetic card 4242",
+            externalAccountId: "synthetic-statement-account",
+          },
+        ],
+      },
+      ctx.actor,
+    );
+
+    expect(await bankEventSeq(first.id)).toBeGreaterThan(0);
+    expect(await bankEventSeq(other.id)).toBe(0);
+    const [matched] = await reconcileNow(ctx.db, [inputs[0]!]);
+    expect(matched?.gaps).not.toContainEqual(
+      expect.objectContaining({ input: "the financial account" }),
+    );
+    expect((await ledgerRows()).transactions).toHaveLength(0);
+  });
 
   it("dirties a bank event when a matching transaction appears on another day of its posting window", async () => {
     const setup = await fixture("window-candidate");
@@ -968,7 +1043,7 @@ describe("statement spending review and re-import", () => {
   it("writes no ledger rows when a kernel baseline disagrees with a revised statement", async () => {
     const setup = await fixture("kernel-baseline");
     await applyKernelCharge(setup);
-    const before = await ledgerRows();
+    const initial = await ledgerRows();
     const [occurrence] = await getDb(ctx.db).select().from(sourceOccurrence);
     await getDb(ctx.db)
       .insert(evidenceBinding)
@@ -976,7 +1051,7 @@ describe("statement spending review and re-import", () => {
         {
           factKind: "sourceOccurrence",
           factId: occurrence!.id,
-          eventKey: before.transactions[0]!.id,
+          eventKey: initial.transactions[0]!.id,
           basis: "baseline",
           scopeKind: "bankEvent",
           scopeKey: occurrence!.id,
@@ -984,12 +1059,73 @@ describe("statement spending review and re-import", () => {
         {
           factKind: "statementObservation",
           factId: occurrence!.currentObservationId!,
-          eventKey: before.purchases[0]!.id,
+          eventKey: initial.purchases[0]!.id,
           basis: "baseline",
           scopeKind: "purchaseEvent",
-          scopeKey: before.transactions[0]!.id,
+          scopeKey: initial.transactions[0]!.id,
         },
       ]);
+    await householdWrite(ctx.db, async (tx) => {
+      await getDb(tx)
+        .update(sourceOccurrence)
+        .set({
+          acceptedTransactionId: initial.transactions[0]!.id,
+          accountId: null,
+        })
+        .where(eq(sourceOccurrence.id, occurrence!.id));
+      await emitWrites(tx, {
+        table: sourceOccurrence,
+        ids: [occurrence!.id],
+        columns: ["acceptedTransactionId", "accountId"],
+      });
+    });
+    const bankScope = { kind: "bankEvent", key: occurrence!.id };
+    const subject = `bank:${occurrence!.id}`;
+    await decide(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "none",
+        subject,
+        field: "transactionDate",
+      },
+    ]);
+    await reconcileNow(ctx.db, [bankScope]);
+    const before = await ledgerRows();
+    expect(before.transactions[0]?.transactionDate).toBeNull();
+    await decide(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "release",
+        subject,
+        field: "kind",
+      },
+      {
+        channel: "assignment",
+        kind: "release",
+        subject,
+        field: "accountId",
+      },
+      {
+        channel: "assignment",
+        kind: "release",
+        subject,
+        field: "transactionDate",
+      },
+    ]);
+    const asksBeforeReplay = await getDb(ctx.db).select().from(ask);
+    const [unchanged] = await reconcileNow(ctx.db, [bankScope]);
+    expect(unchanged?.gaps).toEqual([]);
+    expect(await ledgerRows()).toEqual(before);
+    expect(await getDb(ctx.db).select().from(ask)).toEqual(asksBeforeReplay);
+    await decide(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "set",
+        subject: `bank:${occurrence!.id}`,
+        field: "kind",
+        value: "purchase",
+      },
+    ]);
     await recordSourceTransactionRecords(
       ctx.db,
       recordSourceTransactionRecordsInput.parse({
@@ -1016,9 +1152,24 @@ describe("statement spending review and re-import", () => {
       ids: [occurrence!.id],
       columns: ["currentObservationId", "reviewState"],
     });
+    const [withoutMapping] = await reconcileNow(ctx.db, [bankScope]);
+    expect(withoutMapping?.gaps).toContainEqual(
+      expect.objectContaining({ input: "the financial account" }),
+    );
+    expect(await ledgerRows()).toEqual(before);
+    expect(await getDb(ctx.db).select().from(ask)).toEqual(asksBeforeReplay);
+    await decide(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "set",
+        subject,
+        field: "accountId",
+        value: setup.account.output.id,
+      },
+    ]);
     const result = await reconcileNow(ctx.db, [
       { kind: "bankEvent", key: occurrence!.id },
-      { kind: "purchaseEvent", key: before.transactions[0]!.id },
+      { kind: "purchaseEvent", key: initial.transactions[0]!.id },
     ]);
     expect(result.some((outcome) => outcome.error)).toBe(false);
     expect(await ledgerRows()).toEqual(before);

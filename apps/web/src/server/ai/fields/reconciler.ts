@@ -80,7 +80,7 @@ import {
 } from "./research";
 
 /** The version of the rules below; a change is swept, never re-asked (ADR 0029 section 11). */
-const FIELDS_VERSION = 2;
+const FIELDS_VERSION = 5;
 
 type Row = FieldsRow;
 
@@ -682,6 +682,23 @@ async function load(
   return inputs;
 }
 
+// A proposal below the automatic bar is research, not a member choice: an
+// agent settles it with sources through the same actions.
+function belowBarProposal(
+  field: FieldPlan,
+  proposed: FieldValue | undefined,
+  personHolds: boolean,
+  vetoed: readonly string[],
+  current: FieldValue,
+): FieldValue | undefined {
+  if (proposed === undefined || field.apply === "offer" || personHolds)
+    return undefined;
+  const key = valueKey(proposed);
+  return vetoed.includes(key) || key === valueKey(current)
+    ? undefined
+    : proposed;
+}
+
 const blank = (value: unknown) =>
   value === null ||
   value === undefined ||
@@ -696,7 +713,7 @@ function fieldDependenciesReady(
   c: Pure,
   preparation: PreparedFieldQuestions | undefined,
   held: boolean,
-  options: { request: boolean; fill: boolean },
+  options: { request: boolean; fill: boolean; optional: boolean },
 ): boolean {
   if (held) return false;
   let ready = true;
@@ -793,7 +810,8 @@ export function fieldsReconciler(
         for (const key of c.existing(target)) c.retire(target, key, "keep");
       const row = input.row;
       if (!row) return c.done();
-      if (input.analysis) c.answer(analysisAsk(input.entity), input.analysis);
+      if (input.analysis)
+        c.answer(analysisAsk(input.entity), input.analysis, { optional: true });
       const subject = recordSubject(input.entity, input.id);
       const changedFields = new Set<string>();
       for (const field of plan.fields) {
@@ -853,6 +871,7 @@ export function fieldsReconciler(
           const options = {
             request: field.apply !== "offer",
             fill: currentUndecided && !prune,
+            optional: !prune,
           };
           const research = researchAnswer(c, input, field, row);
           const answer =
@@ -903,39 +922,42 @@ export function fieldsReconciler(
           }
           c.patch(target, input.id, { [field.key]: verdict.value });
           changedFields.add(field.key);
-        } else if (
-          proposal &&
-          field.apply !== "offer" &&
-          (!assignment || prune) &&
-          !vetoed.includes(valueKey(proposal.value)) &&
-          valueKey(proposal.value) !== valueKey(current)
-        )
-          // A proposal below the automatic bar is research, not a member
-          // choice: an agent settles it with sources through the same actions.
-          c.gap.evidence(
-            `Review ${entityFieldModels[plan.entity].fields.find((candidate) => candidate.key === field.key)?.label ?? "this value"}`,
-            "agent",
-            {
-              actions: [
-                {
-                  channel: "assignment",
-                  kind: "set",
-                  subject,
-                  field: field.key,
-                  value: proposal.value,
-                  label: "Use this value",
-                },
-                {
-                  channel: "veto",
-                  kind: "veto",
-                  subject,
-                  field: field.key,
-                  value: proposal.value,
-                  label: "Wrong",
-                },
-              ],
-            },
-          );
+        } else {
+          const label = `Review ${entityFieldModels[plan.entity].fields.find((candidate) => candidate.key === field.key)?.label ?? "this value"}`;
+          const answers = (value: FieldValue) => ({
+            actions: [
+              {
+                channel: "assignment" as const,
+                kind: "set" as const,
+                subject,
+                field: field.key,
+                value,
+                label: "Use this value",
+              },
+              {
+                channel: "veto" as const,
+                kind: "veto" as const,
+                subject,
+                field: field.key,
+                value,
+                label: "Wrong",
+              },
+            ],
+          });
+          if (verdict.kind === "review")
+            c.gap.decision(label, answers(verdict.proposal.value));
+          else {
+            const research = belowBarProposal(
+              field,
+              proposal?.value,
+              !prune && assignment !== null,
+              vetoed,
+              current,
+            );
+            if (research !== undefined)
+              c.gap.evidence(label, "agent", answers(research));
+          }
+        }
       }
       if (
         plan.fields.some((field) =>

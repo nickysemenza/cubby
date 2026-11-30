@@ -536,11 +536,10 @@ it("runs the registered scopes without changing accepted money and proposes the 
       const { startPass, runOnePass } =
         await import("../src/server/kernel/pass");
       const { versionSweepPass } = await import("../src/server/kernel/drift");
+      const bankEvent = kernel.registry.reconcilers.get("bankEvent")!;
       const bankScopes = {
         ...kernel.registry,
-        reconcilers: new Map([
-          ["bankEvent", kernel.registry.reconcilers.get("bankEvent")!],
-        ]),
+        reconcilers: new Map([[bankEvent.scope, bankEvent]]),
       };
       const sweep = versionSweepPass(() => bankScopes);
       await startPass(database, sweep);
@@ -557,7 +556,7 @@ it("runs the registered scopes without changing accepted money and proposes the 
             [cutoverId(18)],
           )
         ).rows[0].version,
-      ).toBe(2);
+      ).toBe(bankEvent.version);
       expect(
         (
           await client.query(
@@ -565,7 +564,7 @@ it("runs the registered scopes without changing accepted money and proposes the 
             [`manual:${cutoverId(56)}`],
           )
         ).rows[0].version,
-      ).toBe(2);
+      ).toBe(bankEvent.version);
       const outcomes = await kernel.reconcileNow(database, scopes);
       expect(outcomes).toHaveLength(scopes.length);
       expect(outcomes.filter((o) => o.status === "failed")).toEqual([]);

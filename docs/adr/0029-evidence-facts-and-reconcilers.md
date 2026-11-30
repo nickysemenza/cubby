@@ -858,14 +858,24 @@ answers only and issues no asks.
 With no record difference and no missing answer it advances the scope's
 version and refreshes its gaps, input provenance and dependencies under the
 input revision fence. This metadata refresh creates no dirty work or asks.
+Optional revisions of accepted values can advance without an Ask when the
+scope has no consequential change. The sweep keeps accepted values and
+bindings and retains dependencies so new evidence can trigger reconciliation.
+An empty cutover baseline can also advance when the reconciler marks missing
+inference as historical, the scope owns no records and owes no linked Ask,
+and the proposed effect is unchanged. Reconciliation applies the same rule
+while those conditions hold. Explicit acceptance and independently owed work
+follow the ordinary reconciliation path. An accepted posting date supported by a posted statement
+does not establish a separate transaction date.
 Otherwise the shape of the baseline-released difference decides who acts
 (`kernel/drift-ruling.ts`); only a money-changing rewrite needs a member:
 
 - **Fill.** Every change fills an empty value in a column the reconciler may
   fill (a money lane declares those columns in its Drift policy; amounts,
-  dates, accounts and attribution never are), or every missing answer is a
-  `fill` ask. The sweep dirties the scope; its normal run applies the fill
-  and files those asks under the kept baseline.
+  dates, accounts and attribution never are), or every missing answer fills a
+  value no accepted record holds (asks the reconciler marks `fill`, such as a
+  blank field's). The sweep dirties the scope; its normal run applies the
+  fill and files those asks under the kept baseline.
 - **Asks only.** No record difference, only asks that would re-derive what
   accepted records already hold. The sweep advances the scope under its
   baseline-held computation without filing them: a rules revision alone never
@@ -887,19 +897,23 @@ Otherwise the shape of the baseline-released difference decides who acts
 - **Disagreement.** The scope keeps the reconciler's own gaps, which name who
   resolves it.
 
-A proposal stores the exact difference, the number of asks the change would
-issue and their estimated cost. A Member hold's gap offers the approval, so
-Needs you can answer it. Each ask costs the
+A `Drift` proposal stores the exact difference, the number of asks the change
+would issue and their estimated cost. A Member hold carries the member gap a
+held apply records, which offers the approval, so it reads Needs you until an
+approval or a later run replaces its gaps. Each ask costs the
 median of the most recent priced Answers for its feature and requested tier,
 else its ask kind's declared estimate; a source ask is free. The estimate is
 unknown, stored as NULL, when any ask has neither, and it stays outside the
 proposal hash. Approval is a decision
-bound to the proposal hash, by item or by class. Approval recomputes the scope
-with the baseline released and applies the difference and files the asks only
-when that computation re-derives the approved hash under the proposal's rules;
-otherwise it stores the recomputed proposal, which must be approved again.
-An approval that does not apply deletes the dirty row it created, unless
-something dirtied the scope since, so no later run publishes what it refused.
+bound to the proposal hash, by item or by class. Approval recomputes the
+scope with the baseline released under the household write gate. Its hash
+covers the difference, ownership effects, downstream work and exact Ask
+inputs, and it applies only when that computation re-derives the approved
+hash under the proposal's rules. Claim, publication and the approval receipt
+share a transaction. A refused approval can refresh the proposal under the
+input fence, which must then be approved again, and leaves the baseline, owed
+answers and independently pending work intact; it adds no dirty work of its
+own.
 
 The `drift.reclassify` Pass (started by `machinery.reclassifyDrifts`) runs
 every stored proposal through these rules once, then reruns every other scope

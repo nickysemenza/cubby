@@ -16,15 +16,23 @@ export type SpendingPrerequisiteFacts = {
   account: NonNullable<Parameters<typeof liveHouseholdLoan>[0]>;
   purchaser: { shortcode: string } | null;
 };
+type SpendingBlocker = { reason: string; actor: "agent" | "you" };
+const memberDecision = (reason: string): SpendingBlocker => ({
+  reason,
+  actor: "you",
+});
+
 export function spendingBlocker(input: {
   facts: SpendingPrerequisiteFacts;
   advice: FinancialSpendingAdvice | null;
   vendorResolved: boolean;
   ambiguous: boolean;
-}) {
+}): SpendingBlocker | null {
   const { facts, advice } = input;
   if (issuerCardFee(facts) && !input.vendorResolved)
-    return "The card account needs a live issuer Vendor before booking this fee.";
+    return memberDecision(
+      "The card account needs a live issuer Vendor before booking this fee.",
+    );
   const escrow =
     liveHouseholdLoan(facts.account) &&
     facts.source.kind === "purchase" &&
@@ -49,34 +57,48 @@ export function spendingBlocker(input: {
       loan: { providerVendorNames: [], proven: true },
     }).movementClass === "escrow_refund";
   if (facts.account.identity.kind === "loan" && !escrow && !escrowRefund)
-    return "Only a supported household loan escrow disbursement can book spending.";
+    return memberDecision(
+      "Only a supported household loan escrow disbursement can book spending.",
+    );
   if (
     !facts.purchaser &&
     !liveHouseholdSpendingAccount(facts.account) &&
     !escrow &&
     !escrowRefund
   )
-    return "A confirmed member-owned account or household card, bank or stored-value account is required before booking spending.";
+    return memberDecision(
+      "A confirmed member-owned account or household card, bank or stored-value account is required before booking spending.",
+    );
   if (
     !(facts.source.transactionDate ?? facts.source.postedDate) ||
     !facts.source.sourceRefs.length
   )
-    return "A dated, stable source identity is required before booking spending.";
+    return memberDecision(
+      "A dated, stable source identity is required before booking spending.",
+    );
   if (input.ambiguous)
-    return "The merchant matches competing Vendors; review its identity.";
+    return memberDecision(
+      "The merchant matches competing Vendors; review its identity.",
+    );
   if (
     !input.vendorResolved &&
     (!advice?.vendorName ||
       advice.vendorConfidence !== "high" ||
       advice.counterparty !== "business")
   )
-    return "The merchant needs a supported business name before a Vendor can be created.";
+    return {
+      reason:
+        "The merchant needs a supported business name before a Vendor can be created.",
+      actor: "agent",
+    };
   if (
     !issuerCardFee(facts) &&
     (advice?.counterparty === "person" ||
       advice?.counterparty === "payment_processor")
   )
-    return "The counterparty does not identify a business Vendor.";
+    return memberDecision(
+      "The counterparty does not identify a business Vendor.",
+    );
   return null;
 }
 

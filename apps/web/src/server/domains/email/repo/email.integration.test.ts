@@ -277,7 +277,10 @@ describe("Email generic persisted reads", () => {
         sender: "receipts@example.test",
         subject: "Workshop receipt",
         threadId: "shared-synthetic-thread",
-        classification: "related",
+        classification:
+          messageId === "lifecycle" || messageId === "thread-only"
+            ? "uncertain"
+            : "related",
         classificationVersion: "synthetic-v1",
         status: "completed",
       });
@@ -367,15 +370,29 @@ describe("Email generic persisted reads", () => {
       sql`UPDATE "OrderMail" SET "content" = '{"snippet":null,"bodyText":null,"bodyHtml":null}'::jsonb`,
     );
     await drainStoredDerived(ctx.db);
+    const materialized = await getDb(ctx.db).select().from(email);
     const outcomes = await reconcileNow(
       ctx.db,
-      (await getDb(ctx.db).select().from(email)).map((row) => ({
+      materialized.map((row) => ({
         kind: "emailState",
         key: row.id,
       })),
     );
     expect(outcomes.filter((outcome) => outcome.status === "failed")).toEqual(
       [],
+    );
+    const gapsFor = (messageId: string) =>
+      outcomes.find(
+        (outcome) =>
+          outcome.scope.key ===
+          materialized.find((row) => row.messageId === messageId)?.id,
+      )?.gaps;
+    expect(gapsFor("lifecycle")).toEqual([]);
+    expect(gapsFor("thread-only")).toContainEqual(
+      expect.objectContaining({
+        actor: "agent",
+        input: "whether this Email is relevant",
+      }),
     );
     const context = buildKernelContext(ctx.db);
     const linked = await executeEntity(context, {

@@ -23,7 +23,7 @@ export type StatementMovementInput = {
   loan: { providerVendorNames: readonly string[]; proven: boolean } | null;
 };
 
-const normalize = (value: string) =>
+export const normalizeStatementAccount = (value: string) =>
   value.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
 
 export type StatementLoanAccount = NonNullable<
@@ -73,7 +73,8 @@ export function statementLoanInput(
       candidate.sourceAliases.some(
         (alias) =>
           alias.source === row.source &&
-          normalize(alias.alias) === normalize(row.account) &&
+          normalizeStatementAccount(alias.alias) ===
+            normalizeStatementAccount(row.account) &&
           alias.externalAccountId !== null &&
           alias.externalAccountId !== row.providerAccountId,
       ),
@@ -86,7 +87,8 @@ export function statementLoanInput(
         candidate.sourceAliases.some(
           (alias) =>
             alias.source === row.source &&
-            normalize(alias.alias) === normalize(row.account) &&
+            normalizeStatementAccount(alias.alias) ===
+              normalizeStatementAccount(row.account) &&
             (!row.providerAccountId ||
               !alias.externalAccountId ||
               alias.externalAccountId === row.providerAccountId),
@@ -117,7 +119,9 @@ export function statementEffectiveMovement(
       movementClass: "loan_unknown",
       reviewReason: "Loan account binding requires review.",
     };
-  const text = normalize(input.description ?? input.merchant ?? "");
+  const text = normalizeStatementAccount(
+    input.description ?? input.merchant ?? "",
+  );
   const interest =
     text === "interest on esc" || /\bescrow interest\b/.test(text);
   const refund = text === "escrow refund";
@@ -134,7 +138,9 @@ export function statementEffectiveMovement(
       "automatic payment",
     ].includes(text) ||
     (text !== "" &&
-      input.loan.providerVendorNames.some((name) => normalize(name) === text) &&
+      input.loan.providerVendorNames.some(
+        (name) => normalizeStatementAccount(name) === text,
+      ) &&
       !/\b(refund|interest|disbursement)\b/.test(text));
   // Recognize contradictory class words even when the phrase is not itself an exact class.
   const signals = [

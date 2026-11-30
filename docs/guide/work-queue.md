@@ -188,7 +188,11 @@ Only a member decides a merge, a delete, booking money on a judgment, moving
 stock, contradicting what a person recorded, and anything needing the member's
 own sign-in, a physical errand or a file only they hold. Every work reason
 declares which of these it needs, or none; work with none is agent work, and
-only work that names one is Needs you. The browser's Agent view shows agent work newest first. MCP exposes member
+only work that names one is Needs you. Cubby resolves work from current evidence under the rules of its owning
+domain. Group shared causes so a provider account mapping or source-order
+conflict yields one question with the affected records. An abandoned optional
+answer stays in record history with its retry action. An unresolved required
+answer still needs an owner and a path to resolution. The browser's Agent view shows agent work newest first. MCP exposes member
 gaps through `machinery_read.needs_you`, agent work over every entity through
 `machinery_read.gaps`, and the complete record machinery through
 `machinery_read.read`; research comes from the entity's `research-queue` saved
@@ -208,9 +212,10 @@ inside a Run (the in-app purchase agent) cannot take member-decision actions. Qu
 launches a session.
 
 Email relevance decided by a rule, the decision model or the relevance model is
-final, and an import outcome settles it. Email whose relevance stays uncertain,
-unpublished inputs and a missing original go to an agent, because a correction
-re-reads the original; import and preview gaps wait on Mail import. An Email a
+final. Accepted Purchase evidence or a reviewed link for the current Email
+settles the relevance question. An active Mail import owns its question until
+it records an outcome. Other uncertain relevance, unpublished inputs and
+missing originals go to an agent who can re-read the original. An Email a
 Mail import left unresolved is its own item, routed by its gap. Without an
 explicit standalone handoff, a Needs you Email received within 365 days goes
 to the member, older mail and every Needs research Email go to an agent, and a Waiting Email (a held source, a

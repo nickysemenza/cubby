@@ -133,6 +133,11 @@ loan-payment evidence, transfer pairing and locked rebuilds. Observations keep
 the provider amount, source identity and text unmodified, and fingerprints
 record provider cents.
 
+A bank scope depends on the source-scoped provider ID and descriptor alias
+keys of its current observation. Transfer language also reads the eligible
+balance-account alias roster. An alias edit can wake matching statements and
+affected transfer candidates through the kernel's read indexes.
+
 Outside a household loan the effective amount is the negated provider amount.
 A household loan requires a unique source/account binding to that live loan;
 a lender-looking merchant alone never makes a loan. For a recognized loan
@@ -234,8 +239,9 @@ and there is no amount cap.
 
 The provider category stays verbatim evidence. Vendor name/alias resolution
 runs first; an unresolved merchant may propose a supported cleaned business
-name and keep the literal merchant alias. Person, processor-only, unsupported
-and competing identities need review. Both names resolve again before a Vendor
+name and keep the literal merchant alias. Missing business identity evidence
+goes to agent research. Person, processor-only and competing identities need
+review. Both names resolve again before a Vendor
 and its booking are created atomically; one charge never establishes a
 Vendor-wide spending default.
 
@@ -1408,6 +1414,15 @@ Expenses, allocations and attributions. Derivation that disagrees reports drift
 without ledger writes. Member assignments and rejections survive replay. Review
 source holds and withdrawal proof before changing identity or movement; a new
 answer or a successful replay cannot override a member decision.
+
+An accepted bank event can reuse its live FinancialTransaction's account when
+that event owns the transaction and the current statement still explains the
+accepted values. This settles the event without establishing an alias for any
+other occurrence. Conflicting mappings, changed facts and explicit account
+decisions keep their existing review and reconciliation paths.
+An outstanding statement Ask owns classification work until its answer arrives.
+Review a transaction kind only once returned evidence leaves a consequential
+classification unresolved.
 
 The [statement backlog workflow](../.agents/skills/financial-evidence-import/references/statement-backlog.md)
 owns the agent's review sequence. Direct finance previews retain their reviewed

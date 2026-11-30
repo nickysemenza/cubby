@@ -252,7 +252,7 @@ export const machineryContract = defineContract(
     }),
     approveDrift: mutation({
       description:
-        "Approve a record's drift proposal by its hash, or every current proposal of the same scope kind. Approval applies the exact difference and files the asks it counted.",
+        "Approve a Drift proposal by its hash, or up to 50 current proposals of the same scope kind and exact reviewed hash. Approval applies the reviewed difference and files the listed asks.",
       input: machineryRecord.extend({
         proposalHash: z.string().min(1),
         scope: z.enum(["item", "class"]),

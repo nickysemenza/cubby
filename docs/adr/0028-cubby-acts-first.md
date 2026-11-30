@@ -73,11 +73,14 @@ asked where they do not apply (a grocery asked which plant it grows).
    field its classification refuses by default, and `growsPlantId` is asked only
    under the `planting` category feature.
 8. **One saved state on screen.** A value looks the same whoever set it. Guesses
-   live in the field's picker as "Cubby's guess"; Needs you holds only Member
-   holds (likely duplicates, settlement conflicts, identity ambiguity), one
-   question per cluster whose answer becomes a precedent; a proposal below the
-   automatic bar, a line mapping or a missing fact is agent work or an Evidence
-   wait, never a member question; agent work is the Agent view backlog; Changes by Cubby lists what Cubby
+   live in the field's picker as "Cubby's guess". A proposal below the
+   policy's bar to act or request review, a line mapping or a missing fact is
+   agent work or an Evidence wait, never a member question. Needs you holds
+   only Member holds: Disagreements, fields that need a member, likely
+   duplicates and merges, deletes, settlement and other money conflicts,
+   stock, contradictions, identity ambiguity and personal facts, one question
+   per cluster whose answer becomes a precedent; agent work is the Agent view
+   backlog; Changes by Cubby lists what Cubby
    did. Tuning is an agent procedure (`decision-grading`), not a screen.
 
 ## Consequences
