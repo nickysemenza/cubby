@@ -65,7 +65,7 @@ export function ActionChip({
   return (
     <Badge
       variant="secondary"
-      className={cn("max-w-full min-w-0 gap-1", surface, ink, className)}
+      className={cn("max-w-full min-w-0 shrink gap-1", surface, ink, className)}
     >
       <ActionGlyph outcome={outcome} />
       <span className="min-w-0 truncate">{children}</span>

@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 
 import type { RunLogEntry } from "~/contracts/run.contract";
 import {
@@ -9,6 +9,7 @@ import {
 import { run as runOperations } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { Stack } from "~/ui/layout/stack";
+import { Button } from "~/ui/primitives/button";
 import { RecordDot, RecordRow } from "~/ui/records/record-list";
 import { Description } from "~/ui/text/description";
 import { DateDisplay } from "~/ui/values/date-display";
@@ -81,15 +82,31 @@ function logRows(entries: readonly RunLogEntry[]): ActivityExtraRow[] {
  * and its system and agent log in the same timeline, so what the run did reads
  * beside what it wrote.
  */
+/** Log rows a Run page mounts before the member asks for the rest. */
+const FIRST_LOG_ROWS = 200;
+
 export function RunActivity({ runId }: { runId: string }) {
   const log = useQuery(runOperations.logs.queryOptions({ runId }));
-  const rows = useMemo(() => logRows(log.data?.entries ?? []), [log.data]);
+  const [allLogRows, setAllLogRows] = useState(false);
+  // Newest first, so equal timestamps read newest-first in the timeline and the
+  // first render keeps the most recent rows.
+  const allRows = useMemo(
+    () => logRows(log.data?.entries ?? []).reverse(),
+    [log.data],
+  );
+  const rows = allLogRows ? allRows : allRows.slice(0, FIRST_LOG_ROWS);
+  const hidden = allRows.length - rows.length;
   return (
     <Stack gap="sm">
       <AuditLogList
         runId={runId}
         extra={{ rows, pending: log.isPending && !log.isError }}
       />
+      {hidden > 0 ? (
+        <Button variant="outline" size="sm" onClick={() => setAllLogRows(true)}>
+          Show {hidden} older log {hidden === 1 ? "row" : "rows"}
+        </Button>
+      ) : null}
       {log.isError ? (
         <ErrorDisplay
           error={log.error}

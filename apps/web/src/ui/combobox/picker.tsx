@@ -1133,6 +1133,8 @@ function SelectionChip({ item }: { item: ComboboxItem }) {
       <PickerVisual item={item} size={16} />
       <span className="min-w-0 truncate">{name}</span>
       <ComboboxPrimitive.ChipRemove
+        // A spilled name must not paint over its own remove control.
+        data-cell-spill-off
         aria-label={`Remove ${item.pending ? "selection" : item.name}`}
         // 16px glyph; a 44px phone target around it.
         className="relative flex size-4 items-center justify-center rounded-[2px] text-muted-foreground hover:bg-background hover:text-foreground max-sm:before:absolute max-sm:before:-inset-[14px] max-sm:before:content-['']"

@@ -228,7 +228,9 @@ function railCopy(
 
 /**
  * The opted-in cell under `target` and its root, or null. `data-cell-spill-off`
- * exempts a control.
+ * exempts a control. Regression: a header's spill covered the column's reorder
+ * grip, so pressing after resting on the grip hit the overlay and never started
+ * the drag.
  */
 function spillCellOf(target: EventTarget | null) {
   if (!(target instanceof Element) || target.closest("[data-cell-spill-off]"))
