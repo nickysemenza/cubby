@@ -662,6 +662,7 @@ export type Pass = {
   readonly activeStart?: "restart";
   readonly restartFloorMs?: number;
   readonly window?: PassWindow;
+  readonly gate?: "queued";
   readonly key?: (input: Json) => string;
   run(db: Database, cursor: Json | null, claim: Claim): Promise<PassResult>;
 };
@@ -675,6 +676,11 @@ export function definePass(spec: {
   restartFloorMs?: number;
   /** Claim pages only inside work windows (ADR 0030); absent runs immediately. */
   window?: PassWindow;
+  /**
+   * `queued`: page writes wait their turn for the household write gate within
+   * the page budget instead of failing at a member's 2 s limit.
+   */
+  gate?: "queued";
   key?(input: Json): string;
   run(db: Database, cursor: Json | null, claim: Claim): Promise<PassResult>;
 }): Pass {

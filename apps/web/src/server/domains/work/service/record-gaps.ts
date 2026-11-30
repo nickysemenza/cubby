@@ -58,9 +58,26 @@ export async function readRecordGaps(
     memberPartyId,
     memberOnly: true,
   });
-  const rows = queue.items.flatMap((row) =>
+  const listed = queue.items.flatMap((row) =>
     row.entity && row.id ? [{ ...row, entity: row.entity, id: row.id }] : [],
   );
+  // Quality gaps read the last bulk publication; the page re-evaluates its
+  // records live, so a write that closed a gap drops it now.
+  const { liveFailingChecks } =
+    await import("~/server/generic/data-quality/repo/stored");
+  const live = await liveFailingChecks(
+    db,
+    listed.map((row) => ({ entity: row.entity, shortcode: row.id })),
+  );
+  const rows = listed.flatMap((row) => {
+    const failing = live.get(row.id);
+    if (!failing) return [row];
+    const gaps = row.gaps.filter(
+      (gap) =>
+        !dataCheck.safeParse(gap.check).success || failing.has(gap.check),
+    );
+    return gaps.length ? [{ ...row, gaps }] : [];
+  });
   const owed = await readOwedFieldAsks(
     db,
     rows.map((row) => row.id),

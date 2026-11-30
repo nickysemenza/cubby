@@ -34,7 +34,7 @@ import {
 } from "./claim";
 import { withScopeWorkClass } from "./context";
 import type { Claim, Json, Pass } from "./define";
-import { enterHouseholdGate } from "./gate";
+import { enterHouseholdGate, type WriteMode } from "./gate";
 import type { KernelRegistry } from "./registry";
 import { wakeAfterCommit, wakeAtDeadline } from "./wake";
 
@@ -256,15 +256,20 @@ export function fencedPublication<T>(
   target: Extract<ClaimTarget, { table: "Pass" }>,
   token: string,
   work: (tx: Database) => Promise<T>,
+  mode: WriteMode = "member",
 ): Promise<T> {
   return repositoryTransactionDatabase(db, async (tx) => {
-    await enterHouseholdGate(tx);
+    await enterHouseholdGate(tx, mode);
     await fenceClaim(repositoryQueries(tx), target, token);
     return work(tx);
   });
 }
 
-function passClaim(db: Database, claimed: ClaimedPass): Claim {
+function passClaim(
+  db: Database,
+  claimed: ClaimedPass,
+  mode: WriteMode = "member",
+): Claim {
   const target = {
     table: "Pass" as const,
     name: claimed.name,
@@ -286,7 +291,7 @@ function passClaim(db: Database, claimed: ClaimedPass): Claim {
       return held;
     },
     fence: (tx) => fenceClaim(repositoryQueries(tx), target, claimed.token),
-    fenced: (work) => fencedPublication(db, target, claimed.token, work),
+    fenced: (work) => fencedPublication(db, target, claimed.token, work, mode),
     windowClosed: () =>
       claimed.windowEnd !== null && Date.now() >= claimed.windowEnd.getTime(),
   };
@@ -309,7 +314,7 @@ export async function runOnePass(
         name: claimed.name,
         key: claimed.key,
       };
-      const claim = passClaim(db, claimed);
+      const claim = passClaim(db, claimed, pass.gate ?? "member");
       let wait: { at: string | null; wait: boolean } | undefined;
       try {
         // SAFETY: the cursor column holds the JSON the pass last returned.
@@ -408,7 +413,7 @@ export async function runOnePass(
                 // Register a dependency under the gate before locking the Pass.
                 // Settlement locks the same dependency before waking the Pass.
                 if (publish) {
-                  await enterHouseholdGate(tx);
+                  await enterHouseholdGate(tx, pass.gate ?? "member");
                   await publish(tx);
                 }
                 await claim.fence(tx);

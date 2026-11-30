@@ -187,7 +187,7 @@ recovery. Unknown outcomes await a member decision. Routine scope and retry
 eligibility resolves to a work window. The read creates no work. The page
 refreshes on open or demand and derives its observation age and countdown locally.
 
-The derived snapshot Pass walks views and typed snapshots in one scheduled bulk cycle. Reads use the last published page while the next snapshot waits for a work window. The cursor lives in Pass; current snapshot state is the derived progress read.
+The derived snapshot Pass walks views and typed snapshots in one scheduled bulk cycle. Reads use the last published page while the next snapshot waits for a work window; its page writes queue for the household write gate, so import Passes in the same window cannot starve the cycle. `machinery.gaps` re-evaluates its page's quality checks live without publishing, so a write that closes a gap drops the row before the next cycle. The cursor lives in Pass; current snapshot state is the derived progress read.
 
 Cloud image Passes claim only their linked Ask generation. Ask settlement wakes
 the Pass and creates any retry generation in the same transaction. Pending
