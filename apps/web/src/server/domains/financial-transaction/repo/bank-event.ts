@@ -134,7 +134,7 @@ type BankInput = {
   candidates: (typeof financialTransaction.$inferSelect)[];
   history: { id: string; kind: string | null }[];
   /** Accounts of the descriptor's accepted transactions, read only while no other rule matches. */
-  learned: string[];
+  learned: readonly string[];
   /** Another bank event attaches, or another live occurrence accepts, this scope's transaction. */
   shared: boolean;
 };
