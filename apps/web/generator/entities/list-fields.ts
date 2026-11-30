@@ -2334,10 +2334,12 @@ export const compileListFields = (
         entity.fieldModel.storage.some(({ key }) => key === field.key),
       )
       .map(({ key }) => key);
+    // An inheritance source is a filter only: it never adds a Group by choice.
     const inferredDerived = Object.entries(derived)
       .filter(([, field]) =>
         field.shape === "value"
-          ? ["enum", "boolean", "date"].includes(field.type)
+          ? !field.inheritance &&
+            ["enum", "boolean", "date"].includes(field.type)
           : field.shape === "rows"
             ? field.terminal.kind === "record"
             : field.shape === "via" &&

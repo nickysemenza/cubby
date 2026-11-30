@@ -872,7 +872,7 @@ export const { definition, readSchemas } = defineEntityModel(
             { value: OWNER_FILTER_UNKNOWN, label: "Unknown" },
           ],
           schemaDescription:
-            "Effective owner: Ledger Party codes, @me, @household (no individual owner) or @unknown (inherits from evidence that names nobody). Values OR together.",
+            "Effective owner: Ledger Party codes, @me, @household (no individual owner) or @unknown (inherits from evidence that names nobody). Values OR together. The presence filter's none matches @household, @unknown and owners not yet published.",
         },
         {
           columnId: "ownershipMode",

@@ -1551,7 +1551,9 @@ Unknown). Saved explicit intent keeps its reset action before a derived resoluti
 explanation loads the ownership ladder and exact reset outcome on demand, and a successful empty
 outcome is known absence. The owner filter runs the ownership resolver and narrows by id before
 paging; the declaration's filter `sentinels` (`@household`, `@unknown`) are offered beside the roster
-and sent unbranded; values are ORed. Product's derived `owners` (display format `resolvedList`: a
+and sent unbranded; values are ORed. Its `ownerLedgerPartyIdPresenceFilter` "No value" selects the
+same rows as the "No resolved individual owner" section: Household, Unknown and owners not yet
+published. Product's derived `owners` (display format `resolvedList`: a
 label, an optional record, and whether it is only inherited) rolls up its live entries for the page's
 rows, and its owner filter adds `ownerPresenceFilter` plus Unlocated products whose single
 acquisition would hand the owner down. My stuff, Wardrobe (`apparel` family), Books (`books`),
