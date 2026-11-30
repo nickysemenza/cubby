@@ -204,13 +204,7 @@ async function learnSenderAlias(
   });
 }
 
-/**
- * The Vendor a sender proves (terminology "Sender proof"): the one Vendor
- * recording the exact sender address, else, when none records it, the one
- * Vendor whose website registrable domain is the sender's distinct domain.
- * Reads only; null when the sender proves no single Vendor.
- */
-export async function senderProofVendor(db: Db, sender: string | null) {
+async function eligibleSender(db: Db, sender: string | null) {
   const address = senderAddress(sender);
   if (!address) return null;
   const [attribution] = await readSenderAttributions(db, [address]);
@@ -219,31 +213,35 @@ export async function senderProofVendor(db: Db, sender: string | null) {
     ["shared", "disputed", "excluded"].includes(attribution.state)
   )
     return null;
-  const columns = {
-    id: vendor.id,
-    shortcode: vendor.shortcode,
-    name: vendor.name,
-    aliases: vendor.aliases,
-  };
-  const [proven] = attribution?.vendorId
-    ? await unwrapDb(db)
-        .select(columns)
-        .from(vendor)
-        .where(
-          and(notDeleted(vendor), eq(vendor.shortcode, attribution.vendorId)),
-        )
-        .limit(1)
-    : [];
-  if (proven) return { vendor: proven, address };
+  return { address, attribution };
+}
+
+const senderVendorColumns = {
+  id: vendor.id,
+  shortcode: vendor.shortcode,
+  name: vendor.name,
+  aliases: vendor.aliases,
+};
+
+const attributedVendor = async (db: Db, code: string) =>
+  (
+    await unwrapDb(db)
+      .select(senderVendorColumns)
+      .from(vendor)
+      .where(and(notDeleted(vendor), eq(vendor.shortcode, code)))
+      .limit(1)
+  )[0];
+
+async function senderWebsiteVendors(db: Db, address: string) {
   const domain = distinctSenderDomain(address);
-  if (!domain) return null;
+  if (!domain) return [];
   // SQL narrows to websites naming the domain; the registrable-domain match
   // stays in `vendorWebsiteDomain`, which SQL cannot reproduce. URL parsing
   // punycodes an internationalized website, so such a domain scans them all.
   const plainDomain = /^[a-z0-9.-]+$/u.test(domain) && !domain.includes("xn--");
-  const sameDomain = (
+  return (
     await unwrapDb(db)
-      .select({ ...columns, website: vendor.website })
+      .select({ ...senderVendorColumns, website: vendor.website })
       .from(vendor)
       .where(
         plainDomain
@@ -251,6 +249,18 @@ export async function senderProofVendor(db: Db, sender: string | null) {
           : notDeleted(vendor),
       )
   ).filter((row) => vendorWebsiteDomain(row.website) === domain);
+}
+
+/** Exact sender attribution, otherwise the one Vendor whose website matches. */
+export async function senderProofVendor(db: Db, sender: string | null) {
+  const eligible = await eligibleSender(db, sender);
+  if (!eligible) return null;
+  const { address, attribution } = eligible;
+  const proven = attribution?.vendorId
+    ? await attributedVendor(db, attribution.vendorId)
+    : undefined;
+  if (proven) return { vendor: proven, address };
+  const sameDomain = await senderWebsiteVendors(db, address);
   const [only, ...others] = sameDomain;
   return only && !others.length
     ? {
@@ -263,6 +273,26 @@ export async function senderProofVendor(db: Db, sender: string | null) {
         address,
       }
     : null;
+}
+
+/** A learned seller only participates when its own website corroborates the sender. */
+export async function paymentNoticeIssuerVendors(
+  db: Db,
+  sender: string | null,
+) {
+  const eligible = await eligibleSender(db, sender);
+  if (!eligible) return [];
+  const { address, attribution } = eligible;
+  const sameDomain = await senderWebsiteVendors(db, address);
+  if (
+    sameDomain.length <= 1 &&
+    attribution?.origin === "member" &&
+    attribution.vendorId
+  ) {
+    const proven = await attributedVendor(db, attribution.vendorId);
+    if (proven) return [proven];
+  }
+  return sameDomain;
 }
 
 /**

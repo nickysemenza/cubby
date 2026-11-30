@@ -20,49 +20,55 @@ const account = (
 });
 
 describe("Gmail Better Auth token boundary", () => {
-  it("refreshes expired Google credentials, persists rotation, and returns expiry", async () => {
-    let stored = account();
-    const update = vi.fn(async (_userId, patch) => {
-      stored = {
-        ...stored,
-        accessToken: patch.accessToken,
-        refreshToken: patch.refreshToken ?? stored.refreshToken,
-        accessTokenExpiresAt: patch.accessTokenExpiresAt,
-      };
-    });
-    const requests: { url: string; body: string }[] = [];
-    const resolve = createGmailAccessTokenResolver({
-      store: {
-        findGoogleAccount: async () => stored,
-        updateGoogleAccount: update,
-      },
-      clientId: "client-placeholder",
-      clientSecret: "secret-placeholder",
-      tokenEndpoint: "https://oauth.test/token",
-      now: () => NOW,
-      fetcher: async (input, init) => {
-        requests.push({ url: String(input), body: String(init?.body) });
-        return Response.json({
-          access_token: "access-new",
-          expires_in: 1800,
-          refresh_token: "refresh-rotated",
-        });
-      },
-    });
+  it.each([false, true])(
+    "refreshes expired Google credentials with readOnly=%s",
+    async (readOnly) => {
+      let stored = account();
+      const update = vi.fn(async (_userId, patch) => {
+        stored = {
+          ...stored,
+          accessToken: patch.accessToken,
+          refreshToken: patch.refreshToken ?? stored.refreshToken,
+          accessTokenExpiresAt: patch.accessTokenExpiresAt,
+        };
+      });
+      const requests: { url: string; body: string }[] = [];
+      const resolve = createGmailAccessTokenResolver({
+        store: {
+          findGoogleAccount: async () => stored,
+          updateGoogleAccount: update,
+        },
+        clientId: "client-placeholder",
+        clientSecret: "secret-placeholder",
+        tokenEndpoint: "https://oauth.test/token",
+        now: () => NOW,
+        readOnly,
+        fetcher: async (input, init) => {
+          requests.push({ url: String(input), body: String(init?.body) });
+          return Response.json({
+            access_token: "access-new",
+            expires_in: 1800,
+            refresh_token: "refresh-rotated",
+          });
+        },
+      });
 
-    await expect(resolve("user-placeholder")).resolves.toEqual({
-      accessToken: "access-new",
-      accessTokenExpiresAt: new Date("2026-09-19T12:30:00.000Z"),
-    });
-    expect(requests).toEqual([
-      {
-        url: "https://oauth.test/token",
-        body: expect.stringContaining("grant_type=refresh_token"),
-      },
-    ]);
-    expect(update).toHaveBeenCalledOnce();
-    expect(stored.refreshToken).toBe("refresh-rotated");
-  });
+      await expect(resolve("user-placeholder")).resolves.toEqual({
+        accessToken: "access-new",
+        accessTokenExpiresAt: new Date("2026-09-19T12:30:00.000Z"),
+      });
+      expect(requests).toEqual([
+        {
+          url: "https://oauth.test/token",
+          body: expect.stringContaining("grant_type=refresh_token"),
+        },
+      ]);
+      expect(update).toHaveBeenCalledTimes(readOnly ? 0 : 1);
+      expect(stored.refreshToken).toBe(
+        readOnly ? "refresh-placeholder" : "refresh-rotated",
+      );
+    },
+  );
 
   it("reuses a fresh access token without touching the refresh endpoint", async () => {
     const fetcher = vi.fn();

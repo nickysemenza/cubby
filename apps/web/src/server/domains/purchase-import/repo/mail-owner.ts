@@ -28,7 +28,11 @@ type ProfileRead = { address: string } | { warning: string };
 /** A connected mailbox's own address, or why it could not be read. */
 const readGmailProfileAddress = async (
   db: Database,
-  { userId, mailboxId }: { userId: string; mailboxId: string },
+  {
+    userId,
+    mailboxId,
+    readOnly,
+  }: { userId: string; mailboxId: string; readOnly?: boolean },
 ): Promise<ProfileRead> => {
   const cached = profileAddresses.get(mailboxId);
   if (cached) return { address: cached };
@@ -37,10 +41,12 @@ const readGmailProfileAddress = async (
   });
   if (!gmailOAuthConfigured()) return unread("Google OAuth is not configured");
   try {
-    const provider = await gmailProviderForUser(db, userId, mailboxId);
+    const provider = await gmailProviderForUser(db, userId, mailboxId, {
+      readOnly,
+    });
     const address = (await provider.getProfile()).emailAddress?.trim();
     if (!address) return unread("the profile has no emailAddress");
-    profileAddresses.set(mailboxId, address);
+    if (!readOnly) profileAddresses.set(mailboxId, address);
     return { address };
   } catch (error) {
     // Attribution proceeds on the sign-in address; the failure stays visible.
@@ -53,7 +59,11 @@ const readGmailProfileAddress = async (
 
 export async function readMailOwnerEvidence(
   db: Database,
-  input: { ledgerPartyId: LedgerPartyId; mailboxIds: readonly string[] },
+  input: {
+    ledgerPartyId: LedgerPartyId;
+    mailboxIds: readonly string[];
+    readOnly?: boolean;
+  },
 ): Promise<MailOwnerContext> {
   const database = getDb(db);
   const parties = await database
@@ -84,7 +94,9 @@ export async function readMailOwnerEvidence(
           )
       : [];
   const profiles = await Promise.all(
-    mailboxes.map((mailbox) => readGmailProfileAddress(db, mailbox)),
+    mailboxes.map((mailbox) =>
+      readGmailProfileAddress(db, { ...mailbox, readOnly: input.readOnly }),
+    ),
   );
   const others = parties.filter(
     (party) => party.id !== owner.id && party.kind === "member",

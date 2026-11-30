@@ -755,6 +755,12 @@ export const mailResolveInput = mailMessageRef.extend({
     "The checksum purchase_import_read.mail_read returned for this Email.",
   ),
   disposition: mailResolveDisposition,
+  dryRun: z
+    .boolean()
+    .optional()
+    .describe(
+      "Check a session's financial card payment notice before resolving. Requires expected; omit _runExecution. Returns a preview or the resolution's refusal without writing.",
+    ),
   expected: mailState
     .optional()
     .describe(
@@ -763,7 +769,7 @@ export const mailResolveInput = mailMessageRef.extend({
   _runExecution: purchaseImportRunExecution
     .optional()
     .describe(
-      "operationId: one stable id per intended outcome; a retry with it replays the recorded result and a changed request under it refuses. Required from a member session. run: the Run this batch already has, the runId an earlier resolve or a preparation returned; every resolve of one batch names it, so the batch keeps one Run. Without run Cubby opens a Run for this operation id (purchase_import_read.operation_status then reads it back by operationId alone; with run, name it there too).",
+      "operationId: one stable id per intended outcome; a retry with it replays the recorded result and a changed request under it refuses. Required when a Member session writes. run: the Run this batch already has, the runId an earlier resolve or a preparation returned; every resolve of one batch names it, so the batch keeps one Run. Without run Cubby opens a Run for this operation id (purchase_import_read.operation_status then reads it back by operationId alone; with run, name it there too).",
     ),
 });
 export type MailResolveInput = z.infer<typeof mailResolveInput>;
@@ -775,6 +781,14 @@ export const mailResolveOut = mailMessageRef.extend({
   disposition: z.enum(["linked", "financial", "unresolved", "unrelated"]),
   purchaseIds: z.array(purchaseShortcode),
   financialAssociations: z.array(mailFinancialAssociation),
+  preview: z
+    .strictObject({
+      emailId: emailShortcode,
+      transactionId: financialTransactionShortcode,
+      matchedAccountId: financialAccountShortcode,
+      fundingTransactionId: financialTransactionShortcode,
+    })
+    .optional(),
 });
 export const MAIL_ATTACHMENT_MAX_BYTES = 3 * 1024 * 1024;
 /** A retained attachment's original bytes, read through `purchase_import_read.mail_read`. */

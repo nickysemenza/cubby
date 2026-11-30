@@ -192,18 +192,24 @@ researches it later through the Research queue.
      that refusal.
    - **A financial notice without an order.** A Member session can use
      `financial` without `review` for a card payment, autopay or statement-payment
-     notice. Preserve a member's judgment on an unresolved Email. Name the
-     one posted inflow on the paid credit-card account for the printed amount.
-     The sender must prove the issuer Vendor. The label must identify the card
-     through an alias scoped to that Vendor's shortcode or a unique card ending
-     in force at that issuer. Use the connector with MCP OAuth. Copy the entire
-     printed ending, including the fifth digit where shown. A printed network
-     must agree and can distinguish cards sharing an ending. A scheduled payment
-     counts when the notice names its amount and payment or due date. A minimum
-     due alone or a statement-ready notice cannot establish a payment. The bank transaction
-     must be dated on the notice's payment or due date or within three days
-     after. Any paired funding leg must show the opposite amount within that
-     window. Another notice already linked to
+     notice. Call `mail_resolve` first with `dryRun: true`, the Email's current
+     `expected` state and checksum, and the `financial` disposition naming the
+     posted card credit. Omit `_runExecution`. The result's `preview` names the
+     Email, card credit, matched account and funding debit by public code. A
+     refusal gives the same reason as the live call. The preview creates no Run
+     or operation record. On success, resolve through MCP OAuth with `dryRun`
+     omitted and the normal `_runExecution.operationId`.
+     Preserve a member's judgment on an unresolved Email. The sender's distinct
+     domain corroborates a learned issuer attribution. When several Vendors share
+     that website domain, the printed label must identify exactly one account
+     among them. A label identifies the card through an alias scoped to the
+     issuer's shortcode or a unique card ending in force at that issuer. Copy the
+     entire printed ending, including the fifth digit where shown. A printed
+     network must agree. A scheduled payment counts when the notice names its
+     amount and payment or due date. A minimum due alone or a statement-ready
+     notice cannot establish a payment. The posted card credit and equal,
+     opposite funding debit must be unique and dated on the notice's payment
+     or due date or within three days after. Another notice already linked to
      the payment prevents the match. Cubby records the notice, transaction and
      account evidence as agent work with automatic authority. A member can
      correct the link in the Email report. Other financial associations require

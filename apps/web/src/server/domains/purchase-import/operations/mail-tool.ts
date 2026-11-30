@@ -115,7 +115,7 @@ import { gmailProviderForUser } from "../repo/gmail/provider";
 import { fitMailRead, mailReadContent } from "../repo/gmail/read-content";
 import { GMAIL_PAGE_SIZE } from "../repo/gmail/sync";
 import { GmailAuthorizationError } from "../repo/gmail/tokens";
-import { senderProofVendor } from "../repo/import-vendor";
+import { paymentNoticeIssuerVendors } from "../repo/import-vendor";
 import {
   assertMailFinancialEvidenceCurrent,
   type PreparedMailFinancialEvent,
@@ -1432,11 +1432,28 @@ export async function resolveMail(
   rule?: { revision: string },
 ) {
   const input = mailResolveInput.parse(rawInput);
-  const { disposition } = input;
+  const { disposition, dryRun, expected } = input;
   const sessionPayment =
-    disposition.kind === "financial" && !actor.runId && !!actor.oauthClientId;
+    disposition.kind === "financial" &&
+    !actor.runId &&
+    Boolean(actor.oauthClientId || (dryRun && actor.channel === "api"));
   const execution = input._runExecution;
-  if (!actor.runId && actor.oauthClientId && (!execution || !input.expected))
+  if (dryRun && (!sessionPayment || execution))
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "A mail_resolve dry run checks a Member session's financial card payment notice. Omit _runExecution.",
+    );
+  if (dryRun && !expected)
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "A mail_resolve dry run names expected: the Email's state as purchase_import_read.mail_read returned it.",
+    );
+  if (
+    !dryRun &&
+    !actor.runId &&
+    actor.oauthClientId &&
+    (!execution || !expected)
+  )
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
       "A member session's mail_resolve names _runExecution.operationId (one stable id per intended outcome) and expected: the Email's state as purchase_import_read.mail_read returned it.",
@@ -1479,10 +1496,7 @@ export async function resolveMail(
   let purchaserContext:
     | { owner: MailOwnerContext; htmlText: string | null }
     | undefined;
-  if (
-    disposition.kind === "financial" &&
-    (actor.runId || actor.oauthClientId)
-  ) {
+  if (disposition.kind === "financial" && (actor.runId || sessionPayment)) {
     if (!actor.runId && disposition.review)
       throw createAppError(
         "MAIL_REQUEST_REFUSED",
@@ -1497,7 +1511,7 @@ export async function resolveMail(
       );
     const prepared = await prepareMailFinancialEvent(
       db,
-      { emailId: parseEntityId("email", message.id) },
+      { emailId: parseEntityId("email", message.id), dryRun },
       actor,
       { decide: decisionPort },
     );
@@ -1810,7 +1824,7 @@ export async function resolveMail(
           "The reviewed Email no longer exists.",
         );
       const emailId = parseEntityId("email", message.id);
-      await recordMailFinancialEvidence(
+      const preview = await recordMailFinancialEvidence(
         tdb,
         {
           emailId,
@@ -1818,9 +1832,10 @@ export async function resolveMail(
           transactionId: disposition.transactionId,
           reason: disposition.reason,
           review: disposition.review,
-          issuer: sessionPayment
-            ? (await senderProofVendor(tdb, mail.sender))?.vendor
+          issuers: sessionPayment
+            ? await paymentNoticeIssuerVendors(tdb, mail.sender)
             : undefined,
+          dryRun,
           event: financialEvent
             ? await assertMailFinancialEvidenceCurrent(
                 tdb,
@@ -1831,6 +1846,13 @@ export async function resolveMail(
         },
         actor,
       );
+      if (preview)
+        return {
+          mail,
+          purchaseIds: [],
+          status: message.status,
+          preview: { emailId: message.shortcode, ...preview },
+        };
       await settleMail(
         tdb,
         {
@@ -1941,6 +1963,7 @@ export async function resolveMail(
     status: written.status,
     disposition: disposition.kind,
     purchaseIds: written.purchaseIds,
+    preview: "preview" in written ? written.preview : undefined,
     financialAssociations: (await associationsForMail(db, written.mail))
       .financialAssociations,
   });

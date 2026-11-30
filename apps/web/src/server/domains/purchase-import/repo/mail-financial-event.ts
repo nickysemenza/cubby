@@ -7,6 +7,7 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import type { FinancialMailEvent } from "@cubby/schemas/financial-mail-event";
 import type { EmailId } from "@cubby/schemas/identifiers";
+import { normalizeEvidenceText } from "@cubby/shared/evidence-text";
 import { and, eq, inArray } from "drizzle-orm";
 import { escapeRegExp } from "es-toolkit";
 
@@ -56,34 +57,47 @@ export function mintPreparedMailFinancialEvent(
   return prepared;
 }
 
-const collapse = (text: string) => text.replace(/\s+/gu, " ").trim();
-
 /** Verify the same copied source spans before and inside the writer. */
 export function missingMailFinancialLiteral(
   mail: Pick<RetainedMail, "subject" | "content">,
   literals: readonly string[],
   paymentNotice: boolean,
+  sourceAccountLabel: string | null = null,
 ) {
   const { content } = mail;
   const html = content.bodyHtml
     ? wasm.compact_email_html(content.bodyHtml)
     : null;
-  const corpus = collapse(
-    [paymentNotice ? mail.subject : null, content.bodyText, html?.text]
-      .filter(Boolean)
-      .join("\n"),
-  );
-  return literals.find((literal) => {
-    const needle = collapse(literal);
-    if (!needle || !corpus.includes(needle)) return true;
-    if (!paymentNotice) return false;
+  const text = [
+    paymentNotice ? mail.subject : null,
+    content.bodyText,
+    html?.text,
+  ]
+    .filter(Boolean)
+    .join("\n");
+  const corpus = normalizeEvidenceText(text);
+  const present = (haystack: string, needle: string) => {
+    if (!needle || !haystack.includes(needle)) return false;
+    if (!paymentNotice) return true;
     // A partial amount or account number is not a copied payment fact.
     const prefix = /^\d/u.test(needle) ? "(?<!\\d[.,]?)" : "";
     const suffix = /\d$/u.test(needle) ? "(?![.,]?\\d)" : "";
-    return !new RegExp(prefix + escapeRegExp(needle) + suffix, "u").test(
-      corpus,
+    return new RegExp(prefix + escapeRegExp(needle) + suffix, "u").test(
+      haystack,
     );
-  });
+  };
+  const missing = literals.find(
+    (literal) => !present(corpus, normalizeEvidenceText(literal)),
+  );
+  if (missing !== undefined || sourceAccountLabel === null) return missing;
+  const labelOptions = { ignoreBrandMarks: true };
+  if (
+    !present(
+      normalizeEvidenceText(text, labelOptions),
+      normalizeEvidenceText(sourceAccountLabel, labelOptions),
+    )
+  )
+    return sourceAccountLabel;
 }
 
 /** The actor's own related, retained original for one Email, optionally locked. */
@@ -157,6 +171,7 @@ export async function assertMailFinancialEvidenceCurrent(
       current.mail,
       preparation.literals,
       preparation.paymentNotice,
+      preparation.paymentNotice ? preparation.event.sourceAccountLabel : null,
     ) !== undefined
   )
     throw createAppError(

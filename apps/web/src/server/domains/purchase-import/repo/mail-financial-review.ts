@@ -341,7 +341,8 @@ export async function recordMailFinancialEvidence(
     };
     /** The revalidated original for an automated financial association. */
     event?: FinancialMailEvent;
-    issuer?: { id: VendorId; shortcode: string } | null;
+    issuers?: readonly { id: VendorId; shortcode: string }[];
+    dryRun?: boolean;
   },
   actor: ActorContext,
 ) {
@@ -399,18 +400,19 @@ export async function recordMailFinancialEvidence(
         eq(emailFinancialAssociationsRead.evidenceChecksum, input.checksum),
       ),
     );
-  if (!actor.runId && actor.oauthClientId) {
+  if (!actor.runId && (actor.oauthClientId || input.dryRun)) {
     if (account.account.identity.kind !== "credit_card")
       throw createAppError(
         "MAIL_REQUEST_REFUSED",
         "The notice must identify the credit-card account receiving the payment.",
       );
-    const proof = await exactPaymentNotice(
+    const { proof, fundingTransactionShortcode } = await exactPaymentNotice(
       db,
       input.emailId,
-      input.issuer ?? null,
+      input.issuers ?? [],
       input.event,
       transaction,
+      actor.userId,
     );
     if (
       !sameReviewSet(associations, [transaction.id]) ||
@@ -424,6 +426,12 @@ export async function recordMailFinancialEvidence(
         "MAIL_REQUEST_REFUSED",
         "This Email already has a different transaction or account mapping.",
       );
+    if (input.dryRun)
+      return {
+        transactionId: transaction.shortcode,
+        matchedAccountId: account.account.shortcode,
+        fundingTransactionId: fundingTransactionShortcode,
+      };
     if (!associations.length)
       await decideEmailFinancialAssociation(db, actor, {
         emailId: input.emailId,

@@ -782,8 +782,22 @@ agree. Without a host-verified namespace, automatic reuse requires a current
 member-accepted association for that exact Email, checksum, transaction and
 reviewed account. A Member session can also link a card payment notice to the
 one exact posted payment under the [mail resolution rule](../.agents/skills/purchase-import/references/mail-import.md):
-the notice proves the account, amount and payment date. Its automatic association
-is source evidence. Only a member's review supplies an accepted account mapping
+the notice proves the issuer, paid account, amount and payment date. Sender
+policy refusals still apply. A learned sender attribution participates only
+when the Vendor's website matches the sender's distinct domain. If several
+Vendors share that domain, exactly one must provide the card identified by the
+issuer-scoped alias or compatible ending in force on the payment date. Account
+label verification folds spacing and brand marks while preserving letters and
+digits. Exactly one posted card credit and one matching funding debit must
+fall within the notice's date window.
+
+Call `purchase_import.mail_resolve` (CLI `purchaseImport.mailResolve`) with
+`dryRun: true`, the checksum and `expected` state from `mail_read`, and the
+`financial` disposition for the card credit. Omit `_runExecution`. A successful
+preview returns the Email, matched account, card credit and funding debit.
+The dry run makes no changes and creates no Run or operation record. Resolve
+through MCP OAuth after the preview succeeds. The automatic association is
+source evidence. Only a member's review supplies an accepted account mapping
 for reuse or booking.
 
 Replay compares accepted transaction, account, allocation, Purchase and full

@@ -63,6 +63,7 @@ export type GmailTokenResolverOptions = {
   fetcher?: GmailFetcher;
   now?: () => Date;
   refreshSkewMs?: number;
+  readOnly?: boolean;
 };
 
 const googleRefreshResponse = z.object({
@@ -164,7 +165,8 @@ export const createGmailAccessTokenResolver = (
     if (isUsableToken(body.refresh_token)) {
       patch.refreshToken = body.refresh_token;
     }
-    await options.store.updateGoogleAccount(userId, patch);
+    if (!options.readOnly)
+      await options.store.updateGoogleAccount(userId, patch);
     return { accessToken: body.access_token, accessTokenExpiresAt };
   };
 };
