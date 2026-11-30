@@ -6,6 +6,7 @@ import {
   type ShortcodeFor,
   type VendorId,
 } from "@cubby/schemas/identifiers";
+import { runStatus } from "@cubby/schemas/run-fields";
 import { minorToMoney, moneyToMinor } from "@cubby/shared";
 import {
   and,
@@ -46,7 +47,7 @@ const LUMP_DAYS_AFTER = 3;
  * Days either side of the order's date that another source of the same
  * order may have dated it (order vs. receipt or shipment day).
  */
-const RECEIPT_DAYS = 3;
+export const RECEIPT_DAYS = 3;
 
 /**
  * A live Purchase that may be the order this Email describes, shown to the
@@ -68,6 +69,11 @@ export type ExistingOrderCandidate = {
   amount: number | null;
   /** `receipt_identity`: its live Expense amounts equal the order's lines. */
   sameLines?: boolean;
+  /**
+   * `receipt_identity`: both sides are itemized (two or more line amounts)
+   * and the amounts differ, so it is a distinct order with an equal total.
+   */
+  differentLines?: boolean;
   /** `receipt_identity`: it sits on another member's Vendor Account. */
   otherMember?: boolean;
 };
@@ -84,7 +90,7 @@ export type ReceiptIdentity = {
   orderId: string | null;
 };
 
-const sortedAmounts = (values: readonly bigint[]) =>
+export const sortedAmounts = (values: readonly bigint[]) =>
   [...values].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join(",");
 
 const line = alias(expense, "candidate_line");
@@ -337,9 +343,52 @@ export async function readExistingOrderCandidates(
           receipt !== undefined &&
           sortedAmounts((row.lines ?? []).map((cost) => BigInt(cost))) ===
             sortedAmounts(receipt.lineAmountsMinor),
+        differentLines:
+          !!receipt &&
+          (row.lines ?? []).length >= 2 &&
+          receipt.lineAmountsMinor.length >= 2 &&
+          sortedAmounts((row.lines ?? []).map((cost) => BigInt(cost))) !==
+            sortedAmounts(receipt.lineAmountsMinor),
         otherMember:
           row.accountPartyId !== null &&
           row.accountPartyId !== input.ledgerPartyId,
       })),
   ];
+}
+
+/**
+ * The Purchases evidence that woke this Email's Evidence wait already holds:
+ * the awaited Purchase, or a Purchase allocated to the accepted bank charge
+ * the wait named. A readmitted import must target one of them or name it
+ * distinct, whatever its date.
+ */
+export async function readWaitWokenPurchases(
+  db: Database,
+  email: { emailId: string; checksum: string },
+): Promise<ShortcodeFor<"purchase">[]> {
+  const rows = await getDb(db).execute<{ shortcode: string }>(sql`
+    WITH wait AS (
+      SELECT o.result #> '{mailOutcome,judgment,waitingOn}' AS on_
+      FROM "RunOperation" o
+      WHERE o.kind = ${"target_outcome"} AND o.state = ${runStatus.enum.completed}
+        AND o.result #>> '{target,entityId}' = ${email.emailId}
+        AND o.result #>> '{mailOutcome,checksum}' = ${email.checksum}
+      ORDER BY o."completedAt" DESC, o.id DESC LIMIT 1
+    )
+    SELECT DISTINCT p.shortcode FROM wait
+    JOIN ${purchase} p ON ${notDeleted("p")} AND (
+      (wait.on_->>'kind' = ${"purchase"} AND p.id::text = wait.on_->>'purchaseId')
+      OR (wait.on_->>'kind' = ${"payment"} AND EXISTS (
+        SELECT 1 FROM ${financialTransactionAllocation} allocation
+        JOIN "FinancialTransaction" t ON t.id = allocation."transactionId" AND ${notDeleted("t")}
+        JOIN "SourceOccurrence" occurrence ON occurrence."acceptedTransactionId" = t.id
+          AND occurrence."withdrawnAt" IS NULL AND ${notDeleted("occurrence")}
+        WHERE allocation."purchaseId" = p.id AND ${notDeleted("allocation")}
+          AND t."amountMinor" = (wait.on_->>'amountMinor')::bigint
+          AND coalesce(t."postedDate", t."transactionDate")
+            BETWEEN (wait.on_->>'on')::date - 14 AND (wait.on_->>'on')::date + 14
+          AND (wait.on_->>'accountId' IS NULL OR t."accountId"::text = wait.on_->>'accountId')))
+    )
+    WHERE jsonb_typeof(wait.on_) = 'object'`);
+  return rows.rows.map((row) => parseShortcodeFor("purchase", row.shortcode));
 }

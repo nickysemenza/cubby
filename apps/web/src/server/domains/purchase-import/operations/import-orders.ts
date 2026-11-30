@@ -35,7 +35,7 @@ import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { scrubErrorMessage } from "~/lib/error-diagnostics";
-import { householdLocalDate } from "~/lib/household-date";
+import { householdLocalDate, plainDateDaysBetween } from "~/lib/household-date";
 import type { DecisionPort } from "~/server/ai/decision-model";
 import { mailAttributionChoices } from "~/server/ai/policy/prompts/mail";
 import type { Database } from "~/server/db";
@@ -132,7 +132,10 @@ import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 import { linkExactOrderEmails } from "../repo/email-purchase-decision";
 import {
   type ExistingOrderCandidate,
+  RECEIPT_DAYS,
   readExistingOrderCandidates,
+  readWaitWokenPurchases,
+  sortedAmounts,
 } from "../repo/existing-order-candidates";
 import {
   assertCreatedVendorIdentity,
@@ -311,6 +314,15 @@ async function soleLinkedPurchase(
  * target. Prepare runs it and commit runs it again under the gate, where a
  * candidate that appeared since preparation refuses.
  */
+/** An id-less order committed earlier in the same batch. */
+type BatchReceipt = {
+  stableOrderId: string;
+  vendorId: VendorId;
+  date: string;
+  totalMinor: bigint;
+  lineAmountsMinor: readonly bigint[];
+};
+
 async function assertExistingOrdersReviewed(
   db: Database,
   input: {
@@ -319,6 +331,9 @@ async function assertExistingOrdersReviewed(
     candidate: ExtractedOrderCandidate;
     distinctFrom: readonly string[];
     phase: "prepare" | "commit";
+    /** Commit: id-less orders this batch already wrote, compared under the gate. */
+    batch?: BatchReceipt[];
+    stableOrderId?: string;
   },
 ) {
   const { mail, candidate: order } = input;
@@ -336,6 +351,38 @@ async function assertExistingOrdersReviewed(
     : mail.receivedAt
       ? householdLocalDate(mail.receivedAt)
       : null;
+  const lineAmountsMinor = order.lines.flatMap((line) =>
+    line.amount === null ? [] : [moneyToMinor(line.amount)],
+  );
+  // Two Emails of one id-less order in one commit both see no Purchase yet:
+  // compare them with each other. Differing itemized lines clear a match.
+  if (input.batch && !orderId && total !== null && receiptDate) {
+    const totalMinor = moneyToMinor(total);
+    const twin = input.batch.find(
+      (row) =>
+        row.vendorId === input.vendorId &&
+        row.totalMinor === totalMinor &&
+        Math.abs(plainDateDaysBetween(row.date, receiptDate)) <= RECEIPT_DAYS &&
+        !(
+          row.lineAmountsMinor.length >= 2 &&
+          lineAmountsMinor.length >= 2 &&
+          sortedAmounts(row.lineAmountsMinor) !==
+            sortedAmounts(lineAmountsMinor)
+        ),
+    );
+    if (twin)
+      throw createAppError(
+        "ORDER_IDENTITY_CANDIDATE",
+        `Prepared orders ${twin.stableOrderId} and ${input.stableOrderId ?? "this order"} may be one order: same Vendor, date window and total. Commit one, then prepare the other again with targetPurchaseId set to its Purchase or naming it in distinctFromPurchases.`,
+      );
+    input.batch.push({
+      stableOrderId: input.stableOrderId ?? "",
+      vendorId: input.vendorId,
+      date: receiptDate,
+      totalMinor,
+      lineAmountsMinor,
+    });
+  }
   // Every candidate, not the claim's display: a hidden match must still block.
   const candidates = await readExistingOrderCandidates(
     db,
@@ -355,9 +402,7 @@ async function assertExistingOrdersReviewed(
               date: receiptDate,
               totalMinor: moneyToMinor(total),
               orderId,
-              lineAmountsMinor: order.lines.flatMap((line) =>
-                line.amount === null ? [] : [moneyToMinor(line.amount)],
-              ),
+              lineAmountsMinor,
             }
           : null,
     },
@@ -366,12 +411,30 @@ async function assertExistingOrdersReviewed(
   const unreviewed = candidates.filter(
     (candidate) =>
       !distinct.has(candidate.id) &&
+      !candidate.differentLines &&
       (candidate.basis === "thread"
         ? candidate.orderId === null ||
           orderId === null ||
           normalizeOrderKey(candidate.orderId) === normalizeOrderKey(orderId)
         : total !== null),
   );
+  // A readmitted wait's import must account for what woke it, at any date.
+  const woken =
+    input.phase === "commit"
+      ? (
+          await readWaitWokenPurchases(db, {
+            emailId: mail.emailId,
+            checksum: mail.rawChecksum,
+          })
+        ).filter(
+          (id) => !distinct.has(id) && !unreviewed.some((row) => row.id === id),
+        )
+      : [];
+  if (woken.length)
+    throw createAppError(
+      "ORDER_IDENTITY_CANDIDATE",
+      `${woken.join(", ")} (the evidence that reopened this Email's wait) may already hold this order. Prepare again with targetPurchaseId set to it, or name it in distinctFromPurchases.`,
+    );
   const describe = (candidate: ExistingOrderCandidate) =>
     `${candidate.id} (${
       candidate.basis === "thread"
@@ -1540,6 +1603,7 @@ export async function commitPurchaseImport(
         /** Each mail order's proven purchaser, by prepared order id. */
         const purchaserParties = new Map<string, LedgerPartyId>();
         async function loadPreparedEvidence() {
+          const batchReceipts: BatchReceipt[] = [];
           for (const { order, lines } of stored) {
             const vendorId = order.vendorId ?? scope.vendorId;
             if (!vendorId)
@@ -1613,6 +1677,8 @@ export async function commitPurchaseImport(
                     (row) => row.stableOrderId === order.stableOrderId,
                   )?.distinctFromPurchases ?? [],
                 phase: "commit",
+                batch: batchReceipts,
+                stableOrderId: order.stableOrderId,
               });
             // Mail binds only the member its evidence proves bought the
             // order; a Run-supplied account must be that member's.

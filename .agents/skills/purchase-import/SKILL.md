@@ -126,10 +126,13 @@ checksums, replay, money conservation and unresolved-identity review still apply
    `targetPurchaseId` or, after review, in `distinctFromPurchases`. So does a
    receipt identity: without an order id, a Purchase at the same Vendor within
    three days of the order's date holding the printed total (stated, else its
-   signed Expense sum), on either member's account. Prepare and commit both
-   refuse `ORDER_IDENTITY_CANDIDATE` naming it; commit refuses one that
-   appeared since preparation (another Email's commit), so two Emails of one
-   order book it once. A candidate with the same line amounts and an accepted
+   signed Expense sum), on either member's account; when both sides list two
+   or more line amounts and they differ, it is a distinct order. Prepare and
+   commit both refuse `ORDER_IDENTITY_CANDIDATE` naming it; commit refuses
+   one that appeared since preparation (another Email's commit), two id-less
+   orders of one batch that match each other, and a Purchase the evidence
+   that reopened the Email's Evidence wait already holds, at any date, so two
+   Emails of one order book it once. A candidate with the same line amounts and an accepted
    source is that order: link the Email to it instead of importing. A partial
    match, or one on the other member's account, is a Member hold (likely
    duplicate). A receipt

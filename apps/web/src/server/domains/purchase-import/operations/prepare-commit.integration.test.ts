@@ -1029,6 +1029,73 @@ describe("caller-driven purchase import", () => {
     expect(booked.reduce((total, row) => total + Number(row.cost), 0)).toBe(
       14.25,
     );
+
+    // Two Emails of one id-less $35 order in one batch: neither sees a
+    // Purchase yet, so commit compares them with each other.
+    const twin = async (key: string, digit: string) => {
+      const mail = await retainedMail(
+        party.id,
+        `${key}-receipt`,
+        "Synthetic cake $35.00, total $35.00",
+        digit,
+      );
+      const order = receipt(key);
+      return {
+        ...order,
+        lineIds: [`${key}:line-1`],
+        extraction: {
+          ...order.extraction,
+          candidate: {
+            ...order.extraction.candidate,
+            orderedAt: "2026-09-24",
+            printedGrandTotal: 35,
+            lines: [
+              {
+                title: "Synthetic cake",
+                amount: 35,
+                lineKind: "principal" as const,
+              },
+            ],
+          },
+        },
+        evidenceChecksum: mail.rawChecksum,
+        source: {
+          kind: "mail_message" as const,
+          externalKey: `gmail:${mailboxId}:${mail.messageId}`,
+          checksum: mail.rawChecksum,
+        },
+      };
+    };
+    const pair = [await twin("cake-a", "3"), await twin("cake-b", "4")];
+    const batch = await preparePurchaseImport(
+      ctx.db,
+      { _runExecution: { operationId: "prepare:cake" }, orders: pair },
+      ctx.actor,
+    );
+    await expect(
+      commitPurchaseImport(
+        ctx.db,
+        {
+          _runExecution: { run: batch.runId, operationId: "commit:cake" },
+          prepareOperationId: "prepare:cake",
+          defaultTrade: "other",
+          resolutions: pair.map((order) => ({
+            stableOrderId: order.stableOrderId,
+            stableLineId: order.lineIds[0]!,
+            resolution: { kind: "expense_only" as const },
+          })),
+        },
+        ctx.actor,
+      ),
+    ).rejects.toMatchObject({ reason: "ORDER_IDENTITY_CANDIDATE" });
+    expect(
+      (
+        await getDb(ctx.db)
+          .select({ cost: expenseCostDollarsSql() })
+          .from(expense)
+          .where(isNull(expense.deletedAt))
+      ).filter((row) => Number(row.cost) === 35),
+    ).toEqual([]);
   });
 });
 
