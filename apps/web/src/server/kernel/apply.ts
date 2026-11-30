@@ -846,6 +846,7 @@ async function fileBatchAsks(q: Q, plans: readonly Plan[]) {
       promptVersion: missing.kind.promptVersion,
       input: missing.envelope,
       maxAttempts: missing.kind.maxAttempts,
+      optional: missing.optional,
     })),
   );
   if (wanted.length)
@@ -865,11 +866,12 @@ async function fileBatchAsks(q: Q, plans: readonly Plan[]) {
   // An Ask given up before anything was sent (a refusal before sending spends
   // no attempt) charged nothing and decided nothing; a scope that still needs
   // it re-queues it for its next eligible window rather than leaving it given up.
-  if (wanted.length)
+  const required = wanted.filter((row) => !row.optional);
+  if (required.length)
     await q.execute(sql`
     UPDATE "Ask" SET "cancelledAt" = NULL, "lastError" = NULL,
       "availableAt" = least("availableAt", now()), "wakeVersion" = "wakeVersion" + 1
-    WHERE "inputHash" = ANY(${textArrayParam([...new Set(wanted.map((row) => row.inputHash))])})
+    WHERE "inputHash" = ANY(${textArrayParam([...new Set(required.map((row) => row.inputHash))])})
       AND "cancelledAt" IS NOT NULL AND state = ${ASK.queued} AND attempts = 0
       AND "claimToken" IS NULL`);
   await q.execute(sql`
@@ -1336,16 +1338,22 @@ async function applyBatch(
     await fileBatchAsks(q, plans);
     const asks = await batchAsks(q, plans);
     const states = plans.map((plan) => {
-      const { computed, claim, gaps } = plan;
+      const { computed, claim } = plan;
       const pending = asks.get(scopeId(computed.scope)) ?? [];
-      for (const [index, gap] of gaps.entries()) {
+      const optionalAsks = new Set(
+        computed.missing
+          .filter((entry) => entry.optional)
+          .map((entry) => entry.inputHash),
+      );
+      const gaps = plan.gaps.flatMap((gap) => {
         const ask = gap.inputHash
           ? pending.find((entry) => entry.inputHash === gap.inputHash)
           : undefined;
         const member = ask ? askMemberGap(ask, gap.input, gap.since) : null;
-        if (member) gaps[index] = member;
-        else if (ask) gaps[index] = { ...gap, askState: askGapState(ask) };
-      }
+        if (!ask) return [gap];
+        if (ask.cancelled && optionalAsks.has(ask.inputHash)) return [];
+        return [member ?? { ...gap, askState: askGapState(ask) }];
+      });
       return {
         scopeKind: computed.scope.kind,
         scopeKey: computed.scope.key,

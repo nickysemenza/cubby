@@ -95,6 +95,8 @@ type MissingAnswer = {
   inputHash: string;
   /** Every read of this envelope fills a value no accepted record holds. */
   fill: boolean;
+  /** The answer may be declined without leaving required work unfinished. */
+  optional: boolean;
 };
 
 type UsedAnswer = {
@@ -143,7 +145,13 @@ type DecisionRow = {
 type Tracked = {
   answers: Map<
     string,
-    { kind: AskKind; envelope: AskEnvelope; request: boolean; fill: boolean }
+    {
+      kind: AskKind;
+      envelope: AskEnvelope;
+      request: boolean;
+      fill: boolean;
+      optional: boolean;
+    }
   >;
   subjects: Set<string>;
   references: Set<string>;
@@ -956,6 +964,7 @@ function createPure(
         envelope,
         request: request || previous?.request === true,
         fill: options?.fill === true && (previous?.fill ?? true),
+        optional: options?.optional === true && (previous?.optional ?? true),
       });
       const known = state.answers.get(text);
       if (known && known.output !== null)

@@ -847,6 +847,9 @@ answers only and issues no asks.
 With no record difference and no missing answer it advances the scope's
 version and refreshes its gaps, input provenance and dependencies under the
 input revision fence. This metadata refresh creates no dirty work or asks.
+Optional revisions of accepted values can advance without an Ask when the
+scope has no consequential change. The sweep keeps accepted values and
+bindings and retains dependencies so new evidence can trigger reconciliation.
 With no record difference and only missing answers that fill a value no
 accepted record holds (asks the reconciler marks `fill`, such as a blank
 field's), it dirties the scope, and the scope's normal run files them.
@@ -858,10 +861,11 @@ median of the most recent priced Answers for its feature and requested tier,
 else its ask kind's declared estimate; a source ask is free. The estimate is
 unknown, stored as NULL, when any ask has neither, and it stays outside the
 proposal hash. Approval is a decision
-bound to the proposal hash, by item or by class. Approval recomputes the scope
-with the baseline released and applies the difference and files the asks only
-when that computation re-derives the approved hash under the proposal's rules;
-otherwise it stores the recomputed proposal, which must be approved again.
+bound to the proposal hash, by item or by class. Approval recomputes the scope with the baseline released. Its hash covers the
+difference, ownership effects, downstream work and exact Ask inputs. Claim,
+publication and the approval receipt share a transaction. A refused approval
+can refresh the proposal under the input fence and leaves the baseline, owed
+answers and independently pending work intact.
 
 The sweep loads and computes a page outside any transaction, then publishes it
 with its cursor in the pass's fenced transaction: that transaction admits

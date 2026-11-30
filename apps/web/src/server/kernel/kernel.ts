@@ -174,6 +174,7 @@ export type Kernel = {
     db: Database,
     actor: ActorContext,
     kind: string,
+    proposalHash: string,
   ): Promise<Record<ApprovalOutcome, number>>;
   startPass(
     db: Database,
@@ -425,8 +426,8 @@ export function createKernel(modules: readonly DomainModule[]): Kernel {
       ),
     approveDrift: (db, actor, scope, proposalHash) =>
       approveDrift(db, bound, actor, scope, proposalHash),
-    approveDriftClass: (db, actor, kind) =>
-      approveDriftClass(db, bound, actor, kind),
+    approveDriftClass: (db, actor, kind, proposalHash) =>
+      approveDriftClass(db, bound, actor, kind, proposalHash),
     startPass,
     repointOwnedReference: (tx, request) =>
       [...bound.reconcilers.values()].some(

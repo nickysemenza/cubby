@@ -266,13 +266,19 @@ export async function approveDrift(
   );
 }
 
-/** Approve every current proposal of one scope kind. */
+/** Approve current proposals with the same reviewed effect. */
 export async function approveDriftClass(
   db: Database,
   actor: ActorContext,
   kind: string,
+  proposalHash: string,
 ): Promise<Record<ApprovalOutcome, number>> {
-  return (await productionKernel()).approveDriftClass(db, actor, kind);
+  return (await productionKernel()).approveDriftClass(
+    db,
+    actor,
+    kind,
+    proposalHash,
+  );
 }
 
 /** Start a pass instance and return whether it has attempts left. */

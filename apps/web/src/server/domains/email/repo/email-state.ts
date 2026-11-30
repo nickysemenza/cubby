@@ -327,7 +327,7 @@ function outcomeFor(
 export const emailState = defineReconciler<Input>({
   scope: "emailState",
   lane: "money",
-  version: 2,
+  version: 3,
   after: ["purchaseEvent"],
   reads: [
     source.evidence(emailEvidence),
@@ -875,7 +875,7 @@ export const emailState = defineReconciler<Input>({
       links.some((value) => value.state === "linked"),
     );
     if (projected.classification === "uncertain")
-      c.gap.decision("whether this Email is relevant");
+      c.gap.evidence("whether this Email is relevant", "agent");
     else if (
       projected.classification === "related" &&
       !links.some((value) => value.state === "linked")

@@ -415,11 +415,13 @@ export interface Pure {
    * `request: false` reads an existing answer without owing a producer call.
    * `fill: true` marks an ask whose answer can only fill a value no accepted
    * record holds; a version sweep files it instead of proposing Drift.
+   * `optional: true` lets an explicit abandonment settle this input without
+   * requiring a member answer. Every consumer must mark it optional.
    */
   answer<I, O>(
     kind: AskKind<I, O>,
     input: I,
-    options?: { request?: boolean; fill?: boolean },
+    options?: { request?: boolean; fill?: boolean; optional?: boolean },
   ): AnsweredValue<O> | Missing;
   /**
    * The decision in force: by field (assignment, veto), by the other subject

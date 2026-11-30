@@ -306,6 +306,10 @@ export function describeDifference(diff: Difference): Json {
         naturalKey: entry.naturalKey,
         id: entry.id,
       })),
+      rejections: diff.rejections.map((entry) => ({
+        table: entry.target.name,
+        id: entry.id,
+      })),
       bindings: {
         add: diff.bindingsAdd,
         remove: diff.bindingsRemove,

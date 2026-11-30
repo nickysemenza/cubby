@@ -3991,6 +3991,7 @@ describe("evidence-facts kernel", () => {
     // A proposal stored under older rules is replaced, never applied.
     const { kernel: later } = kernelWith({ purchaseVersion: 3 });
     const [older] = proposals.slice(1);
+    const beforeRefusal = await dirtyCount(ctx.db);
     const wake = vi.spyOn(backgroundTasks, "wakeKernel").mockResolvedValue();
     await expect(
       later.approveDrift(
@@ -4000,8 +4001,8 @@ describe("evidence-facts kernel", () => {
         older!.proposalHash,
       ),
     ).resolves.toBe("stale");
-    // The dirty row the approval claimed and released is the runner's.
-    expect(wake).toHaveBeenCalled();
+    expect(await dirtyCount(ctx.db)).toBe(beforeRefusal);
+    expect(wake).not.toHaveBeenCalled();
     wake.mockRestore();
     const [current] = await repositoryQueries(ctx.db)
       .select()
@@ -4027,6 +4028,18 @@ describe("evidence-facts kernel", () => {
       (await purchases(ctx.db)).find((row) => row.orderRef === older!.scopeKey)
         ?.merchant,
     ).toBe("synthetic grocer");
+
+    const beforeClass = await dirtyCount(ctx.db);
+    const { kernel: latest } = kernelWith({ purchaseVersion: 4 });
+    expect(
+      await latest.approveDriftClass(
+        ctx.db,
+        ctx.actor,
+        PURCHASE_SCOPE,
+        proposals[2]!.proposalHash,
+      ),
+    ).toEqual({ applied: 0, stale: 1, busy: 0, missing: 0 });
+    expect(await dirtyCount(ctx.db)).toBe(beforeClass);
   });
 
   it("prices a Drift proposal's asks from answer history and marks a missing history unknown", async () => {
@@ -4044,6 +4057,7 @@ describe("evidence-facts kernel", () => {
         policy: { tier: "fast" },
       });
     const asks = [ask("fixture.pricedA"), ask("fixture.pricedB")];
+    let askInput: string = scope.key;
     const module = (version: number) =>
       defineModule({
         name: "pricedDrift",
@@ -4065,7 +4079,8 @@ describe("evidence-facts kernel", () => {
             reconcile(_input, c) {
               // Later rules need two answers that were never collected.
               if (version > 1)
-                for (const kind of asks) c.answer(kind, { id: scope.key });
+                for (const kind of asks)
+                  c.answer(kind, { id: askInput }, { optional: version > 3 });
               return c.done();
             },
           }),
@@ -4114,8 +4129,73 @@ describe("evidence-facts kernel", () => {
     });
 
     await priced("fixture.pricedB", [20]);
-    await settle(createKernel([module(3)]));
+    const third = createKernel([module(3)]);
+    await settle(third);
     expect(await proposal()).toEqual({ askCount: 2, estimatedCostMicros: 70 });
+    const readProposal = () =>
+      repositoryQueries(ctx.db)
+        .select()
+        .from(drift)
+        .where(eq(drift.scopeKey, scope.key));
+    const [before] = await readProposal();
+    const readDirty = async () =>
+      (
+        await repositoryQueries(ctx.db).execute<{ seq: string }>(
+          sql`SELECT seq, reason, "claimToken" FROM "ScopeDirty"
+        WHERE "scopeKind" = ${scope.kind} AND "scopeKey" = ${scope.key}`,
+        )
+      ).rows;
+    expect(await readDirty()).toEqual([]);
+    askInput = "replacement input with the same ask count";
+    await expect(
+      third.approveDrift(ctx.db, ctx.actor, scope, before!.proposalHash),
+    ).resolves.toBe("stale");
+    const [after] = await readProposal();
+    expect(after?.askCount).toBe(before?.askCount);
+    expect(after?.proposalHash).not.toBe(before?.proposalHash);
+    expect(await readDirty()).toEqual([]);
+    const pending = await repositoryQueries(ctx.db).execute<{ id: string }>(
+      sql`SELECT id FROM "Ask" WHERE feature IN ('fixture.pricedA', 'fixture.pricedB')`,
+    );
+    expect(pending.rows).toHaveLength(0);
+
+    const fourth = createKernel([module(4)]);
+    await settle(fourth);
+    expect(await proposal()).toBeUndefined();
+    expect(await readDirty()).toEqual([]);
+
+    // On an explicit reconcile, optional Asks can be filed, then abandoned
+    // before sending without either requeueing or creating a member gap.
+    await fourth.reconcileNow(ctx.db, [scope]);
+    const asked = await repositoryQueries(ctx.db).execute<{
+      inputHash: string;
+    }>(
+      sql`SELECT "inputHash" FROM "Ask" WHERE feature IN ('fixture.pricedA', 'fixture.pricedB')`,
+    );
+    expect(asked.rows).toHaveLength(2);
+    await fourth.decide(
+      ctx.db,
+      ctx.actor,
+      asked.rows.map(({ inputHash }) => ({
+        channel: "assignment",
+        kind: "set",
+        subject: `ask:${inputHash}`,
+        field: "outcome",
+        value: "abandoned",
+      })),
+    );
+    await fourth.reconcileNow(ctx.db, [scope]);
+    const cancelled = await repositoryQueries(ctx.db).execute<{ id: string }>(
+      sql`SELECT id FROM "Ask" WHERE feature IN ('fixture.pricedA', 'fixture.pricedB')
+        AND "cancelledAt" IS NOT NULL`,
+    );
+    expect(cancelled.rows).toHaveLength(2);
+    const state = await repositoryQueries(ctx.db).execute<{
+      nextActor: string | null;
+    }>(
+      sql`SELECT "nextActor" FROM "ScopeState" WHERE "scopeKind" = ${scope.kind} AND "scopeKey" = ${scope.key}`,
+    );
+    expect(state.rows).toEqual([{ nextActor: null }]);
   });
 
   it("keeps a member's decision through recomputation", async () => {
