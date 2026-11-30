@@ -1209,7 +1209,7 @@ async function planScope(
   const linked = new Set(state?.links);
   const defersNew =
     (wasHeld || state?.rules !== item.computed.reconciler.rules) &&
-    !!state?.reconciliationBasis &&
+    !!state?.reconciliationBasis?.evidence &&
     !evidenceChanged(state.reconciliationBasis.evidence, evidence);
   const bookkeeping = bookkeepingPlan(item, {
     state,
@@ -1221,15 +1221,15 @@ async function planScope(
   if (bookkeeping) return { plan: { ...bookkeeping, evidence } };
   // Only consider an existing deferral after ruling out a substantive
   // change or independent hold. A held publication retains the full plan.
+  const eligible = filingsAfterDeferral(
+    item.computed,
+    hidden,
+    deferrals ?? null,
+  );
   const effective = deferrals
     ? {
         ...item.computed,
-        missing: item.computed.missing.filter(
-          (ask) =>
-            !deferrals.lifted.has(ask.inputHash) &&
-            !deferrals.retained.has(ask.inputHash) &&
-            !linked.has(ask.inputHash),
-        ),
+        missing: eligible.missing.filter((ask) => !linked.has(ask.inputHash)),
       }
     : item.computed;
   const heldBaseline =
@@ -1250,11 +1250,9 @@ async function planScope(
     !hasIndependentGap(desired.gaps);
   const keepAskLinks =
     !heldBaseline && !!deferrals?.lifted.size && linked.size > 0;
-  const filings = filingsAfterDeferral(
-    item.computed,
-    hidden,
-    heldBaseline ? null : (deferrals ?? null),
-  );
+  const filings = heldBaseline
+    ? { missing: item.computed.missing, gaps: [...desired.gaps] }
+    : eligible;
   const proposal =
     drift && !clear
       ? {
@@ -1768,12 +1766,16 @@ async function applyBatch(
         inputs: usedInputs(computed),
         deferredAsks: plan.deferredAsks ?? null,
         reconciliationBasis: {
-          evidence:
-            plan.evidence ??
-            scopeEvidence(
-              computed,
-              fenced.revisions.get(scopeDecisionKey(computed.scope)) ?? 0,
-            ),
+          // A hold may publish downstream work, but it has not accepted the
+          // evidence that triggered review. Null marks a hold with no prior basis.
+          evidence: plan.heldBaseline
+            ? (driftStateByScope.get(scopeId(computed.scope))
+                ?.reconciliationBasis?.evidence ?? null)
+            : (plan.evidence ??
+              scopeEvidence(
+                computed,
+                fenced.revisions.get(scopeDecisionKey(computed.scope)) ?? 0,
+              )),
           emits: computed.desired!.emits.filter(
             (scope) => scopeId(scope) !== scopeId(computed.scope),
           ),

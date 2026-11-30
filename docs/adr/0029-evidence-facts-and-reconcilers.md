@@ -862,7 +862,9 @@ current, so an intervening write or another check can discard it.
 The sweep computes each eligible scope with its accepted baseline visible and
 hidden, using retained answers. If both computations leave the records,
 ownership and evidence bindings unchanged and discover no new downstream scope,
-the scope can advance. The
+the scope can advance. For a legacy proposal, a recorded emit counts as
+covered if its exact target is queued or has since reconciled and still reads
+the source's ownership or an owned record. The
 publication keeps baseline bookkeeping in place and writes only the scope's
 version, inputs, dependencies and deferrals, retiring its Drift and the
 Drift's gap. It files no Ask and dirties no other scope.
@@ -873,7 +875,9 @@ The fact set uses the visible computation's scope-local observations, accepted
 records, direct identity lookups and member decisions. Shared table dependency
 revisions still trigger recomputation. Lifting requires a change in the
 scope's own evidence. An ordinary run that sees new evidence follows normal
-Ask and hold rules even on the first run under new rules. An unchanged
+Ask and hold rules even on the first run under new rules. A held publication
+keeps the previous evidence basis. An Ask whose deferral lifts still goes
+through ordinary baseline and Drift holds. An unchanged
 reconcile or a revision to the prompt, model or rendered policy keeps the
 deferral. Filing or withdrawing a question prunes its deferral. A stale
 approval that advances an unchanged scope reports the advance to the member.

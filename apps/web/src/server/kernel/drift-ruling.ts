@@ -104,6 +104,14 @@ export function driftPlan(visible: Computed, hidden: Computed): DriftPlan {
   const released = difference(hidden, { releaseBaseline: true });
   if (
     visible.desired?.disagreements.length ||
+    (noEffects(visible, kept) &&
+      noEffects(hidden, released) &&
+      !hidden.desired?.disagreements.length &&
+      visible.missing.some(
+        (ask) =>
+          !ask.fill &&
+          !hidden.missing.some((other) => other.inputHash === ask.inputHash),
+      )) ||
     (!noEffects(visible, kept) &&
       (noEffects(hidden, released) ||
         newAttachments(visible).some(

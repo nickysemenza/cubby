@@ -394,7 +394,7 @@ export const scopeState = pgTable(
     deferredAsks: jsonb("deferredAsks").$type<DeferredScopeAsk[]>(),
     /** Scope-local evidence observed and downstream work published at reconciliation. */
     reconciliationBasis: jsonb("reconciliationBasis").$type<{
-      evidence: DeferredScopeAsk["evidence"];
+      evidence: DeferredScopeAsk["evidence"] | null;
       emits: { kind: string; key: string }[];
     }>(),
     /** The inputs the last run used, in use order. */

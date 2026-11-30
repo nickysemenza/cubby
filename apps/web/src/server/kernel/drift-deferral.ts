@@ -5,12 +5,18 @@ import type { scopeState } from "~/server/db/kernel-schema";
 import type { RepositoryQueryClient } from "~/server/db/repository-access.boundary";
 import { sha256Text } from "~/server/lib/sha256-text";
 
-import type { Computed } from "./compute";
+import { recordEntity, type Computed } from "./compute";
 import type { ScopeRef } from "./define";
 import { noChangeDrift } from "./drift-ruling";
 import { holdsHouseholdGate } from "./gate";
 import { isDriftGap } from "./held-gap";
-import { canonicalJson, scopeDecisionKey, scopeId } from "./keys";
+import {
+  canonicalJson,
+  rowKey,
+  scopeDecisionKey,
+  scopeId,
+  scopeOwnerKey,
+} from "./keys";
 import { parseRevisions, revisionsOnce, revisionsSource } from "./reads";
 
 type DeferredAsk = NonNullable<
@@ -26,6 +32,7 @@ export type DriftState = {
   deferredAsks: DeferredAsk[] | null;
   reconciliationBasis: typeof scopeState.$inferSelect.reconciliationBasis;
   links: string[];
+  legacyCoveredEmits?: ScopeRef[];
 };
 
 export async function driftStates(
@@ -170,7 +177,11 @@ export function scopeEvidence(
 }
 
 export function hasNewEmits(computed: Computed, state: DriftState | undefined) {
-  const published = new Set(state?.reconciliationBasis?.emits.map(scopeId));
+  const published = new Set(
+    (state?.reconciliationBasis?.emits ?? state?.legacyCoveredEmits)?.map(
+      scopeId,
+    ),
+  );
   return (
     computed.desired?.emits.some(
       (scope) =>
@@ -178,6 +189,62 @@ export function hasNewEmits(computed: Computed, state: DriftState | undefined) {
         !published.has(scopeId(scope)),
     ) ?? false
   );
+}
+
+/**
+ * Legacy proposals recorded intended emits, while ScopeDep recorded reads.
+ * An intended emit is covered only if its exact target already has work or
+ * has reconciled since the source and still reads an output of that source.
+ */
+export async function coverLegacyEmits(
+  q: Pick<RepositoryQueryClient, "execute">,
+  pairs: readonly { visible: Computed; hidden: Computed }[],
+  states: Map<string, DriftState>,
+) {
+  const candidates = pairs.flatMap(({ visible, hidden }) => {
+    const source = visible.scope;
+    if (states.get(scopeId(source))?.reconciliationBasis) return [];
+    const keys = [
+      scopeOwnerKey(source),
+      ...visible.owned
+        .filter((row) => !row.rejected && row.stored && !row.stored.deletedAt)
+        .flatMap(({ target, entityId }) => [
+          rowKey(target.name, entityId),
+          `record:${recordEntity(target)}:${entityId}`,
+        ]),
+    ];
+    return [
+      ...new Map(
+        [...(visible.desired?.emits ?? []), ...(hidden.desired?.emits ?? [])]
+          .filter((target) => scopeId(target) !== scopeId(source))
+          .map((target) => [scopeId(target), target]),
+      ).values(),
+    ].map((target) => ({ source, target, keys }));
+  });
+  if (!candidates.length) return;
+  const covered = await q.execute<{ source: ScopeRef; target: ScopeRef }>(sql`
+    SELECT c.source, c.target
+    FROM jsonb_to_recordset(${JSON.stringify(candidates)}::jsonb)
+      AS c(source jsonb, target jsonb, keys jsonb)
+    JOIN "Drift" p ON p."scopeKind" = c.source->>'kind' AND p."scopeKey" = c.source->>'key'
+    JOIN "ScopeState" s ON s."scopeKind" = p."scopeKind" AND s."scopeKey" = p."scopeKey"
+    WHERE (p.difference->'emits') @> jsonb_build_array(c.target)
+      AND (
+        EXISTS (SELECT 1 FROM "ScopeDirty" d
+          WHERE d."scopeKind" = c.target->>'kind' AND d."scopeKey" = c.target->>'key')
+        OR EXISTS (
+          SELECT 1 FROM "ScopeState" t JOIN "ScopeDep" dep
+            ON dep."scopeKind" = t."scopeKind" AND dep."scopeKey" = t."scopeKey"
+          WHERE t."scopeKind" = c.target->>'kind' AND t."scopeKey" = c.target->>'key'
+            AND t."mergedIntoKey" IS NULL AND t.error IS NULL
+            AND t."reconciledAt" >= s."reconciledAt"
+            AND c.keys ? dep.key
+        )
+      )`);
+  for (const { source, target } of covered.rows) {
+    const state = states.get(scopeId(source));
+    if (state) (state.legacyCoveredEmits ??= []).push(target);
+  }
 }
 
 /** A changed read shape alone does not prove that a fact changed. */

@@ -5203,6 +5203,7 @@ describe("evidence-facts kernel", () => {
         promptVersion,
         input: z.object({ key: z.string(), rules: z.string() }),
         evidenceIdentity: () => null,
+        estimateCostMicros: () => 35,
         output: z.string(),
       });
     const build = (options: {
@@ -5448,13 +5449,26 @@ describe("evidence-facts kernel", () => {
       await first.append(ctx.db, [charge(referenceScope.key, 1200)]);
       await first.reconcileNow(ctx.db, [referenceScope]);
       await seedOldDrift();
+      const basis = (await state())?.reconciliationBasis?.evidence;
       const next = build({ version: 2 });
       await next.append(ctx.db, [
         charge(scope.key, 1500, "synthetic-first-drift-observation"),
         charge(referenceScope.key, 1500, "synthetic-first-rules-observation"),
       ]);
       await next.reconcileNow(ctx.db, [scope, referenceScope]);
-      expect(await proposal()).toMatchObject({ askCount: 1 });
+      const held = await proposal();
+      expect(held).toMatchObject({
+        askCount: 1,
+        difference: { asks: [{ feature: question("1").feature }] },
+      });
+      await next.reconcileNow(ctx.db, [scope]);
+      await next.reclassifyDrifts(ctx.db);
+      await reclassify(next);
+      expect(await proposal()).toMatchObject({
+        proposalHash: held?.proposalHash,
+        askCount: 1,
+      });
+      expect((await state())?.reconciliationBasis?.evidence).toEqual(basis);
       expect((await state())?.deferredAsks).toBeNull();
       expect((await filed()).map(({ inputHash }) => inputHash)).toEqual([
         await inputHashOf(
@@ -5463,16 +5477,72 @@ describe("evidence-facts kernel", () => {
       ]);
     });
 
+    it("sends lifted Asks through the ordinary hold and filing rules", async () => {
+      const first = await startFirst();
+      await first.append(ctx.db, [charge(referenceScope.key, 1200)]);
+      await first.reconcileNow(ctx.db, [referenceScope]);
+      await addBaseline();
+      const next = build({ version: 2 });
+      await next.reconcileNow(ctx.db, [scope, referenceScope]);
+      const q = repositoryQueries(ctx.db);
+      const deferred = () =>
+        q
+          .select({ asks: scopeState.deferredAsks })
+          .from(scopeState)
+          .where(inArray(scopeState.scopeKey, [scope.key, referenceScope.key]));
+      expect(await deferred()).toEqual([
+        { asks: [expect.any(Object)] },
+        { asks: [expect.any(Object)] },
+      ]);
+      await next.append(ctx.db, [
+        charge(scope.key, 1500, "synthetic-lift-protected"),
+        charge(referenceScope.key, 1500, "synthetic-lift-unprotected"),
+      ]);
+      await next.reconcileNow(ctx.db, [scope, referenceScope]);
+      await next.reconcileNow(ctx.db, [scope, referenceScope]);
+      const askHash = (key: string) =>
+        inputHashOf(askEnvelope(question("1"), { key, rules: "1" }));
+      expect(await proposal()).toMatchObject({
+        askCount: 1,
+        estimatedCostMicros: 35,
+        difference: {
+          asks: [
+            {
+              feature: question("1").feature,
+              inputHash: await askHash(scope.key),
+            },
+          ],
+        },
+      });
+      expect((await filed()).map(({ inputHash }) => inputHash)).toEqual([
+        await askHash(referenceScope.key),
+      ]);
+    });
+
     it("publishes a new downstream emit from a stored Drift before deferring its Ask", async () => {
       await startFirst();
       await seedOldDrift();
       const next = build({ version: 2, emit: true });
+      const clearLegacyBasis = () =>
+        repositoryQueries(ctx.db)
+          .update(scopeState)
+          .set({ reconciliationBasis: null })
+          .where(eq(scopeState.scopeKey, scope.key));
+      await clearLegacyBasis();
+      await next.reclassifyDrifts(ctx.db);
+      await reclassify(next);
+      expect(await proposal()).toMatchObject({
+        proposalHash: "synthetic-old-proposal",
+      });
       await next.reconcileNow(ctx.db, [scope]);
       expect((await dirty()).rows).toContainEqual({ key: member.key });
       expect(await proposal()).toMatchObject({ askCount: 1 });
       expect((await state())?.deferredAsks).toBeNull();
-      await next.reconcileNow(ctx.db, [scope]);
+      await clearLegacyBasis();
+      await next.reclassifyDrifts(ctx.db);
+      await reclassify(next);
       expect(await proposal()).toBeUndefined();
+      expect((await dirty()).rows).toContainEqual({ key: member.key });
       expect((await state())?.deferredAsks).toHaveLength(1);
       expect(await filed()).toEqual([]);
     });
@@ -5544,7 +5614,6 @@ describe("evidence-facts kernel", () => {
     it("keeps a deferral through reruns and prompt changes and files once on new evidence", async () => {
       const first = await startFirst();
       await first.reconcileNow(ctx.db, [referenceScope]);
-      await addBaseline();
       const reference = parseEntityId("vendor", crypto.randomUUID());
       const next = build({ version: 2, reference });
       await settle(next);

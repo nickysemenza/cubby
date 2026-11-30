@@ -48,6 +48,7 @@ import { addedOwnership, describeDifference, type Difference } from "./diff";
 import { markDirty } from "./dirty";
 import {
   allMissing,
+  coverLegacyEmits,
   driftStates,
   evidenceChanged,
   hasIndependentGap,
@@ -246,6 +247,7 @@ async function proposeOrAdvance(
       ([key, rev]) => revisions.get(key) === rev,
     ),
   );
+  await coverLegacyEmits(q, fenced, states);
   const historical =
     mode === "reclassify"
       ? new Set<string>()
@@ -271,7 +273,8 @@ async function proposeOrAdvance(
       deferred &&
       !deferred.lifted.size &&
       (!state?.reconciliationBasis ||
-        !evidenceChanged(state.reconciliationBasis.evidence, evidence)) &&
+        (state.reconciliationBasis.evidence !== null &&
+          !evidenceChanged(state.reconciliationBasis.evidence, evidence))) &&
       !hasIndependentGap(state?.gaps ?? []);
     const historicalClean =
       noChangeDrift(visible, hidden) &&
@@ -325,7 +328,10 @@ async function proposeOrAdvance(
           : pruneDeferrals(state, allMissing(visible, hidden)),
         reconciliationBasis: {
           evidence,
-          emits: state?.reconciliationBasis?.emits ?? [],
+          emits:
+            state?.reconciliationBasis?.emits ??
+            state?.legacyCoveredEmits ??
+            [],
         },
       });
     } else if (
