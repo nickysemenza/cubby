@@ -46,6 +46,8 @@ export const historyCursor = z.object({
   active: z.uuid().nullable(),
   window: z.string().nullable(),
   used: z.int(),
+  consecutiveFailures: z.int().nonnegative().optional(),
+  stoppedError: z.string().optional(),
   failed: z.record(z.string(), z.string()).optional(),
   evidenceWait: z.boolean().optional(),
   after: shortcodeSchema("sourceOccurrence").nullable(),
@@ -64,6 +66,8 @@ type HistoryRow = {
   provider: string | null;
   date: string;
   amount: string;
+  inRange: boolean;
+  stopped: boolean;
   failed: boolean;
   account: string | null;
   assigned: boolean;
@@ -82,9 +86,13 @@ export async function acceptPage(
 ) {
   const q = repositoryQueries(tx);
   const { history, after, through } = request;
+  const selectedDates = sql`true
+    ${history.from ? sql`AND r."statementDate" >= ${history.from}::date` : sql``}
+    ${history.to ? sql`AND r."statementDate" <= ${history.to}::date` : sql``}`;
   const readRows = (filter: SQL) =>
     q.execute<HistoryRow>(sql`
-    SELECT o.id, o.shortcode, r.id AS head, r.source, r."accountDescriptor" AS descriptor,r."providerAccountId" AS provider,r."statementDate" AS date, r."providerAmountMinor"::text AS amount,
+    SELECT o.id, o.shortcode, r.id AS head, r.source, r."accountDescriptor" AS descriptor,r."providerAccountId" AS provider,r."statementDate" AS date, abs(r."providerAmountMinor")::text AS amount, (${selectedDates}) AS "inRange",
+      p.cursor ? 'stoppedError' AND o.id::text > p.cursor->>'drained' AS stopped,
       coalesce((p.cursor->'failed') ? o.id::text,false) AS failed,
       CASE WHEN account.id IS NULL THEN o."accountId"::text ELSE account.value #>> '{}' END AS account,
       account.id IS NOT NULL AS assigned, accepted.value->>'accountId' AS "acceptedAccount",
@@ -108,11 +116,9 @@ export async function acceptPage(
     LEFT JOIN LATERAL (SELECT d.id,d.value FROM "Decision" d WHERE d.subject IN ('bank:' || o.id,'sourceOccurrence:' || o.id)
        AND d.channel=${"assignment"} AND d.slot='accountId' ORDER BY d.at DESC,d.id DESC LIMIT 1) account ON true
     WHERE ${notDeleted("o")} AND o."createdAt" <= ${through}::timestamp AND (r.id IS NULL OR r."createdAt" <= ${through}::timestamp)
-      ${history.from ? sql`AND r."statementDate" >= ${history.from}::date` : sql``}
-      ${history.to ? sql`AND r."statementDate" <= ${history.to}::date` : sql``}
     ${filter}`);
   const rows =
-    await readRows(sql`${after ? sql`AND o.shortcode > ${after}` : sql``}
+    await readRows(sql`AND (${selectedDates}) ${after ? sql`AND o.shortcode > ${after}` : sql``}
     ORDER BY o.shortcode LIMIT ${PAGE_SIZE + 1}`);
   const page = rows.rows.slice(0, PAGE_SIZE);
   const accounts = await q
@@ -183,7 +189,9 @@ export async function acceptPage(
   function skipReason(row: HistoryRow, accountId?: string) {
     if (
       row.reason === "already_accepted" &&
-      (row.failed || (row.acceptedAccount && row.acceptedAccount !== accountId))
+      (row.failed ||
+        row.stopped ||
+        (row.acceptedAccount && row.acceptedAccount !== accountId))
     )
       return null;
     return row.reason;
@@ -256,17 +264,39 @@ export async function acceptPage(
           },
         ]),
     );
-    // Search the entire selector for equal amounts near this page's dates.
+    const previewHeads = sql`jsonb_to_recordset(${JSON.stringify(heads)}::jsonb)
+      AS h("occurrenceId" uuid, "accountId" uuid, source text, date date, amount bigint)`;
     const nearby = await readRows(sql`AND EXISTS (
-      SELECT 1 FROM jsonb_to_recordset(${JSON.stringify(heads.map(({ date, amount }) => ({ date, amount })))}::jsonb) AS h(date date, amount bigint)
-      WHERE r."providerAmountMinor"=h.amount AND r."statementDate" BETWEEN h.date-7 AND h.date+7)`);
+      SELECT 1 FROM ${previewHeads} WHERE r."providerAmountMinor" IN (h.amount,-h.amount)
+      AND r."statementDate" BETWEEN h.date-7 AND h.date+7)`);
     const peers = [];
     for (const row of nearby.rows) {
       if (!row.head || row.booked) continue;
       const account = await resolveAccount(row);
-      if (account && !skipReason(row, account.id))
+      if (!account) continue;
+      const pending =
+        row.reason === "already_accepted" &&
+        !row.failed &&
+        !row.stopped &&
+        (!row.acceptedAccount || row.acceptedAccount === account.id);
+      if (pending || (row.inRange && !skipReason(row, account.id)))
         peers.push({ row, accountId: account.id });
     }
+    // A booked peer may lie outside the selector's date range or have a different
+    // statement date than the transaction it owns. Compare the live ledger date.
+    const booked = await q.execute<{ id: string }>(sql`
+      SELECT h."occurrenceId" AS id FROM ${previewHeads} WHERE EXISTS (
+        SELECT 1 FROM "FinancialTransaction" t
+        WHERE ${notDeleted("t")} AND t."accountId"=h."accountId" AND t."amountMinor" IN (h.amount,-h.amount)
+          AND abs(coalesce(t."transactionDate",t."postedDate")-h.date) BETWEEN 4 AND 7
+          AND EXISTS (
+            SELECT 1 FROM "SourceOccurrence" o WHERE ${notDeleted("o")}
+              AND o."withdrawnAt" IS NULL AND o."supersededByOccurrenceId" IS NULL
+              AND o.source<>h.source AND (o."acceptedTransactionId"=t.id OR EXISTS (
+                SELECT 1 FROM "RecordKey" k WHERE k."scopeKind"='bankEvent' AND k."scopeKey"=o.id::text
+                  AND k.entity=${"financialTransaction"} AND k."entityId"=t.id
+                  AND k."mergedAt" IS NULL AND k."rejectedAt" IS NULL))))`);
+    const bookedBeyond = new Set(booked.rows.map((row) => row.id));
     const assignments = new Map(
       heads.map((h) => [
         `bank:${h.occurrenceId}`,
@@ -308,12 +338,14 @@ export async function acceptPage(
       const near = matches.filter(({ row }) =>
         withinPostingDateWindow(head.date, row.date),
       );
-      const beyond = matches.some(
-        ({ row }) =>
-          row.source !== head.source &&
-          !withinPostingDateWindow(head.date, row.date) &&
-          withinPostingDateWindow(head.date, row.date, 7),
-      );
+      const beyond =
+        bookedBeyond.has(head.occurrenceId) ||
+        matches.some(
+          ({ row }) =>
+            row.source !== head.source &&
+            !withinPostingDateWindow(head.date, row.date) &&
+            withinPostingDateWindow(head.date, row.date, 7),
+        );
       if (near.length) counts.selectionCollisions++;
       if (near.some(({ row }) => row.source !== head.source))
         counts.otherSourceWithin3Days++;

@@ -823,6 +823,60 @@ describe("statement spending review and re-import", () => {
       call.mockRestore();
     }
   });
+  it("stops after five consecutive row failures and leaves the unprocessed occurrence available for retry", async () => {
+    const history = await retainedHistory("failed selection", 6);
+    await decide(
+      ctx.db,
+      ctx.actor,
+      history.rows.map((row) => ({
+        channel: "assignment",
+        kind: "set",
+        subject: `bank:${row.id}`,
+        field: "kind",
+        value: "purchase",
+      })),
+    );
+    await getDb(ctx.db).execute(
+      sql`ALTER TABLE "FinancialTransaction" ADD CONSTRAINT synthetic_selection_failure CHECK (false) NOT VALID`,
+    );
+    expect(await history.accept()).toMatchObject({ accepted: 6 });
+    while (await history.page()) {
+      /* drain through the fifth failure */
+    }
+    const [pass] = await getDb(ctx.db)
+      .select()
+      .from(kernelPass)
+      .where(eq(kernelPass.name, CLASSIFY_HISTORY));
+    const ordered = [...history.rows].sort((a, b) => a.id.localeCompare(b.id));
+    const last = ordered[5]!;
+    expect(pass).toMatchObject({
+      doneAt: expect.any(Date),
+      cursor: { consecutiveFailures: 5, drained: ordered[4]!.id, used: 5 },
+    });
+    const work = await readBackgroundWork(ctx.db, ctx.actor, {});
+    expect(work.groups).toContainEqual(
+      expect.objectContaining({
+        reason: expect.stringMatching(
+          /five consecutive row failures: .*synthetic_selection_failure/s,
+        ),
+        samples: [
+          expect.objectContaining({
+            record: { entity: "sourceOccurrence", id: last.shortcode },
+          }),
+        ],
+      }),
+    );
+    await getDb(ctx.db).execute(
+      sql`ALTER TABLE "FinancialTransaction" DROP CONSTRAINT synthetic_selection_failure`,
+    );
+    await reconcileNow(ctx.db, [{ kind: "bankEvent", key: last.id }]);
+    expect((await ledgerRows()).transactions).toHaveLength(0);
+    expect(await history.accept()).toMatchObject({ accepted: 6 });
+    while (await history.page()) {
+      /* retry with a fresh member selection */
+    }
+    expect((await ledgerRows()).transactions).toHaveLength(6);
+  });
   it("admits merchant identity and support only with funding and an open window after history booking", async () => {
     const history = await retainedHistory("follow-on");
     const twin = await createRepoIdentity(ctx, "financialTransaction", {
@@ -965,6 +1019,7 @@ describe("statement spending review and re-import", () => {
   });
   async function crossSourceCandidate(
     scenario:
+      | "five days apart"
       | "same date"
       | "different descriptors"
       | "same descriptor two days apart"
@@ -979,12 +1034,14 @@ describe("statement spending review and re-import", () => {
         rows: setup.input.rows.map((row) => ({
           ...row,
           statementDate:
-            scenario === "same date"
-              ? row.statementDate
-              : scenario === "different descriptors" ||
-                  scenario === "same descriptor two days apart"
-                ? "2026-05-02"
-                : "2026-05-05",
+            scenario === "five days apart"
+              ? "2026-05-09"
+              : scenario === "same date"
+                ? row.statementDate
+                : scenario === "different descriptors" ||
+                    scenario === "same descriptor two days apart"
+                  ? "2026-05-02"
+                  : "2026-05-05",
           ...(scenario === "different descriptors"
             ? {
                 rawDescription: "Synthetic Ferry Ticket",
@@ -1025,6 +1082,23 @@ describe("statement spending review and re-import", () => {
       counts: preview.preview?.accounts[setup.account.output.id],
     };
   }
+  it("previews a booked cross-source twin five days outside the selected date", async () => {
+    const { setup, existing } = await crossSourceCandidate("five days apart");
+    const preview = await acceptStatementHistory(ctx.db, ctx.actor, {
+      accountId: setup.account.output.id,
+      from: "2026-05-04",
+      to: "2026-05-04",
+      preview: true,
+    });
+    expect(preview.preview?.accounts[setup.account.output.id]).toMatchObject({
+      wouldAccept: 1,
+      otherSourceBeyond3Days: 1,
+      newBookings: 0,
+    });
+    expect((await ledgerRows()).transactions.map((t) => t.id)).toEqual([
+      existing.id,
+    ]);
+  });
   it("previews collisions with eligible unbooked heads before the page cursor", async () => {
     const { setup, rows } = await retainedHistory("unbooked overlap");
     await recordSourceTransactionRecords(
@@ -1036,6 +1110,7 @@ describe("statement spending review and re-import", () => {
           {
             ...setup.input.rows[0]!,
             statementDate: "2026-05-08",
+            providerAmount: -setup.input.rows[0]!.providerAmount,
             rowPosition: 2,
           },
         ],
@@ -1117,6 +1192,15 @@ describe("statement spending review and re-import", () => {
       newBookings: 0,
       selectionCollisions: 1,
       otherSourceWithin3Days: 1,
+    });
+    await acceptStatementHistory(ctx.db, ctx.actor, {
+      accounts: "all",
+      from: "2026-05-08",
+    });
+    const pending = await acceptStatementHistory(ctx.db, ctx.actor, select);
+    expect(pending.preview?.accounts[setup.account.output.id]).toMatchObject({
+      wouldAccept: 2,
+      otherSourceBeyond3Days: 1,
     });
   });
   async function expectDuplicateHold(key: string) {

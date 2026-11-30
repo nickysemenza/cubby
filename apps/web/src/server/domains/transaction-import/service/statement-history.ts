@@ -70,6 +70,7 @@ export const historyPasses = [
     run(db, cursor, claim) {
       return runClaimedPages(claim, cursor, async (raw) => {
         const cursor = historyCursor.parse(raw);
+        if (cursor.stoppedError) return { done: true, cursor };
         if (cursor.after) {
           return claim.fenced(async (tx) => {
             const { after, accepted, alreadyBooked, skipped } =
@@ -137,12 +138,16 @@ export const historyPasses = [
               claim,
               cursor.selection,
             );
+          if (settled) cursor.consecutiveFailures = 0;
         } catch (error) {
           rethrowPassPageControl(error);
           cursor.failed = {
             ...cursor.failed,
             [id]: getErrorMessage(error),
           };
+          cursor.consecutiveFailures = (cursor.consecutiveFailures ?? 0) + 1;
+          if (cursor.consecutiveFailures >= 5)
+            cursor.stoppedError = `Selection stopped after five consecutive row failures: ${cursor.failed[id]}`;
           settled = true;
         }
         if (!settled)
@@ -159,7 +164,7 @@ export const historyPasses = [
         // Answer settlement wakes its host. Preserve progress even when that wake
         // races this Pass's settlement and increments its wake version.
         await claim.fenced((tx) => claim.checkpoint!(tx, next));
-        return { done: false, cursor: next };
+        return { done: !!cursor.stoppedError, cursor: next };
       });
     },
   }),

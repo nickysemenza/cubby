@@ -155,7 +155,7 @@ export async function readBackgroundWork(
       SELECT p.name,p.key,'bankEvent',p.cursor->>'active' FROM "Pass" p
       WHERE p.name=${CLASSIFY_HISTORY} AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL ${passItem}
     ), accepted_heads AS (
-      SELECT d.at,d.value,o."currentObservationId",o.id,p.cursor->'failed'->>o.id::text AS failure FROM "Decision" d JOIN "SourceOccurrence" o ON d.subject='bank:' || o.id
+      SELECT d.at,d.value,o."currentObservationId",o.id,coalesce(p.cursor->'failed'->>o.id::text, CASE WHEN o.id::text > p.cursor->>'drained' THEN p.cursor->>'stoppedError' END) AS failure FROM "Decision" d JOIN "SourceOccurrence" o ON d.subject='bank:' || o.id
       LEFT JOIN "Pass" p ON p.name=${CLASSIFY_HISTORY} AND p.key=d.value->>'selection'
       WHERE d.slot=${"accept"} AND d.channel=${"assignment"} AND d.value ? 'selection'
         AND ${notDeleted("o")} AND o."withdrawnAt" IS NULL AND o."supersededByOccurrenceId" IS NULL

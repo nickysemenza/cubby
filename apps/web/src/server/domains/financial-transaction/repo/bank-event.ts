@@ -645,7 +645,7 @@ export function createBankEvent({
           AND ${decision.channel}=${"assignment"} AND ${decision.slot}=${"accept"} AND ${decision.value} ? 'selection'
           AND (EXISTS (SELECT 1 FROM "Pass" p WHERE p.name=${STATEMENT_HISTORY_PASS} AND p.key=${decision.value}->>'selection'
             AND ((p.cursor->'failed') ? substr(${decision.subject},6) OR
-            (p."doneAt" IS NULL AND p.cursor->>'active' IS DISTINCT FROM substr(${decision.subject},6)
+            ((p."doneAt" IS NULL OR p.cursor ? 'stoppedError') AND p.cursor->>'active' IS DISTINCT FROM substr(${decision.subject},6)
             AND substr(${decision.subject},6)>coalesce(p.cursor->>'drained',''))))
           OR EXISTS (SELECT 1 FROM "SourceOccurrence" o WHERE ${notDeleted("o")} AND 'bank:' || o.id=${decision.subject}
             AND (o.disposition<>${"open"} OR o."replacementObservationId" IS NOT NULL OR
