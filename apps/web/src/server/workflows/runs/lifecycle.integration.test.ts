@@ -605,19 +605,20 @@ describe("Run Pass admission", () => {
         failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
       })
       .where(eq(run.id, id));
-    const [{ shortcode }] = await getDb(ctx.db)
+    const [created] = await getDb(ctx.db)
       .select({ shortcode: run.shortcode })
       .from(run)
       .where(eq(run.id, id));
+    const shortcode = created!.shortcode;
     const promote = (actor: typeof ctx.actor, ledgerPartyId: string) =>
       promoteMailDiscovery(ctx.db, actor, {
-        runPublicId: shortcode!,
+        runPublicId: shortcode,
         ledgerPartyId,
       });
 
     await expect(
       promote({ ...ctx.actor, runId: id }, party.id),
-    ).rejects.toMatchObject({ code: "HOUSEHOLD_MEMBER_REQUIRED" });
+    ).rejects.toMatchObject({ reason: "HOUSEHOLD_MEMBER_REQUIRED" });
     const foreignUserId = userId.parse("synthetic-foreign-promoter");
     await getDb(ctx.db).insert(user).values({
       id: foreignUserId,
@@ -661,7 +662,7 @@ describe("Run Pass admission", () => {
         .where(eq(runControlEvent.runId, id)),
     ).toEqual([]);
     await expect(promote(ctx.actor, party.id)).rejects.toMatchObject({
-      code: "RUN_CONTROL_REFUSED",
+      reason: "RUN_CONTROL_REFUSED",
     });
   });
 

@@ -57,7 +57,7 @@ const RUN_AGENT_TOOLS = [
 export const ESCALATE_TOOL = "escalate_import_work";
 export const EXTRACT_ORDER_TOOL = "import_extracted_order";
 /** Hosted web search for Vendor and Product identity, capped per Email. */
-export const RESEARCH_WEB_TOOL = "research_web";
+const RESEARCH_WEB_TOOL = "research_web";
 export type ImportRunAgentToolName =
   | (typeof RUN_AGENT_TOOLS)[number]
   | typeof ESCALATE_TOOL
@@ -196,7 +196,7 @@ const MAIL_IMPORT_ENTITY_READ = {
       "transactionDateFrom",
       "transactionDateTo",
       "vendorId",
-      "purchasePresence",
+      "purchasePresenceFilter",
     ],
     product: [
       "ids",

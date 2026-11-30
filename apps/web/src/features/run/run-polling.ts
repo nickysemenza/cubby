@@ -45,7 +45,6 @@ export function useRunPolling() {
     refetchOnWindowFocus: true,
   });
   const plan = schedule.data;
-  const windows = plan?.windows;
   const [boundary, setBoundary] = useState(0);
   useEffect(() => {
     if (!plan?.windows.length) return;
@@ -63,6 +62,6 @@ export function useRunPolling() {
       runPollInterval(run, interval, plan),
     routinePollInterval: (interval: number) =>
       routinePollInterval(interval, plan),
-    windows,
+    plan,
   };
 }

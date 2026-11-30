@@ -83,6 +83,7 @@ const actionCapability = {
   "run.approve_groups": "member_decision",
   "run.save_groups": "member_decision",
   "run.choose_existing": "member_decision",
+  "run.promote_mail_discovery": "member_decision",
   "run.update_draft": "member_decision",
   "run.resolve_concern": "member_decision",
   "run.reject_candidate": "member_decision",

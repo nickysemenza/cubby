@@ -38,12 +38,12 @@ const editedWindows = windowsSchema.superRefine((windows, ctx) => {
  * A window a member opened now, once: it admits routine claims and runs its
  * openings like a scheduled window, under its own occurrence id.
  */
-export const oneOffWorkWindowSchema = z.object({
+const oneOffWorkWindowSchema = z.object({
   start: z.iso.datetime(),
   durationMinutes: z.int().min(2).max(40),
   opens: z.array(z.enum(["mail.new"])),
 });
-export type OneOffWorkWindow = z.infer<typeof oneOffWorkWindowSchema>;
+type OneOffWorkWindow = z.infer<typeof oneOffWorkWindowSchema>;
 
 export const workScheduleSchema = z.object({
   version: z.int().positive(),

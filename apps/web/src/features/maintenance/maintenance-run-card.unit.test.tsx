@@ -214,13 +214,15 @@ describe("MaintenanceRunCard", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-11-28T20:15:00Z"));
     const running = status({ active: pass({ status: "running" }) });
-    const edited = [
-      { startHour: 12, startMinute: 10, durationMinutes: 20, opens: [] },
-    ];
+    const edited = {
+      windows: [
+        { startHour: 12, startMinute: 10, durationMinutes: 20, opens: [] },
+      ],
+    };
     expect(maintenanceRefetchInterval(running)).toBe(false);
-    expect(maintenanceRefetchInterval(running, WORK_WINDOW_SCHEDULE)).toBe(
-      false,
-    );
+    expect(
+      maintenanceRefetchInterval(running, { windows: WORK_WINDOW_SCHEDULE }),
+    ).toBe(false);
     expect(maintenanceRefetchInterval(running, edited)).toBe(5_000);
     vi.setSystemTime(new Date("2026-11-28T20:29:56Z"));
     expect(maintenanceRefetchInterval(running, edited)).toBe(false);
