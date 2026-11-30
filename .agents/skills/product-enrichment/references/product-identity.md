@@ -72,7 +72,7 @@ direct-selling brand's per-variant SKU printed on its own tag may be stored as
 `retailer_sku` under that brand's Vendor issuer source: its Vendor read's
 `identifierIssuer`, also returned as `issuer` by
 `product_enrichment_read.external_id_collisions`. A Vendor's export or legacy
-slug is not its issuer, and writes under it are refused with the issuer named.
+slug is not its issuer, and new identifiers under it are refused with the issuer named.
 
 **Descriptive match** — compare the existing Product's own photos, labels and
 research notes against the purchased variant before creating. A different title or

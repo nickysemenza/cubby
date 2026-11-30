@@ -162,6 +162,7 @@ import {
 import { projectProductUnitPriceBatch } from "~/server/domains/product/repo/list-enrichment";
 import { buildNutritionDisplay } from "~/server/domains/product/repo/nutrition-display";
 import { productSellerMembershipsSql } from "~/server/domains/product/repo/product-counterparties";
+import { assertProductIdentifierIssuerSources } from "~/server/domains/product/repo/product-identifier-source";
 import { productSpendingEvidenceSql } from "~/server/domains/product/repo/product-spending";
 import { productSearch as productSearchRead } from "~/server/domains/product/repo/search-read-product";
 import { serviceCategorySql } from "~/server/domains/product/repo/service-category";
@@ -1641,6 +1642,10 @@ export async function createProductRecord<TOutput>(
       }
 
       if (desiredExternalIds.length > 0) {
+        await assertProductIdentifierIssuerSources(
+          tx,
+          desiredExternalIds.map((eid) => eid.source.trim().toLowerCase()),
+        );
         await ensureExternalSources(
           tx,
           desiredExternalIds.map((eid) => eid.source.trim().toLowerCase()),
@@ -2295,6 +2300,10 @@ const applyProductExternalIdPatch = async (
     tx,
     adds.map((item) => item.key),
     id,
+  );
+  await assertProductIdentifierIssuerSources(
+    tx,
+    adds.map((item) => item.key.source),
   );
   await ensureExternalSources(
     tx,

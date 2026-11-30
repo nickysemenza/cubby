@@ -114,7 +114,7 @@ export const rawCalendarTaskSource = z.object({
   // Keep resolver provenance through occurrence assembly; public envelopes consume it.
   fieldResolutions: fieldResolutionsSchema.optional(),
   id: taskShortcode,
-  trade: tradeSchema,
+  trade: tradeSchema.nullable(),
   displayImages: displayImagesField.default([]),
 });
 export const rawCalendarExpenseSource = z.object({

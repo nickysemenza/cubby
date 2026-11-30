@@ -302,6 +302,28 @@ describe("Product identifier issuer registry", () => {
     ).rejects.toThrow(
       `Source example-orders belongs to ${issuer.shortcode}, whose Product identifiers are written under its issuer source example-catalog.`,
     );
+    // The patch add agents use is refused the same way.
+    await expect(
+      updateProduct(
+        ctx.db,
+        owner.id,
+        {
+          externalIds: [
+            {
+              op: "add",
+              key: {
+                source: "example-orders",
+                kind: "retailer_sku",
+                externalId: "111223",
+              },
+            },
+          ],
+        },
+        ctx.actor,
+      ),
+    ).rejects.toThrow(
+      "whose Product identifiers are written under its issuer source example-catalog",
+    );
   });
   it("refuses a new issuer beside owned sources that already hold Product identifiers", async () => {
     const issuer = await insertWithShortcode(ctx.db, "vendor", {

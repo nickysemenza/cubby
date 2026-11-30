@@ -312,18 +312,19 @@ export async function vendorIssuerSources(
 }
 
 /** Product identifiers for a Vendor live under its issuer source: exact
- * matching and import duplicate checks read nothing else. */
+ * matching and import duplicate checks read nothing else. Every Product
+ * identifier write path (create, full-array update, patch add) calls this. A
+ * Vendor with no flagged issuer is left to the issuer-drift Problem rather
+ * than refused, since nothing a member can do flags one. */
 export async function assertProductIdentifierIssuerSources(
   db: Database | DrizzleTransaction,
   slugs: readonly string[],
 ) {
   for (const [slug, owner] of await vendorSourceIssuers(db, slugs)) {
-    if (owner.issuer === slug) continue;
+    if (!owner.issuer || owner.issuer === slug) continue;
     throw createAppError(
       "CONSTRAINT_VIOLATION",
-      owner.issuer
-        ? `Source ${slug} belongs to ${owner.vendor}, whose Product identifiers are written under its issuer source ${owner.issuer}.`
-        : `Source ${slug} belongs to ${owner.vendor}, which has no issuer source; flag one as its issuer before writing Product identifiers.`,
+      `Source ${slug} belongs to ${owner.vendor}, whose Product identifiers are written under its issuer source ${owner.issuer}.`,
     );
   }
 }

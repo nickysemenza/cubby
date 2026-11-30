@@ -375,8 +375,15 @@ export async function syncProductExternalIds(
   );
   // Rows already stored under another source stay editable in place; only a
   // new or moved identifier must land under its Vendor's issuer.
+  const stored = (eid: ExternalIdInput) =>
+    existingExternalIds.some(
+      (existing) =>
+        existing.source === eid.source.trim().toLowerCase() &&
+        existing.kind === eid.kind &&
+        existing.externalId === eid.externalId,
+    );
   await assertProductIdentifierIssuerSources(tx, [
-    ...toCreate.map((eid) => eid.source),
+    ...toCreate.filter((eid) => !stored(eid)).map((eid) => eid.source),
     ...toUpdate.flatMap((eid) => {
       const source = eid.source.trim().toLowerCase();
       return existingExternalIds.find((existing) => existing.id === eid.id)

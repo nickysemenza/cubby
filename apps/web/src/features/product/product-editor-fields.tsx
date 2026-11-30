@@ -62,15 +62,20 @@ import { useProductBrandIngress } from "./use-product-brand-ingress";
 
 /** The label of the Brand currently selected in the form's `brandId`, so
  * name checks follow create, replace and clear rather than the loaded
- * `brandName` projection. */
-function useSelectedBrandName(form: UseFormReturn<FieldValues>) {
+ * `brandName` projection. `undefined` while the Vendor roster is loading, so
+ * callers can wait instead of asking with no Brand. */
+function useSelectedBrandName(
+  form: UseFormReturn<FieldValues>,
+): string | null | undefined {
   const brandId = basisValueOf(
     useWatch({ control: form.control, name: "brandId" }),
   );
-  const { items } = useEntityOptions("vendor", { enabled: brandId != null });
-  return brandId == null
-    ? null
-    : (items.find((item) => item.id === brandId)?.label ?? null);
+  const { items, isLoading } = useEntityOptions("vendor", {
+    enabled: brandId != null,
+  });
+  if (brandId == null) return null;
+  const label = items.find((item) => item.id === brandId)?.label;
+  return label ?? (isLoading ? undefined : null);
 }
 
 /** Compatibility tags with redundant-token suggestions. */
@@ -99,7 +104,7 @@ export function ProductTagsField({
         redundantTokens({
           values: tags,
           restating: {
-            brandName,
+            brandName: brandName ?? null,
             classification: (category
               ? (fieldValueOf(category.fields.path) ?? [])
               : []
