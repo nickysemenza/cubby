@@ -1,3 +1,4 @@
+import { parseEntityId } from "@cubby/schemas/identifiers";
 import { MACHINERY_RAW_ERROR_BYTES } from "@cubby/schemas/kernel/machinery";
 import { askProducer, kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import { eq, inArray, sql } from "drizzle-orm";
@@ -24,6 +25,7 @@ import {
   drift,
   keyRev,
   recordKey,
+  scopeState,
 } from "~/server/db/kernel-schema";
 import { registerOwnedColumns } from "~/server/db/owned-columns";
 import {
@@ -122,6 +124,7 @@ import {
   enterWriteTransaction,
   householdWrite,
 } from "./gate";
+import { heldBaselineGap } from "./held-gap";
 import { answerKey, scopeOwnerKey } from "./keys";
 import { runClaimedPages, runOnePass, startPass } from "./pass";
 import { claimPassFixture, seedPass } from "./pass.fixtures";
@@ -4085,7 +4088,6 @@ describe("evidence-facts kernel", () => {
             reconcile(_input, c) {
               if (version > 1) {
                 c.gap.decision("a reviewed current rule");
-                c.emit(scope);
               }
               return c.done();
             },
@@ -4218,7 +4220,7 @@ describe("evidence-facts kernel", () => {
     attach = false;
     await expect(
       second.approveDrift(ctx.db, ctx.actor, scope, proposal!.proposalHash),
-    ).resolves.toBe("stale");
+    ).resolves.toBe("advanced");
     expect(await proposals()).toEqual([]);
     expect(await owners()).toEqual([]);
 
@@ -4429,7 +4431,7 @@ describe("evidence-facts kernel", () => {
         PURCHASE_SCOPE,
         proposals[2]!.proposalHash,
       ),
-    ).toEqual({ applied: 0, stale: 1, busy: 0, missing: 0 });
+    ).toEqual({ applied: 0, advanced: 0, stale: 1, busy: 0, missing: 0 });
     expect(await dirtyCount(ctx.db)).toBe(beforeClass);
   });
 
@@ -5189,6 +5191,539 @@ describe("evidence-facts kernel", () => {
     expect(remaining.size).toBe(5);
   });
 
+  describe("no-change Drift deferrals", () => {
+    const scope = { kind: "fixture.deferredAsk", key: "ORD-DEFER" };
+    const referenceScope = { kind: scope.kind, key: "ORD-REFERENCE" };
+    const member = { kind: scope.kind, key: "ORD-MEMBER-GAP" };
+    const target = writes(vendor, [], { entity: "vendor" });
+    const question = (promptVersion: string) =>
+      defineAsk({
+        feature: "fixture.deferredAsk",
+        producer: "model",
+        promptVersion,
+        input: z.object({ key: z.string(), rules: z.string() }),
+        evidenceIdentity: () => null,
+        estimateCostMicros: () => 35,
+        output: z.string(),
+      });
+    const build = (options: {
+      version: number;
+      prompt?: string;
+      owner?: string;
+      reference?: string;
+      effect?: "attach" | "remove-binding" | "disagree";
+      emit?: boolean;
+      readShared?: boolean;
+      retireAsk?: boolean;
+    }) => {
+      const ask = question(options.prompt ?? "1");
+      return createKernel([
+        defineModule({
+          name: "deferredAsk",
+          evidence: [chargeEvidence],
+          asks: [ask],
+          reconcilers: [
+            defineReconciler({
+              scope: scope.kind,
+              lane: "catalog",
+              version: options.version,
+              reads: [
+                source.evidence(chargeEvidence),
+                source.bindings,
+                ...(options.readShared ? [source.table(vendor, ["name"])] : []),
+              ],
+              identityKinds: ["vendor"],
+              writes: [target, bindingWrites],
+              asks: [ask],
+              async load(reads, keys) {
+                if (options.readShared)
+                  await reads.select(vendor, [], sql`true`);
+                return new Map(
+                  await Promise.all(
+                    keys.map(async (key) => {
+                      const read = reads.for(key);
+                      const [facts, bindings] = await Promise.all([
+                        read.facts(chargeEvidence, [`order:${key}`]),
+                        read.bindings({ events: [key] }),
+                      ]);
+                      return [
+                        key,
+                        {
+                          key,
+                          facts: [...facts.values()].flat(),
+                          bindings,
+                        },
+                      ] as const;
+                    }),
+                  ),
+                );
+              },
+              reconcile({ key, facts, bindings }, c) {
+                if (key === member.key) {
+                  c.gap.decision("Synthetic separate member question");
+                  return c.done();
+                }
+                if (key === referenceScope.key && options.reference)
+                  c.reference("vendor", options.reference);
+                if (options.version > 1) {
+                  const seesBaseline = bindings.some(
+                    (binding) => binding.basis === "baseline",
+                  );
+                  if (
+                    options.effect === "attach" &&
+                    options.owner &&
+                    seesBaseline
+                  )
+                    c.attach(target, "seller", options.owner);
+                  if (options.effect === "remove-binding" && !seesBaseline)
+                    for (const fact of facts)
+                      c.bind({ kind: chargeEvidence.kind, id: fact.id }, key);
+                  if (options.effect === "disagree")
+                    c.disagree("Synthetic conflict between observations");
+                  if (options.emit) c.emit(member);
+                  if (!options.retireAsk)
+                    c.answer(
+                      ask,
+                      { key, rules: options.prompt ?? "1" },
+                      { evidence: key },
+                    );
+                }
+                return c.done();
+              },
+            }),
+          ],
+        }),
+      ]);
+    };
+    const state = async () =>
+      (
+        await repositoryQueries(ctx.db)
+          .select()
+          .from(scopeState)
+          .where(eq(scopeState.scopeKey, scope.key))
+      )[0];
+    const proposal = async () =>
+      (
+        await repositoryQueries(ctx.db)
+          .select()
+          .from(drift)
+          .where(eq(drift.scopeKey, scope.key))
+      )[0];
+    const filed = () =>
+      repositoryQueries(ctx.db)
+        .select()
+        .from(askTable)
+        .where(eq(askTable.feature, question("1").feature));
+    const dirty = () =>
+      repositoryQueries(ctx.db).execute<{ key: string }>(
+        sql`SELECT "scopeKey" AS key FROM "ScopeDirty" WHERE "scopeKind" = ${scope.kind}`,
+      );
+    const addBaseline = () =>
+      repositoryQueries(ctx.db).insert(evidenceBinding).values({
+        factKind: "manualEntry",
+        factId: crypto.randomUUID(),
+        eventKey: scope.key,
+        basis: "baseline",
+        scopeKind: scope.kind,
+        scopeKey: scope.key,
+      });
+    const startFirst = async () => {
+      const kernel = build({ version: 1 });
+      await kernel.append(ctx.db, [charge(scope.key, 1200)]);
+      await kernel.reconcileNow(ctx.db, [scope, member]);
+      return kernel;
+    };
+    const seedOldDrift = async () => {
+      await repositoryQueries(ctx.db).insert(drift).values({
+        scopeKind: scope.kind,
+        scopeKey: scope.key,
+        version: 2,
+        rules: "synthetic",
+        proposalHash: "synthetic-old-proposal",
+        inputsHash: "synthetic-inputs",
+        difference: {},
+        askCount: 1,
+      });
+      await repositoryQueries(ctx.db)
+        .update(scopeState)
+        .set({ gaps: [heldBaselineGap(scope, "synthetic-old-proposal")] })
+        .where(eq(scopeState.scopeKey, scope.key));
+    };
+    const reclassify = async (kernel: Kernel) => {
+      const pass = kernel.registry.passes.get("drift.reclassify")!;
+      const registry = {
+        ...kernel.registry,
+        passes: new Map([[pass.name, pass]]),
+      };
+      while (await runOnePass(ctx.db, registry));
+    };
+
+    it("advances an old no-change Drift with only scope bookkeeping", async () => {
+      await startFirst();
+      await addBaseline();
+      await seedOldDrift();
+      const q = repositoryQueries(ctx.db);
+      const bindings = await q.select().from(evidenceBinding);
+      const next = build({ version: 2 });
+      const [outcome] = await next.reconcileNow(ctx.db, [scope]);
+      expect(outcome).toMatchObject({ status: "applied", gaps: [] });
+      expect(await state()).toMatchObject({
+        version: 2,
+        gaps: [],
+        deferredAsks: [
+          {
+            feature: question("1").feature,
+            identity: JSON.stringify(scope.key),
+            evidence: expect.any(Array),
+          },
+        ],
+      });
+      expect(await proposal()).toBeUndefined();
+      expect(await filed()).toEqual([]);
+      expect(await q.select().from(evidenceBinding)).toEqual(bindings);
+      expect(await q.select().from(recordKey)).toEqual([]);
+      expect((await dirty()).rows).toEqual([]);
+    });
+
+    it("keeps every deferral through a shared table write and lifts only the scope with a new observation", async () => {
+      const seller = await insertWithShortcode(ctx.db, "vendor", {
+        name: "Synthetic shared vendor",
+      });
+      const first = build({ version: 1, readShared: true });
+      const scopes = [scope, referenceScope];
+      await first.append(
+        ctx.db,
+        scopes.map(({ key }) => charge(key, 1200)),
+      );
+      await first.reconcileNow(ctx.db, scopes);
+      const next = build({ version: 2, readShared: true });
+      await next.reconcileNow(ctx.db, scopes);
+      const q = repositoryQueries(ctx.db);
+      const deferred = () =>
+        q
+          .select({ asks: scopeState.deferredAsks })
+          .from(scopeState)
+          .where(eq(scopeState.scopeKind, scope.kind));
+      expect(await deferred()).toEqual(
+        scopes.map(() => ({ asks: [expect.any(Object)] })),
+      );
+      await q
+        .update(vendor)
+        .set({ name: "Synthetic shared vendor renamed" })
+        .where(eq(vendor.id, seller.id));
+      await next.emitWrites(ctx.db, {
+        table: vendor,
+        ids: [seller.id],
+        columns: ["name"],
+      });
+      expect((await dirty()).rows.map(({ key }) => key).sort()).toEqual(
+        scopes.map(({ key }) => key).sort(),
+      );
+      await next.reconcileNow(ctx.db, scopes);
+      expect(await filed()).toEqual([]);
+      await next.append(ctx.db, [
+        charge(scope.key, 1350, "synthetic-scope-local-observation"),
+      ]);
+      await next.reconcileNow(ctx.db, scopes);
+      expect((await filed()).map(({ inputHash }) => inputHash)).toEqual([
+        await inputHashOf(
+          askEnvelope(question("1"), { key: scope.key, rules: "1" }),
+        ),
+      ]);
+      expect(await deferred()).toEqual(
+        expect.arrayContaining([
+          { asks: null },
+          { asks: [expect.any(Object)] },
+        ]),
+      );
+      await build({
+        version: 3,
+        readShared: true,
+        retireAsk: true,
+      }).reconcileNow(ctx.db, scopes);
+      expect(await deferred()).toEqual([{ asks: null }, { asks: null }]);
+    });
+
+    it("keeps the ordinary Ask outcome when the first run under new rules sees new evidence", async () => {
+      const first = await startFirst();
+      await first.append(ctx.db, [charge(referenceScope.key, 1200)]);
+      await first.reconcileNow(ctx.db, [referenceScope]);
+      await seedOldDrift();
+      const basis = (await state())?.reconciliationBasis?.evidence;
+      const next = build({ version: 2 });
+      await next.append(ctx.db, [
+        charge(scope.key, 1500, "synthetic-first-drift-observation"),
+        charge(referenceScope.key, 1500, "synthetic-first-rules-observation"),
+      ]);
+      await next.reconcileNow(ctx.db, [scope, referenceScope]);
+      const held = await proposal();
+      expect(held).toMatchObject({
+        askCount: 1,
+        difference: { asks: [{ feature: question("1").feature }] },
+      });
+      await next.reconcileNow(ctx.db, [scope]);
+      await next.reclassifyDrifts(ctx.db);
+      await reclassify(next);
+      expect(await proposal()).toMatchObject({
+        proposalHash: held?.proposalHash,
+        askCount: 1,
+      });
+      expect((await state())?.reconciliationBasis?.evidence).toEqual(basis);
+      expect((await state())?.deferredAsks).toBeNull();
+      expect((await filed()).map(({ inputHash }) => inputHash)).toEqual([
+        await inputHashOf(
+          askEnvelope(question("1"), { key: referenceScope.key, rules: "1" }),
+        ),
+      ]);
+    });
+
+    it("sends lifted Asks through the ordinary hold and filing rules", async () => {
+      const first = await startFirst();
+      await first.append(ctx.db, [charge(referenceScope.key, 1200)]);
+      await first.reconcileNow(ctx.db, [referenceScope]);
+      await addBaseline();
+      const next = build({ version: 2 });
+      await next.reconcileNow(ctx.db, [scope, referenceScope]);
+      const q = repositoryQueries(ctx.db);
+      const deferred = () =>
+        q
+          .select({ asks: scopeState.deferredAsks })
+          .from(scopeState)
+          .where(inArray(scopeState.scopeKey, [scope.key, referenceScope.key]));
+      expect(await deferred()).toEqual([
+        { asks: [expect.any(Object)] },
+        { asks: [expect.any(Object)] },
+      ]);
+      await next.append(ctx.db, [
+        charge(scope.key, 1500, "synthetic-lift-protected"),
+        charge(referenceScope.key, 1500, "synthetic-lift-unprotected"),
+      ]);
+      await next.reconcileNow(ctx.db, [scope, referenceScope]);
+      await next.reconcileNow(ctx.db, [scope, referenceScope]);
+      const askHash = (key: string) =>
+        inputHashOf(askEnvelope(question("1"), { key, rules: "1" }));
+      expect(await proposal()).toMatchObject({
+        askCount: 1,
+        estimatedCostMicros: 35,
+        difference: {
+          asks: [
+            {
+              feature: question("1").feature,
+              inputHash: await askHash(scope.key),
+            },
+          ],
+        },
+      });
+      expect((await filed()).map(({ inputHash }) => inputHash)).toEqual([
+        await askHash(referenceScope.key),
+      ]);
+    });
+
+    it("publishes a new downstream emit from a stored Drift before deferring its Ask", async () => {
+      await startFirst();
+      await seedOldDrift();
+      const next = build({ version: 2, emit: true });
+      const clearLegacyBasis = () =>
+        repositoryQueries(ctx.db)
+          .update(scopeState)
+          .set({ reconciliationBasis: null })
+          .where(eq(scopeState.scopeKey, scope.key));
+      await clearLegacyBasis();
+      await next.reclassifyDrifts(ctx.db);
+      await reclassify(next);
+      expect(await proposal()).toMatchObject({
+        proposalHash: "synthetic-old-proposal",
+      });
+      await next.reconcileNow(ctx.db, [scope]);
+      expect((await dirty()).rows).toContainEqual({ key: member.key });
+      expect(await proposal()).toMatchObject({ askCount: 1 });
+      expect((await state())?.deferredAsks).toBeNull();
+      await clearLegacyBasis();
+      await next.reclassifyDrifts(ctx.db);
+      await reclassify(next);
+      expect(await proposal()).toBeUndefined();
+      expect((await dirty()).rows).toContainEqual({ key: member.key });
+      expect((await state())?.deferredAsks).toHaveLength(1);
+      expect(await filed()).toEqual([]);
+    });
+
+    it("reports when a stale approval advanced the scope without filing its Ask", async () => {
+      await startFirst();
+      await seedOldDrift();
+      const next = build({ version: 2 });
+      await expect(
+        next.approveDrift(ctx.db, ctx.actor, scope, "synthetic-old-proposal"),
+      ).resolves.toBe("advanced");
+      expect(await proposal()).toBeUndefined();
+      expect((await state())?.deferredAsks).toHaveLength(1);
+      expect(await filed()).toEqual([]);
+    });
+
+    it("reviews a visible-only attachment and applies that exact attachment on approval", async () => {
+      await startFirst();
+      const seller = await insertWithShortcode(ctx.db, "vendor", {
+        name: "Synthetic attach",
+      });
+      await addBaseline();
+      const next = build({ version: 2, owner: seller.id, effect: "attach" });
+      const [outcome] = await next.reconcileNow(ctx.db, [scope]);
+      const q = repositoryQueries(ctx.db);
+      const ownership = () =>
+        q.select().from(recordKey).where(eq(recordKey.entityId, seller.id));
+      expect(outcome?.status).toBe("waiting");
+      expect(await ownership()).toEqual([]);
+      expect(await filed()).toEqual([]);
+      const held = await proposal();
+      expect(held?.difference).toMatchObject({
+        keepsBaseline: true,
+        ownership: { add: [{ entityId: seller.id }] },
+      });
+      await expect(
+        next.approveDrift(ctx.db, ctx.actor, scope, held!.proposalHash),
+      ).resolves.toBe("applied");
+      expect(await ownership()).toMatchObject([{ entityId: seller.id }]);
+    });
+
+    it("leaves a standalone proven binding removal held after reclassification", async () => {
+      await startFirst();
+      await addBaseline();
+      const q = repositoryQueries(ctx.db);
+      const [observation] = await q.select().from(fixtureCharge);
+      await q.insert(evidenceBinding).values({
+        factKind: chargeEvidence.kind,
+        factId: observation!.id,
+        eventKey: scope.key,
+        basis: "proven",
+        scopeKind: scope.kind,
+        scopeKey: scope.key,
+      });
+      const next = build({ version: 2, effect: "remove-binding" });
+      await next.reconcileNow(ctx.db, [scope]);
+      const held = await proposal();
+      expect(held?.difference).toMatchObject({
+        keepsBaseline: true,
+        bindings: { remove: [{ basis: "proven" }] },
+      });
+      await next.reclassifyDrifts(ctx.db);
+      await reclassify(next);
+      expect(await proposal()).toEqual(held);
+      expect(await q.select().from(evidenceBinding)).toHaveLength(2);
+      expect(await filed()).toEqual([]);
+    });
+
+    it("keeps a deferral through reruns and prompt changes and files once on new evidence", async () => {
+      const first = await startFirst();
+      await first.reconcileNow(ctx.db, [referenceScope]);
+      const reference = parseEntityId("vendor", crypto.randomUUID());
+      const next = build({ version: 2, reference });
+      await settle(next);
+      expect(await state()).toMatchObject({
+        version: 2,
+        deferredAsks: [{ feature: question("1").feature }],
+      });
+      await next.reconcileNow(ctx.db, [scope]);
+      expect(await filed()).toEqual([]);
+      const bumped = build({ version: 2, prompt: "2", reference });
+      await settle(bumped);
+      await bumped.reconcileNow(ctx.db, [scope]);
+      expect(await filed()).toEqual([]);
+      await bumped.append(ctx.db, [
+        charge(scope.key, 1400, "synthetic-revised-observation"),
+      ]);
+      await bumped.reconcileNow(ctx.db, [scope]);
+      await bumped.reconcileNow(ctx.db, [scope]);
+      expect(await filed()).toMatchObject([{ promptVersion: "2" }]);
+      expect((await state())?.deferredAsks).toBeNull();
+
+      // The same identity lookup now finds an accepted record. No input
+      // keys from the evidence loader changed for this scope.
+      await insertWithShortcode(ctx.db, "vendor", {
+        id: reference,
+        name: "Synthetic resolved reference",
+      });
+      await bumped.reconcileNow(ctx.db, [referenceScope]);
+      await bumped.reconcileNow(ctx.db, [referenceScope]);
+      expect((await filed()).map(({ inputHash }) => inputHash).sort()).toEqual(
+        (
+          await Promise.all(
+            [scope, referenceScope].map(({ key }) =>
+              inputHashOf(askEnvelope(question("2"), { key, rules: "2" })),
+            ),
+          )
+        ).sort(),
+      );
+    });
+
+    it("keeps the unlinked Ask and its gap while another hold applies", async () => {
+      await startFirst();
+      await addBaseline();
+      const next = build({ version: 2, effect: "disagree" });
+      await next.reconcileNow(ctx.db, [scope]);
+      const held = await proposal();
+      const gaps = (await state())?.gaps;
+      expect(held?.askCount).toBe(1);
+      expect(gaps).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            input: "Synthetic conflict between observations",
+          }),
+          expect.objectContaining({
+            kind: "answer",
+            inputHash: expect.any(String),
+          }),
+        ]),
+      );
+      await next.reconcileNow(ctx.db, [scope]);
+      expect(await proposal()).toMatchObject({
+        proposalHash: held?.proposalHash,
+        askCount: 1,
+      });
+      expect((await state())?.gaps).toEqual(gaps);
+      expect(await filed()).toEqual([]);
+    });
+
+    it("defaults to a Drift-only scan and refuses competing starts with different options", async () => {
+      await startFirst();
+      await seedOldDrift();
+      const next = build({ version: 2 });
+      await repositoryQueries(ctx.db)
+        .update(scopeState)
+        .set({ reconciliationBasis: null })
+        .where(eq(scopeState.scopeKey, scope.key));
+      await next.reclassifyDrifts(ctx.db);
+      await expect(
+        next.reclassifyDrifts(ctx.db, { rerunMemberGaps: true }),
+      ).rejects.toThrow("different member-gap option");
+      await reclassify(next);
+      expect(await proposal()).toBeUndefined();
+      expect(await filed()).toEqual([]);
+      expect((await dirty()).rows).toEqual([]);
+      await seedPass(ctx.db, {
+        name: "drift.reclassify",
+        key: "default",
+        cursor: { phase: "member", at: null },
+        doneAt: null,
+      });
+      await reclassify(next);
+      expect((await dirty()).rows).toEqual([]);
+      const starts = await Promise.allSettled([
+        next.reclassifyDrifts(ctx.db),
+        next.reclassifyDrifts(ctx.db, { rerunMemberGaps: true }),
+      ]);
+      expect(starts.map(({ status }) => status).sort()).toEqual([
+        "fulfilled",
+        "rejected",
+      ]);
+      expect(
+        starts.find((result) => result.status === "rejected"),
+      ).toMatchObject({
+        reason: expect.objectContaining({
+          message: expect.stringContaining("different member-gap option"),
+        }),
+      });
+    });
+  });
+
   it("prices a Drift proposal's asks from answer history and marks a missing history unknown", async () => {
     const seller = await insertWithShortcode(ctx.db, "vendor", {
       name: "Synthetic priced input",
@@ -5205,6 +5740,7 @@ describe("evidence-facts kernel", () => {
       });
     const asks = [ask("fixture.pricedA"), ask("fixture.pricedB")];
     let askInput: string = scope.key;
+    const target = writes(vendor, ["name"], { entity: "vendor" });
     const module = (version: number) =>
       defineModule({
         name: "pricedDrift",
@@ -5215,7 +5751,7 @@ describe("evidence-facts kernel", () => {
             lane: "catalog",
             version,
             reads: [source.table(vendor, ["name"])],
-            writes: [],
+            writes: [target],
             asks,
             async load(reads, keys) {
               await Promise.all(
@@ -5224,7 +5760,9 @@ describe("evidence-facts kernel", () => {
               return new Map(keys.map((key) => [key, null]));
             },
             reconcile(_input, c) {
-              // Later rules need two answers that were never collected.
+              // A substantive proposal still prices its unfiled Asks.
+              if (version >= 2 && version <= 4)
+                c.patch(target, seller.id, { name: "Synthetic reviewed name" });
               if (version > 1)
                 for (const kind of asks)
                   c.answer(
@@ -5348,8 +5886,17 @@ describe("evidence-facts kernel", () => {
     expect(await proposal()).toBeUndefined();
     expect(await readDirty()).toEqual([]);
 
-    // On an explicit reconcile, optional Asks can be filed, then abandoned
+    // New evidence lifts the deferrals. Optional Asks can then be abandoned
     // before sending without either requeueing or creating a member gap.
+    await repositoryQueries(ctx.db)
+      .update(vendor)
+      .set({ name: "Synthetic revised input" })
+      .where(eq(vendor.id, seller.id));
+    await sixth.emitWrites(ctx.db, {
+      table: vendor,
+      ids: [seller.id],
+      columns: ["name"],
+    });
     await sixth.reconcileNow(ctx.db, [scope]);
     const asked = await repositoryQueries(ctx.db).execute<{
       inputHash: string;
