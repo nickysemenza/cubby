@@ -273,14 +273,15 @@ export const derivedProblemQueries = [
     freshness: { kind: "live" },
     title: "Dependency cycles",
     description:
-      "Project or task blocked-by links form a cycle, so no member can be first.",
-    emptyMessage: "Project and task dependencies are acyclic.",
+      "Project or task blocked-by links, or product components, form a cycle, so no member can be first.",
+    emptyMessage:
+      "Project and task dependencies and product components are acyclic.",
     source: {
       kind: "derived",
       diagnostic: "dependency-cycles",
       grain: "group",
       operations: [
-        { label: "Load Project and Task dependency graphs" },
+        { label: "Load every graph declared acyclic" },
         { label: "Find cyclic strongly-connected components" },
       ],
     },

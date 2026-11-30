@@ -77,8 +77,8 @@ const latestReview = (subject: SQL) => sql`LEFT JOIN LATERAL (
 const liveMailOf = (original: SQL) =>
   sql`(SELECT mail.id FROM "Email" mail WHERE mail."orderMailId" = ${original} AND ${notDeleted("mail")} LIMIT 1)`;
 
-/** The stated scope of an automation read; absent names no record scope. */
-export type MailDecisionScope = {
+/** The Emails and Purchases an automation read names; null names no record scope. */
+type MailDecisionScope = {
   emailIds: readonly string[];
   purchaseIds: readonly string[];
 } | null;
@@ -164,18 +164,28 @@ function outcomeBranch(scope: MailDecisionScope, reviewFilter: SQL) {
       ${reviewFilter}`;
 }
 
-/** One SELECT per included mail family, columns matching the Suggestion branch. */
+/**
+ * One SELECT per included mail family, columns matching the Suggestion branch.
+ * Records of other entities scope nothing; absent records name no record scope.
+ */
 export function mailAutomaticDecisionBranches(input: {
   family?: MailDecisionFamily;
-  scope: MailDecisionScope;
+  records?: readonly { entity: string; id: string }[];
   reviewFilter: SQL;
 }): SQL[] {
+  const idsOf = (entity: string) =>
+    (input.records ?? [])
+      .filter((record) => record.entity === entity)
+      .map((record) => record.id);
+  const scope: MailDecisionScope = input.records
+    ? { emailIds: idsOf("email"), purchaseIds: idsOf("purchase") }
+    : null;
   const builders = {
     email_relevance: relevanceBranch,
     email_link: linkBranch,
     mail_import_outcome: outcomeBranch,
   };
   return (input.family ? [input.family] : mailDecisionFamily.options).map(
-    (family) => builders[family](input.scope, input.reviewFilter),
+    (family) => builders[family](scope, input.reviewFilter),
   );
 }

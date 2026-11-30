@@ -67,10 +67,9 @@ const NO_TAG_OPTIONS: Array<{ value: string; label: string }> = [];
 
 /**
  * The recipe/product tag universe as `{value,label}` options — feeds each
- * list's Tags filter (`optionsKey: "tags"`). Product tags carry a usage
- * count alongside the label (unlike recipe tags): with free-text tags the
- * count is what exposes a near-duplicate ("M18 (13)" next to a stray "m18
- * (1)") before it spreads. Replaces `recipe.getAllTags`/`product.tagOptions`.
+ * list's Tags filter (`optionsKey: "tags"`). Tags carry a usage count
+ * alongside the label: with free-text tags the count is what exposes a
+ * near-duplicate ("M18 (13)" next to a stray "m18 (1)") before it spreads.
  */
 export function useTagOptions(
   entity: Extract<FilterOptionsInput, { source: "tags" }>["entity"],

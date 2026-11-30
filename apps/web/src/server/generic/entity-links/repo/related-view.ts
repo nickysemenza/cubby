@@ -719,8 +719,12 @@ export async function loadRelatedOptions(
 type SummaryDefinition = {
   targetEntity: "product" | "project" | "vendor";
   targetJoin: string;
-  /** Null targets are meaningful only for incomplete purchase/project provenance. */
-  targetPresence: "required" | "optional";
+  /**
+   * Null targets are meaningful only for incomplete purchase/project
+   * provenance: the scoped-expense column whose null admits a row without a
+   * live target, or null when every row needs a live target.
+   */
+  nullTargetSource: "projectId" | "purchaseId" | null;
   imageTarget: "product" | "project" | "vendor" | null;
 };
 
@@ -728,37 +732,37 @@ const SUMMARY_DEFINITIONS = {
   "vendor.products": {
     targetEntity: "product",
     targetJoin: `JOIN "Product" t ON t."id" = se."productId" AND ${liveAliasSqlText("t")}`,
-    targetPresence: "required",
+    nullTargetSource: null,
     imageTarget: "product",
   },
   "vendor.projects": {
     targetEntity: "project",
     targetJoin: `LEFT JOIN "Project" t ON t."id" = se."projectId" AND ${liveAliasSqlText("t")}`,
-    targetPresence: "optional",
+    nullTargetSource: "projectId",
     imageTarget: "project",
   },
   "purchase.projects": {
     targetEntity: "project",
     targetJoin: `LEFT JOIN "Project" t ON t."id" = se."projectId" AND ${liveAliasSqlText("t")}`,
-    targetPresence: "optional",
+    nullTargetSource: "projectId",
     imageTarget: "project",
   },
   "project.vendors": {
     targetEntity: "vendor",
     targetJoin: `LEFT JOIN "Vendor" t ON t."id" = se."vendorId" AND ${liveAliasSqlText("t")}`,
-    targetPresence: "optional",
+    nullTargetSource: "purchaseId",
     imageTarget: "vendor",
   },
   "project.purchasedProducts": {
     targetEntity: "product",
     targetJoin: `JOIN "Product" t ON t."id" = se."productId" AND ${liveAliasSqlText("t")}`,
-    targetPresence: "required",
+    nullTargetSource: null,
     imageTarget: "product",
   },
   "product.vendors": {
     targetEntity: "vendor",
     targetJoin: `LEFT JOIN "Vendor" t ON t."id" = se."vendorId" AND ${liveAliasSqlText("t")}`,
-    targetPresence: "optional",
+    nullTargetSource: "purchaseId",
     imageTarget: "vendor",
   },
 } satisfies Record<RelatedSummaryRelationKey, SummaryDefinition>;
@@ -901,12 +905,9 @@ export async function loadRelatedSummary(
         LIMIT 1
       ) img ON TRUE`
     : sql``;
-  const targetValid =
-    definition.targetPresence === "required"
-      ? sql`true`
-      : definition.targetEntity === "project"
-        ? sql`(se."projectId" IS NULL OR t."id" IS NOT NULL)`
-        : sql`(se."purchaseId" IS NULL OR t."id" IS NOT NULL)`;
+  const targetValid = definition.nullTargetSource
+    ? sql`(se.${sql.identifier(definition.nullTargetSource)} IS NULL OR t."id" IS NOT NULL)`
+    : sql`true`;
   const search = input.search?.trim();
   const sort = input.sort ?? {
     field: "latestActivity" as const,

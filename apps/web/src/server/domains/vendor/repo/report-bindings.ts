@@ -6,7 +6,11 @@ import { emailSummary } from "~/server/generic/entity-report/repo/summary";
 export const reportBindings = {
   "vendor.frequent-products": reportBuilder(vendorFrequentProductsSummary),
   "vendor.email-summary": reportBuilder((db, code) =>
-    emailSummary(db, code, "vendor"),
+    emailSummary(db, code, {
+      entity: "vendor",
+      filter: "vendorId",
+      coverageParam: "vendor",
+    }),
   ),
   "vendor.mail-search": reportBuilder(vendorMailSearchReport),
 };

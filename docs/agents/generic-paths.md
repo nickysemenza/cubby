@@ -25,6 +25,10 @@ and retain their behavior checks; passing the helper's own tests proves only tha
   column or the repository's declared computed `read.title` expression; shortcode
   labels, graph labels and filter options use it. `read.optionCount` names a
   declared rollup and `read.optionKind` supplies an optional picker kind.
+  `read.optionSearch` replaces the title as the text an option is searched and
+  ordered by, `read.optionDetail` lists the parts of its detail line (joined
+  with " · ", each with an optional formatter), and `read.optionDates` loads
+  per-option date windows. Filter options name no entity.
 - Reference names and composed display labels: use the typed `display.labelPath`
   contract in [entities](../entities.md), consumed by `readReferenceField` on
   web and `FieldResolutionPresentation.referenceName` on native. Declare

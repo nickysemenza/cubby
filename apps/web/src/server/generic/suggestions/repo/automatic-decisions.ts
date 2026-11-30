@@ -95,16 +95,7 @@ export async function listAutomaticDecisions(
   if (mailFamily || !input.family)
     for (const branch of mailAutomaticDecisionBranches({
       family: mailFamily,
-      scope: records
-        ? {
-            emailIds: records
-              .filter((record) => record.entity === "email")
-              .map((record) => record.id),
-            purchaseIds: records
-              .filter((record) => record.entity === "purchase")
-              .map((record) => record.id),
-          }
-        : null,
+      records,
       reviewFilter,
     }))
       branches.push({

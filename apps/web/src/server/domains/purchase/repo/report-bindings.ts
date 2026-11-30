@@ -2,6 +2,7 @@ import { purchaseFinance } from "~/server/domains/purchase/repo/report-dependenc
 import { purchaseFinancialSettlementReport } from "~/server/domains/purchase/repo/report-purchase-financial-settlement";
 import { purchaseProjectAllocationReport } from "~/server/domains/purchase/repo/report-purchase-project-allocation";
 import { purchaseReconciliationReport } from "~/server/domains/purchase/repo/report-purchase-reconciliation";
+import { listRuns } from "~/server/domains/run/repo/run-target";
 import { reportDependency } from "~/server/generic/entity-report/repo/dependency";
 import {
   purchaseId,
@@ -12,11 +13,13 @@ import { recordRunsReport } from "~/server/generic/entity-report/repo/records";
 export const reportBindings = {
   "purchase.runs": reportDependency(async (execution) => {
     const party = await execution.read(reportMember);
+    const { db } = execution.request;
+    const id = await execution.read(purchaseId);
     return {
-      blocks: await recordRunsReport("purchase")(
-        execution.request.db,
-        await execution.read(purchaseId),
-        party,
+      blocks: await recordRunsReport(
+        db,
+        { entity: "purchase", id },
+        await listRuns(db, party.id, id),
       ),
     };
   }),

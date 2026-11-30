@@ -11,16 +11,12 @@ import { createMealWithEntityId } from "~/server/domains/meal/repo/crud";
 import { createProduct } from "~/server/domains/product/repo/crud";
 import { createProject } from "~/server/domains/project/repo/crud";
 import { createPurchase } from "~/server/domains/purchase/repo/purchase";
-import { createRecipe } from "~/server/domains/recipe/repo/crud";
 import {
   findOrCreateVendor,
   readVendorById,
 } from "~/server/domains/vendor/repo/vendor";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import {
-  makeProductInput,
-  makeRecipeInput,
-} from "~/server/testing/repo.fixtures";
+import { makeProductInput } from "~/server/testing/repo.fixtures";
 
 import { getFilterOptions } from "./filter-options";
 
@@ -355,37 +351,6 @@ describe("entity reference filter options", () => {
 describe("tag filter options", () => {
   const ctx = withTestDb();
 
-  // The recipe list's Tags filter used to come from `recipe.getAllTags`.
-  it("lists the distinct recipe tag vocabulary with no usage count", async () => {
-    await createRecipe(
-      ctx.db,
-      makeRecipeInput({
-        name: "Weeknight pasta",
-        tags: ["quick", "weeknight"],
-      }),
-      TEST_ACTOR,
-    );
-    await createRecipe(
-      ctx.db,
-      makeRecipeInput({ name: "Quick tacos", tags: ["quick"] }),
-      TEST_ACTOR,
-    );
-
-    const roster = await getFilterOptions(ctx.db, {
-      source: "tags",
-      entity: "recipe",
-      search: "",
-      selectedIds: [],
-      limit: 1000,
-    });
-    expect(roster.items).toEqual([
-      { id: "quick", label: "quick" },
-      { id: "weeknight", label: "weeknight" },
-    ]);
-  });
-
-  // The product list's Tags filter used to come from `product.tagOptions`,
-  // which — unlike recipe tags — carries a usage count.
   it("lists the product tag vocabulary with usage counts, ranked by usage", async () => {
     await createProduct(
       ctx.db,

@@ -1,3 +1,4 @@
+import { listProductRuns } from "~/server/domains/run/repo/run-target";
 import { reportDependency } from "~/server/generic/entity-report/repo/dependency";
 import { identityBuilder } from "~/server/generic/entity-report/repo/dependency";
 import {
@@ -74,11 +75,14 @@ export const reportBindings = {
   ),
   "product.runs": reportDependency(async (execution) => {
     const party = await execution.read(reportMember);
+    const { db } = execution.request;
+    const id = await execution.read(productId);
     return {
-      blocks: await recordRunsReport("product")(
-        execution.request.db,
-        await execution.read(productId),
-        party,
+      blocks: await recordRunsReport(
+        db,
+        { entity: "product", id },
+        await listProductRuns(db, party.id, id),
+        { fallbackTitle: "Product enrichment", summaryLines: 1 },
       ),
     };
   }),

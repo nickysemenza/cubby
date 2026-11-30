@@ -7,7 +7,7 @@ import {
   reportSlotActions,
 } from "@cubby/schemas/entity-report";
 import {
-  type EntityId,
+  type EntityRef,
   type ProductId,
   type LocationId,
   type ImageId,
@@ -43,8 +43,7 @@ import { readImageIdentification } from "~/server/domains/image/repo/image-ident
 import { getRecipeUsagesForIngredient } from "~/server/domains/ingredient/repo/recipe-usages";
 import { readLocationAiDescription } from "~/server/domains/location/repo/ai-description";
 import {
-  listRuns,
-  listProductRuns,
+  type listRuns,
   listRunTargetOutcomes,
 } from "~/server/domains/run/repo/run-target";
 import {
@@ -408,82 +407,75 @@ export const locationAiDescriptionReport = async (
   );
 };
 
-export const recordRunsReport =
-  (kind: "product" | "purchase") =>
-  async (
-    db: Database,
-    entityId: EntityId<"product" | "purchase">,
-    party: NonNullable<Awaited<ReturnType<ReportViewer>>>,
-  ) => {
-    const runs =
-      kind === "product"
-        ? await listProductRuns(
-            db,
-            party.id,
-            parseEntityId("product", entityId),
-          )
-        : await listRuns(db, party.id, parseEntityId("purchase", entityId));
-    const targets = await listRunTargetOutcomes(
-      db,
-      runs.map((item) => item.id),
-      kind === "product"
-        ? { entity: kind, id: parseEntityId("product", entityId) }
-        : { entity: kind, id: parseEntityId("purchase", entityId) },
-    );
-    return records(
-      runHistoryItems(
-        runs.map((run) => ({
-          ...run,
-          purpose: runPurpose.parse(run.purpose),
-          startedAt: run.startedAt.toISOString(),
-          endedAt: run.endedAt?.toISOString() ?? null,
-        })),
-      ).map((row, index) => {
-        const scoped = targets.filter(
-          (target) => target.runId === runs[index]?.id,
-        );
-        const completed = scoped
-          .flatMap((target) => (target.completedAt ? [target.completedAt] : []))
-          .sort()
-          .at(-1);
-        return {
-          ...row,
-          title:
-            runs[index]?.vendorName ??
-            runs[index]?.vendorAccountLabel ??
-            (kind === "product" ? "Product enrichment" : row.title),
-          lines: [
-            ...(kind === "product"
-              ? (row.lines ?? []).slice(0, 1)
-              : (row.lines ?? [])),
-            ...scoped.flatMap((target) =>
-              target.warning
-                ? [{ text: target.warning, tone: "warning" as const }]
-                : [],
-            ),
-          ],
-          at: completed ?? row.at,
-          badges: [
-            ...(row.badges ?? []),
-            ...Array.from(
-              new Set(scoped.map((target) => target.outcome ?? target.state)),
-            ).map((outcome) => ({
-              label: phaseLabel(outcome),
-              tone:
-                outcome === "verified"
-                  ? ("positive" as const)
-                  : [
-                        "partially_verified",
-                        "ambiguous",
-                        "temporarily_blocked",
-                        "researched_with_gaps",
-                      ].includes(outcome)
-                    ? ("warning" as const)
-                    : undefined,
-            })),
-          ],
-        };
-      }),
-      `No research run has been recorded for this ${kind}.`,
-    );
-  };
+/**
+ * One record's run history. The owning domain reads its Runs and words the rows:
+ * `fallbackTitle` replaces the run summary title when no vendor names the run, and
+ * `summaryLines` caps the run summary lines kept ahead of target warnings.
+ */
+export const recordRunsReport = async (
+  db: Database,
+  subject: EntityRef,
+  runs: Awaited<ReturnType<typeof listRuns>>,
+  wording: { fallbackTitle?: string; summaryLines?: number } = {},
+) => {
+  const targets = await listRunTargetOutcomes(
+    db,
+    runs.map((item) => item.id),
+    subject,
+  );
+  return records(
+    runHistoryItems(
+      runs.map((run) => ({
+        ...run,
+        purpose: runPurpose.parse(run.purpose),
+        startedAt: run.startedAt.toISOString(),
+        endedAt: run.endedAt?.toISOString() ?? null,
+      })),
+    ).map((row, index) => {
+      const scoped = targets.filter(
+        (target) => target.runId === runs[index]?.id,
+      );
+      const completed = scoped
+        .flatMap((target) => (target.completedAt ? [target.completedAt] : []))
+        .sort()
+        .at(-1);
+      return {
+        ...row,
+        title:
+          runs[index]?.vendorName ??
+          runs[index]?.vendorAccountLabel ??
+          wording.fallbackTitle ??
+          row.title,
+        lines: [
+          ...(row.lines ?? []).slice(0, wording.summaryLines),
+          ...scoped.flatMap((target) =>
+            target.warning
+              ? [{ text: target.warning, tone: "warning" as const }]
+              : [],
+          ),
+        ],
+        at: completed ?? row.at,
+        badges: [
+          ...(row.badges ?? []),
+          ...Array.from(
+            new Set(scoped.map((target) => target.outcome ?? target.state)),
+          ).map((outcome) => ({
+            label: phaseLabel(outcome),
+            tone:
+              outcome === "verified"
+                ? ("positive" as const)
+                : [
+                      "partially_verified",
+                      "ambiguous",
+                      "temporarily_blocked",
+                      "researched_with_gaps",
+                    ].includes(outcome)
+                  ? ("warning" as const)
+                  : undefined,
+          })),
+        ],
+      };
+    }),
+    `No research run has been recorded for this ${subject.entity}.`,
+  );
+};
