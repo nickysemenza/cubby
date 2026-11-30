@@ -1,4 +1,9 @@
-import { getTableColumns, inArray, type SQL } from "drizzle-orm";
+import {
+  FIELDS_SCOPE,
+  QUALITY_SCOPE,
+  recordScopeKey,
+} from "@cubby/schemas/kernel/capability";
+import { getTableColumns, inArray, sql, type SQL } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { isEqual } from "es-toolkit";
 
@@ -32,6 +37,24 @@ export async function reportIdentityWrites(
       import("~/server/kernel/api"),
       import("~/server/kernel/kernel"),
     ]);
+  await tx.execute(sql`
+    WITH retired AS (
+      SELECT * FROM jsonb_to_recordset(${JSON.stringify(
+        rows.map(({ id, kind }) => ({
+          id,
+          kind,
+          recordKey: recordScopeKey(kind, id),
+        })),
+      )}::jsonb) AS r(id uuid, kind text, "recordKey" text)
+    ), scopes AS (
+      SELECT k."scopeKind" AS kind, k."scopeKey" AS key FROM "RecordKey" k
+      JOIN retired r ON k.entity = r.kind AND k."entityId" = r.id
+      UNION ALL SELECT ${FIELDS_SCOPE}, r."recordKey" FROM retired r
+      UNION ALL SELECT ${QUALITY_SCOPE}, r."recordKey" FROM retired r
+    )
+    UPDATE "ScopeState" s SET "deferredAsks" = NULL
+    FROM scopes WHERE s."scopeKind" = scopes.kind AND s."scopeKey" = scopes.key
+      AND s."deferredAsks" IS NOT NULL`);
   const keys = identityKeys((await productionKernel()).registry, rows);
   if (keys.length) await raiseKeys(tx, keys, "identity");
 }

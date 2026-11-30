@@ -210,6 +210,7 @@ export const machineryContract = defineContract(
       }),
       output: z.object({
         decisions: z.array(z.object({ id: z.string(), subject: z.string() })),
+        notice: z.string().optional(),
       }),
       invalidates: DECISION_INVALIDATES,
     }),
@@ -233,6 +234,7 @@ export const machineryContract = defineContract(
       }),
       output: z.object({
         applied: z.number().int().nonnegative(),
+        advanced: z.number().int().nonnegative(),
         stale: z.number().int().nonnegative(),
         busy: z.number().int().nonnegative(),
         missing: z.number().int().nonnegative(),
@@ -245,20 +247,21 @@ export const machineryContract = defineContract(
     reclassifyDrifts: mutation({
       exposure: "capability",
       description:
-        "Re-derive Needs you under the current Drift rules, once, in routine windows: every stored change proposal is classified again (Cubby advances asks-only and fill changes, approves money-conserving rewrites, and leaves the rest as Member holds), then every other record with a member gap runs again. Returns how many proposals were stored when it started.",
-      input: z.strictObject({}),
+        "In routine windows, advance stored Drift scopes with unchanged records, ownership and bindings, deferring their new Asks. Set rerunMemberGaps to also rerun other member-gap scopes, which can file paid Asks. Returns the stored proposal count at start.",
+      input: z.strictObject({ rerunMemberGaps: z.boolean().optional() }),
       output: z.object({ proposals: z.number().int().nonnegative() }),
       invalidates: DECISION_INVALIDATES,
     }),
     approveDrift: mutation({
       description:
-        "Approve a Drift proposal by its hash, or up to 50 current proposals of the same scope kind and exact reviewed hash. Approval applies the reviewed difference and files the listed asks.",
+        "Approve a Drift proposal by its hash, or up to 50 current proposals of the same scope kind and exact reviewed hash. Approval applies the reviewed difference and files the listed asks. If a refresh advances the scope without filing asks, the result counts it as advanced.",
       input: machineryRecord.extend({
         proposalHash: z.string().min(1),
         scope: z.enum(["item", "class"]),
       }),
       output: z.object({
         applied: z.number().int().nonnegative(),
+        advanced: z.number().int().nonnegative(),
         stale: z.number().int().nonnegative(),
         busy: z.number().int().nonnegative(),
         missing: z.number().int().nonnegative(),

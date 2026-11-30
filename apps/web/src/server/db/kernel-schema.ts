@@ -374,6 +374,12 @@ export const scopeDep = pgTable(
   ],
 );
 
+type DeferredScopeAsk = {
+  feature: string;
+  identity: string;
+  evidence: readonly [string, string][];
+};
+
 /** The last outcome per scope; `stage` and `nextActor` are list-projection caches. */
 export const scopeState = pgTable(
   "ScopeState",
@@ -384,6 +390,13 @@ export const scopeState = pgTable(
     /** The reconciler version and ask prompt versions this outcome was derived under. */
     rules: text("rules").notNull(),
     gaps: jsonb("gaps").$type<KernelGap[]>().notNull().default([]),
+    /** Unfiled asks deferred against the evidence of an unchanged scope. */
+    deferredAsks: jsonb("deferredAsks").$type<DeferredScopeAsk[]>(),
+    /** Scope-local evidence observed and downstream work published at reconciliation. */
+    reconciliationBasis: jsonb("reconciliationBasis").$type<{
+      evidence: DeferredScopeAsk["evidence"] | null;
+      emits: { kind: string; key: string }[];
+    }>(),
     /** The inputs the last run used, in use order. */
     inputs: jsonb("inputs").$type<ScopeInputRef[]>().notNull().default([]),
     stage: text("stage").$type<KernelStage>().notNull(),

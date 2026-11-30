@@ -504,7 +504,8 @@ export async function mergeRecords(
         ${STAGE.ended}, ${survivor!.key}, now())
       ON CONFLICT ("scopeKind", "scopeKey") DO UPDATE SET
         stage = excluded.stage, "mergedIntoKey" = excluded."mergedIntoKey",
-        gaps = '[]'::jsonb, "nextActor" = NULL, "firstGap" = NULL`);
+        gaps = '[]'::jsonb, "nextActor" = NULL, "firstGap" = NULL,
+        "deferredAsks" = NULL, "reconciliationBasis" = NULL`);
     const moved = await q.execute<{ factKind: string; factId: string }>(sql`
       UPDATE "EvidenceBinding" SET "eventKey" = ${survivor!.key}
       WHERE "eventKey" = ${owner.key}

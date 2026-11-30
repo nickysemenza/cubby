@@ -199,6 +199,8 @@ export const modelAsks = declarations.map((feature) =>
           : "decision-choice.v1",
     },
     label: feature.feature,
+    evidenceIdentity: (input) =>
+      input.kind === "choice" ? [input.subject, input.images ?? []] : null,
     admit: (db, context) => admitModel(db, feature.tier, context),
     async produce(input, { db, runId, ask }) {
       const usage = {
