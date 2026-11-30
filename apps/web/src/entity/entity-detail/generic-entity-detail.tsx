@@ -77,6 +77,7 @@ import { EntityActionButtons } from "../actions/entity-actions";
 import EntityImageList from "../components/entity-image-list";
 import { supportsEntityGraph } from "../relationships/entity-relations";
 import {
+  buildDetailSections,
   type DetailSection,
   DetailSections,
   recordSectionsStorageKey,
@@ -114,24 +115,12 @@ import {
   useQualityCheckSections,
   useQualityGapSections,
 } from "./record-quality";
+import { RecordRelations } from "./record-relations";
 import {
   declaredNeedsOf,
   RecordGlance,
   RecordNeedsBar,
 } from "./record-signals";
-
-/**
- * The Relations band's one mount point.
- * TODO: mount `<RecordRelations>` (record-relations.tsx) here and stop
- * building the non-lead relation sections below; until then the band lists
- * those sections as rows.
- */
-function recordRelationsBand(
-  _entity: GenericDetailEntity,
-  _id: string,
-): ReactNode {
-  return undefined;
-}
 
 /** A fine-pointer desktop edits properties in place; a phone opens the form. */
 const FINE_DESKTOP =
@@ -377,7 +366,6 @@ function declaredSections<E extends GenericDetailEntity>(
                 label={title}
               />
             ) : undefined,
-            surface: section.title === null ? ("plain" as const) : undefined,
             content: (
               <Suspense fallback={<SlotFallback />}>
                 <Slot record={record as never} />
@@ -747,6 +735,7 @@ function useRecordSections<E extends GenericDetailEntity>(
     sections: placed,
     renderedSections: [...factSections, ...placed.map((section) => section.id)],
     renderedFields,
+    relationCount: relationCounts.count,
   };
 }
 
@@ -796,13 +785,21 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
   page?: boolean;
 }) {
   const queryClient = useQueryClient();
-  const { sections, renderedSections, renderedFields } = useRecordSections(
-    entity,
-    record,
-    operations,
-  );
+  const { sections, renderedSections, renderedFields, relationCount } =
+    useRecordSections(entity, record, operations);
   const bag = detailRecordSchema.parse(record);
   const { images } = detailFiles(entity, record, bag);
+  // The lead lists its own records; every other relation is a group in the
+  // Relations band, so it is not also a section.
+  const leadId = buildDetailSections(sections).lead?.id;
+  const { detail } = presentationOf(queryClient, entity);
+  const relationSections = detail.sections.flatMap((section) =>
+    section.kind === "relation" && onDetailSurface(section, "web")
+      ? [section]
+      : [],
+  );
+  const banded = relationSections.filter((section) => section.id !== leadId);
+  const bandedIds = new Set(banded.map((section) => section.id));
   return (
     <FactsAddProvider onAdd={onEdit}>
       <RecordQualityProvider
@@ -812,7 +809,7 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
         visibleFields={renderedFields}
       >
         <DetailBody
-          sections={sections}
+          sections={sections.filter((section) => !bandedIds.has(section.id))}
           rawData={record}
           compact={compact}
           glance={<RecordGlance entity={entity} record={record} />}
@@ -822,9 +819,7 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
               record={record}
               // A declared section may already own the `suggestions` fragment.
               reviewAnchor={
-                presentationOf(queryClient, entity).detail.sections.some(
-                  (section) => section.id === "suggestions",
-                )
+                detail.sections.some((section) => section.id === "suggestions")
                   ? "pending-suggestions"
                   : "suggestions"
               }
@@ -838,7 +833,18 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
             />
           }
           notes={<RecordNotes entity={entity} record={record} />}
-          relations={recordRelationsBand(entity, bag.id)}
+          relations={
+            <RecordRelations
+              entity={entity}
+              recordId={bag.id}
+              relations={banded}
+              listedRelations={relationSections
+                .filter((section) => section.id === leadId)
+                .map((section) => section.relation)}
+              relationCount={relationCount}
+              operations={{ list: operations.list }}
+            />
+          }
           storageKey={recordSectionsStorageKey(entity)}
           page={page}
         />

@@ -1,7 +1,10 @@
 import type { CompiledEntityPresentation } from "@cubby/schemas/entity-definitions/definition";
 import { onDetailSurface } from "@cubby/schemas/entity-detail-summary";
 import type { EntityFieldModel } from "@cubby/schemas/entity-fields";
-import { isAuditableEntity } from "@cubby/schemas/entity-manifest";
+import {
+  type AuditableEntity,
+  isAuditableEntity,
+} from "@cubby/schemas/entity-manifest";
 import type { ImageUrlSummary } from "@cubby/schemas/image-summary";
 import {
   type QueryClient,
@@ -98,7 +101,7 @@ function propertyPlan<E extends GenericDetailEntity>(
 }
 
 /** The recorded prose fields the main column reads as notes. */
-export function recordProseFields<E extends GenericDetailEntity>(
+function recordProseFields<E extends GenericDetailEntity>(
   queryClient: QueryClient,
   entity: E,
   record: DetailRecordOf<E>,
@@ -142,23 +145,16 @@ export function RecordNotes<E extends GenericDetailEntity>({
 }
 
 /** "Changed 3 d ago by Alex": the record's latest change, linked to Activity. */
-function LastChanged({
-  entity,
-  id,
-}: {
-  entity: GenericDetailEntity;
-  id: string;
-}) {
+function LastChanged({ entity, id }: { entity: AuditableEntity; id: string }) {
   const navigate = useNavigate();
   const hydrated = useHydrated();
-  const auditable = isAuditableEntity(entity);
   const latest = useQuery({
     ...auditLog.list.queryOptions({
-      entityKind: auditable ? entity : undefined,
+      entityKind: entity,
       entityId: id,
       limit: 1,
     }),
-    enabled: hydrated && auditable,
+    enabled: hydrated,
   });
   const entry = latest.data?.entries[0];
   if (!entry) return null;
@@ -308,7 +304,9 @@ export function RecordProperties<E extends GenericDetailEntity>({
       ) : null}
       <div className="record-rail-foot">
         <RecordQualityLine />
-        <LastChanged entity={entity} id={record.id} />
+        {isAuditableEntity(entity) ? (
+          <LastChanged entity={entity} id={record.id} />
+        ) : null}
       </div>
     </div>
   );

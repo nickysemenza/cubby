@@ -267,16 +267,20 @@ function Value({ item, labelId }: { item: KeyNumber; labelId: string }) {
   const valueId = useId();
   const value = <ChangedValue change={item.change}>{item.value}</ChangedValue>;
   if (!item.onSelect) return value;
+  // The cell's button covers it as a sibling: a value may hold its own
+  // control (a date's tooltip), which a button cannot contain.
   return (
-    <button
-      type="button"
-      id={valueId}
-      onClick={item.onSelect}
-      aria-pressed={item.active}
-      aria-labelledby={`${labelId} ${valueId}`}
-      className="rounded-sm text-inherit outline-none after:absolute after:inset-0 after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset"
-    >
-      {value}
-    </button>
+    <>
+      <span id={valueId} className="min-w-0">
+        {value}
+      </span>
+      <button
+        type="button"
+        onClick={item.onSelect}
+        aria-pressed={item.active}
+        aria-labelledby={`${labelId} ${valueId}`}
+        className="absolute inset-0 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+      />
+    </>
   );
 }

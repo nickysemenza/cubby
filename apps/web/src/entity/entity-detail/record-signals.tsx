@@ -217,9 +217,6 @@ function cellAnchor<E extends GenericDetailEntity>(
   }
 }
 
-/** What a report says in one figure and one line of context. */
-type ReportGlance = { figure?: string; context?: string; digest?: string };
-
 function useGlanceReport(id: string, slots: SlotOf<"report">["slot"][]) {
   const hydrated = useHydrated();
   return useQuery({
@@ -241,7 +238,7 @@ function ReportFigure({
 }) {
   const query = useGlanceReport(id, slots);
   const entry = query.data?.reports.find((entry) => entry.slot === slot.slot);
-  const report: ReportGlance | undefined = entry?.report;
+  const report = entry?.report;
   if (part === "context") return report?.context ?? null;
   if (query.isPending) return <Skeleton className="h-6 w-16" />;
   return (

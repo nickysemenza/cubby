@@ -43,7 +43,7 @@ import {
 type Field = EntityFieldModel["fields"][number];
 
 /** Every field the declared `fields` glance cells name, in order. */
-export function summaryFieldKeys(
+function summaryFieldKeys(
   queryClient: QueryClient,
   entity: GenericDetailEntity,
 ): string[] {
