@@ -1143,6 +1143,22 @@ describe("evidence-facts kernel", () => {
     expect(
       await kernel.needsYou(ctx.db, { additional, limit: 1, offset: 1 }),
     ).toEqual({ count: 2, items: combined.items.slice(1) });
+    expect(
+      await kernel.needsYou(ctx.db, { additional, summary: true }),
+    ).toEqual({
+      count: 2,
+      items: [],
+      groups: expect.arrayContaining([
+        { entity: "vendor", firstGap: "a reviewed identity", count: 1 },
+        { entity: "vendor", firstGap: "Synthetic queue gap", count: 1 },
+      ]),
+    });
+    expect(
+      await kernel.needsYou(ctx.db, {
+        additional,
+        group: { entity: "vendor", firstGap: "Synthetic queue gap" },
+      }),
+    ).toEqual({ count: 1, items: combined.items.slice(1) });
   });
 
   it("coalesces declared Catalog creation across scopes and keeps each record's audit provenance", async () => {

@@ -5,6 +5,11 @@ import { z } from "zod";
 import { passWork, kernelWaitCause } from "./machinery";
 import { kernelGap, kernelStage } from "./stage";
 
+export const needsYouGroup = z.object({
+  entity: z.string(),
+  firstGap: z.string(),
+});
+
 export const needsYouPage = z.object({
   items: z.array(
     z.object({
@@ -17,6 +22,9 @@ export const needsYouPage = z.object({
     }),
   ),
   count: z.number().int().nonnegative(),
+  groups: z
+    .array(needsYouGroup.extend({ count: z.number().int().positive() }))
+    .optional(),
 });
 export type NeedsYouPage = z.infer<typeof needsYouPage>;
 

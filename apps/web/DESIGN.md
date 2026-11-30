@@ -698,13 +698,14 @@ Project attention uses one quiet shared completeness notice in its dashboard, Pr
 Work is a hub; its Overview tab is one flat screen with no stat tiles or intro;
 its behavior is in [web UI contracts](docs/web-ui.md#work-page). The health line is one
 sentence in secondary ink with the automatic-work control beside it. Needs you
-comes first, as ledger lines per gap and record kind that open in place. Stuck
+comes first, as ledger lines with full counts per decision reason and record type.
+Each line opens in place and pages through its own records. Stuck
 work lines are flat with hairlines, one per kind; diagnostics sit in a muted
 panel. Record machinery discloses attempts, next availability, duration, last reconciliation
 and raw errors beside the affected evidence. Queue by kind counts due, running
 and waiting work in a content-sized table with right-aligned tabular figures and
 the oldest waiting date, with a magnitude bar under Waiting; per-item Retry lives under Stuck work. Queue reason lines draw their share of all matching work as a bar under the digest, and a reason's records hide columns that are empty or the same on every loaded row. Needs you's
-paged read has loading, raw error with Retry, and an inline `Nothing needs you.`
+group list and record reads has loading, raw error with Retry, and an inline `Nothing needs you.`
 empty state. Citron is never a warning: the sidebar Work row and collapsed rail
 use a static warning glyph or dot only for stuck or stale work, and healthy work
 shows nothing.
