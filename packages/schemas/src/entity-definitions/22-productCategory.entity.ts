@@ -225,7 +225,7 @@ export const { definition, readSchemas } = defineEntityModel({
     }),
   ],
 
-  names: { singular: "Product Category", plural: "Product Categories" },
+  names: { singular: "Item category", plural: "Item categories" },
   route: {
     basePath: "product-categories",
     listColumns: {

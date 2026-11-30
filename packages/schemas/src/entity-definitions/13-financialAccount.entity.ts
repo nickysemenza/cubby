@@ -350,13 +350,13 @@ export const { definition, readSchemas } = defineEntityModel({
         {
           kind: "fields",
           id: "account-identity",
-          title: "Account identity",
-          fields: ["identity", "network"],
+          title: "Account",
+          fields: ["identity"],
         },
         {
           kind: "chart",
           id: "monthly-spend",
-          title: "Spend over 12 months",
+          title: "Spend, 12 mo",
           viewKey: "expenses",
         },
         {
@@ -1143,9 +1143,6 @@ export const { definition, readSchemas } = defineEntityModel({
     },
   },
   extensions: {
-    relatednessSignals: [
-      { kind: "semantic", label: "Similar meaning", weight: 1, limit: 8 },
-    ],
     ports: {
       reports: {
         module: "~/server/domains/financial-account/repo/report-bindings",

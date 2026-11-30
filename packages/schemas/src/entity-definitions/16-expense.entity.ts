@@ -361,9 +361,9 @@ export const { definition, readSchemas } = defineEntityModel({
       summary: [
         {
           kind: "fields",
-          id: "cost-line",
-          title: "Cost & line",
-          fields: ["cost", "lineKind", "date"],
+          id: "cost",
+          title: "Cost",
+          fields: ["cost"],
         },
         {
           kind: "records",
@@ -392,7 +392,7 @@ export const { definition, readSchemas } = defineEntityModel({
         {
           kind: "report",
           id: "household-attribution",
-          title: "Household attribution",
+          title: "Attribution",
           slot: "expense.attribution-summary",
         },
       ],

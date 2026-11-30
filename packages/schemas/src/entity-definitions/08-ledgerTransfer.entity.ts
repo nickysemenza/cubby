@@ -190,9 +190,15 @@ export const { definition, readSchemas } = defineEntityModel({
       summary: [
         {
           kind: "fields",
-          id: "amount-date",
-          title: "Amount & date",
-          fields: ["amount", "date"],
+          id: "amount",
+          title: "Amount",
+          fields: ["amount"],
+        },
+        {
+          kind: "fields",
+          id: "date",
+          title: "Date",
+          fields: ["date"],
         },
         {
           kind: "records",

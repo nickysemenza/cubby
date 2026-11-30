@@ -482,9 +482,15 @@ export const { definition, readSchemas } = defineEntityModel({
       summary: [
         {
           kind: "fields",
-          id: "observed-amount-date",
-          title: "Observed amount & date",
-          fields: ["amount", "statementDate"],
+          id: "amount",
+          title: "Amount",
+          fields: ["amount"],
+        },
+        {
+          kind: "fields",
+          id: "statement-date",
+          title: "Statement date",
+          fields: ["statementDate"],
         },
         {
           kind: "records",
@@ -494,21 +500,15 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         {
           kind: "fields",
-          id: "match-disposition",
-          title: "Match & disposition",
-          fields: ["matchState", "disposition"],
+          id: "match",
+          title: "Match",
+          fields: ["matchState"],
         },
         {
           kind: "fields",
           id: "canonical-transaction",
           title: "Canonical transaction",
           fields: ["transactionId"],
-        },
-        {
-          kind: "records",
-          id: "revision-successor",
-          title: "Revision successor",
-          viewKey: "relation:supersededByRecord",
         },
         {
           kind: "records",

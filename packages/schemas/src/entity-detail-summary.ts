@@ -31,7 +31,7 @@ const detailSummarySlotSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     ...identity,
     kind: z.literal("fields"),
-    fields: z.array(z.string().min(1)).min(1).max(4),
+    fields: z.array(z.string().min(1)).length(1),
   }),
   z.strictObject({
     ...identity,

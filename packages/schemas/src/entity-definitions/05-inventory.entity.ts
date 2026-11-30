@@ -71,9 +71,9 @@ export const { definition, readSchemas } = defineEntityModel(
         summary: [
           {
             kind: "fields",
-            id: "placement-amount",
-            title: "Placement & amount",
-            fields: ["placement", "amount"],
+            id: "amount",
+            title: "Amount",
+            fields: ["amount"],
           },
           {
             kind: "fields",
@@ -1141,9 +1141,6 @@ export const { definition, readSchemas } = defineEntityModel(
       },
     },
     extensions: {
-      relatednessSignals: [
-        { kind: "semantic", label: "Similar meaning", weight: 1, limit: 8 },
-      ],
       ports: {
         repository: {
           module: "~/server/domains/inventory/repo/repository",

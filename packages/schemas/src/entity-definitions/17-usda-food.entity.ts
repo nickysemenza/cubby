@@ -40,9 +40,9 @@ export const { definition, readSchemas } = defineEntityModel(
         summary: [
           {
             kind: "fields",
-            id: "reference",
-            title: "Reference",
-            fields: ["fdc_id", "foodInfo"],
+            id: "fdc-id",
+            title: "FDC ID",
+            fields: ["fdc_id"],
           },
           {
             kind: "fields",

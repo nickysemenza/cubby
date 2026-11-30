@@ -1770,7 +1770,7 @@ export const { definition, readSchemas } = defineEntityModel({
     }),
   ],
 
-  names: { singular: "Ledger Party", plural: "Ledger Parties" },
+  names: { singular: "Person", plural: "People" },
   route: { basePath: "ledger-parties" },
   table: "LedgerParty",
   identifiers: {

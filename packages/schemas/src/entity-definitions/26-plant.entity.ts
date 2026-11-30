@@ -256,9 +256,9 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         {
           kind: "fields",
-          id: "starting-window",
-          title: "Starting windows",
-          fields: ["guideSowWindow", "guideTransplantWindow"],
+          id: "sow-window",
+          title: "Sow window",
+          fields: ["guideSowWindow"],
         },
         {
           kind: "records",
@@ -713,9 +713,6 @@ export const { definition, readSchemas } = defineEntityModel({
     },
   },
   extensions: {
-    relatednessSignals: [
-      { kind: "semantic", label: "Similar meaning", weight: 1, limit: 8 },
-    ],
     ports: {
       repository: {
         module: "~/server/domains/plant/repo/plant.repository",

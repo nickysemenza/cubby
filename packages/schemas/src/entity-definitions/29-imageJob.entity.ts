@@ -242,9 +242,15 @@ export const { definition, readSchemas } = defineEntityModel({
       summary: [
         {
           kind: "fields",
-          id: "state-reason",
-          title: "State & reason",
-          fields: ["state", "waitingOn", "lastError"],
+          id: "waiting-on",
+          title: "Waiting on",
+          fields: ["waitingOn"],
+        },
+        {
+          kind: "fields",
+          id: "last-error",
+          title: "Last error",
+          fields: ["lastError"],
         },
         {
           kind: "records",
@@ -260,15 +266,15 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         {
           kind: "fields",
-          id: "attempts-duration",
-          title: "Attempts & duration",
-          fields: ["attempts", "durationMs"],
+          id: "attempts",
+          title: "Attempts",
+          fields: ["attempts"],
         },
         {
           kind: "fields",
           id: "latest-executor",
           title: "Latest executor",
-          fields: ["lastExecutor", "completedAt"],
+          fields: ["lastExecutor"],
         },
       ],
 

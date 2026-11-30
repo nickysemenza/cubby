@@ -227,20 +227,15 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         {
           kind: "fields",
-          id: "tracking-references",
-          title: "Tracking references",
-          fields: ["trackingNumber", "extraTrackingNumbers"],
+          id: "tracking",
+          title: "Tracking",
+          fields: ["trackingNumber"],
         },
         {
           kind: "fields",
-          id: "event-summary",
-          title: "Events",
-          fields: [
-            "firstEventDate",
-            "lastEventDate",
-            "eventSpanHours",
-            "eventCount",
-          ],
+          id: "last-event",
+          title: "Last event",
+          fields: ["lastEventDate"],
         },
         {
           kind: "report",

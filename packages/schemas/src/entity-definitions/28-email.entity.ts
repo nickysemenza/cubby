@@ -615,9 +615,15 @@ export const { definition, readSchemas } = defineEntityModel({
       summary: [
         {
           kind: "fields",
-          id: "sender-received",
-          title: "Sender & received",
-          fields: ["sender", "receivedAt"],
+          id: "sender",
+          title: "Sender",
+          fields: ["sender"],
+        },
+        {
+          kind: "fields",
+          id: "received",
+          title: "Received",
+          fields: ["receivedAt"],
         },
         {
           kind: "fields",
@@ -627,9 +633,9 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         {
           kind: "fields",
-          id: "review-import",
-          title: "Review & import",
-          fields: ["status", "importOutcome"],
+          id: "import-outcome",
+          title: "Import outcome",
+          fields: ["importOutcome"],
         },
         {
           kind: "fields",

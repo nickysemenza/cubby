@@ -352,9 +352,9 @@ export const { definition, readSchemas } = defineEntityModel({
       summary: [
         {
           kind: "fields",
-          id: "due-state",
-          title: "Due & state",
-          fields: ["due", "status"],
+          id: "due",
+          title: "Due",
+          fields: ["due"],
         },
         {
           kind: "records",
@@ -2041,9 +2041,6 @@ export const { definition, readSchemas } = defineEntityModel({
     },
   },
   extensions: {
-    relatednessSignals: [
-      { kind: "semantic", label: "Similar meaning", weight: 1, limit: 8 },
-    ],
     ports: {
       reports: {
         module: "~/server/domains/task/repo/report-bindings",

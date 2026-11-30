@@ -547,19 +547,13 @@ export const { definition, readSchemas } = defineEntityModel(
           {
             kind: "records",
             id: "direct-holdings",
-            title: "Direct holdings",
+            title: "Holdings",
             viewKey: "relation:inventory",
-          },
-          {
-            kind: "records",
-            id: "child-locations",
-            title: "Child locations",
-            viewKey: "relation:children",
           },
           {
             kind: "report",
             id: "contents-valuation",
-            title: "Contents valuation",
+            title: "Valuation",
             slot: "location.contents-valuation",
           },
           {
@@ -570,15 +564,15 @@ export const { definition, readSchemas } = defineEntityModel(
           },
           {
             kind: "records",
-            id: "plantings",
-            title: "Plantings",
-            viewKey: "relation:plantings",
+            id: "child-locations",
+            title: "Child locations",
+            viewKey: "relation:children",
           },
           {
             kind: "records",
-            id: "garden-observations",
-            title: "Garden observations",
-            viewKey: "relation:garden-entries",
+            id: "plantings",
+            title: "Plantings",
+            viewKey: "relation:plantings",
           },
         ],
 
@@ -595,6 +589,21 @@ export const { definition, readSchemas } = defineEntityModel(
           breadcrumb: "parentId",
         },
         sections: [
+          {
+            kind: "relation",
+            id: "inventory",
+            title: "Inventory",
+            relation: "inventory",
+            filter: { descriptor: "locationId" },
+            columns: [
+              "amount",
+              "placement",
+              "ownerLedgerPartyId",
+              "valuation",
+              "verifiedAt",
+            ],
+            empty: "Nothing stored here yet.",
+          },
           {
             kind: "relation",
             id: "children",
@@ -1603,16 +1612,6 @@ Rules:
       },
     },
     extensions: {
-      relatednessSignals: [
-        { kind: "semantic", label: "Similar meaning", weight: 1, limit: 8 },
-        {
-          kind: "scalarOverlap",
-          label: "Shared tag",
-          field: "tags",
-          popularityCap: 24,
-          scoring: "displayOnly",
-        },
-      ],
       ports: {
         reports: {
           module: "~/server/domains/location/repo/report-bindings",

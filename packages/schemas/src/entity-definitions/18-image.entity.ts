@@ -798,21 +798,21 @@ export const { definition, readSchemas } = defineEntityModel(
           },
           {
             kind: "fields",
-            id: "file",
+            id: "filename",
             title: "File",
-            fields: ["filename", "contentType", "size"],
+            fields: ["filename"],
           },
           {
             kind: "fields",
-            id: "dimensions",
-            title: "Dimensions",
-            fields: ["width", "height"],
+            id: "size",
+            title: "Size",
+            fields: ["size"],
           },
           {
             kind: "fields",
             id: "processing",
             title: "Processing",
-            fields: ["status", "renderStatus", "storageStatus"],
+            fields: ["status"],
           },
         ],
 
@@ -1845,9 +1845,6 @@ export const { definition, readSchemas } = defineEntityModel(
       },
     },
     extensions: {
-      relatednessSignals: [
-        { kind: "semantic", label: "Similar meaning", weight: 1, limit: 8 },
-      ],
       ports: {
         reports: {
           module: "~/server/domains/image/repo/report-bindings",
