@@ -455,30 +455,28 @@ describe("financial repositories — critical invariants", () => {
       [...(possibleExisting.rows[0]?.existingTransactionIds ?? [])].sort(),
     ).toEqual([manualEvidence.id, createdEvidence.output.id].sort());
 
-    const identityAccount = (
-      await createRepoEntity(ctx, "financialAccount", {
-        name: "Identity-only Visa",
-        identity: { kind: "credit_card", network: "visa" },
-        // A reissued card: the provider may still label the account with
-        // the retired digits, so both must resolve here.
-        cardNumbers: [
-          {
-            last4: "9999",
-            kind: "primary",
-            validFrom: null,
-            validTo: "2024-06-30",
-            note: null,
-          },
-          {
-            last4: "9997",
-            kind: "primary",
-            validFrom: "2024-07-01",
-            validTo: null,
-            note: null,
-          },
-        ],
-      })
-    ).output;
+    await createRepoEntity(ctx, "financialAccount", {
+      name: "Identity-only Visa",
+      identity: { kind: "credit_card", network: "visa" },
+      // A reissued card. Last four digits alone, without the issuer named
+      // and the card in force on the row's date, never pick the account.
+      cardNumbers: [
+        {
+          last4: "9999",
+          kind: "primary",
+          validFrom: null,
+          validTo: "2024-06-30",
+          note: null,
+        },
+        {
+          last4: "9997",
+          kind: "primary",
+          validFrom: "2024-07-01",
+          validTo: null,
+          note: null,
+        },
+      ],
+    });
     for (const digits of ["9999", "9997"]) {
       const identityResolved = await previewFinancialTransactionImport(ctx.db, {
         rows: [
@@ -493,8 +491,8 @@ describe("financial repositories — critical invariants", () => {
         ],
       });
       expect(identityResolved.rows[0]).toMatchObject({
-        status: "ready_to_create",
-        accountId: identityAccount.id,
+        status: "unresolved_account",
+        accountId: null,
       });
     }
 

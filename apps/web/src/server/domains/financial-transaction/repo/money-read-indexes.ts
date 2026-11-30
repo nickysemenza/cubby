@@ -88,16 +88,20 @@ const acceptedBy = (id: SQL) => sql`
 
 /**
  * One accepted transaction per account among the live occurrences headed by
- * an observation of this exact source and descriptor; at most one row per
- * account, so a long-lived descriptor reads only its distinct accounts.
+ * an observation of this exact source, descriptor and provider account id;
+ * at most one row per account, so a long-lived descriptor reads only its
+ * distinct accounts.
  */
 export const descriptorAcceptedTransactions = (
   source: string,
   descriptor: string,
+  /** Observations under the same provider account identity, or none. */
+  providerAccountId: string | null,
 ) => sql`${financialTransaction.id} IN (
   SELECT DISTINCT ON (accepted."accountId") accepted.id
   FROM "SourceTransactionRecord" r CROSS JOIN LATERAL (${acceptedBy(sql`r.id`)}) accepted
-  WHERE r.source = ${source} AND r."accountDescriptor" = ${descriptor} AND ${notDeleted("r")})`;
+  WHERE r.source = ${source} AND r."accountDescriptor" = ${descriptor} AND ${notDeleted("r")}
+    AND r."providerAccountId" IS NOT DISTINCT FROM ${providerAccountId})`;
 
 const changed = (change: IndexChange, columns: readonly string[]) =>
   !change.before ||

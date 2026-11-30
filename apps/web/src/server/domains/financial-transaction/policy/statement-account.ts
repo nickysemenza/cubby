@@ -32,7 +32,15 @@ export type StatementAccountCandidate = {
   identity: FinancialAccountIdentity;
   cardNumbers: readonly FinancialAccountCardNumber[];
   sourceAliases: readonly FinancialAccountSourceAlias[];
+  /** The issuing institution's names (its provider Vendor and aliases). */
+  institutions?: readonly string[];
 };
+
+/** A card number in force on `date`; an unknown date proves no window. */
+const cardInForce = (card: FinancialAccountCardNumber, date: string | null) =>
+  date !== null &&
+  (card.validFrom === null || card.validFrom <= date) &&
+  (card.validTo === null || date <= card.validTo);
 
 export type StatementAccountMatch<A> =
   | { kind: "matched"; account: A }
@@ -48,12 +56,22 @@ export type StatementAccountMatch<A> =
  * 2. A source alias equal to the canonical descriptor. A provider account id
  *    no alias carries falls back here, unless an alias with another provider
  *    id claims that descriptor: then it names a different account.
- * 3. The descriptor's last four on any card the account has carried, or ending
- *    any of its aliases, excluding cards of another named network.
- * 4. `learned`: the accounts of the descriptor's accepted transactions.
+ * 3. The descriptor's last four on a card the account carried on the row's
+ *    date, excluding cards of another named network. It decides only with
+ *    account-type and institution evidence too: a credit card of the
+ *    network the descriptor names, from an institution the descriptor
+ *    names. Otherwise its holders are candidates a member chooses among.
+ * 4. \`learned\`: the accounts of the descriptor's accepted transactions under
+ *    the row's provider account identity.
  */
 export function matchStatementAccount<A extends StatementAccountCandidate>(
-  row: { source: string; descriptor: string; providerAccountId: string | null },
+  row: {
+    source: string;
+    descriptor: string;
+    providerAccountId: string | null;
+    /** The row's statement date: a card number counts only while in force. */
+    date: string | null;
+  },
   accounts: readonly A[],
   learned: readonly string[] = [],
 ): StatementAccountMatch<A> {
@@ -105,23 +123,31 @@ export function matchStatementAccount<A extends StatementAccountCandidate>(
   const last4 = descriptorLast4(row.descriptor);
   const network = networkFromDescriptor(row.descriptor);
   const holders = last4
-    ? decide(
-        accounts.filter(
-          (account) =>
-            (account.cardNumbers.some((card) => card.last4 === last4) ||
-              account.sourceAliases.some(
-                (alias) => descriptorLast4(alias.alias) === last4,
-              )) &&
-            !(
-              network &&
-              account.identity.kind === "credit_card" &&
-              account.identity.network &&
-              account.identity.network !== network
-            ),
-        ),
+    ? accounts.filter(
+        (account) =>
+          account.cardNumbers.some(
+            (card) => card.last4 === last4 && cardInForce(card, row.date),
+          ) &&
+          !(
+            network &&
+            account.identity.kind === "credit_card" &&
+            account.identity.network &&
+            account.identity.network !== network
+          ),
       )
-    : null;
-  if (holders) return holders;
+    : [];
+  const evidenced = (account: A) =>
+    account.identity.kind === "credit_card" &&
+    network !== null &&
+    account.identity.network === network &&
+    (account.institutions ?? []).some((name) => {
+      const institution = canonicalDescriptor(name);
+      return institution.length > 0 && descriptor.includes(institution);
+    });
+  const [holder] = holders;
+  if (holder && holders.length === 1 && evidenced(holder))
+    return { kind: "matched", account: holder };
+  if (holders.length) return { kind: "ambiguous", candidates: holders };
   const taught = [...new Set(learned)];
   const live = accounts.filter((account) => taught.includes(account.id));
   if (taught.length === 1 && live.length === 1)

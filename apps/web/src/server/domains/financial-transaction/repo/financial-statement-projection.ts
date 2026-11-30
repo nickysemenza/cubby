@@ -170,6 +170,7 @@ export function financialRowAccounts(
         source: row.source,
         descriptor: row.account,
         providerAccountId: row.providerAccountId ?? null,
+        date: row.date,
       },
       parsedAccounts,
     );

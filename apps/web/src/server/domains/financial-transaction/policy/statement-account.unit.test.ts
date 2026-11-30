@@ -40,6 +40,7 @@ const row = (descriptor: string, providerAccountId: string | null = null) => ({
   source: "monarch",
   descriptor,
   providerAccountId,
+  date: "2026-09-01",
 });
 const outcome = (match: ReturnType<typeof matchStatementAccount>) =>
   match.kind === "matched"
@@ -59,9 +60,11 @@ describe("matchStatementAccount", () => {
         ),
       ),
     ).toBe("alex-card");
+    // A unique last four without institution and card-type evidence is only
+    // a candidate.
     expect(
       outcome(matchStatementAccount(row("Travel Card ...8002"), accounts)),
-    ).toBe("travel-card");
+    ).toEqual(["travel-card"]);
     expect(
       outcome(matchStatementAccount(row("Other Card ...7001"), accounts)),
     ).toEqual(["alex-card", "sam-card"]);
@@ -78,5 +81,39 @@ describe("matchStatementAccount", () => {
         ]),
       ),
     ).toEqual(["alex-card", "sam-card"]);
+  });
+
+  // A new unregistered card ending 4321 must not land on the only stored
+  // account whose old card ended 4321.
+  it("decides a last four only from a card in force with institution and card-type evidence", () => {
+    const issued = {
+      id: "old-card",
+      identity: { kind: "credit_card" as const, network: "visa" as const },
+      cardNumbers: [
+        {
+          ...card("4321"),
+          kind: "physical_card" as const,
+          validTo: "2025-12-31",
+        },
+      ],
+      sourceAliases: [],
+      institutions: ["Sample Bank"],
+    };
+    expect(
+      outcome(matchStatementAccount(row("Sample Bank Visa ...4321"), [issued])),
+    ).toBeNull();
+    const current = {
+      ...issued,
+      id: "current-card",
+      cardNumbers: [card("4321")],
+    };
+    expect(
+      outcome(
+        matchStatementAccount(row("Sample Bank Visa ...4321"), [current]),
+      ),
+    ).toBe("current-card");
+    expect(
+      outcome(matchStatementAccount(row("Other Visa ...4321"), [current])),
+    ).toEqual(["current-card"]);
   });
 });

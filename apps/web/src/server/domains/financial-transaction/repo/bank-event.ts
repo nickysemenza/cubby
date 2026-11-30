@@ -124,6 +124,7 @@ type Account = typeof financialAccount.$inferSelect & {
   ledgerParty: typeof ledgerParty.$inferSelect | null;
   vendorName: string | null;
   vendorAliases: string[] | null;
+  institutions: string[];
 };
 type BankInput = {
   key: string;
@@ -477,19 +478,25 @@ export function createBankEvent({
       const providers = await reads.rows(
         vendor,
         accountRows.flatMap((account) =>
-          account.identity.kind === "loan" && account.providerVendorId
-            ? [account.providerVendorId]
-            : [],
+          account.providerVendorId ? [account.providerVendorId] : [],
         ),
       );
-      const accounts = accountRows.map((account): Account => ({
-        ...account,
-        ledgerParty:
-          parties.find((party) => party.id === account.ledgerPartyId) ?? null,
-        vendorName: providers.get(account.providerVendorId ?? "")?.name ?? null,
-        vendorAliases:
-          providers.get(account.providerVendorId ?? "")?.aliases ?? null,
-      }));
+      const accounts = accountRows.map((account): Account => {
+        const provider = providers.get(account.providerVendorId ?? "");
+        return {
+          ...account,
+          ledgerParty:
+            parties.find((party) => party.id === account.ledgerPartyId) ?? null,
+          vendorName:
+            account.identity.kind === "loan" ? (provider?.name ?? null) : null,
+          vendorAliases:
+            account.identity.kind === "loan"
+              ? (provider?.aliases ?? null)
+              : null,
+          // The issuer a last-four match must see named in the descriptor.
+          institutions: provider ? [provider.name, ...provider.aliases] : [],
+        };
+      });
       const loaded = await Promise.all(
         keys.map(async (key) => {
           const scoped = reads.for(key);
@@ -586,6 +593,7 @@ export function createBankEvent({
                   source: current.source,
                   descriptor: current.accountDescriptor,
                   providerAccountId: current.providerAccountId,
+                  date: current.statementDate,
                 },
                 accounts,
               );
@@ -628,19 +636,37 @@ export function createBankEvent({
               ? {
                   source: current.source,
                   descriptor: current.accountDescriptor,
+                  providerAccountId: current.providerAccountId,
                 }
               : null,
           ] as const;
         }),
       );
       // One read per descriptor, recorded only for the scopes that learn from it.
+      // Learning stays within one provider account identity: another
+      // member's account under the same descriptor teaches nothing.
+      const learnerKey = (learn: {
+        source: string;
+        descriptor: string;
+        providerAccountId: string | null;
+      }) =>
+        JSON.stringify([
+          learn.source,
+          learn.descriptor,
+          learn.providerAccountId,
+        ]);
       const learners = new Map<
         string,
-        { source: string; descriptor: string; keys: string[] }
+        {
+          source: string;
+          descriptor: string;
+          providerAccountId: string | null;
+          keys: string[];
+        }
       >();
       for (const [key, , learn] of loaded) {
         if (!learn) continue;
-        const value = descriptorValue(learn.source, learn.descriptor);
+        const value = learnerKey(learn);
         const group = learners.get(value) ?? { ...learn, keys: [] };
         group.keys.push(key);
         learners.set(value, group);
@@ -652,8 +678,17 @@ export function createBankEvent({
               .for(group.keys)
               .select(
                 financialTransaction,
-                [indexKey(acceptedDescriptorObservations.name, value)],
-                descriptorAcceptedTransactions(group.source, group.descriptor),
+                [
+                  indexKey(
+                    acceptedDescriptorObservations.name,
+                    descriptorValue(group.source, group.descriptor),
+                  ),
+                ],
+                descriptorAcceptedTransactions(
+                  group.source,
+                  group.descriptor,
+                  group.providerAccountId,
+                ),
               );
             return [
               value,
@@ -667,10 +702,7 @@ export function createBankEvent({
           key,
           {
             ...input,
-            learned: learn
-              ? (learned.get(descriptorValue(learn.source, learn.descriptor)) ??
-                [])
-              : [],
+            learned: learn ? (learned.get(learnerKey(learn)) ?? []) : [],
           },
         ]),
       );
@@ -799,6 +831,7 @@ export function createBankEvent({
                 source: observation.source,
                 descriptor: observation.accountDescriptor,
                 providerAccountId: observation.providerAccountId,
+                date: observation.statementDate,
               },
               input.accounts,
               input.learned,
