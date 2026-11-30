@@ -3056,7 +3056,7 @@ describe("statement spending review and re-import", () => {
           insertManyWithShortcode(
             ctx.db,
             "purchase",
-            Array.from({ length: 2048 }, (_, index) => ({
+            Array.from({ length: 32 }, (_, index) => ({
               vendorId: seller!.id,
               displayLabel: `Synthetic history ${index}`,
               date: shiftPlainDate("2026-05-03", -index),

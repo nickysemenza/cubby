@@ -31,11 +31,18 @@ import {
   getDb,
   withTransaction,
 } from "~/server/db/helpers/core";
-import { decision } from "~/server/db/kernel-schema";
+import {
+  decision,
+  drift,
+  evidenceBinding,
+  recordKey,
+} from "~/server/db/kernel-schema";
 import {
   sourceOccurrence,
   financialAccount,
   financialTransaction,
+  expense,
+  purchase,
   sourceObservationAnnotation,
   sourceTransactionRecord,
   transactionImportRecord,
@@ -1749,6 +1756,23 @@ describe("statement row ledger", () => {
     });
     const [legacyOwner] = await getDb(ctx.db).select().from(sourceOccurrence);
     if (!legacyOwner) throw new Error("Synthetic legacy owner missing");
+    const acceptedMoney = await getDb(ctx.db)
+      .select()
+      .from(financialTransaction);
+    const acceptedPurchases = await getDb(ctx.db).select().from(purchase);
+    const acceptedExpenses = await getDb(ctx.db).select().from(expense);
+    const [baseline] = await getDb(ctx.db)
+      .insert(evidenceBinding)
+      .values({
+        factKind: "manualEntry",
+        factId: crypto.randomUUID(),
+        basis: "baseline",
+        eventKey: `baseline:empty:bankEvent:${legacyOwner.id}`,
+        scopeKind: "bankEvent",
+        scopeKey: legacyOwner.id,
+      })
+      .returning();
+    if (!baseline) throw new Error("Synthetic accepted baseline missing");
     await updateThroughKernel(
       ctx.db,
       ctx.actor,
@@ -1768,6 +1792,33 @@ describe("statement row ledger", () => {
           judgment: { disposition: "open" },
         },
       },
+    );
+    expect(
+      await getDb(ctx.db)
+        .select()
+        .from(recordKey)
+        .where(eq(recordKey.scopeKey, legacyOwner.id)),
+    ).toMatchObject([{ entityId: money.entityId, minted: false }]);
+    expect(
+      await getDb(ctx.db)
+        .select()
+        .from(drift)
+        .where(eq(drift.scopeKey, legacyOwner.id)),
+    ).toEqual([]);
+    expect(
+      await getDb(ctx.db)
+        .select()
+        .from(evidenceBinding)
+        .where(eq(evidenceBinding.factId, baseline.factId)),
+    ).toEqual([baseline]);
+    expect(await getDb(ctx.db).select().from(financialTransaction)).toEqual(
+      acceptedMoney,
+    );
+    expect(await getDb(ctx.db).select().from(purchase)).toEqual(
+      acceptedPurchases,
+    );
+    expect(await getDb(ctx.db).select().from(expense)).toEqual(
+      acceptedExpenses,
     );
     await recordSourceTransactionRecords(ctx.db, legacyInput, ctx.actor);
     await reconcileNow(ctx.db, [{ kind: "bankEvent", key: legacyOwner.id }]);

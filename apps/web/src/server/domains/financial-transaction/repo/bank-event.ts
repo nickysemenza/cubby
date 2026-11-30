@@ -567,7 +567,7 @@ export function createBankEvent({
   const bankEvent = defineReconciler<BankInput>({
     scope: "bankEvent",
     lane: "money",
-    version: 9,
+    version: 10,
     reads: [
       source.evidence(occurrenceEvidence),
       source.evidence(statementEvidence),
@@ -783,7 +783,7 @@ export function createBankEvent({
           const own = owned.find((row) => row.scopeKey === key)?.entityId;
           const acceptedId = occurrence?.acceptedTransactionId;
           const acceptedTransaction =
-            acceptedId && own === acceptedId
+            acceptedId && (!own || own === acceptedId)
               ? ((await scoped.rows(financialTransaction, [acceptedId])).get(
                   acceptedId,
                 ) ?? null)
@@ -1119,29 +1119,6 @@ export function createBankEvent({
         );
         return retained(c);
       }
-      if (owner?.acceptedTransactionId && !existing) {
-        const accepted = c.reference(
-          "financialTransaction",
-          owner.acceptedTransactionId,
-        );
-        if (!accepted) {
-          c.gap.decision(
-            "the accepted transaction identity cannot be resolved; retain the stored acceptance",
-          );
-          return retained(c);
-        }
-        c.attach(bankTransactionWrites, `accepted:${accepted}`, accepted);
-        c.emit({ kind: "purchaseEvent", key: accepted });
-        return c.done();
-      }
-      if (naturalKey.startsWith("accepted:")) {
-        if (existing) c.emit({ kind: "purchaseEvent", key: existing });
-        return retained(c);
-      }
-      const manual =
-        input.manual && !input.occurrence
-          ? financialTransactionCreateInput.parse(input.manual.payload)
-          : null;
       const assigned = (field: string) => {
         const decisions = [
           record,
@@ -1158,6 +1135,63 @@ export function createBankEvent({
           )[0] ?? null
         );
       };
+      if (owner?.acceptedTransactionId && !existing) {
+        const accepted = c.reference(
+          "financialTransaction",
+          owner.acceptedTransactionId,
+        );
+        if (!accepted) {
+          c.gap.decision(
+            "the accepted transaction identity cannot be resolved; retain the stored acceptance",
+          );
+          return retained(c);
+        }
+        const reviewed = c.decision(
+          "assignment",
+          subject,
+          "transactionAttachment",
+        );
+        const choice = reviewed?.value;
+        const target = input.accepted;
+        const accountAssignment = assigned("accountId");
+        const reviewedAccount = accountAssignment
+          ? accountAssignment.kind === "set" &&
+            typeof accountAssignment.value === "string"
+            ? c.reference("financialAccount", accountAssignment.value)
+            : null
+          : owner.accountId;
+        const authority =
+          reviewed?.kind === "set" &&
+          choice &&
+          typeof choice === "object" &&
+          !Array.isArray(choice) &&
+          observation &&
+          choice.observationId === observation.id &&
+          choice.transactionId === accepted &&
+          target?.id === accepted &&
+          !target.deletedAt &&
+          target.status !== "void" &&
+          target.accountId === reviewedAccount &&
+          target.amount === observation.amount
+            ? reviewed.id
+            : undefined;
+        c.attach(
+          bankTransactionWrites,
+          `accepted:${accepted}`,
+          accepted,
+          authority ? { decision: authority } : undefined,
+        );
+        c.emit({ kind: "purchaseEvent", key: accepted });
+        return c.done();
+      }
+      if (naturalKey.startsWith("accepted:")) {
+        if (existing) c.emit({ kind: "purchaseEvent", key: existing });
+        return retained(c);
+      }
+      const manual =
+        input.manual && !input.occurrence
+          ? financialTransactionCreateInput.parse(input.manual.payload)
+          : null;
       const accountDecision = assigned("accountId");
       if (accountDecision?.kind === "none") {
         c.gap.decision("the financial account");

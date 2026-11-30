@@ -231,6 +231,16 @@ export async function decideStatement(
           ),
         );
       if (!existing) {
+        await decide(tx, actor, [
+          {
+            channel: "assignment",
+            kind: "set",
+            subject,
+            field: "transactionAttachment",
+            value: { observationId: observation.id, transactionId: target.id },
+            scopes: [scope],
+          },
+        ]);
         await q
           .update(sourceOccurrence)
           .set({
