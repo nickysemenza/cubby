@@ -246,13 +246,20 @@ export async function findSourceTransactionRecordDrift(
   ];
   if (input.source)
     conditions.push(eq(sourceTransactionRecord.source, input.source));
+  if (input.importFingerprint)
+    conditions.push(observedInImport(input.importFingerprint));
+  // The date range selects a pair by its pending row; its posted twin may land
+  // just past the range.
+  const pairWhere = and(...conditions)!;
   if (input.dateFrom)
     conditions.push(gte(sourceTransactionRecord.statementDate, input.dateFrom));
   if (input.dateTo)
     conditions.push(lte(sourceTransactionRecord.statementDate, input.dateTo));
-  if (input.importFingerprint)
-    conditions.push(observedInImport(input.importFingerprint));
   const where = and(...conditions)!;
+  const pendingInRange = and(
+    input.dateFrom ? sql`a."statementDate" >= ${input.dateFrom}` : undefined,
+    input.dateTo ? sql`a."statementDate" <= ${input.dateTo}` : undefined,
+  );
   // Exclude shared membership by default; this is not proof of historical identity.
   const unsharedPair = sql`NOT EXISTS (
     SELECT 1 FROM ${transactionImportRecord} left_member
@@ -309,8 +316,8 @@ export async function findSourceTransactionRecordDrift(
       sql`
     WITH eligible AS (
       SELECT id, source, "chargeKey", "accountDescriptor", "statementDate", "providerAmount",
-             "providerStatus", lower(coalesce(merchant, "rawDescription")) AS "merchantKey", "createdAt"
-      FROM ${sourceObservationFrom} WHERE ${where}
+             "providerStatus", lower(coalesce(nullif(btrim(merchant), ''), "rawDescription")) AS "merchantKey", "createdAt"
+      FROM ${sourceObservationFrom} WHERE ${pairWhere}
     ), paired AS (
       SELECT a.id AS "pendingId", b.id AS "postedId",
              least(a."createdAt", b."createdAt") AS "firstSeen",
@@ -326,7 +333,7 @@ export async function findSourceTransactionRecordDrift(
         AND abs(b."providerAmount" - a."providerAmount")
           <= greatest(abs(a."providerAmount") * ${PENDING_POSTED_RATIO}::numeric, ${PENDING_POSTED_DOLLARS}::numeric)
         AND NOT (a."statementDate" = b."statementDate" AND a."providerAmount" = b."providerAmount")
-      WHERE TRUE ${samePairGate}
+      WHERE TRUE ${samePairGate} ${pendingInRange ? sql`AND ${pendingInRange}` : sql``}
     ), groups AS (
       SELECT "pendingId", min("firstSeen") AS "firstSeen", bool_or("crossBatch") AS "crossBatch"
       FROM paired GROUP BY "pendingId"
