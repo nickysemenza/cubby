@@ -266,7 +266,8 @@ export async function readBackgroundWork(
           WHEN p.name='fields.reconcile' THEN 'Field refresh'
           WHEN p.name=${CLASSIFY_HISTORY} THEN 'Classify accepted bank history'
           ELSE replace(replace(p.name, '.', ' '), '_', ' ') END,
-        ${passFreeAt(sql`p`)}, p."claimDeadline", p."claimToken", p."waitCause", p.attempts,
+        ${passFreeAt(sql`p`)}, p."claimDeadline", p."claimToken", CASE WHEN p.name=${CLASSIFY_HISTORY}
+          AND p.cursor->>'evidenceWait'='true' THEN 'statement_evidence' ELSE p."waitCause" END, p.attempts,
         p."maxAttempts", false, p."runId",
         target."scopeKind", target."scopeKey",
         p."createdAt", ${passRoutine}, true, false, p."lastError" IS NOT NULL,
@@ -304,6 +305,7 @@ export async function readBackgroundWork(
           WHEN attempts>=maximum THEN 'Attempt limit reached'
           WHEN "waitCause" IS NOT NULL AND ("availableAt" IS NULL OR "availableAt">${observed}) THEN
             CASE "waitCause" WHEN 'fresh_acceptance' THEN 'Waiting for fresh acceptance of the current observation'
+              WHEN 'statement_evidence' THEN 'Waiting for statement evidence or a duplicate decision'
               WHEN ${"in_flight"}::text THEN 'Waiting for its answers'
               ELSE 'Waiting for ' || replace("waitCause", '_', ' ') END
           WHEN NOT runnable THEN 'Waiting for its producer'

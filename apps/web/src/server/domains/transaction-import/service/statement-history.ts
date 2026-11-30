@@ -11,6 +11,7 @@ import {
   nextHistoryOccurrence,
   historyTransaction,
   historyWindowUsage,
+  remainingHistoryWork,
 } from "~/server/domains/transaction-import/repo/statement-history";
 import {
   definePass,
@@ -83,8 +84,6 @@ export const historyPasses = [
             return { done: !after && !accepted, cursor: next };
           });
         }
-        const id = cursor.active ?? (await nextHistoryOccurrence(db, cursor));
-        if (!id) return { done: true, cursor };
         const window = await admittingWorkWindow();
         if (!window)
           return {
@@ -92,6 +91,19 @@ export const historyPasses = [
             cursor,
             availableAt: new Date(Date.now() + 1000),
           };
+        let id = cursor.active ?? (await nextHistoryOccurrence(db, cursor));
+        if (!id) {
+          const remaining = await remainingHistoryWork(db, cursor.selection);
+          if (!remaining) return { done: true, cursor };
+          if (!remaining.booked)
+            return {
+              done: false,
+              cursor: { ...cursor, evidenceWait: true },
+              availableAt: window.end,
+            };
+          id = remaining.id;
+        }
+        cursor.evidenceWait = false;
         if (!cursor.active || cursor.window !== window.occurrence) {
           const pace =
             (await readWorkSchedule()).historyRowsPerWindow ??
@@ -132,7 +144,11 @@ export const historyPasses = [
             cursor,
             availableAt: new Date(Date.now() + 1000),
           };
-        const next = { ...cursor, drained: id, active: null };
+        const next = {
+          ...cursor,
+          drained: cursor.drained && cursor.drained > id ? cursor.drained : id,
+          active: null,
+        };
         // Answer settlement wakes its host. Preserve progress even when that wake
         // races this Pass's settlement and increments its wake version.
         await claim.fenced((tx) => claim.checkpoint!(tx, next));

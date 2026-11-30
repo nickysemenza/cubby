@@ -635,20 +635,20 @@ describe("statement spending review and re-import", () => {
     }
   });
   it("drains one selection across windows at the household row pace", async () => {
-    const history = await retainedHistory("selection", 2);
+    const history = await retainedHistory("selection", 33);
     const call = answerHistory();
     try {
       await withWorkScheduleReader(
         async () => ({
           version: 1,
           windows: WORK_WINDOW_SCHEDULE,
-          historyRowsPerWindow: 1,
+          historyRowsPerWindow: 32,
         }),
         async () => {
           await decide(
             ctx.db,
             ctx.actor,
-            history.rows.slice(0, 1).map((row) => ({
+            history.rows.slice(0, -1).map((row) => ({
               channel: "assignment",
               kind: "set",
               subject: `bank:${row.id}`,
@@ -660,7 +660,7 @@ describe("statement spending review and re-import", () => {
             .select()
             .from(sourceTransactionRecord)
             .where(
-              eq(sourceTransactionRecord.occurrenceId, history.rows[1]!.id),
+              eq(sourceTransactionRecord.occurrenceId, history.rows.at(-1)!.id),
             );
           const question = JSON.stringify({
             descriptor: prior!.rawDescription,
@@ -707,23 +707,40 @@ describe("statement spending review and re-import", () => {
           });
           expect(
             preview.preview?.accounts[history.setup.account.output.id],
-          ).toMatchObject({ wouldAccept: 2, newBookings: 2 });
+          ).toMatchObject({ wouldAccept: 32, newBookings: 32 });
           expect(
             await getDb(ctx.db)
               .select()
               .from(kernelPass)
               .where(eq(kernelPass.name, CLASSIFY_HISTORY)),
           ).toHaveLength(0);
-          await history.accept();
+          const lastPreview = await acceptStatementHistory(ctx.db, ctx.actor, {
+            accounts: "all",
+            preview: true,
+            previewAfter: preview.preview!.nextAfter!,
+          });
+          expect(
+            lastPreview.preview?.accounts[history.setup.account.output.id],
+          ).toMatchObject({ wouldAccept: 1, newBookings: 1 });
+          expect(lastPreview.preview?.nextAfter).toBeNull();
+          const first = await history.accept();
+          expect(first.accepted).toBe(32);
           await reconcileNow(
             ctx.db,
-            history.rows.map((row) => ({ kind: "bankEvent", key: row.id })),
+            history.rows
+              .filter((row) => row.shortcode <= preview.preview!.nextAfter!)
+              .map((row) => ({ kind: "bankEvent", key: row.id })),
           );
           expect((await ledgerRows()).transactions).toHaveLength(0);
           while (await history.page()) {
             /* Run until the pace parks the selection. */
           }
-          expect((await ledgerRows()).transactions).toHaveLength(1);
+          expect((await ledgerRows()).transactions).toHaveLength(32);
+          expect(
+            await acceptStatementHistory(ctx.db, ctx.actor, {
+              continuation: first.continuation!,
+            }),
+          ).toMatchObject({ accepted: 33, continuation: null });
           const [pass] = await getDb(ctx.db)
             .select()
             .from(kernelPass)
@@ -742,7 +759,7 @@ describe("statement spending review and re-import", () => {
           while (await history.page()) {
             /* Resume the same cursor. */
           }
-          expect((await ledgerRows()).transactions).toHaveLength(2);
+          expect((await ledgerRows()).transactions).toHaveLength(33);
           expect(call).not.toHaveBeenCalled();
           expect(
             await getDb(ctx.db)
@@ -764,6 +781,15 @@ describe("statement spending review and re-import", () => {
   });
   it("admits merchant identity and support only with funding and an open window after history booking", async () => {
     const history = await retainedHistory("follow-on");
+    const twin = await createRepoIdentity(ctx, "financialTransaction", {
+      accountId: history.setup.account.output.id,
+      amount: 42.5,
+      kind: "purchase",
+      status: "posted",
+      postedDate: "2026-05-04",
+      transactionDate: "2026-05-04",
+      merchant: "Synthetic other store",
+    });
     await setAiBudget(ctx.db, { planLimitUsd: 0, paidLimitUsd: 0.1 });
     const call = answerHistory();
     const merchant = vi
@@ -804,8 +830,31 @@ describe("statement spending review and re-import", () => {
     try {
       await history.accept();
       await history.page();
-      const [charge] = (await ledgerRows()).transactions;
+      const scope = { kind: "bankEvent", key: history.rows[0]!.id };
+      const [held] = await reconcileNow(ctx.db, [scope]);
+      const distinct = held!.gaps
+        .flatMap((g) => g.actions)
+        .find((a) => a.kind === "distinct")!;
+      expect(merchant).not.toHaveBeenCalled();
+      await decide(ctx.db, ctx.actor, [
+        {
+          channel: "identity",
+          kind: "distinct",
+          subject: distinct.subject,
+          field: distinct.field,
+          scopes: [scope],
+        },
+      ]);
+      await reconcileNow(ctx.db, [scope]);
+      const charge = (await ledgerRows()).transactions.find(
+        (t) => t.shortcode !== twin.output.id,
+      );
       expect(charge).toBeDefined();
+      await reconcileNow(ctx.db, [{ kind: "purchaseEvent", key: charge!.id }]);
+      await getDb(ctx.db).execute(
+        sql`UPDATE "Pass" SET "availableAt"=now() WHERE name=${CLASSIFY_HISTORY}`,
+      );
+      await history.page();
       vi.stubGlobal(Symbol.for("cubby.kernel.work-window"), () => null);
       await reconcileNow(ctx.db, [{ kind: "purchaseEvent", key: charge!.id }]);
       expect(merchant).toHaveBeenCalledOnce();
@@ -885,7 +934,11 @@ describe("statement spending review and re-import", () => {
         rows: setup.input.rows.map((row) => ({
           ...row,
           statementDate:
-            scenario === "same date" ? row.statementDate : "2026-05-06",
+            scenario === "same date"
+              ? row.statementDate
+              : scenario === "different descriptors"
+                ? "2026-05-02"
+                : "2026-05-06",
           ...(scenario === "different descriptors"
             ? {
                 rawDescription: "Synthetic Ferry Ticket",

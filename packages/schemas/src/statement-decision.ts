@@ -36,8 +36,8 @@ export const STATEMENT_HISTORY_PASS = "statement.classify-history";
 const historyDates = {
   from: z.iso.date().optional(),
   to: z.iso.date().optional(),
-  preview: z.literal(true).optional(),
-  previewAfter: z.uuid().optional(),
+  preview: z.boolean().optional(),
+  previewAfter: shortcodeSchema("sourceOccurrence").optional(),
 };
 export const statementHistorySelector = z
   .union([
@@ -75,7 +75,7 @@ export const statementHistoryOut = z.object({
           waitingForEvidence: z.int(),
         }),
       ),
-      nextAfter: z.uuid().nullable(),
+      nextAfter: shortcodeSchema("sourceOccurrence").nullable(),
     })
     .optional(),
 });

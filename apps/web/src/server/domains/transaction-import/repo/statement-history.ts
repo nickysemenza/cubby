@@ -5,6 +5,7 @@ import {
   statementHistorySelector,
   statementHistoryOut,
 } from "@cubby/schemas/statement-decision";
+import { shortcodeSchema, parseShortcodeFor } from "@cubby/shared";
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -43,7 +44,8 @@ export const historyCursor = z.object({
   active: z.uuid().nullable(),
   window: z.string().nullable(),
   used: z.int(),
-  after: z.uuid().nullable(),
+  evidenceWait: z.boolean().optional(),
+  after: shortcodeSchema("sourceOccurrence").nullable(),
   totals: statementHistoryOut.omit({ continuation: true, preview: true }),
   through: z.string(),
   member: userId,
@@ -62,6 +64,7 @@ export async function acceptPage(
   const { history, after, through } = request;
   const rows = await q.execute<{
     id: string;
+    shortcode: string;
     head: string | null;
     source: string;
     descriptor: string;
@@ -73,7 +76,7 @@ export async function acceptPage(
     acceptedAccount: string | null;
     reason: string | null;
   }>(sql`
-    SELECT o.id, r.id AS head, r.source, r."accountDescriptor" AS descriptor,r."providerAccountId" AS provider,r."statementDate" AS date,
+    SELECT o.id, o.shortcode, r.id AS head, r.source, r."accountDescriptor" AS descriptor,r."providerAccountId" AS provider,r."statementDate" AS date,
       CASE WHEN account.id IS NULL THEN o."accountId"::text ELSE account.value #>> '{}' END AS account,
       account.id IS NOT NULL AS assigned, accepted.value->>'accountId' AS "acceptedAccount",
       (o."acceptedTransactionId" IS NOT NULL OR EXISTS(SELECT 1 FROM "RecordKey" rk WHERE rk."scopeKind"='bankEvent' AND rk."scopeKey"=o.id::text AND rk.entity=${"financialTransaction"})) AS booked,
@@ -95,10 +98,10 @@ export async function acceptPage(
     LEFT JOIN LATERAL (SELECT d.id,d.value FROM "Decision" d WHERE d.subject IN ('bank:' || o.id,'sourceOccurrence:' || o.id)
        AND d.channel=${"assignment"} AND d.slot='accountId' ORDER BY d.at DESC,d.id DESC LIMIT 1) account ON true
     WHERE ${notDeleted("o")} AND o."createdAt" <= ${through}::timestamp AND (r.id IS NULL OR r."createdAt" <= ${through}::timestamp)
-      ${after ? sql`AND o.id > ${after}::uuid` : sql``}
+      ${after ? sql`AND o.shortcode > ${after}` : sql``}
       ${history.from ? sql`AND r."statementDate" >= ${history.from}::date` : sql``}
       ${history.to ? sql`AND r."statementDate" <= ${history.to}::date` : sql``}
-    ORDER BY o.id LIMIT ${PAGE_SIZE + 1}`);
+    ORDER BY o.shortcode LIMIT ${PAGE_SIZE + 1}`);
   const page = rows.rows.slice(0, PAGE_SIZE);
   const accounts = await q
     .select({
@@ -192,13 +195,31 @@ export async function acceptPage(
     );
     heads.push(head);
   }
-  const next = rows.rows.length > PAGE_SIZE ? page.at(-1)!.id : null;
+  const next =
+    rows.rows.length > PAGE_SIZE
+      ? parseShortcodeFor("sourceOccurrence", page.at(-1)!.shortcode)
+      : null;
   if (history.preview) {
     // Kind cannot change duplicate identity. Supply it only to the read-only
     // simulation so a missing classifier answer cannot hide a duplicate.
     const accounts: NonNullable<
       z.infer<typeof statementHistoryOut>["preview"]
-    >["accounts"] = {};
+    >["accounts"] = Object.fromEntries(
+      roster
+        .filter(
+          (a) => !("accountId" in history) || a.shortcode === history.accountId,
+        )
+        .map((a) => [
+          a.shortcode,
+          {
+            wouldAccept: 0,
+            provenCopies: 0,
+            duplicateHolds: 0,
+            newBookings: 0,
+            waitingForEvidence: 0,
+          },
+        ]),
+    );
     const assignments = new Map(
       heads.map((h) => [
         `bank:${h.occurrenceId}`,
@@ -230,13 +251,7 @@ export async function acceptPage(
     );
     for (const [index, { desired }] of inspected.entries()) {
       const code = heads[index]!.code;
-      const counts = (accounts[code] ??= {
-        wouldAccept: 0,
-        provenCopies: 0,
-        duplicateHolds: 0,
-        newBookings: 0,
-        waitingForEvidence: 0,
-      });
+      const counts = accounts[code]!;
       counts.wouldAccept++;
       if (desired.attachments?.length) counts.provenCopies++;
       else if (
@@ -345,6 +360,30 @@ export async function nextHistoryOccurrence(db: Database, cursor: Scan) {
     ${cursor.drained ? sql`AND d.subject > ${"bank:" + cursor.drained}` : sql``}
     ORDER BY d.subject LIMIT 1`);
   return result.rows[0]?.id;
+}
+
+/** A member may distinguish a held charge after the forward cursor passed it.
+ * Keep that selection available to fund its eventual Purchase work. Recheck
+ * the set once per window without re-claiming individual held occurrences. */
+export async function remainingHistoryWork(db: Database, selection: string) {
+  const result = await repositoryQueries(db).execute<{
+    id: string;
+    booked: boolean;
+  }>(sql`
+    SELECT o.id,k.minted IS TRUE AS booked FROM "Decision" d
+    JOIN "SourceOccurrence" o ON d.subject='bank:' || o.id AND ${notDeleted("o")}
+    LEFT JOIN "RecordKey" k ON k."scopeKind"='bankEvent' AND k."scopeKey"=o.id::text AND k.entity=${"financialTransaction"}
+    LEFT JOIN "ScopeState" s ON s."scopeKind"='purchaseEvent' AND s."scopeKey"=k."entityId"::text
+    WHERE d.channel=${"assignment"} AND d.slot=${"accept"} AND d.value->>'selection'=${selection}
+      AND d.value->>'observationId'=o."currentObservationId"::text AND o."withdrawnAt" IS NULL
+      AND o."supersededByOccurrenceId" IS NULL AND o.disposition=${"open"}
+      AND NOT EXISTS (SELECT 1 FROM "Decision" newer WHERE newer.subject=d.subject AND newer.channel=d.channel
+        AND newer.slot=d.slot AND (newer.at,newer.id)>(d.at,d.id))
+      AND ((k."entityId" IS NULL AND o."acceptedTransactionId" IS NULL)
+        OR (k.minted AND k."mergedAt" IS NULL AND k."rejectedAt" IS NULL
+          AND (s."scopeKey" IS NULL OR s."firstGap"=${"Funded statement spending evidence"})))
+    ORDER BY booked DESC,o.id LIMIT 1`);
+  return result.rows[0];
 }
 
 export async function historyWindowUsage(db: Database, window: string) {

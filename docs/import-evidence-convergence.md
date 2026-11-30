@@ -1111,7 +1111,9 @@ returns counts and a continuation key when more remain. Submit
 `history.continuation` to read the cumulative counts through completion. Continuations
 use the original retention cutoff and recheck the selected head under the money
 gate. Each eligible head receives its own bank acceptance. One routine Pass per
-selection scans and drains its members from a durable cursor. Background Work
+selection scans and drains its members from a durable cursor. If a duplicate
+decision allows a later booking, its selection resumes the spending questions
+in a routine window. Background Work
 reports window and funding waits. A changed head requires fresh acceptance.
 
 Set `history.preview` to `true` for read-only per-account counts of eligible
