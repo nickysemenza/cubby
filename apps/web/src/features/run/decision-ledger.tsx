@@ -21,6 +21,7 @@ import {
 import RTable from "~/entity/table/table";
 import { suggestions } from "~/integrations/tanstack-query/generated/domains/suggestions.gen";
 import { formatCount } from "~/lib/number-format";
+import { Picker } from "~/ui/combobox/picker";
 import { buildSelectColumn } from "~/ui/data-table/row-selection";
 import {
   createCubbyColumnCollection,
@@ -284,29 +285,27 @@ function DecisionLedgerBody({
           : "Recommendations change records only when applied. Opening evidence does not apply a recommendation."}
       </p>
       <div className="mb-2 flex flex-wrap items-center gap-2">
-        <Button
-          size="sm"
-          variant={attention && !facet ? "default" : "outline"}
-          aria-pressed={attention && !facet}
-          onClick={() => {
+        <Picker
+          mode="segmented"
+          label="Decisions view"
+          options={[
+            {
+              value: "attention",
+              label: "Needs attention",
+              hint: formatCount(admitted.filter(attentionFor).length),
+            },
+            { value: "results", label: "Results" },
+          ]}
+          // A facet narrows the ledger instead, so neither segment is on.
+          value={facet ? null : attention ? "attention" : "results"}
+          onValueChange={(value) => {
+            if (value !== "attention" && value !== "results") return;
             onFacet(null);
-            setAttentionIds(admitted.filter(attentionFor).map(decisionId));
-            setAttention(true);
+            if (value === "attention")
+              setAttentionIds(admitted.filter(attentionFor).map(decisionId));
+            setAttention(value === "attention");
           }}
-        >
-          Needs attention ({admitted.filter(attentionFor).length})
-        </Button>
-        <Button
-          size="sm"
-          variant={!attention && !facet ? "default" : "outline"}
-          aria-pressed={!attention && !facet}
-          onClick={() => {
-            onFacet(null);
-            setAttention(false);
-          }}
-        >
-          Results
-        </Button>
+        />
         {arrivals.length ? (
           <Button
             size="sm"

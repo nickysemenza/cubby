@@ -10,8 +10,8 @@ import { nivoBarChrome, nivoChartTheme } from "~/lib/nivo-theme";
 import { formatAiCost } from "~/lib/number-format";
 import { ChartTooltip } from "~/ui/charts/chart-tooltip";
 import { ResponsiveBar } from "~/ui/charts/nivo-responsive";
+import { Picker } from "~/ui/combobox/picker";
 import { Row } from "~/ui/layout/row";
-import { Button } from "~/ui/primitives/button";
 import { Visualization } from "~/ui/visualizations/visualization";
 
 export const usageChartDimensions = {
@@ -197,35 +197,37 @@ export function AiUsageChart({
   return (
     <div className="flex flex-col gap-3">
       <Row justify="between" align="center" gap="sm" wrap>
-        <Row gap="xs" align="center" wrap>
-          {(["charged", "standard"] as const).map((value) => (
-            <Button
-              key={value}
-              type="button"
-              size="sm"
-              variant={measure === value ? "secondary" : "outline"}
-              aria-pressed={measure === value}
-              onClick={() => onMeasureChange(value)}
-            >
-              {value === "charged" ? "Charged" : "Standard"}
-            </Button>
-          ))}
-        </Row>
+        <Picker
+          mode="segmented"
+          label="Measure"
+          options={[
+            { value: "charged", label: "Charged" },
+            { value: "standard", label: "Standard" },
+          ]}
+          value={measure}
+          onValueChange={(value) => {
+            if (value === "charged" || value === "standard")
+              onMeasureChange(value);
+          }}
+        />
         {selectable ? (
           <Row gap="xs" align="center" wrap>
             <span className="text-sm text-muted-foreground">Group by</span>
-            {recordKeys(usageChartDimensions).map((value) => (
-              <Button
-                key={value}
-                type="button"
-                size="sm"
-                variant={dimension === value ? "secondary" : "outline"}
-                aria-pressed={dimension === value}
-                onClick={() => onDimensionChange(value)}
-              >
-                {usageChartDimensions[value]}
-              </Button>
-            ))}
+            <Picker
+              mode="segmented"
+              label="Group by"
+              options={recordKeys(usageChartDimensions).map((value) => ({
+                value,
+                label: usageChartDimensions[value],
+              }))}
+              value={dimension}
+              onValueChange={(value) => {
+                const next = recordKeys(usageChartDimensions).find(
+                  (key) => key === value,
+                );
+                if (next) onDimensionChange(next);
+              }}
+            />
           </Row>
         ) : null}
       </Row>

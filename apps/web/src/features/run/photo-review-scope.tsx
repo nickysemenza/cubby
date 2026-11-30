@@ -1,6 +1,8 @@
 import type { PhotoGroupProposal } from "@cubby/schemas/photo-import-run";
 import { useMemo, useState } from "react";
 
+import { formatCount } from "~/lib/number-format";
+import { Picker } from "~/ui/combobox/picker";
 import { Row } from "~/ui/layout/row";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
@@ -80,36 +82,34 @@ export function PhotoReviewScopeControls({
 }) {
   return (
     <Row wrap gap="sm">
-      <Button
-        aria-pressed={review.scope?.attention ?? false}
-        variant={review.scope?.attention ? "secondary" : "ghost"}
-        onClick={() =>
+      <Picker
+        mode="segmented"
+        label="Photo review scope"
+        options={[
+          {
+            value: "attention",
+            label: "Needs attention",
+            hint: formatCount(review.attentionCount),
+          },
+          { value: "all", label: "All items", hint: formatCount(review.total) },
+        ]}
+        value={review.scope?.attention ? "attention" : "all"}
+        onValueChange={(value) =>
           review.setScope((current) =>
-            current
-              ? {
-                  ...current,
-                  attention: true,
-                  attentionIds: review.admitted
-                    .filter((item) => item.state === "proposed")
-                    .map((item) => item.groupKey),
-                }
-              : current,
+            !current
+              ? current
+              : value === "attention"
+                ? {
+                    ...current,
+                    attention: true,
+                    attentionIds: review.admitted
+                      .filter((item) => item.state === "proposed")
+                      .map((item) => item.groupKey),
+                  }
+                : { ...current, attention: false },
           )
         }
-      >
-        Needs attention · {review.attentionCount}
-      </Button>
-      <Button
-        aria-pressed={!review.scope?.attention}
-        variant={!review.scope?.attention ? "secondary" : "ghost"}
-        onClick={() =>
-          review.setScope((current) =>
-            current ? { ...current, attention: false } : current,
-          )
-        }
-      >
-        All items · {review.total}
-      </Button>
+      />
       <Input
         aria-label="Search photo groups"
         placeholder="Search photo groups"

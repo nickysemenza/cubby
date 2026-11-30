@@ -31,7 +31,6 @@ import { RemoveButton } from "~/ui/forms/remove-button";
 import { Disclosure } from "~/ui/layout/disclosure";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
-import { Checkbox } from "~/ui/primitives/checkbox";
 import { Description } from "~/ui/text/description";
 
 import type { EquivalenceDraft } from "./equivalence-workbench-link";
@@ -190,48 +189,51 @@ function NaKindsField({
   onToggle: (kind: IngredientOut["naKinds"][number]) => void;
   disabled: boolean;
 }) {
+  // The Picker reports the whole set; the opt-out write is a per-kind toggle.
+  const toggleChanged = (
+    kinds: readonly IngredientOut["naKinds"][number][],
+    values: readonly string[],
+  ) => {
+    for (const kind of kinds)
+      if (naKinds.includes(kind) !== values.includes(kind)) onToggle(kind);
+  };
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pt-1">
       <span className="text-xs font-medium text-muted-foreground">N/A</span>
-      {BASE_KINDS.map((kind) => {
-        const off = naKinds.includes(kind);
-        return (
-          <button
-            key={kind}
-            type="button"
-            disabled={disabled}
-            onClick={() => onToggle(kind)}
-            aria-pressed={off}
-            className={cn(
-              "flex items-center gap-1 text-2xs",
-              off ? "text-foreground" : "text-muted-foreground",
-            )}
-          >
-            <Checkbox checked={off} className="pointer-events-none size-3" />
-            {kind === "money" ? "price" : kind}
-          </button>
-        );
-      })}
+      <Picker
+        mode="choose"
+        multiple
+        compact
+        label="Not applicable"
+        placeholder="None"
+        disabled={disabled}
+        options={BASE_KINDS.map((kind) => ({
+          value: kind,
+          label: kind === "money" ? "price" : kind,
+        }))}
+        values={naKinds.filter((kind) => BASE_KINDS.some((k) => k === kind))}
+        onValuesChange={(values) => toggleChanged(BASE_KINDS, values)}
+        className="w-40"
+      />
       <Disclosure summary="Nutrient opt-outs" className="w-full">
-        <div className="flex flex-wrap gap-2 pb-2">
-          {TIER1_NUTRIENT_KEYS.map((key) => (
-            <button
-              key={key}
-              type="button"
-              disabled={disabled}
-              aria-pressed={naKinds.includes(key)}
-              onClick={() => onToggle(key)}
-              className={cn(
-                "rounded-md border px-2 py-1 text-xs",
-                naKinds.includes(key)
-                  ? "bg-accent text-foreground"
-                  : "text-muted-foreground",
-              )}
-            >
-              {TIER1_NUTRIENTS[key].displayName}
-              {naKinds.includes(key) ? " · N/A" : ""}
-            </button>
-          ))}
+        <div className="pb-2">
+          <Picker
+            mode="choose"
+            multiple
+            label="Opted-out nutrients"
+            placeholder="None"
+            disabled={disabled}
+            options={TIER1_NUTRIENT_KEYS.map((key) => ({
+              value: key,
+              label: TIER1_NUTRIENTS[key].displayName,
+            }))}
+            values={naKinds.filter((kind) =>
+              TIER1_NUTRIENT_KEYS.some((key) => key === kind),
+            )}
+            onValuesChange={(values) =>
+              toggleChanged(TIER1_NUTRIENT_KEYS, values)
+            }
+          />
         </div>
         <Description>
           Opted-out nutrients stay unavailable; they are never counted as

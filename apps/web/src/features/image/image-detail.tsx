@@ -4,9 +4,9 @@ import { ImageIcon } from "@phosphor-icons/react/dist/csr/Image";
 import { useState } from "react";
 
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
+import { Picker } from "~/ui/combobox/picker";
 import { Panel } from "~/ui/layout/panel";
 import { Image } from "~/ui/media/image";
-import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/text/description";
 
 interface ImageDetailProps {
@@ -28,28 +28,25 @@ export function ImageDetailMedia({ image }: ImageDetailProps) {
   return (
     <div className="space-y-2">
       {image.status === "UPLOADED" ? (
-        <div
-          className="flex flex-wrap gap-2"
-          aria-label="Image preview representation"
-        >
-          <Button
-            size="sm"
-            variant="outline"
-            aria-pressed={!showTransparent}
-            onClick={() => setPreview("original")}
-          >
-            Original
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            aria-pressed={!!showTransparent}
-            disabled={!transparent}
-            onClick={() => setPreview("transparent")}
-          >
-            Transparent
-          </Button>
-        </div>
+        <Picker
+          mode="segmented"
+          label="Image preview representation"
+          options={[
+            { value: "original", label: "Original" },
+            {
+              value: "transparent",
+              label: "Transparent",
+              ...(!transparent && {
+                disabledReason: "No transparent version yet",
+              }),
+            },
+          ]}
+          value={showTransparent ? "transparent" : "original"}
+          onValueChange={(value) => {
+            if (value === "original" || value === "transparent")
+              setPreview(value);
+          }}
+        />
       ) : null}
       <Panel
         tone="default"

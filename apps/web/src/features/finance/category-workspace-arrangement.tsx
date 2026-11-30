@@ -1,4 +1,9 @@
-import { Button } from "~/ui/primitives/button";
+import { Picker } from "~/ui/combobox/picker";
+
+const ARRANGEMENTS = [
+  { value: "tree", label: "Tree" },
+  { value: "flat", label: "Flat" },
+] as const;
 
 export function CategoryWorkspaceArrangement({
   nested,
@@ -9,25 +14,15 @@ export function CategoryWorkspaceArrangement({
 }) {
   return (
     <div className="flex flex-wrap items-center gap-2 py-2">
-      <fieldset className="flex gap-1">
-        <legend className="sr-only">Category arrangement</legend>
-        <Button
-          size="sm"
-          variant={nested ? "secondary" : "ghost"}
-          aria-pressed={nested}
-          onClick={() => onChange(true)}
-        >
-          Tree
-        </Button>
-        <Button
-          size="sm"
-          variant={nested ? "ghost" : "secondary"}
-          aria-pressed={!nested}
-          onClick={() => onChange(false)}
-        >
-          Flat
-        </Button>
-      </fieldset>
+      <Picker
+        mode="segmented"
+        label="Category arrangement"
+        options={ARRANGEMENTS}
+        value={nested ? "tree" : "flat"}
+        onValueChange={(value) => {
+          if (value) onChange(value === "tree");
+        }}
+      />
       <span className="hidden text-sm text-muted-foreground md:inline">
         Select a row to inspect mappings and spending.
       </span>
