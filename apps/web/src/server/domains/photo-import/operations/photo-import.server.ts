@@ -11,6 +11,7 @@ import type { photoRunContextImage } from "@cubby/schemas/photo-import-run";
 import type { z } from "zod";
 
 import { photoImportContract } from "~/contracts/photo-import.contract";
+import { analysisImageUrl } from "~/lib/image-url";
 import { decideProductVariantComparisons } from "~/server/ai/semantic-decisions";
 import type { Database } from "~/server/db";
 import {
@@ -430,6 +431,10 @@ export const photoImportHandlers = implementOperationDomain(
             recognizedText: clip(image.recognizedText, RECOGNIZED_TEXT_CHARS),
           };
           if (input.withImageUrls) {
+            summary.viewUrl = analysisImageUrl(
+              image.originalUrl,
+              PHOTO_VIEW_EDGE,
+            );
             summary.originalUrl = image.originalUrl;
             summary.cutoutUrl = image.cutoutUrl;
           }
@@ -506,6 +511,8 @@ const PHOTO_CONTEXT_PAGE_BYTES = 32_000;
 const PHOTO_BOUNDARY_BYTES = 16_000;
 const DESCRIPTION_CHARS = 800;
 const RECOGNIZED_TEXT_CHARS = 400;
+// Label text stays legible at this edge; the edge cache shares analysis renditions.
+const PHOTO_VIEW_EDGE = 2048;
 
 const clip = (text: string | null, max: number) =>
   text && text.length > max ? `${text.slice(0, max)}…` : text;

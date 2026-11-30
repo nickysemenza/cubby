@@ -603,7 +603,13 @@ export const photoRunContextImage = photoRunImage
     recognizedText: true,
   })
   .extend({
-    /** Present only with `withImageUrls`, for a caller that can view images. */
+    /**
+     * Present only with `withImageUrls`, for a caller that can view images.
+     * `viewUrl` is an image-edge JPEG of the original bounded to 2048 px on
+     * both axes, with HEIC converted and orientation applied: large enough to
+     * read a label, small enough for a model. `originalUrl` is the source bytes.
+     */
+    viewUrl: z.string().optional(),
     originalUrl: z.string().optional(),
     cutoutUrl: z.string().nullable().optional(),
   });

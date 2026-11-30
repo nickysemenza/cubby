@@ -250,6 +250,14 @@ export type UpdateSourceTransactionRecordsInput = z.infer<
  * retain a replacement edge, without declaring the two identities equivalent.
  */
 const sourceTransactionRecordDriftCandidate = z.object({
+  /**
+   * `descriptorFirmUp` groups rows sharing source, account, date and amount.
+   * `pendingPosted` pairs one pending row with posted rows of the same account
+   * and merchant dated up to 7 days later whose amount differs by at most the
+   * larger of 25% or $20 (a tip or final total); the group's date and amount
+   * are the pending row's.
+   */
+  kind: z.enum(["descriptorFirmUp", "pendingPosted"]),
   source: z.string(),
   accountDescriptor: z.string(),
   statementDate: plainDate,
@@ -265,6 +273,8 @@ const sourceTransactionRecordDriftCandidate = z.object({
   rows: z.array(
     z.object({
       externalId: z.string(),
+      statementDate: plainDate,
+      providerAmount: z.number(),
       rawDescription: z.string(),
       merchant: z.string().nullable(),
       providerStatus: sourceTransactionRecordProviderStatus.nullable(),
