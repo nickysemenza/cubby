@@ -102,6 +102,9 @@ struct EntityMergeSheet: View {
                                 .font(.caption)
                                 .monospacedDigit()
                                 .foregroundStyle(.secondary)
+                                if let keep = model.keepID, candidate.id != keep {
+                                    ActionChip(outcome: .remove, text: "Removed")
+                                }
                             }
                             .tag(Optional(candidate.id))
                         }
@@ -117,9 +120,20 @@ struct EntityMergeSheet: View {
                 if !preview.conflicts.isEmpty {
                     Section {
                         ForEach(preview.conflicts, id: \.field) { conflict in
-                            Picker(conflict.label, selection: choice(conflict)) {
+                            Picker(selection: choice(conflict)) {
                                 ForEach(options(conflict, preview: preview), id: \.id) { option in
                                     Text(option.label).tag(Optional(option.id))
+                                }
+                            } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(conflict.label)
+                                    // Keeping the survivor's own value changes nothing.
+                                    if let keep = model.keepID, model.chosen(conflict) != keep {
+                                        ActionChip(
+                                            outcome: .change,
+                                            text: conflict.values.contains { $0.id == keep }
+                                                ? "Changes" : "Fills")
+                                    }
                                 }
                             }
                             .accessibilityIdentifier("merge.conflict.\(conflict.field)")
@@ -172,8 +186,13 @@ struct EntityMergeSheet: View {
         let blocking = group.disposition?.effect == .block
         return VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
             LabeledContent("\(group.label) (\(ValueFormat.count(group.count)))") {
-                Text(dispositionPhrase(group.disposition?.effect))
-                    .foregroundStyle(blocking ? FieldGuideTokens.destructive : .secondary)
+                let phrase = dispositionPhrase(group.disposition?.effect)
+                if let outcome = dispositionOutcome(group.disposition?.effect) {
+                    ActionChip(outcome: outcome, text: phrase)
+                } else {
+                    Text(phrase)
+                        .foregroundStyle(blocking ? FieldGuideTokens.destructive : .secondary)
+                }
             }
             if let description = group.disposition?.description {
                 Text(description)
@@ -181,6 +200,15 @@ struct EntityMergeSheet: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+        }
+    }
+
+    /// What a disposition does to the connection; nil when it leaves it alone or refuses the merge.
+    private func dispositionOutcome(_ effect: OperationEffect?) -> ActionOutcome? {
+        switch effect {
+        case .repoint?, .moveDedupe?: .link
+        case .softDelete?, .hardDelete?, .detach?: .remove
+        case .preserve?, .block?, .unrecognized?, nil: nil
         }
     }
 
@@ -230,10 +258,68 @@ struct EntityMergeSheet: View {
     }
 }
 
+/// A synthetic server preview: one conflicting value, and connections that move, are deleted
+/// and block nothing.
+@MainActor
+private func previewMergeModel(client: CubbyClient) -> EntityMergeModel {
+    let ids = ["PRD-MRG1", "PRD-MRG2"]
+    PreviewOperationResponses.register(
+        operation: "entity.mergePreview",
+        data: [
+            "entity": "product", "suggestedKeepId": "PRD-MRG2", "keepId": "PRD-MRG2",
+            "candidates": [
+                [
+                    "id": "PRD-MRG1", "name": "Sample lantern (spare)", "connectionCount": 2,
+                    "createdAt": "2026-09-01T00:00:00.000Z",
+                    "connections": [
+                        [
+                            "direction": "incoming", "edgeKey": "Expense.productId", "label": "expenses",
+                            "role": "history", "otherKind": "expense", "count": 1, "items": [],
+                            "disposition": [
+                                "code": "move", "effect": "repoint",
+                                "description": "Follows the kept record.",
+                            ],
+                        ],
+                        [
+                            "direction": "incoming", "edgeKey": "Image.productId", "label": "labels",
+                            "role": "history", "otherKind": "image", "count": 1, "items": [],
+                            "disposition": [
+                                "code": "drop", "effect": "soft-delete", "description": "Not carried over.",
+                            ],
+                        ],
+                    ],
+                ],
+                [
+                    "id": "PRD-MRG2", "name": "Sample lantern", "connectionCount": 4,
+                    "createdAt": "2026-08-01T00:00:00.000Z", "connections": [],
+                ],
+            ],
+            "conflicts": [
+                [
+                    "field": "model", "label": "Model",
+                    "values": [
+                        ["id": "PRD-MRG1", "value": "L-200", "display": "L-200"],
+                        ["id": "PRD-MRG2", "value": "L-100", "display": "L-100"],
+                    ],
+                ]
+            ],
+            "blockers": [],
+        ], recordID: ids[0])
+    return EntityMergeModel(descriptor: EntityCatalog[.product], ids: ids, client: client)
+}
+
 #Preview("Merge", traits: .modifier(SignedInPreview())) {
     @Previewable @Environment(AppModel.self) var appModel
-    EntityMergeSheet(
-        model: EntityMergeModel(
-            descriptor: EntityCatalog[.product], ids: ["PRD-2345", "PRD-3456"], client: appModel.client)
-    ) {}
+    @Previewable @State var model: EntityMergeModel?
+    Group {
+        if let model {
+            EntityMergeSheet(model: model) {}
+        }
+    }
+    .task {
+        let preview = previewMergeModel(client: appModel.client)
+        await preview.load()
+        preview.choices["model"] = "PRD-MRG1"
+        model = preview
+    }
 }

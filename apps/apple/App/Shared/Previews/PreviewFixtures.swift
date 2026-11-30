@@ -228,6 +228,11 @@ nonisolated enum PreviewOperationResponses {
         registered.withLock { [reads] in $0[recordID] = reads }
     }
 
+    /// Answers `operation` with `data` for the reads whose input names `recordID`.
+    static func register(operation: String, data: JSONValue, recordID: String) {
+        registered.withLock { $0[recordID] = Reads(operations: [operation: data], connectedRecords: [:]) }
+    }
+
     static func response(operation: String, body: JSONValue?) -> Data? {
         let input = body?["input"] ?? body
         // A read names its record under a different key per operation (`id`, `source.entityId`,
