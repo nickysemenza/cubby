@@ -1,16 +1,17 @@
 import { useEffect, useState } from "react";
 
-function AccountPlaceholder() {
+/** The account trigger's footprint until the session and menu load. */
+export function AccountPlaceholder() {
   return (
     <div
-      className="size-10 animate-pulse rounded-full bg-muted/60 md:size-7"
+      className="size-10 rounded-full bg-muted/60 motion-safe:animate-pulse md:size-7"
       aria-hidden
     />
   );
 }
 
 type AccountMenu =
-  typeof import("./user-avatar-dropdown-content").UserAvatarDropdown;
+  typeof import("./user-avatar-dropdown-content").UserAvatarMenuContent;
 type AccountMenuState =
   | { kind: "loading" }
   | { kind: "ready"; Component: AccountMenu }
@@ -32,7 +33,7 @@ export function UserAvatarDropdown() {
     let mounted = true;
     // A shell Suspense fallback can throttle hydration of the route's boundaries.
     void loadMenu().then(
-      ({ UserAvatarDropdown: Component }) => {
+      ({ UserAvatarMenuContent: Component }) => {
         resolvedMenu = Component;
         if (mounted) setState({ kind: "ready", Component });
       },

@@ -324,7 +324,7 @@ function ExpenseAnalytics({
               id: "spending-category",
               icon: ChartBarIcon,
               overflowVisible: true,
-              title: "Spending by Spending Category",
+              title: "Spending by category",
               description:
                 "Net per root category. Tax, shipping, and fees follow the items they were charged on; Uncategorized and Unclassified close the total. Click a bar to open its rows in the Ledger.",
               content: (

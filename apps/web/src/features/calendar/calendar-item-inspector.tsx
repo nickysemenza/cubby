@@ -498,9 +498,9 @@ function ProductCategoryBreakdown({ item }: { item: SpendingItem }) {
   return (
     <Stack gap="xs">
       <span className="text-xs font-medium text-muted-foreground">
-        By product category
+        By item category
       </span>
-      <RecordList aria-label="Spending by product category">
+      <RecordList aria-label="Spending by item category">
         {categories.map((category) => (
           <RecordRow
             key={category.id}

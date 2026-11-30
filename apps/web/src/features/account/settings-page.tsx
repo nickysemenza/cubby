@@ -21,6 +21,7 @@ import { Page } from "~/entity/page/page";
 import { buildRecordComboboxItem } from "~/entity/picker/combobox-builders";
 import { Picker } from "~/entity/picker/picker";
 import { authAccountsQuery } from "~/features/account/account-queries";
+import { useAccountSettingsGroups } from "~/features/account/account-settings";
 import { AiFundingSettings } from "~/features/account/ai-funding";
 import {
   AppearanceSettings,
@@ -66,12 +67,14 @@ export function SettingsPage({
     select: (search) => search.nativeWorkspace !== undefined,
   });
   const appearance = useAppearanceDigest();
+  const account = useAccountSettingsGroups();
   return (
     <Page variant="list" title="Settings" canvas>
       <IndexedSections
         layout="ledger"
         storageKey="cubby.settings-sections"
         groups={[
+          ...account,
           ...(hosted
             ? []
             : [

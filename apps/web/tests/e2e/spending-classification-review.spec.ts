@@ -286,7 +286,7 @@ test("reviews historical item classification and preserves explicit purpose", as
   await chooseOption(
     page,
     page.getByRole("combobox", {
-      name: "Product category mapping",
+      name: "Item category mapping",
       exact: true,
     }),
     "Map to spending category",

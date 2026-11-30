@@ -117,17 +117,17 @@ function ClassificationReview({
         {request.action === "expenses"
           ? "Remove the selected lines' saved spending categories and resolve them again from item detail and eligible defaults. Recorded money stays unchanged."
           : request.action === "spendingCategoryMerge"
-            ? "Every Expense, Purchase, transaction, merchant default, and Product Category mapping in the merged categories moves to the kept category, including past spending."
+            ? "Every Expense, Purchase, transaction, merchant default, and Item category mapping in the merged categories moves to the kept category, including past spending."
             : "Defaults update past and future Expenses. Explicit Expense categories stay in place."}{" "}
         Review the change before applying it.
       </p>
       {request.action === "productCategory" && (
         <div className="space-y-1 text-sm">
-          <span>Product category mapping</span>
+          <span>Item category mapping</span>
           <Picker
             mode="choose"
             inputId={mappingId}
-            label="Product category mapping"
+            label="Item category mapping"
             options={MAPPING_MODE_OPTIONS}
             value={request.spendingCategoryMode}
             disabled={busy}

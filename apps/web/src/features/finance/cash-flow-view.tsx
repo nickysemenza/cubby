@@ -515,7 +515,7 @@ export function CashFlowView({
                       id: "baseline",
                       icon: ChartBarIcon,
                       overflowVisible: true,
-                      title: "Baseline by Spending Category",
+                      title: "Baseline by spending category",
                       content: (
                         <StaticTable
                           rows={data.baseline}
