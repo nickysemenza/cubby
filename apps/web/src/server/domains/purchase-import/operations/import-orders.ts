@@ -808,6 +808,8 @@ const orderObservation = z.object({
   judgment: z.enum(mailAttributionChoices).nullable(),
   authenticated: authenticatedPurchaserEvidence.nullable(),
   createdVendor: z.boolean().default(false),
+  /** The Vendors the order's research showed are other sellers. */
+  vendorDistinctFrom: z.array(z.string()).default([]),
   distinctFromPurchases: z.array(z.string()).default([]),
 });
 const ORDER_OBSERVATIONS = "orderObservations";
@@ -1222,6 +1224,9 @@ async function prepareInRun(
                     ?.judgment?.label ?? null,
                 authenticated: order.purchaser ?? null,
                 createdVendor: createdVendors.has(order.stableOrderId),
+                vendorDistinctFrom: (order.vendor?.distinctFrom ?? []).map(
+                  ({ vendorId }) => vendorId,
+                ),
                 distinctFromPurchases: order.distinctFromPurchases ?? [],
               };
             }),
@@ -1622,7 +1627,13 @@ export async function commitPurchaseImport(
                 (row) => row.stableOrderId === order.stableOrderId,
               )?.createdVendor
             )
-              await assertCreatedVendorIdentity(database, vendorId);
+              await assertCreatedVendorIdentity(
+                database,
+                vendorId,
+                observedOrders.find(
+                  (row) => row.stableOrderId === order.stableOrderId,
+                )?.vendorDistinctFrom ?? [],
+              );
             if (
               scope.purpose === "mail_import" &&
               scope.vendorId &&

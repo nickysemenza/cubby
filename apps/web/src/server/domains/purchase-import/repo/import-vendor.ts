@@ -327,34 +327,20 @@ export async function resolveImportVendor(
     !SHARED_SENDER_DOMAINS.has(site)
       ? (input.website ?? null)
       : null;
-  // Alias-safe dedupe: the one Vendor with this website domain or spelling
-  // key is this seller under another spelling, and learns it as an alias.
+  // A shared website domain or spelling key is a candidate, never proof:
+  // separately operated sellers share both. Reuse needs the order's vendorId
+  // (seller-specific evidence); creation needs each one in distinctFrom.
   const same = (
     await vendorIdentityMatches(db, { names: [name], website })
   ).filter((row) => !cleared.has(parseShortcodeFor("vendor", row.shortcode)));
-  const [identified] = same;
-  if (identified && same.length === 1)
-    return learnSenderAlias(
-      db,
-      identified,
-      {
-        name,
-        address:
-          identified.basis === "website"
-            ? `website domain ${site}`
-            : "same normalized spelling",
-        evidence: input.evidence,
-      },
-      actor,
-    );
-  if (same.length > 1)
+  if (same.length)
     throw createAppError(
       "CONSTRAINT_VIOLATION",
-      `Vendor "${name}" is the same seller as several Vendors: ${same
+      `Vendor "${name}" may be the same seller as ${same
         .map((row) => `${row.shortcode} ("${row.name}", same ${row.basis})`)
         .join(
           ", ",
-        )}; name the order's vendorId, or mark the others in vendor.distinctFrom.`,
+        )}; name the order's vendorId when evidence shows it is that seller, or mark each in vendor.distinctFrom with research notes showing the difference.`,
     );
   const unreviewed = candidates.filter(
     ({ candidate }) => !cleared.has(candidate.vendorId),
@@ -368,7 +354,10 @@ export async function resolveImportVendor(
           ", ",
         )}; name the order's vendorId, or mark each in vendor.distinctFrom with research notes showing the difference.`,
     );
-  const created = await findOrCreateVendor(db, name, { website });
+  const created = await findOrCreateVendor(db, name, {
+    website,
+    distinctFrom: [...cleared],
+  });
   const research = [...(input.distinctFrom ?? []), ...(input.sources ?? [])]
     .map(({ url, quote }) => [quote, url].filter(Boolean).join("\n"))
     .join("\n\n");
@@ -396,7 +385,12 @@ export async function resolveImportVendor(
  * domain or spelling key (a website or alias set after preparation). Refuses
  * naming the older Vendor; leftovers surface in the duplicate-Vendor review.
  */
-export async function assertCreatedVendorIdentity(db: Db, vendorId: VendorId) {
+export async function assertCreatedVendorIdentity(
+  db: Db,
+  vendorId: VendorId,
+  /** The Vendors the preparation's research showed are other sellers. */
+  distinctFrom: readonly string[] = [],
+) {
   const [created] = await unwrapDb(db)
     .select({
       name: vendor.name,
@@ -416,7 +410,11 @@ export async function assertCreatedVendorIdentity(db: Db, vendorId: VendorId) {
       website: created.website,
       excludeIds: [vendorId],
     })
-  ).filter((row) => row.createdAt < created.createdAt);
+  ).filter(
+    (row) =>
+      row.createdAt < created.createdAt &&
+      !distinctFrom.includes(row.shortcode),
+  );
   if (older.length)
     throw createAppError(
       "VENDOR_IDENTITY_CHANGED",

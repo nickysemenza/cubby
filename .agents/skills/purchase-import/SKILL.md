@@ -253,14 +253,17 @@ charge is not a settlement until the settlement checks establish the match.
    two Vendors share is refused. Name the seller the source prints, never the
    marketplace, payment relay or storefront that sent it. Identity research
    (the Pi's `research_web`, a session's browser) supplies `vendor.website`
-   and `vendor.sources`: Cubby reuses the one Vendor with the same registrable
-   website domain or the same normalized spelling, learning the printed name
-   as an alias, refuses several, and otherwise creates the Vendor with that
-   website and its sources in notes. A new Vendor beside a similar-name or
+   and `vendor.sources`, and Cubby creates the Vendor with that website and
+   its sources in notes. A Vendor with the same registrable website domain or
+   normalized spelling is only a candidate (separately operated sellers share
+   both): name its `vendorId` when evidence shows it is that seller, or name
+   it in `vendor.distinctFrom`. A new Vendor beside a similar-name or
    same-domain candidate is refused until `vendor.distinctFrom` names each
-   with the URL and quoted text showing the difference; prepare returns them as `vendorCandidates`.
+   with the URL and quoted text showing the difference; prepare returns them as `vendorCandidates`,
+   and the exclusions hold through the locked creation and commit rechecks.
    Commit refuses `VENDOR_IDENTITY_CHANGED` when a Vendor its preparation
-   created now duplicates an older one; prepare again naming that `vendorId`.
+   created now duplicates an older one it did not exclude; prepare again
+   naming that `vendorId`.
    Merge real duplicates from the duplicate-Vendor review (same spelling or
    same website domain), which keeps the merged names as aliases. Sender proof refuses a
    merchant name another Vendor already answers to; pass that order's

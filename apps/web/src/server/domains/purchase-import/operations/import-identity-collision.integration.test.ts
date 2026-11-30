@@ -500,10 +500,10 @@ describe("purchase import identifier collisions", () => {
     expect(await getDb(ctx.db).select().from(inventoryEntry)).toEqual([]);
   });
 
-  // Failure: a seller printed under another spelling becomes a second Vendor,
-  // or a Vendor a preparation created books an order after it became the
-  // duplicate of an older Vendor.
-  it("reuses the Vendor a researched website names and refuses a created Vendor that became a duplicate", async () => {
+  // Failure: a shared website domain or spelling reuses a separately operated
+  // seller, a reviewed exclusion is dropped by the locked recheck, or a Vendor
+  // a preparation created books an order after it became a duplicate.
+  it("surfaces a same-website Vendor as a candidate, keeps a reviewed exclusion and refuses a created Vendor that became a duplicate", async () => {
     await memberImportWorld(ctx.db, ctx.actor);
     const receipt = (
       key: string,
@@ -542,12 +542,31 @@ describe("purchase import identifier collisions", () => {
       name: "Globex Corporation",
       website: "https://globex.test",
     });
+    const seller = {
+      name: "Globex Corp",
+      website: "https://www.globex.test/about",
+    };
+    await expect(
+      memberImport(ctx.db, ctx.actor, {
+        key: "globex",
+        orders: [receipt("globex", "1", seller)],
+        defaultTrade: "other",
+      }),
+    ).rejects.toMatchObject({
+      message: expect.stringContaining(globex.shortcode),
+    });
     await memberImport(ctx.db, ctx.actor, {
-      key: "globex",
+      key: "globex-distinct",
       orders: [
-        receipt("globex", "1", {
-          name: "Globex Corp",
-          website: "https://www.globex.test/about",
+        receipt("globex-distinct", "1", {
+          ...seller,
+          distinctFrom: [
+            {
+              vendorId: parseShortcodeFor("vendor", globex.shortcode),
+              url: "https://www.globex.test/about",
+              quote: "Globex Corp is an independent storefront.",
+            },
+          ],
         }),
       ],
       defaultTrade: "other",
@@ -556,12 +575,11 @@ describe("purchase import identifier collisions", () => {
       .select({ aliases: vendorTable.aliases })
       .from(vendorTable)
       .where(eq(vendorTable.id, globex.id));
-    expect(learned?.aliases).toEqual(["Globex Corp"]);
-    expect(
-      await getDb(ctx.db)
-        .select({ vendorId: purchase.vendorId })
-        .from(purchase),
-    ).toEqual([{ vendorId: globex.id }]);
+    expect(learned?.aliases).toEqual([]);
+    const [booked] = await getDb(ctx.db)
+      .select({ vendorId: purchase.vendorId })
+      .from(purchase);
+    expect(booked?.vendorId).not.toBe(globex.id);
 
     const acme = await insertWithShortcode(ctx.db, "vendor", {
       name: "ACME Company",
@@ -594,11 +612,13 @@ describe("purchase import identifier collisions", () => {
       defaultTrade: "other",
     });
     // The orphan the preparation created surfaces in duplicate review.
-    expect(await findDuplicateVendors(ctx.db)).toEqual([
-      expect.objectContaining({
-        value: "Acme Co",
-        canonicalSampleId: acme.shortcode,
-      }),
-    ]);
+    expect(await findDuplicateVendors(ctx.db)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          value: "Acme Co",
+          canonicalSampleId: acme.shortcode,
+        }),
+      ]),
+    );
   });
 });

@@ -634,15 +634,15 @@ export async function vendorIdentityMatches(
  * The Vendor named exactly, by its name or a Vendor alias apart from letter
  * case and surrounding spaces, else a new one (race-safe). Near-duplicates
  * require an explicit merge; a name two Vendors share is refused. With
- * `identity` (an import's researched seller), the one Vendor matching it by
- * website domain or spelling key, rechecked under the Vendor name write gate,
- * is reused instead of creating, several refuse, and a new Vendor stores the
- * website.
+ * `identity` (an import's researched seller), a Vendor matching it by website
+ * domain or spelling key, rechecked under the Vendor name write gate, refuses
+ * creation unless the research named it in \`distinctFrom\`; a new Vendor
+ * stores the website.
  */
 export const findOrCreateVendor = async (
   db: Database | DrizzleTransaction,
   name: string,
-  identity?: { website: string | null },
+  identity?: { website: string | null; distinctFrom?: readonly string[] },
 ): Promise<VendorId> => {
   const trimmed = name.trim();
   const [resolved] = await resolveNames(db, "vendor", [{ name: trimmed }], {
@@ -666,18 +666,21 @@ export const findOrCreateVendor = async (
   return withTransactionOn(db, async (tx) => {
     await enterVendorNameWrite(tx);
     if (identity) {
-      const matches = await vendorIdentityMatches(tx, {
-        names: [trimmed],
-        website: identity.website,
-      });
-      const [only] = matches;
-      if (only && matches.length === 1) return only.id;
-      if (matches.length > 1)
+      const cleared = new Set(identity.distinctFrom ?? []);
+      const matches = (
+        await vendorIdentityMatches(tx, {
+          names: [trimmed],
+          website: identity.website,
+        })
+      ).filter((row) => !cleared.has(row.shortcode));
+      if (matches.length)
         throw createAppError(
           "CONSTRAINT_VIOLATION",
-          `Vendor "${trimmed}" matches ${matches
+          `Vendor "${trimmed}" may be the same seller as ${matches
             .map((row) => `${row.shortcode} ("${row.name}", same ${row.basis})`)
-            .join(", ")}; name the intended Vendor by id or merge them.`,
+            .join(
+              ", ",
+            )}; name the intended Vendor by id, or mark each in vendor.distinctFrom.`,
         );
     }
     const { row, created } = await findOrCreateWithShortcode(tx, "vendor", {

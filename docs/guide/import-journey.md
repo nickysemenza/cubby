@@ -26,9 +26,10 @@ member's mailbox and no other member's. Holding the mailbox,
 the Run or the Email never proves it. Without that proof an import waits for
 the other member's original (when their Mail import runs) or asks the member
 who bought it; payment matching then uses the bound member's cards. Cubby
-creates a missing Vendor after researching its identity, reusing an existing
-Vendor with the same website domain or spelling; duplicates that slip through
-appear in the duplicate-Vendor review.
+creates a missing Vendor after researching its identity; an existing Vendor
+with the same website domain or spelling is a candidate the research must name
+as the seller or as distinct, never reused on that match alone. Duplicates that
+slip through appear in the duplicate-Vendor review.
 
 ## Mail import
 
