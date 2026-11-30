@@ -49,21 +49,23 @@ struct EntityBatchRow: View {
         HStack(alignment: .top, spacing: FieldGuideTokens.Space.xs) {
             TreeDisclosure(
                 depth: depth, expandable: true, expanded: expanded, title: summary.title, toggle: toggle)
-            RecordListRow(
-                title: summary.title, symbol: kind?.glyph?.sfSymbol ?? "square.stack.3d.up",
-                showsFallbackImage: true
-            ) {
-                Text(summary.rollup)
-            } rail: {
-                if let latest = batch.latestActivity { DateDisplay(date: latest) }
-            } supplement: {
-                WrappingFactsLayout(spacing: FieldGuideTokens.Space.sm) {
-                    if let lead = summary.lead { StateBadge(state: lead, trailing: .some(nil)) }
-                    ProgressMeter(value: summary.progress, variant: .row)
+            Button(action: toggle) {
+                RecordListRow(
+                    title: summary.title, symbol: kind?.glyph?.sfSymbol ?? "square.stack.3d.up",
+                    showsFallbackImage: true
+                ) {
+                    Text(summary.rollup)
+                } rail: {
+                    if let latest = batch.latestActivity { DateDisplay(date: latest) }
+                } supplement: {
+                    WrappingFactsLayout(spacing: FieldGuideTokens.Space.sm) {
+                        if let lead = summary.lead { StateBadge(state: lead, trailing: .some(nil)) }
+                        ProgressMeter(value: summary.progress, variant: .row)
+                    }
                 }
+                .contentShape(Rectangle())
             }
-            .contentShape(Rectangle())
-            .onTapGesture(perform: toggle)
+            .buttonStyle(.plain)
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel([summary.title, summary.rollup, summary.progress.label].joined(separator: ", "))

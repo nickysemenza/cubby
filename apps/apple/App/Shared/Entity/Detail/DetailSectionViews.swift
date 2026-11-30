@@ -780,8 +780,8 @@ struct FieldsSectionView: View {
     }
 }
 
-/// Tap (Mac: double-click) a simple field's row to edit it in place; VoiceOver gets an Edit action.
-/// A row whose value is a link offers Edit from its menu instead.
+/// Tap (Mac: double-click) a simple field's row to edit it in place; a focused row edits on Return,
+/// and VoiceOver gets an Edit action. A row whose value is a link offers Edit from its menu instead.
 struct InlineEditEntry: ViewModifier {
     let enabled: Bool
     let tapEdits: Bool
@@ -798,6 +798,11 @@ struct InlineEditEntry: ViewModifier {
                     #else
                         .onTapGesture(perform: begin)
                     #endif
+                    .focusable()
+                    .onKeyPress(.return) {
+                        begin()
+                        return .handled
+                    }
                     .accessibilityAddTraits(.isButton)
                     .accessibilityHint("Edits \(label)")
                     .accessibilityAction(named: Text("Edit \(label)"), begin)

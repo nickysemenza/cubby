@@ -991,7 +991,7 @@ struct EntityDetailContent: View {
 
 }
 
-/// Developer overlays layer 4/7: shortcode plus fetched-at/age. No `uuid` field — the generic
+/// Developer overlays: shortcode plus fetched-at/age. No `uuid` field — the generic
 /// entity API never exposes the underlying uuid, only the public shortcode (`row.id`).
 private struct EntityDetailDiagnostics: Encodable {
     let shortcode: String

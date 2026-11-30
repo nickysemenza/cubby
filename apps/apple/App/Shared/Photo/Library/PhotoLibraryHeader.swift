@@ -1,10 +1,9 @@
 import CubbyKit
 import SwiftUI
 
-/// The ownership filter `PhotoLibraryBrowser` segments the grid by. Lives outside the browser
-/// (rather than nested inside it, as it used to be) so `PhotoLibraryHeader` — a sibling view, not
-/// a child — can bind to it; `PhotoLibraryBrowser.Filter` is a `typealias` back to this so its own
-/// `FilteredMonthAssetsCache` and filtering logic need no other change.
+/// The ownership filter `PhotoLibraryBrowser` segments the grid by. Lives outside the browser so
+/// `PhotoLibraryHeader` — a sibling view, not a child — can bind to it;
+/// `PhotoLibraryBrowser.Filter` is a `typealias` back to this.
 enum PhotoLibraryFilter: String, CaseIterable {
     case all = "All"
     case missing = "Not in Cubby"

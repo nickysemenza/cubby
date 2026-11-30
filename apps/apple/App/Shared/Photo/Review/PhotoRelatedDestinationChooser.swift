@@ -224,7 +224,7 @@ struct PhotoRelatedDestinationChooser: View {
         }
     }
 
-    /// Developer overlays layer 3: this chooser has one flat list (no separate date/recent lanes),
+    /// Developer overlays: this chooser has one flat list (no separate date/recent lanes),
     /// so ranking only adds the `combined` score; rank position is the list's own display order.
     private func rankRows() async {
         guard developerOverlays, !rows.isEmpty else { return }

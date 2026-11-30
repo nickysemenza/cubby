@@ -58,7 +58,7 @@ struct DevOverlayText: View {
     }
 }
 
-/// Layer 7: a "Copy diagnostics" toolbar item on every screen that carries an overlay layer.
+/// A "Copy diagnostics" toolbar item on every screen that carries developer overlays.
 /// Snapshot only on demand: reading a library-wide payload in `body` subscribes this button to
 /// every photo's state and repeatedly encodes the entire library while it is being scanned.
 struct CopyDiagnosticsButton<Payload: Encodable>: View {
@@ -91,7 +91,7 @@ struct CopyDiagnosticsButton<Payload: Encodable>: View {
     }
 }
 
-/// Layer 6: `RootView`'s bottom strip, one line naming the last request `NativeHTTPTransport`
+/// `RootView`'s bottom strip, one line naming the last request `NativeHTTPTransport`
 /// observed through `AppModel.requestTrace`.
 #if DEBUG
     struct RequestTraceStrip: View {
@@ -107,7 +107,7 @@ struct CopyDiagnosticsButton<Payload: Encodable>: View {
     }
 #endif
 
-/// Layer 3's per-row diagnostic (`PhotoEntityChooser`/`PhotoRelatedDestinationChooser`): rank
+/// The photo choosers' per-row diagnostic (`PhotoEntityChooser`/`PhotoRelatedDestinationChooser`): rank
 /// position, the winning `combined` score, and which evidence lane it came from.
 struct PhotoChooserRowDiagnostic: Encodable {
     let id: String

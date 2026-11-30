@@ -167,7 +167,7 @@ actor PhotoLibraryIO {
     }
 
     /// A 512px, local-only (no iCloud network fetch) thumbnail for the classification sweep
-    /// (B3). Deliberately its own request rather than reusing `thumbnail(for:)`'s 256px grid
+    ///. Deliberately its own request rather than reusing `thumbnail(for:)`'s 256px grid
     /// size — Vision's classifier does better on a larger frame, and this must never register a
     /// `PHImageResultIsDegradedKey` frame as final the way the grid's progressive stream can.
     ///

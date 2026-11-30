@@ -48,7 +48,7 @@ final class PhotoMatchStore {
     private(set) var directOwnersByImageID: [String: [String]] = [:]
     private(set) var revision = 0
     /// Bumped by `markAnalysis`, coalesced (at most once per second or per 50 photos, whichever
-    /// first) rather than once per photo like `revision` used to be. `.task(id:)` category-filter
+    /// first) rather than once per photo. `.task(id:)` category-filter
     /// reloads and the "N of M analysed" caption key off this instead, so a background sweep
     /// classifying thousands of photos does not force those to refetch/re-render per photo.
     private(set) var classifiedRevision = 0
@@ -85,7 +85,7 @@ final class PhotoMatchStore {
     @ObservationIgnored private var matchErrorsByID: [String: String] = [:]
     @ObservationIgnored private var cellStateBoxes: [String: PhotoGridCellStateBox] = [:]
     /// Populated by `PhotoLibraryStore`'s batch read on refresh and by the classification sweep as
-    /// it finishes each photo (B4's badge tint; developer overlays layer 1's timing/label). Absent
+    /// it finishes each photo (the badge tint; developer overlays' timing/label). Absent
     /// means "not looked at yet by either path".
     @ObservationIgnored private var analysisByID: [String: PhotoAssetSnapshot] = [:]
     @ObservationIgnored private var uncoalescedClassifiedCount = 0
@@ -213,8 +213,8 @@ final class PhotoMatchStore {
         }
     }
 
-    /// Publishes a batch of analysis snapshots into the per-id cell state (B4's badge tint; developer
-    /// overlays layer 1's timing/label). Each cell's own box (`publishCellStates` below) updates
+    /// Publishes a batch of analysis snapshots into the per-id cell state (the badge tint; developer
+    /// overlays' timing/label). Each cell's own box (`publishCellStates` below) updates
     /// immediately regardless of batch size — this call site is the only observer that needs a
     /// per-photo signal. `revision` itself is left untouched (a sweep classifying thousands of
     /// photos one at a time must not force every observer keyed on it — the ownership filter cache,

@@ -176,26 +176,30 @@ private struct EvidenceRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(label).lineLimit(2)
-            ConfidenceBar(value: confidence)
+            ConfidenceGauge(value: confidence)
         }
     }
 }
 
-/// A thin filled capsule standing in for a `Gauge` — reads at a glance in a narrow row, and its
-/// fill color doubles as the confidence label so no extra text is needed.
-private struct ConfidenceBar: View {
+/// Confidence as a system linear gauge beside its percentage, so the value never depends on the
+/// fill color alone.
+private struct ConfidenceGauge: View {
     let value: Double
 
+    private var clamped: Double { max(0, min(1, value)) }
+
     var body: some View {
-        GeometryReader { proxy in
-            ZStack(alignment: .leading) {
-                Capsule().fill(FieldGuideTokens.inset)
-                Capsule().fill(FieldGuideTokens.interaction)
-                    .frame(width: proxy.size.width * max(0, min(1, value)))
-            }
+        HStack(spacing: FieldGuideTokens.Space.sm) {
+            Gauge(value: clamped) { Text("Confidence") }
+                .gaugeStyle(.accessoryLinearCapacity)
+                .labelsHidden()
+            Text(clamped, format: .percent.precision(.fractionLength(0)))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
         }
-        .frame(height: 4)
-        .accessibilityLabel("Confidence \(Int(value * 100)) percent")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Confidence")
+        .accessibilityValue(Text(clamped, format: .percent.precision(.fractionLength(0))))
     }
 }
 
