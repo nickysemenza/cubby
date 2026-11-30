@@ -1452,7 +1452,9 @@ proposed identities and exact beneficiary/funder amounts. Approval binds the
 full proposal and original graph; changed proposals or edited originals fail.
 An itemized Purchase keeps its display label when the source resolves to its
 existing Vendor. A matched Expense keeps its title when only case or whitespace
-differs. The receipt retains its original text.
+differs. The receipt retains its original text. An accepted Expense keeps its
+recorded quantity, including an unspecified quantity, when the source supplies
+no quantity and the Product association is unchanged.
 The review's Run finding stays in Needs you while the owning
 `purchaseEvent` asks a member for a decision. Evidence research and automatic
 checks keep their owning work while the finding and its evidence remain readable.

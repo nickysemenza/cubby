@@ -890,6 +890,12 @@ export function reconcileOrderPurchase(
         const held = previousDecisions.get(field);
         if (held) provenance[field] = held.id;
       }
+      const linkedProductId = lumpChoices.get("productId")?.value ?? productId;
+      // A missing quantity on an accepted Product association is not a new acquisition.
+      const carriedQuantity =
+        prior && prior.productId === linkedProductId
+          ? prior.productQuantity
+          : (prior?.productQuantity ?? (order.policy.unpriced ? null : 1));
       const expenseId = write(
         expenseRecords,
         key,
@@ -928,12 +934,10 @@ export function reconcileOrderPurchase(
                 null)
               : null,
           notes: prior?.notes ?? carried?.notes ?? null,
-          productId: lumpChoices.get("productId")?.value ?? productId,
+          productId: linkedProductId,
           productQuantity:
             productId || lumpChoices.has("productId")
-              ? (line.quantity ??
-                prior?.productQuantity ??
-                (order.policy.unpriced ? null : 1))
+              ? (line.quantity ?? carriedQuantity)
               : null,
           url: line.productUrl ?? prior?.url ?? null,
           bookingTransactionCode:

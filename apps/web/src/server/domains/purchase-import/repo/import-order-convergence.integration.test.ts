@@ -32,6 +32,7 @@ import { drizzleSchema as schema } from "~/server/db/drizzle-schema";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { withKernelApply } from "~/server/db/kernel-apply-context";
 import { evidenceBinding, recordKey } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { emailScaffold } from "~/server/domains/email/repo/email";
@@ -767,6 +768,18 @@ describe("import order convergence", { timeout: 30_000 }, () => {
         { ...payment, basis: "proven" },
         { ...payment, basis: "decision" },
       ]);
+      const [historicalItem] = await withKernelApply(null, async () => {
+        return q
+          .update(schema.expense)
+          .set({ productQuantity: null })
+          .where(eq(schema.expense.purchaseId, result.purchase.id))
+          .returning({
+            id: schema.expense.id,
+            productId: schema.expense.productId,
+          });
+      });
+      expect(historicalItem?.productId).toBeTruthy();
+
       const { registry } = await productionKernel();
       const [preview] = await computeBatch(
         q,
@@ -780,9 +793,16 @@ describe("import order convergence", { timeout: 30_000 }, () => {
         fact,
         eventKey: scope.key,
       });
+      const proposal = difference(preview, { releaseBaseline: true });
+      expect(proposal.bindingsRemove).not.toContainEqual({
+        fact,
+        eventKey: scope.key,
+        basis: "baseline",
+      });
       expect(
-        difference(preview, { releaseBaseline: true }).bindingsRemove,
-      ).not.toContainEqual({ fact, eventKey: scope.key, basis: "baseline" });
+        proposal.updates.find((row) => row.id === historicalItem?.id)?.set
+          .productQuantity,
+      ).toBeUndefined();
       expect(preview.desired.keptBaselineBindings).toContainEqual({
         fact: paymentFact,
         eventKey: payment.eventKey,
