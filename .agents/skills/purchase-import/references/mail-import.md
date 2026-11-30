@@ -190,14 +190,22 @@ researches it later through the Research queue.
      confirmation, `prepare` refuses with `MAIL_SOURCE_HELD_BY_RUN`: link the
      notice and claim the next Email; neither retrying nor escalating changes
      that refusal.
-   - **A payment, refund, transfer, card repayment or reimbursement Email
-     without an order** (a payment app or bank notice): find its bank
-     transaction (`entity_read` `financialTransaction` by amount and date).
-     When one matches, resolve it `financial` naming it; otherwise
-     `purchase_import` `mail_resolve` it `unresolved`, category
-     `missing_evidence`, `waitingOn` the bank charge (`kind: "payment"`). It
-     reopens when that charge is accepted. Only a conflict between recorded
-     settlements is a Member hold.
+   - **A financial notice without an order.** A Member session can use
+     `financial` without `review` for a card payment, autopay or statement-payment
+     notice. Preserve a member's judgment on an unresolved Email. Name the
+     one posted inflow on the paid credit-card account for the printed amount.
+     The sender must prove the issuer Vendor. The label must identify the card
+     through an alias scoped to that Vendor's shortcode, or through the printed
+     network and a last four in force at that issuer. The bank transaction must
+     be dated on the notice's payment or due date or within three days after. Any paired funding leg must show
+     the opposite amount within that window. Another notice already linked to
+     the payment prevents the match. Cubby records the notice, transaction and
+     account evidence as agent work with automatic authority. A member can
+     correct the link in the Email report. Other financial associations require
+     member review. Pi can reuse an existing member-approved mapping for this
+     Email and checksum when the event still matches. For a missing payment,
+     resolve `unresolved` with category `missing_evidence` and `waitingOn`
+     the bank charge. A conflict between recorded settlements is a Member hold.
    - **A forwarded or shared copy, or any Email not addressed by the vendor
      to this mailbox's owner alone**: holding the mailbox never proves who
      bought it. `commit` binds a Vendor Account only on purchaser evidence and

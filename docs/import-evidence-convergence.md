@@ -739,8 +739,11 @@ Financial identifiers are namespaced by provider. A copied payment ID alone
 cannot connect an Email to a bank or Monarch record, even if amounts and labels
 agree. Without a host-verified namespace, automatic reuse requires a current
 member-accepted association for that exact Email, checksum, transaction and
-reviewed account. This applies to financial-only evidence as well as booking;
-otherwise keep the proposed association in review.
+reviewed account. A Member session can also link a card payment notice to the
+one exact posted payment under the [mail resolution rule](../.agents/skills/purchase-import/references/mail-import.md):
+the notice proves the account, amount and payment date. Its automatic association
+is source evidence. Only a member's review supplies an accepted account mapping
+for reuse or booking.
 
 Replay compares accepted transaction, account, allocation, Purchase and full
 Expense lineage. Changed accepted facts require review. Adding newly accepted
