@@ -595,7 +595,14 @@ const mailSettlementReview = z.strictObject({
     ),
 });
 export type MailSettlementReview = z.infer<typeof mailSettlementReview>;
-export const mailFinancialAssociation = mailFinancialReview.extend({
+export const paymentNoticeMatch = z.strictObject({
+  amountMinor: z.number().int().positive(),
+  currency: z.literal("USD"),
+  paymentDate: z.iso.date(),
+  accountRule: z.enum(["card_last_four", "account_alias"]),
+});
+
+const reviewedMailAssociation = mailFinancialReview.extend({
   currentAccountId: financialAccountShortcode.nullable(),
   evidenceChecksum: sha256,
   reviewedAt: z.iso.datetime(),
@@ -603,6 +610,26 @@ export const mailFinancialAssociation = mailFinancialReview.extend({
   reviewedAccountDeleted: z.boolean(),
   accountChanged: z.boolean(),
 });
+export const mailFinancialAssociation = z.union([
+  reviewedMailAssociation,
+  reviewedMailAssociation
+    .pick({
+      transactionId: true,
+      sourceAccountLabel: true,
+      currentAccountId: true,
+      evidenceChecksum: true,
+      transactionDeleted: true,
+      accountChanged: true,
+    })
+    .extend({
+      proposedBy: z.literal("agent"),
+      authority: z.literal("automatic"),
+      matchedAccountId: financialAccountShortcode,
+      matchedAccountDeleted: z.boolean(),
+      matchedAt: z.iso.datetime(),
+      match: paymentNoticeMatch,
+    }),
+]);
 /**
  * Purchaser-identity evidence from a Member session: the order page of a
  * vendor account signed in in the calling member's own browser, quoting the
@@ -676,11 +703,11 @@ const mailResolveDisposition = z.discriminatedUnion("kind", [
         })
         .optional()
         .describe(
-          "A member's review: the transaction's account and its label as the Email shows it. Pi omits it.",
+          "A member's review: the transaction's account and its label as the Email shows it. Member sessions and Mail import Runs omit it.",
         ),
     })
     .describe(
-      "The Email evidences this existing posted Financial Transaction without a Purchase: a transfer, incoming payment, reimbursement, card repayment or refund. Writes no spending. A member supplies the reviewed account. A Mail import Run may reuse only a current member-accepted Email/checksum/transaction/account association with matching event amount and direction; unqualified provider identifier equality does not establish cross-provider identity.",
+      "The Email evidences this existing posted Financial Transaction without a Purchase: a transfer, incoming payment, reimbursement, card repayment or refund. A member supplies the reviewed account. A session omits review for a uniquely matched posted card payment on the account, amount and payment or due date evidenced by its notice (up to three days later). A Mail import Run may reuse only a current member-accepted Email/checksum/transaction/account association with matching event amount and direction; unqualified provider identifier equality does not establish cross-provider identity.",
     ),
   z
     .object({

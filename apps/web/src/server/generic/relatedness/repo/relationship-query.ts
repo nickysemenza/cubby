@@ -81,7 +81,7 @@ export function relationshipQueryCondition(
     case "reviewedEmailTransactions":
       return sql`EXISTS (SELECT 1 FROM ${emailFinancialAssociationsSql} evidence WHERE evidence."emailId" = ${s("id")} AND evidence."transactionId" = ${t("id")})`;
     case "reviewedEmailAccounts":
-      return sql`EXISTS (SELECT 1 FROM ${emailFinancialAssociationsSql} evidence WHERE evidence."emailId" = ${s("id")} AND evidence."reviewedAccountId" = ${t("id")})`;
+      return sql`EXISTS (SELECT 1 FROM ${emailFinancialAssociationsSql} evidence WHERE evidence."emailId" = ${s("id")} AND evidence."accountId" = ${t("id")})`;
     default:
       const unhandled: never = query;
       throw new Error(
@@ -128,9 +128,7 @@ export function relationshipQueryTargets(
     query.kind === "reviewedEmailAccounts"
   ) {
     const transaction = query.kind === "reviewedEmailTransactions";
-    const field = sql.identifier(
-      transaction ? "transactionId" : "reviewedAccountId",
-    );
+    const field = sql.identifier(transaction ? "transactionId" : "accountId");
     const sourceId = sql`${sql.identifier(source)}.id`;
     const target = sql.identifier(
       outgoing

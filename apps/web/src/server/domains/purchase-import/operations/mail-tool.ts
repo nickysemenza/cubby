@@ -115,6 +115,7 @@ import { gmailProviderForUser } from "../repo/gmail/provider";
 import { fitMailRead, mailReadContent } from "../repo/gmail/read-content";
 import { GMAIL_PAGE_SIZE } from "../repo/gmail/sync";
 import { GmailAuthorizationError } from "../repo/gmail/tokens";
+import { senderProofVendor } from "../repo/import-vendor";
 import {
   assertMailFinancialEvidenceCurrent,
   type PreparedMailFinancialEvent,
@@ -1432,6 +1433,8 @@ export async function resolveMail(
 ) {
   const input = mailResolveInput.parse(rawInput);
   const { disposition } = input;
+  const sessionPayment =
+    disposition.kind === "financial" && !actor.runId && !!actor.oauthClientId;
   const execution = input._runExecution;
   if (!actor.runId && actor.oauthClientId && (!execution || !input.expected))
     throw createAppError(
@@ -1476,7 +1479,15 @@ export async function resolveMail(
   let purchaserContext:
     | { owner: MailOwnerContext; htmlText: string | null }
     | undefined;
-  if (disposition.kind === "financial" && actor.runId) {
+  if (
+    disposition.kind === "financial" &&
+    (actor.runId || actor.oauthClientId)
+  ) {
+    if (!actor.runId && disposition.review)
+      throw createAppError(
+        "MAIL_REQUEST_REFUSED",
+        "A Member session must omit review so Cubby can verify the payment notice. Record a member account review in the app.",
+      );
     const { mail } = await ownedMail(db, input, actor, "share");
     const message = await mailboxRow(db, mail);
     if (!message || mail.rawChecksum !== input.checksum)
@@ -1581,6 +1592,7 @@ export async function resolveMail(
         disposition,
         expected: input.expected,
         receiptRunId: receipt?.id ?? null,
+        sessionPayment,
       });
     if (disposition.kind === "linked") {
       if (!attachmentDecisions)
@@ -1806,6 +1818,9 @@ export async function resolveMail(
           transactionId: disposition.transactionId,
           reason: disposition.reason,
           review: disposition.review,
+          issuer: sessionPayment
+            ? (await senderProofVendor(tdb, mail.sender))?.vendor
+            : undefined,
           event: financialEvent
             ? await assertMailFinancialEvidenceCurrent(
                 tdb,
@@ -1947,6 +1962,7 @@ async function assertStandaloneResolvable(
     disposition: MailResolveInput["disposition"];
     expected: MailResolveInput["expected"];
     receiptRunId: RunId | null;
+    sessionPayment: boolean;
   },
 ) {
   const message = await mailboxRow(db, input.mail);
@@ -1964,6 +1980,32 @@ async function assertStandaloneResolvable(
       "MAIL_EVIDENCE_STALE",
       `This Email changed since it was read: it is now ${JSON.stringify(current)}. Read it again and resolve against its current state.`,
     );
+  if (input.sessionPayment && current.status !== "completed") {
+    const { recordSubject } = await import("~/server/kernel/api");
+    // Each decision channel and slot keeps its newest judgment, including releases.
+    const judgments = await getDb(db)
+      .selectDistinctOn([decision.channel, decision.slot], {
+        actorKind: decision.actorKind,
+        kind: decision.kind,
+      })
+      .from(decision)
+      .where(eq(decision.subject, recordSubject("email", message.id)))
+      .orderBy(
+        decision.channel,
+        decision.slot,
+        desc(decision.at),
+        desc(decision.id),
+      );
+    if (
+      judgments.some(
+        (row) => row.actorKind === "member" && row.kind !== "release",
+      )
+    )
+      throw createAppError(
+        "MAIL_REQUEST_REFUSED",
+        "A member decision protects this unresolved Email. The member must review the payment link.",
+      );
+  }
   if (message.runId && message.runId !== input.receiptRunId) {
     const [holder] = await getDb(db)
       .select(mailHolderColumns)
