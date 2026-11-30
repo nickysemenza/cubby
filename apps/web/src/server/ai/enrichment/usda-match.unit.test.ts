@@ -35,7 +35,11 @@ describe("suggestUsdaFoodBatch", () => {
       "00000000-0000-4000-8000-000000000001",
     );
     const adapter = ports(async () => {
-      throw new Error("network blip");
+      const response = Object.assign(
+        new Error('Decision request failed (400): {"error":"synthetic field"}'),
+        { status: 400 },
+      );
+      throw new Error("synthetic gateway request", { cause: response });
     });
 
     const service = createUsdaMatchService(adapter);
@@ -52,6 +56,7 @@ describe("suggestUsdaFoodBatch", () => {
         food: null,
         confidence: "low",
         reasoning: "Lookup failed.",
+        detail: 'Decision request failed (400): {"error":"synthetic field"}',
       },
     ]);
   });

@@ -240,7 +240,12 @@ export const usdaFoodSuggestionBatchInput = z.object({
 });
 
 export const usdaFoodSuggestionBatchOut = z.array(
-  z.object({ ...usdaFoodSuggestionFields, name: z.string() }),
+  z.object({
+    ...usdaFoodSuggestionFields,
+    name: z.string(),
+    /** Why a failed lookup failed, upstream response body included. */
+    detail: z.string().optional(),
+  }),
 );
 
 const ingredientMergeSuggestionItem = z.object({
