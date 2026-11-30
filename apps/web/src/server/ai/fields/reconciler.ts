@@ -80,7 +80,7 @@ import {
 } from "./research";
 
 /** The version of the rules below; a change is swept, never re-asked (ADR 0029 section 11). */
-const FIELDS_VERSION = 5;
+const FIELDS_VERSION = 4;
 
 type Row = FieldsRow;
 
@@ -682,23 +682,6 @@ async function load(
   return inputs;
 }
 
-// A proposal below the automatic bar is research, not a member choice: an
-// agent settles it with sources through the same actions.
-function belowBarProposal(
-  field: FieldPlan,
-  proposed: FieldValue | undefined,
-  personHolds: boolean,
-  vetoed: readonly string[],
-  current: FieldValue,
-): FieldValue | undefined {
-  if (proposed === undefined || field.apply === "offer" || personHolds)
-    return undefined;
-  const key = valueKey(proposed);
-  return vetoed.includes(key) || key === valueKey(current)
-    ? undefined
-    : proposed;
-}
-
 const blank = (value: unknown) =>
   value === null ||
   value === undefined ||
@@ -922,42 +905,30 @@ export function fieldsReconciler(
           }
           c.patch(target, input.id, { [field.key]: verdict.value });
           changedFields.add(field.key);
-        } else {
-          const label = `Review ${entityFieldModels[plan.entity].fields.find((candidate) => candidate.key === field.key)?.label ?? "this value"}`;
-          const answers = (value: FieldValue) => ({
-            actions: [
-              {
-                channel: "assignment" as const,
-                kind: "set" as const,
-                subject,
-                field: field.key,
-                value,
-                label: "Use this value",
-              },
-              {
-                channel: "veto" as const,
-                kind: "veto" as const,
-                subject,
-                field: field.key,
-                value,
-                label: "Wrong",
-              },
-            ],
-          });
-          if (verdict.kind === "review")
-            c.gap.decision(label, answers(verdict.proposal.value));
-          else {
-            const research = belowBarProposal(
-              field,
-              proposal?.value,
-              !prune && assignment !== null,
-              vetoed,
-              current,
-            );
-            if (research !== undefined)
-              c.gap.evidence(label, "agent", answers(research));
-          }
-        }
+        } else if (verdict.kind === "review")
+          c.gap.decision(
+            `Review ${entityFieldModels[plan.entity].fields.find((candidate) => candidate.key === field.key)?.label ?? "this value"}`,
+            {
+              actions: [
+                {
+                  channel: "assignment",
+                  kind: "set",
+                  subject,
+                  field: field.key,
+                  value: verdict.proposal.value,
+                  label: "Use this value",
+                },
+                {
+                  channel: "veto",
+                  kind: "veto",
+                  subject,
+                  field: field.key,
+                  value: verdict.proposal.value,
+                  label: "Wrong",
+                },
+              ],
+            },
+          );
       }
       if (
         plan.fields.some((field) =>

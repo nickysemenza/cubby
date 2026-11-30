@@ -1126,27 +1126,6 @@ async function applyBatch(
       ? decisionUpdates(item.computed, proposed)
       : proposed;
     const disagrees = item.computed.desired.disagreements.length > 0;
-    // Only asks that would re-ask accepted history: advance without filing
-    // them, keep the baseline, and settle any proposal (ADR 0028 item 6).
-    if (
-      heldBaseline &&
-      !disagrees &&
-      driftRuling(item.computed, proposed) === "asks"
-    ) {
-      const unfiled = new Set(
-        item.computed.missing.map((missing) => missing.inputHash),
-      );
-      plans.push({
-        ...item,
-        diff,
-        heldBaseline: true,
-        clearDrift: true,
-        gaps: item.computed.desired.gaps.filter(
-          (gap) => !gap.inputHash || !unfiled.has(gap.inputHash),
-        ),
-      });
-      continue;
-    }
     // A disagreement is shown as computed and cannot be approved. Otherwise
     // approval releases the baseline itself, and an input-triggered hold
     // shows the baseline-released computation approval applies, without the

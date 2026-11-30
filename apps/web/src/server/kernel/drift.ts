@@ -147,41 +147,10 @@ export async function historicalDeferrals(q: Q, computed: readonly Computed[]) {
 }
 
 /**
- * The baseline-held computation of each scope whose baseline-released one
- * only adds asks: what a normal run would derive, read before the publishing
- * transaction.
- */
-async function heldComputations(
-  db: Database,
-  registry: KernelRegistry,
-  computed: readonly Computed[],
-): Promise<ReadonlyMap<string, Computed>> {
-  const asks = computed.filter(
-    (entry) =>
-      entry.error === null &&
-      !!entry.desired &&
-      driftRuling(entry, difference(entry, { releaseBaseline: true })) ===
-        "asks",
-  );
-  if (!asks.length) return new Map();
-  const held = await computeBatch(
-    repositoryQueries(db),
-    registry,
-    asks[0]!.reconciler,
-    asks.map((entry) => entry.scope),
-    { db, locked: false, hideBaseline: false },
-  );
-  return new Map(held.map((entry) => [scopeId(entry.scope), entry]));
-}
-
-/**
  * Fence one page's input revisions, then publish it by ruling (ADR 0029
  * section 11): clean scopes advance with their dependencies and stale
  * proposals cleared; optional asks and the historical asks of an empty legacy
- * baseline are deferred rather than opened; a scope whose newer derivation
- * only adds asks advances under its baseline-held computation without filing
- * them, since a rules revision alone never re-asks accepted history (ADR 0028
- * item 6); in a sweep, fills go dirty so a normal run fills under the kept
+ * baseline are deferred rather than opened; in a sweep, fills go dirty so a normal run fills under the kept
  * baseline; the rest become proposals. A `refresh` (an approval found its
  * proposal changed) admits no work: it records the proposal without holding
  * the scope, or retires one that is now clean. Sweep tables hold no
@@ -192,7 +161,6 @@ async function proposeOrAdvance(
   tx: Database,
   registry: KernelRegistry,
   computed: readonly Computed[],
-  held: ReadonlyMap<string, Computed>,
   mode: "sweep" | "refresh" = "sweep",
 ): Promise<void> {
   const q = repositoryQueries(tx);
@@ -222,12 +190,11 @@ async function proposeOrAdvance(
     const needed = entry.missing.filter(
       (missing) => !deferred.has(missing.inputHash),
     );
-    const plan = (outcome: Outcome, advance = entry, unfiled = deferred) => ({
+    const plan = (outcome: Outcome) => ({
       computed: entry,
       diff,
       outcome,
-      advance,
-      unfiled,
+      unfiled: deferred,
     });
     if (unchanged && !needed.length) return [plan("clean")];
     if (
@@ -240,40 +207,18 @@ async function proposeOrAdvance(
     const ruling = driftRuling(entry, diff);
     if (ruling === "clean") return [plan("clean")];
     if (ruling === "fill") return [plan(mode === "sweep" ? "fill" : "hold")];
-    if (ruling !== "asks") return [plan(ruling)];
-    const kept = held.get(scopeId(entry.scope));
-    const keptRuling =
-      kept && kept.error === null && kept.desired
-        ? driftRuling(kept, difference(kept, { releaseBaseline: false }))
-        : null;
-    // Asks a rules revision would add are not filed, so they are not gaps.
-    if (keptRuling === "clean" || keptRuling === "asks")
-      return [
-        plan(
-          "clean",
-          kept!,
-          new Set(kept!.missing.map((missing) => missing.inputHash)),
-        ),
-      ];
-    return [plan(keptRuling === "fill" && mode === "sweep" ? "fill" : "hold")];
+    return [plan(ruling)];
   });
   const keys = [
-    ...new Set(
-      plans.flatMap((plan) => [
-        ...plan.computed.keys.keys(),
-        ...plan.advance.keys.keys(),
-      ]),
-    ),
+    ...new Set(plans.flatMap((plan) => [...plan.computed.keys.keys()])),
   ].sort();
   const revisions = await readGatedKeyRevs(q, keys);
   const fenced = plans.filter((plan) =>
-    [...plan.computed.keys, ...plan.advance.keys].every(
-      ([key, rev]) => revisions.get(key) === rev,
-    ),
+    [...plan.computed.keys].every(([key, rev]) => revisions.get(key) === rev),
   );
   const clean = fenced
     .filter((plan) => plan.outcome === "clean")
-    .map(({ advance: entry, unfiled }) => {
+    .map(({ computed: entry, unfiled }) => {
       const gaps = entry.desired!.gaps.filter(
         (gap) => gap.inputHash === null || !unfiled.has(gap.inputHash),
       );
@@ -527,14 +472,13 @@ async function sweepPage(
       rows.rows.map((row) => ({ kind: reconciler.scope, key: row.key })),
       { db, locked: false, hideBaseline: true },
     );
-    const held = await heldComputations(db, current, computed);
     return {
       cursor: { kind: reconciler.scope, after: rows.rows.at(-1)!.key },
       done: false,
       // The page publishes with its cursor, in the pass's fenced transaction.
       publish: (tx) =>
         withDatabaseOperationPhase("apply", () =>
-          proposeOrAdvance(tx, current, computed, held),
+          proposeOrAdvance(tx, current, computed),
         ),
     };
   }
@@ -798,8 +742,7 @@ async function approveOne(
         candidate.proposalHash !== proposalHash
       ) {
         // Refresh without admitting work, or retire a proposal that is now clean.
-        const held = await heldComputations(tx, registry, [computed]);
-        await proposeOrAdvance(tx, registry, [computed], held, "refresh");
+        await proposeOrAdvance(tx, registry, [computed], "refresh");
         return "stale";
       }
       const claimed = await claimForApproval(writes, registry, scope);

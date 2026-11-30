@@ -876,10 +876,9 @@ Otherwise the shape of the baseline-released difference decides who acts
   value no accepted record holds (asks the reconciler marks `fill`, such as a
   blank field's). The sweep dirties the scope; its normal run applies the
   fill and files those asks under the kept baseline.
-- **Asks only.** No record difference, only asks that would re-derive what
-  accepted records already hold. The sweep advances the scope under its
-  baseline-held computation without filing them: a rules revision alone never
-  re-asks accepted history (ADR 0028 item 6).
+- **Asks only.** No record difference, only asks that are neither `fill`
+  nor deferred as optional or historical. The sweep files none of them; they
+  wait in a priced proposal a member approves, and approval files them.
 - **Rewrite.** A record change whose reconciler declares a money read-back,
   with no ownership change, merge or non-fill ask. Cubby approves it in the
   next routine window with a Decision citing the rule. The approval reads the

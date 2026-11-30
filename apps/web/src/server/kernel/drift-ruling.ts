@@ -9,9 +9,7 @@ import { isEmptyDifference, type Difference } from "./diff";
 
 /**
  * `clean`: nothing to write or ask. `fill`: only empty values filled, or asks
- * that fill them; a normal run applies it under the kept baseline. `asks`:
- * only asks that would re-ask accepted history; a normal run advances without
- * filing them. `rewrite`: a record change Cubby approves when the scope's
+ * that fill them; a normal run applies it under the kept baseline. `rewrite`: a record change Cubby approves when the scope's
  * money facts read back unchanged. `hold`: a member decides. `disagreement`:
  * accepted inputs contradict each other; the reconciler's own gaps say who
  * resolves it.
@@ -19,7 +17,6 @@ import { isEmptyDifference, type Difference } from "./diff";
 export type DriftRuling =
   | "clean"
   | "fill"
-  | "asks"
   | "rewrite"
   | "hold"
   | "disagreement";
@@ -161,12 +158,17 @@ export function driftRuling(computed: Computed, diff: Difference): DriftRuling {
   const fillAsks = computed.missing.every((missing) => missing.fill);
   if (!ownership && semanticallyEmpty(diff)) {
     if (!computed.missing.length) return "clean";
-    return fillAsks ? "fill" : "asks";
+    return fillAsks ? "fill" : "hold";
   }
   if (!ownership && fillAsks && onlyFills(computed, diff)) return "fill";
   // A scope that owns no live record has no history to rewrite: its first
-  // booking is a normal run.
-  if (!ownership && !diff.merges.length && !ownsLiveRecords(computed))
+  // booking is a normal run. Asks a revision adds still wait on a member.
+  if (
+    !ownership &&
+    !diff.merges.length &&
+    fillAsks &&
+    !ownsLiveRecords(computed)
+  )
     return "fill";
   // A Cubby approval never re-asks accepted history (ADR 0028 item 6).
   if (

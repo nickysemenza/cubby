@@ -24,7 +24,6 @@ import {
   drift,
   keyRev,
   recordKey,
-  scopeState,
 } from "~/server/db/kernel-schema";
 import { registerOwnedColumns } from "~/server/db/owned-columns";
 import {
@@ -4447,94 +4446,6 @@ describe("evidence-facts kernel", () => {
     expect(remaining.has(runLinked)).toBe(true);
     expect(remaining.has(claimed)).toBe(true);
     expect(remaining.size).toBe(5);
-  });
-
-  it("advances a rules revision that only adds paid asks without filing them or holding the scope", async () => {
-    const seller = await insertWithShortcode(ctx.db, "vendor", {
-      name: "Synthetic priced input",
-    });
-    const scope = { kind: "fixture.pricedDrift", key: seller.id };
-    const ask = (feature: string) =>
-      defineAsk({
-        feature,
-        producer: "model",
-        promptVersion: "1",
-        input: z.object({ id: z.string() }),
-        output: z.object({ value: z.string() }),
-        policy: { tier: "fast" },
-      });
-    const asks = [ask("fixture.pricedA"), ask("fixture.pricedB")];
-    let askInput: string = scope.key;
-    const module = (version: number) =>
-      defineModule({
-        name: "pricedDrift",
-        asks,
-        reconcilers: [
-          defineReconciler<null>({
-            scope: scope.kind,
-            lane: "catalog",
-            version,
-            reads: [source.table(vendor, ["name"])],
-            writes: [],
-            asks,
-            async load(reads, keys) {
-              await Promise.all(
-                keys.map((key) => reads.for(key).rows(vendor, [key])),
-              );
-              return new Map(keys.map((key) => [key, null]));
-            },
-            reconcile(_input, c) {
-              // Later rules need two answers that were never collected.
-              if (version > 1)
-                for (const kind of asks)
-                  c.answer(
-                    kind,
-                    { id: askInput },
-                    {
-                      optional: version > 5,
-                      historical: version === 4 || version === 5,
-                    },
-                  );
-              return c.done();
-            },
-          }),
-        ],
-      });
-    const proposal = async () =>
-      (
-        await repositoryQueries(ctx.db)
-          .select({ askCount: drift.askCount })
-          .from(drift)
-          .where(eq(drift.scopeKey, scope.key))
-      )[0];
-    const first = createKernel([module(1)]);
-    await first.emitWrites(ctx.db, {
-      table: vendor,
-      ids: [seller.id],
-      columns: ["name"],
-      discovers: [scope],
-    });
-    await settle(first);
-
-    const later = createKernel([module(2)]);
-    await settle(later);
-    expect(await proposal()).toBeUndefined();
-    expect(
-      await repositoryQueries(ctx.db)
-        .select({ feature: askTable.feature })
-        .from(askTable)
-        .where(
-          inArray(askTable.feature, ["fixture.pricedA", "fixture.pricedB"]),
-        ),
-    ).toEqual([]);
-    const [state] = await repositoryQueries(ctx.db)
-      .select({ rules: scopeState.rules, stage: scopeState.stage })
-      .from(scopeState)
-      .where(eq(scopeState.scopeKey, scope.key));
-    expect(state).toEqual({
-      rules: later.registry.reconcilers.get(scope.kind)!.rules,
-      stage: "done",
-    });
   });
 
   it("prices a Drift proposal's asks from answer history and marks a missing history unknown", async () => {
