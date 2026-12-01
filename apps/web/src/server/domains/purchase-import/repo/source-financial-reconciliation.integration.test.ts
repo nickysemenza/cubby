@@ -643,7 +643,11 @@ describe("accepted source financial reconciliation", () => {
           .from(scopeState)
           .where(eq(scopeState.scopeKey, key))
       )[0];
-    expect(await held()).toMatchObject({ stage: "needs_you", error: null });
+    expect(await held()).toMatchObject({
+      stage: "waiting",
+      nextActor: "agent",
+      error: null,
+    });
     expect(
       await database.select().from(drift).where(eq(drift.scopeKey, key)),
     ).toHaveLength(1);
@@ -666,7 +670,11 @@ describe("accepted source financial reconciliation", () => {
       expenseValues(initial.expenses).map((row) => ({ ...row, cost: 42 })),
     );
     expect((await state()).allocations).toEqual(initial.allocations);
-    expect(await held()).toMatchObject({ stage: "needs_you", error: null });
+    expect(await held()).toMatchObject({
+      stage: "waiting",
+      nextActor: "agent",
+      error: null,
+    });
     expect((await state()).purchase?.id).toBe(accepted.id);
   });
 

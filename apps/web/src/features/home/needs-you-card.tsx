@@ -1,21 +1,16 @@
 import { entitySchema } from "@cubby/schemas/entity";
 import { ArrowsLeftRightIcon } from "@phosphor-icons/react/dist/csr/ArrowsLeftRight";
 import { BankIcon } from "@phosphor-icons/react/dist/csr/Bank";
-import { CheckSquareIcon } from "@phosphor-icons/react/dist/csr/CheckSquare";
 import { CopyIcon } from "@phosphor-icons/react/dist/csr/Copy";
 import { GitMergeIcon } from "@phosphor-icons/react/dist/csr/GitMerge";
 import { HandPalmIcon } from "@phosphor-icons/react/dist/csr/HandPalm";
-import { HourglassIcon } from "@phosphor-icons/react/dist/csr/Hourglass";
 import { LightbulbIcon } from "@phosphor-icons/react/dist/csr/Lightbulb";
-import { PackageIcon } from "@phosphor-icons/react/dist/csr/Package";
-import { ReceiptIcon } from "@phosphor-icons/react/dist/csr/Receipt";
 import type { Icon } from "@phosphor-icons/react/dist/lib/types";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode, type RefObject } from "react";
 
 import type { TodayKind, TodayRow } from "~/contracts/today.contract";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { useEntityCommands } from "~/entity/editing/use-entity-commands";
 import { entityDetailFor } from "~/entity/entity-detail";
 import {
   MachineryPanelFor,
@@ -47,16 +42,12 @@ import { Description } from "~/ui/text/description";
 
 /** Each kind's chip label and list glyph. */
 export const TODAY_KINDS = {
-  overdue_task: { label: "Overdue tasks", icon: CheckSquareIcon },
-  aging_evidence: { label: "Waiting", icon: HourglassIcon },
-  booking: { label: "Booking", icon: ReceiptIcon },
   statement_match: { label: "Statement match", icon: BankIcon },
   transfer_pair: { label: "Transfers", icon: ArrowsLeftRightIcon },
   product_merge: { label: "Same product?", icon: GitMergeIcon },
   duplicate_claim: { label: "Duplicates", icon: CopyIcon },
   suggestion: { label: "Suggestions", icon: LightbulbIcon },
   member_hold: { label: "Your call", icon: HandPalmIcon },
-  shelf_triage: { label: "Shelf triage", icon: PackageIcon },
 } satisfies Record<TodayKind, { label: string; icon: Icon }>;
 
 /**
@@ -213,35 +204,6 @@ function ProposalsBody({ row, handlers, body }: BodyProps) {
   return <RecordProposals id={row.subject.id} />;
 }
 
-function TaskBody({
-  taskId,
-  handlers,
-  onSettled,
-}: BodyProps & { taskId: string }) {
-  const commands = useEntityCommands("task");
-  const [error, setError] = useState<unknown>(null);
-  const complete = async () => {
-    setError(null);
-    try {
-      const outcome = await commands.bulkUpdate([taskId], { status: "done" });
-      if (outcome.ok) onSettled();
-      else
-        setError(
-          new Error(outcome.issues.map((issue) => issue.message).join("\n")),
-        );
-    } catch (caught) {
-      setError(caught);
-    }
-  };
-  useCardHandlers(
-    handlers,
-    commands.isPending ? {} : { accept: () => void complete() },
-  );
-  return error ? (
-    <ErrorDisplay live="alert" error={error} onRetry={() => void complete()} />
-  ) : null;
-}
-
 /** The transaction's own booking editor: preview, then commit the validated draft. */
 function BookingBody({
   transactionId,
@@ -364,7 +326,6 @@ export function NeedsYouCardBody(props: BodyProps): ReactNode {
     return <ProposalsBody {...props} />;
   if ("suggestionId" in source)
     return <SuggestionBody {...props} suggestionId={source.suggestionId} />;
-  if ("taskId" in source) return <TaskBody {...props} taskId={source.taskId} />;
   if ("purchaseId" in source)
     return <StatementMatchBody {...props} purchaseId={source.purchaseId} />;
   if ("financialTransactionId" in source)

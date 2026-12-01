@@ -21,6 +21,7 @@ import type {
   KernelActor,
   KernelGap,
   KernelGapAction,
+  MemberHoldKind,
 } from "@cubby/schemas/kernel/stage";
 import type { WorkClass } from "@cubby/schemas/kernel/work-windows";
 import type { ShortcodeType } from "@cubby/shared";
@@ -152,7 +153,14 @@ export type AskPolicy = {
 export type ClaimLimit = { readonly partition: string; readonly slots: number };
 
 /** A producer may replay a lapsed send only when its whole attempt is pinned here. */
-export type IncludedAskRoute = "apple_device" | "workers_ai";
+const includedAskRoutes = [
+  "apple_device",
+  "workers_ai",
+  "subscriber_credit",
+] as const;
+export type IncludedAskRoute = (typeof includedAskRoutes)[number];
+export const isIncludedAskRoute = (route: string | null) =>
+  includedAskRoutes.some((included) => included === route);
 
 export type AskKind<I = unknown, O = unknown> = {
   readonly type: "ask";
@@ -166,9 +174,12 @@ export type AskKind<I = unknown, O = unknown> = {
   readonly claimLimit?: ClaimLimit;
   /** The durable host re-enters withAsk; the worker cannot reconstruct its transport. */
   readonly hosted?: boolean;
-  readonly includedRoute?: IncludedAskRoute;
   /** Member-facing name of what this ask supplies, for its gap. */
   readonly label: string;
+  /** The route fixed by this input for the entire send, with no paid fallback. */
+  includedRoute?(input: I): IncludedAskRoute | null;
+  /** The usage feature to quote for an unpinned retry, if known. */
+  retryUsageFeature?(input: I): string | null;
   // Methods, so an AskKind<I, O> is an AskKind of the registry's shared shape.
   /** Funding admission before the ask is marked sent; throws a wait to refuse. */
   admit?(
@@ -191,8 +202,9 @@ export function defineAsk<I, O>(spec: {
   maxAttempts?: number;
   claimLimit?: ClaimLimit;
   hosted?: boolean;
-  includedRoute?: IncludedAskRoute;
+  includedRoute?: AskKind<I, O>["includedRoute"];
   label?: string;
+  retryUsageFeature?: AskKind<I, O>["retryUsageFeature"];
   admit?(
     db: Database,
     context: { runId: string | null; askId: string; background: boolean },
@@ -409,6 +421,11 @@ export type GapOptions = {
   actions?: readonly KernelGapAction[];
 };
 
+type MemberHoldOptions = Omit<GapOptions, "actions"> & {
+  holdKind: MemberHoldKind;
+  actions: readonly [KernelGapAction, ...KernelGapAction[]];
+};
+
 /** The reconciler's pure context: no database, clock or network. */
 export interface Pure {
   /** Identity only; declaring it does not insert a record or reserve storage. */
@@ -509,14 +526,22 @@ export interface Pure {
   emit(scope: ScopeRef, options?: { when: "changed" }): void;
   /**
    * Accepted inputs disagree without a safe automatic replacement. Applies no
-   * records. Raises a member decision on `input` unless `asked` says the
+   * records. Raises agent work on `input` unless `asked` says the
    * reconciler already raised the one gap that settles it.
    */
   disagree(input: string, options?: { asked: true }): void;
   gap: {
     evidence(input: string, actor: KernelActor, options?: GapOptions): void;
     answer(input: string, actor: KernelActor, options?: GapOptions): void;
-    decision(input: string, options?: GapOptions): void;
+    agent(input: string, options?: GapOptions): void;
+    hold(input: string, options: MemberHoldOptions): void;
+    choose(
+      input: string,
+      options: GapOptions & {
+        holdKind: MemberHoldKind;
+        actions: readonly KernelGapAction[];
+      },
+    ): void;
     time(input: string, until: Date, options?: GapOptions): void;
     unsupported(input: string, options?: GapOptions): void;
   };

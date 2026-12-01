@@ -31,12 +31,26 @@ export const sourceActor = (name: string): KernelActor =>
   kernelActor.parse(`source:${name}`);
 
 /** What a gap waits for; `unsupported` is a record held by decisions alone. */
-const kernelGapKind = z.enum([
+export const kernelGapKind = z.enum([
   "evidence",
   "answer",
   "decision",
   "time",
   "unsupported",
+]);
+
+export const memberHoldKind = z.enum([
+  "duplicate",
+  "settlement_conflict",
+  "identity_ambiguity",
+  "paid_spend",
+]);
+export type MemberHoldKind = z.infer<typeof memberHoldKind>;
+
+export const gapWorkClass = z.enum([
+  "member_hold",
+  "evidence_wait",
+  "agent_work",
 ]);
 
 export const decisionChannel = z.enum([
@@ -87,6 +101,8 @@ export const kernelGap = z.object({
   kind: kernelGapKind,
   /** Member-facing name of the missing input, worded by the server. */
   input: z.string(),
+  workClass: gapWorkClass.optional(),
+  holdKind: memberHoldKind.nullish(),
   actor: kernelActor,
   since: z.iso.datetime().nullable(),
   /** A `time` gap's instant; null otherwise. */
@@ -110,17 +126,26 @@ export function resolveStage(state: {
   ended: boolean;
   stuck: boolean;
   working: boolean;
-  gaps: readonly Pick<KernelGap, "kind" | "actor">[];
+  gaps: readonly Pick<KernelGap, "actor" | "workClass">[];
 }): KernelStage {
   if (state.ended) return "ended";
   if (state.stuck) return "stuck";
   if (state.working) return "working";
   const first = state.gaps[0];
   if (!first) return "done";
-  return first.actor === "you" || first.kind === "decision"
+  return first.workClass === "member_hold" ||
+    (first.workClass === undefined && first.actor === "you")
     ? "needs_you"
     : "waiting";
 }
+
+export const gapCause = z.object({
+  reconciler: z.string(),
+  gapKind: kernelGapKind,
+  workClass: gapWorkClass,
+  holdKind: memberHoldKind.nullable(),
+  since: z.iso.datetime(),
+});
 
 /** The next actor: the first gap's, or null when nothing is owed. */
 export const nextActor = (

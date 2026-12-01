@@ -72,6 +72,7 @@ export const embeddingAsk = defineAsk({
     outputRevision: "1",
   },
   label: "a search vector",
+  retryUsageFeature: () => "entity_embedding",
   async produce(input, { db }) {
     const { embedTexts } =
       await import("~/server/generic/embedding/service/semantic/embeddings");

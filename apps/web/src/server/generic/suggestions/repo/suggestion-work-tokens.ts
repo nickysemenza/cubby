@@ -59,7 +59,7 @@ export function pendingSuggestionRecordsSql(
       FROM "ScopeState" s WHERE s."scopeKind"='fields' AND EXISTS (
         SELECT 1 FROM jsonb_array_elements(s.gaps) gap
         CROSS JOIN LATERAL jsonb_array_elements(gap->'actions') action
-        WHERE gap->>'actor' = ${"you"} AND gap->>'kind' = ${"decision"}
+        WHERE gap->>'kind' = ${"decision"}
           AND action->>'subject' = s."scopeKey" AND action ? ${"field"})
       ${ids ? sql`AND EXISTS (SELECT 1 FROM jsonb_array_elements(s.inputs) used JOIN "Ask" k ON k."inputHash"=used->>'inputHash' WHERE k.id=ANY(${uuidArrayParam(ids)}))` : sql``}`,
         ]

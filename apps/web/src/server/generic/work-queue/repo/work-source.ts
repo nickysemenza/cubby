@@ -5,6 +5,7 @@ import type {
   WorkExecutor,
   WorkFamily,
   WorkLink,
+  WorkQueueInput,
 } from "@cubby/schemas/work-queue";
 import { SQL, sql, type SQLWrapper } from "drizzle-orm";
 
@@ -17,6 +18,8 @@ import { getDb } from "~/server/db/helpers/core";
  * queue.
  */
 export interface WorkScope {
+  readonly memberPartyId?: string | null;
+  readonly view?: WorkQueueInput["view"];
   /** The record a detail strip reads; a source with another entity skips. */
   readonly record?: {
     readonly entity: ShortcodeEntity;
@@ -123,6 +126,7 @@ export interface WorkCandidateColumns {
   readonly shared?: boolean | SQL;
   readonly amount?: SQL;
   readonly date?: SQL;
+  readonly cause?: SQL;
 }
 
 /**
@@ -176,6 +180,7 @@ const workCandidateColumns = (
     amount: sql<
       number | null
     >`${columns.amount ?? sql`NULL`}::double precision`.as("amount"),
+    cause: sql`${columns.cause ?? sql`NULL`}::jsonb`.as("cause"),
     date: sql<string | null>`${columns.date ?? sql`NULL`}::date`.as("date"),
   };
 };

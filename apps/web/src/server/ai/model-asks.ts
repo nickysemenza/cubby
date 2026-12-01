@@ -3,6 +3,7 @@ import { runEntityId } from "@cubby/schemas/identifiers";
 import { FIELDS_SCOPE } from "@cubby/schemas/kernel/capability";
 import {
   openAiEffortSchema,
+  providerFor,
   supportedChatModelSchema,
   supportedDecisionModelSchema,
 } from "@cubby/shared/ai/models";
@@ -204,6 +205,11 @@ export const modelAsks = declarations.map((feature) =>
           : "decision-choice.v1",
     },
     label: feature.feature,
+    includedRoute: (input) =>
+      input.kind === "choice" && providerFor(input.model) === "cloudflare"
+        ? "workers_ai"
+        : null,
+    retryUsageFeature: () => feature.feature,
     admit: (db, context) =>
       admitModel(db, feature.tier, context, isHistoryFeature(feature)),
     async produce(input, { db, runId, attributedRunId, ask }) {

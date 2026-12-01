@@ -53,6 +53,12 @@ describe("machinery.needsYou MCP read", () => {
         kind: "decision" as const,
         input: `Synthetic choice ${index}`,
         actor: index < 2 ? "you" : "cubby",
+        ...(index < 2
+          ? {
+              workClass: "member_hold" as const,
+              holdKind: "identity_ambiguity" as const,
+            }
+          : {}),
         since: `2026-01-0${index + 1}T00:00:00.000Z`,
         until: null,
         inputHash: null,

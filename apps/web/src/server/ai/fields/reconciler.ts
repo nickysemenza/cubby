@@ -929,7 +929,7 @@ export function fieldsReconciler(
           c.patch(target, input.id, { [field.key]: verdict.value });
           changedFields.add(field.key);
         } else if (verdict.kind === "review")
-          c.gap.decision(
+          c.gap.agent(
             `Review ${entityFieldModels[plan.entity].fields.find((candidate) => candidate.key === field.key)?.label ?? "this value"}`,
             {
               actions: [

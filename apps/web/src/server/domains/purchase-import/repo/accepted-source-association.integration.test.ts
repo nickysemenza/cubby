@@ -986,7 +986,7 @@ describe("reviewed accepted source Product association", () => {
         expect(
           work.items.find((row) => row.key === `finding:${id}`),
         ).toMatchObject({
-          executor: "human",
+          executor: "agent",
           actions: [{ id: "review-order-lines" }],
         });
         const second = await prepareMemberImport(ctx.db, ctx.actor, {

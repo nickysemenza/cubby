@@ -18,7 +18,11 @@ Vendor or Vendor alias.
 Cubby owns durable scheduling, matching, suggestions, booking and guarded
 corrections. Record evidence and inspect its receipts; do not chain transaction
 creation, reference attachment, Expense booking or account merges after intake.
-Keep existing actionable account/identity/correction review visible. Missing source proof blocks automatic actions, creates no new member task, and never permits guessing a judgment. Order and receipt work uses [purchase-import](../purchase-import/SKILL.md).
+Use the existing answer actions for likely duplicate occurrences, settlement
+conflicts and account identity choices. Name missing statement or receipt
+evidence in its Evidence wait. Continue researching mapping and coverage gaps
+from retained records. Order and receipt work uses
+[purchase-import](../purchase-import/SKILL.md).
 
 ## Monarch MCP collection
 

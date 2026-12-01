@@ -16,20 +16,9 @@ import {
 } from "~/contracts/today.contract";
 import { formatCurrency } from "~/lib/number-format";
 import type { Database } from "~/server/db";
-import { PURCHASER_QUESTION_REASON } from "~/server/domains/email/repo/work-sources";
-import { PURCHASE_LINK_QUESTION_REASON } from "~/server/domains/email/repo/work-sources";
-import { purchaseLinkQuestionActions } from "~/server/domains/purchase-import/repo/email-purchase-decision";
-import { purchaserQuestionActions } from "~/server/domains/purchase-import/repo/purchaser-evidence";
-import {
-  countShelfTriage,
-  readOverdueTasks,
-  SHELF_TRIAGE_VIEW,
-} from "~/server/domains/today/repo/today-sources";
+import { memberNeedsYouAdditional } from "~/server/domains/work/service/member-holds";
 import { readWorkQueue } from "~/server/domains/work/service/work-queue-read";
-import {
-  listSuggestionPage,
-  suggestionCountsByFamily,
-} from "~/server/generic/suggestions/repo/suggestion-list";
+import { listSuggestionPage } from "~/server/generic/suggestions/repo/suggestion-list";
 import { jsonCursor } from "~/server/lib/json-cursor";
 
 type WorkRow = z.output<typeof workQueueOutSchema>["items"][number];
@@ -40,22 +29,15 @@ type TodayInput = z.output<typeof todayNeedsYouInput>;
  * reads at its page maximum; its per-kind counts cover the rows read when the
  * member's Review view holds more.
  */
-const CAP = { work: 100, clusters: 100, suggestions: 200, tasks: 200 };
+const CAP = { work: 100, clusters: 100, suggestions: 200 };
 
 /** Work queue reasons with a dedicated Today kind; the rest are Member holds. */
 const WORK_KINDS = {
-  financial_transaction_booking: "booking",
-  financial_transaction_allocation: "booking",
-  financial_transaction_classification: "booking",
-  financialTransactionAllocationDefects: "booking",
   settlement_reference: "statement_match",
   settlement_mismatch: "statement_match",
   settlement_party_conflict: "statement_match",
   settlement_tender_conflict: "statement_match",
   purchasesNotReconciling: "statement_match",
-  // Evidence waits past their posting window: before it they read Waiting.
-  "reconciliation:transfer": "aging_evidence",
-  purchaseFinancialSettlementMismatches: "aging_evidence",
   // Private diagnostics, routed to the member who owns every referenced record.
   duplicateFinancialTransactionSourceRefs: "duplicate_claim",
   duplicateFinancialAccountSourceAliases: "duplicate_claim",
@@ -63,8 +45,6 @@ const WORK_KINDS = {
 type WorkKind = (typeof WORK_KINDS)[keyof typeof WORK_KINDS];
 const workKindOf = (key: string): WorkKind | undefined =>
   Object.entries(WORK_KINDS).find(([reason]) => reason === key)?.[1];
-/** Diagnostic counts Today replaces with its own per-record rows. */
-const REPLACED_WORK_REASONS = new Set(["overdueTasks"]);
 /** Suggestions are read per Suggestion, not per record. */
 const WORK_FAMILIES = [
   "research",
@@ -77,16 +57,12 @@ const WORK_FAMILIES = [
 ] as const;
 
 const TIER = {
-  overdue_task: "overdue",
-  aging_evidence: "overdue",
-  booking: "money",
   statement_match: "money",
   transfer_pair: "money",
   duplicate_claim: "money",
   product_merge: "other",
   suggestion: "other",
   member_hold: "other",
-  shelf_triage: "other",
 } as const satisfies Record<TodayKind, TodayTier>;
 /** Money and identity reviews open their existing editor; never one key. */
 const REVIEW_ACTIONS: TodayRow["actions"] = ["edit", "open", "skip"];
@@ -219,9 +195,9 @@ function workRow(
   row: WorkRow,
   kind: WorkKind,
   reason: string,
-  now: string,
 ): TodayRow | null {
-  const since = row.date ? dayStart(row.date) : now;
+  const since = row.cause?.since ?? (row.date ? dayStart(row.date) : null);
+  if (!since) return null;
   const subject =
     row.entity && row.id
       ? { entity: row.entity, id: row.id, label: row.name }
@@ -285,7 +261,7 @@ function decodeCursor(cursor: string): Pick<TodayRow, "tier" | "since" | "id"> {
 }
 
 /**
- * Order, count and page the assembled rows: tier, then oldest `since`, ties
+ * Order, count and page the assembled rows: money first, then oldest `since`, ties
  * on id. Counts cover every kind before the kind filter; the cursor is the
  * last row's sort key, so a page stays stable while earlier rows resolve.
  */
@@ -326,14 +302,7 @@ type TodayRead = {
   now?: Date;
 };
 
-/**
- * The member's Today list, composed from existing reads: the Review view of
- * the work queue behind the member fence (private diagnostics reach only the
- * member who owns every referenced record, before any count), machinery
- * Needs you clusters with the remaining work rows as supplements, pending
- * Suggestions, overdue Tasks and the shelf triage view. Rows only describe
- * work; every write goes through the existing command for its source.
- */
+/** Today's holds share the kernel cluster read and the owning domain actions. */
 export async function readTodayNeedsYou({
   db,
   memberPartyId,
@@ -341,15 +310,13 @@ export async function readTodayNeedsYou({
   now = new Date(),
 }: TodayRead): Promise<TodayNeedsYouOutput> {
   const generatedAt = now.toISOString();
-  const [work, suggestions, tasks, shelf] = await Promise.all([
+  const [work, suggestions] = await Promise.all([
     readWorkQueue(db, {
       input: { view: "human", family: [...WORK_FAMILIES], pageSize: CAP.work },
       memberPartyId,
       memberOnly: true,
     }),
     listSuggestionPage(db, { status: "pending", limit: CAP.suggestions }),
-    readOverdueTasks(db, CAP.tasks),
-    countShelfTriage(db),
   ]);
 
   const rows: TodayRow[] = [];
@@ -365,130 +332,61 @@ export async function readTodayNeedsYou({
     counts[row.kind] += 1;
   };
 
-  const supplements = new Map<
-    string,
-    { entity: string; shortcode: string; firstGap: string }
-  >();
   for (const row of work.items) {
-    if (row.reasonKeys.some((key) => REPLACED_WORK_REASONS.has(key))) continue;
     const reason = row.reasonKeys.find((key) => workKindOf(key));
     const kind = reason ? workKindOf(reason) : undefined;
     if (reason && kind) {
-      const mapped = workRow(row, kind, reason, generatedAt);
+      const mapped = workRow(row, kind, reason);
       if (mapped) add(mapped);
-      continue;
     }
-    if (row.entity && row.id && !supplements.has(row.id))
-      supplements.set(row.id, {
-        entity: row.entity,
-        shortcode: row.id,
-        firstGap: row.reason,
-      });
   }
 
-  const purchaser = await purchaserQuestionActions(
-    db,
-    [...supplements.values()]
-      .filter(
-        (row) =>
-          row.entity === "email" &&
-          row.firstGap.startsWith(PURCHASER_QUESTION_REASON),
-      )
-      .map((row) => row.shortcode),
-  );
-  const purchaseLink = await purchaseLinkQuestionActions(
-    db,
-    [...supplements.values()]
-      .filter(
-        (row) =>
-          row.entity === "email" &&
-          row.firstGap === PURCHASE_LINK_QUESTION_REASON,
-      )
-      .map((row) => row.shortcode),
-  );
   const kernel = await import("~/server/kernel/api");
   const clusters = await kernel.needsYou(db, {
     limit: CAP.clusters,
-    additional: [...supplements.values()].map((row) =>
-      purchaseLink.has(row.shortcode)
-        ? { ...row, actions: purchaseLink.get(row.shortcode) }
-        : purchaser.has(row.shortcode)
-          ? { ...row, actions: purchaser.get(row.shortcode) }
-          : row,
-    ),
+    memberPartyId,
+    additional: await memberNeedsYouAdditional(db, memberPartyId),
   });
-  // A record's own pending field Suggestion is its Needs you row; its kernel
-  // hold would list the same decision twice.
-  const suggested = new Set(
-    suggestions.items
-      .filter((row) => row.family === "field")
-      .map((row) => row.record.id),
-  );
   for (const item of clusters.items)
-    if (item.cluster.count > 1 || !suggested.has(item.shortcode))
-      add({
-        id: `member_hold:${item.cluster.key}`,
-        kind: "member_hold",
-        tier: TIER.member_hold,
-        since: item.since ?? generatedAt,
-        subject: {
-          entity: item.entity,
-          id: item.shortcode,
-          label: item.shortcode,
-        },
-        title: item.firstGap,
-        detail:
-          item.cluster.count > 1
-            ? `${item.cluster.count} records: ${item.cluster.sample.join(", ")}`
-            : null,
-        effect: [],
-        actions: REVIEW_ACTIONS,
-        open: recordOpen(item.shortcode),
-        source: { cluster: item.cluster.key },
-      });
+    add({
+      id: `member_hold:${item.cluster.key}`,
+      kind: "member_hold",
+      tier: TIER.member_hold,
+      since: item.since,
+      subject: {
+        entity: item.entity,
+        id: item.shortcode,
+        label: item.shortcode,
+      },
+      title: item.firstGap,
+      detail:
+        item.cluster.count > 1
+          ? `${item.cluster.count} records: ${item.cluster.sample.join(", ")}`
+          : null,
+      effect: [],
+      actions: REVIEW_ACTIONS,
+      open:
+        item.holdKind === "paid_spend"
+          ? { to: "/work", search: { cluster: item.cluster.key } }
+          : recordOpen(item.shortcode),
+      source: { cluster: item.cluster.key },
+    });
   counts.member_hold = Math.max(counts.member_hold, clusters.clusterCount);
 
-  for (const suggestion of suggestions.items) add(suggestionRow(suggestion));
-  if (suggestions.next !== null) {
-    // Truncated: count pending Suggestions per family from the counts read.
-    const { families } = await suggestionCountsByFamily(db, {});
-    const pending = (family: string) =>
-      families.find((entry) => entry.family === family)?.pending ?? 0;
-    counts.suggestion = pending("field") + pending("recommendation");
-    counts.transfer_pair = pending("transfer_pair");
-    counts.product_merge = pending("product_pair");
+  const reviewingSuggestions = input.kind?.includes("suggestion") ?? false;
+  for (const suggestion of suggestions.items) {
+    if (
+      suggestion.family === "field" ||
+      suggestion.family === "recommendation"
+    ) {
+      if (reviewingSuggestions) add(suggestionRow(suggestion));
+    } else if (
+      suggestion.actions.some(
+        ({ verb }) => verb === "accept" || verb === "dismiss",
+      )
+    ) {
+      add(suggestionRow(suggestion));
+    }
   }
-
-  for (const task of tasks.items)
-    add({
-      id: `overdue_task:${task.id}`,
-      kind: "overdue_task",
-      tier: TIER.overdue_task,
-      since: dayStart(task.due),
-      subject: { entity: "task", id: task.id, label: task.name },
-      title: task.name,
-      detail: `Due ${task.due}`,
-      effect: [`Status: Done on ${task.name}`],
-      actions: ["accept", "open", "skip"],
-      open: recordOpen(task.id),
-      source: { taskId: task.id },
-    });
-  counts.overdue_task = tasks.count;
-
-  if (shelf > 0)
-    add({
-      id: `shelf_triage:${SHELF_TRIAGE_VIEW}`,
-      kind: "shelf_triage",
-      tier: TIER.shelf_triage,
-      since: generatedAt,
-      subject: null,
-      title: `${shelf} bought ${shelf === 1 ? "product is" : "products are"} on no shelf`,
-      detail: "Discard, stock or park each in Unknown",
-      effect: [],
-      actions: ["open", "skip"],
-      open: { to: "/inventory/triage" },
-      source: { triage: { run: null, categoryId: null, minSpend: null } },
-    });
-
   return pageTodayRows(rows, counts, input, generatedAt);
 }

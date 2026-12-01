@@ -3,7 +3,11 @@ import { suggestionReviewRowSchema } from "@cubby/schemas/ai";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import { shortcodeEntities } from "@cubby/schemas/entity-manifest";
 import { parseEntityRef } from "@cubby/schemas/identifiers";
-import { decisionChannel, decisionKind } from "@cubby/schemas/kernel/stage";
+import {
+  decisionChannel,
+  decisionKind,
+  kernelGapKind,
+} from "@cubby/schemas/kernel/stage";
 import { suggestionStrength } from "@cubby/schemas/suggestion-list";
 import { getTableColumns, sql, type SQL } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
@@ -137,8 +141,8 @@ function pendingFieldCandidates(scope: FieldScope, withCurrent: boolean) {
       FROM "ScopeState" s
       CROSS JOIN LATERAL jsonb_array_elements(s.gaps) gap
       WHERE s."scopeKind"='fields'
-        AND s.gaps @> '[{"actor":"you"}]'::jsonb
-        AND gap.value->>'actor' = 'you'
+        AND s.gaps @> ${JSON.stringify([{ kind: kernelGapKind.enum.decision }])}::jsonb
+        AND gap.value->>'kind' = ${kernelGapKind.enum.decision}
         ${scope.entity ? sql`AND ${entity} = ${scope.entity}` : sql``}
         ${scopes ? sql`AND s."scopeKey" = ANY(${textArrayParam(scopes)})` : sql``}
     ) s

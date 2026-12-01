@@ -350,7 +350,8 @@ const transferPair = defineReconciler<Input>({
           )?.kind === "same",
       );
       if (accepted.length !== 1) {
-        c.gap.decision("which opposite bank event is the same transfer", {
+        c.gap.choose("which opposite bank event is the same transfer", {
+          holdKind: "settlement_conflict",
           actions: candidates.flatMap((row) => [
             {
               channel: "identity" as const,
@@ -427,7 +428,7 @@ const transferPair = defineReconciler<Input>({
       ) ||
       !input.parties.some((row) => row.id === values.toPartyId && live(row))
     ) {
-      c.gap.decision(
+      c.gap.agent(
         "the transfer date, positive amount and live endpoint parties",
       );
       return keep(c);

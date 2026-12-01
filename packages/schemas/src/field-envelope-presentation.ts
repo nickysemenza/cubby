@@ -342,12 +342,9 @@ export function machineryCoverageLabel(collection: {
     : null;
 }
 
-/**
- * @public A paid call Cubby will not resend on its own. Explicit retry accepts
- * a possible repeat charge without claiming the original was not sent.
- */
+/** @public An unknown outcome and where to answer a priced retry. */
 export const MACHINERY_UNKNOWN_CALL_NOTE =
-  "Cubby won't send this paid call again on its own. Asking again may charge again if the original call went through.";
+  "The request was sent and its outcome is unknown. Authorize a priced retry in Work Overview.";
 /** @public After a decision: the scope reruns before the value changes. */
 export const MACHINERY_DECIDED_NOTE =
   "Recorded. Cubby reworks this next; the stage shows its progress.";

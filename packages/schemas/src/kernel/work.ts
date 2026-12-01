@@ -3,11 +3,10 @@ import { workQueueOutSchema } from "../work-queue";
 import { z } from "zod";
 
 import { passWork, kernelWaitCause } from "./machinery";
-import { kernelGap, kernelStage } from "./stage";
+import { kernelGap, gapCause, kernelStage } from "./stage";
 
 export const needsYouGroup = z.object({
-  entity: z.string(),
-  firstGap: z.string(),
+  key: z.string(),
 });
 
 /**
@@ -18,13 +17,12 @@ export const needsYouGroup = z.object({
  */
 export const needsYouPage = z.object({
   items: z.array(
-    z.object({
+    gapCause.extend({
       entity: z.string(),
       shortcode: z.string(),
       stage: kernelStage,
       firstGap: z.string(),
       actions: kernelGap.shape.actions,
-      since: z.iso.datetime().nullable(),
       cluster: z.object({
         key: z.string(),
         count: z.number().int().positive(),
@@ -36,7 +34,14 @@ export const needsYouPage = z.object({
   count: z.number().int().nonnegative(),
   clusterCount: z.number().int().nonnegative(),
   groups: z
-    .array(needsYouGroup.extend({ count: z.number().int().positive() }))
+    .array(
+      gapCause.extend({
+        key: z.string(),
+        entity: z.string(),
+        firstGap: z.string(),
+        count: z.number().int().positive(),
+      }),
+    )
     .optional(),
 });
 export type NeedsYouPage = z.infer<typeof needsYouPage>;
@@ -53,6 +58,7 @@ export const recordGapsPage = z.object({
       shortcode: z.string(),
       name: z.string(),
       reason: z.string(),
+      cause: gapCause.nullable(),
       gaps: z.array(
         z.object({
           /** The failing data check; null for a field only Cubby's Ask names. */

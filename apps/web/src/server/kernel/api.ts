@@ -97,7 +97,7 @@ export {
 } from "./pass";
 export type { DecisionWriters, StoredDecision } from "./decide";
 export { NEEDS_YOU_DECIDE } from "./drift";
-export { isDriftGap, MEMBER_WORK_GAP_PATH } from "./held-gap";
+export { isDriftGap } from "./held-gap";
 export { ASK_OUTCOME_FIELD, askSubject } from "./ask-gap";
 export type { Reads, ScopeReads } from "./reads";
 export { effectiveBindings } from "./reads";
@@ -145,6 +145,36 @@ export {
   type MachineryListRow,
 } from "./projection";
 export { createKernel, type Kernel } from "./kernel";
+
+/** The Work queue's non-member kernel candidates. */
+export async function scopeGapRecords(
+  db: Database,
+  memberPartyId: string | null,
+): Promise<import("drizzle-orm").SQL> {
+  const { scopeGapRecordsSql } = await import("./work");
+  const { registry } = await productionKernel();
+  return scopeGapRecordsSql(registry, {
+    supplementalAsks: (
+      await (
+        await import("./ask-gap")
+      ).readAskRetryWork(db, registry, memberPartyId)
+    ).other,
+  });
+}
+
+export async function askRetryBatches(
+  db: Database,
+  memberPartyId: string | null,
+) {
+  const { readAskRetryWork } = await import("./ask-gap");
+  return (
+    await readAskRetryWork(
+      db,
+      (await productionKernel()).registry,
+      memberPartyId,
+    )
+  ).paid;
+}
 
 /** Append evidence rows; returns the facts inserted (a duplicate inserts nothing). */
 export async function append(

@@ -246,6 +246,8 @@ function StuckItem({
               ? "Queued again."
               : "Not retried: it is already running or finished."}
           </output>
+        ) : failure.unknown ? (
+          <span className="text-xs text-muted-foreground">Outcome unknown</span>
         ) : (
           <Button
             size="xs"
@@ -253,7 +255,7 @@ function StuckItem({
             disabled={retry.isPending}
             onClick={() => retry.mutate(failure.target)}
           >
-            {failure.unknown ? "Ask again (may charge again)" : "Retry"}
+            Retry
           </Button>
         )}
       </Row>

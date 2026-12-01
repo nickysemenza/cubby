@@ -43,7 +43,7 @@ import {
   WorkRetryableError,
 } from "~/server/kernel/work-errors";
 
-import type { AskOutcome } from "./ask-gap";
+import { unknownAskRetry, type AskOutcome } from "./ask-gap";
 import {
   claimAsks,
   claimAsk,
@@ -350,10 +350,9 @@ async function wakeWaitingPasses(
 }
 
 /**
- * A member's statement about an ask Cubby cannot settle alone, applied in
- * the decision's transaction: `retry` accepts a possible repeat charge for an
- * unknown call or re-queues one that failed or was given up; `abandoned` gives
- * up. Waiting scopes rerun and waiting passes run.
+ * Settle the Ask inside the Decision transaction. A retry of an unknown call
+ * needs a pinned included route or the member's approval of the priced batch.
+ * Waiting scopes and passes wake after settlement.
  */
 export async function settleAskOutcome(
   tx: Database,
@@ -361,14 +360,26 @@ export async function settleAskOutcome(
   inputHash: string,
   outcome: AskOutcome,
   actor: DecisionActorKind,
+  paidBatchAuthorized = false,
 ): Promise<void> {
+  const retry =
+    outcome === "retry" && !paidBatchAuthorized
+      ? await unknownAskRetry(tx, inputHash)
+      : null;
+  if (retry === "priced_batch")
+    throw new KernelContractError(
+      "Answer the priced retry batch in Work Overview.",
+    );
+  if (outcome === "retry" && paidBatchAuthorized && actor !== "member")
+    throw new KernelContractError("A member must authorize the retry charge.");
+  const canRetryUnknown = paidBatchAuthorized || retry === "included";
   const q = repositoryQueries(tx);
   const updated = await q.execute<{ id: string }>(
     outcome === "retry"
-      ? sql`UPDATE "Ask" SET state = ${ASK.queued}, attempts = 0, "cancelledAt" = NULL, "sentAt" = NULL,
+      ? sql`UPDATE "Ask" SET state = ${ASK.queued}, attempts = 0, "cancelledAt" = NULL, "sentAt" = NULL, "includedRoute" = NULL,
             "claimToken" = NULL, "claimDeadline" = NULL, "waitCause" = NULL, "availableAt" = now()
           WHERE "inputHash" = ${inputHash}
-            AND ((state = ${ASK.unknown} AND ${actor === "member"}) OR (state = ${ASK.queued}
+            AND ((state = ${ASK.unknown} AND ${canRetryUnknown}) OR (state = ${ASK.queued}
               AND ("cancelledAt" IS NOT NULL OR attempts >= "maxAttempts")))
             AND NOT coalesce("claimDeadline" > now(), false)
           RETURNING id`
@@ -380,7 +391,7 @@ export async function settleAskOutcome(
   const ask = updated.rows[0];
   if (!ask)
     throw new KernelContractError(
-      `The ask ${inputHash} is not in a state that "${outcome}" applies to.${outcome === "retry" && actor !== "member" ? " A member must choose whether to retry an unknown call; it may charge again." : ""}`,
+      `The ask ${inputHash} is not in a state that "${outcome}" applies to.`,
     );
   const passes = await wakeWaitingPasses(q, ask.id, {
     member: actor === "member",
@@ -636,6 +647,12 @@ type ClaimedEntry = {
   ask: ClaimedAsk & { maxAttempts: number };
 };
 
+function includedRouteOf({ kind, input }: ClaimedEntry) {
+  if (!kind.includedRoute) return null;
+  const parsed = kind.input.safeParse(input);
+  return parsed.success ? kind.includedRoute(parsed.data) : null;
+}
+
 /**
  * Run claimed asks: admission, the response cache's in-flight claims, one
  * `sent` statement for the batch, the calls, then each Answer committed. A
@@ -751,7 +768,7 @@ async function executeClaimedCalls(
       ready.map(({ index }) => ({
         id: entries[index]!.ask.id,
         token: entries[index]!.ask.token,
-        route: entries[index]!.kind.includedRoute ?? null,
+        route: includedRouteOf(entries[index]!),
       })),
     )}::jsonb) AS r(id uuid, token uuid, route text)
     WHERE a.id = r.id AND a."claimToken" = r.token AND a.state = ${ASK.queued}

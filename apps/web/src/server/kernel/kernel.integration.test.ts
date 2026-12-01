@@ -92,7 +92,6 @@ import { applyComputed, runClaimedScopes } from "./apply";
 import {
   AskUnknownError,
   claimExternalAsk,
-  expireAsks,
   queueAsk,
   runQueuedAsks,
   settleAskOutcome,
@@ -1197,7 +1196,8 @@ describe("evidence-facts kernel", () => {
         expect(c.reference("vendor", seller.id, { format: "shortcode" })).toBe(
           seller.shortcode,
         );
-        c.gap.decision("a reviewed identity", {
+        c.gap.hold("a reviewed identity", {
+          holdKind: "identity_ambiguity",
           actions: [
             {
               channel: "assignment",
@@ -1298,11 +1298,16 @@ describe("evidence-facts kernel", () => {
       name: "Synthetic queue seller",
     });
     const additional = [
-      { entity: "vendor", shortcode: seller.shortcode, firstGap: "Duplicate" },
       {
         entity: "vendor",
         shortcode: otherSeller.shortcode,
         firstGap: "Synthetic queue gap",
+        since: "2026-01-01T00:00:00.000Z",
+        reconciler: "fixture.vendorQueue",
+        gapKind: "decision" as const,
+        workClass: "member_hold" as const,
+        holdKind: "identity_ambiguity" as const,
+        actions: [read.gaps.items[0]!.actions[0]!] as const,
       },
     ];
     const combined = await kernel.needsYou(ctx.db, { additional });
@@ -1316,33 +1321,49 @@ describe("evidence-facts kernel", () => {
     expect(
       await kernel.needsYou(ctx.db, { additional, limit: 1, offset: 1 }),
     ).toEqual({ count: 2, clusterCount: 2, items: combined.items.slice(1) });
-    expect(
-      await kernel.needsYou(ctx.db, { additional, summary: true }),
-    ).toEqual({
+    const summary = await kernel.needsYou(ctx.db, {
+      additional,
+      summary: true,
+    });
+    expect(summary).toMatchObject({
       count: 2,
       clusterCount: 0,
       items: [],
       groups: expect.arrayContaining([
-        { entity: "vendor", firstGap: "a reviewed identity", count: 1 },
-        { entity: "vendor", firstGap: "Synthetic queue gap", count: 1 },
+        expect.objectContaining({
+          key: combined.items[0]?.cluster.key,
+          reconciler: consumer.scope,
+          holdKind: "identity_ambiguity",
+          since: expect.any(String),
+          count: 1,
+        }),
+        expect.objectContaining({
+          key: combined.items[1]?.cluster.key,
+          reconciler: "fixture.vendorQueue",
+          count: 1,
+        }),
       ]),
     });
     expect(
       await kernel.needsYou(ctx.db, {
         additional,
-        group: { entity: "vendor", firstGap: "Synthetic queue gap" },
+        group: { key: combined.items[1]!.cluster.key },
       }),
     ).toEqual({ count: 1, clusterCount: 1, items: combined.items.slice(1) });
-    const agent = await kernel.needsYou(ctx.db, { actor: "agent", additional });
-    expect(agent.count).toBe(2);
-    expect(agent.items).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          shortcode: otherSeller.shortcode,
-          stage: "waiting",
-        }),
-      ]),
-    );
+    const agent = await kernel.needsYou(ctx.db, {
+      actor: "agent",
+      additional: additional.map((row) => ({
+        ...row,
+        workClass: "agent_work",
+        holdKind: null,
+      })),
+    });
+    expect(agent.items).toEqual([
+      expect.objectContaining({
+        shortcode: otherSeller.shortcode,
+        stage: "waiting",
+      }),
+    ]);
   });
 
   it("coalesces declared Catalog creation across scopes and keeps each record's audit provenance", async () => {
@@ -3022,6 +3043,7 @@ describe("evidence-facts kernel", () => {
       promptVersion: "1",
       input: z.string(),
       output: z.string(),
+      includedRoute: () => "subscriber_credit",
       produce: async () => {
         calls++;
         return { output: "Synthetic answer" };
@@ -3040,12 +3062,22 @@ describe("evidence-facts kernel", () => {
         sql`SELECT "inputHash" FROM "Ask" WHERE feature = ${ask.feature}`,
       )
     ).rows;
+    await expect(
+      settleAskOutcome(
+        ctx.db,
+        kernel.registry,
+        row!.inputHash,
+        "retry",
+        "member",
+      ),
+    ).rejects.toThrow("Answer the priced retry batch");
     await settleAskOutcome(
       ctx.db,
       kernel.registry,
       row!.inputHash,
       "retry",
       "member",
+      true,
     );
     expect(await kernel.withAsk(ctx.db, ask, "synthetic", options)).toBe(
       "Synthetic answer",
@@ -3967,20 +3999,12 @@ describe("evidence-facts kernel", () => {
     );
   });
 
-  it("never sends an unknown ask again without a member accepting a possible repeat charge", async () => {
+  it("lets an agent explicitly retry an unknown Ask on its included route", async () => {
     let calls = 0;
     const { kernel, fixture } = kernelWith({
       categorize: async () => {
         calls += 1;
         if (calls > 1) return "Groceries";
-        // The Worker stalls past its claim: expiry finds the sent ask first.
-        await repositoryQueries(ctx.db).execute<{
-          stage: string;
-          actor: string;
-        }>(
-          sql`UPDATE "Ask" SET "claimDeadline" = now() - interval '1 second' WHERE state = ${ASK.sent}`,
-        );
-        await expireAsks(ctx.db, kernel.registry);
         throw new Error("synthetic provider timeout");
       },
     });
@@ -4010,9 +4034,13 @@ describe("evidence-facts kernel", () => {
       await repositoryQueries(ctx.db).execute<{
         state: string;
         inputHash: string;
-      }>(sql`SELECT state, "inputHash" FROM "Ask"`)
+        includedRoute: string;
+      }>(sql`SELECT state, "inputHash", "includedRoute" FROM "Ask"`)
     ).rows;
-    expect(ask?.state).toBe("unknown");
+    expect(ask).toMatchObject({
+      state: "unknown",
+      includedRoute: "workers_ai",
+    });
     expect(calls).toBe(1);
     const decision = {
       channel: "assignment" as const,
@@ -4021,25 +4049,24 @@ describe("evidence-facts kernel", () => {
       field: "outcome",
       value: "retry",
     };
-    await expect(
-      kernel.decide(
-        ctx.db,
-        {
-          ...ctx.actor,
-          agentId: "member-session:synthetic-agent",
-          oauthClientId: "synthetic-agent",
-        },
-        [decision],
-      ),
-    ).rejects.toThrow("A member must choose");
-    await expect(
-      kernel.decide(ctx.db, { ...ctx.actor, channel: "system" }, [decision]),
-    ).rejects.toThrow("A member must choose");
     await kernel.decide(ctx.db, ctx.actor, [
       { ...decision, value: "abandoned" },
     ]);
     expect(await runQueuedAsks(ctx.db, kernel.registry, 10)).toBe(0);
-    await kernel.decide(ctx.db, ctx.actor, [decision]);
+    const agentId = "member-session:synthetic-agent";
+    await kernel.decide(ctx.db, { ...ctx.actor, channel: "mcp", agentId }, [
+      decision,
+    ]);
+    expect(
+      (
+        await repositoryQueries(ctx.db).execute<{
+          actorKind: string;
+          actorId: string;
+        }>(sql`
+          SELECT "actorKind", "actorId" FROM "Decision"
+          WHERE subject = ${decision.subject} AND value = '"retry"'::jsonb`)
+      ).rows,
+    ).toEqual([{ actorKind: "agent", actorId: agentId }]);
     expect(await runQueuedAsks(ctx.db, kernel.registry, 10)).toBe(1);
     expect(
       await kernel.withAsk(
@@ -4102,7 +4129,7 @@ describe("evidence-facts kernel", () => {
           SELECT "nextActor", gaps FROM "ScopeState"
           WHERE "scopeKind" = ${PURCHASE_SCOPE} AND "scopeKey" = 'ORD-GIVEN-UP'`)
       ).rows[0];
-    expect(await state()).toMatchObject({ nextActor: "you" });
+    expect(await state()).toMatchObject({ nextActor: "agent" });
     const [ask] = (
       await q.execute<{ inputHash: string }>(
         sql`SELECT "inputHash" FROM "Ask" WHERE feature = 'fixture.categorize'`,
@@ -4119,6 +4146,91 @@ describe("evidence-facts kernel", () => {
     ]);
     await settle(kernel);
     expect(await state()).toEqual({ nextActor: null, gaps: [] });
+
+    const metered = defineAsk({
+      feature: "fixture.paid-retry",
+      producer: "model",
+      promptVersion: "synthetic",
+      input: z.string(),
+      output: z.string(),
+    });
+    const meteredKernel = createKernel([
+      defineModule({ name: "paidRetry", asks: [metered] }),
+    ]);
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic batch target",
+    });
+    const hashes = ["synthetic-paid-a", "synthetic-paid-b"];
+    await q.execute(sql`
+      WITH filed AS (
+        INSERT INTO "Ask" ("inputHash", feature, producer, "promptVersion", input, state, attempts, "sentAt")
+        SELECT hash, ${metered.feature}, ${metered.producer}, 'synthetic',
+          jsonb_build_object('input', hash), ${ASK.unknown}, 1, now()
+        FROM jsonb_array_elements_text(${JSON.stringify(hashes)}::jsonb) hash
+        RETURNING id
+      )
+      INSERT INTO "AskScope" ("askId", "scopeKind", "scopeKey")
+      SELECT id, ${"record"}, ${`vendor:${vendor.id}`} FROM filed
+    `);
+    expect(
+      (
+        await meteredKernel.needsYou(ctx.db, {
+          actor: "evidence",
+          memberPartyId: null,
+        })
+      ).items,
+    ).toMatchObject([
+      {
+        firstGap: `A retry price for ${metered.label}`,
+        workClass: "evidence_wait",
+        actions: [],
+      },
+    ]);
+    await q.execute(sql`
+      INSERT INTO "AiUsage" (feature, provider, model, operation, "standardCost", "durationMs")
+      VALUES (${metered.feature}, 'fixture', 'synthetic', 'test', 0.06, 1)
+    `);
+    const paid = await meteredKernel.needsYou(ctx.db, { memberPartyId: null });
+    expect(paid.items).toMatchObject([
+      {
+        shortcode: vendor.shortcode,
+        holdKind: "paid_spend",
+        gapKind: "answer",
+        since: expect.any(String),
+        actions: [
+          { label: "Retry batch (estimated $0.12)", value: "retry" },
+          { label: "Give up on batch", value: "abandoned" },
+        ],
+      },
+    ]);
+    const retries = hashes.map((hash) => ({
+      channel: "assignment" as const,
+      kind: "set" as const,
+      subject: `ask:${hash}`,
+      field: "outcome",
+      value: "retry",
+    }));
+    await expect(
+      meteredKernel.decide(ctx.db, ctx.actor, retries.slice(0, 1)),
+    ).rejects.toThrow("Answer the priced retry batch");
+    await expect(
+      meteredKernel.decide(
+        ctx.db,
+        {
+          ...ctx.actor,
+          channel: "mcp",
+          agentId: "member-session:synthetic-session",
+        },
+        retries,
+        { paidAskBatchAuthorized: true },
+      ),
+    ).rejects.toThrow("A member must authorize the retry charge");
+    await meteredKernel.decide(ctx.db, ctx.actor, retries, {
+      paidAskBatchAuthorized: true,
+    });
+    expect(
+      (await meteredKernel.needsYou(ctx.db, { memberPartyId: null })).items,
+    ).toEqual([]);
   });
 
   it("fences a shared decision first requested by another scope in an earlier round", async () => {
@@ -5168,7 +5280,7 @@ describe("evidence-facts kernel", () => {
     expect(scope?.firstGap).toBeNull();
   });
 
-  it("leaves one member hold and no Cubby check when a dirty scope's Cubby check refreshes to a disagreement", async () => {
+  it("routes a disagreement to Agent work when a dirty scope's Cubby check refreshes to a disagreement", async () => {
     let contradiction: string | null = null;
     const hooks = {
       conserved: "amount" as const,
@@ -5225,7 +5337,7 @@ describe("evidence-facts kernel", () => {
     );
     expect(own).toEqual([]);
     expect(refreshed!.gaps).toContainEqual(
-      expect.objectContaining({ input: contradiction, actor: "you" }),
+      expect.objectContaining({ input: contradiction, actor: "agent" }),
     );
   });
 
@@ -5381,7 +5493,7 @@ describe("evidence-facts kernel", () => {
     const later = heldKernel(2);
     await sweep(later, orderRef);
     await settle(later);
-    const held = (await later.needsYou(ctx.db, {})).items.find(
+    const held = (await later.needsYou(ctx.db, { actor: "agent" })).items.find(
       (item) => item.firstGap === "approval of the change to accepted records",
     );
     expect(held?.actions).toEqual([

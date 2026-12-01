@@ -75,12 +75,10 @@ asked where they do not apply (a grocery asked which plant it grows).
    live in the field's picker as "Cubby's guess". A proposal below the
    policy's bar to act or request review, a line mapping or a missing fact is
    agent work or an Evidence wait, never a member question. Needs you holds
-   only Member holds: Disagreements, fields that need a member, likely
-   duplicates and merges, deletes, settlement and other money conflicts,
-   stock, contradictions, identity ambiguity and personal facts, one question
-   per cluster whose answer becomes a precedent; agent work is the Agent view
-   backlog; Changes by Cubby lists what Cubby
-   did. Tuning is an agent procedure (`decision-grading`), not a screen.
+   only answerable Member holds. A member chooses between likely duplicates,
+   settles a money conflict, resolves an identity ambiguity, or authorizes new
+   spending once for a priced batch. A missing fact names its Evidence wait.
+   Agent work appears in the Agent view. Changes by Cubby lists what Cubby did. Tuning is an agent procedure (`decision-grading`), not a screen.
 
 ## Consequences
 

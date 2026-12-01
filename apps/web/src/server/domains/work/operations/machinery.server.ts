@@ -21,6 +21,7 @@ import { runBackgroundWorkNow } from "~/server/domains/work/repo/background-work
  * offers it or when it addresses a field of the record itself.
  */
 import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
+import { memberNeedsYouAdditional } from "~/server/domains/work/service/member-holds";
 import { readRecordGaps } from "~/server/domains/work/service/record-gaps";
 import {
   readMemberAgentEmailRecords,
@@ -29,6 +30,7 @@ import {
 import { createAppError } from "~/server/errors/app-error";
 import { authoredFieldWriter } from "~/server/generic/machinery/repo/field-decisions";
 import { buildCrudServices } from "~/server/http/request-context";
+import { ASK_BATCH_FIELD } from "~/server/kernel/ask-gap";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
 const shortcodeEntity = z.enum(shortcodeEntities);
@@ -96,6 +98,67 @@ function admitted(
           isEqual(action.value ?? null, decision.value ?? null),
       ),
   );
+}
+
+/** Recheck the exact batch membership and price before recording its one answer. */
+async function decideAskBatch(
+  db: Database,
+  viewer: ActorContext,
+  memberPartyId: string | null,
+  input: DecideInput,
+) {
+  requireMemberControl(viewer);
+  const kernel = await import("~/server/kernel/api");
+  const [selected] = input.decisions;
+  if (
+    !memberPartyId ||
+    viewer.runId ||
+    input.decisions.length !== 1 ||
+    !selected ||
+    !input.basis
+  )
+    throw createAppError(
+      "MACHINERY_DECISION_NOT_OFFERED",
+      "A member must answer the displayed retry batch.",
+    );
+  const basis = input.basis;
+  return kernel.householdWrite(db, async (tx) => {
+    const batches = await kernel.askRetryBatches(tx, memberPartyId);
+    const batch = batches.find(
+      ({ item }) =>
+        item.entity === input.entity &&
+        item.shortcode === input.id &&
+        item.firstGap === basis.input &&
+        item.since === basis.since &&
+        isEqual(item.actions, basis.actions),
+    );
+    const answer = batch?.item.actions.find(
+      (action) =>
+        action.subject === selected.subject &&
+        action.channel === selected.channel &&
+        action.kind === selected.kind &&
+        action.field === selected.field &&
+        action.value === selected.value,
+    );
+    if (!batch || !answer)
+      throw createAppError(
+        "MACHINERY_DECISION_NOT_OFFERED",
+        "The retry batch or its price changed. Refresh it before answering.",
+      );
+    const decisions = await kernel.decide(
+      tx,
+      viewer,
+      batch.inputHashes.map((hash) => ({
+        channel: answer.channel,
+        kind: answer.kind,
+        subject: kernel.askSubject(hash),
+        field: kernel.ASK_OUTCOME_FIELD,
+        value: answer.value ?? null,
+      })),
+      { paidAskBatchAuthorized: true },
+    );
+    return { decisions };
+  });
 }
 
 async function decideForRecord(
@@ -241,59 +304,6 @@ async function approveForRecord(
 /** At most this many records take a cluster answer per call. */
 const CLUSTER_PAGE = 50;
 
-/**
- * The member's Work queue rows Needs you shows beside kernel gaps; a
- * purchaser question carries one answer per member.
- */
-async function memberNeedsYouAdditional(
-  db: Database,
-  memberPartyId: Parameters<typeof readMemberWorkRecords>[1],
-  offersActionsFor: (
-    row: Awaited<ReturnType<typeof readMemberWorkRecords>>[number],
-  ) => boolean,
-) {
-  const records = await readMemberWorkRecords(db, memberPartyId);
-  const actionable = records.filter(offersActionsFor);
-  const { PURCHASER_QUESTION_REASON } =
-    await import("~/server/domains/email/repo/work-sources");
-  const { PURCHASE_LINK_QUESTION_REASON } =
-    await import("~/server/domains/email/repo/work-sources");
-  const { purchaserQuestionActions } =
-    await import("~/server/domains/purchase-import/repo/purchaser-evidence");
-  const { purchaseLinkQuestionActions } =
-    await import("~/server/domains/purchase-import/repo/email-purchase-decision");
-  const actions = await purchaserQuestionActions(
-    db,
-    actionable
-      .filter(
-        (row) =>
-          row.entity === "email" &&
-          row.reason.startsWith(PURCHASER_QUESTION_REASON),
-      )
-      .map((row) => row.id),
-  );
-  const linkActions = await purchaseLinkQuestionActions(
-    db,
-    actionable
-      .filter(
-        (row) =>
-          row.entity === "email" &&
-          row.reason === PURCHASE_LINK_QUESTION_REASON,
-      )
-      .map((row) => row.id),
-  );
-  return records.map(({ entity, id, reason }) => ({
-    entity,
-    shortcode: id,
-    firstGap: reason,
-    ...(linkActions.has(id)
-      ? { actions: linkActions.get(id) }
-      : actions.has(id)
-        ? { actions: actions.get(id) }
-        : {}),
-  }));
-}
-
 async function decidePurchaser(
   db: Database,
   viewer: ActorContext,
@@ -324,7 +334,7 @@ async function decidePurchaser(
     if (
       !current ||
       !isEqual(current.actions ?? [], input.basis?.actions) ||
-      input.basis?.since !== null ||
+      current.since !== input.basis?.since ||
       !current.actions?.some(
         (action) =>
           action.channel === selected.channel &&
@@ -376,7 +386,8 @@ async function decideEmailPurchaseLink(
   );
   if (
     !current ||
-    !isEqual(current.actions ?? [], input.basis.actions) ||
+    current.since !== input.basis.since ||
+    !isEqual(current.actions, input.basis.actions) ||
     !current.actions?.some(
       (action) =>
         action.channel === selected.channel &&
@@ -419,7 +430,10 @@ async function decideCluster(
   const kernel = await import("~/server/kernel/api");
   const { clusterAction, rememberable } =
     await import("~/server/kernel/precedent");
-  if (input.action.field === "approval")
+  if (
+    input.action.field === "approval" ||
+    input.action.field === ASK_BATCH_FIELD
+  )
     throw createAppError(
       "MACHINERY_DECISION_NOT_OFFERED",
       "Approve each proposal from its record.",
@@ -534,27 +548,30 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
     const memberPartyId = (await context.currentParty())?.id ?? null;
     return kernel.needsYou(context.db, {
       ...input,
+      memberPartyId,
       additional:
-        input.actor === "agent" || input.summary
+        input.actor === "agent"
           ? (
-              await (
-                input.actor === "agent"
-                  ? readMemberAgentEmailRecords
-                  : readMemberWorkRecords
-              )(context.db, memberPartyId)
-            ).map(({ entity, id, reason }) => ({
-              entity,
-              shortcode: id,
-              firstGap: reason,
-            }))
-          : await memberNeedsYouAdditional(
-              context.db,
-              memberPartyId,
-              (row) =>
-                !input.group ||
-                (row.entity === input.group.entity &&
-                  row.reason === input.group.firstGap),
-            ),
+              await readMemberAgentEmailRecords(context.db, memberPartyId)
+            ).flatMap(({ entity, id, reason, since }) =>
+              since
+                ? [
+                    {
+                      entity,
+                      shortcode: id,
+                      firstGap: reason,
+                      since,
+                      reconciler: "email:import-gap",
+                      gapKind: "decision" as const,
+                      workClass: "agent_work" as const,
+                      holdKind: null,
+                    },
+                  ]
+                : [],
+            )
+          : input.actor === "evidence"
+            ? []
+            : await memberNeedsYouAdditional(context.db, memberPartyId),
     });
   },
   gaps: async (context, input) =>
@@ -579,6 +596,13 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
     };
   },
   decide: async (context, input) => {
+    if (input.decisions.some((decision) => decision.field === ASK_BATCH_FIELD))
+      return decideAskBatch(
+        context.db,
+        context.actorContext,
+        (await context.currentParty())?.id ?? null,
+        input,
+      );
     if (
       input.basis &&
       input.entity === "email" &&

@@ -1,15 +1,20 @@
-/**
- * How an owed answer reads once Cubby cannot produce it on its own (ADR 0029
- * section 8). An `unknown` ask, or one out of attempts, is a gap whose actor
- * is the member. An ask a member gave up on, or one the provider rejected for
- * its content, is settled: it is not Stuck and not member work, and the record
- * shows it with an action to ask again. Actions are decisions on the ask's
- * subject: `retry` accepts a possible repeat charge or re-queues one that
- * failed, was rejected or was given up; `abandoned` gives up.
- */
+import { entitySchema } from "@cubby/schemas/entity";
 import type { KernelGap, KernelGapAction } from "@cubby/schemas/kernel/stage";
+/** Owed and settled Ask gaps, including the batch authorization for a paid retry. */
+import { sql } from "drizzle-orm";
 
+import { formatCurrency } from "~/lib/number-format";
+import type { Database } from "~/server/db/database";
+import { textArrayParam } from "~/server/db/helpers/array-param";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { storedContentRejection } from "~/server/kernel/ask-rejection";
+import { isoText } from "~/server/kernel/sql-time";
+
+import { isIncludedAskRoute } from "./define";
+import { hashCanonical } from "./keys";
+import type { KernelRegistry } from "./registry";
+import { ASK, RECORD_WAITER } from "./vocab";
 
 export const ASK_OUTCOME_FIELD = "outcome";
 export const askOutcomes = ["retry", "abandoned"] as const;
@@ -101,7 +106,8 @@ const answerGap = (
 ): KernelGap => ({
   kind: "answer",
   input,
-  actor: "you",
+  actor: "agent",
+  workClass: "agent_work",
   since,
   until: null,
   actions,
@@ -109,11 +115,12 @@ const answerGap = (
   askState: askGapState(ask),
 });
 
-/** The member's gap for an ask Cubby cannot settle alone; null while Cubby still can, or once settled. */
-export function askMemberGap(
+/** An unanswered Ask that needs intervention. A priced paid batch is offered separately. */
+export function askBlockedGap(
   ask: AskCondition,
   label: string,
   since: string | null = null,
+  includedRetry = false,
 ): KernelGap | null {
   if (ask.cancelled || askRejection(ask) !== null) return null;
   if (ask.state === "unknown")
@@ -122,7 +129,7 @@ export function askMemberGap(
       `${label}: the request was sent and its outcome is unknown`,
       since,
       [
-        action(ask.inputHash, "retry", "Ask again (may charge again)"),
+        ...(includedRetry ? [action(ask.inputHash, "retry", "Ask again")] : []),
         action(ask.inputHash, "abandoned", "Give up on this answer"),
       ],
     );
@@ -143,6 +150,7 @@ export function askSettledGap(
   ask: AskCondition,
   label: string,
   since: string | null = null,
+  includedRetry = false,
 ): KernelGap | null {
   if (!askSettled(ask)) return null;
   const rejection = askRejection(ask);
@@ -153,11 +161,192 @@ export function askSettledGap(
       since,
       [action(ask.inputHash, "retry", "Ask again")],
     );
-  return answerGap(ask, `${label}, which was given up`, since, [
-    action(
-      ask.inputHash,
-      "retry",
-      ask.state === "unknown" ? "Ask again (may charge again)" : "Ask again",
+  return answerGap(
+    ask,
+    `${label}, which was given up`,
+    since,
+    ask.state !== "unknown" || includedRetry
+      ? [action(ask.inputHash, "retry", "Ask again")]
+      : [],
+  );
+}
+
+export const ASK_BATCH_FIELD = "askRetryBatch";
+
+/** Resolve the pricing family from the retained input, independently of its funding pin. */
+const retryUsageFeature = (
+  registry: KernelRegistry,
+  row: { feature: string; input: unknown },
+) => {
+  const declaration = registry.asks.get(row.feature);
+  const input = declaration?.input.safeParse(row.input);
+  if (!input?.success || !declaration) return null;
+  return declaration.retryUsageFeature
+    ? declaration.retryUsageFeature(input.data)
+    : row.feature;
+};
+
+export async function unknownAskRetry(db: Database, inputHash: string) {
+  const result = await repositoryQueries(db).execute<{
+    includedRoute: string | null;
+  }>(sql`
+    SELECT "includedRoute" FROM "Ask"
+    WHERE "inputHash" = ${inputHash} AND state = ${ASK.unknown}
+  `);
+  const [row] = result.rows;
+  if (!row) return null;
+  return isIncludedAskRoute(row.includedRoute) ? "included" : "priced_batch";
+}
+
+/** The active Asks behind each quoted batch. No request or payment is sent on read. */
+export async function readAskRetryWork(
+  db: Database,
+  registry: KernelRegistry,
+  memberPartyId: string | null,
+) {
+  const rows = await repositoryQueries(db).execute<{
+    feature: string;
+    inputHash: string;
+    input: unknown;
+    includedRoute: string | null;
+    since: string;
+    entity: string;
+    abandoned: boolean;
+    shortcode: string;
+  }>(sql`
+    SELECT a.feature, a."inputHash", a.input->'input' AS input, a."includedRoute",
+      ${isoText(sql`coalesce(a."sentAt", a."createdAt")`)} AS since,
+      target.kind AS entity, target.shortcode, a."cancelledAt" IS NOT NULL AS abandoned
+    FROM "Ask" a
+    CROSS JOIN LATERAL (
+      SELECT e.kind, e.shortcode FROM "AskScope" waiter
+      CROSS JOIN LATERAL (
+        SELECT CASE WHEN pg_input_is_valid(split_part(waiter."scopeKey", ':', 2), ${"uuid"})
+          THEN split_part(waiter."scopeKey", ':', 2)::uuid END AS id,
+          split_part(waiter."scopeKey", ':', 1) AS kind
+        WHERE waiter."scopeKind" IN (${RECORD_WAITER}, 'fields', 'quality')
+        UNION ALL
+        SELECT waiter."runId", ${entitySchema.enum.run}::text WHERE waiter."runId" IS NOT NULL
+        UNION ALL
+        SELECT k."entityId", k.entity FROM "RecordKey" k
+        WHERE k."scopeKind" = waiter."scopeKind" AND k."scopeKey" = waiter."scopeKey"
+          AND k."mergedAt" IS NULL AND k."rejectedAt" IS NULL
+      ) ref
+      JOIN "Entity" e ON e.id = ref.id AND e.kind = ref.kind
+      WHERE waiter."askId" = a.id AND waiter."cancelledAt" IS NULL
+        AND ${notDeleted("e")} AND e."mergedIntoId" IS NULL AND e.shortcode IS NOT NULL
+        AND (e.kind <> ${entitySchema.enum.email}::text OR EXISTS (
+          SELECT FROM "Email" mail WHERE mail.id = e.id AND ${notDeleted("mail")} AND mail."ledgerPartyId" = ${memberPartyId}::uuid
+        ))
+        AND (e.kind <> ${entitySchema.enum.run}::text OR EXISTS (
+          SELECT FROM "Run" run WHERE run.id = e.id AND ${notDeleted("run")}
+            AND (run."ledgerPartyId" IS NULL OR run."ledgerPartyId" = ${memberPartyId}::uuid)
+        ))
+      ORDER BY (e.kind = ${entitySchema.enum.run}::text), (e.kind = 'imageJob'), e.kind, e.shortcode
+      LIMIT 1
+    ) target
+    WHERE a.state = ${ASK.unknown}
+    ORDER BY since, a."inputHash"`);
+  const candidates = rows.rows.map((row) => {
+    const declaration = registry.asks.get(row.feature);
+    const included = isIncludedAskRoute(row.includedRoute);
+    return {
+      ...row,
+      label: declaration?.label ?? row.feature,
+      included,
+      priceFeature:
+        row.abandoned || included ? null : retryUsageFeature(registry, row),
+    };
+  });
+  const features = [
+    ...new Set(
+      candidates.flatMap(({ priceFeature }) =>
+        priceFeature ? [priceFeature] : [],
+      ),
     ),
-  ]);
+  ];
+  const prices = features.length
+    ? await repositoryQueries(db).execute<{
+        feature: string;
+        price: number | null;
+      }>(sql`
+          SELECT wanted.feature, (
+            SELECT percentile_disc(0.5) WITHIN GROUP (ORDER BY recent."standardCost")
+            FROM (
+              SELECT u."standardCost" FROM "AiUsage" u
+              WHERE u.feature = wanted.feature AND u."standardCost" > 0
+              ORDER BY u."createdAt" DESC LIMIT 25
+            ) recent
+          ) AS price FROM unnest(${textArrayParam(features)}) wanted(feature)`)
+    : { rows: [] };
+  const metered = new Map(
+    prices.rows.map(({ feature, price }) => [feature, price]),
+  );
+  const grouped = new Map<
+    string,
+    { price: number; rows: [(typeof candidates)[number], ...typeof candidates] }
+  >();
+  const other = [];
+  for (const row of candidates) {
+    const feature = row.priceFeature;
+    const price = feature ? metered.get(feature) : null;
+    if (!feature || !price) {
+      const needsPrice = !row.abandoned && !row.included;
+      other.push({
+        entity: row.entity,
+        shortcode: row.shortcode,
+        firstGap: needsPrice
+          ? `A retry price for ${row.label}`
+          : row.abandoned
+            ? `${row.label}, which was given up`
+            : `${row.label}: the request was sent and its outcome is unknown`,
+        since: row.since,
+        reconciler: row.feature,
+        gapKind: "answer" as const,
+        workClass: needsPrice
+          ? ("evidence_wait" as const)
+          : ("agent_work" as const),
+        holdKind: null,
+      });
+      continue;
+    }
+    const group = `${row.feature}:${feature}`;
+    const batch = grouped.get(group);
+    if (batch) batch.rows.push(row);
+    else grouped.set(group, { price, rows: [row] });
+  }
+  const paid = [...grouped].map(([group, batch]) => {
+    const [first] = batch.rows;
+    const inputHashes = batch.rows.map((row) => row.inputHash).sort();
+    const dollars = formatCurrency(
+      Math.ceil(batch.price * inputHashes.length * 100) / 100,
+    );
+    const basis = hashCanonical([group, inputHashes, dollars]);
+    const action = (value: AskOutcome, label: string): KernelGapAction => ({
+      channel: "assignment",
+      kind: "set",
+      subject: `ask-batch:${basis}`,
+      field: ASK_BATCH_FIELD,
+      value,
+      label,
+    });
+    return {
+      inputHashes,
+      item: {
+        entity: first.entity,
+        shortcode: first.shortcode,
+        firstGap: `Retry ${inputHashes.length} requests for ${first.label} (estimated ${dollars})`,
+        since: first.since,
+        reconciler: first.feature,
+        gapKind: "answer" as const,
+        workClass: "member_hold" as const,
+        holdKind: "paid_spend" as const,
+        actions: [
+          action("retry", `Retry batch (estimated ${dollars})`),
+          action("abandoned", "Give up on batch"),
+        ] satisfies [KernelGapAction, ...KernelGapAction[]],
+      },
+    };
+  });
+  return { paid, other };
 }

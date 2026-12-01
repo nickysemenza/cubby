@@ -72,9 +72,10 @@ not deferred.
 7. **Cubby acts; members rarely decide.** Cubby and the Pi apply what the
    evidence supports and record what they did. A Member session has the same
    authority and tools as the Pi, however it connects. A member is asked only to
-   choose between likely duplicates, settle a money conflict or resolve an
-   identity ambiguity, and every question carries its answer. A missing fact
-   is an Evidence wait, never a question.
+   choose between likely duplicates, settle a money conflict, resolve an
+   identity ambiguity, or authorize new spending. Each question offers an
+   answer action, and a spending request shows its price once per batch.
+   A missing fact is an Evidence wait that names the fact.
 8. **Accepted history stands.** A rules or prompt change applies to new
    evidence. An accepted record is re-derived only when its own evidence or
    decisions change, or when a member starts a Sweep.

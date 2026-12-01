@@ -35,7 +35,7 @@ An Email or record that stays open until a fact nobody has yet arrives, and reop
 _Avoid_: Hold, parked, deferred
 
 **Member hold**:
-An Email or record that stays open until a member makes a choice only they can make.
+An answerable choice about likely duplicates, a settlement conflict, an identity ambiguity, or new spending. A spending hold gives the price for its batch.
 _Avoid_: Hold, held for review
 
 ## Decisions

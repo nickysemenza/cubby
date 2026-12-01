@@ -110,9 +110,9 @@ struct TodayNeedsYouRow: View {
                 ProgressView().controlSize(.small)
                 Text("Saving…").font(.callout).foregroundStyle(.secondary)
             } else if let accept = plan.accept {
-                Button(plan.acceptLabel) { onWrite?(accept) }
+                Button("Accept") { onWrite?(accept) }
                     .fontWeight(.semibold)
-                    .accessibilityLabel("\(plan.acceptLabel): \(row.title)")
+                    .accessibilityLabel("Accept: \(row.title)")
                 if let dismiss = plan.dismiss {
                     Button("Dismiss") { onWrite?(dismiss) }
                         .accessibilityLabel("Dismiss: \(row.title)")
@@ -156,19 +156,15 @@ struct TodayNeedsYouRow: View {
 }
 
 extension PreviewFixtures {
-    /// A synthetic Today report covering a one-tap accept, a task, a web review and a record row.
+    /// A synthetic Today report covering a one-tap accept, a web review and a record row.
     static let sampleTodayNeedsYou: OutputTodayNeedsYouPage = {
         let json = """
             {"rows":[
-              {"id":"task:TSK-2345","kind":"overdue_task","tier":"overdue","since":"2026-09-08T16:00:00.000Z",
-               "subject":{"entity":"task","id":"TSK-2345","label":"Replace furnace filter"},
-               "title":"Replace furnace filter","detail":"3 days late","effect":["Marks the task done"],
-               "actions":["accept","open","skip"],"open":{"to":"/TSK-2345"},"source":{"taskId":"TSK-2345"}},
-              {"id":"booking:FTX-2345","kind":"booking","tier":"money","since":"2026-09-10T18:52:00.000Z",
+              {"id":"statement-match:FTX-2345","kind":"statement_match","tier":"money","since":"2026-09-10T18:52:00.000Z",
                "subject":{"entity":"financial-transaction","id":"FTX-2345","label":"Sample Market"},
                "title":"Sample Market receipt","detail":"$42.18","effect":[],
                "actions":["edit","open","skip"],
-               "open":{"to":"/finance/transactions","search":{"booking":"FTX-2345"}},
+               "open":{"to":"/FTX-2345"},
                "source":{"financialTransactionId":"FTX-2345"}},
               {"id":"suggestion:SUG-2345","kind":"suggestion","tier":"other","since":"2026-09-09T12:00:00.000Z",
                "subject":{"entity":"product","id":"PRD-2345","label":"Sample Product"},
@@ -180,9 +176,9 @@ extension PreviewFixtures {
                "title":"Sample import","detail":"Your call","effect":[],
                "actions":["open","skip"],"open":{"to":"/RUN-2345"},"source":{"cluster":"run:RUN-2345"}}
             ],
-            "counts":{"overdue_task":1,"aging_evidence":0,"booking":1,"statement_match":0,"transfer_pair":0,
-              "product_merge":0,"duplicate_claim":0,"suggestion":1,"member_hold":1,"shelf_triage":0},
-            "total":4,"nextCursor":null,"generatedAt":"2026-09-11T12:00:00.000Z"}
+            "counts":{"statement_match":1,"transfer_pair":0,"product_merge":0,"duplicate_claim":0,
+              "suggestion":1,"member_hold":1},
+            "total":3,"nextCursor":null,"generatedAt":"2026-09-11T12:00:00.000Z"}
             """
         return decode(json)
     }()

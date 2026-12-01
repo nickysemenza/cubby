@@ -20,7 +20,13 @@ export const readWorkQueue = async (
 export const readMemberWorkRecords = async (
   db: Database,
   memberPartyId: Parameters<typeof readMemberWorkRecordsWith>[2],
-) => readMemberWorkRecordsWith(db, await workQueueComposition(), memberPartyId);
+) =>
+  readMemberWorkRecordsWith(
+    db,
+    await workQueueComposition(),
+    memberPartyId,
+    true,
+  );
 
 export const readMemberAgentEmailRecords = async (
   db: Database,
@@ -65,7 +71,7 @@ export const readRecordWorkQueue = async (
             ...row,
             memberDecision: {
               input: PURCHASE_LINK_QUESTION_REASON,
-              since: null,
+              since: target.cause?.since ?? null,
               actions,
             },
           }

@@ -15,6 +15,7 @@ import { z } from "zod";
 import type { Database } from "~/server/db/database";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 
+import { ASK_BATCH_FIELD } from "./ask-gap";
 import { decide, type DecisionWriters } from "./decide";
 import { definePass, type Pass, type ScopeRef } from "./define";
 import {
@@ -51,11 +52,17 @@ const actionTemplate = z.object({
 export type ActionTemplate = z.infer<typeof actionTemplate>;
 
 /** The cluster key of a member gap; Needs you groups and filters on it. */
-export const clusterKeySql = (entity: SQL, scopeKind: SQL, gap: SQL) => sql`md5(
+export const clusterKeySql = (
+  entity: SQL,
+  scopeKind: SQL,
+  gap: SQL,
+) => sql`md5((
   jsonb_build_array(${entity}::text, ${scopeKind}::text, (${gap})->>'kind', (${gap})->>${"input"},
     (SELECT coalesce(jsonb_agg(jsonb_build_array(a->>'channel', a->>'kind', a->>${"field"}, a->>${"label"})
         ORDER BY a->>'channel', a->>'kind', a->>${"field"}, a->>${"label"}), '[]'::jsonb)
-      FROM jsonb_array_elements(coalesce((${gap})->'actions', '[]'::jsonb)) a))::text)`;
+      FROM jsonb_array_elements(coalesce((${gap})->'actions', '[]'::jsonb)) a))
+  || CASE WHEN (${gap})->'actions' @> '[{"field":"approval"}]'::jsonb
+    THEN jsonb_build_array((${gap})->>'holdKind') ELSE '[]'::jsonb END)::text)`;
 
 const matches = (action: KernelGapAction, template: ActionTemplate) =>
   action.channel === template.channel &&
@@ -89,6 +96,7 @@ const isDriftApproval = (template: { field: string | null }) =>
 export const rememberable = (template: ActionTemplate) =>
   (template.channel === "assignment" || template.channel === "veto") &&
   !isDriftApproval(template) &&
+  template.field !== ASK_BATCH_FIELD &&
   // Who bought an order is evidence about that Email alone.
   template.field !== "purchaser";
 

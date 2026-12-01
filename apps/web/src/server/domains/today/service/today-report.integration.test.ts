@@ -20,7 +20,7 @@ import { readTodayNeedsYou } from "./today-report";
 describe("Today report", () => {
   const ctx = withTestDb();
 
-  it("orders tiers, routes private diagnostics to their owner before counting, and keeps ids and cursors stable", async () => {
+  it("routes private diagnostics to their owner before counting and leaves overdue tasks in their own view", async () => {
     // The reserved household anchor carries the published diagnostics.
     const created = await createRepoEntity(ctx, "project", {
       name: "Synthetic diagnostic anchor",
@@ -119,26 +119,18 @@ describe("Today report", () => {
     ]);
     expect(theirs.counts.duplicate_claim).toBe(1);
 
-    // Overdue (oldest deadline first) before money; ids are stable across reads.
     const ids = first.rows.map((row) => row.id);
-    expect(ids.slice(0, 3)).toEqual([
-      `overdue_task:${earlier.output.id}`,
-      `overdue_task:${later.output.id}`,
+    expect(ids).not.toContain(`overdue_task:${earlier.output.id}`);
+    expect(ids).not.toContain(`overdue_task:${later.output.id}`);
+    expect((await read(mine.id)).rows.map((row) => row.id)).toEqual(ids);
+    const filtered = await read(mine.id, {
+      kind: ["duplicate_claim"],
+      limit: 1,
+    });
+    expect(filtered.rows.map((row) => row.id)).toEqual([
       "duplicate_claim:problem:synthetic-own",
     ]);
-    expect((await read(mine.id)).rows.map((row) => row.id)).toEqual(ids);
-
-    // A cursor resumes after its row; the kind filter keeps every count.
-    const paged = await read(mine.id, { kind: ["overdue_task"], limit: 1 });
-    expect(paged.rows.map((row) => row.id)).toEqual([ids[0]]);
-    expect(paged.total).toBe(2);
-    expect(paged.counts.duplicate_claim).toBe(1);
-    const next = await read(mine.id, {
-      kind: ["overdue_task"],
-      limit: 1,
-      cursor: paged.nextCursor ?? undefined,
-    });
-    expect(next.rows.map((row) => row.id)).toEqual([ids[1]]);
-    expect(next.nextCursor).toBeNull();
+    expect(filtered.total).toBe(1);
+    expect(filtered.nextCursor).toBeNull();
   });
 });

@@ -775,7 +775,7 @@ export function reconcileOrderPurchase(
         recordSubject("purchase", other.id),
       );
       if (decision?.kind === "distinct")
-        c.gap.decision("the order and bank purchase remain distinct");
+        c.gap.agent("the order and bank purchase remain distinct");
       else
         c.merge(
           purchaseRecords,
@@ -814,7 +814,7 @@ export function reconcileOrderPurchase(
     if (!ownOrders.some((row) => !row.refund)) {
       // A cancellation alone books nothing and retracts no recorded spending.
       if (targets.some((target) => c.existing(target).length))
-        c.gap.decision(
+        c.gap.agent(
           "whether the merchant's cancellation retracts the recorded spending",
         );
       return keepAcceptedManualGraph(input, c, manualSeeds);
@@ -830,7 +830,7 @@ export function reconcileOrderPurchase(
       (row) => !row.refund && !restated.has(row.observation.id),
     );
     if (!restated.size)
-      c.gap.decision("accounting for the merchant's partial cancellation");
+      c.gap.agent("accounting for the merchant's partial cancellation");
     else if (standing.length)
       // Another capture of the order stands, a revision or reinstatement the
       // cancellation does not restate; the cancelled captures stop booking.
@@ -855,7 +855,7 @@ export function reconcileOrderPurchase(
       if (!hold) return retractCancelledOrder(c);
       // The booking stands exactly as without the cancellation.
       if (hold.kind === "unsupported") c.gap.unsupported(hold.question);
-      else c.gap.decision(hold.question);
+      else c.gap.agent(hold.question);
     }
   }
   const confirmations = ownOrders.filter((row) => !row.refund);
@@ -910,7 +910,7 @@ export function reconcileOrderPurchase(
     ),
   ];
   if (requestedKeys.length > 1) {
-    c.gap.decision("which Purchase identity this source should use");
+    c.gap.agent("which Purchase identity this source should use");
     return keep(c);
   }
   const purchaseKey =
@@ -928,7 +928,7 @@ export function reconcileOrderPurchase(
       !Array.isArray(request) &&
       request.priorPurchaseId === c.recordId(purchaseRecords, purchaseKey)
     )
-      c.gap.decision(
+      c.gap.agent(
         "the surviving spending to reuse when importing this deleted Purchase again",
       );
     return keep(c);
@@ -1109,7 +1109,8 @@ export function reconcileOrderPurchase(
       recordSubject("purchase", otherOrderOwner.id),
     );
     if (identity?.kind !== "same") {
-      c.gap.decision("whether these order records are the same", {
+      c.gap.hold("whether these order records are the same", {
+        holdKind: "duplicate",
         actions: [
           {
             channel: "identity",
@@ -1151,7 +1152,7 @@ export function reconcileOrderPurchase(
     !accepted.policy.unpriced &&
     !ownKeyFor(c, expenseRecords, recordedLump.id)
   ) {
-    c.gap.decision(
+    c.gap.agent(
       "how recorded aggregate spending transfers to the priced order lines",
     );
     return keep(c);
@@ -1242,7 +1243,7 @@ export function reconcileOrderPurchase(
       lumpChoices.has("cost") ||
       (principal.length > 1 && lumpChoices.has("productId"))
     ) {
-      c.gap.decision(
+      c.gap.agent(
         "how the recorded lump cost or Product maps to the order lines",
       );
       return keep(c);
@@ -1478,9 +1479,7 @@ export function reconcileOrderPurchase(
           "agent",
         );
       else
-        c.gap.decision(
-          "how the new source corresponds to recorded item spending",
-        );
+        c.gap.agent("how the new source corresponds to recorded item spending");
       c.disagree("new source itemization contradicts recorded spending", {
         asked: true,
       });
@@ -1492,7 +1491,7 @@ export function reconcileOrderPurchase(
     ? purchaseIdentity.id
     : publishHeader(true);
   if (unlinkedSpending) {
-    c.gap.decision(
+    c.gap.agent(
       "how this order corresponds to existing unlinked item spending",
     );
     return keep(c);
@@ -1608,7 +1607,7 @@ export function reconcileOrderPurchase(
         !lineMatch.originalExpenses.has(line.lineIndex) &&
         matches.length > 1
       ) {
-        c.gap.decision("which recorded item is this order line");
+        c.gap.agent("which recorded item is this order line");
         c.disagree("multiple recorded items match this source line", {
           asked: true,
         });
@@ -1650,7 +1649,7 @@ export function reconcileOrderPurchase(
         )
         .get("productId");
       if (choice?.kind === "new" || (!choice && line.binding?.createProduct)) {
-        c.gap.decision("the reviewed Product identity for this accepted item");
+        c.gap.agent("the reviewed Product identity for this accepted item");
         return keep(c);
       }
       const productId = heldProduct
@@ -1680,7 +1679,7 @@ export function reconcileOrderPurchase(
           (!order.policy.unpriced && prior.cost !== line.amountMinor) ||
           prior.productId !== productId
         ) {
-          c.gap.decision(
+          c.gap.agent(
             "the reviewed correspondence to the independently recorded item",
           );
           c.disagree(
