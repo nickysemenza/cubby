@@ -52,19 +52,82 @@ const keep = (c: Pure) => {
 const ownKeyFor = (c: Pure, target: ColumnRef, id: string) =>
   c.existing(target).find((key) => c.recordId(target, key) === id);
 
+type OrderSeed = {
+  target: ColumnRef;
+  naturalKey: string;
+  values: Parameters<Pure["record"]>[2];
+  fact?: string;
+  decision?: string;
+  baseline?: boolean;
+};
+
+// Incomplete order evidence leaves the accepted manual graph in force.
+function keepIncompleteOrder(
+  input: Input,
+  c: Pure,
+  manualSeeds: readonly OrderSeed[],
+) {
+  const purchases = new Set<string>();
+  for (const key of c.existing(purchaseRecords)) {
+    const id = c.recordId(purchaseRecords, key);
+    const stored = c.stored(purchaseRecords, key);
+    if (id && stored && !stored.deletedAt && c.reference("purchase", id) === id)
+      purchases.add(id);
+  }
+  const expenses = new Set<string>(
+    input.expenses
+      .filter(
+        (row) =>
+          !row.deletedAt && row.purchaseId && purchases.has(row.purchaseId),
+      )
+      .map((row) => row.id),
+  );
+  for (const { target, naturalKey, fact } of manualSeeds) {
+    if (!fact || !c.existing(target).includes(naturalKey)) continue;
+    const eventKey = c.recordId(target, naturalKey);
+    const stored = c.stored(target, naturalKey);
+    if (!eventKey || !stored || stored.deletedAt) continue;
+
+    const belongs =
+      (target === purchaseRecords && purchases.has(eventKey)) ||
+      (target === expenseRecords && expenses.has(eventKey)) ||
+      (target === attributionRecords &&
+        typeof stored.expenseId === "string" &&
+        expenses.has(stored.expenseId)) ||
+      (target === allocationRecords &&
+        typeof stored.purchaseId === "string" &&
+        purchases.has(stored.purchaseId) &&
+        input.transactions.some(
+          (transaction) =>
+            transaction.id === stored.transactionId &&
+            !transaction.deletedAt &&
+            transaction.status !== "void",
+        ));
+    if (!belongs) continue;
+
+    const snapshot = { kind: "manualEntry", id: fact };
+    c.keepBaselineBinding(snapshot, eventKey);
+    if (
+      input.bindings.some(
+        (binding) =>
+          binding.basis === "proven" &&
+          binding.fact.kind === snapshot.kind &&
+          binding.fact.id === fact &&
+          binding.eventKey === eventKey,
+      )
+    )
+      c.bind(snapshot, eventKey);
+  }
+  return keep(c);
+}
+
 /** Accepted order facts complete the same purchase event in either arrival order. */
 // oxlint-disable-next-line complexity -- source identity, recorded decisions and exact conservation are one atomic money plan.
 export function reconcileOrderPurchase(
   input: Input,
   c: Pure,
-  seeds: readonly {
-    target: ColumnRef;
-    naturalKey: string;
-    values: Parameters<Pure["record"]>[2];
-    fact?: string;
-    decision?: string;
-    baseline?: boolean;
-  }[] = [],
+  seeds: readonly OrderSeed[],
+  manualSeeds: readonly OrderSeed[],
 ) {
   const write = (
     target: ColumnRef,
@@ -237,7 +300,7 @@ export function reconcileOrderPurchase(
   const candidate = accepted.observation.extraction.candidate;
   if (!candidate) {
     c.gap.evidence("readable order details", "agent");
-    return keep(c);
+    return keepIncompleteOrder(input, c, manualSeeds);
   }
   const requestedKeys = [
     ...new Set(
@@ -410,7 +473,7 @@ export function reconcileOrderPurchase(
       `order details: ${accepted.policy.semanticPlan.writeBlockReason ?? "missing accepted order"}`,
       "agent",
     );
-    return keep(c);
+    return keepIncompleteOrder(input, c, manualSeeds);
   }
   const principal = accepted.lines.filter(
     (line) => line.lineKind === "principal",
@@ -428,7 +491,7 @@ export function reconcileOrderPurchase(
       "priced order lines that conserve the accepted total",
       "agent",
     );
-    return keep(c);
+    return keepIncompleteOrder(input, c, manualSeeds);
   }
   const otherOrderOwner = input.purchases.find(
     (row) =>
