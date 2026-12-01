@@ -77,7 +77,7 @@ export function clusterAction(
 }
 
 /** A Member hold's approval of one exact Drift proposal. */
-export const isDriftApproval = (template: { field: string | null }) =>
+const isDriftApproval = (template: { field: string | null }) =>
   template.field === "approval";
 
 /**
