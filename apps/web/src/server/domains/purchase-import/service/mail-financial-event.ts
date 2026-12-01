@@ -86,6 +86,8 @@ const isoDate = (text: string | null) =>
 /** A notice supplies a calendar day, including its year. Never infer it from receipt time. */
 function paymentNoticeDate(text: string | null) {
   if (!text || !/\b\d{4}\b/u.test(text)) return null;
+  const literal = text.trim();
+  const [, weekday, calendarDay] = /^([a-z]+),\s+(.+)$/iu.exec(literal) ?? [];
   for (const pattern of [
     "yyyy-MM-dd",
     "M/d/yyyy",
@@ -96,8 +98,16 @@ function paymentNoticeDate(text: string | null) {
     "d MMM yyyy",
     "d MMMM yyyy",
   ]) {
-    const day = parse(text.trim(), pattern, new Date(2000, 0, 1));
-    if (isValid(day)) return format(day, "yyyy-MM-dd");
+    const day = parse(calendarDay ?? literal, pattern, new Date(2000, 0, 1));
+    if (!isValid(day)) continue;
+    if (
+      weekday &&
+      ![format(day, "EEE"), format(day, "EEEE")].some(
+        (name) => name.toLowerCase() === weekday.toLowerCase(),
+      )
+    )
+      return null;
+    return format(day, "yyyy-MM-dd");
   }
   return null;
 }

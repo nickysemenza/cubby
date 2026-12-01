@@ -102,7 +102,11 @@ researches it later through the Research queue.
      receipt follows (a charge summary, payment pending): resolve it
      `unresolved` with category `source_held` naming the receipt it waits for.
      When `known.existingOrders` already holds that order's receipt Purchase,
-     `linked` it there instead. Never import the notice as its own Purchase.
+     `linked` it there instead. For a scheduled debit whose original prints a
+     Vendor, amount and calendar day, search retained statement evidence first.
+     When the debit has yet to appear, name that payment as the wake evidence.
+     Preserve the notice as evidence and let the posted charge supply the
+     movement.
    - **An order with priced lines** (confirmation, receipt, invoice): import it.
      A USD confirmation that prints its total and item names but no item
      prices imports the same way, as `needs_review` with reason
