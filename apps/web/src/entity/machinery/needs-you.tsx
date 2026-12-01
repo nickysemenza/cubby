@@ -2,6 +2,7 @@ import { type Entity, entitySchema } from "@cubby/schemas/entity";
 import { kernelStageLabel } from "@cubby/schemas/field-envelope-presentation";
 import type { NeedsYouPage } from "@cubby/schemas/kernel/work";
 import { useMutation, useQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -197,20 +198,21 @@ function NeedsYouCluster({
       ) : null}
       {!individual && item.cluster.count > 1 ? (
         <Disclosure summary="Review individual records">
-          <ClusterRecords entity={entity} cluster={item.cluster.key} />
+          <Link
+            to="/work"
+            search={{ cluster: item.cluster.key }}
+            className="text-link hover:underline"
+          >
+            Open this review group
+          </Link>
+          <ClusterRecords cluster={item.cluster.key} />
         </Disclosure>
       ) : null}
     </Wrapper>
   );
 }
 
-function ClusterRecords({
-  entity,
-  cluster,
-}: {
-  entity: Entity;
-  cluster: string;
-}) {
+export function ClusterRecords({ cluster }: { cluster: string }) {
   const [offset, setOffset] = useState(0);
   const [selected, setSelected] = useState<NeedsYouItem[]>([]);
   const [choice, setChoice] = useState("");
@@ -228,6 +230,27 @@ function ClusterRecords({
         title="these records"
         onRetry={() => void read.refetch()}
       />
+    );
+  const entity = entitySchema.safeParse(read.data.items[0]?.entity).data;
+  if (!entity)
+    return (
+      <Stack gap="xs">
+        <EmptyState size="inline">No records on this page.</EmptyState>
+        {offset > 0 ? (
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() => {
+              setSelected([]);
+              setChoice("");
+              setRemember(false);
+              setOffset(0);
+            }}
+          >
+            First page
+          </Button>
+        ) : null}
+      </Stack>
     );
   const chosen = selected;
   const options =
@@ -413,7 +436,7 @@ function ClusterRecords({
           ] satisfies StaticTableColumn<NeedsYouItem>[]
         }
       />
-      {read.data.count > PAGE_SIZE ? (
+      {read.data.count > PAGE_SIZE || offset > 0 ? (
         <Row gap="sm" align="center">
           <span className="text-xs text-muted-foreground">
             Records {formatCount(offset + 1)}–
