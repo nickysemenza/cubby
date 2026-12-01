@@ -59,11 +59,23 @@ recovery when Code Mode is unavailable.
    - Use `identity_ambiguity` for research that a laptop agent can continue
      from retained sources, account evidence or a signed-in order page. Use
      `member_decision` when only the member can resolve the remaining choice.
-     After commit refuses
-     `PURCHASER_EVIDENCE_REQUIRED` `absent=ambiguous`, add `"question":
-     "purchaser"`: Needs you asks which member bought it once per sender, and
-     the answer, recorded for each current Email and never kept as a
-     precedent, re-admits the Email and proves its purchaser.
+     - After commit refuses `PURCHASER_EVIDENCE_REQUIRED` `absent=ambiguous`,
+       add `question: "purchaser"`: Needs You asks which member bought it once
+       per sender; the answer is recorded for each current Email and never
+       kept as a precedent.
+     - When the choice is whether this source belongs to an existing Purchase
+       or is distinct, set `question: "purchase_link"` and name the Email's
+       sole order ID and Vendor in `waitingOn`. A member session cannot link
+       through that question unless one live Purchase uniquely carries that
+       exact order ID at the same Vendor; otherwise the member reviews the
+       link.
+   - A same-checksum Agent link that followed a retained identity/member
+     ambiguity can be corrected to `unresolved` with `question:
+     "purchase_link"` when no accepted import, financial association or
+     explicit member link decision exists. Cubby keeps the old receipt and
+     link decision history, removes only the Agent's active link, and records
+     the member question. Never use this correction to replace an import or a
+     member decision.
    - `source_held` (a pre-payment notice waiting on its receipt) and
      `transient_failure` wait automatically; `source_held` names its
      `waitingOn` the same way, since a wait that names nothing never reopens;

@@ -409,8 +409,10 @@ including its outcome `revision`. A changed state, even a wait that now names
 other evidence, refuses `MAIL_EVIDENCE_STALE`. The member's import and
 `mail_resolve` refuse `MAIL_SOURCE_HELD_BY_RUN` for the live holder reported by
 the Email reads. [Mail admission](references/mail-import.md) also covers
-automatic retries and supporting-source assignments. An imported or linked
-Email stays settled. A retry with the same id and request
+automatic retries and supporting-source assignments. An imported Email stays
+settled. A linked Email stays settled unless its only active link was made by
+an Agent session over a retained ambiguity and the guarded correction in
+`mail-import.md` reopens it. A retry with the same id and request
 replays; after a timeout read the receipt back with
 `purchase_import_read.operation_status` and that operation id.
 

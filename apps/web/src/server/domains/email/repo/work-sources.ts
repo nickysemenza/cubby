@@ -26,8 +26,11 @@ import {
 } from "~/server/generic/work-queue/repo/work-source";
 const declaration = gapDeclaration("email", "dynamic");
 const PURCHASER_QUESTION = "purchaser";
+const PURCHASE_LINK_QUESTION = "purchase_link";
 /** Needs you's purchaser question, followed by the sender's domain. */
 export const PURCHASER_QUESTION_REASON = "Which member bought this order from ";
+const PURCHASE_LINK_QUESTION_REASON =
+  "Which Purchase did this order confirm, or is it distinct?";
 const { human, agent, automatic } = workExecutor.enum;
 const OUTCOME = emailImportOutcome.enum;
 
@@ -65,7 +68,7 @@ const importGap: WorkSource = {
               AND question.state = ${runStatus.enum.completed}
               AND question.result #>> '{target,entityId}' = "Email".id::text
               AND question.result #>> '{mailOutcome,checksum}' = "Email".checksum
-              AND question.result #>> '{mailOutcome,judgment,question}' = ${PURCHASER_QUESTION}
+              AND question.result #>> '{mailOutcome,judgment,question}' IN (${PURCHASER_QUESTION}, ${PURCHASE_LINK_QUESTION})
               AND NOT EXISTS (
                 SELECT 1 FROM "RunOperation" newer
                 WHERE newer.kind = question.kind
@@ -98,9 +101,19 @@ const importGap: WorkSource = {
               AND purchaser.value->>'checksum' = "Email".checksum
           )
         ) THEN ${human} ELSE ${agent} END`,
-        // A purchaser question names the sender, so Needs you asks it once
-        // per sender and offers one answer per member.
+        // Typed member questions stay reachable regardless of Email age.
         reason: sql`CASE WHEN EXISTS (
+            SELECT 1 FROM "RunOperation" op
+            WHERE op.kind = 'target_outcome' AND op.result->'mailOutcome' IS NOT NULL
+              AND op.result #>> '{target,entityId}' = "Email".id::text
+              AND op.result #>> '{mailOutcome,checksum}' = "Email".checksum
+              AND op.result #>> '{mailOutcome,judgment,question}' = ${PURCHASE_LINK_QUESTION}
+              AND NOT EXISTS (SELECT 1 FROM "RunOperation" newer
+                WHERE newer.kind = op.kind
+                  AND newer.result #>> '{target,entityId}' = "Email".id::text
+                  AND newer."completedAt" > op."completedAt")
+          ) THEN ${PURCHASE_LINK_QUESTION_REASON}
+          WHEN EXISTS (
             SELECT 1 FROM "RunOperation" op
             WHERE op.kind = 'target_outcome' AND op.result->'mailOutcome' IS NOT NULL
               AND op.result #>> '{target,entityId}' = "Email".id::text
