@@ -972,10 +972,10 @@ export const rawProblemDetectors = {
   // acquisition should be invented. A human can add source-backed history or
   // correct a genuine quantity error when evidence exists.
   negativeExpectedQuantity: detector("views", "coverage", problemRowSchema),
-  unusedIngredientsWithProduct: detector("views", "defect", problemRowSchema),
+  unusedIngredientsWithProduct: detector("views", "coverage", problemRowSchema),
   unusedIngredientsWithoutProduct: detector(
     "views",
-    "defect",
+    "coverage",
     problemRowSchema,
   ),
 };

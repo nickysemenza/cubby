@@ -10,6 +10,10 @@ import { type WorkSource } from "~/server/generic/work-queue/repo/work-source";
 export const ingredientWorkSources = async (): Promise<WorkSource[]> => [
   ...entityProblemSources("ingredient", {
     table,
+    onlyInProblems: [
+      "unusedIngredientsWithProduct",
+      "unusedIngredientsWithoutProduct",
+    ],
     columns: {
       name: await labelSql("ingredient", `"${getTableName(table)}"`),
       owners: sql`ARRAY[]::uuid[]`,

@@ -180,6 +180,10 @@ loaded rows. Guided flows open their domain's dialog; the web client's
 declarations so a missing or renamed handler fails to compile. Maintenance
 tools that are not a Problem's remediation live in Settings → Maintenance.
 
+Unused Ingredients are optional coverage cleanup. Their Problems and filtered
+Ingredient lists keep the member's delete actions. These rows appear in the
+Problems view without entering Needs You, Agent work, or the general queue.
+
 ## Choose the executor
 
 Cubby owns deterministic retrieval, replay, validation and derived state. Pi
