@@ -934,6 +934,9 @@ decision covers the first insertion or proven attachment. Later changes remain
 subject to the accepted baseline. Explicit acceptance and independently owed work
 follow the ordinary reconciliation path. An accepted posting date supported by a posted statement
 does not establish a separate transaction date.
+When the accepted view has no effects, deriving the same manual observations
+on the same events requires no approval. The scope keeps its accepted bindings
+and publishes outstanding evidence waits and downstream work.
 The proposed effects determine who acts (`kernel/drift-ruling.ts`):
 
 - **Fill.** Every change writes a projection or, on a lane other than money,

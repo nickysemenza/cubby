@@ -163,9 +163,15 @@ export function noChangeDrift(visible: Computed, hidden: Computed): boolean {
     hidden.desired.disagreements.length
   )
     return false;
+  const released = difference(hidden, { releaseBaseline: true });
   return (
     noEffects(visible, difference(visible, { releaseBaseline: false })) &&
-    noEffects(hidden, difference(hidden, { releaseBaseline: true }))
+    !newAttachments(hidden).length &&
+    released.bindingsAdd.every(
+      (binding) =>
+        binding.basis === "proven" && binding.fact.kind === "manualEntry",
+    ) &&
+    semanticallyEmpty(released)
   );
 }
 
