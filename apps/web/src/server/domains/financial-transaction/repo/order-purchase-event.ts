@@ -405,6 +405,48 @@ export function reconcileOrderPurchase(
     !accepted.date ||
     (!accepted.policy.unpriced && accepted.totalMinor === null)
   ) {
+    if (ownsLivePurchase) {
+      // Incomplete order evidence leaves the accepted manual graph in force.
+      // Replay only bindings of its exact live records under this scope.
+      for (const { target, naturalKey, fact, baseline } of seeds) {
+        if (!fact || !baseline || !c.existing(target).includes(naturalKey))
+          continue;
+        const eventKey = c.recordId(target, naturalKey);
+        const stored = c.stored(target, naturalKey);
+        if (!eventKey || !stored || stored.deletedAt) continue;
+        if (target === purchaseRecords) {
+          if (eventKey !== existingPurchase.id) continue;
+        } else {
+          if (
+            (target !== expenseRecords && target !== allocationRecords) ||
+            stored.purchaseId !== existingPurchase.id
+          )
+            continue;
+          if (
+            target === allocationRecords &&
+            !input.transactions.some(
+              (transaction) =>
+                transaction.id === stored.transactionId &&
+                !transaction.deletedAt &&
+                transaction.status !== "void",
+            )
+          )
+            continue;
+        }
+        const snapshot = { kind: "manualEntry", id: fact };
+        c.keepBaselineBinding(snapshot, eventKey);
+        if (
+          input.bindings.some(
+            (binding) =>
+              binding.basis === "proven" &&
+              binding.fact.kind === snapshot.kind &&
+              binding.fact.id === fact &&
+              binding.eventKey === eventKey,
+          )
+        )
+          c.bind(snapshot, eventKey);
+      }
+    }
     publishHeader(false);
     c.gap.evidence(
       `order details: ${accepted.policy.semanticPlan.writeBlockReason ?? "missing accepted order"}`,

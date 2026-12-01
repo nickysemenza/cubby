@@ -1183,7 +1183,9 @@ a uniquely matched, unclaimed item roster through record Decisions while keeping
 its money unchanged. Ambiguous or source-owned rosters require review before
 Product creation. Identified incomplete orders keep
 a Purchase header and source/Product identity while missing financial evidence
-prevents Expense, stock and bank movement creation. Confirmation dates prefer the
+prevents Expense, stock and bank movement creation. While an incomplete order
+waits, retained manual evidence stays bound to its exact live Purchase, Expense
+and settlement records in the owning scope. Confirmation dates prefer the
 printed household day, then the linked Purchase date, then the retained original
 Email receipt day. A confirmation timestamp that repeats its verified original
 Email's exact receipt instant preserves an already accepted order date.

@@ -33,7 +33,13 @@ import {
   withTransaction,
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
-import { evidenceBinding } from "~/server/db/kernel-schema";
+import {
+  evidenceBinding,
+  factKey,
+  manualEntry,
+  recordKey,
+} from "~/server/db/kernel-schema";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   auditLog,
   entityAttachment,
@@ -77,7 +83,10 @@ import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
 import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 import { refreshSearchDocuments } from "~/server/generic/search/repo/search-document";
+import { computeBatch } from "~/server/kernel/compute";
+import { difference } from "~/server/kernel/diff";
 import { enterHouseholdGate } from "~/server/kernel/gate";
+import { productionKernel } from "~/server/kernel/kernel";
 import { claimPassFixture, seedPass } from "~/server/kernel/pass.fixtures";
 import { activeEmailPurchaseDecision as orderMailCandidateDecision } from "~/server/testing/email-link.fixtures";
 import {
@@ -2004,6 +2013,79 @@ describe("caller-driven purchase import writes", () => {
           .where(eq(purchasePaymentEvidence.purchaseId, saved.id)),
       ).toEqual([]);
       expect(await purchaseLines(saved.id)).toEqual([]);
+      let manualBindingWrites = 0;
+      if (currency === "CAD-mismatch") {
+        const db = getDb(ctx.db);
+        const [owner] = await db
+          .select()
+          .from(recordKey)
+          .where(eq(recordKey.entityId, saved.id));
+        if (!owner) throw new Error("Synthetic Purchase has no owner");
+        const scope = { kind: owner.scopeKind, key: owner.scopeKey };
+        const [snapshot] = await db
+          .insert(manualEntry)
+          .values({
+            entity: "purchase",
+            userId: ctx.actor.userId,
+            payload: {
+              purchaseEvent: scope.key,
+              acceptedScope: scope,
+              table: "Purchase",
+              naturalKey: owner.naturalKey,
+              values: { date: saved.date },
+            },
+          })
+          .returning({ id: manualEntry.id });
+        if (!snapshot) throw new Error("Synthetic snapshot missing");
+        const fact = { kind: "manualEntry", id: snapshot.id };
+        await db.insert(factKey).values({
+          factKind: fact.kind,
+          factId: fact.id,
+          key: `purchaseEvent:${scope.key}`,
+        });
+        await db.insert(evidenceBinding).values(
+          (["baseline", "proven"] as const).map((basis) => ({
+            basis,
+            factId: fact.id,
+            factKind: fact.kind,
+            scopeKind: scope.kind,
+            scopeKey: scope.key,
+            eventKey: saved.id,
+          })),
+        );
+        const { registry } = await productionKernel();
+        const countManualBindingWrites = async () => {
+          const [preview] = await computeBatch(
+            repositoryQueries(ctx.db),
+            registry,
+            registry.reconcilers.get(scope.kind)!,
+            [scope],
+            { db: ctx.db, locked: false, hideBaseline: true },
+          );
+          if (!preview?.desired)
+            throw new Error("Synthetic order preview failed");
+          const plan = difference(preview, { releaseBaseline: true });
+          return [...plan.bindingsAdd, ...plan.bindingsRemove].filter(
+            (binding) => binding.fact.id === fact.id,
+          ).length;
+        };
+        manualBindingWrites += await countManualBindingWrites();
+        await db
+          .delete(evidenceBinding)
+          .where(
+            and(
+              eq(evidenceBinding.factId, fact.id),
+              eq(evidenceBinding.basis, "proven"),
+            ),
+          );
+        manualBindingWrites += await countManualBindingWrites();
+        await db
+          .delete(evidenceBinding)
+          .where(eq(evidenceBinding.factId, fact.id));
+        await db.delete(factKey).where(eq(factKey.factId, fact.id));
+        await db.delete(manualEntry).where(eq(manualEntry.id, fact.id));
+      }
+      expect(manualBindingWrites).toBe(0);
       const confirmation = {
         stableOrderId: "incomplete-confirmation",
         vendorId: vendor.shortcode,
