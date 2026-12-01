@@ -828,6 +828,74 @@ describe("import order convergence", { timeout: 30_000 }, () => {
       .set({ createdAt: new Date(capture.createdAt.getTime() + 2_000) })
       .where(eq(schema.sourceOrderObservation.id, capture.id));
     expect((await plan()).bindingsRemove).toContainEqual(snapshotBinding);
+    await withKernelApply(null, async () =>
+      q
+        .update(schema.expense)
+        .set({ lineBasis: "item_line" })
+        .where(eq(schema.expense.id, aggregate.id)),
+    );
+    const [itemSnapshot] = await q
+      .insert(manualEntry)
+      .values({
+        entity: "expense",
+        userId: ctx.actor.userId,
+        payload: {
+          purchaseEvent: scope.key,
+          acceptedScope: scope,
+          table: "Expense",
+          naturalKey: owner.naturalKey,
+          values: {
+            purchaseId: purchase.id,
+            lineBasis: "item_line",
+            cost: String(aggregate.cost),
+          },
+        },
+        createdAt: new Date(capture.createdAt.getTime() + 3_000),
+      })
+      .returning({ id: manualEntry.id });
+    if (!itemSnapshot) throw new Error("The item snapshot is missing");
+    await q.insert(factKey).values({
+      key: `purchaseEvent:${scope.key}`,
+      factKind: "manualEntry",
+      factId: itemSnapshot.id,
+    });
+    await q.insert(evidenceBinding).values(
+      (["baseline", "proven"] as const).map((basis) => ({
+        scopeKind: scope.kind,
+        scopeKey: scope.key,
+        factKind: "manualEntry",
+        factId: itemSnapshot.id,
+        eventKey: aggregate.id,
+        basis,
+      })),
+    );
+    await q
+      .update(schema.sourceOrderObservation)
+      .set({
+        createdAt: capture.createdAt,
+        extraction: {
+          ...capture.extraction,
+          candidate: {
+            ...capture.extraction.candidate,
+            orderedAt: purchase.date,
+            printedGrandTotal: 41,
+            lines: capture.extraction.candidate.lines.map((line, index) => ({
+              ...line,
+              amount: index === 0 ? 41 : 0,
+            })),
+          },
+        },
+      })
+      .where(eq(schema.sourceOrderObservation.id, capture.id));
+    const conflict = await plan();
+    expect(conflict.gaps).toContain(
+      "how the new source corresponds to recorded item spending",
+    );
+    expect(conflict.bindingsRemove).not.toContainEqual({
+      fact: { kind: "manualEntry", id: itemSnapshot.id },
+      eventKey: aggregate.id,
+      basis: "proven",
+    });
   });
 
   it.each(SOURCE_ORDERS.map((order) => [order]))(

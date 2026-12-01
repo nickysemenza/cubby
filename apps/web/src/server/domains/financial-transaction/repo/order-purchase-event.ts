@@ -915,7 +915,7 @@ export function reconcileOrderPurchase(
     c.disagree("new source itemization contradicts recorded spending", {
       asked: true,
     });
-    return keep(c);
+    return keepAcceptedManualGraph(input, c, manualSeeds);
   }
   const usedLines = new Set<string>();
   const purchaseId = existingPurchase

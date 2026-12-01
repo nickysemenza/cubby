@@ -1203,8 +1203,19 @@ and its current observation pointer. Historical aliases keep their captured byte
 and first-seen identity. A subject-free observation proves retained ownership
 through its canonical source family and effective Purchase binding; held or failed
 proposals do not advance the accepted association. Prepared import choices and accepted-source Product reviews use the existing
-identity resolver, issuer locks and identifier learner before capture. The immutable
-capture records the resolved Product bindings. Explicit Product choices can fill
+identity resolver, issuer locks and identifier learner before capture. On a new
+order, an omitted Product choice for a principal merchandise line with a stable
+Vendor SKU or ASIN can bind a unique Product with matching item identity, or
+create one when no competing candidate exists. Repeated lines reuse the binding
+only when their item key and description agree. Commit checks live candidates
+and retains the resulting Product in the immutable source capture. Submitted
+Product choices take precedence and retain their Decision provenance. When a
+catalog write establishes the exact issuer SKU and title of retained merchandise,
+Cubby revisits a system-owned unresolved line with a unique live Expense
+correspondence. The accepted-source Product writer keeps the original capture,
+verifies unchanged money, and closes that finding with an automatic receipt.
+Member decisions and unresolved choices without automatic authority stay open.
+Explicit Product choices can fill
 a uniquely matched, unclaimed item roster through record Decisions while keeping
 its money unchanged. Ambiguous or source-owned rosters require review before
 Product creation. Identified incomplete orders keep
