@@ -3,11 +3,12 @@
  * `version.sweep` pass visits each scope derived under older rules and
  * computes its output from existing answers only. Unchanged scopes advance
  * and defer new non-fill Asks. Fills run under the kept baseline and Cubby
- * checks rewrites that declare a money read-back. Other changes wait on a
- * member. Approval recomputes the recorded plan under the household gate
+ * checks rewrites that declare a money read-back and corrections of its own
+ * proofs. Other changes wait on a member. Approval recomputes the recorded plan under the household gate
  * and applies the reviewed outcome with its claim and receipt.
  */
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
+import type { BindingBasis } from "@cubby/schemas/kernel/machinery";
 import {
   resolveStage,
   nextActor,
@@ -68,8 +69,10 @@ import {
 import {
   driftPlan,
   noChangeDrift,
+  proofCorrections,
   type DriftPlan,
   type DriftRuling,
+  type ProofCorrection,
 } from "./drift-ruling";
 import { householdWrite, type WriteMode } from "./gate";
 import {
@@ -217,6 +220,63 @@ export async function historicalDeferrals(q: Q, computed: readonly Computed[]) {
 }
 
 type DriftPair = { visible: Computed; hidden: Computed };
+
+/**
+ * A current decision binding independently authorizes the destination. A
+ * baseline can originate from the same allocation as the proposed proof.
+ */
+async function corroboratedProofs(
+  tx: Database,
+  computed: Computed,
+  corrections: readonly ProofCorrection[],
+): Promise<boolean> {
+  if (!corrections.length) return false;
+  const result = await repositoryQueries(tx).execute<{
+    index: number;
+    current: boolean | null;
+  }>(sql`
+    SELECT c.index, CASE WHEN b."factId" IS NULL THEN NULL ELSE
+        b."eventKey" = c.destination
+        AND NOT EXISTS (SELECT 1 FROM "ScopeDirty" d
+          WHERE (d."scopeKind", d."scopeKey") = (b."scopeKind", b."scopeKey"))
+        AND NOT EXISTS (SELECT 1 FROM "Drift" p
+          WHERE (p."scopeKind", p."scopeKey") = (b."scopeKind", b."scopeKey"))
+      END AS current
+    FROM jsonb_to_recordset(${JSON.stringify(
+      corrections.map(({ fact, to }, index) => ({
+        ...fact,
+        index,
+        destination: to,
+      })),
+    )}::jsonb) AS c(index int, kind text, id text, destination text)
+    LEFT JOIN "EvidenceBinding" b ON b."factKind" = c.kind AND b."factId" = c.id
+      AND b.basis = ${"decision" satisfies BindingBasis}`);
+  if (
+    result.rows.length !== corrections.length ||
+    result.rows.some((row) => row.current === false)
+  )
+    return false;
+  const unbound = result.rows.flatMap((row) =>
+    row.current === null ? [corrections[row.index]!] : [],
+  );
+  return (
+    !unbound.length ||
+    (await computed.reconciler.drift?.provesCorrections?.(tx, unbound)) === true
+  );
+}
+
+/** Publish an automatic proof check only when its current evidence supports it. */
+export async function currentDriftPlan(
+  tx: Database,
+  plan: DriftPlan,
+): Promise<DriftPlan> {
+  if (plan.ruling !== "rewrite" || plan.computed.reconciler.drift?.conserved)
+    return plan;
+  const proofs = proofCorrections(plan.computed, plan.diff);
+  return proofs && (await corroboratedProofs(tx, plan.computed, proofs))
+    ? plan
+    : { ...plan, ruling: "hold" };
+}
 
 const noWrites = z.array(z.unknown()).length(0);
 const observationId = z.uuid();
@@ -434,7 +494,11 @@ function scopeAdvance({
   };
 }
 
-/** Classify one page under the write gate. The default reclassification only retires no-change proposals. */
+/**
+ * Classify one page under the write gate. A reclassification retires
+ * no-change proposals and hands Cubby the stored holds that only correct its
+ * own proofs where a current decision binding corroborates them.
+ */
 async function proposeOrAdvance(
   tx: Database,
   registry: KernelRegistry,
@@ -479,7 +543,7 @@ async function proposeOrAdvance(
   for (const { visible, hidden } of fenced) {
     const scope = visible.scope;
     const state = states.get(scopeId(scope));
-    const plan = driftPlan(visible, hidden);
+    const plan = await currentDriftPlan(tx, driftPlan(visible, hidden));
     const advance = scopeAdvance({
       visible,
       hidden,
@@ -510,6 +574,12 @@ async function proposeOrAdvance(
             ? "hold"
             : plan.ruling,
       });
+    } else if (
+      plan.ruling === "rewrite" &&
+      !plan.computed.reconciler.drift?.conserved &&
+      !state?.gaps.some((gap) => gap.input === CUBBY_DRIFT_CHECK_INPUT)
+    ) {
+      drifts.push(plan);
     }
   }
   // A scope that went dirty keeps its version, dependencies and proposal.
@@ -1217,15 +1287,17 @@ async function approveOne(
   }
 }
 
-/** The rule a Cubby approval cites on its Decision. */
+/** The rules a Cubby approval cites on its Decision. */
 const MONEY_CONSERVING_RULE = "money-conserving rewrite";
+const CORROBORATED_PROOF_RULE = "corroborated proof correction";
 
 /**
  * Cubby approves a rewrite itself (ADR 0029 section 11) through the same
- * gated approval, under the reconciler's money read-back, recording a
- * Cubby-authored Decision citing the rule. A proposal whose money facts read
- * back changed, or that changed since it was ruled, becomes a Member hold
- * with its approve action.
+ * gated approval, recording a Cubby-authored Decision citing the rule: under
+ * the reconciler's money read-back where it declares one, else only as a
+ * corroborated correction of the scope's own proofs. A proposal the guard
+ * refuses, or that changed since it was ruled, becomes a Member hold with
+ * its approve action.
  */
 export async function approveByCubby(
   db: Database,
@@ -1233,6 +1305,7 @@ export async function approveByCubby(
   scope: ScopeRef,
   proposalHash: string,
 ): Promise<ApprovalOutcome | "held"> {
+  const conserves = !!registry.reconcilers.get(scope.kind)?.drift?.conserved;
   const outcome = await approveOne(
     db,
     registry,
@@ -1242,8 +1315,8 @@ export async function approveByCubby(
     {
       approvalScope: "item",
       mode: "background",
-      guard: conservationGuard,
-      rule: MONEY_CONSERVING_RULE,
+      guard: conserves ? conservationGuard : proofCorrectionGuard,
+      rule: conserves ? MONEY_CONSERVING_RULE : CORROBORATED_PROOF_RULE,
     },
   );
   if (outcome !== "stale") return outcome;
@@ -1328,6 +1401,21 @@ const conservationGuard: ApplyGuard = async (tx, computed, diff) => {
         `${computed.scope.kind} ${computed.scope.key}: money read back changed`,
       );
   };
+};
+
+/**
+ * The owner rule of a Cubby approval without a money read-back. The change
+ * may only replace the scope's own proofs, and each fact's accepted binding
+ * must already name the event its proof moves to, read inside the approval's
+ * write transaction. Anything else rolls back and waits on a member.
+ */
+const proofCorrectionGuard: ApplyGuard = async (tx, computed, diff) => {
+  const proofs = proofCorrections(computed, diff);
+  if (!proofs || !(await corroboratedProofs(tx, computed, proofs)))
+    throw new KernelRefusal(
+      `${computed.scope.kind} ${computed.scope.key}: no current decision binding corroborates the corrected proof`,
+    );
+  return async () => {};
 };
 
 /** Approve current proposals with the same exact reviewed effect. */

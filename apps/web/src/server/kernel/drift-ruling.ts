@@ -9,7 +9,8 @@ import { difference, isEmptyDifference, type Difference } from "./diff";
 /**
  * `clean`: nothing to write or ask. `fill`: only empty values filled, or asks
  * that fill them; a normal run applies it under the kept baseline. `rewrite`: a record change Cubby approves when the scope's
- * money facts read back unchanged. `hold`: a member decides. `disagreement`:
+ * money facts read back unchanged, or a correction of its own proofs it
+ * approves when a current decision binding corroborates each one. `hold`: a member decides. `disagreement`:
  * accepted inputs contradict each other; the reconciler's own gaps say who
  * resolves it.
  */
@@ -214,6 +215,53 @@ function onlyFills(computed: Computed, diff: Difference) {
   );
 }
 
+export type ProofCorrection = {
+  fact: { kind: string; id: string };
+  from: string;
+  to: string;
+};
+
+/**
+ * The proofs a change corrects when it does nothing else: each replaces the
+ * scope's own `proven` binding of a fact with a `proven` binding of that fact
+ * to another event. Null for any record, ownership, baseline, decision or ask
+ * effect, so those keep their own ruling.
+ */
+export function proofCorrections(
+  computed: Computed,
+  diff: Difference,
+): ProofCorrection[] | null {
+  if (
+    !diff.bindingsRemove.length ||
+    diff.bindingsAdd.length !== diff.bindingsRemove.length ||
+    !isEmptyDifference({ ...diff, bindingsAdd: [], bindingsRemove: [] }) ||
+    newAttachments(computed).length ||
+    computed.missing.length ||
+    computed.desired?.disagreements.length
+  )
+    return null;
+  const corrections: ProofCorrection[] = [];
+  for (const removed of diff.bindingsRemove) {
+    const added = diff.bindingsAdd.filter(
+      (entry) =>
+        entry.fact.kind === removed.fact.kind &&
+        entry.fact.id === removed.fact.id,
+    );
+    if (
+      removed.basis !== "proven" ||
+      added.length !== 1 ||
+      added[0]!.basis !== "proven"
+    )
+      return null;
+    corrections.push({
+      fact: removed.fact,
+      from: removed.eventKey,
+      to: added[0]!.eventKey,
+    });
+  }
+  return corrections;
+}
+
 /**
  * Who decides a baseline-released derivation against what the scope owns.
  * Attachments without current member authority, rejections and merges need
@@ -231,12 +279,10 @@ export function driftRuling(computed: Computed, diff: Difference): DriftRuling {
   }
   if (!ownership && fillAsks && onlyFills(computed, diff)) return "fill";
   // A Cubby approval never re-asks accepted history (ADR 0028 item 6).
-  if (
-    ownership ||
-    diff.merges.length ||
-    !fillAsks ||
-    !computed.reconciler.drift?.conserved
-  )
-    return "hold";
-  return "rewrite";
+  if (ownership || diff.merges.length || !fillAsks) return "hold";
+  // Without a money read-back Cubby corrects only its own proofs.
+  return computed.reconciler.drift?.conserved ||
+    proofCorrections(computed, diff)
+    ? "rewrite"
+    : "hold";
 }

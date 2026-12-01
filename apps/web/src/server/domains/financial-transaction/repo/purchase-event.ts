@@ -15,6 +15,7 @@ import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { decision, recordKey } from "~/server/db/kernel-schema";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   expense,
   expenseAttribution,
@@ -63,6 +64,7 @@ import {
   retainedPaymentEvidence,
 } from "~/server/domains/purchase-import/repo/order-evidence";
 import {
+  orderProofDependencies,
   paymentMatching,
   type PaymentMatchInput,
 } from "~/server/domains/purchase-import/repo/payment-match";
@@ -2111,6 +2113,19 @@ export function createPurchaseEvent({
     scope: purchaseEvent.scope,
     lane: purchaseEvent.lane,
     version: 16,
+    drift: {
+      async provesCorrections(tx, corrections) {
+        if (corrections.some(({ fact }) => fact.kind !== orderEvidence.kind))
+          return false;
+        const dependencies = await orderProofDependencies(
+          repositoryQueries(tx),
+          corrections,
+        );
+        return corrections.every(
+          ({ fact }) => dependencies.get(fact.id)?.length === 0,
+        );
+      },
+    },
     after: [...purchaseEvent.after],
     // Payment decisions resolve saved Purchase references inside the fence.
     identityKinds: ["purchase"],
