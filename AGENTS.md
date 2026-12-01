@@ -13,6 +13,10 @@
   [owning doc](docs/README.md#ownership-and-pruning). Add no history: no PR or
   issue numbers, dates, "no longer", cutover steps or test-coverage rationale.
   Those belong in the PR body.
+- Clear a backlog at its producer: count it by cause first, fix the cause
+  once, then let Cubby settle the rows. Ship no per-record exception and no
+  reconciler version bump to clear rows, and state how many records any bump
+  re-derives. When a fix exposes a class, stop and replan.
 - Default to no new tests, including for bug fixes. Reuse member journeys and
   dangerous-rule coverage; delete redundant, obsolete, slow and
   implementation-only tests. Test counts and one-for-one replacements are not
