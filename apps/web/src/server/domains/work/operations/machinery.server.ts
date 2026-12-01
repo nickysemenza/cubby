@@ -242,8 +242,12 @@ const CLUSTER_PAGE = 50;
 async function memberNeedsYouAdditional(
   db: Database,
   memberPartyId: Parameters<typeof readMemberWorkRecords>[1],
+  offersActionsFor: (
+    row: Awaited<ReturnType<typeof readMemberWorkRecords>>[number],
+  ) => boolean,
 ) {
   const records = await readMemberWorkRecords(db, memberPartyId);
+  const actionable = records.filter(offersActionsFor);
   const { PURCHASER_QUESTION_REASON } =
     await import("~/server/domains/email/repo/work-sources");
   const { PURCHASE_LINK_QUESTION_REASON } =
@@ -254,7 +258,7 @@ async function memberNeedsYouAdditional(
     await import("~/server/domains/purchase-import/repo/email-purchase-decision");
   const actions = await purchaserQuestionActions(
     db,
-    records
+    actionable
       .filter(
         (row) =>
           row.entity === "email" &&
@@ -264,7 +268,7 @@ async function memberNeedsYouAdditional(
   );
   const linkActions = await purchaseLinkQuestionActions(
     db,
-    records
+    actionable
       .filter(
         (row) =>
           row.entity === "email" &&
@@ -299,7 +303,13 @@ async function decidePurchaser(
   const subject = selected.subject;
   const kernel = await import("~/server/kernel/api");
   const decisions = await kernel.householdWrite(db, async (tx) => {
-    const current = (await memberNeedsYouAdditional(tx, memberPartyId)).find(
+    const current = (
+      await memberNeedsYouAdditional(
+        tx,
+        memberPartyId,
+        (row) => row.entity === input.entity && row.id === input.id,
+      )
+    ).find(
       (row) =>
         row.entity === input.entity &&
         row.shortcode === input.id &&
@@ -346,7 +356,13 @@ async function decideEmailPurchaseLink(
       "HOUSEHOLD_MEMBER_REQUIRED",
       "A household member must choose whether this Email links to the Purchase or is distinct.",
     );
-  const current = (await memberNeedsYouAdditional(db, memberPartyId)).find(
+  const current = (
+    await memberNeedsYouAdditional(
+      db,
+      memberPartyId,
+      (row) => row.entity === input.entity && row.id === input.id,
+    )
+  ).find(
     (row) =>
       row.entity === input.entity &&
       row.shortcode === input.id &&
@@ -422,7 +438,12 @@ async function decideCluster(
         entity,
         shortcode: id,
       })),
-      additional: await memberNeedsYouAdditional(tx, memberPartyId),
+      additional: await memberNeedsYouAdditional(tx, memberPartyId, (row) =>
+        input.selected.some(
+          (selected) =>
+            selected.entity === row.entity && selected.id === row.id,
+        ),
+      ),
     });
     const selected = input.selected.map((row) => {
       const current = page.items.find(
@@ -526,7 +547,14 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
               shortcode: id,
               firstGap: reason,
             }))
-          : await memberNeedsYouAdditional(context.db, memberPartyId),
+          : await memberNeedsYouAdditional(
+              context.db,
+              memberPartyId,
+              (row) =>
+                !input.group ||
+                (row.entity === input.group.entity &&
+                  row.reason === input.group.firstGap),
+            ),
     });
   },
   gaps: async (context, input) =>
