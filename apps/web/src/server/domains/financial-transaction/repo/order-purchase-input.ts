@@ -33,7 +33,7 @@ import { acceptedOrdersBoundTo } from "~/server/domains/purchase-import/repo/acc
 import { parseMailSourceKey } from "~/server/domains/purchase-import/repo/import-scope";
 import { orderEvidence } from "~/server/domains/purchase-import/repo/order-evidence";
 import { unpricedForeignExpenseSql } from "~/server/domains/purchase-import/repo/writer-policy";
-import type { ScopeReads } from "~/server/kernel/api";
+import type { Binding, ScopeReads } from "~/server/kernel/api";
 import { decisionKey, rowKey } from "~/server/kernel/keys";
 
 import {
@@ -51,7 +51,11 @@ import {
 
 type BankInput = Omit<
   Input,
-  "orders" | "orderBindings" | "lumpAttributions" | "carriedExpenseIds"
+  | "orders"
+  | "orderBindings"
+  | "unreadAccepted"
+  | "lumpAttributions"
+  | "carriedExpenseIds"
 >;
 const unique = <T extends { id: string }>(rows: readonly T[]): T[] => [
   ...new Map(rows.map((row) => [row.id, row])).values(),
@@ -134,15 +138,65 @@ async function carriedExpenseIds(
   ).map((row) => row.id);
 }
 
+/**
+ * Accepted orders no other binding names and this computation could not read,
+ * with the accepted payments whose evidence names one of them. The fact reads
+ * wake the scope when another binding of either is added or withdrawn.
+ */
+async function unreadAcceptedBindings(
+  reads: ScopeReads,
+  accepted: readonly Binding[],
+  observations: readonly { id: string }[],
+): Promise<Input["unreadAccepted"]> {
+  const orders = accepted.filter(
+    (row) =>
+      row.fact.kind === orderEvidence.kind &&
+      !observations.some((observation) => observation.id === row.fact.id),
+  );
+  if (!orders.length) return [];
+  const payments = accepted.filter(
+    (row) => row.fact.kind === "retainedPayment",
+  );
+  const [named, evidence] = await Promise.all([
+    reads.bindings({ facts: [...orders, ...payments].map((row) => row.fact) }),
+    reads.rows(
+      purchasePaymentEvidence,
+      payments.map((row) => row.fact.id),
+    ),
+  ]);
+  const sole = (row: Binding) =>
+    !named.some(
+      (other) =>
+        other.basis !== "baseline" &&
+        other.fact.kind === row.fact.kind &&
+        other.fact.id === row.fact.id,
+    );
+  const kept = orders.filter(sole);
+  return [
+    ...kept,
+    ...payments.filter(
+      (row) =>
+        sole(row) &&
+        kept.some(
+          (order) =>
+            order.fact.id === evidence.get(row.fact.id)?.orderObservationId,
+        ),
+    ),
+  ].map(({ fact, eventKey }) => ({ fact, eventKey }));
+}
+
 /** Follow only this event's accepted facts, bindings and stored money graph. */
 export async function loadOrderPurchaseInput(
   reads: ScopeReads,
   input: BankInput,
   productReferences: readonly string[],
 ): Promise<Input> {
-  const eventBindings = await reads.bindings({
-    events: [input.key, paymentBankEventKey(input.key)],
-  });
+  const events = [input.key, paymentBankEventKey(input.key)];
+  // Same-tick reads of the same events share one statement.
+  const [eventBindings, storedBindings] = await Promise.all([
+    reads.bindings({ events }),
+    reads.bindings({ events, accepted: true }),
+  ]);
   const [facts, boundOrders, boundPayments] = await Promise.all([
     reads.facts(orderEvidence, [input.key]),
     reads.rows(
@@ -183,12 +237,23 @@ export async function loadOrderPurchaseInput(
       .flat()
       .filter((row) => row.extraction.candidate?.sourceEvent === "cancelled"),
   ]);
+  const unreadAccepted = await unreadAcceptedBindings(
+    reads,
+    storedBindings.filter(
+      (row) =>
+        row.basis === "baseline" &&
+        row.scope.kind === "purchaseEvent" &&
+        row.scope.key === input.key,
+    ),
+    observations,
+  );
   if (!observations.length)
     return {
       ...input,
       carriedExpenseIds: await carriedExpenseIds(reads, input.expenses),
       orders: [],
       orderBindings: [],
+      unreadAccepted,
       lumpAttributions: recordedAttributionMargins({
         expenses: input.expenses.filter(
           (row) => row.lineBasis === "allocation",
@@ -398,6 +463,7 @@ export async function loadOrderPurchaseInput(
       });
     }),
     orderBindings,
+    unreadAccepted,
     lumpAttributions: recordedAttributionMargins({
       expenses: allExpenses.filter((row) => row.lineBasis === "allocation"),
       attributions: allAttributions,

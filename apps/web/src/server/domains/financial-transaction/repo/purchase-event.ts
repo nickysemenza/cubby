@@ -119,7 +119,11 @@ type ChargeRoutingInput = Input & {
 
 type BankInput = Omit<
   Input,
-  "orders" | "orderBindings" | "lumpAttributions" | "carriedExpenseIds"
+  | "orders"
+  | "orderBindings"
+  | "unreadAccepted"
+  | "lumpAttributions"
+  | "carriedExpenseIds"
 >;
 const targets = [
   purchaseRecords,
@@ -1137,6 +1141,10 @@ export function createPurchaseEvent({
         combined.set(key, { ...combined.get(key), ...seed });
       }
       seeds = [...combined.values()];
+      // A computation that could not read a solely accepted order holds no
+      // evidence against it: the order and its own payments stay accepted.
+      for (const accepted of input.unreadAccepted)
+        c.keepBaselineBinding(accepted.fact, accepted.eventKey);
       const order = reconcileOrderPurchase(input, c, seeds, manualSeeds);
       if (order) return order;
       if (seeds.length) {
@@ -2246,7 +2254,7 @@ export function createPurchaseEvent({
   return defineReconciler<ChargeRoutingInput | PaymentMatchInput>({
     scope: purchaseEvent.scope,
     lane: purchaseEvent.lane,
-    version: 23,
+    version: 24,
     drift: {
       provesInsert: provenOrderSettlement,
       async provesCorrections(tx, corrections) {

@@ -36,10 +36,12 @@ import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { withKernelApply } from "~/server/db/kernel-apply-context";
 import {
   decision,
+  drift,
   evidenceBinding,
   factKey,
   manualEntry,
   recordKey,
+  scopeState,
 } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { emailScaffold } from "~/server/domains/email/repo/email";
@@ -75,8 +77,12 @@ import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolv
 import { buildCrudServices } from "~/server/http/request-context";
 import { decide } from "~/server/kernel/api";
 import { computeBatch } from "~/server/kernel/compute";
+import type { Binding } from "~/server/kernel/define";
 import { difference } from "~/server/kernel/diff";
+import { heldBaselineGap, isDriftGap } from "~/server/kernel/held-gap";
 import { productionKernel } from "~/server/kernel/kernel";
+import { bindingFactKey } from "~/server/kernel/keys";
+import { runOnePass } from "~/server/kernel/pass";
 import {
   captureBackgroundQueue,
   drainStoredDerived,
@@ -1031,6 +1037,182 @@ describe("import order convergence", { timeout: 30_000 }, () => {
       },
     ]);
     expect((await plan()).gaps).toContain(mapping);
+
+    // A release keeps a solely accepted order it cannot read and the payment
+    // whose evidence names that order; nothing else it cannot read.
+    const [payment, unrelated] = await q
+      .insert(schema.purchasePaymentEvidence)
+      .values(
+        [capture.id, null].map((orderObservationId, evidenceIndex) => ({
+          purchaseId: null,
+          orderObservationId,
+          amountMinor: charge.amount,
+          evidenceIndex,
+        })),
+      )
+      .returning({ id: schema.purchasePaymentEvidence.id });
+    if (!payment || !unrelated)
+      throw new Error("Synthetic payment evidence was not recorded");
+    const baseline = (kind: string, id: string, eventKey: string) => ({
+      fact: { kind, id },
+      eventKey,
+      basis: "baseline" as const,
+    });
+    const bank = `bank:${scope.key}`;
+    const accepted = [
+      baseline("orderObservation", capture.id, scope.key),
+      baseline("retainedPayment", payment.id, bank),
+    ];
+    const strangers = [
+      baseline("retainedPayment", unrelated.id, bank),
+      baseline("retainedPayment", crypto.randomUUID(), bank),
+    ];
+    const bind = (
+      rows: Omit<Binding, "scope">[],
+      scopeKey: string = scope.key,
+    ) =>
+      q.insert(evidenceBinding).values(
+        rows.map(({ fact, eventKey, basis }) => ({
+          scopeKind: scope.kind,
+          scopeKey,
+          factKind: fact.kind,
+          factId: fact.id,
+          eventKey,
+          basis,
+        })),
+      );
+    await q
+      .delete(evidenceBinding)
+      .where(
+        inArray(evidenceBinding.factKind, [
+          "orderObservation",
+          "retainedPayment",
+        ]),
+      );
+    await bind([...accepted, ...strangers]);
+    await q
+      .update(schema.sourceOrderObservation)
+      .set({
+        extraction: { status: "unreadable", detail: "Synthetic unreadable" },
+      })
+      .where(eq(schema.sourceOrderObservation.id, capture.id));
+    const unread = await plan();
+    expect(unread).toMatchObject({ inserts: [], updates: [], removals: [] });
+    for (const binding of accepted)
+      expect(unread.bindingsRemove).not.toContainEqual(binding);
+    expect(unread.bindingsRemove).toEqual(expect.arrayContaining(strangers));
+    await q.delete(evidenceBinding).where(
+      inArray(
+        evidenceBinding.factId,
+        strangers.map(({ fact }) => fact.id),
+      ),
+    );
+
+    // The version sweep meets a stored proposal in either arrival order.
+    const reconciler = kernel.registry.reconcilers.get(scope.kind)!;
+    const sweep = kernel.registry.passes.get("version.sweep")!;
+    const proposals = () =>
+      q.select().from(drift).where(eq(drift.scopeKey, scope.key));
+    const state = async () =>
+      (
+        await q
+          .select()
+          .from(scopeState)
+          .where(eq(scopeState.scopeKey, scope.key))
+      )[0]!;
+    const bindings = () =>
+      q
+        .select()
+        .from(evidenceBinding)
+        .orderBy(
+          evidenceBinding.factKind,
+          evidenceBinding.factId,
+          evidenceBinding.basis,
+        );
+    const sweepStored = async () => {
+      await kernel.run(ctx.db, { budgetMs: 20_000 });
+      await q.delete(drift).where(eq(drift.scopeKey, scope.key));
+      await q.insert(drift).values({
+        scopeKind: scope.kind,
+        scopeKey: scope.key,
+        version: reconciler.version - 1,
+        rules: "synthetic-older-rules",
+        proposalHash: "synthetic-stored-proposal",
+        inputsHash: "synthetic-inputs",
+        difference: {},
+        askCount: 0,
+      });
+      await q
+        .update(scopeState)
+        .set({
+          rules: "synthetic-older-rules",
+          gaps: [
+            heldBaselineGap(scope, "synthetic-stored-proposal"),
+            ...(await state()).gaps.filter((gap) => !isDriftGap(gap)),
+          ],
+        })
+        .where(eq(scopeState.scopeKey, scope.key));
+      await kernel.startPass(ctx.db, sweep, { revive: true });
+      const registry = {
+        ...kernel.registry,
+        passes: new Map([[sweep.name, sweep]]),
+      };
+      while (await runOnePass(ctx.db, registry));
+    };
+    const rival = {
+      fact: accepted[0]!.fact,
+      eventKey: `bank:${crypto.randomUUID()}`,
+      basis: "proven" as const,
+    };
+    const wake = async () => {
+      const dirtied = await kernel.raiseKeys(
+        q,
+        [bindingFactKey(rival.fact)],
+        "synthetic rival proof",
+      );
+      expect(dirtied.count).toBeGreaterThan(0);
+      await kernel.run(ctx.db, { budgetMs: 20_000 });
+    };
+    const releases = async () =>
+      (await proposals()).map(
+        (row) =>
+          (row.difference as { bindings: { remove: unknown[] } }).bindings
+            .remove,
+      );
+    await kernel.reconcileNow(ctx.db, [scope]);
+    const acceptedBindings = await bindings();
+    const settled = async () => {
+      expect(await proposals()).toEqual([]);
+      expect(await bindings()).toEqual(acceptedBindings);
+      expect(await state()).toMatchObject({
+        rules: reconciler.rules,
+        gaps: [{ input: "readable order details", actor: "agent" }],
+      });
+    };
+
+    // Another proof of the order arrives first: the release stays reviewable.
+    await bind([rival], "payment:synthetic-other");
+    await sweepStored();
+    expect(await releases()).toEqual([expect.arrayContaining(accepted)]);
+    // Withdrawing it wakes the owner, which retires the proposal.
+    await q
+      .delete(evidenceBinding)
+      .where(eq(evidenceBinding.eventKey, rival.eventKey));
+    await wake();
+    await settled();
+
+    // The proposal arrives first: the sweep retires it, and so does a replay.
+    for (let run = 0; run < 2; run++) {
+      await sweepStored();
+      await settled();
+    }
+    // A later proof of the order wakes the owner, whose accepted baseline
+    // still outranks it; the next sweep restores the review.
+    await bind([rival], "payment:synthetic-other");
+    await wake();
+    expect(await proposals()).toEqual([]);
+    await sweepStored();
+    expect(await releases()).toEqual([expect.arrayContaining(accepted)]);
   });
 
   it.each(SOURCE_ORDERS.map((order) => [order]))(

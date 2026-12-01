@@ -21,6 +21,8 @@ export type Input = {
   historyBooking?: boolean;
   bindings: Binding[];
   orderBindings: Binding[];
+  /** Accepted bindings a computation that could not read their order keeps. */
+  unreadAccepted: Pick<Binding, "fact" | "eventKey">[];
   orders: OrderBookingInput[];
   lumpAttributions: ReturnType<typeof recordedAttributionMargins>;
   transactions: (typeof financialTransaction.$inferSelect)[];
