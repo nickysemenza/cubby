@@ -254,7 +254,8 @@ export async function resolveRunFindingRow(
   input: {
     verdict: "correct" | "dismissed" | "asked_member";
     intent: "apply" | "history";
-    actorUserId: string;
+    actorUserId: string | null;
+    authority?: "automatic";
     metadata?: z.infer<ReturnType<typeof z.json>>;
     status: "applied" | "rejected" | "superseded";
   },
@@ -263,7 +264,7 @@ export async function resolveRunFindingRow(
     operationId: "resolution",
     verdict: input.verdict,
     intent: input.intent,
-    authority: "member",
+    authority: input.authority ?? "member",
     actorUserId: input.actorUserId,
     metadata: input.metadata ?? null,
   });
@@ -271,6 +272,7 @@ export async function resolveRunFindingRow(
     .update(runFinding)
     .set({
       status: input.status,
+      ...(input.authority === "automatic" ? { autoApplied: true } : {}),
       resolutions: sql`${runFinding.resolutions} || ${JSON.stringify([entry])}::jsonb`,
     })
     .where(eq(runFinding.id, id))

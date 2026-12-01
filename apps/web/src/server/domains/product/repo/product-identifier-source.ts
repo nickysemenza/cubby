@@ -268,6 +268,15 @@ export async function resolveProductIdentifierSource(
   return source;
 }
 
+/** A Vendor names the issuer for every page; the URLs still require HTTP hosts. */
+export async function resolveVendorProductIdentifierSource(
+  db: Database | DrizzleTransaction,
+  input: { vendorId: VendorId; urls: readonly (string | undefined)[] },
+) {
+  for (const url of input.urls) if (url) canonicalHost(url);
+  return resolveProductIdentifierSource(db, { vendorId: input.vendorId });
+}
+
 /** For each requested source a Vendor owns: that Vendor and its issuer slug
  * (null when none is flagged). Unowned sources are absent. */
 export async function vendorSourceIssuers(

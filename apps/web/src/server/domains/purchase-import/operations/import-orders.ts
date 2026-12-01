@@ -3,6 +3,7 @@ import type { ExpenseLineKind } from "@cubby/schemas/expense-line-kind";
 import {
   type LedgerPartyId,
   parseEntityId,
+  parseShortcodeFor,
   type ProductId,
   type RunId,
   type VendorId,
@@ -76,11 +77,10 @@ import {
   type ExternalIdPair,
 } from "~/server/domains/product/repo/find-by-external-ids";
 import { productIdentityOverlap } from "~/server/domains/product/repo/match/product-identity-overlap";
-import { resolveProductIdentifierSource } from "~/server/domains/product/repo/product-identifier-source";
+import { resolveVendorProductIdentifierSource } from "~/server/domains/product/repo/product-identifier-source";
 import {
-  findExactProductNameMatches,
-  findProductIdentityReviewCandidates,
-  findProductNameCandidates,
+  findProductIdentityReviewCandidatesByName,
+  findProductNameCandidatesByName,
   PRODUCT_IDENTITY_REVIEW_REASON,
 } from "~/server/domains/product/repo/resolve-names";
 import { auditAllImportBatches } from "~/server/domains/purchase-import/operations/run-review";
@@ -175,7 +175,10 @@ import {
   runVendorAccountFor,
 } from "../repo/purchaser-evidence";
 import { settleOrderEvidence } from "../repo/settle-order-evidence";
-import { lineIdentifierRequests } from "../repo/writer-decisions";
+import {
+  lineExternalIdentity,
+  lineIdentifierRequests,
+} from "../repo/writer-decisions";
 import { planFallbackExpenses } from "../repo/writer-plan";
 import { mailJudgmentEvidence } from "../service/mail-source-judgment";
 import { attachOrderLineThumbnails } from "./line-thumbnails";
@@ -487,13 +490,120 @@ async function retainedMailSources(
   return retained;
 }
 
-async function productCandidates(
+async function prepareProductCandidates(
   db: Database,
-  requests: readonly ExternalIdPair[],
-  exactHits: ReadonlyMap<string, ProductHit[]>,
-  line: z.infer<typeof extractedPurchaseLine>,
+  vendorId: VendorId,
+  lines: readonly ExtractedPurchaseLine[],
 ) {
+  const principal = lines.filter((line) => line.lineKind === "principal");
+  const identified = principal.filter(
+    (line) => line.sku || amazonAsin(line.productUrl),
+  );
+  const source = identified.length
+    ? await resolveVendorProductIdentifierSource(db, {
+        vendorId,
+        urls: identified.map(({ productUrl }) => productUrl),
+      })
+    : "";
+
+  const requests = new Map(
+    principal.map((line) => [line, lineIdentifierRequests(source, line)]),
+  );
+  const titles = [...new Set(principal.map((line) => line.title))];
+  const modelTokensByTitle = new Map(
+    titles.map((title) => [
+      title,
+      modelStyleTokens(title).map((token) => token.toLowerCase()),
+    ]),
+  );
+  const modelGroups = [...modelTokensByTitle].flatMap(([title, tokens]) =>
+    tokens.length ? [{ title, tokens }] : [],
+  );
+  const exactHits = await findProductsByExternalIds(
+    db,
+    [...requests.values()].flat(),
+  );
+  const names = await findProductNameCandidatesByName(db, titles);
+  const reviews = await findProductIdentityReviewCandidatesByName(db, titles);
   const database = getDb(db);
+  const modelTitle = sql<string>`model_group.title`;
+  const modelMatches = database
+    .select({
+      id: product.id,
+      shortcode: product.shortcode,
+      name: product.name,
+      brandName: productBrandNameSql(product.brandId).as("brandName"),
+      model: product.model,
+    })
+    .from(product)
+    .where(
+      and(
+        notDeleted(product),
+        sql`lower(${product.model}) = ANY(model_group.tokens)`,
+      ),
+    )
+    .limit(20)
+    .as("model_match");
+  const modelsByTitle = new Map<string, Omit<NameCandidate, "brandCode">[]>();
+  if (modelGroups.length) {
+    const rows = await database
+      .select({
+        title: modelTitle,
+        id: modelMatches.id,
+        shortcode: modelMatches.shortcode,
+        name: modelMatches.name,
+        brandName: modelMatches.brandName,
+        model: modelMatches.model,
+      })
+      .from(sql`jsonb_to_recordset(${JSON.stringify(modelGroups)}::jsonb)
+        AS model_group(title text, tokens text[])`)
+      .innerJoinLateral(modelMatches, sql`true`);
+    for (const { title, ...row } of rows) {
+      const matches = modelsByTitle.get(title);
+      if (matches) matches.push(row);
+      else modelsByTitle.set(title, [row]);
+    }
+  }
+  return new Map(
+    principal.map((line) => {
+      const name = names.get(line.title);
+      return [
+        line,
+        rankProductCandidates({
+          line,
+          requests: requests.get(line) ?? [],
+          exactHits,
+          fuzzy: name?.candidates ?? [],
+          exactNameIds: new Set(name?.exact.map(({ id }) => id)),
+          review: reviews.get(line.title) ?? [],
+          sharedModel: modelsByTitle.get(line.title) ?? [],
+        }),
+      ];
+    }),
+  );
+}
+
+type NameCandidate = NonNullable<
+  ReturnType<Awaited<ReturnType<typeof findProductNameCandidatesByName>>["get"]>
+>["candidates"][number];
+
+function rankProductCandidates({
+  line,
+  requests,
+  exactHits,
+  fuzzy,
+  exactNameIds,
+  review,
+  sharedModel,
+}: {
+  line: ExtractedPurchaseLine;
+  requests: readonly ExternalIdPair[];
+  exactHits: ReadonlyMap<string, ProductHit[]>;
+  fuzzy: readonly NameCandidate[];
+  exactNameIds: ReadonlySet<ProductId>;
+  review: readonly NameCandidate[];
+  sharedModel: readonly Omit<NameCandidate, "brandCode">[];
+}) {
   const exact = [
     ...new Map(
       requests
@@ -501,34 +611,8 @@ async function productCandidates(
         .map((hit) => [hit.id, hit]),
     ).values(),
   ];
-  const fuzzy = await findProductNameCandidates(db, line.title);
-  const review = await findProductIdentityReviewCandidates(db, line.title);
   const reviewIds = new Set(review.map(({ id }) => id));
   const exactProductIds = new Set(exact.map(({ id }) => id));
-  const exactNameIds = new Set(
-    (await findExactProductNameMatches(db, line.title)).map(({ id }) => id),
-  );
-  const modelTokens = modelStyleTokens(line.title).map((token) =>
-    token.toLowerCase(),
-  );
-  const sharedModel = modelTokens.length
-    ? await database
-        .select({
-          id: product.id,
-          shortcode: product.shortcode,
-          name: product.name,
-          brandName: productBrandNameSql(product.brandId),
-          model: product.model,
-        })
-        .from(product)
-        .where(
-          and(
-            notDeleted(product),
-            inArray(sql`lower(${product.model})`, modelTokens),
-          ),
-        )
-        .limit(20)
-    : [];
   // A shared model/style number only ranks: it never claims an exact variant.
   const modelRanked = sharedModel.filter(
     (hit) =>
@@ -584,6 +668,106 @@ async function productCandidates(
           ? PRODUCT_IDENTITY_REVIEW_REASON
           : undefined,
     }));
+}
+
+type PreparedLineChoice = CommitPurchaseImportInput["resolutions"][number];
+
+function stableMerchandiseIdentity(line: ExtractedPurchaseLine) {
+  if (
+    line.lineKind !== "principal" ||
+    (line.costType !== "materials" && line.costType !== "tools") ||
+    (line.amount !== null && line.amount < 0)
+  )
+    return null;
+  return lineExternalIdentity(line, "");
+}
+
+function automaticProductChoice(
+  line: ExtractedPurchaseLine,
+  candidates: ReturnType<typeof rankProductCandidates>,
+  lines: readonly ExtractedPurchaseLine[],
+): PreparedLineChoice["resolution"] | null {
+  const identity = stableMerchandiseIdentity(line);
+  if (!identity) return null;
+  const title = line.title.toLowerCase();
+  // Repeated lines can share a binding only when both their item key and
+  // their description agree. Same title with different keys needs review.
+  if (
+    lines.some((other) => {
+      if (other === line || other.lineKind !== "principal") return false;
+      const otherIdentity = lineExternalIdentity(other, "");
+      const sameTitle = title === other.title.toLowerCase();
+      if (!sameTitle) return otherIdentity === identity;
+      if (otherIdentity !== identity) return true;
+      const asin = amazonAsin(line.productUrl);
+      const otherAsin = amazonAsin(other.productUrl);
+      return Boolean(asin && otherAsin && asin !== otherAsin);
+    })
+  )
+    return null;
+  if (!candidates.length) return { kind: "new" };
+  if (candidates.length !== 1) return null;
+  const [candidate] = candidates;
+  if (!candidate?.exactIdentifierMatch || !candidate.exactNameMatch)
+    return null;
+  return {
+    kind: "existing",
+    productId: parseShortcodeFor("product", candidate.productId),
+  };
+}
+
+async function priorOrderCaptures(
+  db: Database,
+  ledgerPartyId: LedgerPartyId,
+  orderKeys: string[],
+) {
+  return getDb(db)
+    .select({
+      orderKey: sourceOrderObservation.orderKey,
+      vendorId: sourceOrderObservation.vendorId,
+      sourceKind: sourceOrderObservation.sourceKind,
+      sourceExternalKey: sourceOrderObservation.sourceExternalKey,
+      checksum: sourceOrderObservation.checksum,
+      extraction: sourceOrderObservation.extraction,
+      productBindings: sourceOrderObservation.productBindings,
+      primaryDocumentImageId: sourceOrderObservation.primaryDocumentImageId,
+      screenshotImageId: sourceOrderObservation.screenshotImageId,
+    })
+    .from(sourceOrderObservation)
+    .where(
+      and(
+        eq(sourceOrderObservation.ledgerPartyId, ledgerPartyId),
+        inArray(sourceOrderObservation.orderKey, orderKeys),
+      ),
+    )
+    .orderBy(sourceOrderObservation.createdAt, sourceOrderObservation.id);
+}
+
+function matchesOrderCapture(
+  row: Awaited<ReturnType<typeof priorOrderCaptures>>[number],
+  candidate: Pick<
+    typeof sourceOrderObservation.$inferSelect,
+    | "orderKey"
+    | "vendorId"
+    | "sourceKind"
+    | "sourceExternalKey"
+    | "checksum"
+    | "extraction"
+    | "primaryDocumentImageId"
+    | "screenshotImageId"
+  >,
+) {
+  return (
+    row.orderKey === candidate.orderKey &&
+    row.vendorId === candidate.vendorId &&
+    row.sourceKind === candidate.sourceKind &&
+    row.sourceExternalKey === candidate.sourceExternalKey &&
+    row.checksum === candidate.checksum &&
+    row.primaryDocumentImageId === candidate.primaryDocumentImageId &&
+    row.screenshotImageId === candidate.screenshotImageId &&
+    canonicalJson(jsonSnapshot.parse(row.extraction)) ===
+      canonicalJson(jsonSnapshot.parse(candidate.extraction))
+  );
 }
 
 type TargetRow = typeof purchase.$inferSelect;
@@ -1142,34 +1326,42 @@ async function prepareInRun(
           if (!storedOrder) throw new Error("Prepared order was not persisted");
 
           const outputLines = [];
-          const exactRequests: ExternalIdPair[][] = [];
-          for (const line of preparedCandidateLines) {
-            const source =
-              line.sku || amazonAsin(line.productUrl)
-                ? await resolveProductIdentifierSource(transactionDb, {
-                    url: line.productUrl,
-                    vendorId,
-                  })
-                : "";
-            exactRequests.push(lineIdentifierRequests(source, line));
-          }
-          const exactHits = await findProductsByExternalIds(
+          const preparedLines: (typeof importPreparedLine.$inferInsert)[] = [];
+          const productCandidates = await prepareProductCandidates(
             transactionDb,
-            exactRequests.flat(),
+            vendorId,
+            preparedCandidateLines,
+          );
+          const orderKey = sourceOrderKey({
+            vendorId,
+            orderId: candidate.orderId,
+          });
+          const previous = preparedCandidateLines.some(
+            stableMerchandiseIdentity,
+          )
+            ? await priorOrderCaptures(transactionDb, scope.ledgerPartyId, [
+                orderKey,
+              ])
+            : [];
+          const sameCapture = previous.some((row) =>
+            matchesOrderCapture(row, {
+              orderKey,
+              vendorId,
+              sourceKind: order.source.kind,
+              sourceExternalKey: order.source.externalKey,
+              checksum: order.source.checksum,
+              extraction: {
+                ...order.extraction,
+                candidate: { ...candidate, lines: preparedCandidateLines },
+              },
+              primaryDocumentImageId,
+              screenshotImageId,
+            }),
           );
           for (const [position, line] of preparedCandidateLines.entries()) {
             const stableLineId = order.lineIds[position];
             if (!stableLineId) throw new Error("Prepared line id is missing");
-            // Tax, shipping and other adjustments never resolve a Product.
-            const candidates =
-              line.lineKind === "principal"
-                ? await productCandidates(
-                    transactionDb,
-                    exactRequests[position] ?? [],
-                    exactHits,
-                    line,
-                  )
-                : [];
+            const candidates = productCandidates.get(line) ?? [];
             const identifiers = Object.fromEntries(
               [
                 line.sku ? ["sku", line.sku] : null,
@@ -1179,7 +1371,7 @@ async function prepareInRun(
                 line.productUrl ? ["productUrl", line.productUrl] : null,
               ].filter((entry): entry is [string, string] => entry !== null),
             );
-            await database.insert(importPreparedLine).values({
+            preparedLines.push({
               preparedOrderId: storedOrder.id,
               stableLineId,
               position,
@@ -1193,9 +1385,21 @@ async function prepareInRun(
               amount: line.amount,
               identifiers,
               candidates,
-              requiresProductResolution: line.lineKind === "principal",
+              requiresProductResolution:
+                line.lineKind === "principal" &&
+                !(sameCapture
+                  ? stableMerchandiseIdentity(line)
+                  : previous.length === 0 &&
+                    targetPurchaseId === null &&
+                    automaticProductChoice(
+                      line,
+                      candidates,
+                      preparedCandidateLines,
+                    )),
             });
           }
+          if (preparedLines.length)
+            await database.insert(importPreparedLine).values(preparedLines);
           outputOrders.push({
             targetPurchaseId:
               order.targetPurchaseId ??
@@ -1932,32 +2136,18 @@ export async function commitPurchaseImport(
           throw new Error("Product resolutions contain duplicate line ids");
         const preparedLineIds = new Set<string>();
         for (const { order, lines } of stored)
-          for (const line of lines) {
-            const id = JSON.stringify([order.stableOrderId, line.stableLineId]);
-            preparedLineIds.add(id);
-            if (
-              extractedPurchaseLine.parse(line.line).lineKind === "principal" &&
-              !resolutionIds.has(id)
-            )
-              throw new Error(
-                `Missing product resolution for ${order.stableOrderId}/${line.stableLineId}`,
-              );
-          }
+          for (const line of lines)
+            preparedLineIds.add(
+              JSON.stringify([order.stableOrderId, line.stableLineId]),
+            );
         if ([...resolutionIds].some((id) => !preparedLineIds.has(id)))
           throw new Error("Product resolutions name an unknown prepared line");
         await ledger.start(getDb(database));
-        const previousOrders = await getDb(database)
-          .select({ orderKey: sourceOrderObservation.orderKey })
-          .from(sourceOrderObservation)
-          .where(
-            and(
-              eq(sourceOrderObservation.ledgerPartyId, scope.ledgerPartyId),
-              inArray(
-                sourceOrderObservation.orderKey,
-                evidence.map((row) => row.orderKey),
-              ),
-            ),
-          );
+        const previousOrders = await priorOrderCaptures(
+          database,
+          scope.ledgerPartyId,
+          evidence.map((row) => row.orderKey),
+        );
         const preparedProducts = new Map<
           string,
           Map<number, import("@cubby/schemas/identifiers").ProductId>
@@ -1981,30 +2171,100 @@ export async function commitPurchaseImport(
               throw new Error("The prepared source capture is missing");
             if (previousOrders.some((row) => row.orderKey === capture.orderKey))
               retainedProductReviews.add(prepared.stableOrderId);
-            const choices = input.resolutions.filter(
-              (row) => row.stableOrderId === prepared.stableOrderId,
-            );
             const { resolvePreparedImportProducts } =
               await import("~/server/domains/purchase-import/repo/writer");
             const productVendorId =
               storedOrder.order.vendorId ?? scope.vendorId;
             if (!productVendorId)
               throw new Error("The prepared Product Vendor is missing");
+            const lines = storedOrder.lines.map((row) => ({
+              row,
+              line: extractedPurchaseLine.parse(row.line),
+            }));
+            const sourceLines = lines.map(({ line }) => line);
+            const automaticIds = new Set<string>();
+            const choices = new Map(
+              input.resolutions
+                .filter(
+                  ({ stableOrderId }) =>
+                    stableOrderId === prepared.stableOrderId,
+                )
+                .map(({ stableLineId, resolution }) => [
+                  stableLineId,
+                  resolution,
+                ]),
+            );
+            const priorOrder = retainedProductReviews.has(
+              prepared.stableOrderId,
+            );
+            const retainedCapture = priorOrder
+              ? previousOrders.find((row) =>
+                  matchesOrderCapture(row, {
+                    orderKey: capture.orderKey,
+                    vendorId: productVendorId,
+                    sourceKind: capture.input.source.kind,
+                    sourceExternalKey: capture.input.source.externalKey,
+                    checksum: capture.input.source.checksum,
+                    extraction: capture.input.extraction,
+                    primaryDocumentImageId:
+                      capture.input.primaryDocumentImageId,
+                    screenshotImageId: capture.input.screenshotImageId,
+                  }),
+                )
+              : undefined;
+            const omitted = lines.filter(
+              ({ row, line }) =>
+                line.lineKind === "principal" && !choices.has(row.stableLineId),
+            );
+            const reviewedKeys = new Set(
+              lines
+                .filter(({ row }) => choices.has(row.stableLineId))
+                .map(({ line }) => lineExternalIdentity(line, "")),
+            );
+            const liveCandidates =
+              !priorOrder && !storedOrder.order.targetPurchaseId
+                ? await prepareProductCandidates(
+                    database,
+                    productVendorId,
+                    omitted.flatMap(({ line }) => {
+                      const key = stableMerchandiseIdentity(line);
+                      return key && !reviewedKeys.has(key) ? [line] : [];
+                    }),
+                  )
+                : new Map<
+                    ExtractedPurchaseLine,
+                    ReturnType<typeof rankProductCandidates>
+                  >();
+            for (const { row, line } of omitted) {
+              if (retainedCapture && stableMerchandiseIdentity(line)) continue;
+              const candidates = liveCandidates.get(line);
+              const automatic =
+                candidates &&
+                automaticProductChoice(line, candidates, sourceLines);
+              if (!automatic)
+                throw new Error(
+                  `Missing product resolution for ${prepared.stableOrderId}/${row.stableLineId}. Review the current Product candidates before retrying.`,
+                );
+              choices.set(row.stableLineId, automatic);
+              automaticIds.add(row.stableLineId);
+            }
             const resolved = await resolvePreparedImportProducts(
               database,
               productVendorId,
-              choices.map((choice) => {
-                const line = storedOrder.lines.find(
-                  (line) => line.stableLineId === choice.stableLineId,
-                );
-                if (!line) throw new Error("Unknown prepared Product line");
-                return {
-                  lineIndex: line.position,
-                  line: extractedPurchaseLine.parse(line.line),
-                  resolution: choice.resolution,
-                };
+              lines.flatMap(({ row, line }) => {
+                const resolution = choices.get(row.stableLineId);
+                return resolution
+                  ? [
+                      {
+                        lineIndex: row.position,
+                        line,
+                        resolution,
+                        automatic: automaticIds.has(row.stableLineId),
+                      },
+                    ]
+                  : [];
               }),
-              !retainedProductReviews.has(prepared.stableOrderId),
+              !priorOrder,
               actorInRun(actor, scope.runId),
               { purchaseId: storedOrder.order.targetPurchaseId, capture },
             );
@@ -2022,14 +2282,24 @@ export async function commitPurchaseImport(
               prepared.stableOrderId,
               resolved.matchedExpenses,
             );
-            if (resolved.sourceProducts.size)
-              capture.input.productResolutions = [
-                ...resolved.sourceProducts,
-              ].map(([lineIndex, productId]) => ({
-                kind: "existing",
-                lineIndex,
-                productId,
-              }));
+            if (resolved.sourceProducts.size) {
+              const bindings = new Map(resolved.sourceProducts);
+              for (const { row, line } of omitted) {
+                if (choices.has(row.stableLineId) || !retainedCapture) continue;
+                const held = retainedCapture.productBindings.find(
+                  ({ lineIndex }) => lineIndex === row.position,
+                )?.productId;
+                if (held && stableMerchandiseIdentity(line))
+                  bindings.set(row.position, parseEntityId("product", held));
+              }
+              capture.input.productResolutions = [...bindings].map(
+                ([lineIndex, productId]) => ({
+                  kind: "existing",
+                  lineIndex,
+                  productId,
+                }),
+              );
+            }
           }
         }
         await resolvePreparedProducts();

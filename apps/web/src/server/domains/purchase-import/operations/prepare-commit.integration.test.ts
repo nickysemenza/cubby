@@ -2891,6 +2891,7 @@ describe("shared purchase-import prepare and commit", () => {
                   title: "Reusable exact-ASIN product",
                   amount: 12.34,
                   lineKind: "principal" as const,
+                  costType: "materials" as const,
                   productUrl:
                     "https://www.amazon.com/dp/B012345678?ref_=orders",
                 },
@@ -3028,6 +3029,252 @@ describe("shared purchase-import prepare and commit", () => {
         },
       ]),
     });
+
+    const newRun = await startImportRunFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      vendorAccountId: account.id,
+      trigger: "manual",
+    });
+    const repeatedPreparation = await preparePurchaseImport(
+      ctx.db,
+      {
+        ...prepareInput,
+        _runExecution: { ...prepareInput._runExecution, runId: newRun.id },
+      },
+      ctx.actor,
+    );
+    expect(
+      repeatedPreparation.orders[0]?.lines[0]?.requiresProductResolution,
+    ).toBe(false);
+    const repeated = await commitPurchaseImport(
+      ctx.db,
+      {
+        ...commitInput,
+        _runExecution: { ...commitInput._runExecution, runId: newRun.id },
+        resolutions: [],
+      },
+      ctx.actor,
+    );
+    expect(repeated.items[0]?.purchaseId).toBe(first.items[0]?.purchaseId);
+    const retainedCaptures = await getDb(ctx.db)
+      .select({
+        id: sourceOrderObservation.id,
+        bindings: sourceOrderObservation.productBindings,
+      })
+      .from(sourceOrderObservation)
+      .where(
+        eq(
+          sourceOrderObservation.sourceExternalKey,
+          prepareInput.orders[0]!.source.externalKey,
+        ),
+      );
+    expect(retainedCaptures).toMatchObject([
+      { id: captured.id, bindings: [{ productId: existingProduct.entityId }] },
+    ]);
+    expect(
+      await getDb(ctx.db)
+        .select({ id: expense.id, productId: expense.productId })
+        .from(expense)
+        .where(eq(expense.purchaseId, writtenPurchases[0]!.id)),
+    ).toEqual(writtenExpenses);
+  });
+
+  it("creates one Product for repeated supported merchandise and preserves the source on replay", async () => {
+    const { vendor } = await memberImportWorld(ctx.db, ctx.actor);
+    const title = "Synthetic copper pipe bender";
+    const sku = "FIXTURE-BENDER-03";
+    const line = {
+      title,
+      sku,
+      amount: 10,
+      lineKind: "principal" as const,
+      costType: "tools" as const,
+    };
+    const { prepared, commitInput } = await prepareMemberImport(
+      ctx.db,
+      ctx.actor,
+      {
+        key: "automatic-product",
+        orders: [
+          {
+            stableOrderId: "automatic-product",
+            vendorId: vendor.shortcode,
+            source: {
+              kind: "vendor_export",
+              externalKey: "synthetic:automatic-product",
+              checksum: checksum("e"),
+            },
+            extraction: {
+              status: "ready",
+              candidate: {
+                orderId: "automatic-product",
+                orderedAt: "2026-09-20",
+                merchant: "Synthetic Tool Shop",
+                currency: "USD",
+                printedGrandTotal: 20,
+                lines: [line, line],
+                payments: [],
+                allShipmentsDelivered: false,
+              },
+            },
+          },
+        ],
+      },
+    );
+    expect(
+      prepared.orders[0]?.lines.map((entry) => entry.requiresProductResolution),
+    ).toEqual([false, false]);
+    const input = { ...commitInput, resolutions: [] };
+    const onProductsCreated = vi.fn(async () => {});
+    const commit = () =>
+      commitPurchaseImport(ctx.db, input, ctx.actor, undefined, {
+        onProductsCreated,
+      });
+    const first = await commit();
+    expect(first.items[0]?.outcome).toBe("created");
+    expect(await commit()).toEqual(first);
+
+    const products = await getDb(ctx.db)
+      .select({ id: product.id })
+      .from(product)
+      .where(eq(product.name, title));
+    expect(products).toHaveLength(1);
+    expect(onProductsCreated).toHaveBeenCalledExactlyOnceWith(
+      [products[0]?.id],
+      expect.any(String),
+    );
+    const captured = await getDb(ctx.db)
+      .select({
+        extraction: sourceOrderObservation.extraction,
+        productBindings: sourceOrderObservation.productBindings,
+      })
+      .from(sourceOrderObservation)
+      .where(
+        eq(
+          sourceOrderObservation.sourceExternalKey,
+          "synthetic:automatic-product",
+        ),
+      );
+    expect(captured).toHaveLength(1);
+    expect(captured[0]?.extraction.candidate?.lines).toEqual([line, line]);
+    expect(
+      captured[0]?.productBindings.map((binding) => binding.productId),
+    ).toEqual([products[0]?.id, products[0]?.id]);
+    const items = await getDb(ctx.db)
+      .select({ productId: expense.productId })
+      .from(expense)
+      .where(eq(expense.name, title));
+    expect(items).toEqual([
+      { productId: products[0]?.id },
+      { productId: products[0]?.id },
+    ]);
+  });
+
+  it("revisits an older automatic abstention when an issuer SKU arrives and keeps a member's unresolved choice", async () => {
+    vi.spyOn(extraction, "auditPurchaseImportBatch").mockResolvedValue({
+      findings: [],
+    });
+    const { vendor } = await memberImportWorld(ctx.db, ctx.actor);
+    const title = "Synthetic historical edge planer";
+    const sku = "FIXTURE-PLANER-77";
+    const seed = async (kind: "system" | "member") => {
+      const { commitInput } = await prepareMemberImport(ctx.db, ctx.actor, {
+        key: `retained-product-${kind}`,
+        orders: [
+          {
+            stableOrderId: kind,
+            vendorId: vendor.shortcode,
+            source: {
+              kind: "vendor_export",
+              externalKey: `synthetic:historical-${kind}`,
+              checksum: checksum(kind === "system" ? "e" : "f"),
+            },
+            extraction: {
+              status: "ready",
+              candidate: {
+                orderId: `historical-${kind}`,
+                orderedAt: "2026-09-20",
+                merchant: "Synthetic Tool Shop",
+                currency: "USD",
+                printedGrandTotal: 18,
+                lines: [
+                  {
+                    title,
+                    sku,
+                    amount: 18,
+                    costType: "tools",
+                    lineKind: "principal",
+                  },
+                ],
+                payments: [],
+                allShipmentsDelivered: false,
+              },
+            },
+            resolutions: [
+              { kind: "unresolved", reason: "No matching Product exists." },
+            ],
+          },
+        ],
+      });
+      return commitPurchaseImport(ctx.db, commitInput, {
+        ...ctx.actor,
+        channel: kind === "system" ? "system" : "web",
+      });
+    };
+    await seed("system");
+    await seed("member");
+    const before = await getDb(ctx.db)
+      .select({
+        id: expense.id,
+        cost: expense.cost,
+        productId: expense.productId,
+        orderId: purchase.orderId,
+      })
+      .from(expense)
+      .innerJoin(purchase, eq(expense.purchaseId, purchase.id))
+      .where(eq(expense.name, title))
+      .orderBy(purchase.orderId);
+    expect(before.map((row) => row.productId)).toEqual([null, null]);
+
+    const item = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({
+        name: title,
+        externalIds: [
+          {
+            source: `vendor-${vendor.id}`,
+            kind: "retailer_sku",
+            externalId: sku,
+          },
+        ],
+      }),
+      ctx.actor,
+    );
+    const after = await getDb(ctx.db)
+      .select({
+        id: expense.id,
+        cost: expense.cost,
+        productId: expense.productId,
+        orderId: purchase.orderId,
+      })
+      .from(expense)
+      .innerJoin(purchase, eq(expense.purchaseId, purchase.id))
+      .where(eq(expense.name, title))
+      .orderBy(purchase.orderId);
+    expect(after).toEqual(
+      before.map((row) => ({
+        ...row,
+        productId: row.orderId === "historical-system" ? item.entityId : null,
+      })),
+    );
+    const findings = await getDb(ctx.db)
+      .select({ status: runFinding.status })
+      .from(runFinding)
+      .where(eq(runFinding.kind, "product_unresolved"));
+    expect(findings.map(({ status }) => status).sort()).toEqual([
+      "applied",
+      "open",
+    ]);
   });
 
   it("matches a photo-recorded barcode exactly when the order line SKU is that UPC", async () => {
