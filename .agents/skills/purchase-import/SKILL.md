@@ -461,8 +461,9 @@ not proof of a login.
 Related mail can converge on the same Purchase in either arrival order. Preserve
 explicit member link and dismissal decisions (`purchase_import.email_purchase_decide`, per Email
 and Purchase); an import-accepted source cannot be dismissed. Competing
-supported matches stay unresolved. A cancellation or refund can attach evidence and record its event;
-changing existing Expenses or writing refund Expenses requires review.
+supported matches stay unresolved. A cancellation or refund can attach evidence and record its event.
+An imported whole-order cancellation retracts an unsettled order's generated
+booking; partial or settled cancellations, and refund Expenses, require review.
 Imported Products with identity, image or category gaps appear in the Research
 queue (the `research-queue` saved views); nothing starts research automatically.
 Preserve order-line URLs and original evidence. Product research starts from

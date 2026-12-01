@@ -1310,6 +1310,32 @@ export const paymentMatching: Pick<
     // Decisions and references are fixed within this scope's reconcile round.
     // Reuse plans only within that round so later evidence still re-plans.
     const choicesFor = paymentChoices(input, c, paymentsFor);
+    // Captures of one order from one source kind that disagree on its
+    // payments are the merchant's revisions. The one capture a bank movement
+    // completely matches is the corroborated head in either arrival order.
+    // Otherwise, and across source kinds, the disagreement stays review.
+    for (const [key, group] of headsByPaymentSet) {
+      if (
+        group.length < 2 ||
+        key.endsWith(":refund") ||
+        new Set(group.map((head) => head.sourceKind)).size > 1
+      )
+        continue;
+      if (
+        planOrder(input, group[0]!, paymentsFor, group, choicesFor).kind !==
+        "conflicting"
+      )
+        continue;
+      const corroborated = group.filter((head) => {
+        const plan = planOrder(input, head, paymentsFor, [head], choicesFor);
+        return (
+          plan.kind === "planned" && !plan.partial && !!plan.matches?.length
+        );
+      });
+      if (corroborated.length !== 1) continue;
+      headsByPaymentSet.set(key, corroborated);
+      events.set(key, corroborated[0]!);
+    }
     const plans = new Map<string, ReturnType<typeof planOrder>>();
     const planFor = (order: Order) => {
       const existing = plans.get(order.id);

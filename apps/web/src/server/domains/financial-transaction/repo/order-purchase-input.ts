@@ -1,4 +1,5 @@
 import { entitySchema } from "@cubby/schemas/entity";
+import { moneyToMinor } from "@cubby/shared";
 import { sql } from "drizzle-orm";
 
 import { textArrayParam } from "~/server/db/helpers/array-param";
@@ -33,6 +34,7 @@ import type { ScopeReads } from "~/server/kernel/api";
 import { decisionKey, rowKey } from "~/server/kernel/keys";
 
 import {
+  transactionAmounts,
   expenseAttributions,
   orderPayments,
   purchaseAllocations,
@@ -107,6 +109,53 @@ async function carriedExpenseIds(
       })}`,
     )
   ).map((row) => row.id);
+}
+
+/**
+ * Confirmations of one order that disagree on the total are revisions; a live
+ * bank purchase at a total corroborates that capture.
+ */
+async function revisionCharges(
+  reads: ScopeReads,
+  observations: readonly (typeof sourceOrderObservation.$inferSelect)[],
+) {
+  const totals = new Map<string, Set<bigint>>();
+  for (const row of observations) {
+    const candidate = row.extraction.candidate;
+    if (
+      (candidate?.sourceEvent ?? "confirmation") !== "confirmation" ||
+      candidate?.currency !== "USD" ||
+      candidate.printedGrandTotal == null
+    )
+      continue;
+    const event = orderEventKey(row);
+    const amounts = totals.get(event) ?? new Set<bigint>();
+    amounts.add(moneyToMinor(candidate.printedGrandTotal));
+    totals.set(event, amounts);
+  }
+  const amounts = [
+    ...new Set(
+      [...totals.values()].flatMap((set) => (set.size > 1 ? [...set] : [])),
+    ),
+  ];
+  if (!amounts.length) return [];
+  const charges = await reads.lookup(
+    financialTransaction,
+    transactionAmounts,
+    amounts.map(String),
+  );
+  return [
+    ...new Set(
+      charges
+        .filter(
+          (row) =>
+            !row.deletedAt &&
+            row.kind === "purchase" &&
+            !["void", "expected"].includes(row.status),
+        )
+        .map((row) => row.amount),
+    ),
+  ];
 }
 
 /** Follow only this event's accepted facts, bindings and stored money graph. */
@@ -370,6 +419,7 @@ export async function loadOrderPurchaseInput(
     purchases: allPurchases,
     expenses: allExpenses,
     carriedExpenseIds: await carriedExpenseIds(reads, allExpenses),
+    revisionCharges: await revisionCharges(reads, observations),
     allocations: allAllocations,
     attributions: allAttributions,
     vendors: unique([...input.vendors, ...vendors.values()]),

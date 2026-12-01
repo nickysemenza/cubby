@@ -17,7 +17,10 @@ import {
   retainPurchaseValue,
 } from "~/server/domains/financial-transaction/repo/purchase-record";
 import { planLineMatch } from "~/server/domains/purchase-import/policy/accepted-source";
-import { sameLineTitle } from "~/server/domains/purchase-import/policy/import-lines";
+import {
+  lineTitleKey,
+  sameLineTitle,
+} from "~/server/domains/purchase-import/policy/import-lines";
 import {
   canonicalOrderId,
   normalizeOrderKey,
@@ -243,6 +246,122 @@ function keepsHistoricalAggregate(
   );
 }
 
+type OrderHead = Input["orders"][number];
+
+/**
+ * A member's or agent's choice about the booking. The import's own answers
+ * for its source lines and purchaser, and Cubby's classification, are not.
+ */
+function holdsBookingDecision(c: Pure, subject: string) {
+  return [...c.assignments(subject)].some(
+    ([field, choice]) =>
+      !choice.system &&
+      !field.startsWith("line:") &&
+      field !== "vendorAccountId",
+  );
+}
+
+/**
+ * A cancellation retracts the whole order only when it restates the order's
+ * total and, when it lists lines, exactly the order's lines.
+ */
+function cancelsWholeOrder(cancel: OrderHead, order: OrderHead) {
+  if (cancel.totalMinor === null || cancel.totalMinor !== order.totalMinor)
+    return false;
+  if (!cancel.lines.length) return true;
+  const facts = (row: OrderHead) =>
+    row.lines
+      .map((line) =>
+        canonicalJson([
+          lineTitleKey(line.title),
+          line.lineKind,
+          line.amountMinor?.toString() ?? null,
+        ]),
+      )
+      .sort();
+  return canonicalJson(facts(cancel)) === canonicalJson(facts(order));
+}
+
+/**
+ * A whole-order merchant cancellation removes the booking this scope
+ * generated. Recorded settlement, independent captures and member decisions
+ * stay, each with the question that keeps it.
+ */
+function retractCancelledOrder(
+  input: Input,
+  c: Pure,
+  {
+    orders,
+    subjects,
+    manualSeeds,
+  }: {
+    orders: readonly OrderHead[];
+    subjects: readonly string[];
+    manualSeeds: readonly OrderSeed[];
+  },
+) {
+  const own = targets.flatMap((target) =>
+    c
+      .existing(target)
+      .map((key) => ({ target, key, id: c.recordId(target, key) })),
+  );
+  if (!own.length) return keep(c);
+  const purchaseIds = new Set(
+    own.flatMap((row) =>
+      row.target === purchaseRecords && row.id ? [row.id] : [],
+    ),
+  );
+  if (
+    orders.some((row) => row.refund) ||
+    input.allocations.some(
+      (row) => !row.deletedAt && purchaseIds.has(row.purchaseId),
+    )
+  ) {
+    c.gap.decision(
+      "refund accounting for the cancelled order's recorded settlement",
+    );
+    return keepAcceptedManualGraph(input, c, manualSeeds);
+  }
+  if (orders.some((row) => row.observation.sourceKind !== "mail_message")) {
+    c.gap.decision(
+      "whether the merchant's cancellation retracts the independently captured order",
+    );
+    return keepAcceptedManualGraph(input, c, manualSeeds);
+  }
+  if (
+    manualSeeds.length ||
+    subjects.some((subject) => holdsBookingDecision(c, subject)) ||
+    own.some(
+      ({ target, id }) =>
+        !!id &&
+        holdsBookingDecision(
+          c,
+          recordSubject(target.entity ?? target.name, id),
+        ),
+    )
+  ) {
+    c.gap.unsupported(
+      "the merchant cancelled this order, and its booking carries member decisions",
+    );
+    return keepAcceptedManualGraph(input, c, manualSeeds);
+  }
+  const ownIds = new Set(own.map((row) => row.id));
+  for (const { target, key, id } of own)
+    c.retire(
+      target,
+      key,
+      target === bookingVendors ||
+        (target === purchaseRecords &&
+          input.expenses.some(
+            (row) =>
+              !row.deletedAt && row.purchaseId === id && !ownIds.has(row.id),
+          ))
+        ? "keep"
+        : "remove",
+    );
+  return c.done();
+}
+
 /** Accepted order facts complete the same purchase event in either arrival order. */
 // oxlint-disable-next-line complexity -- source identity, recorded decisions and exact conservation are one atomic money plan.
 export function reconcileOrderPurchase(
@@ -338,15 +457,18 @@ export function reconcileOrderPurchase(
         ),
     ),
   );
-  const ownOrders = sourceHeads.filter(
+  const ownHeads = sourceHeads.filter(
     (row) =>
       sourceScope(row.observation.id) === input.key ||
       (!sourceScope(row.observation.id) &&
         !row.observation.extraction.candidate?.payments.length &&
         orderEventKey(row.observation) === input.key),
   );
+  // A merchant cancellation retracts what it names; it never books lines.
+  const cancellations = ownHeads.filter((row) => row.cancelled);
+  const ownOrders = ownHeads.filter((row) => !row.cancelled);
 
-  if (currentBank && linkedOrders.length && !ownOrders.length) {
+  if (currentBank && linkedOrders.length && !ownHeads.length) {
     const destinations = [
       ...new Set(
         linkedOrders.map(
@@ -391,7 +513,7 @@ export function reconcileOrderPurchase(
     for (const key of destinations) c.emit({ kind: "purchaseEvent", key });
     return keep(c);
   }
-  if (!ownOrders.length) {
+  if (!ownHeads.length) {
     if (!input.key.startsWith("order:")) return null;
     const observed = sourceHeads.filter(
       (row) => orderEventKey(row.observation) === input.key,
@@ -407,14 +529,58 @@ export function reconcileOrderPurchase(
     return keep(c);
   }
   const confirmations = ownOrders.filter((row) => !row.refund);
+  if (cancellations.length) {
+    if (
+      cancellations.some((cancel) =>
+        confirmations.every((order) => cancelsWholeOrder(cancel, order)),
+      )
+    )
+      return retractCancelledOrder(input, c, {
+        orders: ownOrders,
+        subjects: [
+          ...new Set(
+            [
+              input.key,
+              ...ownHeads.map((row) => orderEventKey(row.observation)),
+            ].map((key) => `purchaseEvent:${key}`),
+          ),
+        ],
+        manualSeeds,
+      });
+    c.gap.decision("accounting for the merchant's partial cancellation");
+  }
+  // Arrival time cannot order two confirmations. When their totals disagree,
+  // the payment scope proves only the capture a bank movement completely
+  // matches, and the input reads live charges at those totals: that capture
+  // is the corroborated revision.
+  const proven = (row: OrderHead) =>
+    bindings.some(
+      (binding) =>
+        binding.fact.kind === "orderObservation" &&
+        binding.fact.id === row.observation.id &&
+        binding.basis === "proven" &&
+        binding.scope.kind === "purchaseEvent" &&
+        binding.scope.key.startsWith("payment:"),
+    ) &&
+    row.totalMinor !== null &&
+    (input.revisionCharges ?? []).includes(row.totalMinor);
   const complete = confirmations.filter(
     (row) =>
       row.policy.writesLines &&
       row.date &&
       (row.policy.unpriced || row.totalMinor !== null),
   );
+  const provenComplete =
+    new Set(complete.map((row) => row.observation.sourceKind)).size > 1
+      ? []
+      : complete.filter(proven);
   const accepted =
-    (complete.length ? complete : confirmations).sort(
+    (provenComplete.length === 1
+      ? provenComplete
+      : complete.length
+        ? complete
+        : confirmations
+    ).sort(
       (a, b) =>
         b.observation.createdAt.getTime() - a.observation.createdAt.getTime() ||
         b.observation.id.localeCompare(a.observation.id),
@@ -889,8 +1055,31 @@ export function reconcileOrderPurchase(
         `line-record:${line.binding?.stableLineId ?? line.lineIndex}`,
       ),
   );
+  // A merchant's revised capture that the bank proves replaces item lines this
+  // scope generated. Re-extracting the same bytes, or any member line
+  // decision, keeps the review.
+  const ownLineIds = new Set(
+    c.existing(expenseRecords).map((key) => c.recordId(expenseRecords, key)),
+  );
+  const provenRevision =
+    provenComplete.length === 1 &&
+    provenComplete[0] === accepted &&
+    !manualSeeds.length &&
+    ![...scopeChoices.keys()].some((field) =>
+      field.startsWith("line-record:"),
+    ) &&
+    currentLines.every(
+      (row) =>
+        ownLineIds.has(row.id) &&
+        !holdsBookingDecision(c, recordSubject("expense", row.id)),
+    ) &&
+    !input.orders.some(
+      ({ observation }) =>
+        observation.id !== accepted.observation.id &&
+        observation.checksum === accepted.observation.checksum,
+    );
   let recordedItemization = false;
-  if (lineMatch.decision.kind === "conflict" && !mapped) {
+  if (lineMatch.decision.kind === "conflict" && !mapped && !provenRevision) {
     // Equal totals leave only which recorded line each source line is: an
     // agent maps them through line-record decisions. Unequal totals are a
     // settlement conflict only a member resolves.
@@ -1027,12 +1216,22 @@ export function reconcileOrderPurchase(
       const retainedLine = scopeChoices.get(
         `line-record:${line.binding?.stableLineId ?? line.lineIndex}`,
       );
-      const matches =
+      const exact =
         order.refund || retainedLine?.kind === "none"
           ? []
           : lineMatch
               .matchingExpenses(line, line.lineIndex)
               .filter((row) => !usedLines.has(row.id));
+      // A revised line keeps the generated item it revises.
+      const matches =
+        exact.length || !provenRevision || order.refund
+          ? exact
+          : currentLines.filter(
+              (row) =>
+                !usedLines.has(row.id) &&
+                row.lineKind === line.lineKind &&
+                sameLineTitle(row.name, line.title),
+            );
       const retainedId =
         retainedLine?.kind === "none"
           ? null

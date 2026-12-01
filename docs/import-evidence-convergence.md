@@ -1273,14 +1273,35 @@ and an explicit recheck. The occurrence records withdrawal and its proof
 collection. Old observations cannot reactivate it; reappearance remains held. A
 later-dated export alone never proves disappearance.
 
-Order sources have no withdrawal: no Email, receipt or vendor export proves an
-exhaustive account window, so an absent order is not evidence. A mailbox
-deletion or a deleted Email records status only, and its accepted observation
-keeps booking. A changed capture of the same source supersedes its head only
-through reconciliation review; another source's head for the order is
-unaffected, and the decision wakes every scope that read the head. A cancelled
-order is reviewed accounting work. Deleting the Purchase retires the order
-scope without recreating it; importing the order again replaces only the
+Order sources prove no exhaustive account window, so an order missing from an
+Email search or vendor export is not evidence, and a mailbox deletion or a
+deleted Email records status only: its accepted observation keeps booking. Only
+explicit merchant evidence revises or retracts an order, in either arrival
+order and on replay:
+
+- A `cancelled` capture never books lines. When it restates the order's total
+  and, if it lists lines, exactly the order's lines, it retracts the whole
+  order: the order scope removes the Purchase, Expenses and attributions it
+  generated, and an arriving confirmation books nothing. Recorded settlement or
+  a refund capture keeps the booking with a refund-accounting question; a
+  non-mail capture of the order keeps it with a question about that
+  independent evidence; a member or agent decision on the booking keeps it
+  `unsupported`. The import's own line and purchaser answers and Cubby's
+  classification are not such decisions. Any other cancellation is a partial
+  cancellation question beside the booked confirmation.
+- Confirmations of one order from one source kind whose payments disagree are
+  the merchant's revisions. The single capture a live bank purchase
+  completely matches becomes the head for its payment scope and the order
+  scope; it rewrites the item lines this scope generated, keeping each revised
+  item's Expense by title, and settles the movement. Captures of different
+  source kinds contradict independently. With no corroborated capture, with
+  member or agent line decisions, or when the capture re-extracts bytes
+  another observation already holds, the change stays reconciliation review;
+  an accepted review supersedes only the captures it names, and the decision
+  wakes every scope that read the head.
+
+Deleting the Purchase retires the order scope; no replay, revision or
+cancellation recreates it. Importing the order again replaces only the
 Purchase header and reuses its surviving Expenses.
 
 ### Matching

@@ -46,6 +46,7 @@ export function orderBookingInput(
     observation,
     policy,
     refund: candidate?.sourceEvent === "refunded",
+    cancelled: candidate?.sourceEvent === "cancelled",
     date,
     dateFromReceipt:
       !printedDate && !context.purchaseDate && receivedDate !== null,

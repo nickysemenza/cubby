@@ -149,6 +149,8 @@ type DecisionRow = {
   kind: string;
   value: Json | null;
   at: string;
+  /** Absent rows are treated as a member's, the protective reading. */
+  actorKind?: string;
 };
 
 type Tracked = {
@@ -653,7 +655,7 @@ async function loadDecisions(
   // the microsecond column.
   const inForce = sql`
     SELECT DISTINCT ON (d.subject, d.channel, d.slot)
-      d.id, d.channel, d.subject, d.slot, d.other, d.kind, d.value,
+      d.id, d.channel, d.subject, d.slot, d.other, d.kind, d.value, d."actorKind",
       ${isoText(sql`d.at`)} AS "atText"
     FROM "Decision" d
     WHERE d.subject = ANY(${textArrayParam(subjects)}) OR d.other = ANY(${textArrayParam(subjects)})
@@ -948,6 +950,7 @@ function createPure(
       value: row.value,
       values: [],
       at: new Date(row.at),
+      system: row.actorKind === "system",
     };
   };
 
@@ -999,6 +1002,7 @@ function createPure(
                 value: row.value,
                 values: [],
                 at: new Date(row.at),
+                system: row.actorKind === "system",
               },
             ] as const,
           ];

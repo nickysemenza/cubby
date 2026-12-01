@@ -78,7 +78,7 @@ const linesTotal = (lines: ExtractedPurchaseLine[]): number | null =>
     ? null
     : lines.reduce((total, line) => total + cents(line.amount ?? 0), 0);
 
-const lineTitleKey = (title: string) =>
+export const lineTitleKey = (title: string) =>
   title.trim().replace(/\s+/gu, " ").toLowerCase();
 
 export const sameLineTitle = (left: string, right: string) =>

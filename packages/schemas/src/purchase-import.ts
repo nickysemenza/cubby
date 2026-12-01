@@ -204,7 +204,7 @@ export const extractedOrderCandidate = z.object({
   sourceEvent: mailEvent
     .optional()
     .describe(
-      "For an Email source: the lifecycle event it records about the order (default confirmation).",
+      "For an Email source: the lifecycle event it records about the order (default confirmation). A `cancelled` capture prints the merchant's cancellation: its total and lines are only what was cancelled, so a whole-order cancellation restates the order total.",
     ),
 });
 export type ExtractedOrderCandidate = z.infer<typeof extractedOrderCandidate>;
