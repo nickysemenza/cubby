@@ -8,6 +8,7 @@ import {
   resolveWorkWindows,
   WORK_WINDOW_TIME_ZONE,
 } from "@cubby/schemas/kernel/work-windows";
+import { RUN_ASK_OUTCOME_WAIT } from "@cubby/schemas/run-fields";
 import { getTableColumns, getTableName, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
@@ -203,7 +204,7 @@ export async function readBackgroundWork(
       UNION SELECT "runId" FROM candidate_ask_links WHERE "runId" IS NOT NULL
       UNION SELECT target.id FROM candidate_records target WHERE target.entity=${"run"}::text AND target.id IS NOT NULL
     ), visible_runs AS MATERIALIZED (
-      SELECT r.id, r.shortcode FROM candidate_runs candidate JOIN "Run" r ON r.id=candidate.id
+      SELECT r.id, r.shortcode, (r.status=${"paused"}::text AND r."failureCode"=${RUN_ASK_OUTCOME_WAIT}) AS "awaitingOutcome" FROM candidate_runs candidate JOIN "Run" r ON r.id=candidate.id
       WHERE ${notDeleted("r")} AND ${workRunVisibleTo(sql`r`, viewer.userId)}
     ), hidden_facts AS (${hiddenFacts}),
     hidden_scopes AS (
@@ -284,7 +285,7 @@ export async function readBackgroundWork(
         a.runnable, a.state=${"sent"}::text, a.retrying, false
       FROM visible_asks a JOIN asks ON asks.feature=a.feature
     ), visible AS MATERIALIZED (
-      SELECT w.*, r.shortcode AS "runCode", entity.kind AS "recordKind", entity.shortcode AS "recordCode"
+      SELECT w.*, r."awaitingOutcome", r.shortcode AS "runCode", entity.kind AS "recordKind", entity.shortcode AS "recordCode"
       FROM work w
       LEFT JOIN visible_runs r ON r.id=w."runId"
       LEFT JOIN first_record entity ON entity."scopeKind"=w."scopeKind" AND entity."scopeKey"=w."scopeKey"
@@ -312,6 +313,8 @@ export async function readBackgroundWork(
               WHEN ${"in_flight"}::text THEN 'Waiting for its answers'
               ELSE 'Waiting for ' || replace("waitCause", '_', ' ') END
           WHEN NOT runnable THEN 'Waiting for its producer'
+          WHEN "availableAt" IS NULL AND kind=${"pass"}::text AND name='run.execute' AND "awaitingOutcome"
+            THEN 'Waiting for the provider result or a member decision on the Run'
           WHEN "availableAt" IS NULL THEN 'Waiting for a dependency'
           WHEN "availableAt">${observed} AND (attempts>0 OR retrying) THEN 'Retry backoff'
           WHEN routine AND state=${"waiting"}::text AND (
