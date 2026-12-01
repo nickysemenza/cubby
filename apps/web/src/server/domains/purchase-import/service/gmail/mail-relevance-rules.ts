@@ -42,6 +42,7 @@ type Sender = {
   domain: string;
   subject: string;
   body: string;
+  completeBodyWithoutAttachments: boolean;
   /** The subject or body shows purchase-outcome evidence. */
   outcome: boolean;
 };
@@ -77,7 +78,8 @@ const RULES: readonly { reason: string; matches: (mail: Sender) => boolean }[] =
     },
     {
       reason: "Brokerage trade confirmations document securities activity",
-      matches: ({ subject, body, outcome }) =>
+      matches: ({ subject, body, outcome, completeBodyWithoutAttachments }) =>
+        completeBodyWithoutAttachments &&
         !outcome &&
         !CONVERSATION_SUBJECT.test(subject) &&
         TRADE_CONFIRMATION.test(subject) &&
@@ -101,11 +103,14 @@ const RULES: readonly { reason: string; matches: (mail: Sender) => boolean }[] =
   ];
 
 /** The rule reason for mail that is never purchase evidence, or null. */
-export function mailRelevanceRule(mail: {
-  headers: Readonly<Record<string, string>>;
-  bodyText: string | null;
-  bodyHtml: string | null;
-}): string | null {
+export function mailRelevanceRule(
+  mail: {
+    headers: Readonly<Record<string, string>>;
+    bodyText: string | null;
+    bodyHtml: string | null;
+  },
+  completeBodyWithoutAttachments: boolean,
+): string | null {
   const from = mail.headers.from ?? "";
   // The mailbox is the last angle-bracketed address; a quoted display name
   // may contain another one.
@@ -124,6 +129,7 @@ export function mailRelevanceRule(mail: {
     domain: address.split("@")[1] ?? "",
     subject,
     body,
+    completeBodyWithoutAttachments,
     outcome:
       OUTCOME_EVIDENCE.test(readable(subject)) || OUTCOME_EVIDENCE.test(body),
   };

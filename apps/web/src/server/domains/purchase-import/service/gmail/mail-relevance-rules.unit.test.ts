@@ -4,12 +4,20 @@ import { describe, expect, it } from "vitest";
 
 import { mailRelevanceRule } from "./mail-relevance-rules";
 
-const rule = (from: string, subject: string, body = "") =>
-  mailRelevanceRule({
-    headers: { from, subject },
-    bodyText: body.startsWith("<") ? null : body,
-    bodyHtml: body.startsWith("<") ? body : null,
-  });
+const rule = (
+  from: string,
+  subject: string,
+  body = "",
+  completeBodyWithoutAttachments = true,
+) =>
+  mailRelevanceRule(
+    {
+      headers: { from, subject },
+      bodyText: body.startsWith("<") ? null : body,
+      bodyHtml: body.startsWith("<") ? body : null,
+    },
+    completeBodyWithoutAttachments,
+  );
 
 describe("mail relevance rules", () => {
   it("settles brokerage trade confirmations from their original content", () => {
@@ -20,6 +28,17 @@ describe("mail relevance rules", () => {
         "Sign in to view the securities transactions in your brokerage account.",
       ),
     ).toBe("Brokerage trade confirmations document securities activity");
+  });
+
+  it("leaves brokerage notices with unread content to triage", () => {
+    expect(
+      rule(
+        "Broker <notices@broker.example>",
+        "Your trade confirmations are ready",
+        "Sign in to view the securities transactions in your brokerage account.",
+        false,
+      ),
+    ).toBeNull();
   });
 
   it.each([

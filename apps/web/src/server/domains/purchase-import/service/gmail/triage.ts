@@ -406,14 +406,18 @@ export async function routeGmailMessage(
   decision: MailboxClassificationDecision;
   view: MailTriageView | null;
 }> {
-  const rule = mailRelevanceRule(normalized.mail);
+  const complete = gmailOriginalComplete(raw, normalized);
+  const rule = mailRelevanceRule(
+    normalized.mail,
+    complete && normalized.attachments.length === 0,
+  );
   if (rule)
     return {
       decision: { classification: "unrelated", stage: "rule", reason: rule },
       view: null,
     };
   const body = normalized.mail.bodyText || normalized.mail.bodyHtml;
-  if (!body?.trim() || (raw.payload && incompletePart(raw.payload)))
+  if (!body?.trim() || !complete)
     return {
       decision: {
         classification: "uncertain",
