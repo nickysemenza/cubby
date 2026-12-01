@@ -466,7 +466,7 @@ export const readVendorById = vendorReader.getByID;
 export const readVendor = vendorReader.getByShortcode;
 
 /** The least pg_trgm word similarity at which a Vendor name or alias counts as named in a text. */
-const VENDOR_NAMED_SIMILARITY = 0.6;
+export const VENDOR_NAMED_SIMILARITY = 0.6;
 
 /**
  * Vendors whose name or an alias appears (allowing small typos) in `text`,
