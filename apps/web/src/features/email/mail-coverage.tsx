@@ -1406,7 +1406,9 @@ function CoverageGrid({
       ? "Unattributed senders"
       : selection?.kind === "merchants"
         ? "Charges with no Vendor"
-        : (selection?.address ?? selectedCell?.vendorName ?? "Mail coverage");
+        : ((selection?.kind === "cell" ? selection.address : undefined) ??
+          selectedCell?.vendorName ??
+          "Mail coverage");
   return (
     <Tabs
       value={view}
@@ -1486,7 +1488,7 @@ function CoverageGrid({
                         coverage={coverage}
                         mailboxId={selection.mailboxId}
                       />
-                    ) : selectedCell ? (
+                    ) : selectedCell && selection?.kind === "cell" ? (
                       <CellInspector
                         row={selectedCell}
                         mailbox={selectedMailbox}
