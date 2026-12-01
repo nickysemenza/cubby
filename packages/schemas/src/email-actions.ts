@@ -52,7 +52,9 @@ export type EmailImportInput = z.infer<typeof emailImportInput>;
 export const emailPurchaseDecisionInput = emailAtChecksum
   .extend({
     purchaseId: purchaseShortcode,
-    decision: z.enum(["linked", "dismissed"]),
+    eventId: z.uuid().optional(),
+    expectedDecisionId: z.uuid().optional(),
+    decision: z.enum(["linked", "dismissed", "distinct"]),
   })
   .strict();
 export type EmailPurchaseDecisionInput = z.infer<

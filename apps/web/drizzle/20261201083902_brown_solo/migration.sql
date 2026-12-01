@@ -1,0 +1,1 @@
+ALTER TABLE "EmailPurchaseDecision" DROP CONSTRAINT "EmailPurchaseDecision_decision_check", ADD CONSTRAINT "EmailPurchaseDecision_decision_check" CHECK ("decision" IN ('linked', 'dismissed', 'distinct'));

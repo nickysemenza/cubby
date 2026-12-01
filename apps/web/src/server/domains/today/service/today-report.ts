@@ -17,6 +17,8 @@ import {
 import { formatCurrency } from "~/lib/number-format";
 import type { Database } from "~/server/db";
 import { PURCHASER_QUESTION_REASON } from "~/server/domains/email/repo/work-sources";
+import { PURCHASE_LINK_QUESTION_REASON } from "~/server/domains/email/repo/work-sources";
+import { purchaseLinkQuestionActions } from "~/server/domains/purchase-import/repo/email-purchase-decision";
 import { purchaserQuestionActions } from "~/server/domains/purchase-import/repo/purchaser-evidence";
 import {
   countShelfTriage,
@@ -394,13 +396,25 @@ export async function readTodayNeedsYou({
       )
       .map((row) => row.shortcode),
   );
+  const purchaseLink = await purchaseLinkQuestionActions(
+    db,
+    [...supplements.values()]
+      .filter(
+        (row) =>
+          row.entity === "email" &&
+          row.firstGap === PURCHASE_LINK_QUESTION_REASON,
+      )
+      .map((row) => row.shortcode),
+  );
   const kernel = await import("~/server/kernel/api");
   const clusters = await kernel.needsYou(db, {
     limit: CAP.clusters,
     additional: [...supplements.values()].map((row) =>
-      purchaser.has(row.shortcode)
-        ? { ...row, actions: purchaser.get(row.shortcode) }
-        : row,
+      purchaseLink.has(row.shortcode)
+        ? { ...row, actions: purchaseLink.get(row.shortcode) }
+        : purchaser.has(row.shortcode)
+          ? { ...row, actions: purchaser.get(row.shortcode) }
+          : row,
     ),
   });
   // A record's own pending field Suggestion is its Needs you row; its kernel

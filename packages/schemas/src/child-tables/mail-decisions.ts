@@ -82,7 +82,7 @@ export const mailDecisionChildren = [
     checks: [
       {
         name: "EmailPurchaseDecision_decision_check",
-        sql: "{decision} IN ('linked', 'dismissed')",
+        sql: "{decision} IN ('linked', 'dismissed', 'distinct')",
       },
       {
         name: "EmailPurchaseDecision_authority_check",

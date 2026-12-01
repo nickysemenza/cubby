@@ -65,10 +65,16 @@ recovery when Code Mode is unavailable.
        kept as a precedent.
      - When the choice is whether this source belongs to an existing Purchase
        or is distinct, set `question: "purchase_link"` and name the Email's
-       sole order ID and Vendor in `waitingOn`. A member session cannot link
-       through that question unless one live Purchase uniquely carries that
-       exact order ID at the same Vendor; otherwise the member reviews the
-       link.
+       sole order ID and Vendor in `waitingOn`. A member answers with the Email
+       grid's Link or Mark distinct action. Mark distinct returns the unchanged
+       source to Agent research and authorizes a later import as a new Purchase;
+       it does not authorize linking to that candidate or resolving the Email
+       unrelated. A link remains blocked until an accepted source observation
+       independently proves the exact order ID and purchaser for one unique
+       live Purchase at that Vendor. The editable Purchase orderId alone is not
+       proof. A stale checksum, stale link, missing immediate same-checksum
+       ambiguity or any member link/outcome/purchaser decision refuses automatic
+       correction and preserves the member's decision.
    - A same-checksum Agent link that followed a retained identity/member
      ambiguity can be corrected to `unresolved` with `question:
      "purchase_link"` when no accepted import, financial association or

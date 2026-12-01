@@ -98,6 +98,11 @@ const linkStateOptions = [
     color: "neutral-status",
   },
   {
+    value: "distinct",
+    label: EMAIL_LINK_STATE_LABEL["distinct"],
+    color: "neutral-status",
+  },
+  {
     value: "none",
     label: EMAIL_LINK_STATE_LABEL["none"],
     color: "neutral-status",

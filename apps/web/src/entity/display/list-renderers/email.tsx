@@ -15,6 +15,7 @@ const STATE_CLASS = {
   suggested: "text-warning-ink",
   dismissed:
     "text-muted-foreground line-through decoration-muted-foreground/50",
+  distinct: "text-muted-foreground",
 } as const;
 
 /**

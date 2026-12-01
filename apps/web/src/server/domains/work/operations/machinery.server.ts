@@ -2,7 +2,10 @@ import type { ActorContext } from "@cubby/schemas/context";
 import type { Entity } from "@cubby/schemas/entity";
 import { shortcodeEntities } from "@cubby/schemas/entity-manifest";
 import { MACHINERY_DRIFT_ADVANCED_NOTE } from "@cubby/schemas/field-envelope-presentation";
-import { ENTITY_NOT_FOUND_REASON } from "@cubby/schemas/identifiers";
+import {
+  ENTITY_NOT_FOUND_REASON,
+  parseShortcodeFor,
+} from "@cubby/schemas/identifiers";
 import type { MachineryCapability } from "@cubby/schemas/kernel/capability";
 import type { Machinery } from "@cubby/schemas/kernel/machinery";
 import { isEqual } from "es-toolkit";
@@ -243,8 +246,12 @@ async function memberNeedsYouAdditional(
   const records = await readMemberWorkRecords(db, memberPartyId);
   const { PURCHASER_QUESTION_REASON } =
     await import("~/server/domains/email/repo/work-sources");
+  const { PURCHASE_LINK_QUESTION_REASON } =
+    await import("~/server/domains/email/repo/work-sources");
   const { purchaserQuestionActions } =
     await import("~/server/domains/purchase-import/repo/purchaser-evidence");
+  const { purchaseLinkQuestionActions } =
+    await import("~/server/domains/purchase-import/repo/email-purchase-decision");
   const actions = await purchaserQuestionActions(
     db,
     records
@@ -255,11 +262,25 @@ async function memberNeedsYouAdditional(
       )
       .map((row) => row.id),
   );
+  const linkActions = await purchaseLinkQuestionActions(
+    db,
+    records
+      .filter(
+        (row) =>
+          row.entity === "email" &&
+          row.reason === PURCHASE_LINK_QUESTION_REASON,
+      )
+      .map((row) => row.id),
+  );
   return records.map(({ entity, id, reason }) => ({
     entity,
     shortcode: id,
     firstGap: reason,
-    ...(actions.has(id) ? { actions: actions.get(id) } : {}),
+    ...(linkActions.has(id)
+      ? { actions: linkActions.get(id) }
+      : actions.has(id)
+        ? { actions: actions.get(id) }
+        : {}),
   }));
 }
 
@@ -311,6 +332,60 @@ async function decidePurchaser(
     ]);
   });
   return { decisions };
+}
+
+async function decideEmailPurchaseLink(
+  db: Database,
+  viewer: ActorContext,
+  memberPartyId: Parameters<typeof readMemberWorkRecords>[1],
+  input: DecideInput,
+) {
+  const selected = input.decisions[0];
+  if (!memberPartyId || viewer.runId || !input.basis || !selected?.subject)
+    throw createAppError(
+      "HOUSEHOLD_MEMBER_REQUIRED",
+      "A household member must choose whether this Email links to the Purchase or is distinct.",
+    );
+  const current = (await memberNeedsYouAdditional(db, memberPartyId)).find(
+    (row) =>
+      row.entity === input.entity &&
+      row.shortcode === input.id &&
+      row.firstGap === input.basis?.input,
+  );
+  if (
+    !current ||
+    !isEqual(current.actions ?? [], input.basis.actions) ||
+    !current.actions?.some(
+      (action) =>
+        action.channel === selected.channel &&
+        action.kind === selected.kind &&
+        action.subject === selected.subject &&
+        action.field === selected.field &&
+        isEqual(action.value ?? null, selected.value ?? null),
+    )
+  )
+    throw createAppError(
+      "MACHINERY_DECISION_NOT_OFFERED",
+      "The Purchase-link question changed. Refresh it before answering.",
+    );
+  const rawValue = z
+    .object({
+      purchaseId: z.string(),
+      eventId: z.uuid(),
+      expectedDecisionId: z.uuid(),
+      expectedChecksum: z.string(),
+      decision: z.enum(["linked", "distinct"]),
+    })
+    .parse(selected.value);
+  const emailId = parseShortcodeFor("email", input.id);
+  const value = {
+    ...rawValue,
+    purchaseId: parseShortcodeFor("purchase", rawValue.purchaseId),
+  };
+  const result = await (
+    await import("~/server/domains/purchase-import/repo/email-purchase-decision")
+  ).decideEmailPurchase(db, { id: emailId, ...value }, viewer);
+  return { decisions: [{ id: result.id, subject: "emailPurchaseLink" }] };
 }
 
 async function decideCluster(
@@ -385,6 +460,8 @@ async function decideCluster(
       };
       if (row.entity === "email" && action.field === "purchaser")
         await decidePurchaser(tx, viewer, memberPartyId, args);
+      else if (row.entity === "email" && action.field === "emailPurchaseLink")
+        await decideEmailPurchaseLink(tx, viewer, memberPartyId, args);
       else await decideForRecord(tx, viewer, args);
       applied++;
     }
@@ -486,6 +563,27 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
           "A household member must answer this question.",
         );
       return decidePurchaser(context.db, context.actorContext, party.id, input);
+    }
+    if (
+      input.basis &&
+      input.entity === "email" &&
+      input.decisions.length === 1 &&
+      input.decisions[0]?.field === "emailPurchaseLink"
+    ) {
+      const party = context.actorContext.runId
+        ? null
+        : await context.currentParty();
+      if (!party)
+        throw createAppError(
+          "HOUSEHOLD_MEMBER_REQUIRED",
+          "A household member must choose whether this Email links to the Purchase or is distinct.",
+        );
+      return decideEmailPurchaseLink(
+        context.db,
+        context.actorContext,
+        party.id,
+        input,
+      );
     }
     return decideForRecord(context.db, context.actorContext, input);
   },

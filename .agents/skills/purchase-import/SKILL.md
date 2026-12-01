@@ -28,9 +28,11 @@ entity's `research-queue` saved view. Settle what the evidence allows; when you
 cannot decide, call `activity.resolve_run_finding` with `action: "ask_member"`
 and one specific `question`. Route an Email with researchable identity ambiguity
 to the Agent queue. Use `member_decision` for a remaining private choice
-and the purchaser question for an ambiguous purchaser. Source ownership still governs
-private originals and accounts; a gap grants no paid-execution or source-access
-authority.
+and the purchaser question for an ambiguous purchaser. For `purchase_link`, a
+member chooses Link or Mark distinct in the Email grid. Distinct is durable and
+returns the source to Agent research; the agent may import it only as a new
+Purchase. Source ownership still governs private originals and accounts; a gap
+grants no paid-execution or source-access authority.
 Route paperwork and itemization research by source ownership. Paying for an
 order does not establish access to its originals; settlement reconciliation
 also requires the relevant financial-account authority.

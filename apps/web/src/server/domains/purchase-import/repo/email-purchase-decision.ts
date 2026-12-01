@@ -5,9 +5,11 @@ import {
   type EmailPurchaseDecisionInput,
 } from "@cubby/schemas/email-actions";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import type { KernelGapAction } from "@cubby/schemas/kernel/stage";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   email,
@@ -16,9 +18,15 @@ import {
   purchase,
   vendorAccount,
 } from "~/server/db/schema";
+import {
+  emailLinkDecisionsReadForDecision,
+  emailLinkDecisionsReadForEmails,
+} from "~/server/domains/email/repo/email-decision-sql";
 import { publishEmailLinkDecision } from "~/server/domains/email/repo/email-link-write";
 import { readExactOrderLinkCandidates } from "~/server/domains/email/repo/email-purchase-links";
+import { writeEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
 import { reopenMissingOriginalResearchForOrders } from "~/server/domains/email/repo/missing-original-disposition";
+import { currentPurchaseLinkWait } from "~/server/domains/purchase-import/repo/purchase-link-choice";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import {
@@ -82,6 +90,40 @@ export async function decideEmailPurchase(
         "MAIL_EVIDENCE_STALE",
         "Email evidence changed; refresh before deciding.",
       );
+    if (input.decision === "distinct") {
+      const expectedDecisionId =
+        input.expectedDecisionId ?? options.expectedDecisionId;
+      const wait = await currentPurchaseLinkWait(
+        database,
+        parseEntityId("email", mail.row.id),
+        input.expectedChecksum,
+      );
+      const heldLinks = expectedDecisionId
+        ? emailLinkDecisionsReadForDecision(sql`${expectedDecisionId}`)
+        : null;
+      const [held] = heldLinks
+        ? await q
+            .select()
+            .from(heldLinks)
+            .where(eq(heldLinks.id, expectedDecisionId!))
+        : [];
+      if (
+        !wait?.validPrevious ||
+        !expectedDecisionId ||
+        !held?.active ||
+        held.emailId !== mail.row.id ||
+        held.purchaseId !== purchaseId ||
+        held.eventId !== (input.eventId ?? options.eventId) ||
+        held.evidenceChecksum !== input.expectedChecksum ||
+        held.decision !== "linked" ||
+        held.authority !== "automatic" ||
+        held.proposedBy !== "agent"
+      )
+        throw createAppError(
+          "MAIL_EVIDENCE_STALE",
+          "The member Purchase-link choice is no longer current; read the Email again.",
+        );
+    }
     const [target] = await q
       .select({
         row: purchase,
@@ -111,8 +153,8 @@ export async function decideEmailPurchase(
             and(
               eq(orderMailEvent.orderMailId, mail.row.orderMailId),
               isNull(orderMailEvent.supersededAt),
-              options.eventId
-                ? eq(orderMailEvent.id, options.eventId)
+              (input.eventId ?? options.eventId)
+                ? eq(orderMailEvent.id, input.eventId ?? options.eventId!)
                 : undefined,
             ),
           )
@@ -133,10 +175,14 @@ export async function decideEmailPurchase(
         evidenceChecksum: input.expectedChecksum,
         decidedByUserId: actor.userId,
         proposedBy: "member",
+        emailId: mail.row.id,
       },
       "member",
-      options.expectedDecisionId
-        ? { decisionId: options.expectedDecisionId, emailId: mail.row.id }
+      (input.expectedDecisionId ?? options.expectedDecisionId)
+        ? {
+            decisionId: input.expectedDecisionId ?? options.expectedDecisionId!,
+            emailId: mail.row.id,
+          }
         : undefined,
     );
     if (input.decision === "linked" && target.row.orderId && target.vendorId)
@@ -155,6 +201,38 @@ export async function decideEmailPurchase(
           scopes: [{ kind: "emailState", key: mail.row.id }],
         },
       ]);
+    if (input.decision === "distinct") {
+      const judgment = {
+        kind: "unresolved" as const,
+        category: "identity_ambiguity" as const,
+        waitingOn: null,
+        reason:
+          "A member marked this order distinct from the selected Purchase; resume research from the retained Email.",
+      };
+      await decide(database, actor, [
+        {
+          channel: "assignment",
+          kind: "set",
+          subject: recordSubject("email", mail.row.id),
+          field: `outcome:${input.expectedChecksum}`,
+          value: judgment,
+          scopes: [{ kind: "emailState", key: mail.row.id }],
+        },
+        {
+          channel: "assignment",
+          kind: "set",
+          subject: recordSubject("email", mail.row.id),
+          field: "classification",
+          value: "related",
+          scopes: [{ kind: "emailState", key: mail.row.id }],
+        },
+      ]);
+      await writeEmailStateWhere(
+        database,
+        { status: "unsettled" },
+        eq(email.id, mail.row.id),
+      );
+    }
     await republishEmailRelationship(database, mail.row.id);
     return emailPurchaseDecisionOut.parse({
       id: input.id,
@@ -162,6 +240,95 @@ export async function decideEmailPurchase(
       state: input.decision,
     });
   });
+}
+
+/** A current typed Purchase-link wait offers a member both supported answers. */
+export async function purchaseLinkQuestionActions(
+  db: Database,
+  shortcodes: readonly string[],
+): Promise<Map<string, KernelGapAction[]>> {
+  if (!shortcodes.length) return new Map();
+  const q = repositoryQueries(db);
+  const emails = await q
+    .select({
+      id: email.id,
+      shortcode: email.shortcode,
+      checksum: email.checksum,
+    })
+    .from(email)
+    .where(
+      and(inArray(email.shortcode, [...shortcodes]), isNull(email.deletedAt)),
+    );
+  if (!emails.length) return new Map();
+  const links = emailLinkDecisionsReadForEmails(
+    uuidArrayParam(emails.map((row) => row.id)),
+  );
+  const candidates = await q
+    .select()
+    .from(links)
+    .where(
+      and(
+        inArray(
+          links.emailId,
+          emails.map((row) => row.id),
+        ),
+        eq(links.active, true),
+      ),
+    );
+  const targetIds = [...new Set(candidates.map((row) => row.purchaseId))];
+  const targets = targetIds.length
+    ? await q
+        .select({ id: purchase.id, shortcode: purchase.shortcode })
+        .from(purchase)
+        .where(inArray(purchase.id, targetIds))
+    : [];
+  return new Map(
+    emails.flatMap((row) => {
+      if (!row.checksum) return [];
+      const actions = candidates
+        .filter(
+          (link) =>
+            link.emailId === row.id &&
+            link.evidenceChecksum === row.checksum &&
+            link.decision === "linked" &&
+            link.authority === "automatic" &&
+            link.proposedBy === "agent" &&
+            link.eventId !== null,
+        )
+        .flatMap((link) => {
+          const target = targets.find(
+            (candidate) => candidate.id === link.purchaseId,
+          );
+          if (!target) return [];
+          const common = {
+            channel: "assignment" as const,
+            kind: "set" as const,
+            subject: recordSubject("email", row.id),
+            field: "emailPurchaseLink",
+          };
+          const valueFor = (decision: "linked" | "distinct") => ({
+            purchaseId: parseShortcodeFor("purchase", target.shortcode),
+            eventId: link.eventId,
+            expectedDecisionId: link.id,
+            expectedChecksum: row.checksum,
+            decision,
+          });
+          return [
+            {
+              ...common,
+              value: valueFor("linked"),
+              label: `Link to ${target.shortcode}`,
+            },
+            {
+              ...common,
+              value: valueFor("distinct"),
+              label: `Mark distinct from ${target.shortcode}`,
+            },
+          ];
+        });
+      return actions.length ? [[row.shortcode, actions] as const] : [];
+    }),
+  );
 }
 
 async function republishEmailRelationship(db: Database, emailId: string) {

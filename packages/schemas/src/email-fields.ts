@@ -68,6 +68,7 @@ export const emailPurchaseLinkState = z.enum([
   "linked",
   "suggested",
   "dismissed",
+  "distinct",
 ]);
 export type EmailPurchaseLinkState = z.infer<typeof emailPurchaseLinkState>;
 
@@ -76,6 +77,7 @@ export const emailLinkEvidenceKind = z.enum([
   "accepted",
   "linked",
   "dismissed",
+  "distinct",
   "suggested",
 ]);
 
@@ -84,6 +86,7 @@ export const emailLinkState = z.enum([
   "linked",
   "suggested",
   "dismissed",
+  "distinct",
   "none",
 ]);
 export type EmailLinkState = z.infer<typeof emailLinkState>;
@@ -92,6 +95,7 @@ export const EMAIL_LINK_STATE_LABEL = {
   linked: "Linked",
   suggested: "Suggested",
   dismissed: "Dismissed",
+  distinct: "Marked distinct",
   none: "No Purchase match",
 } as const satisfies Record<EmailLinkState, string>;
 
@@ -109,7 +113,7 @@ export const emailLinkProposer = z.enum([
   "heuristic",
 ]);
 export type EmailLinkProposer = z.infer<typeof emailLinkProposer>;
-export type EmailPurchaseDecisionValue = "linked" | "dismissed";
+export type EmailPurchaseDecisionValue = "linked" | "dismissed" | "distinct";
 
 /**
  * What a mail import did with the Email, from accepted source facts, a
@@ -307,6 +311,8 @@ export const emailPurchaseLink = z
   .object({
     purchaseId: purchaseShortcode,
     state: emailPurchaseLinkState,
+    eventId: z.string().uuid().nullable(),
+    decisionId: z.string().uuid().nullable(),
     /** An import accepted this Email as the Purchase's source; a review cannot undo it. */
     accepted: z.boolean(),
     /** The original changed after this pair was reviewed or accepted. */

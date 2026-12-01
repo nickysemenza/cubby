@@ -135,7 +135,7 @@ const emailLinkDecisionProjection = (
       (d."actorKind"=${sqlEnumConstant(decisionActorKind, decisionActorKind.enum.member)} OR
         coalesce(linked_event.id,(d.value->>'eventId')::uuid) IS NULL OR
         (active_event.id IS NOT NULL AND active_event."supersededAt" IS NULL)) AND
-      (d.value->>${"decision"}=${sqlEnumConstant(emailLinkEvidenceKind, emailLinkEvidenceKind.enum.dismissed)} OR
+      (d.value->>${"decision"} IN (${sqlEnumConstant(emailLinkEvidenceKind, emailLinkEvidenceKind.enum.dismissed)}, ${sqlEnumConstant(emailLinkEvidenceKind, emailLinkEvidenceKind.enum.distinct)}) OR
         coalesce(event_target."mergedIntoId",event_target.id,pointer_target."mergedIntoId",pointer_target.id) = live_purchase.id)) AS active,
     live_email.id AS "emailId", (d.value->>'originalId')::uuid AS "originalId",
     d.value->'producer' AS producer, d.at AS "createdAt", d.at AS "updatedAt"
