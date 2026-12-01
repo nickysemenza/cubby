@@ -1470,9 +1470,17 @@ export function reconcileOrderPurchase(
     (row) => !row.deletedAt && row.purchaseId === purchaseId,
   );
   const [settlement] = recordedAllocations;
+  const [plannedSettlement] = manualAllocations;
   const hasRecordedCharge =
     recordedAllocations.length === 1 &&
+    manualAllocations.length === 1 &&
+    plannedSettlement &&
     settlement?.amountMinor === accepted.totalMinor &&
+    c.recordId(allocationRecords, plannedSettlement.naturalKey) ===
+      settlement.id &&
+    plannedSettlement.values.purchaseId === settlement.purchaseId &&
+    plannedSettlement.values.transactionId === settlement.transactionId &&
+    plannedSettlement.values.amountMinor === settlement.amountMinor &&
     input.transactions.some(
       (row) =>
         row.id === settlement.transactionId &&

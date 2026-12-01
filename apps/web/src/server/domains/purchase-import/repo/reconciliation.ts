@@ -1173,6 +1173,7 @@ export async function commitSourceOrderReconciliation(
     // replacement and its source association have both been recorded.
     if (
       plan.resolution.kind === "replace_lines" &&
+      fix.proposedExtraction.candidate?.currency === "USD" &&
       current.spend.delta === 0 &&
       outcomes.some(
         (outcome) =>

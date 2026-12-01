@@ -1540,10 +1540,11 @@ Vendor, category and booking choices become purchase-event decisions. Ambiguous
 identity requires an explicit same or distinct decision. A missing order leaves
 a waiting gap with an explicit book action.
 
-A reviewed order replacement refreshes its owning scope after the replacement
-Expenses and source association are recorded. A single recorded whole
-allocation of a posted charge equal to the order total satisfies the bank
-charge requirement, including when the receipt supplies no payment line.
+A reviewed USD order replacement with unchanged spend refreshes its owning
+scope if it waited for line correspondence. The refresh follows the accepted
+Expenses and source association. A single unchanged whole allocation of a
+posted charge equal to the order total satisfies the bank charge requirement,
+including when the receipt supplies no payment line.
 
 Retained baseline bindings accept existing FinancialTransactions, Purchases,
 Expenses, allocations and attributions. Derivation that disagrees reports drift
