@@ -1,9 +1,14 @@
 import { emailFiltersSchema } from "@cubby/schemas/email";
 import {
+  emailLinkEvidenceKind,
   emailImportOutcome,
   MAIL_IMPORT_GAP_OUTCOME,
 } from "@cubby/schemas/email-fields";
-import { decisionChannel, decisionKind } from "@cubby/schemas/kernel/stage";
+import {
+  decisionActorKind,
+  decisionChannel,
+  decisionKind,
+} from "@cubby/schemas/kernel/stage";
 import { runStatus } from "@cubby/schemas/run-fields";
 import { workExecutor } from "@cubby/schemas/work-queue";
 import { and, eq, sql } from "drizzle-orm";
@@ -26,8 +31,28 @@ import {
 } from "~/server/generic/work-queue/repo/work-source";
 const declaration = gapDeclaration("email", "dynamic");
 const PURCHASER_QUESTION = "purchaser";
+const PURCHASE_LINK_QUESTION = "purchase_link";
 /** Needs you's purchaser question, followed by the sender's domain. */
 export const PURCHASER_QUESTION_REASON = "Which member bought this order from ";
+export const PURCHASE_LINK_QUESTION_REASON =
+  "Which Purchase did this order confirm, or is it distinct?";
+const currentDistinctChoice = sql`EXISTS (
+  SELECT 1 FROM "Decision" distinct_choice
+  WHERE distinct_choice.subject = 'email:' || "Email".id::text
+    AND distinct_choice.channel = ${decisionChannel.enum.assignment}
+    AND distinct_choice.slot LIKE 'link:%'
+    AND distinct_choice.kind = ${decisionKind.enum.set}
+    AND distinct_choice.value->>'decision' = ${emailLinkEvidenceKind.enum.distinct}
+    AND distinct_choice."actorKind" = ${decisionActorKind.enum.member}
+    AND distinct_choice.value->>'evidenceChecksum' = "Email".checksum
+    AND NOT EXISTS (
+      SELECT 1 FROM "Decision" newer_choice
+      WHERE newer_choice.subject = distinct_choice.subject
+        AND newer_choice.channel = distinct_choice.channel
+        AND newer_choice.slot = distinct_choice.slot
+        AND (newer_choice.at, newer_choice.id) > (distinct_choice.at, distinct_choice.id)
+    )
+)`;
 const { human, agent, automatic } = workExecutor.enum;
 const OUTCOME = emailImportOutcome.enum;
 
@@ -54,10 +79,19 @@ const importGap: WorkSource = {
         owners: sql`ARRAY["Email"."ledgerPartyId"]`,
         exclusiveOwner: sql`"Email"."ledgerPartyId"`,
         date: householdDaySql(sql`"Email"."receivedAt"`),
-        executor: sql`CASE WHEN ${outcome} = ${MAIL_IMPORT_GAP_OUTCOME.human} AND (
+        executor: sql`CASE WHEN ${currentDistinctChoice} AND NOT EXISTS (
+          SELECT 1 FROM "Decision" purchaser
+          WHERE purchaser.subject = 'email:' || "Email".id::text
+            AND purchaser.channel = ${decisionChannel.enum.assignment}
+            AND purchaser.slot = ${"purchaser"}
+            AND purchaser.kind = ${decisionKind.enum.set}
+            AND purchaser.value->>'checksum' = "Email".checksum
+        ) THEN ${agent}
+        WHEN ${outcome} = ${MAIL_IMPORT_GAP_OUTCOME.human} AND (
           (
             ${emailReadSnapshot.relationshipFacts} #>> '{outcome,category}' = ${"member_decision"}
             AND "Email"."receivedAt" >= (now() AT TIME ZONE 'UTC') - interval '365 days'
+            AND NOT ${currentDistinctChoice}
           )
           OR EXISTS (
             SELECT 1 FROM "RunOperation" question
@@ -65,7 +99,15 @@ const importGap: WorkSource = {
               AND question.state = ${runStatus.enum.completed}
               AND question.result #>> '{target,entityId}' = "Email".id::text
               AND question.result #>> '{mailOutcome,checksum}' = "Email".checksum
-              AND question.result #>> '{mailOutcome,judgment,question}' = ${PURCHASER_QUESTION}
+              AND question.result #>> '{mailOutcome,judgment,question}' IN (${PURCHASER_QUESTION}, ${PURCHASE_LINK_QUESTION})
+              AND NOT EXISTS (
+                SELECT 1 FROM "Decision" answer
+                WHERE answer.subject = 'email:' || "Email".id::text
+                  AND answer.channel = ${decisionChannel.enum.assignment}
+                  AND answer.slot = 'outcome:' || "Email".checksum
+                  AND answer.kind = ${decisionKind.enum.set}
+                  AND answer.at > question."completedAt"
+              )
               AND NOT EXISTS (
                 SELECT 1 FROM "RunOperation" newer
                 WHERE newer.kind = question.kind
@@ -81,6 +123,7 @@ const importGap: WorkSource = {
                 AND d.slot = 'outcome:' || "Email".checksum
               ORDER BY d.at DESC, d.id DESC LIMIT 1
             ) explicit WHERE explicit.kind = ${decisionKind.enum.set}
+              AND NOT ${currentDistinctChoice}
               AND NOT EXISTS (
                 SELECT 1 FROM "RunOperation" op
                 WHERE op.kind = 'target_outcome' AND op.result->'mailOutcome' IS NOT NULL
@@ -98,9 +141,37 @@ const importGap: WorkSource = {
               AND purchaser.value->>'checksum' = "Email".checksum
           )
         ) THEN ${human} ELSE ${agent} END`,
-        // A purchaser question names the sender, so Needs you asks it once
-        // per sender and offers one answer per member.
-        reason: sql`CASE WHEN EXISTS (
+        // Typed member questions stay reachable regardless of Email age.
+        reason: sql`CASE WHEN ${currentDistinctChoice} THEN ${importGap.reasons[0]!.label}
+          WHEN EXISTS (
+            SELECT 1 FROM "Decision" explicit_question
+            WHERE explicit_question.subject = 'email:' || "Email".id::text
+              AND explicit_question.channel = ${decisionChannel.enum.assignment}
+              AND explicit_question.slot = 'outcome:' || "Email".checksum
+              AND explicit_question.kind = ${decisionKind.enum.set}
+              AND explicit_question.value->>'question' = ${PURCHASE_LINK_QUESTION}
+              AND NOT ${currentDistinctChoice}
+          ) OR EXISTS (
+            SELECT 1 FROM "RunOperation" op
+            WHERE op.kind = 'target_outcome' AND op.result->'mailOutcome' IS NOT NULL
+              AND op.result #>> '{target,entityId}' = "Email".id::text
+              AND op.result #>> '{mailOutcome,checksum}' = "Email".checksum
+              AND op.result #>> '{mailOutcome,judgment,question}' = ${PURCHASE_LINK_QUESTION}
+              AND NOT ${currentDistinctChoice}
+              AND NOT EXISTS (
+                SELECT 1 FROM "Decision" answer
+                WHERE answer.subject = 'email:' || "Email".id::text
+                  AND answer.channel = ${decisionChannel.enum.assignment}
+                  AND answer.slot = 'outcome:' || "Email".checksum
+                  AND answer.kind = ${decisionKind.enum.set}
+                  AND answer.at > op."completedAt"
+              )
+              AND NOT EXISTS (SELECT 1 FROM "RunOperation" newer
+                WHERE newer.kind = op.kind
+                  AND newer.result #>> '{target,entityId}' = "Email".id::text
+                  AND newer."completedAt" > op."completedAt")
+          ) THEN ${PURCHASE_LINK_QUESTION_REASON}
+          WHEN EXISTS (
             SELECT 1 FROM "RunOperation" op
             WHERE op.kind = 'target_outcome' AND op.result->'mailOutcome' IS NOT NULL
               AND op.result #>> '{target,entityId}' = "Email".id::text

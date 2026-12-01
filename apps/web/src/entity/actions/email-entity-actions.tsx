@@ -137,7 +137,11 @@ function usePurchasePair() {
     const link = parsed.data.purchaseLinks.find(
       (candidate) => candidate.purchaseId === scope.recordId,
     );
-    return link ? { email: parsed.data, link } : null;
+    if (!link?.choiceBasis) return null;
+    return {
+      email: parsed.data,
+      link: { ...link, choiceBasis: link.choiceBasis },
+    };
   };
 }
 
@@ -166,6 +170,7 @@ const decisionInput = (pair: Pair, decision: "linked" | "dismissed") => ({
   id: parseShortcodeFor("email", pair.email.id),
   expectedChecksum: pair.email.checksum,
   purchaseId: pair.link.purchaseId,
+  choiceBasis: pair.link.choiceBasis,
   decision,
 });
 

@@ -14,6 +14,7 @@ export const emailPurchaseFact = z.object({
   purchaseShortcode,
   vendorId: z.uuid(),
   eventId: z.uuid().nullable(),
+  decisionId: z.uuid().nullable().optional(),
   kind: emailLinkEvidenceKind,
   changed: z.boolean(),
   proposedBy: emailLinkProposer.nullable(),

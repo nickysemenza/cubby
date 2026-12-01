@@ -746,7 +746,7 @@ export const emailState = defineReconciler<Input>({
     const facts: ReturnType<typeof emailPurchaseFact.parse>[] = [];
     const add = (
       purchaseId: string,
-      kind: "accepted" | "linked" | "dismissed" | "suggested",
+      kind: "accepted" | "linked" | "dismissed" | "distinct" | "suggested",
       eventId: string | null,
       checksum: string | null,
       /**
@@ -811,7 +811,11 @@ export const emailState = defineReconciler<Input>({
         : null;
     const dismissed = new Set<string>(
       input.links
-        .filter((link) => link.active && link.decision === "dismissed")
+        .filter(
+          (link) =>
+            link.active &&
+            (link.decision === "dismissed" || link.decision === "distinct"),
+        )
         .map((link) => link.purchaseId),
     );
     for (const link of input.links.filter((link) => link.active))

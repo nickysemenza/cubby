@@ -14,6 +14,7 @@ import { evidenceBinding, recordKey } from "~/server/db/schema";
 import { purchase as purchaseTable, vendorAccount } from "~/server/db/schema";
 import { email, orderMail, orderMailEvent } from "~/server/db/schema";
 import { emailPurchaseDiscoveryPass } from "~/server/domains/connection/service/email-purchase-discovery";
+import { emailPurchaseChoiceBasis } from "~/server/domains/email/repo/email-purchase-links";
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { withEmailEvidenceWrite } from "~/server/domains/purchase-import/repo/email-evidence-write-scope";
 import { decideEmailPurchase } from "~/server/domains/purchase-import/repo/email-purchase-decision";
@@ -21,6 +22,7 @@ import { orderEvidence } from "~/server/domains/purchase-import/repo/order-evide
 import { syntheticRetainedMail } from "~/server/domains/purchase-import/service/gmail/retained-mail.fixtures";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { kernelCtx } from "~/server/domains/run/service/suggestion-sweep.fixtures";
+import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { reviewSuggestion } from "~/server/generic/suggestions/repo/review";
 // Failure modes: discovery grants operational link authority; inverse discovery
 // misses retained events; subject similarity invents identity; a changed checksum
@@ -711,6 +713,12 @@ describe("fresh retained Email connection recommendations", () => {
       vendorId: merchant.id,
       orderId: "SYNTHETIC-PREVIOUS",
     });
+    const previousId = await resolveOrThrow(
+      ctx.db,
+      "purchase",
+      previous.shortcode,
+    );
+    const emailId = await resolveOrThrow(ctx.db, "email", f.source.entityId);
     const [untouchedEvent] = await getDb(ctx.db)
       .insert(orderMailEvent)
       .values({
@@ -727,6 +735,11 @@ describe("fresh retained Email connection recommendations", () => {
         id: parseShortcodeFor("email", f.source.entityId),
         purchaseId: parseShortcodeFor("purchase", previous.shortcode),
         expectedChecksum: f.message.checksum,
+        choiceBasis: emailPurchaseChoiceBasis({
+          emailId,
+          purchaseId: previousId,
+          eventId: f.event.id,
+        }),
         decision: "linked",
       },
       ctx.actor,
@@ -738,6 +751,11 @@ describe("fresh retained Email connection recommendations", () => {
         id: parseShortcodeFor("email", f.source.entityId),
         purchaseId: parseShortcodeFor("purchase", previous.shortcode),
         expectedChecksum: f.message.checksum,
+        choiceBasis: emailPurchaseChoiceBasis({
+          emailId,
+          purchaseId: previousId,
+          eventId: untouchedEvent.id,
+        }),
         decision: "linked",
       },
       ctx.actor,

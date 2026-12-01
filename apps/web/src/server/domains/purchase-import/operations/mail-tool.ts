@@ -34,6 +34,7 @@ import {
   type MailResolveInput,
   type MailSearchInput,
 } from "@cubby/schemas/mailbox-research";
+import { importExtractionOutcome } from "@cubby/schemas/purchase-import";
 import { runTargetOutcomeReceipt } from "@cubby/schemas/run-fields";
 import { mailImportOutcome } from "@cubby/schemas/suggestion";
 import { sha256Hex } from "@cubby/shared/sha256";
@@ -47,6 +48,7 @@ import { entityIdentity } from "~/server/db/entity-identity-schema";
 import {
   databaseForTransaction,
   getDb,
+  unwrapDb,
   withTransaction,
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
@@ -65,9 +67,15 @@ import {
   run as runTable,
   vendorAccount,
 } from "~/server/db/schema";
-import { emailLinkDecisionsReadForOrderMail } from "~/server/domains/email/repo/email-decision-sql";
+import {
+  emailLinkDecisionsReadForEmail,
+  emailLinkDecisionsReadForOrderMail,
+} from "~/server/domains/email/repo/email-decision-sql";
 import { readEmailFinancialAssociations } from "~/server/domains/email/repo/email-financial-associations";
-import { publishEmailLinkDecision } from "~/server/domains/email/repo/email-link-write";
+import {
+  publishEmailLinkDecision,
+  retractAutomaticEmailLinks,
+} from "~/server/domains/email/repo/email-link-write";
 import {
   readEmailAcceptedSourceOrders,
   readEmailPurchaseAssociations,
@@ -81,6 +89,8 @@ import {
   retainedMailJoin,
   type RetainedMail,
 } from "~/server/domains/mail/repo/retained-mail";
+import { normalizeOrderKey } from "~/server/domains/purchase-import/policy/order-identity";
+import { acceptedOrders } from "~/server/domains/purchase-import/repo/accepted-order-read";
 import { controlledMailScopeForRun } from "~/server/domains/purchase-import/repo/controlled-mail-import";
 import { GmailApiError } from "~/server/domains/purchase-import/repo/gmail/types";
 import { isClosedMailSearch } from "~/server/domains/purchase-import/repo/gmail/vendor-mail-scope";
@@ -91,6 +101,11 @@ import {
   mailHolderColumns,
   mailHolderOut,
 } from "~/server/domains/purchase-import/repo/mail-run-membership";
+import {
+  currentPurchaseLinkWait,
+  hasAmbiguousMailOutcomeOrder,
+  mailOutcomeHistory,
+} from "~/server/domains/purchase-import/repo/purchase-link-choice";
 import { learnAcceptedSender } from "~/server/domains/purchase-import/repo/sender-attribution";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { assertMemberSessionAssignment } from "~/server/domains/run/repo/member-session";
@@ -994,6 +1009,28 @@ function settledMailJudgment(
   });
 }
 
+function settlementRunIds(
+  input: {
+    importRunId: RunId | null;
+    receiptRunId?: RunId | null;
+    memberSessionReceipt?: boolean;
+    replayedImport?: boolean;
+  },
+  originalStatus: string,
+) {
+  const receiptRunId =
+    input.replayedImport && originalStatus === "completed"
+      ? null
+      : input.receiptRunId;
+  const importOrReceiptRunId = input.importRunId ?? receiptRunId;
+  return {
+    membershipRunId: importOrReceiptRunId,
+    outcomeRunId: input.memberSessionReceipt
+      ? receiptRunId
+      : importOrReceiptRunId,
+  };
+}
+
 export async function settleMail(
   db: Database,
   input: {
@@ -1089,11 +1126,10 @@ export async function settleMail(
       status: input.status,
       updatedAt: new Date(),
     };
-    const receiptRunId =
-      input.replayedImport && originalEmail.status === "completed"
-        ? null
-        : input.receiptRunId;
-    const membershipRunId = input.importRunId ?? receiptRunId;
+    const { membershipRunId, outcomeRunId } = settlementRunIds(
+      input,
+      originalEmail.status,
+    );
     if (
       input.judgment?.kind === "imported" &&
       membershipRunId &&
@@ -1137,9 +1173,7 @@ export async function settleMail(
       identity,
     ).then((ids) => ids.map((id) => ({ id })));
     const outcomes: string[] = [];
-    const outcomeRunId = input.memberSessionReceipt
-      ? receiptRunId
-      : (input.importRunId ?? receiptRunId ?? null);
+    let outcomeActKey: string | null = null;
     if (outcomeRunId && input.mail.id) {
       if (settledEmails.length !== 1)
         throw createAppError(
@@ -1158,6 +1192,7 @@ export async function settleMail(
         ruleRevision: input.ruleRevision,
         createdAt: now,
       });
+      outcomeActKey = await sha256Hex(mailOutcome.id);
       const fingerprint = await sha256Hex(
         JSON.stringify({
           emailId,
@@ -1217,6 +1252,8 @@ export async function settleMail(
             input.namedWait,
           )
         : null;
+    if (standaloneJudgment && !outcomeActKey)
+      outcomeActKey = await sha256Hex(crypto.randomUUID());
     if (!input.importRunId && actor)
       for (const { id } of settledEmails) {
         const subject = recordSubject("email", id);
@@ -1242,7 +1279,17 @@ export async function settleMail(
             kind: standaloneJudgment ? "set" : "release",
             subject,
             field,
-            value: standaloneJudgment,
+            value: standaloneJudgment
+              ? {
+                  // Preserve the canonical outcome fields read by the Email
+                  // projection while attaching exact provenance for history.
+                  ...standaloneJudgment,
+                  mailOutcomeProjection: {
+                    actKey: outcomeActKey,
+                    judgment: standaloneJudgment,
+                  },
+                }
+              : null,
             scopes: [{ kind: "emailState", key: id }],
           },
         ]);
@@ -1331,6 +1378,7 @@ async function disposedUnrelatedMail(
   await mailImportRun(db, actor.runId);
   const [message] = await getDb(db)
     .select({
+      emailId: emailTable.id,
       ledgerPartyId: emailTable.ledgerPartyId,
       mailboxId: emailTable.mailboxId,
       messageId: emailTable.messageId,
@@ -1460,6 +1508,50 @@ async function storedWaitingOn(
           };
     }
   }
+}
+
+async function assertPurchaseLinkWait(
+  db: Database,
+  input: {
+    emailId: EmailId;
+    checksum: string;
+    disposition: Extract<
+      MailResolveInput["disposition"],
+      { kind: "unresolved" }
+    >;
+  },
+) {
+  const waitingOn = input.disposition.waitingOn;
+  if (waitingOn?.kind !== "order" || !waitingOn.vendorId)
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "A Purchase-link question must wait on this Email's exact order and Vendor.",
+    );
+  const [source] = await getDb(db)
+    .select({
+      orderKeys: emailTable.orderKeys,
+      orderKeysChecksum: emailTable.mailKeysChecksum,
+      checksum: emailTable.checksum,
+      vendorId: orderMail.vendorId,
+    })
+    .from(emailTable)
+    .leftJoin(orderMail, eq(orderMail.id, emailTable.orderMailId))
+    .where(eq(emailTable.id, input.emailId))
+    .limit(1);
+  const vendorId = await resolveOrThrow(db, "vendor", waitingOn.vendorId);
+  if (
+    !source ||
+    source.checksum !== input.checksum ||
+    source.orderKeysChecksum !== input.checksum ||
+    source.orderKeys?.length !== 1 ||
+    normalizeOrderKey(source.orderKeys[0] ?? "") !==
+      normalizeOrderKey(waitingOn.orderId) ||
+    source.vendorId !== vendorId
+  )
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "The Purchase-link question must name the sole order ID and Vendor retained from this Email.",
+    );
 }
 
 export async function resolveMail(
@@ -1631,6 +1723,7 @@ export async function resolveMail(
     if (disposition.kind === "unrelated") {
       const disposed = await disposedUnrelatedMail(tdb, input, actor);
       if (disposed) {
+        await assertNoMemberDistinctForUnrelated(tdb, disposed);
         // A model's disposed negative is not yet the member's reviewed decision.
         if (!actor.runId)
           await settleMail(
@@ -1652,17 +1745,29 @@ export async function resolveMail(
         };
       }
     }
-    const importRun = await mailImportRun(tdb, actor.runId);
-    if (importRun)
-      await applyMailSourceAdmissions(tdb, importRun, admissions, {
-        requireAttribution: false,
-      });
     const { mail, importRunId } = await ownedMail(tdb, input, actor, "update");
     if (mail.rawChecksum !== input.checksum)
       throw createAppError(
         "MAIL_EVIDENCE_STALE",
         "This Email changed since it was read; read it again before resolving.",
       );
+    if (disposition.kind === "unrelated")
+      await assertNoMemberDistinctForUnrelated(tdb, mail);
+    const importRun = await mailImportRun(tdb, actor.runId);
+    if (importRun)
+      await applyMailSourceAdmissions(tdb, importRun, admissions, {
+        requireAttribution: false,
+      });
+    await assertCurrentPurchaseLinkWait(tdb, mail, disposition);
+    const reopenedAgentLink =
+      !importRunId &&
+      disposition.kind === "unresolved" &&
+      (await reopenAmbiguousAgentLink(tdb, {
+        mail,
+        expected: input.expected,
+        disposition,
+        actor,
+      }));
     if (!importRunId)
       await assertStandaloneResolvable(tdb, {
         mail,
@@ -1670,6 +1775,7 @@ export async function resolveMail(
         expected: input.expected,
         receiptRunId: receipt?.id ?? null,
         sessionPayment,
+        reopenedAgentLink,
       });
     if (disposition.kind === "linked") {
       if (!attachmentDecisions)
@@ -1687,6 +1793,7 @@ export async function resolveMail(
           "MAIL_REQUEST_REFUSED",
           "Purchase links must resolve to distinct Purchases.",
         );
+      await assertNoMemberDistinctForTargets(tdb, mail, ids);
       const targets = await getDb(tdb)
         .select({
           id: purchase.id,
@@ -1710,6 +1817,11 @@ export async function resolveMail(
           "PURCHASE_NOT_FOUND",
           "A reviewed Purchase no longer exists.",
         );
+      await assertPurchaseLinkQuestion(tdb, {
+        mail,
+        purchaseIds: ids,
+        memberSessionReceipt: receiptMetadata.memberSessionReceipt,
+      });
       const controlled = actor.runId
         ? await controlledMailScopeForRun(tdb, actor.runId)
         : null;
@@ -1930,6 +2042,12 @@ export async function resolveMail(
       return { mail, purchaseIds: [], status: "completed" as const };
     }
     if (disposition.kind === "unresolved") {
+      if (disposition.question === "purchase_link")
+        await assertPurchaseLinkWait(tdb, {
+          emailId: mail.emailId,
+          checksum: input.checksum,
+          disposition,
+        });
       const { waitingOn, ...gap } = disposition;
       await settleMail(
         tdb,
@@ -2045,6 +2163,320 @@ export async function resolveMail(
 const LIVE_HOLDER_REFUSAL =
   "A live Mail import Run holds this Email; let it finish, or cancel it, before resolving the Email yourself.";
 
+/** Remove only an unsupported Agent link, keeping its receipt and prior wait. */
+async function reopenAmbiguousAgentLink(
+  db: Database,
+  input: {
+    mail: RetainedMail;
+    expected: MailResolveInput["expected"];
+    disposition: Extract<
+      MailResolveInput["disposition"],
+      { kind: "unresolved" }
+    >;
+    actor: ActorContext;
+  },
+) {
+  if (
+    input.disposition.question !== "purchase_link" ||
+    input.disposition.category !== "identity_ambiguity" ||
+    input.disposition.waitingOn?.kind !== "order" ||
+    !input.disposition.waitingOn.vendorId ||
+    !input.expected ||
+    input.expected.status !== "completed" ||
+    input.expected.outcome !== "linked"
+  )
+    return false;
+  if (!input.actor.oauthClientId)
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "Only an authenticated member session can correct an Agent-created Email link.",
+    );
+  const history = await mailOutcomeHistory(db, input.mail.emailId);
+  const latest = history[0];
+  const priorAmbiguity =
+    history[1]?.judgment.kind === "unresolved" &&
+    history[1].judgment.category === "identity_ambiguity"
+      ? history[1]
+      : history[1]?.judgment.kind === "unresolved" &&
+          history[1].judgment.question === "purchase_link" &&
+          history[2]?.judgment.kind === "unresolved" &&
+          history[2].judgment.category === "identity_ambiguity"
+        ? history[2]
+        : null;
+  if (
+    hasAmbiguousMailOutcomeOrder(history, input.mail.rawChecksum) ||
+    latest?.checksum !== input.mail.rawChecksum ||
+    latest.judgment.kind !== "linked" ||
+    !latest.producer ||
+    latest.producer.kind !== "agent" ||
+    latest.purpose !== "member_session" ||
+    priorAmbiguity?.checksum !== input.mail.rawChecksum ||
+    priorAmbiguity.judgment.kind !== "unresolved" ||
+    priorAmbiguity.judgment.category !== "identity_ambiguity" ||
+    priorAmbiguity.producer?.kind !== "agent"
+  ) {
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "Only a session-created Agent link over a retained same-checksum ambiguity can be reopened.",
+    );
+  }
+  if (
+    (await readEmailAcceptedSourceOrders(db, input.mail.emailId)).length ||
+    (await readEmailFinancialAssociations(db, input.mail.emailId)).length
+  )
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "An accepted import or financial association must be reviewed by its owning workflow.",
+    );
+  const { recordSubject } = await import("~/server/kernel/api");
+  const root = recordSubject("email", input.mail.emailId);
+  const [outcomeDecision] = await getDb(db)
+    .select({ actorKind: decision.actorKind })
+    .from(decision)
+    .where(
+      and(
+        eq(decision.subject, root),
+        eq(decision.channel, "assignment"),
+        eq(decision.slot, `outcome:${input.mail.rawChecksum}`),
+      ),
+    )
+    .orderBy(desc(decision.at), desc(decision.id))
+    .limit(1);
+  const [purchaserDecision] = await getDb(db)
+    .select({
+      actorKind: decision.actorKind,
+      kind: decision.kind,
+      value: decision.value,
+    })
+    .from(decision)
+    .where(
+      and(
+        eq(decision.subject, root),
+        eq(decision.channel, "assignment"),
+        eq(decision.slot, "purchaser"),
+      ),
+    )
+    .orderBy(desc(decision.at), desc(decision.id))
+    .limit(1);
+  const purchaserChecksum =
+    purchaserDecision?.value && typeof purchaserDecision.value === "object"
+      ? "checksum" in purchaserDecision.value
+        ? purchaserDecision.value.checksum
+        : null
+      : null;
+  if (
+    outcomeDecision?.actorKind === "member" ||
+    (purchaserDecision?.actorKind === "member" &&
+      purchaserDecision.kind === "set" &&
+      purchaserChecksum === input.mail.rawChecksum)
+  )
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "A member outcome or purchaser decision protects this Email; review it in the Email grid.",
+    );
+  const links = emailLinkDecisionsReadForEmail(
+    sql`${input.mail.emailId}::uuid`,
+  );
+  const active = await getDb(db)
+    .select()
+    .from(links)
+    .where(eq(links.active, true));
+  if (
+    !active.length ||
+    active.some(
+      (link) =>
+        link.decision !== "linked" ||
+        link.evidenceChecksum !== input.mail.rawChecksum ||
+        link.authority !== "automatic" ||
+        link.proposedBy !== "agent",
+    )
+  )
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "A member decision or non-Agent link protects this Email.",
+    );
+  await retractAutomaticEmailLinks(db, {
+    emailId: parseEntityId("email", input.mail.emailId),
+    evidenceChecksum: input.mail.rawChecksum,
+    decidedByUserId: input.actor.userId,
+  });
+  return true;
+}
+
+async function assertPurchaseLinkQuestion(
+  db: Database,
+  input: {
+    mail: RetainedMail;
+    purchaseIds: readonly string[];
+    memberSessionReceipt: boolean;
+  },
+) {
+  const wait = await currentPurchaseLinkWait(
+    db,
+    input.mail.emailId,
+    input.mail.rawChecksum,
+  );
+  if (!wait) return;
+  if (!wait.validPrevious)
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "The current Purchase-link wait has no same-original identity research and Agent link receipt; a Member must review it.",
+    );
+  const waitingOn =
+    wait.latest.judgment.kind === "unresolved"
+      ? wait.latest.judgment.waitingOn
+      : null;
+  if (waitingOn?.kind === "order" && waitingOn.vendorId) {
+    const exact = await exactAcceptedOrderPurchase(db, {
+      mail: input.mail,
+      orderId: waitingOn.orderId,
+      vendorId: waitingOn.vendorId,
+    });
+    if (
+      exact &&
+      input.purchaseIds.length === 1 &&
+      input.purchaseIds[0] === exact
+    )
+      return;
+  }
+  const links = emailLinkDecisionsReadForEmail(
+    sql`${input.mail.emailId}::uuid`,
+  );
+  const currentLinks = await getDb(db)
+    .select()
+    .from(links)
+    .where(eq(links.active, true));
+  const memberChoices = currentLinks.filter(
+    (link) =>
+      link.authority === "member" &&
+      ["linked", "dismissed", "distinct"].includes(link.decision),
+  );
+  if (
+    memberChoices.length &&
+    !memberChoices.some(
+      (link) =>
+        link.decision === "linked" &&
+        input.purchaseIds.includes(link.purchaseId),
+    )
+  )
+    throw createAppError(
+      "MAIL_MEMBER_DECISION_REQUIRED",
+      "A member's Purchase-link decision takes precedence over Agent research.",
+    );
+  if (input.memberSessionReceipt || memberChoices.length) return;
+  throw createAppError(
+    "MAIL_MEMBER_DECISION_REQUIRED",
+    "This Email is held on an unresolved Purchase-link choice. A Member must choose the existing or distinct Purchase until exact order evidence settles the question.",
+  );
+}
+
+async function assertCurrentPurchaseLinkWait(
+  db: Database,
+  mail: Pick<RetainedMail, "emailId" | "rawChecksum">,
+  disposition: MailResolveInput["disposition"],
+) {
+  const current = (await mailOutcomeHistory(db, mail.emailId))[0];
+  const mayContinue =
+    current?.checksum !== mail.rawChecksum ||
+    current.judgment.kind !== "unresolved" ||
+    current.judgment.question !== "purchase_link" ||
+    disposition.kind === "linked" ||
+    (disposition.kind === "unresolved" &&
+      disposition.question === "purchase_link");
+  if (!mayContinue)
+    throw createAppError(
+      "MAIL_MEMBER_DECISION_REQUIRED",
+      "This Email is waiting for a member's Purchase-link decision; unrelated and other agent outcomes cannot close it.",
+    );
+}
+
+async function memberDistinctTargets(
+  db: Database | DrizzleTransaction,
+  mail: Pick<RetainedMail, "emailId" | "rawChecksum">,
+) {
+  if (!mail.emailId || !mail.rawChecksum) return [];
+  const links = emailLinkDecisionsReadForEmail(sql`${mail.emailId}::uuid`);
+  const rows = await unwrapDb(db)
+    .select({ purchaseId: links.purchaseId })
+    .from(links)
+    .where(
+      and(
+        eq(links.active, true),
+        eq(links.authority, "member"),
+        eq(links.decision, "distinct"),
+        eq(links.evidenceChecksum, mail.rawChecksum),
+      ),
+    );
+  return [...new Set(rows.map((row) => row.purchaseId))];
+}
+
+async function assertNoMemberDistinctForUnrelated(
+  db: Database | DrizzleTransaction,
+  mail: Pick<RetainedMail, "emailId" | "rawChecksum">,
+) {
+  if ((await memberDistinctTargets(db, mail)).length)
+    throw createAppError(
+      "MAIL_MEMBER_DECISION_REQUIRED",
+      "A member marked this Email distinct from a Purchase; keep it in Agent research until the member changes that link decision.",
+    );
+}
+
+async function assertNoMemberDistinctForTargets(
+  db: Database | DrizzleTransaction,
+  mail: Pick<RetainedMail, "emailId" | "rawChecksum">,
+  purchaseIds: readonly string[],
+) {
+  const distinct = new Set<string>(await memberDistinctTargets(db, mail));
+  if (purchaseIds.some((purchaseId) => distinct.has(purchaseId)))
+    throw createAppError(
+      "MAIL_MEMBER_DECISION_REQUIRED",
+      "A member marked this Email distinct from the selected Purchase; research it as a separate order or ask the member to change the choice.",
+    );
+}
+
+/** An editable Purchase.orderId is only an index; accepted source evidence proves identity. */
+async function exactAcceptedOrderPurchase(
+  db: Database,
+  input: { mail: RetainedMail; orderId: string; vendorId: VendorId },
+) {
+  const rows = await getDb(db)
+    .select({
+      purchaseId: acceptedOrders.purchaseId,
+      purchaserId: sql<LedgerPartyId | null>`coalesce(${purchase.purchaserOverrideId}, ${vendorAccount.ledgerPartyId})`,
+      extraction: acceptedOrders.extraction,
+    })
+    .from(acceptedOrders)
+    .innerJoin(purchase, eq(purchase.id, acceptedOrders.purchaseId))
+    .leftJoin(
+      vendorAccount,
+      and(
+        eq(vendorAccount.id, purchase.vendorAccountId),
+        notDeleted(vendorAccount),
+      ),
+    )
+    .where(
+      and(
+        eq(purchase.vendorId, input.vendorId),
+        eq(acceptedOrders.ledgerPartyId, input.mail.ledgerPartyId),
+        notDeleted(purchase),
+      ),
+    );
+  const matches = new Set(
+    rows.flatMap((row) => {
+      const candidate = importExtractionOutcome.safeParse(row.extraction);
+      const orderId = candidate.success
+        ? candidate.data.candidate?.orderId
+        : null;
+      return orderId &&
+        row.purchaserId === input.mail.ledgerPartyId &&
+        normalizeOrderKey(orderId) === normalizeOrderKey(input.orderId)
+        ? [row.purchaseId]
+        : [];
+    }),
+  );
+  return matches.size === 1 ? [...matches][0]! : null;
+}
+
 /**
  * A resolve off a Mail import Run, under the Email's row lock: the Email
  * still reads as `expected` said, no live Run other than the caller's
@@ -2059,6 +2491,7 @@ async function assertStandaloneResolvable(
     expected: MailResolveInput["expected"];
     receiptRunId: RunId | null;
     sessionPayment: boolean;
+    reopenedAgentLink?: boolean;
   },
 ) {
   const message = await mailboxRow(db, input.mail);
@@ -2123,7 +2556,8 @@ async function assertStandaloneResolvable(
     (input.disposition.kind === "unresolved" ||
       input.disposition.kind === "unrelated") &&
     message.status === "completed" &&
-    (current.outcome === "imported" || current.outcome === "linked")
+    (current.outcome === "imported" ||
+      (current.outcome === "linked" && !input.reopenedAgentLink))
   )
     throw createAppError(
       "MAIL_EVIDENCE_STALE",

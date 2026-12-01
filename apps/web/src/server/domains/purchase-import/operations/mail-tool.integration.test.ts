@@ -1,3 +1,4 @@
+import { emailPurchaseDecisionInput } from "@cubby/schemas/email-actions";
 /**
  * Failures: search reaches a mailbox the member never connected, follows a
  * page into another mailbox, pages without Spam/Trash exclusion, or advances
@@ -12,7 +13,12 @@
  * Run still reads, resolves, or spends on search; linking a shipping-label Email
  * promotes printable labels to Purchase documents or discards its cost evidence.
  */
-import type { PurchaseId, VendorId, RunId } from "@cubby/schemas/identifiers";
+import {
+  parseShortcodeFor,
+  type PurchaseId,
+  type VendorId,
+  type RunId,
+} from "@cubby/schemas/identifiers";
 import {
   MAIL_ATTACHMENT_MAX_BYTES,
   MAIL_READ_RESPONSE_MAX_BYTES,
@@ -58,10 +64,15 @@ import {
   runOperation,
 } from "~/server/db/schema";
 import { emailReviewsRead as emailReview } from "~/server/domains/email/repo/email-decision-sql";
+import { publishEmailLinkDecision } from "~/server/domains/email/repo/email-link-write";
 import { updateEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
+import { emailWorkSources } from "~/server/domains/email/repo/work-sources";
 import { seedBankTransaction } from "~/server/domains/financial-transaction/repo/bank.fixtures";
-import { insertPurchaseEventRows } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
-import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
+import {
+  createPurchaseEventRecord,
+  insertPurchaseEventRows,
+  updatePurchaseEventWhere,
+} from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import {
   readRetainedMail,
   type RetainedMail,
@@ -69,9 +80,17 @@ import {
 } from "~/server/domains/mail/repo/retained-mail";
 import { acceptedOrders } from "~/server/domains/purchase-import/repo/accepted-order-read";
 import {
+  decideEmailPurchase,
+  purchaseLinkQuestionActions,
+} from "~/server/domains/purchase-import/repo/email-purchase-decision";
+import {
   appendOrderEvidence,
   orderEventKey,
 } from "~/server/domains/purchase-import/repo/order-evidence";
+import {
+  assertMemberDistinctForImport,
+  mailOutcomeHistory,
+} from "~/server/domains/purchase-import/repo/purchase-link-choice";
 import { settleOrderEvidence } from "~/server/domains/purchase-import/repo/settle-order-evidence";
 import { deletePurchases } from "~/server/domains/purchase/repo/purchase";
 import {
@@ -79,6 +98,10 @@ import {
   readMemberSession,
   startMemberSession,
 } from "~/server/domains/run/repo/member-session";
+import {
+  readMemberAgentEmailRecordsWith,
+  readMemberWorkRecordsWith,
+} from "~/server/generic/work-queue/repo/work-queue";
 import { decide } from "~/server/kernel/api";
 import { HouseholdWriteBusyError } from "~/server/kernel/gate";
 import { activeEmailPurchaseDecision as orderMailCandidateDecision } from "~/server/testing/email-link.fixtures";
@@ -1597,6 +1620,533 @@ describe("public mail tool", () => {
         disposition: "unrelated",
         runId: session.run,
       });
+    });
+
+    it("requires a member's link or distinct choice until independent order evidence exists", async () => {
+      const party = await member();
+      const vendor = await insertWithShortcode(ctx.db, "vendor", {
+        name: "Synthetic subscription seller",
+        website: "https://shop.example",
+      });
+      const source = await retainedMailFixture(ctx.db, {
+        ledgerPartyId: party.id,
+        mailboxId,
+        messageId: "ambiguous-order-link",
+        checksum: "a".repeat(64),
+        vendorId: vendor.id,
+        bodyText: "Order SYN-LINK-41 confirmation.",
+      });
+      await getDb(ctx.db)
+        .update(emailTable)
+        .set({
+          orderKeys: ["SYN-LINK-41"],
+          mailKeysChecksum: source.rawChecksum,
+        })
+        .where(eq(emailTable.id, source.emailId));
+      const target = await createPurchaseEventRecord(ctx.db, "purchase", {
+        vendorId: vendor.id,
+      });
+      const ref = { mailboxId, messageId: source.messageId };
+      const agentActor = { ...ctx.actor, oauthClientId: "synthetic-agent" };
+      const initial = await readMail(ctx.db, ref, ctx.actor);
+      if (!initial.state) throw new Error("Synthetic Email state missing");
+      await resolveMail(
+        ctx.db,
+        {
+          ...ref,
+          checksum: source.rawChecksum,
+          expected: initial.state,
+          disposition: {
+            kind: "unresolved",
+            category: "identity_ambiguity",
+            reason:
+              "A same-total statement Purchase may be this order or another subscription.",
+          },
+          _runExecution: { operationId: "ambiguous-link:initial-wait" },
+        },
+        agentActor,
+      );
+      const [identity] = await getDb(ctx.db)
+        .select({ shortcode: entityIdentity.shortcode })
+        .from(entityIdentity)
+        .where(eq(entityIdentity.id, source.emailId))
+        .limit(1);
+      if (!identity?.shortcode) throw new Error("Synthetic Email code missing");
+      const [event] = await getDb(ctx.db)
+        .insert(orderMailEvent)
+        .values({
+          orderMailId: source.id,
+          event: "confirmation",
+          orderId: "SYN-LINK-41",
+          sourceKey: "synthetic-member-link-choice",
+        })
+        .returning();
+      if (!event) throw new Error("Synthetic order event missing");
+      const beforeQuestion = await readMail(ctx.db, ref, ctx.actor);
+      if (!beforeQuestion.state)
+        throw new Error("Synthetic Email state missing before question");
+      await resolveMail(
+        ctx.db,
+        {
+          ...ref,
+          checksum: source.rawChecksum,
+          expected: beforeQuestion.state,
+          disposition: {
+            kind: "unresolved",
+            category: "identity_ambiguity",
+            question: "purchase_link",
+            waitingOn: {
+              kind: "order",
+              orderId: "SYN-LINK-41",
+              vendorId: vendor.shortcode,
+            },
+            reason:
+              "The existing Purchase has no matching order ID; the member must choose link or distinct.",
+          },
+          _runExecution: { operationId: "ambiguous-link:member-question" },
+        },
+        ctx.actor,
+      );
+      const question = await readMail(ctx.db, ref, ctx.actor);
+      if (!question.state) throw new Error("Synthetic Email question missing");
+      const memberSession = await startMemberSession(
+        ctx.db,
+        ctx.actor,
+        [identity.shortcode],
+        async () => true,
+      );
+      const sessionRead = await readMail(ctx.db, ref, ctx.actor);
+      if (!sessionRead.state)
+        throw new Error("Member session Email state missing");
+      await resolveMail(
+        ctx.db,
+        {
+          ...ref,
+          checksum: source.rawChecksum,
+          expected: sessionRead.state,
+          disposition: {
+            kind: "linked",
+            purchaseIds: [target.shortcode],
+            event: "confirmation",
+          },
+          _runExecution: {
+            operationId: "ambiguous-link:member-session-link",
+            run: memberSession.run,
+          },
+        },
+        { ...ctx.actor, oauthClientId: "synthetic-agent" },
+      );
+      expect(
+        await completeMemberSessionAssignment(
+          ctx.db,
+          ctx.actor,
+          memberSession.run,
+          identity.shortcode,
+          async () => false,
+        ),
+      ).toMatchObject({ completed: true });
+      const linked = await readMail(ctx.db, ref, ctx.actor);
+      if (!linked.state) throw new Error("Member-session link state missing");
+      const historyBeforeReopen = await mailOutcomeHistory(
+        ctx.db,
+        source.emailId,
+      );
+      expect(historyBeforeReopen).toHaveLength(3);
+      expect(historyBeforeReopen[0]).toMatchObject({
+        judgment: { kind: "linked" },
+        purpose: "member_session",
+      });
+      expect(historyBeforeReopen[1]?.judgment).toMatchObject({
+        kind: "unresolved",
+        question: "purchase_link",
+      });
+      expect(historyBeforeReopen[2]?.judgment).toMatchObject({
+        category: "identity_ambiguity",
+      });
+      await resolveMail(
+        ctx.db,
+        {
+          ...ref,
+          checksum: source.rawChecksum,
+          expected: linked.state,
+          disposition: {
+            kind: "unresolved",
+            category: "identity_ambiguity",
+            question: "purchase_link",
+            waitingOn: {
+              kind: "order",
+              orderId: "SYN-LINK-41",
+              vendorId: vendor.shortcode,
+            },
+            reason:
+              "The member-session link did not establish which order this Email belongs to.",
+          },
+          _runExecution: { operationId: "ambiguous-link:reopen-after-link" },
+        },
+        agentActor,
+      );
+      const reopened = await readMail(ctx.db, ref, ctx.actor);
+      const history = (await mailOutcomeHistory(ctx.db, source.emailId)).map(
+        (entry) => ({
+          judgment: entry.judgment,
+          producer: entry.producer?.kind,
+          purpose: entry.purpose,
+        }),
+      );
+      expect(history).toHaveLength(4);
+      expect(
+        history.map((entry) => [
+          entry.judgment.kind,
+          entry.judgment.kind === "unresolved"
+            ? [entry.judgment.category, entry.judgment.question]
+            : null,
+          entry.judgment.kind === "linked" ? entry.purpose : null,
+        ]),
+      ).toEqual([
+        ["unresolved", ["identity_ambiguity", "purchase_link"], null],
+        ["linked", null, "member_session"],
+        ["unresolved", ["identity_ambiguity", "purchase_link"], null],
+        ["unresolved", ["identity_ambiguity", undefined], null],
+      ]);
+      expect(history).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            judgment: expect.objectContaining({ question: "purchase_link" }),
+          }),
+          expect.objectContaining({
+            judgment: expect.objectContaining({ kind: "linked" }),
+            producer: "agent",
+            purpose: "member_session",
+          }),
+        ]),
+      );
+      expect(reopened).toMatchObject({
+        purchaseIds: [],
+        state: { status: "unsettled", outcome: "needs_member" },
+      });
+      const actions = await purchaseLinkQuestionActions(ctx.db, [
+        identity.shortcode,
+      ]);
+      expect(actions.get(identity.shortcode)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            field: "emailPurchaseLink",
+            value: expect.objectContaining({ decision: "distinct" }),
+          }),
+        ]),
+      );
+      const composition = { sources: emailWorkSources, deferrals: [] };
+      expect(
+        await readMemberAgentEmailRecordsWith(ctx.db, composition, party.id),
+      ).not.toContainEqual(expect.objectContaining({ id: identity.shortcode }));
+      expect(
+        await readMemberWorkRecordsWith(ctx.db, composition, party.id),
+      ).toContainEqual(
+        expect.objectContaining({
+          id: parseShortcodeFor("email", identity.shortcode),
+          reason: "Which Purchase did this order confirm, or is it distinct?",
+        }),
+      );
+      await expect(
+        assertMemberDistinctForImport(ctx.db, {
+          emailId: source.emailId,
+          checksum: source.rawChecksum,
+          targetPurchaseId: target.id,
+        }),
+      ).rejects.toMatchObject({ reason: "MAIL_MEMBER_DECISION_REQUIRED" });
+      await expect(
+        resolveMail(
+          ctx.db,
+          {
+            ...ref,
+            checksum: source.rawChecksum,
+            expected: reopened.state!,
+            disposition: {
+              kind: "linked",
+              purchaseIds: [target.shortcode],
+              event: "confirmation",
+            },
+            _runExecution: { operationId: "ambiguous-link:repeat-assertion" },
+          },
+          ctx.actor,
+        ),
+      ).rejects.toMatchObject({ reason: "MAIL_MEMBER_DECISION_REQUIRED" });
+      // An editable Purchase field is not independent order evidence.
+      await updatePurchaseEventWhere(
+        ctx.db,
+        "purchase",
+        { orderId: "SYN-LINK-41" },
+        eq(purchase.id, target.id),
+      );
+      const withEditedOrderId = await readMail(ctx.db, ref, ctx.actor);
+      await expect(
+        resolveMail(
+          ctx.db,
+          {
+            ...ref,
+            checksum: source.rawChecksum,
+            expected: withEditedOrderId.state!,
+            disposition: {
+              kind: "linked",
+              purchaseIds: [target.shortcode],
+              event: "confirmation",
+            },
+            _runExecution: { operationId: "ambiguous-link:edited-id-only" },
+          },
+          ctx.actor,
+        ),
+      ).rejects.toMatchObject({ reason: "MAIL_MEMBER_DECISION_REQUIRED" });
+
+      const distinctAction = actions.get(identity.shortcode)?.find((action) => {
+        const parsed = action.value;
+        return (
+          typeof parsed === "object" &&
+          parsed !== null &&
+          "decision" in parsed &&
+          parsed.decision === "distinct"
+        );
+      });
+      if (
+        !distinctAction ||
+        typeof distinctAction.value !== "object" ||
+        distinctAction.value === null
+      )
+        throw new Error("Synthetic distinct action missing");
+      await decideEmailPurchase(
+        ctx.db,
+        emailPurchaseDecisionInput.parse({
+          id: parseShortcodeFor("email", identity.shortcode),
+          ...distinctAction.value,
+        }),
+        ctx.actor,
+      );
+      const distinct = await readMail(ctx.db, ref, ctx.actor);
+      expect(distinct.purchaseIds).toEqual([]);
+      const [shipped] = await getDb(ctx.db)
+        .insert(orderMailEvent)
+        .values({
+          orderMailId: source.id,
+          event: "shipped",
+          orderId: "SYN-LINK-41",
+          sourceKey: "synthetic-distinct-sibling",
+        })
+        .returning();
+      if (!shipped) throw new Error("Synthetic sibling event missing");
+      await publishEmailLinkDecision(
+        ctx.db,
+        {
+          eventId: shipped.id,
+          purchaseId: target.id,
+          decision: "linked",
+          evidenceChecksum: source.rawChecksum,
+          decidedByUserId: ctx.actor.userId,
+          proposedBy: "agent",
+          emailId: source.emailId,
+        },
+        "automatic",
+      );
+      expect((await readMail(ctx.db, ref, ctx.actor)).purchaseIds).toEqual([]);
+      await expect(
+        resolveMail(
+          ctx.db,
+          {
+            ...ref,
+            checksum: source.rawChecksum,
+            expected: distinct.state!,
+            disposition: {
+              kind: "linked",
+              purchaseIds: [target.shortcode],
+              event: "shipped",
+            },
+            _runExecution: {
+              operationId: "ambiguous-link:agent-relink-distinct",
+            },
+          },
+          { ...ctx.actor, oauthClientId: "synthetic-agent" },
+        ),
+      ).rejects.toMatchObject({ reason: "MAIL_MEMBER_DECISION_REQUIRED" });
+      await expect(
+        resolveMail(
+          ctx.db,
+          {
+            ...ref,
+            checksum: source.rawChecksum,
+            expected: distinct.state!,
+            disposition: {
+              kind: "unrelated",
+              reason: "Synthetic unrelated assertion after member distinct.",
+            },
+            _runExecution: {
+              operationId: "ambiguous-link:agent-unrelated-distinct",
+            },
+          },
+          { ...ctx.actor, oauthClientId: "synthetic-agent" },
+        ),
+      ).rejects.toMatchObject({ reason: "MAIL_MEMBER_DECISION_REQUIRED" });
+      await expect(
+        assertMemberDistinctForImport(ctx.db, {
+          emailId: source.emailId,
+          checksum: source.rawChecksum,
+          targetPurchaseId: target.id,
+        }),
+      ).rejects.toMatchObject({ reason: "MAIL_MEMBER_DECISION_REQUIRED" });
+      await expect(
+        assertMemberDistinctForImport(ctx.db, {
+          emailId: source.emailId,
+          checksum: source.rawChecksum,
+        }),
+      ).resolves.toBeUndefined();
+      expect(
+        await readMemberWorkRecordsWith(ctx.db, composition, party.id),
+      ).not.toContainEqual(expect.objectContaining({ id: identity.shortcode }));
+      expect(
+        await readMemberAgentEmailRecordsWith(ctx.db, composition, party.id),
+      ).toContainEqual(expect.objectContaining({ id: identity.shortcode }));
+      const changeActions = await purchaseLinkQuestionActions(ctx.db, [
+        identity.shortcode,
+      ]);
+      const relink = changeActions
+        .get(identity.shortcode)
+        ?.find(
+          (action) =>
+            typeof action.value === "object" &&
+            action.value !== null &&
+            "decision" in action.value &&
+            action.value.decision === "linked",
+        );
+      expect(relink).toBeDefined();
+      if (!relink || typeof relink.value !== "object" || relink.value === null)
+        throw new Error("Synthetic member relink action missing");
+      await decideEmailPurchase(
+        ctx.db,
+        emailPurchaseDecisionInput.parse({
+          id: parseShortcodeFor("email", identity.shortcode),
+          ...relink!.value,
+        }),
+        ctx.actor,
+      );
+      expect((await readMail(ctx.db, ref, ctx.actor)).purchaseIds).toEqual([
+        target.shortcode,
+      ]);
+      await expect(
+        decideEmailPurchase(
+          ctx.db,
+          emailPurchaseDecisionInput.parse({
+            id: parseShortcodeFor("email", identity.shortcode),
+            ...relink.value,
+            decision: "distinct",
+          }),
+          ctx.actor,
+        ),
+      ).rejects.toMatchObject({ reason: "MAIL_EVIDENCE_STALE" });
+    });
+
+    it("does not reopen an Agent link after a member has explicitly reviewed it", async () => {
+      const party = await member();
+      const vendor = await insertWithShortcode(ctx.db, "vendor", {
+        name: "Synthetic reviewed seller",
+        website: "https://shop.example",
+      });
+      const source = await retainedMailFixture(ctx.db, {
+        ledgerPartyId: party.id,
+        mailboxId,
+        messageId: "reviewed-agent-link",
+        checksum: "b".repeat(64),
+        vendorId: vendor.id,
+        bodyText: "Order SYN-LINK-42 confirmation.",
+      });
+      const target = await createPurchaseEventRecord(ctx.db, "purchase", {
+        vendorId: vendor.id,
+      });
+      const ref = { mailboxId, messageId: source.messageId };
+      const initial = await readMail(ctx.db, ref, ctx.actor);
+      await resolveMail(
+        ctx.db,
+        {
+          ...ref,
+          checksum: source.rawChecksum,
+          expected: initial.state!,
+          disposition: {
+            kind: "unresolved",
+            category: "identity_ambiguity",
+            reason: "Synthetic unresolved identity.",
+          },
+          _runExecution: { operationId: "reviewed-link:initial-wait" },
+        },
+        ctx.actor,
+      );
+      const [identity] = await getDb(ctx.db)
+        .select({ shortcode: entityIdentity.shortcode })
+        .from(entityIdentity)
+        .where(eq(entityIdentity.id, source.emailId))
+        .limit(1);
+      if (!identity?.shortcode) throw new Error("Synthetic Email code missing");
+      const session = await startMemberSession(
+        ctx.db,
+        ctx.actor,
+        [identity.shortcode],
+        async () => true,
+      );
+      const waiting = await readMail(ctx.db, ref, ctx.actor);
+      await resolveMail(
+        ctx.db,
+        {
+          ...ref,
+          checksum: source.rawChecksum,
+          expected: waiting.state!,
+          disposition: {
+            kind: "linked",
+            purchaseIds: [target.shortcode],
+            event: "confirmation",
+          },
+          _runExecution: {
+            operationId: "reviewed-link:agent-assertion",
+            run: session.run,
+          },
+        },
+        ctx.actor,
+      );
+      const [event] = await getDb(ctx.db)
+        .select({ id: orderMailEvent.id })
+        .from(orderMailEvent)
+        .where(eq(orderMailEvent.orderMailId, source.id))
+        .limit(1);
+      if (!event) throw new Error("Synthetic Email event missing");
+      await seedEmailLinkDecision(ctx.db, {
+        eventId: event.id,
+        purchaseId: target.id,
+        decision: "linked",
+        evidenceChecksum: source.rawChecksum,
+        decidedByUserId: ctx.actor.userId,
+        proposedBy: "member",
+      });
+      const linked = await readMail(ctx.db, ref, ctx.actor);
+      await expect(
+        resolveMail(
+          ctx.db,
+          {
+            ...ref,
+            checksum: source.rawChecksum,
+            expected: linked.state!,
+            disposition: {
+              kind: "unresolved",
+              category: "identity_ambiguity",
+              question: "purchase_link",
+              waitingOn: {
+                kind: "order",
+                orderId: "SYN-LINK-42",
+                vendorId: vendor.shortcode,
+              },
+              reason: "This member-reviewed link remains authoritative.",
+            },
+            _runExecution: { operationId: "reviewed-link:correction-refused" },
+          },
+          { ...ctx.actor, oauthClientId: "synthetic-member" },
+        ),
+      ).rejects.toMatchObject({ reason: "MAIL_REQUEST_REFUSED" });
+      expect((await readMail(ctx.db, ref, ctx.actor)).purchaseIds).toEqual([
+        target.shortcode,
+      ]);
     });
 
     it("refuses a mailbox not connected to this member, also with a borrowed page token, before fetching", async () => {

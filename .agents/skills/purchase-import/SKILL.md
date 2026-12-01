@@ -28,9 +28,11 @@ entity's `research-queue` saved view. Settle what the evidence allows; when you
 cannot decide, call `activity.resolve_run_finding` with `action: "ask_member"`
 and one specific `question`. Route an Email with researchable identity ambiguity
 to the Agent queue. Use `member_decision` for a remaining private choice
-and the purchaser question for an ambiguous purchaser. Source ownership still governs
-private originals and accounts; a gap grants no paid-execution or source-access
-authority.
+and the purchaser question for an ambiguous purchaser. For `purchase_link`, a
+member chooses Link or Mark distinct in the Email grid. Distinct is durable and
+returns the source to Agent research; the agent may import it only as a new
+Purchase. Source ownership still governs private originals and accounts; a gap
+grants no paid-execution or source-access authority.
 Route paperwork and itemization research by source ownership. Paying for an
 order does not establish access to its originals; settlement reconciliation
 also requires the relevant financial-account authority.
@@ -409,8 +411,10 @@ including its outcome `revision`. A changed state, even a wait that now names
 other evidence, refuses `MAIL_EVIDENCE_STALE`. The member's import and
 `mail_resolve` refuse `MAIL_SOURCE_HELD_BY_RUN` for the live holder reported by
 the Email reads. [Mail admission](references/mail-import.md) also covers
-automatic retries and supporting-source assignments. An imported or linked
-Email stays settled. A retry with the same id and request
+automatic retries and supporting-source assignments. An imported Email stays
+settled. A linked Email stays settled unless its only active link was made by
+an Agent session over a retained ambiguity and the guarded correction in
+`mail-import.md` reopens it. A retry with the same id and request
 replays; after a timeout read the receipt back with
 `purchase_import_read.operation_status` and that operation id.
 
@@ -465,6 +469,13 @@ supported matches stay unresolved. A cancellation or refund can attach evidence 
 A cancellation that prints the order's total and every line retracts an
 unsettled order's generated booking; partial, total-only, charged or settled
 cancellations, and refund Expenses, require review.
+For Email Purchase-link choices, pass the opaque `choiceBasis` returned with the
+current Email/Purchase pair and the current evidence checksum; do not send event
+or decision UUIDs. A member's `distinct` choice keeps that Purchase out of
+automatic link proposals across the Email's sibling events. On
+`MAIL_MEMBER_DECISION_REQUIRED`, retain the member's choice and research the
+Email as a separate order; the member can change the choice from the current
+Email grid action.
 Imported Products with identity, image or category gaps appear in the Research
 queue (the `research-queue` saved views); nothing starts research automatically.
 Preserve order-line URLs and original evidence. Product research starts from

@@ -826,6 +826,7 @@ const LINK_STATE = {
   linked: "done",
   suggested: "warning",
   dismissed: "skipped",
+  distinct: "skipped",
 } as const satisfies Record<string, ReportRowState>;
 
 /** Link and Dismiss for one pair, offered only to the Email's owner. */
@@ -834,11 +835,13 @@ function linkCommands(
   shortcode: EmailShortcode,
   link: EmailPurchaseLink,
 ): ReportCommand[] {
-  const request = (decision: "linked" | "dismissed") =>
+  if (!link.choiceBasis) return [];
+  const request = (decision: "linked" | "dismissed" | "distinct") =>
     operationCommandRequest(purchaseImportContract, "emailPurchaseDecide", {
       id: shortcode,
       expectedChecksum: email.checksum,
       purchaseId: link.purchaseId,
+      choiceBasis: link.choiceBasis,
       decision,
     });
   const replaces = link.replacesPurchaseIds.join(", ");
@@ -859,10 +862,18 @@ function linkCommands(
     confirm: null,
     request: request("dismissed"),
   };
-  if (link.state === "suggested") return [link_, dismiss];
+  const distinct: ReportCommand = {
+    id: `distinct:${shortcode}:${link.purchaseId}`,
+    label: "Mark distinct",
+    prominent: false,
+    confirm: `Mark this Email as a separate order from ${link.purchaseId} and return it to Agent research?`,
+    request: request("distinct"),
+  };
+  if (link.state === "suggested") return [link_, dismiss, distinct];
+  if (link.state === "distinct") return [link_];
   if (link.state === "dismissed") return [link_];
   // An import-accepted source is corrected through reconciliation instead.
-  return link.accepted ? [] : [dismiss];
+  return link.accepted ? [] : [dismiss, distinct];
 }
 
 /**

@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import {
   emailLinkEvidenceKind,
   emailLinkProposer,
@@ -40,6 +42,7 @@ import {
   emailLinkDecisionsForOrderMailSql,
 } from "~/server/domains/email/repo/email-decision-sql";
 import { emailAcceptedEvidenceSql } from "~/server/domains/email/repo/email-sql";
+import { acceptedOrders } from "~/server/domains/purchase-import/repo/accepted-order-read";
 import { matchingOrderIdSql } from "~/server/domains/purchase-import/repo/order-identity-sql";
 import type { PageStoredMeta } from "~/server/generic/derived/repo/read-context";
 
@@ -70,7 +73,7 @@ const SUGGESTION_WINDOW_DAYS = 45;
  * order matching: suggestions and automatic exact links both read it.
  */
 const exactOrderPurchasesSql = (purchaseIds?: SQL): SQL => sql`
-    SELECT p."id", p."vendorAccountId", p."deletedAt" FROM "Purchase" p
+    SELECT p."id", p."vendorAccountId", p."deletedAt", p."purchaserOverrideId" FROM "Purchase" p
     WHERE p."orderId" = event."orderId"
       AND ${matchingOrderIdSql(sql`p."orderId"`, sql`event."orderId"`)}
       ${purchaseIds ? sql`AND p."id" IN (${purchaseIds})` : sql``}
@@ -98,11 +101,11 @@ export const emailPurchaseEvidenceSql = (
   purchaseIds?: SQL,
   linkDecisions = correlatedEmailLinkDecisionsSql,
 ): SQL => sql`
-  SELECT accepted."purchaseId", NULL::uuid AS "eventId", ${KIND.accepted}::text AS "kind",
+  SELECT accepted."purchaseId", NULL::uuid AS "eventId", NULL::uuid AS "decisionId", ${KIND.accepted}::text AS "kind",
     accepted."changed", ${PROPOSER.import}::text AS "proposedBy"
   FROM (${emailAcceptedEvidenceSql(false, accountOwnerScope, purchaseIds)}) accepted
   UNION ALL
-  SELECT decision."purchaseId", event."id", decision."decision",
+  SELECT decision."purchaseId", event."id", decision.id, decision."decision",
     decision."evidenceChecksum" <> original."rawChecksum", decision."proposedBy"
   FROM "OrderMailEvent" event
   INNER JOIN "OrderMail" original ON original."id" = event."orderMailId"
@@ -124,14 +127,14 @@ export const emailSuggestedEvidenceSql = (
   purchaseIds?: SQL,
   linkDecisions = correlatedEmailLinkDecisionsSql,
 ): SQL => sql`
-  SELECT p."id" AS "purchaseId", event."id" AS "eventId", ${KIND.suggested}::text AS "kind", false AS "changed", ${PROPOSER.heuristic}::text AS "proposedBy"
+  SELECT p."id" AS "purchaseId", event."id" AS "eventId", NULL::uuid AS "decisionId", ${KIND.suggested}::text AS "kind", false AS "changed", ${PROPOSER.heuristic}::text AS "proposedBy"
   FROM "OrderMailEvent" event
   INNER JOIN "OrderMail" original ON original."id" = event."orderMailId"
   -- Exact-order and amount/date candidates are disjoint; each gets its own lookup.
   INNER JOIN LATERAL (
     ${exactOrderPurchasesSql(purchaseIds)}
     UNION ALL
-    SELECT p."id", p."vendorAccountId", p."deletedAt" FROM "Purchase" p
+    SELECT p."id", p."vendorAccountId", p."deletedAt", p."purchaserOverrideId" FROM "Purchase" p
     WHERE p."vendorId" = original."vendorId"
         ${purchaseIds ? sql`AND p."id" IN (${purchaseIds})` : sql``}
         AND (event."orderId" IS NULL OR p."orderId" IS NULL)
@@ -150,6 +153,13 @@ export const emailSuggestedEvidenceSql = (
     AND NOT EXISTS (
       SELECT 1 FROM ${linkDecisions} decided
       WHERE decided."eventId" = event."id" AND decided."purchaseId" = p."id" AND decided.active
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM ${linkDecisions} member_choice
+      WHERE member_choice."emailId" = "Email"."id"
+        AND member_choice."purchaseId" = p."id" AND member_choice.active
+        AND member_choice.authority = ${feedbackAuthority.enum.member}
+        AND member_choice."decision" IN (${KIND.dismissed}, ${KIND.distinct})
     )
 `;
 
@@ -208,15 +218,22 @@ export async function readExactOrderLinkCandidates(
       AND event."supersededAt" IS NULL AND event."orderId" IS NOT NULL
     INNER JOIN LATERAL (${exactOrderPurchasesSql()}) p ON ${notDeleted(livePurchase)}
     LEFT JOIN "VendorAccount" account ON account."id" = p."vendorAccountId" AND ${notDeleted(liveAccount)}
-    -- A member's dismissal of this Email for the Purchase, on any of its events, wins.
+    -- A member's dismissal or distinct choice for this Email and Purchase wins.
     LEFT JOIN LATERAL (
       SELECT 1 AS "found" FROM ${decisions} decided
       INNER JOIN "OrderMailEvent" decided_event ON decided_event."id" = decided."eventId"
       WHERE decided_event."orderMailId" = original."id" AND decided."purchaseId" = p."id"
-        AND decided."decision" = ${KIND.dismissed} AND decided.active
+        AND decided."decision" IN (${KIND.dismissed}, ${KIND.distinct})
+        AND decided.authority = ${feedbackAuthority.enum.member} AND decided.active
       LIMIT 1
     ) dismissed ON true
     WHERE ${notDeleted("Email")} AND ${scoped}
+      AND coalesce(p."purchaserOverrideId", account."ledgerPartyId") = "Email"."ledgerPartyId"
+      AND EXISTS (
+        SELECT 1 FROM ${acceptedOrders}
+        WHERE "accepted_orders"."purchaseId" = p."id"
+          AND ${matchingOrderIdSql(sql`"accepted_orders"."extraction"#>>'{candidate,orderId}'`, sql`event."orderId"`)}
+      )
       AND NOT EXISTS (
         SELECT 1 FROM ${decisions} decided
         WHERE decided."eventId" = event."id" AND decided.active
@@ -289,11 +306,11 @@ const emailRelationshipResultExistsSql = sql`EXISTS (
 const cachedEmailPurchaseEvidenceSql = (
   accountOwnerScope: "respect" | "ignore" = "respect",
 ): SQL => sql`
-  SELECT fact."purchaseId", fact."eventId", fact.kind, fact.changed, fact."proposedBy"
+  SELECT fact."purchaseId", fact."eventId", fact."decisionId", fact.kind, fact.changed, fact."proposedBy"
   FROM (${declaredStoredSourceSql("email", "relationshipFacts", sql`"Email".id`)}) v
   CROSS JOIN LATERAL jsonb_to_recordset(CASE WHEN jsonb_typeof(v.value->'facts') = 'array'
     THEN v.value->'facts' ELSE '[]'::jsonb END)
-    AS fact("purchaseId" uuid, "eventId" uuid, kind text, changed boolean, "proposedBy" text)
+    AS fact("purchaseId" uuid, "eventId" uuid, "decisionId" uuid, kind text, changed boolean, "proposedBy" text)
   JOIN "Purchase" p ON p.id = fact."purchaseId" AND ${notDeleted(livePurchase)}
   LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted(liveAccount)}
   WHERE v."decidedBy"#>>'{outcome,kind}' = 'value'
@@ -309,6 +326,7 @@ export const emailLinkStateSql = (scope: EmailPurchaseScope | null): SQL =>
     SELECT CASE
       WHEN bool_or(evidence."kind" IN (${KIND.accepted}, ${KIND.linked})) THEN ${STATE.linked}::text
       WHEN bool_or(evidence."kind" = ${KIND.suggested}) THEN ${STATE.suggested}::text
+      WHEN bool_or(evidence."kind" = ${KIND.distinct}) THEN ${STATE.distinct}::text
       WHEN bool_or(evidence."kind" = ${KIND.dismissed}) THEN ${STATE.dismissed}::text
       ELSE ${STATE.none}::text
     END
@@ -320,7 +338,8 @@ export const emailLinkStateSql = (scope: EmailPurchaseScope | null): SQL =>
 export const emailLinkRankSql = (scope: EmailPurchaseScope | null): SQL =>
   sql`CASE ${emailLinkStateSql(scope)}
     WHEN ${STATE.linked}::text THEN 0 WHEN ${STATE.suggested}::text THEN 1
-    WHEN ${STATE.none}::text THEN 2 WHEN ${STATE.dismissed}::text THEN 3 ELSE NULL END`;
+    WHEN ${STATE.none}::text THEN 2 WHEN ${STATE.distinct}::text THEN 3
+    WHEN ${STATE.dismissed}::text THEN 4 ELSE NULL END`;
 
 /** Ordinary linked/import-state reads reuse published evidence; command guards stay live. */
 export const cachedEmailLinkedSql = (): SQL<
@@ -331,6 +350,25 @@ export const cachedEmailLinkedSql = (): SQL<
 
 const evidenceRow = emailPurchaseFact.extend({ emailId: z.string() });
 type EvidenceRow = z.infer<typeof evidenceRow>;
+
+/** Public stale-choice basis; never return retained event or decision UUIDs. */
+export function emailPurchaseChoiceBasis(input: {
+  emailId: string;
+  purchaseId: string;
+  eventId: string | null;
+  decisionId?: string | null;
+}) {
+  return `v1:${createHash("sha256")
+    .update(
+      JSON.stringify([
+        input.emailId,
+        input.purchaseId,
+        input.eventId,
+        input.decisionId ?? null,
+      ]),
+    )
+    .digest("hex")}`;
+}
 
 /** The event-level evidence of the named Emails, optionally limited to a scope. */
 export async function readEmailPurchaseEvidence(
@@ -343,7 +381,7 @@ export async function readEmailPurchaseEvidence(
   const result = await unwrapDb(db).execute(
     sql`
     SELECT "Email"."id" AS "emailId", evidence."purchaseId",
-      p."shortcode" AS "purchaseShortcode", p."vendorId", evidence."eventId", evidence."kind",
+      p."shortcode" AS "purchaseShortcode", p."vendorId", evidence."eventId", evidence."decisionId", evidence."kind",
       evidence."changed", evidence."proposedBy"
     FROM "Email"
     CROSS JOIN LATERAL (
@@ -362,7 +400,12 @@ export async function readEmailPurchaseEvidence(
   return z.array(evidenceRow).parse(result);
 }
 
-const statePriority = { linked: 0, suggested: 1, dismissed: 2 } as const;
+const statePriority = {
+  linked: 0,
+  suggested: 1,
+  distinct: 2,
+  dismissed: 3,
+} as const;
 
 /** Folds one Email's event-level evidence into its pairs, strongest first. */
 export function foldPurchaseLinks(
@@ -384,7 +427,9 @@ export function foldPurchaseLinks(
         ? "linked"
         : pair.some((row) => row.kind === "suggested")
           ? "suggested"
-          : "dismissed",
+          : pair.some((row) => row.kind === "distinct")
+            ? "distinct"
+            : "dismissed",
     );
     const deciding =
       state === "linked" ? linking : pair.filter((row) => row.kind === state);
@@ -414,6 +459,14 @@ export function foldPurchaseLinks(
     links.push({
       purchaseId: purchaseCode,
       state,
+      choiceBasis: deciding[0]
+        ? emailPurchaseChoiceBasis({
+            emailId: deciding[0].emailId,
+            purchaseId: deciding[0].purchaseId,
+            eventId: deciding[0].eventId,
+            decisionId: deciding[0].decisionId,
+          })
+        : null,
       label: emailPurchaseLinkLabel(purchaseCode, state),
       accepted: pair.some((row) => row.kind === "accepted"),
       changedSinceReview: deciding.some((row) => row.changed),

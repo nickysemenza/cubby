@@ -113,6 +113,7 @@ import {
   sharesModelWithinManufacturer,
 } from "~/server/domains/purchase-import/repo/manufacturer-identity";
 import { PAYMENT_REVIEW_QUESTIONS } from "~/server/domains/purchase-import/repo/payment-match";
+import { assertMemberDistinctForImport } from "~/server/domains/purchase-import/repo/purchase-link-choice";
 import {
   resolveImportSourceOrder,
   recordRetainedImportAcceptance,
@@ -1181,6 +1182,24 @@ async function prepareInRun(
           scope,
           input.orders,
         );
+        for (const order of input.orders) {
+          const mail = retainedMail.get(order);
+          if (mail)
+            await assertMemberDistinctForImport(transactionDb, {
+              emailId: parseEntityId("email", mail.emailId),
+              checksum: mail.rawChecksum,
+              targetPurchaseId: order.targetPurchaseId
+                ? parseEntityId(
+                    "purchase",
+                    await resolveOrThrow(
+                      transactionDb,
+                      "purchase",
+                      order.targetPurchaseId,
+                    ),
+                  )
+                : null,
+            });
+        }
         const sourceOwners = await fenceOwnMailSources(
           transactionDb,
           scope,
@@ -1804,20 +1823,25 @@ export async function commitPurchaseImport(
          * without observations commits only an Email no Run holds.
          */
         async function fencePreparedMailSources() {
-          for (const { order } of stored)
-            mailSources.set(
-              order.id,
-              await retainedMailSource(
-                database,
-                scope,
-                {
-                  kind: importSourceKind.parse(order.sourceKind),
-                  externalKey: order.sourceExternalKey,
-                  checksum: order.sourceChecksum,
-                },
-                order.evidenceChecksum,
-              ),
+          for (const { order } of stored) {
+            const mail = await retainedMailSource(
+              database,
+              scope,
+              {
+                kind: importSourceKind.parse(order.sourceKind),
+                externalKey: order.sourceExternalKey,
+                checksum: order.sourceChecksum,
+              },
+              order.evidenceChecksum,
             );
+            if (mail)
+              await assertMemberDistinctForImport(database, {
+                emailId: parseEntityId("email", mail.emailId),
+                checksum: mail.rawChecksum,
+                targetPurchaseId: order.targetPurchaseId,
+              });
+            mailSources.set(order.id, mail);
+          }
           for (const fence of await fenceOwnMailSources(
             database,
             scope,

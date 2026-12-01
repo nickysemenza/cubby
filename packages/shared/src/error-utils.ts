@@ -222,6 +222,9 @@ export const AppErrors = {
   // A mail read or review the member's own data refuses (no matching event,
   // dismissed pair, foreign attachment); the message names the fix.
   MAIL_REQUEST_REFUSED: "BAD_REQUEST",
+  // An unresolved original leaves the existing-versus-distinct Purchase
+  // choice with the member until exact retained identity evidence arrives.
+  MAIL_MEMBER_DECISION_REQUIRED: "CONFLICT",
   // An Email read whose fixed metadata alone overflows the agent response cap.
   MAIL_READ_TOO_LARGE: "BAD_REQUEST",
   // A Run coordinator asked for raw HTML; Run reads are compact text only.
