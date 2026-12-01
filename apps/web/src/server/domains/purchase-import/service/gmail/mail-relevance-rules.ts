@@ -30,6 +30,10 @@ const PURCHASE_OUTCOME =
 // whitespace-collapsed readable text. Deliberately broad: a miss drops evidence.
 const OUTCOME_EVIDENCE =
   /\b(?:refund(?:ed|s)?|receipt|invoice|paid in full|amount paid|total paid|(?:order|payment|deposit|purchase) (?:confirmed|placed|received|processed|completed?|number|paid)|(?:received|processed|confirmed|accepted) your (?:order|payment|deposit|purchase)|thank you for your (?:order|purchase|payment|deposit)|(?:has|have) been (?:paid|charged)|you(?:'|\u2019)ve been charged)\b/iu;
+const TRADE_CONFIRMATION = /\btrade confirmations?\b/iu;
+const SECURITIES_EVIDENCE =
+  /\b(?:brokerage|securities|cusip|mutual fund|exchange-traded fund)\b/iu;
+const CONVERSATION_SUBJECT = /^\s*(?:re|fwd?)\s*:/iu;
 const PAYOUT =
   /\b(?:payouts?|you(?:'|’)ve been paid|funds (?:are )?(?:now )?available)\b/iu;
 
@@ -37,6 +41,8 @@ type Sender = {
   address: string;
   domain: string;
   subject: string;
+  body: string;
+  completeBodyWithoutAttachments: boolean;
   /** The subject or body shows purchase-outcome evidence. */
   outcome: boolean;
 };
@@ -71,6 +77,15 @@ const RULES: readonly { reason: string; matches: (mail: Sender) => boolean }[] =
             /\bsent a message about\b/iu.test(subject))),
     },
     {
+      reason: "Brokerage trade confirmations document securities activity",
+      matches: ({ subject, body, outcome, completeBodyWithoutAttachments }) =>
+        completeBodyWithoutAttachments &&
+        !outcome &&
+        !CONVERSATION_SUBJECT.test(subject) &&
+        TRADE_CONFIRMATION.test(subject) &&
+        SECURITIES_EVIDENCE.test(body),
+    },
+    {
       reason: "Payouts and seller statements record sales, not purchases",
       matches: ({ domain, subject, outcome }) =>
         !outcome &&
@@ -88,11 +103,14 @@ const RULES: readonly { reason: string; matches: (mail: Sender) => boolean }[] =
   ];
 
 /** The rule reason for mail that is never purchase evidence, or null. */
-export function mailRelevanceRule(mail: {
-  headers: Readonly<Record<string, string>>;
-  bodyText: string | null;
-  bodyHtml: string | null;
-}): string | null {
+export function mailRelevanceRule(
+  mail: {
+    headers: Readonly<Record<string, string>>;
+    bodyText: string | null;
+    bodyHtml: string | null;
+  },
+  completeBodyWithoutAttachments: boolean,
+): string | null {
   const from = mail.headers.from ?? "";
   // The mailbox is the last angle-bracketed address; a quoted display name
   // may contain another one.
@@ -110,6 +128,8 @@ export function mailRelevanceRule(mail: {
     address,
     domain: address.split("@")[1] ?? "",
     subject,
+    body,
+    completeBodyWithoutAttachments,
     outcome:
       OUTCOME_EVIDENCE.test(readable(subject)) || OUTCOME_EVIDENCE.test(body),
   };
