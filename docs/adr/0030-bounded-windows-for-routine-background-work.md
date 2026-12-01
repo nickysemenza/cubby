@@ -49,7 +49,7 @@ budget remains eligible with backoff.
 Purchase import preparation infers immutable line roles after checking for a
 replay and before acquiring the gate. A refused prepare or commit leaves its
 operation ID available for the same request. A prepared file import awaiting
-its first commit stays open for the member. Run finalization reads back the
+its first commit stays open as Agent work with its original operation IDs. Run finalization reads back the
 booking receipt.
 
 Daily image backfill checks cloud and device lanes independently. A lane with
@@ -58,7 +58,8 @@ ten minutes pauses admission. The maintenance step records the reason and
 Background Work reports which lanes are currently paused.
 
 A running Sweep with a missing, completed or cancelled execution Pass shows
-a stale execution reason in Run progress. A due or waiting Pass stays runnable.
+a stale execution reason in Run progress. A due Sweep or one with a live page claim holds its turn. A Sweep with a
+future retry or dependency wait lets later Sweeps proceed.
 
 ## Cost and throughput
 

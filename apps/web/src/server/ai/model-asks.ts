@@ -128,12 +128,8 @@ export async function admitModel(
   context?: { runId: string | null; askId: string; background: boolean },
   planAndPaidOnly = false,
 ): Promise<void> {
-  const runId = context?.runId;
-  if (runId)
-    await (
-      await import("~/server/domains/run/repo/execution-context")
-    ).assertRunExecutable(db, runEntityId.parse(runId));
-  else if (
+  if (
+    !context?.runId &&
     context?.background &&
     (await (
       await import("~/server/domains/run/repo/automatic-ai-stop")
@@ -197,6 +193,7 @@ export const modelAsks = declarations.map((feature) =>
     feature: featureName(feature),
     producer: "model",
     hosted: isHistoryFeature(feature),
+    includedRoute: feature.tier === "decision" ? "workers_ai" : undefined,
     promptVersion: feature.promptVersion,
     input: modelInput,
     output: modelOutput,
@@ -210,11 +207,14 @@ export const modelAsks = declarations.map((feature) =>
     label: feature.feature,
     admit: (db, context) =>
       admitModel(db, feature.tier, context, isHistoryFeature(feature)),
-    async produce(input, { db, runId, ask }) {
+    async produce(input, { db, runId, attributedRunId, ask }) {
       const usage = {
         db,
         operation: feature.feature,
         runId: runId ? runEntityId.parse(runId) : undefined,
+        attributedRunId: attributedRunId
+          ? runEntityId.parse(attributedRunId)
+          : undefined,
         // Decision Asks name the record they decide; structured ones skip the read.
         entity: input.kind === "choice" ? await askEntity(db, ask.id) : null,
         applicationCache: false,

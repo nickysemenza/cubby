@@ -162,7 +162,16 @@ export function gatewayFetch(
     requestTimeoutMs: opts.requestTimeoutMs,
     chatGpt: (body, options) =>
       recordedPlanInference(
-        (planOptions) => chatGptInference(body, planOptions),
+        (planOptions) =>
+          chatGptInference(body, {
+            ...planOptions,
+            beforeSend: () =>
+              admission(async () =>
+                (
+                  await import("~/server/workflows/runs/execution")
+                ).recordWorkflowSend(),
+              ),
+          }),
         options,
       ),
     subscriptionRequired: opts.subscriptionRequired,
@@ -196,7 +205,12 @@ export function gatewayFetch(
       // Only the wire fields cross the test service binding: a provider SDK's
       // init carries extra properties (and its own AbortSignal) that a
       // binding cannot clone.
-      return (request) => {
+      return async (request) => {
+        await admission(async () =>
+          (
+            await import("~/server/workflows/runs/execution")
+          ).recordWorkflowSend(),
+        );
         request.headers.set(
           "cf-aig-metadata",
           JSON.stringify(controls.metadata),
@@ -217,6 +231,11 @@ export function gatewayFetch(
       );
       if (!egress)
         throw new Error("AI Gateway requires the AI_GATEWAY_EGRESS binding");
+      await admission(async () =>
+        (
+          await import("~/server/workflows/runs/execution")
+        ).recordWorkflowSend(),
+      );
       return coordinatedGatewayRequest(
         egress,
         provider,

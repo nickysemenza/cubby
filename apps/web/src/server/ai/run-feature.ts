@@ -1,4 +1,4 @@
-import type { RunId } from "@cubby/schemas/identifiers";
+import { runEntityId, type RunId } from "@cubby/schemas/identifiers";
 import type { AiUsageTransport } from "@cubby/schemas/telemetry";
 import { getErrorMessage } from "@cubby/shared";
 import { prepareEmbeddingText } from "@cubby/shared/ai/embedding-input";
@@ -90,6 +90,7 @@ import {
 import { inlineBudgetUsage, recordAiUsage } from "~/server/ai/usage";
 import type { Database } from "~/server/db";
 import { inspectImageFile } from "~/server/domains/image/repo/image-integrity";
+import type { ProduceContext } from "~/server/kernel/define";
 import { insideProduce } from "~/server/kernel/produce-ledger";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
 
@@ -110,6 +111,8 @@ export interface AiRunContext<T = unknown> extends Pick<
   db?: Database;
   /** The member or agent session this call belongs to; automatic work has none. */
   runId?: RunId;
+  /** The Run recorded on usage when admission belongs to the producer. */
+  attributedRunId?: RunId;
   /**
    * With no Run, a member is waiting on this answer. Anything else without a Run is
    * automatic work, which stops at its window budget (`isAutomaticAiCall`).
@@ -171,10 +174,32 @@ const answeredEntry = z.object({
 });
 
 /** The call-site fields a usage row takes from an {@link AiRunContext}. */
+/** An ended admitting Run still owns attribution. Only a live Run owns admission. */
+export function askUsage<T>(
+  ctx: AiRunContext<T>,
+  owner: Pick<ProduceContext, "runId" | "attributedRunId">,
+): AiRunContext<T> {
+  const detached = ctx.runId !== undefined && owner.runId === null;
+  return {
+    ...ctx,
+    runId: owner.runId ? runEntityId.parse(owner.runId) : undefined,
+    attributedRunId: owner.attributedRunId
+      ? runEntityId.parse(owner.attributedRunId)
+      : ctx.attributedRunId,
+    ...(detached && {
+      interactive: false,
+      beforePaidRequest: undefined,
+      beforePlanRequest: undefined,
+    }),
+    applicationCache: false,
+  };
+}
+
 type UsageCallContext = Pick<
   AiRunContext,
   | "db"
   | "runId"
+  | "attributedRunId"
   | "operation"
   | "job"
   | "entity"
@@ -231,7 +256,7 @@ export async function recordFeatureUsage(
       model: spec.model,
       feature: spec.feature,
       operation: ctx.operation,
-      runId: ctx.runId,
+      runId: ctx.attributedRunId ?? ctx.runId,
       jobKind: ctx.job?.kind ?? null,
       jobId: ctx.job?.id ?? null,
       entity: ctx.entity ?? null,
@@ -933,15 +958,14 @@ export async function runStructuredFeature<T>(
         ctx.db,
         {
           ...kind,
-          async produce() {
+          async produce(_input, owner) {
             let model = spec.model;
             let details: { raw: string; tier: string } | undefined;
             const value = await runStructuredFeature(
               spec,
               sent,
               {
-                ...ctx,
-                applicationCache: false,
+                ...askUsage(ctx, owner),
                 validate: undefined,
                 onProduced: (response) => {
                   details = response;

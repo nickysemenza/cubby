@@ -220,6 +220,7 @@ export const ask = pgTable(
     maxAttempts: integer("maxAttempts").notNull().default(3),
     cancelledAt: timestamp("cancelledAt", { mode: "date" }),
     sentAt: timestamp("sentAt", { mode: "date" }),
+    includedRoute: text("includedRoute"),
     answeredAt: timestamp("answeredAt", { mode: "date" }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),

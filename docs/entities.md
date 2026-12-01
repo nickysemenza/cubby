@@ -1229,10 +1229,11 @@ ownership by carrying the same key. `ImageProcessingEvent` retains append-only
 execution receipts and diagnostics read by member reports, devices and rendition
 cleanup. The Ask owns the claim: the device wire's `jobId` names the Ask and
 `attemptId` names its token. Renewal, release, cancellation and replay share the
-kernel lifecycle. A paid cloud Ask with an unknown outcome waits for its existing
-executor or a member. A device image pull may explicitly replace an expired
-claim: each token owns a distinct output key, and only the current token can
-adopt a result. Reclaiming spends an attempt and invalidates the prior token.
+kernel lifecycle. Replacing a reservation before transport spends no attempt.
+Replacing an expired send requires a pinned included route and spends one
+attempt. Each token owns a distinct output key, and only the current token
+can adopt a result. A metered cloud Ask with an unknown outcome waits for its
+existing executor or a member.
 
 `capabilities.images` is `false`, `"gallery"` (ordered `EntityAttachment` rows, bound by
 `galleryBinding(entity)` in `server/db/helpers/crud.ts`), `"cover"` (one `coverImageId`, Cookbook) or

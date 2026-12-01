@@ -372,7 +372,7 @@ const runPass = (r: string, p: string) =>
 
 /**
  * Scheduled Sweeps run one at a time, oldest first: true while an older
- * scheduled Sweep still owes work or another scheduled Sweep holds its page
+ * scheduled Sweep is due or another scheduled Sweep holds its page
  * claim right now (an older Sweep resumed after a newer one started). A
  * member's Sweep never waits; one a member promoted skips its place in line
  * but still never runs a page beside another.
@@ -387,7 +387,7 @@ export async function scheduledSweepAhead(db: Database, runId: RunId) {
       WHERE own.id = ${runId}::uuid AND own.trigger = ${SCHEDULED} AND ${notDeleted("own")}
         AND ${liveScheduledSweep("other", "p")}
         AND (((other."createdAt", other.id) < (own."createdAt", own.id)
-            AND ${passUnpromotedSql(sql`op`)})
+            AND ${passUnpromotedSql(sql`op`)} AND p."availableAt" <= now())
           OR p."claimDeadline" > now())
     ) AS ahead`);
   return result.rows[0]?.ahead ?? false;
@@ -406,7 +406,7 @@ export async function wakeNextScheduledSweep(db: Database, finished: RunId) {
       AND ("availableAt" > now() OR "claimToken" IS NOT NULL)
       AND key = (
         SELECT r.id::text FROM "Run" r JOIN ${runPass("r", "p")}
-        WHERE ${liveScheduledSweep("r", "p")} AND r.id <> ${finished}::uuid
+        WHERE ${liveScheduledSweep("r", "p")} AND p."waitCause" IS NULL AND r.id <> ${finished}::uuid
         ORDER BY r."createdAt", r.id LIMIT 1)
     RETURNING key`);
   if (woken.rows.length) await wakeAfterCommit(db);

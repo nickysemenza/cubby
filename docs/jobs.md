@@ -106,7 +106,9 @@ stop settles the partial page successfully and the next claim resumes at the
 saved mailbox, admission stage and sources. The next clean page clears the
 Pass error.
 
-Model, embedding and image calls are Asks. External image/device producers and a Member session's `field-research` Answers use `queueAsk`, `claimExternalAsk`, `renewExternalAsk`, `releaseExternalAsk`, `cancelExternalAsk` and `settleExternalAsk`; accepted results become retained Answers. Inline model calls use `withAsk` with their Run and Pass requester. Hosted agent Asks retain each turn's answer while the coordinator owns its transcript and tools.
+Model, embedding and image calls are Asks. External image/device producers and a Member session's `field-research` Answers use `queueAsk`, `claimExternalAsk`, `renewExternalAsk`, `releaseExternalAsk`, `cancelExternalAsk` and `settleExternalAsk`; accepted results become retained Answers. An external claim reserves the Ask. The producer marks the transport handoff
+after preparation and admission, with the token still held. Inline model
+calls use `withAsk` with their Run and Pass requester. Hosted agent Asks retain each turn's answer while the coordinator owns its transcript and tools.
 
 `statement.accept-history` continues a member's retained statement selection.
 `statement.classify-history` runs for each accepted occurrence, shares one
@@ -119,7 +121,9 @@ A finished Run (completed, failed or stopped for review) retires its hosted
 Asks and its `run.execute` and `purchase.dispatch` Passes: a member's
 cancellation in its transaction, and `runs.reconcile` for every other finished
 Run, leaving live claims to stop on their own. It keeps its Run summary and
-other Passes, and shared scope Asks. A retry, resume or paid run-now relaunches
+other Passes, and shared scope Asks. A surviving Ask keeps its Run attribution
+and uses its producer's funding and automatic-work rules when the Run ends.
+A retry, resume or paid run-now relaunches
 the execution Pass at a new dispatch generation, whose hosted turns are new
 Asks. A member pause cancels every Pass of the Run and its hosted Asks.
 
@@ -134,8 +138,9 @@ Recovering a Run that conflicts with another active Run waits 30 seconds with
 `provider_capacity` before rechecking admission. The wait spends no attempt.
 
 Scheduled Sweeps run one at a time, oldest first. A scheduled Sweep's page
-waits five minutes, with no cause, while an older scheduled Sweep is unfinished
-and its Pass has attempts left; a finishing Sweep brings the next one forward.
+waits five minutes, with no cause, while an older scheduled Sweep is due or another scheduled Sweep holds a live
+claim. A Sweep waiting on capacity shows that wait and lets later Sweeps run.
+A finishing Sweep brings the next eligible one forward.
 New import Products join the newest scheduled category Sweep whose steps are
 all queued, under a lock on its Run and unclaimed Pass, so imports that land
 before it runs share one Sweep. A member's Sweep never waits.
@@ -190,7 +195,10 @@ recovery, as does daily maintenance.
 
 `machinery` reads a record's scopes, gaps, inputs and Passes. `runWork` reads a Run's scopes, requesting Asks and Passes with stages and costs; Run waiting summaries read those claims. A Pass that reports a page duration keeps the latest twelve samples for pace and ETA. Recording a sample requires only the Pass claim fence. `needsYou` reports records requiring member input and serves the Work page, Home, navigation and MCP. The browser combines kernel gaps with distinct records from the member's human Work queue. Kernel rows come first, with their actions and ordering preserved. One kernel statement returns the requested page and exact combined count. The browser's filtered `/work/queue` list evaluates its sources live.
 
-Work health and navigation read aggregate kernel status. Technical details resolves individual failures with the existing record visibility checks.
+Work health and navigation read aggregate kernel status. The status groups
+every stuck queue item by kind and reason, including work with no visible
+record, and sums the groups for the stuck count. Technical details resolves
+individual failures with the existing record visibility checks.
 
 `machinery.backgroundWork` supplies the Background Work page and the read-only
 MCP action with one bounded observation of active, eligible and waiting work.
@@ -206,15 +214,21 @@ their actor. Source-free system Runs remain private. Mixed Ask requesters
 select an authorized Run and scope. Queued Asks use the kernel's scheduling
 class across all live requesters. Sent Asks await immediate settlement or claim
 recovery. Unknown outcomes await a member decision. Routine scope and retry
-eligibility resolves to a work window. The read creates no work. The page
+eligibility resolves to a work window. A prepared file import awaiting its
+original commit appears as Agent work with the reason “Prepared, waiting to
+commit.” The read creates no work. The page
 refreshes on open or demand and derives its observation age and countdown locally.
 
-The derived snapshot Pass walks views and typed snapshots in one scheduled bulk cycle. Reads use the last published page while the next snapshot waits for a work window; its page writes queue for the household write gate, Pass names take turns, and one claim runs pages until its lease or window runs short, so import Passes in the same window cannot starve the cycle. A window opening's start keeps an active cycle's cursor and its place in the claim order. A page's attempt record fences the claim without the gate. `machinery.gaps` re-evaluates its page's quality checks live without publishing, so a write that closes a gap drops the row before the next cycle. The cursor lives in Pass; current snapshot state is the derived progress read.
+The derived snapshot Pass walks views and typed snapshots in one scheduled bulk cycle. Reads use the last published page while the next snapshot waits for a work window; its page writes queue for the household write gate and get an early turn among
+routine Passes. A claim publishes and checkpoints each page before starting
+another, until its lease or admitting window runs short. The next window
+continues an unfinished cycle from its saved cursor. A page's attempt record fences the claim without the gate. `machinery.gaps` re-evaluates its page's quality checks live without publishing, so a write that closes a gap drops the row before the next cycle. The cursor lives in Pass; current snapshot state is the derived progress read.
 
 Cloud image Passes claim only their linked Ask generation. Ask settlement wakes
 the Pass and creates any retry generation in the same transaction. Pending
-attempts wait for the later of the image job and Ask deadlines. Sent paid
-attempts wait for the lease deadline without being reclaimed by a cloud Pass.
+attempts wait for the later of the image job and Ask deadlines. A reservation can be reclaimed once its lease lapses. An expired send can
+retry automatically on a pinned included route. Metered sends with uncertain
+outcomes keep their original token for a late result or member settlement.
 Rendition arrival and funding reset can advance eligible queued attempts
 before their deadlines. A due dispatch that loses its claim race rechecks in
 one minute. Unknown outcomes recheck hourly for terminal changes without a

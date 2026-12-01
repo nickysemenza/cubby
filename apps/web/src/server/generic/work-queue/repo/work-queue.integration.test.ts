@@ -78,10 +78,11 @@ describe("Work health", () => {
         })),
         {
           inputHash: "synthetic-health-waiting",
-          feature: "synthetic-health",
+          feature: "mailbox-relevance",
           promptVersion: "1",
           producer: "model",
           input: {},
+          availableAt: old,
           createdAt: old,
         },
         {
@@ -112,6 +113,14 @@ describe("Work health", () => {
         readAt: now.toISOString(),
         lastFinishedAt: baseline.diagnostics.lastFinishedAt,
         stuckCount: 100,
+        stuckGroups: [
+          {
+            type: "ask",
+            kind: "synthetic-health",
+            reason: "unknown_outcome",
+            count: 100,
+          },
+        ],
         behind: true,
       },
       queries: 1,

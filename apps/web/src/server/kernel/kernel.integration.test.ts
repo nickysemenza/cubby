@@ -3663,6 +3663,7 @@ describe("evidence-facts kernel", () => {
     });
     const runId = await ensureRun(ctx.db, ctx.actor, {
       purpose: "background",
+      trigger: "scheduled",
       execution: false,
     });
     await expect(
@@ -3696,9 +3697,24 @@ describe("evidence-facts kernel", () => {
     await repositoryQueries(ctx.db).execute(
       sql`UPDATE "Ask" SET "availableAt"=now() WHERE feature=${fixture.categorize.feature}`,
     );
-    await cancelRunAsks(ctx.db, runId);
-    expect(await runQueuedAsks(ctx.db, kernel.registry, 10)).toBe(0);
+    await repositoryQueries(ctx.db).execute(
+      sql`UPDATE "Run" SET status=${"completed"}, "endedAt"=now() WHERE id=${runId}::uuid`,
+    );
     expect(calls).toBe(0);
+    await expect(
+      kernel.withAsk(
+        ctx.db,
+        {
+          ...fixture.categorize,
+          admit: async (_db, context) => {
+            expect(context).toMatchObject({ runId: null, background: true });
+          },
+        },
+        { merchant: "Synthetic Funding Shop" },
+        { runId },
+      ),
+    ).resolves.toEqual({ category: "Groceries" });
+    expect(calls).toBe(1);
   });
 
   it("retains the original database failure for a transactional field writer", async () => {

@@ -11,9 +11,10 @@ const target = z.object({
 });
 const workSummary = z.object({
   id: z.string(),
-  kind: z.enum(["scope", "ask", "pass"]),
+  kind: z.enum(["scope", "ask", "pass", "run"]),
   workClass: z.enum(["routine", "immediate"]),
   label: z.string(),
+  actor: z.literal("agent").nullable().default(null),
   state: z.enum(["active", "eligible", "waiting"]),
   reason: z.string(),
 });

@@ -13,6 +13,7 @@ export type ExecutionClaim = Readonly<{
   fence(tx: Database): Promise<void>;
   /** Throws once the claim no longer owns its work, before paid or external work. */
   check(): Promise<void>;
+  beforeSend?(): Promise<void>;
 }>;
 
 type ExecutionFence = Readonly<{
@@ -101,6 +102,11 @@ export const withExecutionFence = <T>(
 /** Check current ownership before starting another provider batch; no connection spans inference. */
 export async function assertWorkflowCurrent(): Promise<void> {
   await execution.getStore()?.claim.check();
+}
+
+/** The external producer records its send before transport takes ownership. */
+export async function recordWorkflowSend(): Promise<void> {
+  await execution.getStore()?.claim.beforeSend?.();
 }
 
 /** Effect ownership comes solely from the current claim. */

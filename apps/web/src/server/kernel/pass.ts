@@ -354,6 +354,8 @@ export async function runClaimedPages(
         await claim.checkpoint!(tx, settled.cursor);
       }),
     );
+    if (claim.windowClosed?.() || !passPageHasTime(claim))
+      return { cursor: settled.cursor, done: false };
     result = await page(settled.cursor);
   }
   return result;

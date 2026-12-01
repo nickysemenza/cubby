@@ -30,6 +30,7 @@ import {
 import { IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION } from "~/server/domains/image-processing/repo/processor-policy";
 import { getVerifiedImageRendition } from "~/server/domains/image/repo/image-identification";
 import { reserveImageAnalysisInput } from "~/server/generic/activity/repo/activity-input";
+import { markExternalAskSent } from "~/server/kernel/api";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
 import { withExecutionFence } from "~/server/workflows/runs/execution";
 
@@ -98,6 +99,12 @@ export async function dispatchImageProcessingWakeup(
   const fence = {
     check: () => assertImageLeaseHeld(db, claimed),
     fence: (client: Database) => assertImageLeaseHeld(client, claimed),
+    beforeSend: () =>
+      markExternalAskSent(
+        db,
+        { id: claimed.id, token: claimed.attemptId },
+        claimed.kind === "identify_image" ? "workers_ai" : null,
+      ),
   };
   return withExecutionFence(fence, async () => {
     try {

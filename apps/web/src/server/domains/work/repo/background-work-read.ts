@@ -17,6 +17,10 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { STALE_STATEMENT_ACCOUNT } from "~/server/domains/financial-transaction/repo/bank-event";
 import { pausedImageAdmission } from "~/server/domains/image-processing/repo/device-backlog";
 import { loadRunController } from "~/server/domains/run/repo/control-scope";
+import {
+  preparedImportWaitingSql,
+  PREPARED_IMPORT_WAIT,
+} from "~/server/domains/run/repo/run-execution";
 import { workRunVisibleTo } from "~/server/domains/run/repo/work-owners";
 import { CLASSIFY_HISTORY } from "~/server/domains/transaction-import/repo/statement-history";
 import {
@@ -201,7 +205,13 @@ export async function readBackgroundWork(
       SELECT c."scopeKind", c."scopeKey", ${"run"}::text,
         CASE WHEN pg_input_is_valid(c."scopeKey", ${"uuid"}::text) THEN c."scopeKey"::uuid END
       FROM candidate_scopes c WHERE c."scopeKind"=${"run"}::text
+    ), prepared_runs AS MATERIALIZED (
+      SELECT r.id, r."createdAt" FROM "Run" r
+      WHERE ${notDeleted("r")} AND ${preparedImportWaitingSql({ id: sql`r.id`, purpose: sql`r.purpose`, status: sql`r.status` })}
+        ${itemId ? sql`AND md5(${"run:file_import:"}::text || r.id::text)=${itemId}` : sql``}
     ), candidate_runs AS MATERIALIZED (
+      SELECT id FROM prepared_runs UNION
+
       SELECT p."runId" AS id FROM "Pass" p WHERE p."doneAt" IS NULL AND p."cancelledAt" IS NULL AND p."runId" IS NOT NULL ${passItem}
       UNION SELECT "runId" FROM candidate_ask_links WHERE "runId" IS NOT NULL
       UNION SELECT target.id FROM candidate_records target WHERE target.entity=${"run"}::text AND target.id IS NOT NULL
@@ -286,6 +296,10 @@ export async function readBackgroundWork(
         a.runnable AND NOT a.immediate,
         a.runnable, a.state=${"sent"}::text, a.retrying, false
       FROM visible_asks a JOIN asks ON asks.feature=a.feature
+      UNION ALL
+      SELECT ${"run"}::text, ${"file_import"}::text, r.id::text, 'Prepared import', NULL, NULL, NULL, NULL, 0, 1,
+        false, r.id, NULL, NULL, r."createdAt", false, false, false, false, false
+      FROM prepared_runs r
     ), visible AS MATERIALIZED (
       SELECT w.*, r."awaitingOutcome", r.shortcode AS "runCode", entity.kind AS "recordKind", entity.shortcode AS "recordCode"
       FROM work w
@@ -314,6 +328,7 @@ export async function readBackgroundWork(
               WHEN 'statement_evidence' THEN 'Waiting for statement evidence or a duplicate decision'
               WHEN ${"in_flight"}::text THEN 'Waiting for its answers'
               ELSE 'Waiting for ' || replace("waitCause", '_', ' ') END
+          WHEN kind=${"run"}::text THEN ${PREPARED_IMPORT_WAIT}
           WHEN NOT runnable THEN 'Waiting for its producer'
           WHEN "availableAt" IS NULL AND kind=${"pass"}::text AND name='run.execute' AND "awaitingOutcome"
             THEN 'Waiting for the provider result or a member decision on the Run'
@@ -373,7 +388,7 @@ export async function readBackgroundWork(
         WHERE state=${"waiting"}::text AND routine AND runnable AND attempts<maximum AND NOT uncertain) AS "nextRoutineAt",
       coalesce((SELECT jsonb_agg(jsonb_build_object(
         ${"id"}::text, g."groupId", ${"kind"}::text, g.kind, ${"label"}::text, g.label, ${"workClass"}::text, CASE WHEN g.routine THEN ${"routine"}::text ELSE ${"immediate"}::text END,
-        ${"state"}::text, g.state, ${"reason"}::text, g.reason, ${"count"}::text, g.count, ${"unknownTargetCount"}::text, g.unknown,
+        ${"actor"}::text, CASE WHEN g.kind=${"run"}::text THEN ${"agent"}::text END, ${"state"}::text, g.state, ${"reason"}::text, g.reason, ${"count"}::text, g.count, ${"unknownTargetCount"}::text, g.unknown,
         ${"canRunNowCount"}::text, g.actionable, ${"nextEligibleAt"}::text, ${isoText(sql`g."nextEligibleAt"`)}, ${"samples"}::text, coalesce(s.samples, '[]'::jsonb)
       ) ORDER BY CASE g.state WHEN ${"active"}::text THEN 0 WHEN ${"eligible"}::text THEN 1 ELSE 2 END,
         g."nextEligibleAt", g.label, g.reason, g."groupId")
@@ -381,7 +396,7 @@ export async function readBackgroundWork(
       coalesce((SELECT jsonb_agg(jsonb_build_object(
         ${"id"}::text, "itemId", ${"kind"}::text, kind, ${"label"}::text, label,
         ${"workClass"}::text, CASE WHEN routine THEN ${"routine"}::text ELSE ${"immediate"}::text END,
-        ${"state"}::text, state, ${"reason"}::text, reason, ${"canRunNow"}::text, "canRunNow",
+        ${"actor"}::text, CASE WHEN kind=${"run"}::text THEN ${"agent"}::text END, ${"state"}::text, state, ${"reason"}::text, reason, ${"canRunNow"}::text, "canRunNow",
         ${"eligibleAt"}::text, CASE WHEN NOT runnable OR uncertain OR attempts>=maximum THEN NULL ELSE ${isoText(sql`"availableAt"`)} END,
         ${"record"}::text, CASE WHEN "recordCode" IS NULL THEN NULL ELSE jsonb_build_object(${"entity"}::text, "recordKind", ${"id"}::text, "recordCode") END,
         ${"run"}::text, CASE WHEN "runCode" IS NULL THEN NULL ELSE jsonb_build_object(${"entity"}::text, ${"run"}::text, ${"id"}::text, "runCode") END

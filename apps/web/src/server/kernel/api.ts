@@ -467,6 +467,7 @@ export async function runWork(db: Database, runId: string): Promise<RunWork> {
 export {
   queueAsk,
   claimExternalAsk,
+  markExternalAskSent,
   renewExternalAsk,
   releaseExternalAsk,
   bringExternalAsksForward,

@@ -713,12 +713,12 @@ turns: one claim per `inputHash`, renewed by the Worker that makes the call. It
 keeps completed responses as a replay cache that can be rebuilt from `Answer`.
 The egress and plan objects keep funding admission (ADR 0027).
 
-A `sent` ask whose claim lapses with no `Answer` becomes `unknown`; the claim
-module's expiry finds it. An `unknown` ask is never sent again automatically:
-it is a gap whose actor is the member, with the raw situation shown, unless
-the provider offers an idempotency key or a result lookup that settles it. A
-receipt that arrives late may settle the original attempt but never authorizes
-an apply against inputs that have since changed.
+A lapsed reservation that never reached transport remains queued. A lapsed
+`sent` Ask first recovers any retained Answer. A send pinned to an included
+route for the whole attempt can retry within its attempt budget. An ambiguous
+metered send becomes `unknown` and waits for the member or a result lookup.
+A receipt that arrives late may settle the unchanged original attempt. Apply
+still checks that its inputs are current.
 
 A Run page that needs an unknown Ask registers its Pass and record as waiters,
 pauses the Run with `ask_outcome` and parks the Pass at the same checkpoint

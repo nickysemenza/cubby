@@ -20,6 +20,7 @@ import {
   cancelExternalAsk,
   settleExternalAsk,
   expireAsks,
+  markExternalAskSent,
 } from "./ask";
 import { nextWakeSql, claimAsk, claimPass, releaseClaim } from "./claim";
 import {
@@ -61,6 +62,7 @@ describe("external Ask lifecycle", () => {
       leaseMs: 60000,
     });
     if (!claim) throw new Error("Expected device claim");
+    await markExternalAskSent(ctx.db, claim, null);
     expect(
       await claimExternalAsk(ctx.db, kind, {
         id,
@@ -76,6 +78,20 @@ describe("external Ask lifecycle", () => {
       sql`UPDATE "Ask" SET "claimDeadline"=now()-interval '1 minute' WHERE id=${id}::uuid`,
     );
     await expireAsks(ctx.db, kernel.registry);
+    expect(
+      (
+        await repositoryQueries(ctx.db).execute<{ state: string }>(
+          sql`SELECT state FROM "Ask" WHERE id=${id}::uuid`,
+        )
+      ).rows,
+    ).toEqual([{ state: "unknown" }]);
+    expect(
+      await claimExternalAsk(ctx.db, kind, {
+        id,
+        executor: "another-device",
+        leaseMs: 60_000,
+      }),
+    ).toBeNull();
     const settle = () =>
       settleExternalAsk(
         ctx.db,
@@ -103,6 +119,44 @@ describe("external Ask lifecycle", () => {
       await repositoryQueries(ctx.db).select().from(fixtureCharge),
     ).toHaveLength(1);
   });
+  it.each([null, "apple_device"] as const)(
+    "can replace a lapsed reservation or included send (%s)",
+    async (route) => {
+      await resetFixtureTables(ctx.db);
+      const kernel = createKernel([
+        defineModule({ name: "device", asks: [kind] }),
+      ]);
+      const id = await queueAsk(ctx.db, kind, { revision: "synthetic-lapse" });
+      const claim = () =>
+        claimExternalAsk(ctx.db, kind, {
+          id,
+          executor: "synthetic-device",
+          leaseMs: 60_000,
+        });
+      const first = await claim();
+      if (!first) throw new Error("Expected claim");
+      if (route) await markExternalAskSent(ctx.db, first, route);
+      await repositoryQueries(ctx.db).execute(
+        sql`UPDATE "Ask" SET "claimDeadline"=now()-interval '1 minute' WHERE id=${id}::uuid`,
+      );
+      await expireAsks(ctx.db, kernel.registry);
+      expect(
+        (
+          await repositoryQueries(ctx.db).execute<{
+            state: string;
+            sentAt: Date | null;
+            attempts: number;
+          }>(
+            sql`SELECT state, "sentAt", attempts FROM "Ask" WHERE id=${id}::uuid`,
+          )
+        ).rows,
+      ).toEqual([{ state: "queued", sentAt: null, attempts: route ? 1 : 0 }]);
+      const replacement = await claim();
+      expect(replacement?.token).toEqual(expect.any(String));
+      expect(replacement?.token).not.toBe(first.token);
+    },
+  );
+
   it("shares partition slots with Passes and inline Asks under concurrent external claims", async () => {
     await resetFixtureTables(ctx.db);
     const claimLimit = { partition: "synthetic-image-executors", slots: 1 };

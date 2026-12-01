@@ -20,6 +20,8 @@ import { admittingWorkWindow } from "~/server/kernel/work-window";
 
 import {
   readRunPasses,
+  preparedImportWaitingSql,
+  PREPARED_IMPORT_WAIT,
   readDuePassPositions,
   runPassRollup,
   runPassStalled,
@@ -64,6 +66,11 @@ export async function readRunRollups(
         id: run.id,
         code: run.shortcode,
         status: run.status,
+        prepared: preparedImportWaitingSql({
+          id: outer(run.id),
+          status: outer(run.status),
+          purpose: outer(run.purpose),
+        }),
         failureCode: run.failureCode,
         funding: sql<
           string | null
@@ -96,23 +103,36 @@ export async function readRunRollups(
     return {
       runId: owner.code,
       stalled: owner.stalled,
-      waitingOn: summarizeRunWait({
-        now,
-        formatTime: (at) => formatInstant(at, "clock"),
-        waitingForFunding:
-          owner.status === "paused_auth" &&
-          owner.failureCode === "execution_limit",
-        fundingResumeAt: owner.funding ? new Date(owner.funding) : null,
-        groups: pass?.group ? [pass.group] : [],
-        perMinute: new Map(
-          pass?.group && pass.perMinute
-            ? [[pass.group.kind, pass.perMinute]]
-            : [],
-        ),
-        paceMinutes: 7 * 24 * 60,
-        counts,
-        expiredLeases: 0,
-      }),
+      waitingOn: owner.prepared
+        ? {
+            reason: "blocked",
+            label: PREPARED_IMPORT_WAIT,
+            kind: null,
+            position: null,
+            total: null,
+            perMinute: null,
+            paceMinutes: 7 * 24 * 60,
+            etaAt: null,
+            errorClass: null,
+            jobs: null,
+          }
+        : summarizeRunWait({
+            now,
+            formatTime: (at) => formatInstant(at, "clock"),
+            waitingForFunding:
+              owner.status === "paused_auth" &&
+              owner.failureCode === "execution_limit",
+            fundingResumeAt: owner.funding ? new Date(owner.funding) : null,
+            groups: pass?.group ? [pass.group] : [],
+            perMinute: new Map(
+              pass?.group && pass.perMinute
+                ? [[pass.group.kind, pass.perMinute]]
+                : [],
+            ),
+            paceMinutes: 7 * 24 * 60,
+            counts,
+            expiredLeases: 0,
+          }),
     };
   });
 }
