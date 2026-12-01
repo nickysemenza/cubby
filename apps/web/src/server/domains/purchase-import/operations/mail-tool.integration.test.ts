@@ -1624,7 +1624,7 @@ describe("public mail tool", () => {
       });
     });
 
-    it("does not offer Purchase-link actions for a human purchaser question", async () => {
+    it("keeps only a current Purchase-link question actionable across purchaser answers", async () => {
       const party = await member();
       const vendor = await insertWithShortcode(ctx.db, "vendor", {
         name: "Synthetic purchaser-question seller",
@@ -1701,6 +1701,15 @@ describe("public mail tool", () => {
       const beforeLinkQuestion = await readMail(ctx.db, ref, ctx.actor);
       if (!beforeLinkQuestion.state)
         throw new Error("Synthetic link-question state missing");
+      await decide(ctx.db, ctx.actor, [
+        {
+          channel: "assignment",
+          kind: "set",
+          subject: recordSubject("email", source.emailId),
+          field: "purchaser",
+          value: { partyId: party.id, checksum: source.rawChecksum },
+        },
+      ]);
       await resolveMail(
         ctx.db,
         {

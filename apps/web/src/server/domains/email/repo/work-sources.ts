@@ -53,6 +53,71 @@ const currentDistinctChoice = sql`EXISTS (
         AND (newer_choice.at, newer_choice.id) > (distinct_choice.at, distinct_choice.id)
     )
 )`;
+const currentPurchaserChoice = sql`EXISTS (
+  SELECT 1 FROM "Decision" purchaser
+  WHERE purchaser.subject = 'email:' || "Email".id::text
+    AND purchaser.channel = ${decisionChannel.enum.assignment}
+    AND purchaser.slot = ${"purchaser"}
+    AND purchaser.kind = ${decisionKind.enum.set}
+    AND purchaser.value->>'checksum' = "Email".checksum
+)`;
+const unansweredPurchaseLinkQuestion = sql`(
+  EXISTS (
+    SELECT 1 FROM "RunOperation" question
+    WHERE question.kind = 'target_outcome'
+      AND question.state = ${runStatus.enum.completed}
+      AND question.result->'mailOutcome' IS NOT NULL
+      AND question.result #>> '{target,entityId}' = "Email".id::text
+      AND question.result #>> '{mailOutcome,checksum}' = "Email".checksum
+      AND question.result #>> '{mailOutcome,judgment,question}' = ${PURCHASE_LINK_QUESTION}
+      AND NOT EXISTS (
+        SELECT 1 FROM "Decision" purchaser
+        WHERE purchaser.subject = 'email:' || "Email".id::text
+          AND purchaser.channel = ${decisionChannel.enum.assignment}
+          AND purchaser.slot = ${"purchaser"}
+          AND purchaser.kind = ${decisionKind.enum.set}
+          AND purchaser.value->>'checksum' = "Email".checksum
+          AND purchaser.at >= question."completedAt"
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM "RunOperation" newer
+        WHERE newer.kind = question.kind
+          AND newer.state = question.state
+          AND newer.result #>> '{target,entityId}' = "Email".id::text
+          AND newer."completedAt" > question."completedAt"
+      )
+  ) OR EXISTS (
+    SELECT 1 FROM "Decision" explicit_question
+    WHERE explicit_question.subject = 'email:' || "Email".id::text
+      AND explicit_question.channel = ${decisionChannel.enum.assignment}
+      AND explicit_question.slot = 'outcome:' || "Email".checksum
+      AND explicit_question.kind = ${decisionKind.enum.set}
+      AND explicit_question.value->>'question' = ${PURCHASE_LINK_QUESTION}
+      AND NOT EXISTS (
+        SELECT 1 FROM "Decision" purchaser
+        WHERE purchaser.subject = explicit_question.subject
+          AND purchaser.channel = ${decisionChannel.enum.assignment}
+          AND purchaser.slot = ${"purchaser"}
+          AND purchaser.kind = ${decisionKind.enum.set}
+          AND purchaser.value->>'checksum' = "Email".checksum
+          AND purchaser.at >= explicit_question.at
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM "Decision" newer
+        WHERE newer.subject = explicit_question.subject
+          AND newer.channel = explicit_question.channel
+          AND newer.slot = explicit_question.slot
+          AND newer.kind = ${decisionKind.enum.set}
+          AND newer.at > explicit_question.at
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM "RunOperation" newer
+        WHERE newer.kind = 'target_outcome'
+          AND newer.result #>> '{target,entityId}' = "Email".id::text
+          AND newer."completedAt" > explicit_question.at
+      )
+  )
+)`;
 const { human, agent, automatic } = workExecutor.enum;
 const OUTCOME = emailImportOutcome.enum;
 
@@ -144,7 +209,10 @@ const importGap: WorkSource = {
           )
         ) THEN ${human} ELSE ${agent} END`,
         // Typed member questions stay reachable regardless of Email age.
-        reason: sql`CASE WHEN ${currentDistinctChoice} THEN ${importGap.reasons[0]!.label}
+        reason: sql`CASE WHEN (
+            ${currentDistinctChoice} OR ${currentPurchaserChoice}
+          ) AND NOT ${unansweredPurchaseLinkQuestion}
+            THEN ${importGap.reasons[0]!.label}
           WHEN EXISTS (
             SELECT 1 FROM "Decision" explicit_question
             WHERE explicit_question.subject = 'email:' || "Email".id::text
@@ -152,14 +220,30 @@ const importGap: WorkSource = {
               AND explicit_question.slot = 'outcome:' || "Email".checksum
               AND explicit_question.kind = ${decisionKind.enum.set}
               AND explicit_question.value->>'question' = ${PURCHASE_LINK_QUESTION}
-              AND NOT ${currentDistinctChoice}
+              AND NOT EXISTS (
+                SELECT 1 FROM "Decision" purchaser
+                WHERE purchaser.subject = explicit_question.subject
+                  AND purchaser.channel = ${decisionChannel.enum.assignment}
+                  AND purchaser.slot = ${"purchaser"}
+                  AND purchaser.kind = ${decisionKind.enum.set}
+                  AND purchaser.value->>'checksum' = "Email".checksum
+                  AND purchaser.at >= explicit_question.at
+              )
           ) OR EXISTS (
             SELECT 1 FROM "RunOperation" op
             WHERE op.kind = 'target_outcome' AND op.result->'mailOutcome' IS NOT NULL
               AND op.result #>> '{target,entityId}' = "Email".id::text
               AND op.result #>> '{mailOutcome,checksum}' = "Email".checksum
               AND op.result #>> '{mailOutcome,judgment,question}' = ${PURCHASE_LINK_QUESTION}
-              AND NOT ${currentDistinctChoice}
+              AND NOT EXISTS (
+                SELECT 1 FROM "Decision" purchaser
+                WHERE purchaser.subject = 'email:' || "Email".id::text
+                  AND purchaser.channel = ${decisionChannel.enum.assignment}
+                  AND purchaser.slot = ${"purchaser"}
+                  AND purchaser.kind = ${decisionKind.enum.set}
+                  AND purchaser.value->>'checksum' = "Email".checksum
+                  AND purchaser.at >= op."completedAt"
+              )
               AND NOT EXISTS (
                 SELECT 1 FROM "Decision" answer
                 WHERE answer.subject = 'email:' || "Email".id::text
@@ -179,6 +263,15 @@ const importGap: WorkSource = {
               AND op.result #>> '{target,entityId}' = "Email".id::text
               AND op.result #>> '{mailOutcome,checksum}' = "Email".checksum
               AND op.result #>> '{mailOutcome,judgment,question}' = ${PURCHASER_QUESTION}
+              AND NOT EXISTS (
+                SELECT 1 FROM "Decision" purchaser
+                WHERE purchaser.subject = 'email:' || "Email".id::text
+                  AND purchaser.channel = ${decisionChannel.enum.assignment}
+                  AND purchaser.slot = ${"purchaser"}
+                  AND purchaser.kind = ${decisionKind.enum.set}
+                  AND purchaser.value->>'checksum' = "Email".checksum
+                  AND purchaser.at >= op."completedAt"
+              )
               AND NOT EXISTS (SELECT 1 FROM "RunOperation" newer
                 WHERE newer.kind = op.kind
                   AND newer.result #>> '{target,entityId}' = "Email".id::text
