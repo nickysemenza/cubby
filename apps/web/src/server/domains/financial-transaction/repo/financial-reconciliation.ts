@@ -54,8 +54,9 @@ export type FinancialReconciliationInput = PurchaseFinancialAggregate & {
    * It only appears once some payments have settled and some have not.
    *
    * ONE ASYMMETRY TO KNOW ABOUT. This excludes planned spend from the expense
-   * side, but `projectedTotal` on the settlement side still includes expected
-   * and pending transactions. So a payment recorded BOTH as a `future` Expense
+   * side, but `projectedTotal` on the settlement side includes expected,
+   * observed and pending transactions. So a payment recorded BOTH as a
+   * `future` Expense
    * AND as an outstanding FinancialTransaction would be dropped from one side
    * and kept on the other, and report a mismatch of its own amount. No purchase
    * does that today (checked: zero), and the schedule here is modelled purely
@@ -126,12 +127,13 @@ export const vendorExpenseAggregate = (purchaseId: SQL) =>
     count(*) FILTER (WHERE ${e.cost} IS NULL)::int AS "unpricedCount"`,
   );
 
+const status = financialTransactionStatus.enum;
+
 /**
  * An observed movement carries an amount even when the source supplies no
  * posting status. Keep it in the outstanding comparison without claiming
  * that it posted.
  */
-const status = financialTransactionStatus.enum;
 export const outstandingSettlementSql = (value: SQLWrapper) =>
   sql`${value} IN (${status.expected}, ${status.observed}, ${status.pending})`;
 
@@ -143,6 +145,7 @@ const settlementKindList = sql.join(
   sql`, `,
 );
 
+/** Compare projected allocations while settlement is outstanding. */
 const purchaseFinancialComparisonTotal = (purchaseId: SQL) =>
   sql`(CASE WHEN EXISTS (
     SELECT 1
