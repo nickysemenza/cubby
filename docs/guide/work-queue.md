@@ -337,8 +337,9 @@ second completed-task ledger.
 ### Work entry point
 
 Work's Needs you reads public records with a member-supplied kernel gap, one row
-per cluster grouped by stage, with affected-record navigation and the offered
-action for the whole cluster. Automatic
+per cluster grouped by stage, with links to affected records. A member can select records with the same
+question and apply one offered answer to that selection. Saving an eligible
+answer for future records is a separate choice. Automatic
 recovery and ordinary waits stay in each record's machinery; stopped work
 appears under Kernel work ([execution](../jobs.md#wakes-and-progress)).
 All Work queue executor views remain available at `/work/queue`.

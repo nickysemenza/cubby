@@ -37,10 +37,11 @@ Leave these out of every partition; they stay with their owners:
 
 - Member work: `machinery_read.needs_you` is the member's, not the session's.
   It lists one row per cluster (same entity, gap and offered actions). When
-  the member gives an answer in the session, record it once for the whole
-  cluster with `machinery.decide_cluster` (repeat while `remaining` is above
-  zero); the answer stays a precedent Cubby applies to later records of that
-  cluster in routine windows. Never answer a cluster the member did not.
+  the member answers for selected records, send their IDs, displayed question
+  and offered actions to `machinery.decide_cluster`. Refresh a changed row
+  before applying its answer. Set `remember` only when the member explicitly
+  requests a standing precedent for an eligible answer. Approve Drift on its
+  individual record.
   `machinery_read.needs_you` with `actor: agent` lists the research Cubby
   routes to agents instead: that is session work.
 - Decision-tier choice Asks (Jev and Clef): a gap whose only work is Cubby's
