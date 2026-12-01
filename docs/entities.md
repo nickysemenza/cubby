@@ -2480,7 +2480,9 @@ limit, so a cycle finishes inside routine windows that import Passes crowd.
 A page records its cursor attempt before compute, so isolate termination
 shrinks the next attempt after three tries, down to one identity. Repeated
 singleton termination skips that identity, keeps its prior output and records
-a failure. A non-transient compute or publication error fails its page, keeps
+a failure. A database budget timeout restores the preparation attempt count
+and retries the same position after backoff, even for a singleton.
+A non-transient compute or publication error fails its page, keeps
 prior output and advances to later populations. A transient connection drop
 retries the same cursor without spending a failure attempt. Its recorded
 cursor attempts retain the same shrinking bound. Publication uses a savepoint

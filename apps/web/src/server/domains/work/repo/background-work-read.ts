@@ -275,7 +275,7 @@ export async function readBackgroundWork(
           AND p.cursor->>'evidenceWait'='true' THEN 'statement_evidence' ELSE p."waitCause" END, p.attempts,
         p."maxAttempts", false, p."runId",
         target."scopeKind", target."scopeKey",
-        p."createdAt", ${passRoutine}, true, false, p."lastError" IS NOT NULL,
+        p."createdAt", ${passRoutine}, true, false, p."transientFailures" > 0 OR p."lastError" IS NOT NULL,
         (${viewerCanRunNow} AND ${passCanRunNow(sql`p`, sql`now()`, viewer.userId)})
       FROM "Pass" p JOIN passes ON passes.name=p.name
       LEFT JOIN pass_targets target ON target.name=p.name AND target.key=p.key

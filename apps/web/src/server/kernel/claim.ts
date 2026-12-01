@@ -258,7 +258,7 @@ export async function settleFailure(
             UPDATE "Pass" SET "claimToken" = NULL, "claimDeadline" = NULL,
               "transientFailures" = "transientFailures" + 1,
               "availableAt" = now() + ${backoffInterval(sql`"transientFailures" + 1`)},
-              "waitCause" = NULL, "lastError" = ${raw}
+              "waitCause" = NULL, "lastError" = NULL
             WHERE ${owned}`);
           return failure;
         }

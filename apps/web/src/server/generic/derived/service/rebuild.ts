@@ -23,7 +23,10 @@ import {
 } from "~/server/generic/derived/repo/snapshot-state";
 import type { Claim, PassResult } from "~/server/kernel/api";
 import { passPageLimit } from "~/server/kernel/context";
-import { classifyWorkFailure } from "~/server/kernel/failure";
+import {
+  classifyWorkFailure,
+  databaseBudgetExpired,
+} from "~/server/kernel/failure";
 
 const diagnostic = (error: unknown) =>
   scrubErrorMessage(JSON.stringify(describeErrorCauses(error)));
@@ -69,12 +72,20 @@ export async function rebuildSnapshotPage(
       ),
     ),
   );
+  const restorePreparationAttempt = () =>
+    recordSnapshotCursor(db, claim, {
+      ...attempted,
+      cursorAttempts: cursor.cursorAttempts,
+    });
   const ids = await enumerateSnapshotPage(
     db,
     declaration,
     attempted.afterId,
     limit,
-  );
+  ).catch(async (error: unknown) => {
+    if (databaseBudgetExpired(error)) await restorePreparationAttempt();
+    throw error;
+  });
   const last = ids.at(-1);
   const following = declarations[index + 1];
   const next =
@@ -143,10 +154,12 @@ export async function rebuildSnapshotPage(
     }
   } catch (error) {
     if (classifyWorkFailure(error).kind === "transient") {
-      await recordSnapshotCursor(db, claim, {
-        ...attempted,
-        error: diagnostic(error),
-      });
+      if (databaseBudgetExpired(error)) await restorePreparationAttempt();
+      else
+        await recordSnapshotCursor(db, claim, {
+          ...attempted,
+          error: diagnostic(error),
+        });
       throw error;
     }
     problem = diagnostic(error);
@@ -155,11 +168,7 @@ export async function rebuildSnapshotPage(
   return {
     cursor: output,
     done: next === null,
-    onPublicationRetry: () =>
-      recordSnapshotCursor(db, claim, {
-        ...attempted,
-        cursorAttempts: cursor.cursorAttempts,
-      }),
+    onPublicationRetry: restorePreparationAttempt,
     async publish(tx) {
       if (!problem) {
         try {
