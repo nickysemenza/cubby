@@ -1407,7 +1407,7 @@ async function applyBatch(
     for (const column of [...target.columns, ...(target.createOnly ?? [])])
       changed.add(columnKey(target.name, column));
     changed.add(rowKey(target.name, rowIdentity(target.table, row)));
-    if (!target.projection)
+    if (target.projection !== "row")
       changed.add(`record:${recordEntity(target)}:${String(row.id)}`);
     for (const key of target.keys?.(row) ?? []) changed.add(key);
     for (const key of rowIndexKeys(registry, target.name, row))

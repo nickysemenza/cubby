@@ -181,7 +181,9 @@ export const emailStateColumns = [
   "classificationReason",
   "classificationVersion",
 ] as const;
-const emailStateRecords = writes(email, emailStateColumns);
+const emailStateRecords = writes(email, emailStateColumns, {
+  projection: "columns",
+});
 const emailStateSnapshot = writes(
   emailReadSnapshot,
   [
@@ -190,7 +192,7 @@ const emailStateSnapshot = writes(
     "relationshipFactsDecision",
     "relationshipFactsSort",
   ],
-  { projection: true },
+  { projection: "row" },
 );
 type Input = {
   key: string;

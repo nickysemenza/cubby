@@ -191,7 +191,7 @@ export function fillsEmpty(
   field: string,
 ): boolean {
   return (
-    update.target.projection ||
+    update.target.projection !== undefined ||
     // A money lane fills nothing on accepted history without a proposal.
     (emptyValue(update.seen[field]) && computed.reconciler.lane !== "money")
   );

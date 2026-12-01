@@ -754,7 +754,7 @@ export function reconcileOrderPurchase(
       .existing(purchaseRecords)
       .map((key) => c.recordId(purchaseRecords, key))
       .find((id) => id !== null);
-    const other = destinations
+    const booked = destinations
       .flatMap((key) => {
         const id = c.reference(
           "purchase",
@@ -766,7 +766,8 @@ export function reconcileOrderPurchase(
         );
         return id ? [{ key, id }] : [];
       })
-      .sort((a, b) => a.key.localeCompare(b.key))[0];
+      .sort((a, b) => a.key.localeCompare(b.key));
+    const [other] = booked;
     if (ownId && other && ownId !== other.id) {
       const decision = c.decision(
         "identity",
@@ -783,7 +784,15 @@ export function reconcileOrderPurchase(
           decision?.kind === "same" ? "decision" : "proof",
         );
     }
-    for (const key of destinations) c.emit({ kind: "purchaseEvent", key });
+    // A booked order already tracks its payments and bank row. Rediscovery
+    // is needed to start a booking or follow a change this scope publishes.
+    for (const key of destinations)
+      c.emit(
+        { kind: "purchaseEvent", key },
+        booked.some((destination) => destination.key === key)
+          ? { when: "changed" }
+          : undefined,
+      );
     return keep(c);
   }
   if (!ownHeads.length) {

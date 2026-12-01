@@ -174,7 +174,7 @@ export function difference(
   const patches = mergedPatches(desired.patches);
   for (const patch of patches.values()) {
     const stored = computed.patched.get(patch.target.name)?.get(patch.id);
-    if (!stored && patch.target.projection) {
+    if (!stored && patch.target.projection === "row") {
       result.inserts.push({
         target: patch.target,
         naturalKey: "",

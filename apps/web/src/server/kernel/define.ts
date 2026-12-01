@@ -309,8 +309,8 @@ export type Disposition = "remove" | "keep";
 export type ColumnRef = {
   /** A record table (with `id`), or the kernel's own binding table. */
   readonly table: PgTable;
-  /** A disposable row keyed by an existing entity; patch may create the cache row. */
-  readonly projection?: boolean;
+  /** A rebuildable snapshot row or derived columns on an existing record. */
+  readonly projection?: "row" | "columns";
   readonly name: string;
   readonly columns: readonly string[];
   /** Authored catalog values supplied on creation; never owned or re-derived. */
@@ -336,7 +336,7 @@ export function writes<T extends PgTable>(
   table: T,
   columns: readonly (keyof T["_"]["columns"] & string)[],
   options: {
-    projection?: boolean;
+    projection?: "row" | "columns";
     createOnly?: readonly (keyof T["_"]["columns"] & string)[];
     coalesceCreation?: (values: readonly ColumnValues[]) => ColumnValues;
     entity?: string;
@@ -361,7 +361,7 @@ export function writes<T extends PgTable>(
     name: getTableName(table),
     columns,
     entity: options.entity ?? null,
-    projection: options.projection ?? false,
+    projection: options.projection,
     createOnly: options.createOnly ?? [],
     coalesceCreation: options.coalesceCreation,
     // SAFETY: the kernel passes rows read from or written to this table.
@@ -464,8 +464,8 @@ export interface Pure {
     options?: { provenance?: Record<string, string>; authored?: boolean },
   ): string;
   /**
-   * Set declared columns of an existing record another scope owns (a
-   * `fields` scope's `apply: "auto"` columns). Never creates or removes it.
+   * Set declared columns of an existing record or publish a disposable
+   * snapshot row for an existing entity.
    */
   patch(
     target: ColumnRef,

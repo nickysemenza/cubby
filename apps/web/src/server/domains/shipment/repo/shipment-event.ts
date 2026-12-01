@@ -22,6 +22,17 @@ import {
 export const shipmentPackageEvidence = defineEvidence({
   kind: "shipment.package",
   table: shipmentPackageObservation,
+  // Headers are applied in observation order. A newer patch can restore an
+  // older value, so its position matters even when its fields already occur.
+  content: (row) => [
+    row.scopeKey,
+    row.sourceKey,
+    row.packageKey,
+    row.actorUserId,
+    row.values,
+    row.manual,
+    row.createdAt.toISOString(),
+  ],
   keys: (row) => [
     `shipment:${row.scopeKey}`,
     rowKey("ShipmentPackageObservation", row.id),

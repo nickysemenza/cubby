@@ -1,6 +1,9 @@
 import { MACHINERY_RAW_ERROR_BYTES } from "@cubby/schemas/kernel/machinery";
 import { askProducer, kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import { and, eq, inArray, sql } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { migrateDatabase } from "tooling/db-migrate";
+import { withMigrationDatabase } from "tooling/test-database-lease";
 import { withTestDb } from "tooling/test-setup";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 /**
@@ -150,6 +153,85 @@ import {
 } from "./testing/kernel.fixtures";
 import { ASK } from "./vocab";
 import { loadRunPasses } from "./work";
+
+it("archives superseded proposals and keeps independent gaps and dirty work", async () => {
+  await withMigrationDatabase(async (client) => {
+    const db = drizzle({ client, paramsInErrors: true });
+    await migrateDatabase(db, {
+      through: "20261201142932_usps_tracking_identity",
+    });
+    const retired = {
+      subject: "drift:bankEvent:synthetic-scope",
+      field: "approval",
+      value: { proposalHash: "retired-hash" },
+    };
+    const kept = { ...retired, value: { proposalHash: "independent-hash" } };
+    const approval = {
+      input: "approval of the change to accepted records",
+      actor: "you",
+      kind: "decision",
+      actions: [retired],
+    };
+    const independent = {
+      ...approval,
+      input: "Synthetic independent choice",
+      actions: [retired, kept],
+    };
+    const oldGaps = [approval, independent];
+    await client.query(
+      `INSERT INTO "ScopeState" ("scopeKind","scopeKey",version,rules,stage,gaps)
+        VALUES ('bankEvent','synthetic-scope',1,'synthetic-rules','needs_you',$1::jsonb)`,
+      [JSON.stringify(oldGaps)],
+    );
+    await client.query(`INSERT INTO "Drift"
+      ("scopeKind","scopeKey",version,rules,"proposalHash","inputsHash",difference,"askCount")
+      VALUES ('bankEvent','synthetic-scope',1,'synthetic-rules','retired-hash','synthetic-input','{}',0)`);
+    await client.query(`INSERT INTO "ScopeDirty" ("scopeKind","scopeKey",lane,reason)
+      VALUES ('bankEvent','synthetic-scope','money','synthetic independent work')`);
+    await client.query(`INSERT INTO "Pass" (name,key) VALUES
+      ('version.sweep','retired'), ('drift.reclassify','retired'), ('synthetic.independent','keep')`);
+    const dirty = () =>
+      client.query(`SELECT * FROM "ScopeDirty"`).then(({ rows }) => rows);
+    const before = await dirty();
+    const passes = () =>
+      client
+        .query(`SELECT name FROM "Pass" WHERE key <> 'retired' ORDER BY name`)
+        .then(({ rows }) => rows);
+    const beforePasses = await passes();
+
+    await migrateDatabase(db, { through: "20261201170407_accepted_history" });
+
+    expect(
+      (
+        await client.query(
+          `SELECT "previousGaps" FROM archive."AcceptedHistoryDrift"`,
+        )
+      ).rows,
+    ).toEqual([{ previousGaps: oldGaps }]);
+    expect((await client.query(`SELECT * FROM "Drift"`)).rows).toEqual([]);
+    expect(
+      (
+        await client.query(
+          `SELECT name FROM archive."AcceptedHistoryPass" ORDER BY name`,
+        )
+      ).rows,
+    ).toEqual([{ name: "drift.reclassify" }, { name: "version.sweep" }]);
+    expect(await passes()).toEqual(beforePasses);
+    expect(
+      (await client.query(`SELECT name FROM "Pass" WHERE key = 'retired'`))
+        .rows,
+    ).toEqual([]);
+    expect(await dirty()).toEqual(before);
+    expect(
+      (
+        await client.query(`SELECT gaps, stage FROM "ScopeState"
+      WHERE "scopeKind" = 'bankEvent' AND "scopeKey" = 'synthetic-scope'`)
+      ).rows,
+    ).toEqual([
+      { gaps: [{ ...independent, actions: [kept] }], stage: "working" },
+    ]);
+  });
+});
 
 const RUN = { budgetMs: 20_000 };
 
@@ -1446,12 +1528,12 @@ describe("evidence-facts kernel", () => {
     const id = crypto.randomUUID();
     expect(() =>
       writes(fixtureReadSnapshot, ["summary"], {
-        projection: true,
+        projection: "row",
         entity: "purchase",
       }),
     ).toThrow("Projection targets cannot own entity creation");
     const target = writes(fixtureReadSnapshot, ["summary", "detail"], {
-      projection: true,
+      projection: "row",
     });
     const projection = defineReconciler({
       scope: "fixture.snapshot",

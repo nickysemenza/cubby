@@ -1,3 +1,7 @@
+/**
+ * Keyed reads record the revision and rows from the same statement, including
+ * misses. Same-tick reads coalesce across scopes into one statement per source.
+ */
 import type { BindingBasis } from "@cubby/schemas/kernel/machinery";
 import {
   and,
@@ -19,15 +23,6 @@ import {
 } from "~/server/db/helpers/array-param";
 import { evidenceBinding, factKey } from "~/server/db/kernel-schema";
 import type { RepositoryQueryClient } from "~/server/db/repository-access.boundary";
-/**
- * Keyed reads for a reconciler's `load` (ADR 0029 section 3). Each read
- * records its keys against the scope that asked, including a read that finds
- * no rows, together with the `KeyRev` revision the same statement read, so the
- * revision and the rows share one snapshot. Reads
- * issued in the same tick through different scopes coalesce into one
- * statement per source, so a batch load issues a fixed number of statements
- * when it requests each phase with `Promise.all`.
- */
 import { sha256Text } from "~/server/lib/sha256-text";
 
 import type {
@@ -162,7 +157,10 @@ export class KeyLedger {
   private readonly facts = new Map<string, Map<string, FactRef>>();
   private readonly observations = new Map<string, Map<Key, ObservedFact[]>>();
   private readonly local = new Map<string, Set<Key>>();
-  private readonly loaderAnswers = new Map<string, Map<string, AskKind>>();
+  private readonly loaderAnswers = new Map<
+    string,
+    Map<string, { kind: AskKind; createdAt: number }>
+  >();
 
   recordObservation(
     scopes: readonly string[],
@@ -193,17 +191,22 @@ export class KeyLedger {
     return this.observations.get(scope) ?? new Map<Key, ObservedFact[]>();
   }
 
-  recordLoaderAnswer(scope: string, hash: string, kind: AskKind) {
-    const known = this.loaderAnswers.get(scope) ?? new Map<string, AskKind>();
-    known.set(hash, kind);
+  recordLoaderAnswer(
+    scope: string,
+    hash: string,
+    kind: AskKind,
+    createdAt: number,
+  ) {
+    const known = this.loaderAnswers.get(scope) ?? new Map();
+    known.set(hash, { kind, createdAt });
     this.loaderAnswers.set(scope, known);
   }
 
   loaderAnswersOf(scope: string) {
     return [...(this.loaderAnswers.get(scope) ?? [])].map(
-      ([inputHash, kind]) => ({
+      ([inputHash, answer]) => ({
         inputHash,
-        kind,
+        ...answer,
       }),
     );
   }
@@ -813,11 +816,11 @@ export function createReads(
       keys: readonly Key[],
       where: SQL,
     ) {
-      const name = requireTable(table);
       const predicateKeys = selectKeys(table, keys);
       const { rows, revs } = await revised(table, where, predicateKeys);
       recordAll(scopes, revs, predicateKeys);
       if (single) ledger.recordLocal(scopes, keys);
+      const name = getTableName(table);
       const evidence =
         single && scopes.length === 1 ? observableTables.get(name) : undefined;
       if (evidence)
@@ -830,6 +833,7 @@ export function createReads(
       const predicateKeys = selectKeys(table, keys);
       const { rows, revs } = await revised(table, where, predicateKeys, "id");
       recordAll(scopes, revs, predicateKeys);
+      if (single) ledger.recordLocal(scopes, keys);
       return rows.map((row) => ({ id: String(row.id) }));
     },
 

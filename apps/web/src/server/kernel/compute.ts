@@ -111,6 +111,7 @@ type MissingAnswer = {
 type AnswerRead = {
   inputHash: string;
   output: Json | null;
+  createdAt: number | null;
   envelope?: AskEnvelope;
 };
 
@@ -269,11 +270,12 @@ async function computeBatchInPhase(
       // The first read captured the revision with the output, even for a miss.
       for (const scope of asking) {
         ledger.record(scope, loadedRevisions, [key]);
-        if (known.output !== null)
+        if (known.output !== null && known.createdAt !== null)
           ledger.recordLoaderAnswer(
             scope,
             known.inputHash,
             requested[index]!.kind,
+            known.createdAt,
           );
       }
       return known.output;
@@ -538,7 +540,9 @@ async function computeBatchInPhase(
       validateKernelReadKeys([...registry.reconcilers.values()], keys.keys());
       const missing: MissingAnswer[] = [];
       const used = new Map(
-        ledger.loaderAnswersOf(scope.key).map((used) => [used.inputHash, used]),
+        ledger
+          .loaderAnswersOf(scope.key)
+          .map(({ inputHash, kind }) => [inputHash, { inputHash, kind }]),
       );
       for (const [text, request] of tracked.answers) {
         const known = answers.get(text);
@@ -692,8 +696,16 @@ async function loadAnswers(
   const keys = hashes.map(answerKey);
   const where = sql`${answer.inputHash} = ANY(${textArrayParam(hashes)})`;
   const held = revisions.held(keys);
-  const fields = { inputHash: answer.inputHash, output: answer.output };
-  let rows: { inputHash: string | null; output: Json | null }[];
+  const fields = {
+    inputHash: answer.inputHash,
+    output: answer.output,
+    createdAt: answer.createdAt,
+  };
+  let rows: {
+    inputHash: string | null;
+    output: Json | null;
+    createdAt: Date | null;
+  }[];
   let revs: Map<Key, number>;
   if (held) {
     revs = held;
@@ -715,11 +727,11 @@ async function loadAnswers(
   }
   revisions.observe(revs);
   const found = new Map(
-    rows.flatMap((row) => (row.inputHash ? [[row.inputHash, row.output]] : [])),
+    rows.flatMap((row) => (row.inputHash ? [[row.inputHash, row]] : [])),
   );
   for (const entry of hashed) {
     const prior = entry.retained;
-    const output = prior ? found.get(prior.inputHash) : undefined;
+    const output = prior ? found.get(prior.inputHash)?.output : undefined;
     const compatible =
       prior &&
       output !== undefined &&
@@ -729,9 +741,11 @@ async function loadAnswers(
         entry.request.kind.output.safeParse(output).success);
     const carried = compatible || prior?.pending;
     const hash = carried ? prior!.inputHash : entry.inputHash;
+    const saved = found.get(hash);
     answers.set(entry.text, {
       inputHash: hash,
-      output: found.get(hash) ?? null,
+      output: saved?.output ?? null,
+      createdAt: saved?.createdAt?.getTime() ?? null,
       ...(carried && { envelope: prior!.envelope }),
     });
     for (const scope of entry.request.scopes)

@@ -342,7 +342,8 @@ describe("deterministic cache rebuild", () => {
       ),
     ))
       await getDb(ctx.db).execute(sql`DELETE FROM ${sql.identifier(table)}`);
-    await getDb(ctx.db).execute(sql`DELETE FROM "SearchDocument"`);
+    // Rebuild into fresh search indexes as well as an empty search table.
+    await getDb(ctx.db).execute(sql`TRUNCATE "SearchDocument"`);
     await getDb(ctx.db).execute(sql`DELETE FROM "ProductConversionCoverage"`);
     await getDb(ctx.db).execute(
       sql`UPDATE "Recipe" SET totals = NULL, "totalsComputedAt" = NULL`,
