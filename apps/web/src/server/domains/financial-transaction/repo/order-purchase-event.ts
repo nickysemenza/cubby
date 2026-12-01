@@ -1020,9 +1020,11 @@ export function reconcileOrderPurchase(
       ownsLivePurchase &&
       !recordedLump &&
       !unlinkedSpending &&
-      ![...scopeChoices.keys()].some(
-        (field) =>
-          field.startsWith("line-record:") || field.startsWith("record:"),
+      [...scopeChoices.keys()].every((field) =>
+        accepted.lines.some(
+          (line) =>
+            field === `line:${line.binding?.stableLineId ?? line.lineIndex}`,
+        ),
       ) &&
       accepted.lines.every((line) => {
         const choice = scopeChoices.get(
