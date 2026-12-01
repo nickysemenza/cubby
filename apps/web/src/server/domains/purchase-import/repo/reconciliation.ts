@@ -18,7 +18,7 @@ import { and, eq } from "drizzle-orm";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { ledgerParty, runFinding } from "~/server/db/schema";
+import { importSourceOrder, ledgerParty, runFinding } from "~/server/db/schema";
 import {
   loadExpenseAllocations,
   type ExpenseAllocationRow,
@@ -1168,6 +1168,32 @@ export async function commitSourceOrderReconciliation(
       observationId: head.id,
       runId: prior.runId,
     });
+    // The reviewed writes can satisfy a hold whose first computation read
+    // the preceding Expense rows. Refresh the canonical owner after the
+    // replacement and its source association have both been recorded.
+    if (
+      plan.resolution.kind === "replace_lines" &&
+      current.spend.delta === 0 &&
+      outcomes.some(
+        (outcome) =>
+          outcome.scope.kind === scope.kind &&
+          outcome.scope.key === scope.key &&
+          outcome.status === "waiting" &&
+          outcome.gaps.some(
+            (gap) =>
+              gap.input ===
+              "how the new source corresponds to recorded item spending",
+          ),
+      )
+    ) {
+      const { emitWrites } = await import("~/server/kernel/api");
+      await emitWrites(database, {
+        table: importSourceOrder,
+        ids: [],
+        columns: [],
+        discovers: [scope],
+      });
+    }
     const { publishRunFinding } =
       await import("~/server/domains/run/repo/run-finding");
     for (const item of unresolvedItems)
