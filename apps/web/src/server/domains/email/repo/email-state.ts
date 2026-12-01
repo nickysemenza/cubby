@@ -50,6 +50,7 @@ import {
   emailSuggestedEvidenceSql,
   readExactOrderLinkCandidates,
 } from "~/server/domains/email/repo/email-purchase-links";
+import { originalEvents } from "~/server/domains/email/repo/email-read-indexes";
 import {
   emailEvidence,
   mailOwnerUserIdSql,
@@ -115,13 +116,6 @@ const eventLinkDecisions = defineReadIndex(decision, {
   },
   where: (values) =>
     sql`${decision.field} LIKE 'link:%' AND ${decision.value}->>'eventId' = ANY(${textArrayParam(values)})`,
-});
-/** Matches the leading column of `OrderMailEvent_source_key`. */
-const originalEvents = defineReadIndex(orderMailEvent, {
-  name: "orderMailEvent.original",
-  values: (row) => [row.orderMailId],
-  where: (values) =>
-    sql`${orderMailEvent.orderMailId} = ANY(${columnArrayParam(values)})`,
 });
 /**
  * Matches `RunOperation_mail_outcome_email_idx`; outcomeFor reads only these

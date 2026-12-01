@@ -1,6 +1,7 @@
 import { cardLastFoursOn } from "@cubby/schemas/financial-account";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { decisionChannel } from "@cubby/schemas/kernel/stage";
+import { mailEvent } from "@cubby/schemas/mailbox-research";
 import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 import { moneyToMinor } from "@cubby/shared";
 import { sql } from "drizzle-orm";
@@ -12,13 +13,16 @@ import { canonicalUuids, uuidArrayParam } from "~/server/db/helpers/query";
 import { requestedRows } from "~/server/db/helpers/requested";
 import { decision, manualEntry, recordKey } from "~/server/db/kernel-schema";
 import {
+  email,
   financialAccount,
   financialTransaction,
   purchasePaymentEvidence,
+  orderMailEvent,
   sourceOrderObservation,
   vendor,
   vendorAccount,
 } from "~/server/db/schema";
+import { originalEvents } from "~/server/domains/email/repo/email-read-indexes";
 import { allocationSetViolation } from "~/server/domains/financial-transaction/policy/allocation-set";
 import {
   amountPayments,
@@ -28,6 +32,7 @@ import {
   vendorMerchants,
 } from "~/server/domains/financial-transaction/repo/money-read-indexes";
 import { combinedChargeAllocations } from "~/server/domains/purchase-import/policy/combined-charge";
+import { normalizeOrderKey } from "~/server/domains/purchase-import/policy/order-identity";
 import {
   paymentBankEventKey,
   createOrderPaymentMatcher,
@@ -57,6 +62,7 @@ import {
   recordIdentity,
   effectiveBindings,
   recordSubject,
+  rowKey,
   source,
   type Binding,
   type Pure,
@@ -86,6 +92,7 @@ export type PaymentMatchInput = {
   manuals: (typeof manualEntry.$inferSelect)[];
   recordDecisions: (typeof decision.$inferSelect)[];
   bindings: Binding[];
+  emailPurchaseChoices: ReadonlyMap<string, string>;
   totals: Map<string, bigint | null>;
   /** Each Order's payment set, in `payments` order. */
   paymentsByOrder: ReadonlyMap<string, Payment[]>;
@@ -229,15 +236,13 @@ function orderBindingFallback(
 
 function chosenOrderScope(input: PaymentMatchInput, order: Order, c: Pure) {
   const event = orderEventKey(order);
-  const linked =
-    c.decision("assignment", event, "purchaseId") ??
-    (order.emailId
-      ? c.decision("assignment", `email:${order.emailId}`, "purchaseId")
-      : null);
-  const chosenId =
-    linked?.kind === "set" && typeof linked.value === "string"
-      ? c.reference("purchase", linked.value)
-      : order.purchaseId;
+  const linked = c.decision("assignment", event, "purchaseId");
+  const choice = linked
+    ? linked.kind === "set" && typeof linked.value === "string"
+      ? linked.value
+      : undefined
+    : input.emailPurchaseChoices.get(order.id);
+  const chosenId = choice ? c.reference("purchase", choice) : order.purchaseId;
   // A cross-scope merge leaves the absorbed scope's key pointing at the
   // survivor's id: the live owner wins, independent of row order.
   const owners = input.records.filter(
@@ -253,6 +258,11 @@ function chosenOrderScope(input: PaymentMatchInput, order: Order, c: Pure) {
     .map((record) => record.scopeKey)
     .sort()[0];
 }
+
+const emailEventLink = z.object({
+  decision: z.enum(["linked", "dismissed"]),
+  active: z.boolean().optional(),
+});
 
 const allocationTransaction = z.object({
   table: z.literal("FinancialTransactionAllocation"),
@@ -607,6 +617,12 @@ export const paymentMatching: Pick<
     source.evidence(orderEvidence),
     source.evidence(retainedPaymentEvidence),
     source.bindings,
+    source.table(email, ["orderMailId", "deletedAt"]),
+    source.table(
+      orderMailEvent,
+      ["orderMailId", "event", "orderId", "supersededAt"],
+      [originalEvents],
+    ),
     source.table(sourceOrderObservation, [
       "orderKey",
       "ledgerPartyId",
@@ -808,21 +824,74 @@ export const paymentMatching: Pick<
         ].filter((key) => !closure.visited.has(key));
       });
     }
+    // Sibling Orders may be outside this scope's payment amounts. Fence the
+    // full roster before treating an Email-wide assignment as order authority.
+    const emailRostersOf = await Promise.all(
+      closures.map(async ({ scoped, orders }) => {
+        const ids = [
+          ...new Set(
+            orders.flatMap(({ emailId }) => (emailId ? [emailId] : [])),
+          ),
+        ];
+        const [captures, emails] = await Promise.all([
+          scoped.facts(
+            orderEvidence,
+            ids.map((id) => rowKey("Email", id)),
+          ),
+          scoped.rows(email, ids),
+        ]);
+        const events = await scoped.lookup(orderMailEvent, originalEvents, [
+          ...new Set(
+            [...emails.values()].flatMap((mail) =>
+              mail.orderMailId && !mail.deletedAt ? [mail.orderMailId] : [],
+            ),
+          ),
+        ]);
+        return new Map(
+          ids.flatMap((id) => {
+            const mail = emails.get(id);
+            return mail && !mail.deletedAt
+              ? [
+                  [
+                    id,
+                    {
+                      captures: captures.get(rowKey("Email", id)) ?? [],
+                      events: events.filter(
+                        (event) =>
+                          event.orderMailId === mail.orderMailId &&
+                          !event.supersededAt &&
+                          mailEvent.safeParse(event.event).success,
+                      ),
+                    },
+                  ] as const,
+                ]
+              : [];
+          }),
+        );
+      }),
+    );
     // A scope's Orders name their charges and Purchases through in-force
     // decisions on their events and Emails. An identity `same` can select a
     // charge at an amount outside the closure; a `purchaseId` assignment
     // chooses the Purchase whose owner the proof follows; a `vendorAccountId`
     // assignment names the purchaser whose cards may pay.
     const subjectsOf = closures.map(
-      (closure) =>
+      (closure, index) =>
         new Set(
           closure.orders.flatMap((row) => [
             orderEventKey(row),
             `purchaseEvent:${orderEventKey(row)}`,
-            ...(row.emailId ? [recordSubject("email", row.emailId)] : []),
+            ...(row.emailId && emailRostersOf[index]!.has(row.emailId)
+              ? [recordSubject("email", row.emailId)]
+              : []),
           ]),
         ),
     );
+    emailRostersOf.forEach((rosters, index) => {
+      for (const roster of rosters.values())
+        for (const event of roster.events)
+          subjectsOf[index]!.add(`emailEvent:${event.id}`);
+    });
     const eventsOf = closures.map(
       (closure) => new Set(closure.orders.map(orderEventKey)),
     );
@@ -838,7 +907,7 @@ export const paymentMatching: Pick<
       ),
       sql`${decision.id} = ANY(ARRAY(
         SELECT DISTINCT ON (d.subject, d.channel, d.slot) d.id FROM "Decision" d
-        WHERE (d.channel = ${decisionChannel.enum.assignment} AND d.slot IN ('purchaseId', 'vendorAccountId')
+        WHERE (d.channel = ${decisionChannel.enum.assignment} AND (d.slot IN ('purchaseId', 'vendorAccountId') OR d.field LIKE 'link:%')
             AND d.subject = ANY(${textArrayParam(allSubjects)}))
           OR (d.channel = ${decisionChannel.enum.identity}
             AND (d.subject = ANY(${textArrayParam(allEvents)}) OR d.other = ANY(${textArrayParam(allEvents)})))
@@ -862,6 +931,75 @@ export const paymentMatching: Pick<
           : [];
       }),
     );
+    const assignments = new Map(
+      choices
+        .filter((row) => row.channel === "assignment" && row.field)
+        .map((row) => [`${row.subject}:${row.field}`, row]),
+    );
+    const emailPurchaseChoicesOf = closures.map(({ orders }, index) => {
+      const chosen = new Map<string, string>();
+      for (const order of orders) {
+        if (!order.emailId) continue;
+        const roster = emailRostersOf[index]!.get(order.emailId);
+        if (!roster) continue;
+        const root = recordSubject("email", order.emailId);
+        const printed = order.extraction.candidate?.orderId;
+        const orderId = printed ? normalizeOrderKey(printed) : null;
+        const eventKey = orderEventKey(order);
+        const samePrintedOrder = (id: string | null | undefined) =>
+          id && orderId && normalizeOrderKey(id) === orderId;
+        if (
+          roster.captures.some(
+            (capture) =>
+              orderEventKey(capture) !== eventKey &&
+              samePrintedOrder(capture.extraction.candidate?.orderId),
+          )
+        )
+          continue;
+        const singleCaptureOrder =
+          roster.captures.length > 0 &&
+          roster.captures.every(
+            (capture) => orderEventKey(capture) === eventKey,
+          );
+        const matched = roster.events.filter((event) =>
+          event.orderId
+            ? samePrintedOrder(event.orderId)
+            : roster.events.length === 1 && singleCaptureOrder,
+        );
+        const targets = new Set<string>();
+        let reviewedEvent = false;
+        for (const event of matched) {
+          const pointer = assignments.get(`emailEvent:${event.id}:purchaseId`);
+          if (!pointer) continue;
+          reviewedEvent = true;
+          if (pointer.kind !== "set" || typeof pointer.value !== "string")
+            continue;
+          const link = assignments.get(`${root}:link:${pointer.value}`);
+          const evidence = emailEventLink.safeParse(link?.value);
+          if (
+            link?.kind === "set" &&
+            evidence.success &&
+            evidence.data.decision === "linked" &&
+            evidence.data.active !== false
+          )
+            targets.add(pointer.value);
+        }
+        if (reviewedEvent) {
+          if (targets.size === 1) chosen.set(order.id, [...targets][0]!);
+          continue;
+        }
+        if (!singleCaptureOrder || matched.length !== roster.events.length)
+          continue;
+        const pointer = assignments.get(`${root}:purchaseId`);
+        if (pointer?.kind !== "set" || typeof pointer.value !== "string")
+          continue;
+        // The Email-wide pointer predates event choices. A current event link
+        // or dismissal must never regain authority through the legacy slot.
+        if (!assignments.has(`${root}:link:${pointer.value}`))
+          chosen.set(order.id, pointer.value);
+      }
+      return chosen;
+    });
     const purchaseChoicesOf = subjectsOf.map((subjects) =>
       choices.flatMap((row) =>
         row.channel === decisionChannel.enum.assignment &&
@@ -1122,6 +1260,7 @@ export const paymentMatching: Pick<
             manuals,
             recordDecisions: recorded,
             bindings,
+            emailPurchaseChoices: emailPurchaseChoicesOf[index]!,
             totals,
             paymentsByOrder,
             vendorsByMerchant,
