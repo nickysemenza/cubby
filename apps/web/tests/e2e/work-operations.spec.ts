@@ -71,7 +71,7 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
   ).toBeVisible();
   const workPages = page.getByRole("navigation", { name: "Work pages" });
   await expect(
-    workPages.getByRole("link", { name: "Suggestions" }),
+    workPages.getByRole("link", { name: "Changes by Cubby" }),
   ).toBeVisible();
   await expect(workPages.getByRole("link", { name: "Queue" })).toBeVisible();
   await page.screenshot({

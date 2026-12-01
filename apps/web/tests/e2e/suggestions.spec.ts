@@ -32,6 +32,7 @@ import {
 import {
   createEntityFixture,
   createEvidenceHarnessContext,
+  ensureMemberParty,
 } from "./fixtures/core";
 
 /** Keep a scenario's generation independent of earlier imports in its worker database. */
@@ -43,6 +44,8 @@ test("reviews a field suggestion for a named record", async ({
   page,
 }, testInfo) => {
   const { db, actor } = await createEvidenceHarnessContext(page);
+  // Today's Needs you is read by a linked household member.
+  await ensureMemberParty(page, uniqueName(testInfo, "Synthetic member"));
   const categoryName = uniqueName(testInfo, "Suggested category");
   const category = await createEntityFixture(page, "productCategory", {
     name: categoryName,

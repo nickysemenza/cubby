@@ -10,6 +10,7 @@ import {
   createEntityFixture,
   createFixtureGraph,
   createEvidenceHarnessContext,
+  ensureMemberParty,
 } from "./fixtures/core";
 import { gotoAuthenticatedPage, uniqueName } from "./support/e2e-helpers";
 import { expect, test } from "./support/e2e-test";
@@ -119,6 +120,8 @@ test("new proposal families require explicit review and preserve merge confirmat
 }, testInfo) => {
   test.slow();
   const { db } = await createEvidenceHarnessContext(page);
+  // Today's Needs you is read by a linked household member.
+  await ensureMemberParty(page, uniqueName(testInfo, "Synthetic member"));
   const { first, second, conflicted } = await createFixtureGraph(
     page,
     async (create) => {

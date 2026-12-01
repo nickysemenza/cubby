@@ -1,3 +1,5 @@
+import { entityFieldModels } from "@cubby/schemas/entity-fields";
+import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import type { LedgerPartyId } from "@cubby/schemas/identifiers";
 import type { SuggestionListRow } from "@cubby/schemas/suggestion-list";
 import type { workQueueOutSchema } from "@cubby/schemas/work-queue";
@@ -90,6 +92,10 @@ const REVIEW_ACTIONS: TodayRow["actions"] = ["edit", "open", "skip"];
 const recordOpen = (id: string): TodayRow["open"] => ({ to: `/${id}` });
 const dayStart = (day: string) => `${day}T00:00:00.000Z`;
 
+const fieldLabel = (entity: ShortcodeEntity, field: string) =>
+  entityFieldModels[entity].fields.find((model) => model.key === field)
+    ?.label ?? field;
+
 const show = (value: unknown): string => {
   if (value === null || value === undefined || value === "") return "(empty)";
   if (typeof value === "string") return value;
@@ -105,7 +111,7 @@ function summaryText(row: SuggestionListRow): string {
         case "record":
           return part.ref.id;
         case "field":
-          return part.field;
+          return fieldLabel(part.entity, part.field);
         case "value":
           return show(part.value);
         case "amount":
@@ -143,10 +149,11 @@ function suggestionRow(row: SuggestionListRow): TodayRow {
         id: `suggestion:${row.suggestionId}`,
         kind: "suggestion",
         tier: TIER.suggestion,
-        detail: `${row.evidence.field} on ${row.record.id}`,
+        title: `Review ${fieldLabel(row.record.entity, row.evidence.field)}`,
+        detail: `on ${row.record.id}`,
         effect: accept
           ? [
-              `${row.evidence.field}: ${show(row.evidence.currentValue)} → ${show(row.evidence.suggestedValue)}`,
+              `${fieldLabel(row.record.entity, row.evidence.field)}: ${show(row.evidence.currentValue)} → ${show(row.evidence.suggestedValue)}`,
             ]
           : [],
         actions: [
@@ -396,27 +403,35 @@ export async function readTodayNeedsYou({
         : row,
     ),
   });
+  // A record's own pending field Suggestion is its Needs you row; its kernel
+  // hold would list the same decision twice.
+  const suggested = new Set(
+    suggestions.items
+      .filter((row) => row.family === "field")
+      .map((row) => row.record.id),
+  );
   for (const item of clusters.items)
-    add({
-      id: `member_hold:${item.cluster.key}`,
-      kind: "member_hold",
-      tier: TIER.member_hold,
-      since: item.since ?? generatedAt,
-      subject: {
-        entity: item.entity,
-        id: item.shortcode,
-        label: item.shortcode,
-      },
-      title: item.firstGap,
-      detail:
-        item.cluster.count > 1
-          ? `${item.cluster.count} records: ${item.cluster.sample.join(", ")}`
-          : null,
-      effect: [],
-      actions: REVIEW_ACTIONS,
-      open: recordOpen(item.shortcode),
-      source: { cluster: item.cluster.key },
-    });
+    if (item.cluster.count > 1 || !suggested.has(item.shortcode))
+      add({
+        id: `member_hold:${item.cluster.key}`,
+        kind: "member_hold",
+        tier: TIER.member_hold,
+        since: item.since ?? generatedAt,
+        subject: {
+          entity: item.entity,
+          id: item.shortcode,
+          label: item.shortcode,
+        },
+        title: item.firstGap,
+        detail:
+          item.cluster.count > 1
+            ? `${item.cluster.count} records: ${item.cluster.sample.join(", ")}`
+            : null,
+        effect: [],
+        actions: REVIEW_ACTIONS,
+        open: recordOpen(item.shortcode),
+        source: { cluster: item.cluster.key },
+      });
   counts.member_hold = Math.max(counts.member_hold, clusters.clusterCount);
 
   for (const suggestion of suggestions.items) add(suggestionRow(suggestion));
