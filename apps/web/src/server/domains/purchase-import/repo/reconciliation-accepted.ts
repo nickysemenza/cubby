@@ -1482,6 +1482,7 @@ async function settleAcceptedProductFindings(
         if (!finding.summary.startsWith(prefix)) continue;
         const reason = finding.summary.slice(prefix.length);
         const fingerprints = [
+          `replacement:${expenseRow.id}`,
           await sha256Hex(
             JSON.stringify({
               observationId: state.fact.id,
