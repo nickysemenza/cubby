@@ -512,6 +512,108 @@ describe("reviewed accepted source Product association", () => {
     expect(count.rows[0]?.n).toBe(1);
   });
 
+  it.each(["existing", "new"] as const)(
+    "reviews a retained %s Product while a payment baseline disagreement remains held",
+    async (kind) => {
+      const seeded = await world(false, false, false);
+      const { and } = await import("drizzle-orm");
+      const { recordKey, evidenceBinding, scopeState } =
+        await import("~/server/db/kernel-schema");
+      const { reconcileNow } = await import("~/server/kernel/api");
+      const { orderEventKey } = await import("./order-evidence");
+      const [source] = await seeded.db.select().from(sourceOrderObservation);
+      if (!source || !seeded.item.purchaseId)
+        throw new Error("Synthetic source missing");
+      const owners = await seeded.db
+        .select()
+        .from(recordKey)
+        .where(eq(recordKey.entityId, seeded.item.purchaseId));
+      const owner = owners.find(
+        (v) => v.entity === "purchase" && v.scopeKind === "purchaseEvent",
+      );
+      if (!owner) throw new Error("Synthetic owner missing");
+      const legacy = "00000000-0000-4000-8000-000000000007";
+      await seeded.db
+        .update(recordKey)
+        .set({ scopeKey: legacy })
+        .where(
+          and(
+            eq(recordKey.scopeKind, "purchaseEvent"),
+            eq(recordKey.scopeKey, owner.scopeKey),
+          ),
+        );
+      await seeded.db
+        .update(evidenceBinding)
+        .set({ scopeKey: legacy, eventKey: legacy, basis: "baseline" })
+        .where(
+          and(
+            eq(evidenceBinding.factKind, "orderObservation"),
+            eq(evidenceBinding.factId, source.id),
+          ),
+        );
+      const [payment] = await seeded.db.select().from(purchasePaymentEvidence);
+      if (!payment) throw new Error("Synthetic payment missing");
+      await seeded.db.insert(evidenceBinding).values({
+        factKind: "retainedPayment",
+        factId: payment.id,
+        basis: "baseline",
+        eventKey: "bank:00000000-0000-4000-8000-000000000008",
+        scopeKind: "purchaseEvent",
+        scopeKey: legacy,
+      });
+      const amountScope = "payment:amount:USD:4000";
+      await reconcileNow(ctx.db, [
+        { kind: "purchaseEvent", key: amountScope },
+        { kind: "purchaseEvent", key: orderEventKey(source) },
+      ]);
+      const getHold = async () =>
+        (
+          await seeded.db
+            .select()
+            .from(scopeState)
+            .where(
+              and(
+                eq(scopeState.scopeKind, "purchaseEvent"),
+                eq(scopeState.scopeKey, amountScope),
+              ),
+            )
+        )[0]?.gaps;
+      const hold = await getHold();
+      expect(hold).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            input:
+              "the accepted baseline payment binding disagrees with the current movement",
+          }),
+        ]),
+      );
+      const before = await seeded.snapshot();
+      const bindings = await seeded.db.select().from(evidenceBinding);
+      const resolution =
+        kind === "new" ? seeded.newProductResolution : seeded.resolution;
+      expect(await seeded.commit(resolution)).toMatchObject({
+        alreadyApplied: false,
+      });
+      expect(await seeded.commit(resolution)).toMatchObject({
+        alreadyApplied: true,
+      });
+      const after = await seeded.snapshot();
+      const productId = after.expenses.find(
+        (row) => row.id === seeded.item.id,
+      )?.productId;
+      expect(productId).toBeTruthy();
+      expect(kind === "new" || productId === seeded.photographed.entityId).toBe(
+        true,
+      );
+      expect(after.attributions).toEqual(before.attributions);
+      expect(after.payments).toEqual(before.payments);
+      expect(after.stock).toEqual(before.stock);
+      expect(after.observations).toEqual(before.observations);
+      expect(await seeded.db.select().from(evidenceBinding)).toEqual(bindings);
+      expect(await getHold()).toEqual(hold);
+    },
+    60_000,
+  );
   it.each(["receipt_photo"] as const)(
     "repairs an unresolved %s Product with an ordinary Expense edit",
     async (sourceKind) => {
