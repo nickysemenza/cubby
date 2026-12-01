@@ -953,7 +953,13 @@ The proposed effects determine who acts (`kernel/drift-ruling.ts`):
   and every bank allocation by id with its transaction and amount). Unequal reads, including
   a split or replaced Expense, or a removed or rewritten record a member's
   current Decision holds, roll it back.
-  Without a money read-back, Cubby approves only a correction of the scope's
+  Cubby can also approve one isolated settlement allocation when the current
+  order payment and posted statement source independently prove the same
+  whole charge. The order owner checks exclusivity, current evidence and
+  recorded Expense totals in the approval transaction. It verifies the
+  new allocation and preserves the original charge and all existing
+  Purchase, Expense, stock and allocation facts.
+  Cubby also approves a correction of the scope's
   own proofs: the baseline-released change replaces `proven` bindings the
   scope holds with `proven` bindings of the same facts and has no record,
   ownership, baseline, decision-binding or ask effect. Each fact needs a decision binding on the exact

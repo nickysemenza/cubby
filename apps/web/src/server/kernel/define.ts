@@ -600,6 +600,13 @@ export type Reconciler<In = unknown> = {
  * member.
  */
 export type DriftPolicy = {
+  /** Prove an isolated insert and return the facts it must preserve. */
+  provesInsert?(
+    tx: Database,
+    scope: ScopeRef,
+    row: { table: string; id: string; values: ColumnValues },
+    inserted: boolean,
+  ): Promise<Json | null>;
   /** Recheck independent current evidence for moves without a member binding. */
   provesCorrections?(
     tx: Database,

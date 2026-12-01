@@ -43,9 +43,10 @@ function touched(rows: Parameters<NonNullable<DriftPolicy["conserved"]>>[1]) {
  * reviewed correspondence approves it. Read inside the approval's write
  * transaction.
  */
-export const purchaseMoneyFacts: NonNullable<DriftPolicy["conserved"]> = async (
+export const purchaseMoneyFacts = async (
   tx: Database,
-  rows,
+  rows: Parameters<NonNullable<DriftPolicy["conserved"]>>[1],
+  provenAllocationId?: string,
 ) => {
   const wanted = touched(rows);
   const q = repositoryQueries(tx);
@@ -111,6 +112,7 @@ export const purchaseMoneyFacts: NonNullable<DriftPolicy["conserved"]> = async (
         FROM ${financialTransactionAllocation}
         WHERE ${financialTransactionAllocation.purchaseId}::text = ANY(${textArrayParam(ids)})
           AND ${notDeleted(financialTransactionAllocation)}
+          AND ${financialTransactionAllocation.id}::text IS DISTINCT FROM ${provenAllocationId ?? null}
         ORDER BY 1`),
       q.execute<{ id: string; shortcode: string }>(
         sql`SELECT id::text, shortcode FROM "LedgerParty"`,

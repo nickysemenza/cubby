@@ -1,5 +1,6 @@
 import { type FinancialAccountId } from "@cubby/schemas/identifiers";
 import { importWriterInput } from "@cubby/schemas/purchase-import";
+import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import { moneyToMinor } from "@cubby/shared";
 import { and, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
@@ -8,6 +9,7 @@ import { describe, expect, it } from "vitest";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { withKernelApply } from "~/server/db/kernel-apply-context";
 import {
   evidenceBinding,
   recordKey,
@@ -20,25 +22,197 @@ import {
 } from "~/server/db/retained-tables";
 import {
   financialTransactionAllocation,
+  financialAccount,
+  importSourceClaim,
   orderMail,
   orderMailEvent,
   purchase,
   expense,
+  sourceOccurrence,
 } from "~/server/db/schema";
 import { publishEmailLinkDecision } from "~/server/domains/email/repo/email-link-write";
-import { seedBankTransaction } from "~/server/domains/financial-transaction/repo/bank.fixtures";
+import {
+  seedBankTransaction,
+  updateSeedBankTransaction,
+} from "~/server/domains/financial-transaction/repo/bank.fixtures";
+import { provenOrderSettlement } from "~/server/domains/financial-transaction/repo/proven-order-settlement";
 import {
   appendOrderEvidence,
   orderEventKey,
   paymentAmountKey,
 } from "~/server/domains/purchase-import/repo/order-evidence";
 import { orderProofDependencies } from "~/server/domains/purchase-import/repo/payment-match";
+import { recordSourceTransactionRecords } from "~/server/domains/transaction-import/repo/source-transaction-record";
 import { decide, reconcileNow, recordSubject } from "~/server/kernel/api";
 
 import { startImportRunFixture } from "../service/import-run.fixtures";
 
 describe("settlement from retained order evidence", () => {
   const ctx = withTestDb();
+
+  it("proves a whole settlement from both originals and reads back only the intended allocation", async () => {
+    const setup = await world();
+    const database = getDb(ctx.db);
+    const run = await startImportRunFixture(ctx.db, setup.run);
+    const orderId = "SYNTHETIC-DURABLE-ORDER";
+    const orderKey = `${setup.vendor.id}/order/${orderId}`;
+    const source = {
+      kind: "mail_message" as const,
+      externalKey: "synthetic:durable",
+      checksum: "d".repeat(64),
+    };
+    const input = importWriterInput.parse({
+      runId: run.id,
+      ledgerPartyId: setup.party.id,
+      vendorId: setup.vendor.id,
+      vendorAccountId: setup.account.id,
+      source,
+      extraction: {
+        status: "ready",
+        candidate: {
+          orderId,
+          merchant: setup.vendor.name,
+          orderedAt: "2026-09-01T12:00:00Z",
+          currency: "USD",
+          printedGrandTotal: 27,
+          lines: [
+            { title: "Synthetic item", amount: 27, lineKind: "principal" },
+          ],
+          payments: [{ amount: 27, tender: "card" }],
+        },
+      },
+      primaryDocumentImageId: null,
+      screenshotImageId: null,
+    });
+    const [original] = await appendOrderEvidence(ctx.db, [{ input, orderKey }]);
+    if (!original) throw new Error("Synthetic order observation missing");
+    const scope = { kind: "purchaseEvent", key: orderEventKey(original) };
+    const paymentScope = {
+      kind: "purchaseEvent",
+      key: paymentAmountKey(2700n),
+    };
+    await reconcileNow(ctx.db, [paymentScope, scope]);
+    await reconcileNow(ctx.db, [scope]);
+    const [order] = await database
+      .select()
+      .from(purchase)
+      .where(notDeleted(purchase));
+    if (!order) throw new Error("Synthetic Purchase missing");
+    const [claim] = await database
+      .insert(importSourceClaim)
+      .values({
+        ...source,
+        ledgerPartyId: setup.party.id,
+        firstRunId: run.id,
+        lastRunId: run.id,
+      })
+      .returning();
+    if (!claim) throw new Error("Synthetic source claim missing");
+    await database
+      .update(sourceOrderObservation)
+      .set({ sourceClaimId: claim.id, purchaseId: order.id })
+      .where(eq(sourceOrderObservation.id, original.id));
+    await database
+      .update(purchasePaymentEvidence)
+      .set({ sourceClaimId: claim.id, purchaseId: order.id })
+      .where(eq(purchasePaymentEvidence.orderObservationId, original.id));
+    const bank = await charge(setup.card.id, {
+      amount: 27,
+      postedDate: "2026-09-02",
+      merchant: setup.vendor.name,
+    });
+    const retainStatement = (accountDescriptor: string) =>
+      recordSourceTransactionRecords(
+        ctx.db,
+        recordSourceTransactionRecordsInput.parse({
+          import: {
+            source: "monarch",
+            label: "Synthetic statement",
+            fingerprint: `synthetic-settlement:${accountDescriptor}`,
+            dateKind: "posted",
+            rowCountDeclared: 1,
+            notes: null,
+          },
+          rows: [
+            {
+              rowPosition: 1,
+              providerTransactionId: "synthetic-settlement",
+              providerAccountId: "synthetic-settlement-account",
+              accountDescriptor,
+              statementDate: "2026-09-02",
+              providerAmount: -27,
+              merchant: setup.vendor.name,
+              providerStatus: "posted",
+              rawDescription: "SYNTHETIC PURCHASE",
+              sourceCategory: null,
+              providerNotes: null,
+            },
+          ],
+        }),
+        ctx.actor,
+      );
+    await retainStatement("Synthetic card");
+    await database
+      .update(sourceOccurrence)
+      .set({ acceptedTransactionId: bank.id });
+    await reconcileNow(ctx.db, [paymentScope]);
+    const row = {
+      table: "FinancialTransactionAllocation",
+      id: crypto.randomUUID(),
+      values: {
+        transactionId: bank.id,
+        purchaseId: order.id,
+        amountMinor: 2700n,
+        confirmsMerchant: true,
+      },
+    };
+    await expect(
+      provenOrderSettlement(ctx.db, scope, row, false),
+    ).resolves.toBeNull();
+    await database
+      .update(financialAccount)
+      .set({
+        sourceAliases: [
+          {
+            source: "monarch",
+            alias: "Synthetic card",
+            externalAccountId: null,
+          },
+        ],
+      })
+      .where(eq(financialAccount.id, setup.card.id));
+    expect(
+      await provenOrderSettlement(ctx.db, scope, row, false),
+    ).not.toBeNull();
+    const competing = await charge(setup.card.id, {
+      amount: 27,
+      postedDate: "2026-09-02",
+      merchant: setup.vendor.name,
+    });
+    await expect(
+      provenOrderSettlement(ctx.db, scope, row, false),
+    ).resolves.toBeNull();
+    await updateSeedBankTransaction(ctx.db, competing.id, { status: "void" });
+    await reconcileNow(ctx.db, [paymentScope]);
+    const before = await provenOrderSettlement(ctx.db, scope, row, false);
+    expect(before).not.toBeNull();
+    await expect(
+      provenOrderSettlement(ctx.db, scope, row, true),
+    ).resolves.toBeNull();
+    await withKernelApply(null, async () =>
+      database.insert(financialTransactionAllocation).values({
+        id: row.id,
+        ...row.values,
+      }),
+    );
+    await expect(
+      provenOrderSettlement(ctx.db, scope, row, true),
+    ).resolves.toEqual(before);
+    await retainStatement("Incompatible synthetic card");
+    await expect(
+      provenOrderSettlement(ctx.db, scope, row, true),
+    ).resolves.toBeNull();
+  });
 
   it("keeps an ambiguous order payment unbound until a same decision, then binds the complete set", async () => {
     const setup = await world();

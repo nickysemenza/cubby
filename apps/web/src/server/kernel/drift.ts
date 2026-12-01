@@ -68,6 +68,7 @@ import {
 } from "./drift-deferral";
 import {
   driftPlan,
+  isolatedInsert,
   noChangeDrift,
   proofCorrections,
   type DriftPlan,
@@ -272,6 +273,16 @@ export async function currentDriftPlan(
 ): Promise<DriftPlan> {
   if (plan.ruling !== "rewrite" || plan.computed.reconciler.drift?.conserved)
     return plan;
+  const insert = isolatedInsert(plan.computed, plan.diff);
+  if (insert && plan.computed.reconciler.drift?.provesInsert)
+    return (await plan.computed.reconciler.drift.provesInsert(
+      tx,
+      plan.computed.scope,
+      insert,
+      false,
+    )) !== null
+      ? plan
+      : { ...plan, ruling: "hold" };
   const proofs = proofCorrections(plan.computed, plan.diff);
   return proofs && (await corroboratedProofs(tx, plan.computed, proofs))
     ? plan
@@ -1195,7 +1206,7 @@ async function approveOne(
     /** Cubby's rewrite approval: the money read-back that must hold. */
     guard?: ApplyGuard;
     /** The rule a Cubby approval cites on its Decision. */
-    rule?: string;
+    rule?: (plan: DriftPlan) => string;
   },
 ): Promise<ApprovalOutcome> {
   try {
@@ -1274,7 +1285,7 @@ async function approveOne(
           value: {
             proposalHash,
             scope: options.approvalScope,
-            ...(options.rule ? { rule: options.rule } : {}),
+            ...(options.rule ? { rule: options.rule(plan) } : {}),
           },
           proposalHash,
         },
@@ -1290,6 +1301,7 @@ async function approveOne(
 /** The rules a Cubby approval cites on its Decision. */
 const MONEY_CONSERVING_RULE = "money-conserving rewrite";
 const CORROBORATED_PROOF_RULE = "corroborated proof correction";
+const PROVEN_INSERT_RULE = "independently proven insert";
 
 /**
  * Cubby approves a rewrite itself (ADR 0029 section 11) through the same
@@ -1305,7 +1317,23 @@ export async function approveByCubby(
   scope: ScopeRef,
   proposalHash: string,
 ): Promise<ApprovalOutcome | "held"> {
-  const conserves = !!registry.reconcilers.get(scope.kind)?.drift?.conserved;
+  const guard: ApplyGuard = async (tx, computed, diff) => {
+    if (computed.reconciler.drift?.conserved)
+      return conservationGuard(tx, computed, diff);
+    const insert = isolatedInsert(computed, diff);
+    const prove = computed.reconciler.drift?.provesInsert;
+    if (insert && prove) {
+      const before = await prove(tx, computed.scope, insert, false);
+      if (before === null)
+        throw new KernelRefusal("Current evidence does not prove the insert");
+      return async () => {
+        const after = await prove(tx, computed.scope, insert, true);
+        if (after === null || canonicalJson(after) !== canonicalJson(before))
+          throw new KernelRefusal("The insert did not preserve its read-back");
+      };
+    }
+    return proofCorrectionGuard(tx, computed, diff);
+  };
   const outcome = await approveOne(
     db,
     registry,
@@ -1315,8 +1343,16 @@ export async function approveByCubby(
     {
       approvalScope: "item",
       mode: "background",
-      guard: conserves ? conservationGuard : proofCorrectionGuard,
-      rule: conserves ? MONEY_CONSERVING_RULE : CORROBORATED_PROOF_RULE,
+      guard,
+      rule: ({ computed, diff }) => {
+        if (computed.reconciler.drift?.conserved) return MONEY_CONSERVING_RULE;
+        if (
+          computed.reconciler.drift?.provesInsert &&
+          isolatedInsert(computed, diff)
+        )
+          return PROVEN_INSERT_RULE;
+        return CORROBORATED_PROOF_RULE;
+      },
     },
   );
   if (outcome !== "stale") return outcome;

@@ -98,6 +98,7 @@ import {
   vendorNames,
 } from "./money-read-indexes";
 import { loadOrderPurchaseInput } from "./order-purchase-input";
+import { provenOrderSettlement } from "./proven-order-settlement";
 import { partlyPaidPurchases } from "./purchase-candidate-index";
 import { purchaseMoneyFacts } from "./purchase-money-facts";
 
@@ -2112,8 +2113,9 @@ export function createPurchaseEvent({
   return defineReconciler<Input | PaymentMatchInput>({
     scope: purchaseEvent.scope,
     lane: purchaseEvent.lane,
-    version: 16,
+    version: 17,
     drift: {
+      provesInsert: provenOrderSettlement,
       async provesCorrections(tx, corrections) {
         if (corrections.some(({ fact }) => fact.kind !== orderEvidence.kind))
           return false;
