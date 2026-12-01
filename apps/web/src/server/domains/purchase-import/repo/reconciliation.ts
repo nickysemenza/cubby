@@ -541,6 +541,31 @@ export async function reviewResolution(
       tender: row.tender,
       description: row.description ?? undefined,
     })),
+    classificationChanges:
+      resolution.kind === "replace_lines"
+        ? state.expenses.flatMap((row) => {
+            if (!resolution.expenseIds.some((id) => id === row.shortcode))
+              return [];
+            const binding = bindings.find(
+              (entry) => entry.expenseId === row.shortcode,
+            );
+            const adjustment =
+              binding &&
+              candidate.lines[binding.lineIndex]?.lineKind !== "principal";
+            const clearsClassification =
+              !binding || (adjustment && row.lineKind === "principal");
+            const lost = [
+              clearsClassification && row.projectId && "Project",
+              clearsClassification &&
+                row.spendingCategoryId &&
+                "spending category",
+              !binding && row.trade && "trade",
+            ].filter(Boolean);
+            return lost.length
+              ? [`${row.shortcode} will lose its recorded ${lost.join(", ")}.`]
+              : [];
+          })
+        : undefined,
     proposedPayments: foreign ? [] : candidate.payments,
     allocationTotal:
       state.allocations.reduce((sum, row) => sum + cents(row.amount), 0) / 100,
@@ -608,6 +633,35 @@ export async function prepareSourceOrderReconciliation(
   const input = prepareSourceOrderReconciliationInput.parse(rawInput);
   if ("sourceOrderId" in input)
     return prepareAcceptedSourceOrderReconciliation(db, input, actor);
+  const historicalPreview = await withTransaction(
+    db,
+    async (tx) => {
+      const loaded = await readHistoricalFinding(
+        tx,
+        input.id,
+        actor,
+        input.resolution,
+      );
+      if (!loaded) return null;
+      if (input.resolution.kind !== "replace_lines")
+        throw createAppError(
+          "PURCHASE_IMPORT_REVIEW_INVALID",
+          "Choose the recorded Expenses for the replacement.",
+        );
+      const review = await reviewResolution(
+        tx,
+        loaded.state,
+        loaded.fix,
+        input.resolution,
+      );
+      return prepareSourceOrderReconciliationOut.options[0].parse({
+        id: input.id,
+        ...review,
+      });
+    },
+    { accessMode: "read only", isolationLevel: "repeatable read" },
+  );
+  if (historicalPreview) return historicalPreview;
   return withTransaction(db, async (tx) => {
     await enterWriteTransaction(tx, { lane: "money", mode: "member" });
     await lockFindingSettlement(tx, input.id, actor);
@@ -631,6 +685,11 @@ export async function prepareSourceOrderReconciliation(
       throw new Error(
         "This finding has no source-order reconciliation proposal.",
       );
+    if (fix.retainedPreparation)
+      throw createAppError(
+        "PURCHASE_IMPORT_REVIEW_STALE",
+        "The retained order review changed. Open the current finding.",
+      );
     const [owner] = await tx
       .select()
       .from(ledgerParty)
@@ -652,27 +711,14 @@ export async function prepareSourceOrderReconciliation(
       undefined,
       actor,
     );
-    if (
-      fix.retainedPreparation &&
-      (input.resolution.kind !== "replace_lines" ||
-        (await historicalDiscrepancyFingerprint(state)) !==
-          fix.retainedPreparation.evidenceFingerprint)
-    )
-      throw createAppError(
-        "PURCHASE_IMPORT_REVIEW_STALE",
-        "The retained order discrepancy changed. Refresh the finding.",
-      );
     const review = await reviewResolution(tx, state, fix, input.resolution);
-    // The reviewed preview belongs to the current finding; `judgment` keeps
-    // the original proposal.
-    if (!fix.retainedPreparation)
-      await updateRunFinding(tx, finding.id, {
-        proposedFix: proposedImportFix.parse({
-          ...fix,
-          reviewedFingerprint: review.reviewedFingerprint,
-          review,
-        }),
-      });
+    await updateRunFinding(tx, finding.id, {
+      proposedFix: proposedImportFix.parse({
+        ...fix,
+        reviewedFingerprint: review.reviewedFingerprint,
+        review,
+      }),
+    });
     return prepareSourceOrderReconciliationOut.parse({
       id: finding.id,
       ...review,
@@ -1263,61 +1309,82 @@ export async function commitSourceOrderReconciliation(
   return outcomes;
 }
 
+async function readHistoricalFinding(
+  tx: DrizzleTransaction,
+  id: string,
+  actor: ActorContext,
+  resolution?: SourceOrderReconciliationResolution,
+) {
+  const [finding] = await tx
+    .select(runFindingColumns)
+    .from(runFinding)
+    .innerJoin(
+      ledgerParty,
+      and(
+        eq(ledgerParty.id, runFinding.ledgerPartyId),
+        eq(ledgerParty.userId, actor.userId),
+        notDeleted(ledgerParty),
+      ),
+    )
+    .where(eq(runFinding.id, id));
+  if (!finding) return null;
+  const fix = storedImportFix.parse(finding.proposedFix);
+  if (!fix || fix.kind !== "reconcile_source_order" || !fix.retainedPreparation)
+    return null;
+  if (
+    finding.status !== "open" ||
+    finding.entityKind !== "purchase" ||
+    finding.entityId !== fix.purchaseId
+  )
+    throw createAppError(
+      "PURCHASE_IMPORT_REVIEW_STALE",
+      "This retained order review is unavailable.",
+    );
+  const state = await loadSourceReconciliationState(
+    tx,
+    fix,
+    parseEntityId("ledgerParty", finding.ledgerPartyId),
+    resolution,
+    false,
+    actor,
+    false,
+  );
+  const basis = await historicalDiscrepancyFingerprint(state);
+  if (basis !== fix.retainedPreparation.evidenceFingerprint)
+    throw createAppError(
+      "PURCHASE_IMPORT_REVIEW_STALE",
+      "Recorded evidence changed. Refresh the retained order review.",
+    );
+  return { fix, state, basis };
+}
 export async function readHistoricalReconciliation(
   db: Database,
   id: string,
   actor: ActorContext,
 ) {
-  return withTransaction(db, async (tx) => {
-    const [finding] = await tx
-      .select(runFindingColumns)
-      .from(runFinding)
-      .innerJoin(
-        ledgerParty,
-        and(
-          eq(ledgerParty.id, runFinding.ledgerPartyId),
-          eq(ledgerParty.userId, actor.userId),
-          notDeleted(ledgerParty),
-        ),
-      )
-      .where(eq(runFinding.id, id));
-    const fix = storedImportFix.parse(finding?.proposedFix);
-    if (
-      !finding ||
-      finding.status !== "open" ||
-      fix?.kind !== "reconcile_source_order" ||
-      !fix.retainedPreparation ||
-      finding.entityKind !== "purchase" ||
-      finding.entityId !== fix.purchaseId
-    )
-      throw createAppError(
-        "PURCHASE_IMPORT_REVIEW_STALE",
-        "This retained order review is unavailable.",
-      );
-    const state = await loadSourceReconciliationState(
-      tx,
-      fix,
-      parseEntityId("ledgerParty", finding.ledgerPartyId),
-      undefined,
-      false,
-      actor,
-    );
-    const basis = await historicalDiscrepancyFingerprint(state);
-    if (basis !== fix.retainedPreparation.evidenceFingerprint)
-      throw createAppError(
-        "PURCHASE_IMPORT_REVIEW_STALE",
-        "Recorded evidence changed. Refresh the retained order review.",
-      );
-    return historicalReconciliationDetails.parse({
-      fingerprint: basis,
-      lines: state.observation.extraction.candidate?.lines,
-      expenses: state.expenses.map((row) => ({
-        id: row.shortcode,
-        title: row.name,
-        amount: row.cost,
-        productId:
-          state.products.find((p) => p.id === row.productId)?.shortcode ?? null,
-      })),
-    });
-  });
+  return withTransaction(
+    db,
+    async (tx) => {
+      const loaded = await readHistoricalFinding(tx, id, actor);
+      if (!loaded)
+        throw createAppError(
+          "PURCHASE_IMPORT_REVIEW_STALE",
+          "This retained order review is unavailable.",
+        );
+      const { state, basis } = loaded;
+      return historicalReconciliationDetails.parse({
+        fingerprint: basis,
+        lines: state.observation.extraction.candidate?.lines,
+        expenses: state.expenses.map((row) => ({
+          id: row.shortcode,
+          title: row.name,
+          amount: row.cost,
+          productId:
+            state.products.find((p) => p.id === row.productId)?.shortcode ??
+            null,
+        })),
+      });
+    },
+    { accessMode: "read only", isolationLevel: "repeatable read" },
+  );
 }

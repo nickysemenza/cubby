@@ -26,6 +26,9 @@ function OrderReview({ id, close }: { id: string; close: () => void }) {
   const details = useQuery(
     purchaseImport.historicalReconciliation.queryOptions({ id }),
   );
+  const refresh = useMutation(
+    purchaseImport.refreshHistoricalReconciliation.mutationOptions(),
+  );
   const preview = useMutation(
     purchaseImport.prepareReconciliation.mutationOptions(),
   );
@@ -37,7 +40,8 @@ function OrderReview({ id, close }: { id: string; close: () => void }) {
   const data = details.data;
   const pending = preview.isPending || resolve.isPending;
   const review = preview.data;
-  const error = details.error ?? preview.error ?? resolve.error;
+  const error =
+    refresh.error ?? details.error ?? preview.error ?? resolve.error;
   return (
     <Overlay
       open
@@ -46,7 +50,17 @@ function OrderReview({ id, close }: { id: string; close: () => void }) {
       size="lg"
       cancelLabel="Close"
     >
-      {error && <ErrorDisplay error={error} />}
+      {error && (
+        <>
+          <ErrorDisplay error={error} />
+          <Button
+            disabled={refresh.isPending}
+            onClick={() => refresh.mutate({ id }, { onSuccess: close })}
+          >
+            Refresh findings
+          </Button>
+        </>
+      )}
       {data && (
         <>
           <fieldset disabled={pending}>
@@ -162,6 +176,9 @@ function OrderReview({ id, close }: { id: string; close: () => void }) {
                   {data.lines[binding.lineIndex]?.title} · {binding.expenseId} ·{" "}
                   {binding.productId ?? "No Product"}
                 </p>
+              ))}
+              {review.classificationChanges?.map((change) => (
+                <p key={change}>{change}</p>
               ))}
               {review.originalAttributions.map((share) => (
                 <p key={`${share.expenseId}-${share.role}-${share.partyId}`}>

@@ -192,8 +192,12 @@ and preview a replacement from the Purchase's Work row. Reading or keeping the
 proposal preserves the accepted ledger and original. Approval rechecks the
 source bytes, association, Expenses and settlement before promoting the
 preparation and applying the reviewed replacement in one transaction.
+Independent originals with matching line discrepancies share the decision.
+Keeping recorded lines survives changes to classifications and allocations.
+Refreshing Purchase findings rechecks each retained preparation and retires
+resolved discrepancies.
 
-Source-order reconciliation preparation belongs to the mutating `purchase_import`
+Ordinary source-order reconciliation preparation belongs to the mutating `purchase_import`
 tool because it persists the reviewed fingerprint and may promote a validated
 historical observation; it changes no ledger or stock.
 

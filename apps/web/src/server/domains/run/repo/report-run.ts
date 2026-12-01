@@ -345,6 +345,8 @@ function findingFix(finding: RunDetail["findings"][number]) {
         line(`Recorded · ${expense.title} · ${amount(expense.amount)}`),
       );
     if (review.resolution.kind === "replace_lines") {
+      for (const change of review.classificationChanges ?? [])
+        lines.push(line(change));
       for (const share of review.attributions)
         lines.push(
           line(

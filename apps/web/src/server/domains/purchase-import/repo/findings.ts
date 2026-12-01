@@ -91,7 +91,7 @@ import {
   commitSourceOrderReconciliation,
   reviewResolution,
 } from "./reconciliation";
-import { lockPartySettlement } from "./settlement-lock";
+import { lockFindingSettlement } from "./reconciliation-state";
 import { existingExpenses, lineProductResolver } from "./writer";
 import { receiptProductQuantity } from "./writer-plan";
 
@@ -506,30 +506,6 @@ async function applyAggregateReplacement(
   );
 }
 
-async function lockFindingSettlement(
-  tx: DrizzleTransaction,
-  id: string,
-  actor: ActorContext,
-) {
-  const [owner] = await tx
-    .select({ ledgerPartyId: runFindingColumns.ledgerPartyId })
-    .from(runFinding)
-    .innerJoin(
-      ledgerParty,
-      and(
-        eq(ledgerParty.id, runFindingColumns.ledgerPartyId),
-        eq(ledgerParty.userId, actor.userId),
-        notDeleted(ledgerParty),
-      ),
-    )
-    .where(eq(runFindingColumns.id, id));
-  if (!owner) throw new Error("Import finding not found for this member.");
-  await lockPartySettlement(
-    tx,
-    parseEntityId("ledgerParty", owner.ledgerPartyId),
-  );
-}
-
 /** Owner eligibility stays stable without blocking another Product writer's Finding FK. */
 async function assertFindingOwner(
   tx: DrizzleTransaction,
@@ -752,6 +728,19 @@ export async function resolveRunFinding(
       actorUserId: actor.userId,
       status: applied ? "applied" : "rejected",
     });
+    if (
+      historical?.kind === "reconcile_source_order" &&
+      historical.retainedPreparation
+    ) {
+      const { refreshPurchaseReviews } =
+        await import("./reconciliation-publication");
+      await refreshPurchaseReviews(
+        tx,
+        finding.ledgerPartyId,
+        finding.entityId,
+        actor,
+      );
+    }
     return resolveRunFindingOut.parse({
       id: finding.id,
       status: applied

@@ -1534,6 +1534,13 @@ export async function commitAcceptedSourceOrderReconciliation(
 ) {
   const input = commitAcceptedSourceOrderReconciliationInput.parse(raw);
   return householdWrite(db, async (database) => {
+    const authority = input.reviewedPreparation
+      ? await withTransaction(database, async (tx) => {
+          const { lockHistoricalSettlement } =
+            await import("./reconciliation-publication");
+          return lockHistoricalSettlement(tx, input.sourceOrderId, actor);
+        })
+      : null;
     const state = await acceptedState(
       database,
       input.sourceOrderId,
@@ -1691,6 +1698,17 @@ export async function commitAcceptedSourceOrderReconciliation(
       actor,
       input.resolution,
     );
+    if (authority)
+      await withTransaction(database, async (tx) => {
+        const { refreshPurchaseReviews } =
+          await import("./reconciliation-publication");
+        await refreshPurchaseReviews(
+          tx,
+          authority.id,
+          authority.purchaseId,
+          actor,
+        );
+      });
     return commitAcceptedSourceOrderReconciliationOut.parse({
       purchaseId: parseShortcodeFor("purchase", state.target.shortcode),
       alreadyApplied: !changed,
@@ -1707,7 +1725,9 @@ export async function commitAcceptedSourceOrderReconciliation(
         input.sourceOrderId,
         input.reviewedPreparation,
         actor,
-      );
+      ).catch((cause: unknown) => {
+        throw new ItemCorrespondenceMismatch(error.message, { cause });
+      });
       if (finding) return finding;
     }
     throw error;

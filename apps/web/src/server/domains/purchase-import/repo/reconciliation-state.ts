@@ -5,6 +5,7 @@ import type {
   SourceOrderReconciliationResolution,
 } from "@cubby/schemas/purchase-import";
 import { minorToMoney, nullableMinorToMoney } from "@cubby/shared";
+import { normalizeEvidenceText } from "@cubby/shared/evidence-text";
 import { and, asc, eq, inArray, or, sql } from "drizzle-orm";
 
 import type { DrizzleTransaction } from "~/server/db";
@@ -31,7 +32,6 @@ import {
 } from "~/server/db/schema";
 import { allocationDollars } from "~/server/domains/financial-transaction/repo/allocation-money";
 import { transactionDollars } from "~/server/domains/financial-transaction/repo/transaction-money";
-import { sourceFinancialFacts } from "~/server/domains/purchase-import/policy/import-lines";
 import { acceptedOrderLinesBoundToSql } from "~/server/domains/purchase-import/repo/accepted-order-read";
 import { paymentEvidenceDollars } from "~/server/domains/purchase-import/repo/payment-evidence";
 import {
@@ -49,7 +49,10 @@ import {
   sourceObservationIdentitySql,
   sourceObservationOwnsPurchase,
 } from "./reconciliation-observations";
-import { readHistoricalPreparation } from "./reconciliation-original-review";
+import {
+  reconciliationRows,
+  readHistoricalPreparation,
+} from "./reconciliation-original-review";
 import { lockPartySettlement } from "./settlement-lock";
 
 export type ReconciliationFix = Extract<
@@ -105,6 +108,7 @@ async function loadReconciliationSource(
   fix: ReconciliationFix,
   ownerId: typeof ledgerParty.$inferSelect.id,
   actor?: ActorContext,
+  lock = true,
 ) {
   if (fix.retainedPreparation && !actor)
     throw new Error("Historical source review requires its member.");
@@ -115,6 +119,7 @@ async function loadReconciliationSource(
           fix.retainedPreparation.sourceOrderId,
           fix.retainedPreparation,
           actor,
+          lock,
         )
       : null;
   const family =
@@ -126,7 +131,7 @@ async function loadReconciliationSource(
         kind: fix.source.kind,
         externalKey: fix.source.externalKey,
       },
-      { lock: "update", writable: true },
+      { lock: lock ? "update" : undefined, writable: true },
     ));
   if (!family || family.root.ledgerPartyId !== ownerId)
     throw new Error("Source ownership changed; prepare reconciliation again.");
@@ -134,7 +139,7 @@ async function loadReconciliationSource(
     tx,
     family,
     fix.orderKey,
-    "update",
+    lock ? "update" : undefined,
   );
   const association = retained?.association ?? null;
   if (
@@ -142,16 +147,18 @@ async function loadReconciliationSource(
     (association && association.purchaseId !== fix.purchaseId)
   )
     throw new Error("Accepted source changed; prepare reconciliation again.");
-  const [target] = await tx
-    .select()
-    .from(purchase)
-    .where(
-      and(
-        eq(purchase.id, parseEntityId("purchase", fix.purchaseId)),
-        notDeleted(purchase),
+  const [target] = await reconciliationRows(
+    tx
+      .select()
+      .from(purchase)
+      .where(
+        and(
+          eq(purchase.id, parseEntityId("purchase", fix.purchaseId)),
+          notDeleted(purchase),
+        ),
       ),
-    )
-    .for("update");
+    lock ? "update" : undefined,
+  );
   if (!target) throw new Error("The accepted Purchase changed or was removed.");
   const accountIds = family.members.flatMap((claim) =>
     claim.vendorAccountId
@@ -159,12 +166,14 @@ async function loadReconciliationSource(
       : [],
   );
   const vendorAccounts = accountIds.length
-    ? await tx
-        .select()
-        .from(vendorAccount)
-        .where(inArray(vendorAccount.id, accountIds))
-        .orderBy(asc(vendorAccount.id))
-        .for("share")
+    ? await reconciliationRows(
+        tx
+          .select()
+          .from(vendorAccount)
+          .where(inArray(vendorAccount.id, accountIds))
+          .orderBy(asc(vendorAccount.id)),
+        lock ? "share" : undefined,
+      )
     : [];
   if (
     vendorAccounts.length !== new Set(accountIds).size ||
@@ -214,7 +223,10 @@ async function loadReconciliationSource(
           ),
           primaryDocumentImageId: historical.order.primaryDocumentImageId,
           screenshotImageId: historical.order.screenshotImageId,
-          contentFingerprint: historical.order.evidenceFingerprint,
+          contentFingerprint: await reconciliationFingerprint({
+            preparation: historical.order.evidenceFingerprint,
+            content: historical.originalContent,
+          }),
           createdAt: historical.order.createdAt,
         }
       : observed?.observation;
@@ -251,31 +263,34 @@ export async function loadSourceReconciliationState(
     ?.resolution,
   currentOriginalReview = fix.currentOriginalReview ?? false,
   actor?: ActorContext,
+  lock = true,
 ) {
   const { family, association, target, observation, vendorAccounts } =
-    await loadReconciliationSource(tx, fix, ownerId, actor);
+    await loadReconciliationSource(tx, fix, ownerId, actor, lock);
   const explicitExpenseIds = await resolveAllOrThrow(tx, "expense", [
     ...(resolution?.lines ?? []).flatMap((binding) =>
       binding.expenseId ? [binding.expenseId] : [],
     ),
     ...(resolution?.kind === "replace_lines" ? resolution.expenseIds : []),
   ]);
-  const lockedExpenses = await tx
-    .select()
-    .from(expense)
-    .where(
-      and(
-        or(
-          eq(expense.purchaseId, target.id),
-          explicitExpenseIds.length
-            ? inArray(expense.id, explicitExpenseIds)
-            : undefined,
+  const lockedExpenses = await reconciliationRows(
+    tx
+      .select()
+      .from(expense)
+      .where(
+        and(
+          or(
+            eq(expense.purchaseId, target.id),
+            explicitExpenseIds.length
+              ? inArray(expense.id, explicitExpenseIds)
+              : undefined,
+          ),
+          notDeleted(expense),
         ),
-        notDeleted(expense),
-      ),
-    )
-    .orderBy(asc(expense.id))
-    .for("update");
+      )
+      .orderBy(asc(expense.id)),
+    lock ? "update" : undefined,
+  );
   // Reconciliation fingerprints and comparisons keep the dollar-number shape.
   const expenses = lockedExpenses.map((row) => ({
     ...row,
@@ -292,91 +307,105 @@ export async function loadSourceReconciliationState(
     );
   const expenseIds = expenses.map((row) => row.id);
   const attributions = expenseIds.length
-    ? await tx
-        .select()
-        .from(expenseAttribution)
-        .where(
-          and(
-            inArray(expenseAttribution.expenseId, expenseIds),
-            notDeleted(expenseAttribution),
-          ),
-        )
-        .orderBy(asc(expenseAttribution.id))
-        .for("update")
+    ? await reconciliationRows(
+        tx
+          .select()
+          .from(expenseAttribution)
+          .where(
+            and(
+              inArray(expenseAttribution.expenseId, expenseIds),
+              notDeleted(expenseAttribution),
+            ),
+          )
+          .orderBy(asc(expenseAttribution.id)),
+        lock ? "update" : undefined,
+      )
     : [];
   const ledgerClaims = expenseIds.length
-    ? await tx
-        .select()
-        .from(ledgerSourceClaim)
-        .where(
-          and(
-            inArray(ledgerSourceClaim.expenseId, expenseIds),
-            notDeleted(ledgerSourceClaim),
-          ),
-        )
-        .orderBy(asc(ledgerSourceClaim.id))
-        .for("update")
+    ? await reconciliationRows(
+        tx
+          .select()
+          .from(ledgerSourceClaim)
+          .where(
+            and(
+              inArray(ledgerSourceClaim.expenseId, expenseIds),
+              notDeleted(ledgerSourceClaim),
+            ),
+          )
+          .orderBy(asc(ledgerSourceClaim.id)),
+        lock ? "update" : undefined,
+      )
     : [];
-  const payments = await tx
-    .select()
-    .from(purchasePaymentEvidence)
-    .where(eq(purchasePaymentEvidence.purchaseId, target.id))
-    .orderBy(asc(purchasePaymentEvidence.id))
-    .for("update");
-  const allocations = await tx
-    .select()
-    .from(financialTransactionAllocation)
-    .where(
-      and(
-        eq(financialTransactionAllocation.purchaseId, target.id),
-        notDeleted(financialTransactionAllocation),
-      ),
-    )
-    .orderBy(asc(financialTransactionAllocation.id))
-    .for("update")
-    .then((rows) => rows.map(allocationDollars));
+  const payments = await reconciliationRows(
+    tx
+      .select()
+      .from(purchasePaymentEvidence)
+      .where(eq(purchasePaymentEvidence.purchaseId, target.id))
+      .orderBy(asc(purchasePaymentEvidence.id)),
+    lock ? "update" : undefined,
+  );
+  const allocations = await reconciliationRows(
+    tx
+      .select()
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          eq(financialTransactionAllocation.purchaseId, target.id),
+          notDeleted(financialTransactionAllocation),
+        ),
+      )
+      .orderBy(asc(financialTransactionAllocation.id)),
+    lock ? "update" : undefined,
+  ).then((rows) => rows.map(allocationDollars));
   const transactionIds = allocations.map((row) => row.transactionId);
   const transactions = transactionIds.length
-    ? await tx
-        .select()
-        .from(financialTransaction)
-        .where(inArray(financialTransaction.id, transactionIds))
-        .orderBy(asc(financialTransaction.id))
-        .for("share")
-        .then((rows) => rows.map(transactionDollars))
+    ? await reconciliationRows(
+        tx
+          .select()
+          .from(financialTransaction)
+          .where(inArray(financialTransaction.id, transactionIds))
+          .orderBy(asc(financialTransaction.id)),
+        lock ? "share" : undefined,
+      ).then((rows) => rows.map(transactionDollars))
     : [];
   const financialAccountIds = transactions.map((row) => row.accountId);
   const financialAccounts = financialAccountIds.length
-    ? await tx
-        .select()
-        .from(financialAccount)
-        .where(inArray(financialAccount.id, financialAccountIds))
-        .orderBy(asc(financialAccount.id))
-        .for("share")
+    ? await reconciliationRows(
+        tx
+          .select()
+          .from(financialAccount)
+          .where(inArray(financialAccount.id, financialAccountIds))
+          .orderBy(asc(financialAccount.id)),
+        lock ? "share" : undefined,
+      )
     : [];
   const sourceOrders = (
-    await tx
-      .select()
-      .from(importSourceOrder)
-      .where(eq(importSourceOrder.purchaseId, target.id))
-      .orderBy(asc(importSourceOrder.id))
-      .for("update")
+    await reconciliationRows(
+      tx
+        .select()
+        .from(importSourceOrder)
+        .where(eq(importSourceOrder.purchaseId, target.id))
+        .orderBy(asc(importSourceOrder.id)),
+      lock ? "update" : undefined,
+    )
   ).filter(isLiveSourceOrder);
   const productBindings = sourceOrders.length
-    ? await tx
-        .select()
-        .from(importSourceProduct)
-        .where(
-          inArray(
-            importSourceProduct.sourceOrderId,
-            sourceOrders.map((row) => row.id),
+    ? await reconciliationRows(
+        tx
+          .select()
+          .from(importSourceProduct)
+          .where(
+            inArray(
+              importSourceProduct.sourceOrderId,
+              sourceOrders.map((row) => row.id),
+            ),
+          )
+          .orderBy(
+            asc(importSourceProduct.sourceOrderId),
+            asc(importSourceProduct.lineIndex),
           ),
-        )
-        .orderBy(
-          asc(importSourceProduct.sourceOrderId),
-          asc(importSourceProduct.lineIndex),
-        )
-        .for("update")
+        lock ? "update" : undefined,
+      )
     : [];
   const originalItemQuantities = await tx.execute<{
     expenseId: string;
@@ -395,44 +424,52 @@ export async function loadSourceReconciliationState(
   for (const id of await reviewedProductIds(tx, resolution))
     allProductIds.add(parseEntityId("product", id));
   const products = allProductIds.size
-    ? await tx
-        .select()
-        .from(product)
-        .where(inArray(product.id, [...allProductIds]))
-        .orderBy(asc(product.id))
-        .for("share")
+    ? await reconciliationRows(
+        tx
+          .select()
+          .from(product)
+          .where(inArray(product.id, [...allProductIds]))
+          .orderBy(asc(product.id)),
+        lock ? "share" : undefined,
+      )
     : [];
   const inventory = allProductIds.size
-    ? await tx
-        .select()
-        .from(inventoryEntry)
-        .where(
-          and(
-            inArray(inventoryEntry.productId, [...allProductIds]),
-            notDeleted(inventoryEntry),
-          ),
-        )
-        .orderBy(asc(inventoryEntry.id))
-        .for("share")
+    ? await reconciliationRows(
+        tx
+          .select()
+          .from(inventoryEntry)
+          .where(
+            and(
+              inArray(inventoryEntry.productId, [...allProductIds]),
+              notDeleted(inventoryEntry),
+            ),
+          )
+          .orderBy(asc(inventoryEntry.id)),
+        lock ? "share" : undefined,
+      )
     : [];
-  const parties = await tx
-    .select()
-    .from(ledgerParty)
-    .where(notDeleted(ledgerParty))
-    .orderBy(asc(ledgerParty.id))
-    .for("share");
-  const attachments = await tx
-    .select()
-    .from(entityAttachment)
-    .where(
-      and(
-        eq(entityAttachment.entityKind, "purchase"),
-        eq(entityAttachment.entityId, target.id),
-        notDeleted(entityAttachment),
-      ),
-    )
-    .orderBy(asc(entityAttachment.id))
-    .for("update");
+  const parties = await reconciliationRows(
+    tx
+      .select()
+      .from(ledgerParty)
+      .where(notDeleted(ledgerParty))
+      .orderBy(asc(ledgerParty.id)),
+    lock ? "share" : undefined,
+  );
+  const attachments = await reconciliationRows(
+    tx
+      .select()
+      .from(entityAttachment)
+      .where(
+        and(
+          eq(entityAttachment.entityKind, "purchase"),
+          eq(entityAttachment.entityId, target.id),
+          notDeleted(entityAttachment),
+        ),
+      )
+      .orderBy(asc(entityAttachment.id)),
+    lock ? "update" : undefined,
+  );
   const accepted = association
     ? await acceptedSourceExtraction(tx, association)
     : sourceOrders[0]
@@ -511,30 +548,31 @@ export async function sourceReconciliationStateFingerprint(
 export function historicalDiscrepancyFingerprint(state: ReconciliationState) {
   const candidate = state.observation.extraction.candidate;
   if (!candidate) throw new Error("Missing retained line evidence.");
-  const facts = sourceFinancialFacts(candidate);
+  const titleKey = (title: string) =>
+    normalizeEvidenceText(title).toLowerCase();
   return reconciliationFingerprint({
     purchase: state.target.id,
-    orderId: facts.orderId,
-    total: facts.total,
-    currency: facts.currency,
-    lines: facts.lines,
-    payments: facts.payments,
-    expenses: state.expenses.map((row) => ({
-      id: row.id,
-      title: row.name,
-      cost: row.cost,
-      lineKind: row.lineKind,
-      lineBasis: row.lineBasis,
-      economicRole: row.economicRole,
-      productId: row.productId,
-      productQuantity: row.productQuantity,
-      projectId: row.projectId,
-      spendingCategoryId: row.spendingCategoryId,
-      trade: row.trade,
-      bookingTransactionCode: row.bookingTransactionCode,
-    })),
-    attributions: state.attributions,
-    allocations: state.allocations,
-    ledgerClaims: state.ledgerClaims,
+    lines: candidate.lines
+      .map((line) =>
+        JSON.stringify([
+          titleKey(line.title),
+          line.amount,
+          line.lineKind,
+          line.quantity ?? null,
+        ]),
+      )
+      .sort(),
+
+    expenses: state.expenses
+      .filter(
+        (row) => row.lineBasis === "item_line" && row.economicRole === "vendor",
+      )
+      .map((row) => ({
+        id: row.id,
+        title: titleKey(row.name),
+        cost: row.cost,
+        lineKind: row.lineKind,
+        productQuantity: row.productQuantity,
+      })),
   });
 }

@@ -661,6 +661,7 @@ export const sourceOrderReconciliationReview = z.object({
       postedDate: plainDate.nullable(),
     }),
   ),
+  classificationChanges: z.array(z.string()).optional(),
   originalAttributions: z.array(
     z.object({
       expenseId: expenseShortcode,
@@ -755,6 +756,13 @@ export const proposedImportFix = z.discriminatedUnion("kind", [
           evidenceFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
         })
         .optional(),
+    otherPreparations: z
+      .array(
+        commitAcceptedSourceOrderReconciliationInput.shape.reviewedPreparation
+          .unwrap()
+          .extend({ sourceOrderId: z.uuid() }),
+      )
+      .optional(),
     observationId: z.uuid().optional(),
     review: sourceOrderReconciliationReview.optional(),
   }),

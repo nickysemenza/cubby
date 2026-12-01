@@ -65,6 +65,7 @@ const actionCapability = {
   "purchase_import.email_purchase_decide": "member_decision",
   "purchase_import.converge_duplicate_source_order": "member_decision",
   "purchase_import.prepare": "prepare",
+  "purchase_import.refresh_historical_reconciliation": "prepare",
   "purchase_import.prepare_reconciliation": "prepare",
   "purchase_import.commit": "commit_purchase_import",
   "finance.reclassify_document": "generic_mutation",

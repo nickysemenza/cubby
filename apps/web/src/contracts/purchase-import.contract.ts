@@ -50,7 +50,7 @@ export const purchaseImportContract = defineContract(
   {
     commitAcceptedReconciliation: mutation({
       description:
-        "Product-only repair: sourceOrderId plus attach_only lines bind existing exact item Expenses (foreign source amounts stay evidence; USD costs are preserved) using productId or newProduct {kind:'new'}. A known original uses an exact owned preparation. For unknown historical extraction, reviewedPreparation {run,stableOrderId} names a fresh preparation of the unchanged retained Email against this Purchase; new review provenance preserves the unknown historical snapshot. Rechecks ownership, original, item, identity and claims; unchanged repeats return alreadyApplied. An exact historical original with the same printed total and contradictory lines returns findingId for member review. Changes no money, payments or Inventory.",
+        "Product-only repair: sourceOrderId plus attach_only lines bind existing exact item Expenses (foreign source amounts stay evidence; USD costs are preserved) using productId or newProduct {kind:'new'}. A known original uses an exact owned preparation. For unknown historical extraction, reviewedPreparation {run,stableOrderId} names a fresh preparation of the unchanged retained Email against this Purchase; new review provenance preserves the unknown historical snapshot. Rechecks ownership, original, item, identity and claims; unchanged repeats return alreadyApplied. An exact historical original with the same printed total and contradictory lines returns findingId. With alreadyApplied, the member previously kept those lines. Changes no money, payments or Inventory.",
       input: commitAcceptedSourceOrderReconciliationInput,
       output: commitAcceptedSourceOrderReconciliationOut,
       invalidates: ["expense", "product", "purchase", "runOnly"],
@@ -117,6 +117,13 @@ export const purchaseImportContract = defineContract(
       input: emailAtChecksum,
       output: rerunEmailPreviewOut,
       invalidates: ["email", "runOnly"],
+    }),
+    refreshHistoricalReconciliation: mutation({
+      description:
+        "Recheck open retained-order findings on the owned Purchase against current source and recorded line facts. Retire resolved discrepancies and refresh changed choices.",
+      input: z.object({ id: z.uuid() }),
+      output: z.object({ refreshed: z.boolean() }),
+      invalidates: ["runOnly", "purchase"],
     }),
     historicalReconciliation: query({
       description:

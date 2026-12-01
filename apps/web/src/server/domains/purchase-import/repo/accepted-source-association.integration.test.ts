@@ -89,6 +89,7 @@ import {
   promoteHistoricalAcceptedObservation,
   recordSourceOrderObservation,
 } from "./reconciliation-observations";
+import { refreshHistoricalFinding } from "./reconciliation-publication";
 import { isLiveSourceOrder } from "./source-claim-family";
 
 const dollarExpense = (row: typeof expense.$inferSelect | undefined) =>
@@ -918,7 +919,9 @@ describe("reviewed accepted source Product association", () => {
               lines: original.extraction.candidate.lines.map((line, index) =>
                 index === 0
                   ? { ...line, title: "Renamed synthetic printed item" }
-                  : line,
+                  : index === 1 && mismatch === "replace"
+                    ? { ...line, lineKind: "fee" as const }
+                    : line,
               ),
             },
           }
@@ -1036,6 +1039,65 @@ describe("reviewed accepted source Product association", () => {
         );
         return;
       }
+      const independent = lineReview
+        ? await (async () => {
+            const mail = await retainedMailFixture(ctx.db, {
+              ledgerPartyId: w.party.id,
+              messageId: "independent-synthetic-original",
+              checksum: "a".repeat(64),
+              bodyText: "Independent printed copy",
+            });
+            const [claim] = await w.db
+              .insert(importSourceClaim)
+              .values({
+                ledgerPartyId: w.party.id,
+                kind: "mail_message",
+                externalKey: mailSource(mail).externalKey,
+                checksum: mail.rawChecksum,
+                firstRunId: original.runId!,
+                lastRunId: original.runId!,
+              })
+              .returning();
+            const [association] = await w.db
+              .insert(importSourceOrder)
+              .values({
+                sourceClaimId: claim!.id,
+                orderKey: w.association.orderKey,
+                purchaseId: target.id,
+                checksum: mail.rawChecksum,
+                outputFingerprint: w.association.outputFingerprint,
+                originalOrder: unknown,
+              })
+              .returning();
+            return { mail, association: association! };
+          })()
+        : null;
+      if (mismatch === "replace") {
+        const project = await insertWithShortcode(ctx.db, "project", {
+          name: "Synthetic adjustment project",
+          status: "in_progress",
+        });
+        const category = await insertWithShortcode(ctx.db, "spendingCategory", {
+          name: "Synthetic adjustment category",
+        });
+        await updatePurchaseEventWhere(
+          ctx.db,
+          "expense",
+          {
+            projectId: project.id,
+            spendingCategoryId: category.id,
+          },
+          eq(expense.lineKind, "principal"),
+          ctx.actor,
+        );
+        await updatePurchaseEventWhere(
+          ctx.db,
+          "expense",
+          { trade: "logistics" },
+          eq(expense.lineKind, "tax"),
+          ctx.actor,
+        );
+      }
       const historicalClaims = await w.db.select().from(importSourceClaim);
       const before = await w.snapshot();
       /* oxlint-disable vitest/no-conditional-expect -- Each named journey exercises its own explicit member decision. */
@@ -1075,7 +1137,7 @@ describe("reviewed accepted source Product association", () => {
               stableOrderId: "same-contradiction",
               vendorId: w.vendor.shortcode,
               targetPurchaseId: parseShortcodeFor("purchase", target.shortcode),
-              source: mailSource(mail),
+              source: mailSource(independent!.mail),
               extraction: reviewedExtraction,
             },
           ],
@@ -1084,7 +1146,7 @@ describe("reviewed accepted source Product association", () => {
           await commitAcceptedSourceOrderReconciliation(
             ctx.db,
             {
-              sourceOrderId: w.association.id,
+              sourceOrderId: independent!.association.id,
               reviewedPreparation: {
                 run: second.prepared.runId,
                 stableOrderId: "same-contradiction",
@@ -1118,11 +1180,19 @@ describe("reviewed accepted source Product association", () => {
           };
           await resolveRunFinding(ctx.db, decision, ctx.actor);
           await resolveRunFinding(ctx.db, decision, ctx.actor);
-          expect(await submit()).toEqual(result);
           expect({
             ...(await w.snapshot()),
             findings: before.findings,
           }).toEqual(before);
+          await updateExpense(
+            ctx.db,
+            parseShortcodeFor("expense", w.item.shortcode),
+            { trade: "finishes" },
+            ctx.actor,
+          );
+          const kept = await w.snapshot();
+          expect(await submit()).toEqual({ ...result, alreadyApplied: true });
+          expect(await w.snapshot()).toEqual(kept);
         } else {
           const resolution = {
             kind: "replace_lines" as const,
@@ -1147,6 +1217,9 @@ describe("reviewed accepted source Product association", () => {
             ...(await w.snapshot()),
             findings: before.findings,
           }).toEqual(before);
+          expect(preview.classificationChanges).toEqual([
+            expect.stringContaining("Project, spending category"),
+          ]);
           const decision = {
             id,
             action: "apply" as const,
@@ -1169,15 +1242,59 @@ describe("reviewed accepted source Product association", () => {
             ...(await w.snapshot()),
             findings: before.findings,
           }).toEqual(before);
-          await w.db
-            .update(orderMail)
-            .set({ content: mail.content })
-            .where(eq(orderMail.id, mail.id));
+          await refreshHistoricalFinding(ctx.db, id, ctx.actor);
+          const alternate = await prepareSourceOrderReconciliation(
+            ctx.db,
+            { id, resolution },
+            ctx.actor,
+          );
+          expect(alternate.source.externalKey).toBe(
+            mailSource(independent!.mail).externalKey,
+          );
+          await updateExpense(
+            ctx.db,
+            parseShortcodeFor("expense", w.item.shortcode),
+            { trade: "finishes" },
+            ctx.actor,
+          );
+          await expect(
+            resolveRunFinding(
+              ctx.db,
+              {
+                ...decision,
+                reviewedFingerprint: alternate.reviewedFingerprint,
+              },
+              ctx.actor,
+            ),
+          ).rejects.toThrow(/changed|stale|review/i);
+          const current = await prepareSourceOrderReconciliation(
+            ctx.db,
+            { id, resolution },
+            ctx.actor,
+          );
+          decision.reviewedFingerprint = current.reviewedFingerprint;
           await resolveRunFinding(ctx.db, decision, ctx.actor);
           const changed = await w.snapshot();
           expect(
             changed.expenses.find((row) => row.id === w.item.id)?.name,
           ).toBe("Renamed synthetic printed item");
+          const principal = before.expenses.find(
+            (row) => row.id === w.item.id,
+          )!;
+          expect(
+            changed.expenses.find((row) => row.id === w.item.id),
+          ).toMatchObject({
+            projectId: principal.projectId,
+            spendingCategoryId: principal.spendingCategoryId,
+          });
+          const tax = before.expenses.find((row) => row.lineKind === "tax")!;
+          expect(
+            changed.expenses.find((row) => row.id === tax.id),
+          ).toMatchObject({
+            projectId: tax.projectId,
+            spendingCategoryId: tax.spendingCategoryId,
+            trade: "logistics",
+          });
           expect(changed.stock).toEqual(before.stock);
           await resolveRunFinding(ctx.db, decision, ctx.actor);
           expect(await w.snapshot()).toEqual(changed);

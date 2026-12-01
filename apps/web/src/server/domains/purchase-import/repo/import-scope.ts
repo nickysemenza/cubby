@@ -45,6 +45,8 @@ export type ImportScope = {
   vendorAccountId: VendorAccountId | null;
 };
 
+export class ImportSourceUnavailable extends Error {}
+
 export async function loadImportScope(
   db: Database,
   runId: RunId,
@@ -65,9 +67,11 @@ export async function loadImportScope(
     .where(and(eq(runTable.id, runId), notDeleted(runTable)))
     .limit(1);
   if (!row?.ledgerPartyId)
-    throw new Error("Import run ownership is unavailable");
+    throw new ImportSourceUnavailable("Import run ownership is unavailable");
   if (row.actorUserId !== actor.userId)
-    throw new Error("Purchase import run is not owned by this member");
+    throw new ImportSourceUnavailable(
+      "Purchase import run is not owned by this member",
+    );
   return {
     runId: row.runId,
     shortcode: row.shortcode,
@@ -87,9 +91,10 @@ export async function assertReviewedPreparationOriginal(
   order: typeof importPreparedOrder.$inferSelect,
   actor: ActorContext,
   expectedLedgerPartyId: ImportScope["ledgerPartyId"],
+  lock = false,
 ) {
   if (order.sourceKind !== "mail_message")
-    throw new Error(
+    throw new ImportSourceUnavailable(
       "A current original review requires retained order Email evidence.",
     );
   const scope = await loadImportScope(
@@ -98,7 +103,7 @@ export async function assertReviewedPreparationOriginal(
     actor,
   );
   if (scope.ledgerPartyId !== expectedLedgerPartyId)
-    throw new Error(
+    throw new ImportSourceUnavailable(
       "Reviewed preparation must belong to the original source owner.",
     );
   const original = await retainedMailSource(
@@ -110,12 +115,13 @@ export async function assertReviewedPreparationOriginal(
       checksum: order.sourceChecksum,
     },
     order.evidenceChecksum,
+    lock,
   );
   if (
     !original?.content.bodyText?.trim() &&
     !original?.content.bodyHtml?.trim()
   )
-    throw new Error(
+    throw new ImportSourceUnavailable(
       "A current original review requires the retained full message body.",
     );
   await assertMailSourceIdentityReady(getDb(db), original);
@@ -201,13 +207,16 @@ export async function readUnchangedMailSource(
   scope: { ledgerPartyId: LedgerPartyId; purpose: RunPurpose | null },
   source: z.infer<typeof importSourceIdentity>,
   evidenceChecksum: string,
+  lock = false,
 ): Promise<RetainedMailSource | null> {
   if (source.kind !== "mail_message" && source.kind !== "mail_attachment") {
     if (
       scope.purpose &&
       runPurposePolicy(scope.purpose).mailSources === "admitted"
     )
-      throw new Error("A Mail import Run imports only the Emails it admitted.");
+      throw new ImportSourceUnavailable(
+        "A Mail import Run imports only the Emails it admitted.",
+      );
     return null;
   }
   const { mailboxId, messageId, attachmentId } = parseMailSourceKey(
@@ -215,11 +224,11 @@ export async function readUnchangedMailSource(
   );
   const isAttachment = source.kind === "mail_attachment";
   if (!mailboxId || !messageId || Boolean(attachmentId) !== isAttachment)
-    throw new Error(
+    throw new ImportSourceUnavailable(
       "A mail source key is gmail:<mailboxId>:<messageId>[:attachment:<attachmentId>].",
     );
   const database = getDb(db);
-  const [retained] = await database
+  const query = database
     .select({ mail: retainedMailProjection, message: emailTable })
     .from(orderMail)
     .innerJoin(emailTable, retainedMailJoin)
@@ -233,6 +242,7 @@ export async function readUnchangedMailSource(
       ),
     )
     .limit(1);
+  const [retained] = await (lock ? query.for("share") : query);
   const usable =
     retained &&
     retained.message.orderMailId === retained.mail.id &&
@@ -257,7 +267,7 @@ export async function readUnchangedMailSource(
     checksum !== source.checksum ||
     evidenceChecksum !== source.checksum
   )
-    throw new Error(
+    throw new ImportSourceUnavailable(
       "Purchase import must use the member's retained Email unchanged.",
     );
   return retained.mail;
@@ -269,12 +279,14 @@ export async function retainedMailSource(
   scope: ImportScope,
   source: z.infer<typeof importSourceIdentity>,
   evidenceChecksum: string,
+  lock = false,
 ): Promise<RetainedMailSource | null> {
   const retained = await readUnchangedMailSource(
     db,
     scope,
     source,
     evidenceChecksum,
+    lock,
   );
   if (
     retained &&
