@@ -11,6 +11,56 @@ import { storedMailOutcome } from "~/server/domains/purchase-import/repo/mail-ou
 import { createAppError } from "~/server/errors/app-error";
 import { recordSubject } from "~/server/kernel/api";
 
+type OrderedMailOutcome = {
+  checksum: string;
+  judgment: unknown;
+  purpose: string;
+  timestampMicros: string;
+  tiePriority: number;
+  receiptId: string;
+};
+
+const compareMailOutcomes = (a: OrderedMailOutcome, b: OrderedMailOutcome) => {
+  const leftAt = BigInt(a.timestampMicros);
+  const rightAt = BigInt(b.timestampMicros);
+  if (leftAt !== rightAt) return leftAt > rightAt ? -1 : 1;
+  return (
+    a.tiePriority - b.tiePriority || b.receiptId.localeCompare(a.receiptId)
+  );
+};
+
+export function orderMailOutcomeHistory<T extends OrderedMailOutcome>(
+  entries: readonly T[],
+): T[] {
+  const ordered = [...entries].sort(compareMailOutcomes);
+  const canonical = new Map<string, T>();
+  for (const entry of ordered) {
+    const key = `${entry.checksum}:${JSON.stringify(entry.judgment)}`;
+    const previous = canonical.get(key);
+    if (
+      !previous ||
+      (entry.purpose === "member_session" &&
+        previous.purpose !== "member_session")
+    )
+      canonical.set(key, entry);
+  }
+  return [...canonical.values()].sort(compareMailOutcomes);
+}
+
+export function hasAmbiguousMailOutcomeOrder(
+  history: readonly OrderedMailOutcome[],
+) {
+  const judgmentsByTime = new Map<string, Set<string>>();
+  for (const entry of history) {
+    const key = `${entry.checksum}:${entry.timestampMicros}`;
+    const judgments = judgmentsByTime.get(key) ?? new Set<string>();
+    judgments.add(JSON.stringify(entry.judgment));
+    if (judgments.size > 1) return true;
+    judgmentsByTime.set(key, judgments);
+  }
+  return false;
+}
+
 export async function mailOutcomeHistory(db: Database, emailId: EmailId) {
   const q = repositoryQueries(db);
   const [rows, explicitRows] = await Promise.all([
@@ -19,7 +69,9 @@ export async function mailOutcomeHistory(db: Database, emailId: EmailId) {
         id: runOperation.id,
         result: runOperation.result,
         purpose: runTable.purpose,
-        completedAt: runOperation.completedAt,
+        timestampMicros: sql<string>`
+          coalesce(floor(extract(epoch from ${runOperation.completedAt}) * 1000000)::bigint, 0)::text
+        `,
       })
       .from(runOperation)
       .innerJoin(runTable, eq(runTable.id, runOperation.runId))
@@ -36,6 +88,9 @@ export async function mailOutcomeHistory(db: Database, emailId: EmailId) {
         value: decision.value,
         field: decision.field,
         at: decision.at,
+        timestampMicros: sql<string>`
+          coalesce(floor(extract(epoch from ${decision.at}) * 1000000)::bigint, 0)::text
+        `,
         kind: decision.kind,
         actorKind: decision.actorKind,
       })
@@ -58,7 +113,7 @@ export async function mailOutcomeHistory(db: Database, emailId: EmailId) {
             judgment: parsed.data.mailOutcome.judgment,
             producer: parsed.data.mailOutcome.producer,
             purpose: row.purpose,
-            completedAt: row.completedAt,
+            timestampMicros: row.timestampMicros,
             tiePriority: 0,
             receiptId: row.id,
           },
@@ -82,30 +137,16 @@ export async function mailOutcomeHistory(db: Database, emailId: EmailId) {
                   ? { kind: "agent" }
                   : null,
             purpose: "member_decision",
-            completedAt: row.at,
+            timestampMicros: row.timestampMicros,
             tiePriority: 1,
             receiptId: `decision:${row.field}`,
           },
         ]
       : [];
   });
-  const ordered = [...receipts, ...explicit].sort(
-    (a, b) =>
-      (b.completedAt?.getTime() ?? 0) - (a.completedAt?.getTime() ?? 0) ||
-      a.tiePriority - b.tiePriority ||
-      b.receiptId.localeCompare(a.receiptId),
-  );
-  // Collapse duplicate outcomes across the Run receipt and root projection,
-  // but retain Member-session receipts because their purpose establishes the
-  // assignment provenance used by the reopened Purchase-link wait.
-  const seen = new Set<string>();
-  return ordered.filter((entry) => {
-    if (entry.purpose === "member_session") return true;
-    const key = `${entry.checksum}:${JSON.stringify(entry.judgment)}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
+  // Collapse duplicate outcomes, preferring a Member-session receipt because
+  // its purpose establishes assignment provenance for a reopened wait.
+  return orderMailOutcomeHistory([...receipts, ...explicit]);
 }
 
 export async function currentPurchaseLinkWait(
@@ -115,6 +156,7 @@ export async function currentPurchaseLinkWait(
 ) {
   const history = await mailOutcomeHistory(db, emailId);
   const latest = history[0];
+  if (hasAmbiguousMailOutcomeOrder(history)) return null;
   if (latest?.checksum !== checksum || latest.judgment.kind !== "unresolved")
     return null;
   const previous = history[1];

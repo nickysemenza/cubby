@@ -103,6 +103,7 @@ import {
 } from "~/server/domains/purchase-import/repo/mail-run-membership";
 import {
   currentPurchaseLinkWait,
+  hasAmbiguousMailOutcomeOrder,
   mailOutcomeHistory,
 } from "~/server/domains/purchase-import/repo/purchase-link-choice";
 import { learnAcceptedSender } from "~/server/domains/purchase-import/repo/sender-attribution";
@@ -2171,6 +2172,7 @@ async function reopenAmbiguousAgentLink(
         ? history[2]
         : null;
   if (
+    hasAmbiguousMailOutcomeOrder(history) ||
     latest?.checksum !== input.mail.rawChecksum ||
     latest.judgment.kind !== "linked" ||
     !latest.producer ||

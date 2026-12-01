@@ -1747,6 +1747,23 @@ describe("public mail tool", () => {
       ).toMatchObject({ completed: true });
       const linked = await readMail(ctx.db, ref, ctx.actor);
       if (!linked.state) throw new Error("Member-session link state missing");
+      const historyBeforeReopen = await mailOutcomeHistory(
+        ctx.db,
+        source.emailId,
+      );
+      expect(
+        historyBeforeReopen.map((entry) => [
+          entry.judgment.kind,
+          entry.judgment.kind === "unresolved"
+            ? [entry.judgment.category, entry.judgment.question]
+            : null,
+          entry.judgment.kind === "linked" ? entry.purpose : null,
+        ]),
+      ).toEqual([
+        ["linked", null, "member_session"],
+        ["unresolved", ["identity_ambiguity", "purchase_link"], null],
+        ["unresolved", ["identity_ambiguity", undefined], null],
+      ]);
       await resolveMail(
         ctx.db,
         {
@@ -1777,6 +1794,21 @@ describe("public mail tool", () => {
           purpose: entry.purpose,
         }),
       );
+      expect(history).toHaveLength(4);
+      expect(
+        history.map((entry) => [
+          entry.judgment.kind,
+          entry.judgment.kind === "unresolved"
+            ? [entry.judgment.category, entry.judgment.question]
+            : null,
+          entry.judgment.kind === "linked" ? entry.purpose : null,
+        ]),
+      ).toEqual([
+        ["unresolved", ["identity_ambiguity", "purchase_link"], null],
+        ["linked", null, "member_session"],
+        ["unresolved", ["identity_ambiguity", "purchase_link"], null],
+        ["unresolved", ["identity_ambiguity", undefined], null],
+      ]);
       expect(history).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
