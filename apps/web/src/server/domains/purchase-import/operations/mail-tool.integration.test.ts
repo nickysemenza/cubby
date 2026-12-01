@@ -1520,12 +1520,13 @@ describe("public mail tool", () => {
       const f = await fixture();
       await searchMail(ctx.db, f.input, f.actor);
       const [identity] = await getDb(ctx.db)
-        .select({ shortcode: entityIdentity.shortcode, id: entityIdentity.id })
+        .select({ shortcode: entityIdentity.shortcode, id: emailTable.id })
         .from(emailTable)
         .innerJoin(entityIdentity, eq(entityIdentity.id, emailTable.id))
         .where(eq(emailTable.messageId, "synthetic-first"))
         .limit(1);
-      if (!identity) throw new Error("Synthetic Email was not retained");
+      if (!identity?.shortcode)
+        throw new Error("Synthetic Email was not retained");
 
       // The session takes over this researchable Email after the Pi search.
       await getDb(ctx.db)

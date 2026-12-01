@@ -1,5 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import type { RunId } from "@cubby/schemas/identifiers";
+import { runShortcode, type RunId } from "@cubby/schemas/identifiers";
 import { runStatus } from "@cubby/schemas/run-fields";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { and, eq, gt, inArray, isNull, sql } from "drizzle-orm";
@@ -134,7 +134,7 @@ export async function startMemberSession(
       ),
     );
     return {
-      run: created.shortcode,
+      run: runShortcode.parse(created.shortcode),
       records,
       expiresAt: new Date(now + LEASE_MS).toISOString(),
     };
