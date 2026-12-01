@@ -1,3 +1,4 @@
+import { DETAIL_BAND_ANCHORS } from "@cubby/schemas/entity-detail-summary";
 import { displayItems } from "@cubby/schemas/entity-definitions/label-field";
 import { z } from "zod";
 import {
@@ -11,7 +12,6 @@ import type {
 import { relationshipProvenanceSchema } from "./list-fields.ts";
 import { curatedConnectionViews } from "@cubby/schemas/compiler/connected-view-definitions";
 import {
-  DEFAULT_DETAIL_GROUPS,
   PHASE_GROUPING_KEY,
   listViewId,
 } from "@cubby/schemas/entity-definitions/definition";
@@ -30,13 +30,20 @@ import type {
   EntityFieldModel,
 } from "./declaration-types.ts";
 
-/** Section ids the renderers derive from capabilities, never declared. */
-const RESERVED_SECTION_IDS = new Set(["history", "relationships", "images"]);
-
-export const detailSectionInOverview = (
-  overviewSections: readonly string[] | null,
-  id: string,
-): boolean => overviewSections === null || overviewSections.includes(id);
+/**
+ * Section ids the renderers derive, never declared: capability sections and
+ * the record page's band anchors (`#evidence`, `#relations`, `#activity`).
+ */
+const RESERVED_SECTION_IDS = new Set<string>([
+  "history",
+  "relationships",
+  "images",
+  "documents",
+  "properties",
+  "record-properties",
+  "pending-suggestions",
+  ...DETAIL_BAND_ANCHORS,
+]);
 
 type PresentationFacts = Readonly<{
   fieldModel: EntityFieldModel;
@@ -639,7 +646,7 @@ const checkSections = (
     const where = `detail.sections[${section.id}]`;
     if (RESERVED_SECTION_IDS.has(section.id))
       throw new EntityDeclarationError(
-        `${context}.${where} uses a reserved id (history, relationships and images are derived).`,
+        `${context}.${where} uses a reserved id (${[...RESERVED_SECTION_IDS].join(", ")} are derived).`,
       );
     if (sectionIds.has(section.id))
       throw new EntityDeclarationError(
@@ -714,14 +721,12 @@ const checkSections = (
 };
 
 /**
- * The detail header and tabs: `lines` and `aiSummary` name readable fields
- * once each, `groups` ids are unique, every section `tab` names one of
- * them (or a default group), and `side.needs` reads. Returns the fields the
- * header and side column place.
+ * The detail header: `lines` and `aiSummary` name readable fields once each
+ * and `side.needs` reads. Returns the fields the header and side column
+ * place.
  */
 const checkDetailLayout = (
   detail: EntityPresentation["detail"],
-  sections: ReadonlyArray<{ id: string; tab?: string }>,
   lookup: FieldLookup,
 ): Set<string> => {
   const { context } = lookup;
@@ -738,20 +743,6 @@ const checkDetailLayout = (
   if (detail.aiSummary !== null) place(detail.aiSummary, "detail.aiSummary");
   if (detail.side?.needs !== undefined)
     place(detail.side.needs, "detail.side.needs");
-  const groups = detail.groups ?? DEFAULT_DETAIL_GROUPS;
-  const groupIds = new Set<string>();
-  for (const group of groups) {
-    if (groupIds.has(group.id))
-      throw new EntityDeclarationError(
-        `${context}.detail.groups repeats ${group.id}.`,
-      );
-    groupIds.add(group.id);
-  }
-  for (const section of sections)
-    if (section.tab !== undefined && !groupIds.has(section.tab))
-      throw new EntityDeclarationError(
-        `${context}.detail.sections[${section.id}].tab names ${section.tab}, which is not a ${detail.groups === null ? "default" : "declared"} detail group.`,
-      );
   return placed;
 };
 
@@ -1235,7 +1226,7 @@ export const compilePresentation = (
       );
   }
   checkRecordState(presentation, [listLookup, lookup]);
-  const headerFields = checkDetailLayout(detail, sections, lookup);
+  const headerFields = checkDetailLayout(detail, lookup);
   const timelineSection = checkSections(
     sections,
     detail.summary,
@@ -1294,15 +1285,10 @@ export const compilePresentation = (
       quickActions: detail.quickActions,
       quickFields: detail.quickFields,
       heroMedia: detail.heroMedia,
-      sections: sections.map((section) => ({
-        ...section,
-        overview: detailSectionInOverview(detail.overviewSections, section.id),
-      })),
+      sections,
       activityRelations: detail.activityRelations,
-      overviewSections: detail.overviewSections,
       lines: detail.lines,
       aiSummary: detail.aiSummary,
-      groups: detail.groups,
       side: detail.side,
       preview,
       omitRelations: detail.omitRelations,

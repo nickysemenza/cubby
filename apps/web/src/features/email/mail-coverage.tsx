@@ -31,6 +31,7 @@ import { DateRangeShortcuts } from "~/ui/dates/date-range-shortcuts";
 import { EmptyState } from "~/ui/feedback/empty-state";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { useHydratedLoading } from "~/ui/hooks/use-hydrated";
+import { Disclosure } from "~/ui/layout/disclosure";
 import { SidePanel } from "~/ui/overlays/side-panel";
 import { Button } from "~/ui/primitives/button";
 import {
@@ -99,9 +100,8 @@ function CoverageDetails({
   facts: readonly (readonly [string, ReactNode])[];
 }) {
   return (
-    <details className="text-xs" open={open}>
-      <summary className="cursor-pointer">{label}</summary>
-      <dl className="space-y-1 pt-2">
+    <Disclosure summary={label} defaultOpen={open} className="text-xs">
+      <dl className="space-y-1 pt-2 text-xs">
         {facts.map(([name, value]) => (
           <div key={name} className="flex flex-wrap gap-x-2">
             <dt className="font-medium">{name}</dt>
@@ -109,7 +109,7 @@ function CoverageDetails({
           </div>
         ))}
       </dl>
-    </details>
+    </Disclosure>
   );
 }
 
@@ -1254,10 +1254,9 @@ function ControlledMailImport({
                 when you choose new dates.
               </Description>
               <DateDisplay timestamp={preview.data.checkedAt} />
-              <details className="text-xs">
-                <summary>Gmail search</summary>
-                <p className="mt-1 break-words">{preview.data.query}</p>
-              </details>
+              <Disclosure summary="Gmail search">
+                <p className="mt-1 text-xs break-words">{preview.data.query}</p>
+              </Disclosure>
             </div>
           ) : null}
         </div>
@@ -1290,8 +1289,10 @@ function ControlledMailImport({
           </Button>
         ) : null}
       </div>
-      {control.error ? <ErrorDisplay error={control.error} /> : null}
-      {resume.error ? <ErrorDisplay error={resume.error} /> : null}
+      {control.error ? (
+        <ErrorDisplay error={control.error} live="alert" />
+      ) : null}
+      {resume.error ? <ErrorDisplay error={resume.error} live="alert" /> : null}
       {control.data && row.controlledRun?.id !== control.data.run ? (
         <output className="flex flex-wrap items-center gap-2 text-sm">
           <EntityRefLink entity="run" id={control.data.run} />
@@ -1820,8 +1821,10 @@ export function MailCoveragePage({
         Track coverage and upcoming work in each mailbox. Select a Vendor to
         preview Gmail matches or import next.
       </Description>
-      <details className="text-xs text-muted-foreground">
-        <summary>How coverage and counts work</summary>
+      <Disclosure
+        summary="How coverage and counts work"
+        className="text-xs text-muted-foreground"
+      >
         <p className="max-w-prose text-xs text-muted-foreground">
           Every Vendor appears once per connected mailbox, including Vendors
           with no mail. Select a row to import that Vendor. Counts cover local
@@ -1838,7 +1841,7 @@ export function MailCoveragePage({
           records historical query completion; new mail may have arrived since
           then.
         </p>
-      </details>
+      </Disclosure>
       <div className="flex flex-wrap items-center gap-2 text-xs">
         <Button
           variant="ghost"

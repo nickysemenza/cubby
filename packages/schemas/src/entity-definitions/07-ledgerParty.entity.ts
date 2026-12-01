@@ -1770,7 +1770,7 @@ export const { definition, readSchemas } = defineEntityModel({
     }),
   ],
 
-  names: { singular: "Ledger Party", plural: "Ledger Parties" },
+  names: { singular: "Person", plural: "People" },
   route: { basePath: "ledger-parties" },
   table: "LedgerParty",
   identifiers: {
@@ -1820,18 +1820,6 @@ export const { definition, readSchemas } = defineEntityModel({
           id: "recent-meals",
           title: "Meals",
           viewKey: "relation:meals",
-        },
-        {
-          kind: "records",
-          id: "outgoing-transfers",
-          title: "Outgoing transfers",
-          viewKey: "relation:outgoing-transfers",
-        },
-        {
-          kind: "records",
-          id: "incoming-transfers",
-          title: "Incoming transfers",
-          viewKey: "relation:incoming-transfers",
         },
         {
           kind: "records",

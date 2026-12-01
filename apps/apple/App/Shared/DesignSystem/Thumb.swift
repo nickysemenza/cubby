@@ -9,7 +9,7 @@ import SwiftUI
 ///
 /// Every cover URL is a public R2 URL (`EntityRow.imageURL`'s doc comment) — no auth header, so
 /// Nuke's default `DataLoader` (its own ephemeral `URLSession`, not `URLSession.cubbyShared`)
-/// fetches it exactly as the `AsyncImage` this replaced did.
+/// fetches it without credentials.
 struct Thumb: View {
     let url: URL?
     var size: CGFloat = 56

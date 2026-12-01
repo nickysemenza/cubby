@@ -72,8 +72,8 @@ struct SearchContent: View {
     }
 
     /// "Search Cubby" unscoped; "Search Products" (etc.) once a kind is picked from the toolbar
-    /// menu below — the segmented `.searchScopes` control this replaced can't fit 15 kinds on
-    /// iPhone without collapsing to "…", so the scope now only shows up here and in the menu.
+    /// menu below. A segmented `.searchScopes` control can't fit 15 kinds on iPhone without
+    /// collapsing to "…", so the scope shows only here and in the menu.
     private var searchPrompt: String {
         guard let scope = search.scope else { return "Search Cubby" }
         return "Search \(EntityCatalog[scope].plural)"

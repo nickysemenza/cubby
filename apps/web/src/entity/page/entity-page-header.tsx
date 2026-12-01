@@ -17,6 +17,7 @@ import {
   entityDetailParams,
   isBrowserRoutedEntity,
 } from "~/entity/entities";
+import { useRecordSequence } from "~/entity/entity-detail/record-sequence";
 import { ImageChainPopover } from "~/entity/fields/explanation/image-chain";
 import { useEntityMetadata } from "~/entity/metadata";
 import { hubForRoute, hubTabForPath } from "~/entity/navigation/hubs";
@@ -28,6 +29,7 @@ import {
   domainWayfinding,
   type WayfindingDomain,
 } from "~/ui/navigation/domain-wayfinding";
+import { PrevNextButtons } from "~/ui/navigation/prev-next-buttons";
 import { CopyableShortcode } from "~/ui/values/copyable-shortcode";
 import { DateDisplay } from "~/ui/values/date-display";
 
@@ -290,10 +292,10 @@ export function DetailPageHeader({
 }
 
 /**
- * A record page's title bar: breadcrumb, cover beside the large title with
- * the mono code, kind, state and Needs you badges after it, Edit and the
- * overflow on the right, then the record's summary lines (machinery, the
- * AI-written summary). It scrolls with the page.
+ * A record page's identity row. The breadcrumb leads, with the step to the
+ * record's neighbours in the list the member came from. Then the cover beside
+ * the title, the mono code, kind and state, with the commands on the right,
+ * and one muted context line under the title. It scrolls with the page.
  */
 export function RecordTitleBar({
   entity,
@@ -308,28 +310,58 @@ export function RecordTitleBar({
   heroDisplayImage,
 }: DetailPageHeaderProps) {
   const queryClient = useQueryClient();
-  useEntityMetadata(entity);
+  const metadata = useEntityMetadata(entity);
+  const sequence = useRecordSequence(entity, heroNo ?? "");
   const parsed = detailRawDataSchema.safeParse(rawData);
-  const createdAt = parsed.success ? parsed.data.createdAt : undefined;
-  const validCreatedAt =
-    createdAt !== undefined && !Number.isNaN(new Date(createdAt).getTime());
   const when = parsed.success
     ? entityHeroWhen(queryClient, entity, parsed.data)
     : null;
   const cover = heroImages?.[0];
+  const noun = metadata.summary.singular.toLocaleLowerCase();
   return (
     <header
       data-slot="record-identity"
       data-testid="detail-spec-plate"
-      className="min-w-0 space-y-1"
+      className="min-w-0 space-y-1.5"
     >
-      {wayfinding !== false ? (
-        <div className="text-xs/4 text-muted-foreground">
-          <DetailBreadcrumb
-            entity={entity}
-            wayfinding={wayfinding}
-            crumbs={(parsed.success && parsed.data.breadcrumb) || []}
-          />
+      {wayfinding !== false || sequence ? (
+        <div className="flex min-h-6 min-w-0 items-center gap-2 text-xs/4 text-muted-foreground">
+          {wayfinding !== false ? (
+            <div className="min-w-0 flex-1">
+              <DetailBreadcrumb
+                entity={entity}
+                wayfinding={wayfinding}
+                crumbs={(parsed.success && parsed.data.breadcrumb) || []}
+              />
+            </div>
+          ) : null}
+          {sequence ? (
+            <div
+              data-record-stepper
+              className="ms-auto flex shrink-0 items-center gap-1.5 print:hidden"
+            >
+              <PrevNextButtons
+                compact
+                previous={{
+                  label: `Previous ${noun}`,
+                  shortcut: "[",
+                  disabled: !sequence.previous,
+                  onClick: () => sequence.go(-1),
+                }}
+                next={{
+                  label: `Next ${noun}`,
+                  shortcut: "]",
+                  disabled: !sequence.next,
+                  onClick: () => sequence.go(1),
+                }}
+              >
+                <span className="font-mono tabular-nums">
+                  {formatCount(sequence.index + 1)} of{" "}
+                  {formatCount(sequence.total)}
+                </span>
+              </PrevNextButtons>
+            </div>
+          ) : null}
         </div>
       ) : null}
       <div className="flex min-w-0 flex-wrap items-start gap-x-3 gap-y-2">
@@ -345,23 +377,43 @@ export function RecordTitleBar({
               }
               entity={entity}
               alt="Record cover"
-              size={40}
+              size={56}
             />
           </ImageChainPopover>
         ) : null}
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1">
-          <h1 className="min-w-0 text-2xl/8 font-semibold break-words text-foreground-strong">
-            {title}
-          </h1>
-          {heroNo || status ? (
-            <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs">
-              {heroNo ? (
-                <CopyableShortcode
-                  code={heroNo}
-                  className="min-h-11 rounded-full bg-muted px-2 font-mono text-muted-foreground md:min-h-(--pill-height)"
-                />
+        <div className="min-w-0 flex-1 basis-64 space-y-1">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+            <h1 className="min-w-0 text-xl font-semibold break-words text-foreground-strong">
+              {title}
+            </h1>
+            {heroNo || status ? (
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs">
+                {heroNo ? (
+                  <CopyableShortcode
+                    code={heroNo}
+                    className="min-h-11 rounded-full bg-muted px-2 font-mono text-muted-foreground md:min-h-(--pill-height)"
+                  />
+                ) : null}
+                {status}
+              </div>
+            ) : null}
+          </div>
+          {/* One context line: the declared time, then the caller's line.
+              A caller's block content takes its own row with `basis-full`. */}
+          {when || summary ? (
+            <div
+              data-record-context
+              className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1 text-xs/4 text-muted-foreground"
+            >
+              {when ? (
+                <span className="min-w-0 truncate">
+                  {when.label}{" "}
+                  <strong className="font-medium text-foreground">
+                    {when.value}
+                  </strong>
+                </span>
               ) : null}
-              {status}
+              {summary}
             </div>
           ) : null}
         </div>
@@ -375,25 +427,6 @@ export function RecordTitleBar({
           </div>
         ) : null}
       </div>
-      {when || validCreatedAt ? (
-        <p className="flex min-w-0 flex-wrap gap-x-1 text-xs/4 text-muted-foreground">
-          {when ? (
-            <span className="min-w-0 truncate">
-              {when.label}{" "}
-              <strong className="font-semibold text-foreground">
-                {when.value}
-              </strong>
-            </span>
-          ) : null}
-          {validCreatedAt ? (
-            <span className="min-w-0 truncate">
-              {when ? "· added " : "Added "}
-              <DateDisplay timestamp={createdAt} />
-            </span>
-          ) : null}
-        </p>
-      ) : null}
-      {summary}
     </header>
   );
 }

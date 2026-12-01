@@ -1,9 +1,8 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, redirect } from "@tanstack/react-router";
 
-import { AccountPage } from "~/features/account/account-page";
-import { pageTitle } from "~/lib/page-title";
-
+// Account is the leading group of Settings; old links land on its profile.
 export const Route = createFileRoute("/_authenticated/account")({
-  head: () => ({ meta: [{ title: pageTitle("Account") }] }),
-  component: AccountPage,
+  beforeLoad: () => {
+    throw redirect({ to: "/settings", hash: "profile", replace: true });
+  },
 });

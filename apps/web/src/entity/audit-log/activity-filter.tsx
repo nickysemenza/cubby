@@ -102,3 +102,52 @@ export function ActivityFilterChips({
     </Row>
   );
 }
+
+/** What a record's own timeline shows: who wrote, and its dated records. */
+export type RecordActivityShow = "people" | "agents" | "records";
+
+const RECORD_SHOWS: readonly RecordActivityShow[] = [
+  "people",
+  "agents",
+  "records",
+];
+const RECORD_SHOW_LABELS = {
+  people: "People",
+  agents: "Cubby",
+  records: "Records",
+} as const satisfies Record<RecordActivityShow, string>;
+
+/** Whether a member's own client or Cubby (an agent, unattended work) wrote. */
+export const activityWriterOf = (channel: AuditChannel) =>
+  WRITER_BY_CHANNEL[channel];
+
+/**
+ * A record opens on what people did and its dated records; Cubby's writes
+ * fold to one line until their chip is pressed.
+ */
+export function useRecordActivityShow() {
+  return useState<ReadonlySet<RecordActivityShow>>(
+    () => new Set<RecordActivityShow>(["people", "records"]),
+  );
+}
+
+export function RecordActivityChips({
+  show,
+  onChange,
+  records,
+}: {
+  show: ReadonlySet<RecordActivityShow>;
+  onChange: (show: ReadonlySet<RecordActivityShow>) => void;
+  /** False when the record has no dated records to show. */
+  records: boolean;
+}) {
+  return (
+    <FilterChipGroup
+      label="Show"
+      options={records ? RECORD_SHOWS : RECORD_SHOWS.slice(0, 2)}
+      selected={show}
+      formatLabel={(option) => RECORD_SHOW_LABELS[option]}
+      onToggle={(option) => onChange(toggled(show, option))}
+    />
+  );
+}

@@ -10,6 +10,7 @@ import { cn } from "cn";
 import { formatInstant } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
 import { useDisplayNow } from "~/ui/hooks/use-display-now";
+import { Pill } from "~/ui/text/pill";
 
 /**
  * A state's treatment is its stage (ADR 0029 section 10): needs you and stuck
@@ -103,9 +104,6 @@ export function StateMark({
   );
 }
 
-const pillBase =
-  "inline-flex shrink-0 items-center gap-1.25 rounded-(--brand-web-radius-chip) font-semibold whitespace-nowrap";
-
 /**
  * One state, drawn the same on a list row, the detail header and a batch row.
  * `option.stage` is the option's declared stage and `phase` its `optionPhase`;
@@ -133,29 +131,30 @@ export function StateBadge({
   const trailing =
     reason ?? (waitText ? withoutLabel(waitText, option.label) : null);
   const header = size === "header";
+  // Pill owns the geometry; a state pill is filled, so its border is clear.
   const pill = cn(
-    pillBase,
-    header ? "h-6 px-2 text-sm" : "h-5 px-1.5 text-2xs",
+    "shrink-0 gap-1.25 border-transparent font-semibold whitespace-nowrap",
+    header && "h-6 px-2 text-sm",
   );
   const pace = header && wait ? paceText(wait) : null;
   const jobs = header && wait?.jobs ? `Live Jobs: ${wait.jobs}` : null;
 
   const main =
     role === "needs_you" ? (
-      <span className={cn(pill, "bg-needs text-needs-foreground")}>
+      <Pill className={cn(pill, "bg-needs text-needs-foreground")}>
         <StateMark kind="needs" />
         {label}
-      </span>
+      </Pill>
     ) : role === "stuck" && stalled ? (
-      <span className={cn(pill, "bg-stalled-surface text-stalled")}>
+      <Pill className={cn(pill, "bg-stalled-surface text-stalled")}>
         <WarningIcon aria-hidden weight="bold" className="size-3" />
         {label}
-      </span>
+      </Pill>
     ) : role === "stuck" ? (
-      <span className={cn(pill, "bg-destructive-surface text-destructive")}>
+      <Pill className={cn(pill, "bg-destructive-surface text-destructive")}>
         <StateMark kind="failed" />
         {label}
-      </span>
+      </Pill>
     ) : (
       <span
         className={cn(

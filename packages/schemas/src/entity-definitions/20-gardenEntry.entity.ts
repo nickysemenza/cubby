@@ -89,7 +89,7 @@ export const { definition, readSchemas } = defineEntityModel({
     }),
   ],
 
-  names: { singular: "Garden Entry", plural: "Garden Entries" },
+  names: { singular: "Log entry", plural: "Garden log" },
   route: {
     basePath: "garden/log",
   },
@@ -104,7 +104,7 @@ export const { definition, readSchemas } = defineEntityModel({
       title: "No garden entries yet",
       description:
         "Add a dated observation, harvest, or photo batch to keep a simple garden history.",
-      actionLabel: "New Garden Entry",
+      actionLabel: "New log entry",
     },
     icons: {
       phosphor: "CalendarDots",
@@ -115,9 +115,15 @@ export const { definition, readSchemas } = defineEntityModel({
       summary: [
         {
           kind: "fields",
-          id: "observation",
-          title: "Observation",
-          fields: ["observedOn", "kind"],
+          id: "observed-on",
+          title: "Observed",
+          fields: ["observedOn"],
+        },
+        {
+          kind: "fields",
+          id: "kind",
+          title: "Kind",
+          fields: ["kind"],
         },
         {
           kind: "records",
@@ -136,12 +142,6 @@ export const { definition, readSchemas } = defineEntityModel({
           id: "harvest",
           title: "Harvest",
           fields: ["harvestAmount"],
-        },
-        {
-          kind: "fields",
-          id: "observation-note",
-          title: "Observation note",
-          fields: ["notes"],
         },
         {
           kind: "records",
@@ -570,9 +570,6 @@ export const { definition, readSchemas } = defineEntityModel({
     },
   },
   extensions: {
-    relatednessSignals: [
-      { kind: "semantic", label: "Similar meaning", weight: 1, limit: 8 },
-    ],
     ports: {
       repository: {
         module: "~/server/domains/garden/repo/repository",

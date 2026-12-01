@@ -428,7 +428,7 @@ private struct ZoomablePhoto: View {
     }
 }
 
-/// Developer overlays layer 5: server vs. device sha256/pHash, read from whichever
+/// Developer overlays: server vs. device sha256/pHash, read from whichever
 /// `ImageDiagnosticsCompareModel` results are already loaded (the continuous detail having been
 /// visited this session) — never triggers a device analysis just for this caption.
 private enum ImageDiagnostics {
@@ -445,7 +445,7 @@ private enum ImageDiagnostics {
     }
 }
 
-/// Layer 7's "Copy diagnostics" payload for Image detail.
+/// The "Copy diagnostics" payload for Image detail.
 private struct ImageDetailDiagnostics: Encodable {
     let id: String
     let preferredRepresentation: String?

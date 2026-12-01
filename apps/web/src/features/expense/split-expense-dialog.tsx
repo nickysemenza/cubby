@@ -33,6 +33,7 @@ import { useTradeOptions } from "~/entity/presentation/trade-options";
 import { DraftFieldSuggestion } from "~/entity/suggestions/field-suggestion-apply";
 import { purchase } from "~/integrations/tanstack-query/generated/domains/purchase.gen";
 import { formatCurrency } from "~/lib/number-format";
+import { draftNumber, NumberInput, numberDraft } from "~/ui/forms/number-input";
 import { RemoveButton } from "~/ui/forms/remove-button";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
@@ -149,11 +150,11 @@ function SplitPartCard({
           className="flex-1"
           aria-label={`Part ${index + 1} name`}
         />
-        <Input
-          value={part.cost}
-          onChange={(event) => onChange({ cost: event.target.value })}
-          type="number"
-          step="0.01"
+        <NumberInput
+          value={draftNumber(part.cost)}
+          onValueChange={(value) => onChange({ cost: numberDraft(value) })}
+          step={0.01}
+          format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }}
           placeholder="0.00"
           className="w-28 shrink-0 text-right font-mono tabular-nums"
           aria-label={`Part ${index + 1} cost`}
@@ -229,14 +230,13 @@ function SplitPartCard({
               Product
             </Row>
             {part.keepProduct ? (
-              <Input
-                value={part.productQuantity}
-                onChange={(event) =>
+              <NumberInput
+                value={draftNumber(part.productQuantity)}
+                onValueChange={(value) =>
                   onChange({
-                    productQuantity: event.target.value,
+                    productQuantity: numberDraft(value),
                   })
                 }
-                type="number"
                 step="any"
                 placeholder="Qty unknown"
                 className="w-28"

@@ -1016,12 +1016,6 @@ export const { definition, readSchemas } = defineEntityModel({
           title: "Relevant mail",
           slot: "vendor.email-summary",
         },
-        {
-          kind: "records",
-          id: "household-accounts",
-          title: "Household accounts",
-          viewKey: "relation:vendor-accounts",
-        },
       ],
 
       activityRelations: [
@@ -2509,9 +2503,6 @@ export const { definition, readSchemas } = defineEntityModel({
     },
   },
   extensions: {
-    relatednessSignals: [
-      { kind: "semantic", label: "Similar meaning", weight: 1, limit: 8 },
-    ],
     ports: {
       reports: {
         module: "~/server/domains/vendor/repo/report-bindings",

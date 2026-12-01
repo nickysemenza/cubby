@@ -1,18 +1,16 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { TaskFilters } from "@cubby/schemas/project";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { match } from "ts-pattern";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { fieldEnumOptions } from "~/entity/display/enum-field-display";
 import {
   entityDisplayImageKey,
   type EntityDisplayImageMap,
   useEntityDisplayImages,
 } from "~/entity/entity-media/entity-display-images";
-import { useEntityMetadata } from "~/entity/metadata";
-import { renderOptionCell } from "~/entity/table/column-helpers";
+import { FieldEnumValue } from "~/features/fields/field-enum-value";
 import { SubtaskProgress } from "~/features/task/subtask-progress";
 import { task } from "~/integrations/tanstack-query/generated/domains/task.gen";
 import { StaticTable } from "~/ui/data-table/static-table";
@@ -98,12 +96,6 @@ function TaskRows({
   rows: ActionableTaskOut[];
   displayImages: EntityDisplayImageMap;
 }) {
-  const queryClient = useQueryClient();
-  useEntityMetadata("task");
-  const statusOptions = useMemo(
-    () => fieldEnumOptions(queryClient, "task", "status"),
-    [queryClient],
-  );
   return (
     <StaticTable
       rows={rows}
@@ -138,7 +130,9 @@ function TaskRows({
           id: "column-1",
           header: "Status",
           headClassName: "w-32",
-          cell: (t) => renderOptionCell(t.status, statusOptions),
+          cell: (t) => (
+            <FieldEnumValue entity="task" field="status" value={t.status} />
+          ),
         },
         {
           id: "column-2",
@@ -207,12 +201,6 @@ export function NextTasks({ filters }: { filters: TaskFilters }) {
 }
 
 function NextTasksBody({ data }: { data: ActionableTasksOut }) {
-  const queryClient = useQueryClient();
-  useEntityMetadata("task");
-  const statusOptions = useMemo(
-    () => fieldEnumOptions(queryClient, "task", "status"),
-    [queryClient],
-  );
   const imageRefs = useMemo(
     () => [
       ...data.next.map((task) => ({
@@ -299,7 +287,11 @@ function NextTasksBody({ data }: { data: ActionableTasksOut }) {
                       name: bt.task.name,
                     }}
                   />
-                  {renderOptionCell(bt.task.status, statusOptions)}
+                  <FieldEnumValue
+                    entity="task"
+                    field="status"
+                    value={bt.task.status}
+                  />
                   <SubtaskProgress
                     done={bt.task.doneSubtaskCount}
                     total={bt.task.subtaskCount}

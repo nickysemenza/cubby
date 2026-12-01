@@ -13,8 +13,16 @@ import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
 import { MinusCircleIcon } from "@phosphor-icons/react/dist/csr/MinusCircle";
 import { WarningCircleIcon } from "@phosphor-icons/react/dist/csr/WarningCircle";
 import { useQuery } from "@tanstack/react-query";
-import { Link, useNavigate } from "@tanstack/react-router";
-import { createContext, useContext, useId, type ReactNode } from "react";
+import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import { WhyValue } from "~/entity/fields/explanation/why-value";
 import { recordSuggestionScope } from "~/entity/suggestions/queue/record-scope";
@@ -22,6 +30,7 @@ import { fieldExplanation } from "~/integrations/tanstack-query/generated/domain
 import { suggestions } from "~/integrations/tanstack-query/generated/domains/suggestions.gen";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
+import { Disclosure } from "~/ui/layout/disclosure";
 import { Button } from "~/ui/primitives/button";
 import { Ledger, LedgerCell, LedgerRow } from "~/ui/records/ledger";
 
@@ -115,14 +124,11 @@ function QualityCheckRows({
 }) {
   const context = useContext(QualityContext);
   if (!context || checks.length === 0) return null;
-  // Satisfied checks stay visible, as one quiet line; open ones keep a row.
-  const open = checks.filter((check) => check.state !== "satisfied");
-  const satisfied = checks.filter((check) => check.state === "satisfied");
   return (
     <div className="min-w-0">
-      {open.length > 0 ? (
+      {checks.length > 0 ? (
         <Ledger>
-          {open.map((check) => (
+          {checks.map((check) => (
             <LedgerRow
               key={check.check}
               id={`${context.prefix}-${check.check}`}
@@ -143,26 +149,15 @@ function QualityCheckRows({
           ))}
         </Ledger>
       ) : null}
-      {satisfied.length > 0 ? (
-        <p className="flex flex-wrap gap-x-3 text-xs/4.5 text-muted-foreground">
-          {satisfied.map((check) => (
-            <span
-              key={check.check}
-              id={`${context.prefix}-${check.check}`}
-              className="inline-flex items-center gap-1"
-            >
-              <CheckIcon aria-hidden className="size-3 shrink-0" />
-              {check.label}
-              <span className="sr-only"> · {check.stateLabel}</span>
-            </span>
-          ))}
-        </p>
-      ) : null}
     </div>
   );
 }
 
-/** Section checks appear once, beside the evidence the section owns. */
+/**
+ * A section's failing checks and accepted exceptions, beside the evidence the
+ * section owns. Satisfied checks read behind the Properties rail's quality
+ * line.
+ */
 export function QualitySectionChecks({ section }: { section: string }) {
   const context = useContext(QualityContext);
   const checks =
@@ -245,7 +240,7 @@ type RecordQualityProps = {
   renderedSections?: readonly string[];
 };
 
-/** What the record's quality read says, for the Needs you and quality card. */
+/** What the record's quality read says, for Needs you and the quality line. */
 interface QualityAssessment {
   entity: Entity;
   id: string;
@@ -306,7 +301,7 @@ export function QualityIssueLink({
 }
 
 /**
- * The record's quality read for the Needs you and quality card; null on an
+ * The record's quality read for Needs you and the quality line; null on an
  * entity whose records carry no checks.
  */
 export function useQualityAssessment() {
@@ -314,10 +309,10 @@ export function useQualityAssessment() {
 }
 
 /**
- * One quiet line under the checklist: the counts, how the record is assessed,
- * and the Suggestions that would fix its open checks.
+ * The counts, how the record is assessed, and the Suggestions that would fix
+ * its open checks.
  */
-export function QualityStatusLine() {
+function QualityStatusLine() {
   const assessment = useContext(AssessmentContext);
   if (!assessment) return null;
   const { entity, id, query, all, unresolved, attention } = assessment;
@@ -421,7 +416,14 @@ function AssessedRecordQuality({
   };
   return (
     <QualityContext
-      value={{ entity, id, prefix, checks, resolution: result.data?.envelope }}
+      value={{
+        entity,
+        id,
+        prefix,
+        // Beside a field or a section: what fails and what was accepted.
+        checks: checks.filter((check) => check.state !== "satisfied"),
+        resolution: result.data?.envelope,
+      }}
     >
       <AssessmentContext
         value={{
@@ -439,6 +441,85 @@ function AssessedRecordQuality({
         {children}
       </AssessmentContext>
     </QualityContext>
+  );
+}
+
+/**
+ * Open state for a closed disclosure that holds anchors: it opens when the
+ * URL hash names an element inside it, so a link to a folded check or
+ * property lands on it. The body stays mounted so those anchors exist.
+ */
+export function useOpenForHash<T extends HTMLElement>() {
+  const ref = useRef<T>(null);
+  const [open, setOpen] = useState(false);
+  const hash = useRouterState({ select: (state) => state.location.hash });
+  useEffect(() => {
+    if (!hash || !ref.current) return;
+    if (ref.current.querySelector(`[id="${CSS.escape(hash)}"]`)) setOpen(true);
+  }, [hash]);
+  return { ref, open, setOpen };
+}
+
+/**
+ * "Quality 86 · 12 checks" at the foot of Properties: closed, it is one line;
+ * open, it lists every check with its result, then the counts and how the
+ * record is assessed. Failing checks and accepted exceptions also read beside
+ * their field or section. Absent on an entity whose records carry no checks.
+ */
+export function RecordQualityLine() {
+  const assessment = useContext(AssessmentContext);
+  const disclosure = useOpenForHash<HTMLDivElement>();
+  if (!assessment) return null;
+  const { all, checks, attention, query, anchor } = assessment;
+  const placed = new Set(checks);
+  const asked = new Set(attention);
+  // A result drawn nowhere else keeps its anchor here: a satisfied section
+  // check, and a check this surface places nowhere that Needs you does not
+  // list. A field's check anchors to the field's row.
+  const anchoredHere = (check: RecordQualityCheck) =>
+    placed.has(check)
+      ? check.state === "satisfied" && !anchor(check).includes("-field-")
+      : !asked.has(check);
+  const score = query.data?.qualityBreakdown?.score;
+  return (
+    <div ref={disclosure.ref} data-record-quality className="min-w-0 text-xs">
+      <Disclosure
+        keepMounted
+        open={disclosure.open}
+        onOpenChange={disclosure.setOpen}
+        summary={
+          <span className="inline-flex items-center gap-1 text-xs font-normal text-muted-foreground">
+            {query.isPending ? (
+              "Loading quality checks…"
+            ) : (
+              <>
+                Quality
+                {typeof score === "number" ? (
+                  <span className="font-mono text-foreground tabular-nums">
+                    {Math.round(score)}
+                  </span>
+                ) : null}
+                <span aria-hidden>·</span>
+                <span>{countLabel(all.length, "check")}</span>
+              </>
+            )}
+          </span>
+        }
+      >
+        <ul className="min-w-0 py-1">
+          {all.map((check) => (
+            <li
+              key={check.check}
+              id={anchoredHere(check) ? anchor(check) : undefined}
+              className="py-0.5"
+            >
+              <QualityResult check={check} />
+            </li>
+          ))}
+        </ul>
+        <QualityStatusLine />
+      </Disclosure>
+    </div>
   );
 }
 

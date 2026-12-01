@@ -40,7 +40,10 @@ import {
   nativeRecordActionPlans,
   NATIVE_FLOWS,
 } from "@cubby/schemas/compiler/native-coverage";
-import { onDetailSurface } from "@cubby/schemas/entity-detail-summary";
+import {
+  DETAIL_BAND_ANCHORS,
+  onDetailSurface,
+} from "@cubby/schemas/entity-detail-summary";
 import { SECTION_ACTION_IDS } from "@cubby/schemas/entity-section-actions";
 import { presenceFilter } from "@cubby/schemas/pagination";
 import { generatedHeader } from "../../artifacts.ts";
@@ -569,7 +572,6 @@ const detailSectionJSON = (entity: string, section: DetailSection) => {
     id: section.kind === "slot" ? `${entity}.${section.id}` : section.id,
     title: section.title ?? null,
     group: section.group,
-    overview: section.overview,
     explanationField:
       section.kind === "slot" ? (section.explanationField ?? null) : null,
     leadsRunConsole: section.kind === "slot" && section.leadsRunConsole,
@@ -1080,6 +1082,32 @@ export const renderSwiftEntityCatalog = (
     ),
     sectionAction: used(SECTION_ACTION_IDS),
   } as const;
+  // A web handoff opens a record at an anchor its detail page draws: a
+  // Properties group (fields section), a slot, the lead section, a band, or
+  // `#contents`.
+  const anchors = new Map(
+    entities.map((entity) => {
+      const sections = entity.inspector.detail.sections;
+      const lead = sections.find((section) => section.kind !== "fields");
+      return [
+        entity.key,
+        new Set([
+          ...DETAIL_BAND_ANCHORS,
+          "contents",
+          ...sections
+            .filter(
+              (section) =>
+                section.kind === "fields" ||
+                section.kind === "slot" ||
+                section === lead,
+            )
+            .map((section) => section.id),
+        ]),
+      ];
+    }),
+  );
+  const hasAnchor = (entity: string, anchor: string) =>
+    anchors.get(entity)?.has(anchor) === true;
   const classified = (
     kind: keyof typeof nativeCoverage,
     ids: readonly string[],
@@ -1088,22 +1116,16 @@ export const renderSwiftEntityCatalog = (
       ids.map((id) => {
         const entry = requireNativeCoverage(kind, id);
         if (entry.status !== "handoff") return [id, { status: entry.status }];
-        // A detail slot hands off to a section its own record declares (the web hash).
-        const [owner] = id.split(".");
+        // A detail slot hands off to an anchor its own record draws (the web hash).
+        const [owner = ""] = id.split(".");
         const section = entry.web.section;
         if (
           (kind === "detailSlot" || kind === "structuredField") &&
           section !== undefined &&
-          !entities.some(
-            (entity) =>
-              entity.key === owner &&
-              entity.inspector.detail.sections.some(
-                (declared) => declared.id === section,
-              ),
-          )
+          !hasAnchor(owner, section)
         )
           throw new Error(
-            `native-coverage.ts: ${kind} ${JSON.stringify(id)} hands off to section ${JSON.stringify(section)}, which ${owner} does not declare`,
+            `native-coverage.ts: ${kind} ${JSON.stringify(id)} hands off to ${JSON.stringify(section)}, which is not an anchor on the ${owner} record page`,
           );
         return [
           id,
@@ -1150,14 +1172,9 @@ export const renderSwiftEntityCatalog = (
         throw new Error(
           `native-coverage.ts: record action ${JSON.stringify(id)} names ${key}, which is not a declared entity`,
         );
-      if (
-        plan.kind === "handoff" &&
-        !entity.inspector.detail.sections.some(
-          (section) => section.id === plan.web.section,
-        )
-      )
+      if (plan.kind === "handoff" && !hasAnchor(key, plan.web.section))
         throw new Error(
-          `native-coverage.ts: record action ${JSON.stringify(id)} hands off to section ${JSON.stringify(plan.web.section)}, which ${key} does not declare`,
+          `native-coverage.ts: record action ${JSON.stringify(id)} hands off to ${JSON.stringify(plan.web.section)}, which is not an anchor on the ${key} record page`,
         );
     }
   }

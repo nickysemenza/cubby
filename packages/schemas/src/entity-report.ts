@@ -522,6 +522,13 @@ export const entityReportOut = z.object({
    * says it well.
    */
   digest: z.string().optional(),
+  /**
+   * The one figure a glance cell leads with ("12", "$84.20"), worded by the
+   * server beside `digest`. Absent when the report has no single figure.
+   */
+  figure: z.string().optional(),
+  /** The short line under `figure` ("3 locations", "Spend 12 mo $310"). */
+  context: z.string().optional(),
 });
 export type EntityReportOut = z.infer<typeof entityReportOut>;
 

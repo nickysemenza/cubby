@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// One visual row for entity records and event projections. Callers own data and navigation:
-/// a navigable row wraps the whole row in its one link, never a link on the title (B1). A row
+/// a navigable row wraps the whole row in its one link, never a link on the title. A row
 /// command sits beside that link, outside it. The row owns thumbnail fallback, identity/context,
 /// the trailing rail, and wrapping geometry.
 ///

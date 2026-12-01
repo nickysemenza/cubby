@@ -7,6 +7,8 @@ import {
   useState,
 } from "react";
 
+import { formatCount } from "~/lib/number-format";
+import { Section } from "~/ui/layout/section";
 import { Kbd } from "~/ui/primitives/kbd";
 
 import {
@@ -16,9 +18,10 @@ import {
 import {
   type IndexedSection,
   type IndexedSectionGroup,
-  LedgerCard,
   type RecordSectionControls,
   RecordSectionControlsContext,
+  SectionJumpMenu,
+  SectionRows,
   SectionStack,
   useIndexedSections,
   useSectionOpenState,
@@ -30,7 +33,7 @@ const FINE_DESKTOP =
 const ROWS =
   '[data-slot="table-row"]:not(thead *), [data-slot="record-row"], [data-row-cursor-target]';
 
-/** Sections whose rows J/K walk: open cards and opened ledger rows. */
+/** Sections whose rows J/K walk: open bands and opened rows. */
 const OPEN_SECTIONS = "[data-detail-section]:not([data-folded]):not([hidden])";
 
 const isHosted = () =>
@@ -57,6 +60,28 @@ function useFineDesktop() {
   return fine;
 }
 
+/**
+ * Moves focus to the record's first editable property, opening the rail's
+ * folded groups on the way. False when the record has none.
+ */
+export function focusFirstProperty(from: Element | null) {
+  const rail = from
+    ?.closest("[data-record-workspace]")
+    ?.querySelector<HTMLElement>("[data-record-properties]");
+  if (!rail) return false;
+  rail.dispatchEvent(new CustomEvent("record-properties-reveal"));
+  // A trigger inside a closed fold cannot take focus; skip to a visible one.
+  const first = [
+    ...rail.querySelectorAll<HTMLElement>(
+      "[data-facts-group] :is([data-cell-edit-trigger], [data-row-editor] > button)",
+    ),
+  ].find((trigger) => trigger.checkVisibility());
+  if (!first) return false;
+  first.scrollIntoView({ block: "nearest" });
+  first.focus();
+  return document.activeElement === first;
+}
+
 interface Cursor {
   section: string;
   label: string;
@@ -66,10 +91,10 @@ interface Cursor {
 
 /**
  * The record page's keys: J/K move a row cursor through the open sections'
- * rows, Enter opens the row, H/L close and open the current section (a card or
- * a ledger row), E edits the record, 1-9 reach the Needs you items and [ ]
- * step to the neighbouring record. A key that belongs to a field, a menu or a
- * dialog is left alone; Enter on a focused ledger row is the row's own button.
+ * rows, Enter opens the row, H/L close and open the current section, E moves
+ * focus to the first property, 1-9 reach the Needs you items and [ ] step to
+ * the neighbouring record. A key that belongs to a field, a menu or a dialog
+ * is left alone; Enter on a focused section row is the row's own button.
  */
 function useRecordKeys(
   workspace: RefObject<HTMLElement | null>,
@@ -185,14 +210,7 @@ function useRecordKeys(
           (item.querySelector<HTMLElement>("a, button") ?? item).focus();
           return true;
         }
-        if (key === "e") {
-          const edit = root.querySelector<HTMLElement>(
-            '[data-record-commands] [aria-keyshortcuts="E"]',
-          );
-          if (!edit) return false;
-          edit.click();
-          return true;
-        }
+        if (key === "e") return focusFirstProperty(root);
         if (key === "[" || key === "]") {
           const steps = root.querySelectorAll<HTMLButtonElement>(
             "[data-record-stepper] button",
@@ -263,7 +281,7 @@ function HintLine({
           <Key>↵</Key> open row
         </span>
         <span>
-          <Key>E</Key> edit
+          <Key>E</Key> properties
         </span>
         {needs ? (
           <span>
@@ -286,11 +304,10 @@ function useKeyTargets(workspace: RefObject<HTMLElement | null>) {
   useEffect(() => {
     const root = workspace.current;
     if (!root || typeof MutationObserver === "undefined") return;
-    const side = root.querySelector(".record-side") ?? root;
     const read = () => {
       const next = {
-        needs: side.querySelector("[data-needs-item]") !== null,
-        stepper: side.querySelector("[data-record-stepper]") !== null,
+        needs: root.querySelector("[data-needs-item]") !== null,
+        stepper: root.querySelector("[data-record-stepper]") !== null,
       };
       setTargets((previous) =>
         previous.needs === next.needs && previous.stepper === next.stepper
@@ -299,247 +316,368 @@ function useKeyTargets(workspace: RefObject<HTMLElement | null>) {
       );
     };
     const observer = new MutationObserver(read);
-    observer.observe(side, { childList: true, subtree: true });
+    observer.observe(root, { childList: true, subtree: true });
     read();
     return () => observer.disconnect();
   }, [workspace]);
   return targets;
 }
 
-/**
- * Activity's card: its latest entries, held to a few lines until the member
- * opens the whole timeline in place.
- */
-function ActivityCard({
-  section,
-  expanded,
-  onExpandedChange,
-}: {
-  section: IndexedSection;
-  expanded: boolean;
-  onExpandedChange: (expanded: boolean) => void;
-}) {
-  const host = useRef<HTMLDivElement>(null);
-  const [overflows, setOverflows] = useState(false);
+/** Whether the record's title has scrolled out above the pane. */
+function useTitleGone(title: RefObject<HTMLElement | null>, enabled: boolean) {
+  const [gone, setGone] = useState(false);
   useEffect(() => {
-    const body = host.current?.querySelector<HTMLElement>(
-      "[data-record-card] > div:last-child",
-    );
-    if (!body || typeof ResizeObserver === "undefined") return;
-    const measure = () =>
-      setOverflows(body.scrollHeight > body.clientHeight + 1);
-    const observer = new ResizeObserver(measure);
-    observer.observe(body);
-    for (const child of body.children) observer.observe(child);
-    measure();
+    const element = title.current;
+    if (!enabled || !element || typeof IntersectionObserver === "undefined")
+      return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry)
+        setGone(!entry.isIntersecting && entry.boundingClientRect.top < 0);
+    });
+    observer.observe(element);
     return () => observer.disconnect();
-  }, [expanded]);
-  return (
-    <div
-      ref={host}
-      data-record-activity
-      data-expanded={expanded || undefined}
-      className="record-activity"
-    >
-      <SectionStack
-        card
-        sections={[
-          {
-            ...section,
-            headerAction:
-              overflows || expanded ? (
-                <button
-                  type="button"
-                  aria-expanded={expanded}
-                  onClick={() => onExpandedChange(!expanded)}
-                  className="rounded-sm text-link outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
-                >
-                  {expanded ? "Latest only" : "All activity"}
-                </button>
-              ) : (
-                section.headerAction
-              ),
-          },
-        ]}
-      />
-    </div>
-  );
+  }, [title, enabled]);
+  return gone;
 }
 
+/** One of the page's bands, as the sticky line and "Jump to" name it. */
+interface Band {
+  id: string;
+  title: string;
+  count?: number;
+  /** Listed only where the Properties rail stacks into the column. */
+  stackedOnly?: boolean;
+  sections: IndexedSection[];
+}
+
+const PROPERTIES_BAND = "properties";
+
 /**
- * A record laid out as cards on the page canvas. The title bar runs across
- * the top; below it a main column holds the facts card, the open section cards
- * (the record's primary section and each section holding something for the
- * member) and one "More on this record" card of one-line ledger rows, beside a
- * sticky summary column of the summary, Needs you and Activity cards. Narrow
- * panes, phones, coarse pointers and the inspector read the same cards as one
- * stack. A hosted native workspace keeps every section open.
+ * A record as one scrolling sheet on the page canvas. The identity row leads;
+ * under it the glance strip runs across, then the Needs you bar when something
+ * waits. Below, the main card reads the lead section, the standalone sections,
+ * the notes, then the Relations, Evidence and Activity bands, beside a sticky
+ * Properties rail. Every width is the record pane's: under 62rem of pane the
+ * rail stacks after the lead, which is also how the inspector and a phone read
+ * it. Once the title scrolls away a 28px line names the record and its bands.
+ * A hosted native workspace keeps every section open.
  */
 export function RecordWorkspace({
   title,
-  groups,
-  activityId,
-  facts,
-  summary,
-  checklist,
+  compact,
+  glance,
+  needs,
+  lead,
+  standalone,
+  notes,
+  relations,
+  relationSections,
+  evidence,
+  activity,
+  properties,
   attention,
   storageKey,
-  variant = "page",
+  keys = false,
   footer,
 }: {
-  /** The title bar: breadcrumb, title, badges and commands. */
+  /** The identity row: breadcrumb, cover, title, badges and commands. */
   title?: ReactNode;
-  groups: IndexedSectionGroup[];
-  /** The section drawn as the Activity card. */
-  activityId?: string;
-  /** Every singular fact. */
-  facts?: ReactNode;
-  /** The record's key figures and the step to its neighbours. */
-  summary?: ReactNode;
-  /** Needs you and the record's quality checks. */
-  checklist?: ReactNode;
-  /** Sections holding something for the member: they open as cards. */
+  /** The record's cover, title and state on the sticky line. */
+  compact?: ReactNode;
+  /** The record's key figures, across the full width. */
+  glance?: ReactNode;
+  /** What waits on the member; absent when nothing does. */
+  needs?: ReactNode;
+  /** The section the record opens on. */
+  lead?: IndexedSection;
+  /** Sections that start open, between the lead and Relations. */
+  standalone: IndexedSection[];
+  /** The record's prose, in the main column. */
+  notes?: ReactNode;
+  /** The Relations band's body. */
+  relations?: ReactNode;
+  /** Relation sections the band lists as rows above `relations`. */
+  relationSections: IndexedSection[];
+  /** Supporting sections: one closed line each. */
+  evidence: IndexedSection[];
+  /** The last band. */
+  activity?: IndexedSection;
+  /** Every singular fact, grouped: the Properties rail. */
+  properties?: ReactNode;
+  /** Sections holding something for the member: they start open. */
   attention?: ReadonlySet<string>;
   /** Where the member's open and closed sections are remembered. */
   storageKey?: string;
-  /** `inspector`: the side panel beside a list, one narrow stack without keys. */
-  variant?: "page" | "inspector";
-  /** Rendered after the last card. */
+  /** The record owns the page: it takes the page's keys and sticky line. */
+  keys?: boolean;
+  /** Rendered after the last band. */
   footer?: ReactNode;
 }) {
-  const page = variant === "page";
   const [hosted] = useState(isHosted);
-  const sections = groups.flatMap((group) => group.sections);
-  const activity = sections.find((section) => section.id === activityId);
-  const body = sections.filter((section) => section !== activity);
-  const primary = groups[0]?.sections.find((section) => section !== activity);
-  const cards = body.filter(
-    (section) =>
-      hosted || section === primary || attention?.has(section.id) === true,
-  );
-  const rows = body.filter((section) => !cards.includes(section));
+  const rows = [...relationSections, ...evidence];
   const rowIds = new Set(rows.map((section) => section.id));
   const collapsed = new Set(
-    sections
-      .filter((section) => section.collapsed)
-      .map((section) => section.id),
+    [lead, ...standalone, ...rows, activity].flatMap((section) =>
+      section?.collapsed ? [section.id] : [],
+    ),
   );
-  // Ledger lines start closed; cards, Activity and sections nested inside a
-  // section's body (embedded analytics) start open.
-  const defaultOpen = (id: string) => !rowIds.has(id) && !collapsed.has(id);
+  // Rows start closed unless they hold something for the member; the lead,
+  // standalone sections, Activity and sections nested inside a section's body
+  // start open.
+  const defaultOpen = (id: string) =>
+    hosted ||
+    attention?.has(id) === true ||
+    (!rowIds.has(id) && !collapsed.has(id));
   const fine = useFineDesktop();
-  // Closed lines mount their bodies, hidden, only on a desktop page: a phone
-  // would render every table's cards to report one line each.
+  // Closed rows mount their bodies, hidden, only on a desktop page: a phone
+  // would render every table to report one line each.
   const { controls, reveal } = useSectionOpenState(
     hosted ? null : (storageKey ?? null),
     defaultOpen,
-    page && fine,
+    keys && fine,
   );
-  const [activityExpanded, setActivityExpanded] = useState(false);
-  // A link into a closed section, the folded facts or Activity's older
-  // entries opens what holds it.
+  // A link into a closed section or a folded property opens what holds it.
   const revealTarget = useCallback(
     (target: HTMLElement) => {
       const section = target.closest<HTMLElement>("[data-detail-section]");
       if (section) reveal(section.id);
-      if (target.closest("[data-record-activity]")) setActivityExpanded(true);
       target
-        .closest<HTMLElement>("[data-record-facts]")
-        ?.dispatchEvent(new CustomEvent("record-facts-reveal"));
+        .closest<HTMLElement>("[data-record-properties]")
+        ?.dispatchEvent(new CustomEvent("record-properties-reveal"));
     },
     [reveal],
   );
+  const bands: Band[] = [
+    ...(lead
+      ? [{ id: lead.id, title: lead.title, sections: [lead, ...standalone] }]
+      : []),
+    ...(properties != null
+      ? [
+          {
+            id: PROPERTIES_BAND,
+            title: "Properties",
+            stackedOnly: true,
+            sections: [],
+          },
+        ]
+      : []),
+    ...(relations != null || relationSections.length > 0
+      ? [{ id: "relations", title: "Relations", sections: relationSections }]
+      : []),
+    ...(evidence.length > 0
+      ? [{ id: "evidence", title: "Evidence", sections: evidence }]
+      : []),
+    ...(activity
+      ? [{ id: "activity", title: "Activity", sections: [activity] }]
+      : []),
+  ];
+  const groups: IndexedSectionGroup[] = bands.map((band) => ({
+    id: band.id,
+    title: band.title,
+    sections: band.sections,
+  }));
   const {
     workspaceRef,
     bodyRef,
+    sectionStates,
     registerSection,
     unfolded,
     unfold,
     isFolded,
     isPending,
-    indexGroups,
     activeId,
+    selectSection,
+    focusTarget,
   } = useIndexedSections(groups, revealTarget);
-  const cursor = useRecordKeys(workspaceRef, page && fine, controls, activeId);
+  const cursor = useRecordKeys(workspaceRef, keys && fine, controls, activeId);
   const targets = useKeyTargets(workspaceRef);
-  const currentTitle = indexGroups
-    .flatMap((group) => [group, ...group.sections])
-    .find((entry) => entry.id === activeId)?.title;
-  const folded = body.filter(isFolded);
+  const titleRef = useRef<HTMLDivElement>(null);
+  const titleGone = useTitleGone(titleRef, keys && !hosted);
+  const current =
+    bands.find(
+      (band) =>
+        band.id === activeId ||
+        band.sections.some((section) => section.id === activeId),
+    ) ?? bands[0];
+  const currentTitle = [lead, ...standalone, ...rows, activity].find(
+    (section) => section?.id === activeId,
+  )?.title;
+  const shown = (sections: IndexedSection[]) =>
+    sections.filter((section) => !isFolded(section) && !isPending(section));
+  const counted = (band: Band) =>
+    band.id === "relations" || band.id === "evidence"
+      ? shown(band.sections).length
+      : undefined;
+  const rowsBand = (
+    id: string,
+    heading: string,
+    sections: IndexedSection[],
+    body?: ReactNode,
+  ) => (
+    <Section
+      id={id}
+      tabIndex={-1}
+      data-detail-group
+      headingAs="h2"
+      title={heading}
+      count={sections.length > 0 ? formatCount(shown(sections).length) : null}
+      className="record-band"
+    >
+      {sections.length > 0 ? (
+        <SectionRows
+          sections={sections}
+          folded={sections.filter(isFolded)}
+          pending={sections.filter(isPending).length}
+          unfolded={unfolded}
+          onUnfold={unfold}
+        />
+      ) : null}
+      {body}
+    </Section>
+  );
+  const rest =
+    standalone.length > 0 ||
+    notes != null ||
+    bands.some((band) => band.id !== lead?.id && band.id !== PROPERTIES_BAND) ||
+    footer != null;
   return (
     <div
       ref={workspaceRef}
-      data-record-workspace={variant}
+      data-record-workspace
       className="record-workspace @container/record"
     >
       <ContinuousDetailContext.Provider value>
         <SectionIndexRegistryContext.Provider value={registerSection}>
           <RecordSectionControlsContext.Provider value={controls}>
-            {title != null ? <div className="record-title">{title}</div> : null}
-            <div className="record-columns">
-              <div className="record-side">
-                {summary != null ? (
-                  <div className="record-summary-slot">{summary}</div>
-                ) : null}
-                {checklist != null ? (
-                  <div className="record-checklist-slot">{checklist}</div>
-                ) : null}
-                {activity ? (
-                  <ActivityCard
-                    section={activity}
-                    expanded={activityExpanded}
-                    onExpandedChange={setActivityExpanded}
-                  />
-                ) : null}
+            {keys && !hosted ? (
+              <div
+                className="record-sticky"
+                data-stuck={titleGone || undefined}
+              >
+                <nav
+                  aria-label="Record sections"
+                  // Out of the tab order until it shows.
+                  inert={!titleGone}
+                  className="record-sticky-line"
+                >
+                  {compact != null ? (
+                    <span className="record-sticky-identity">{compact}</span>
+                  ) : null}
+                  {bands.map((band) => (
+                    <a
+                      key={band.id}
+                      href={`#${band.id}`}
+                      aria-current={
+                        current?.id === band.id ? "location" : undefined
+                      }
+                      data-stacked-only={band.stackedOnly || undefined}
+                      className="record-anchor"
+                      onClick={(event) => {
+                        event.preventDefault();
+                        selectSection(band.id);
+                      }}
+                    >
+                      {band.title}
+                      {counted(band) ? (
+                        <span className="font-mono text-xs font-normal tabular-nums">
+                          {formatCount(counted(band) ?? 0)}
+                        </span>
+                      ) : null}
+                    </a>
+                  ))}
+                </nav>
               </div>
-              <div ref={bodyRef} className="record-main">
-                {facts}
-                {hosted ? (
-                  // The native app opens a record at a group (`#evidence`), so
-                  // a hosted workspace keeps each group as an anchor.
-                  groups.map((group) => {
-                    const members = cards.filter((section) =>
-                      group.sections.includes(section),
-                    );
-                    return members.length > 0 ? (
-                      <div
-                        key={group.id}
-                        id={group.id}
-                        data-detail-group
-                        tabIndex={-1}
-                        className="focus:outline-none"
-                      >
-                        <SectionStack
-                          card
-                          sections={members}
-                          unfolded={unfolded}
-                        />
-                      </div>
-                    ) : null;
-                  })
-                ) : (
-                  <SectionStack card sections={cards} unfolded={unfolded} />
-                )}
-                <LedgerCard
-                  title="More on this record"
-                  caption={
-                    page
-                      ? "One line each. Open a line to see it in full."
-                      : undefined
-                  }
-                  sections={rows}
-                  folded={folded}
-                  pending={body.filter(isPending).length}
-                  unfolded={unfolded}
-                  onUnfold={unfold}
+            ) : null}
+            {title != null ? (
+              <div ref={titleRef} className="record-title">
+                {title}
+              </div>
+            ) : null}
+            {glance != null ? (
+              <div className="record-glance-slot">{glance}</div>
+            ) : null}
+            {needs != null ? (
+              <div className="record-needs-slot">{needs}</div>
+            ) : null}
+            {hosted || bands.length < 2 ? null : (
+              <div className="record-jump">
+                <SectionJumpMenu
+                  groups={groups.map((group) => ({ ...group, sections: [] }))}
+                  sectionStates={sectionStates}
+                  activeId={current?.id}
+                  onSelect={selectSection}
+                  onFocusTarget={focusTarget}
                 />
-                {footer}
               </div>
+            )}
+            <div
+              ref={bodyRef}
+              className="record-columns"
+              data-rail={properties != null || undefined}
+            >
+              {lead ? (
+                <div
+                  className="record-card record-main record-lead"
+                  data-joined={rest || undefined}
+                >
+                  <div className="record-band">
+                    <SectionStack sections={[lead]} unfolded={unfolded} />
+                  </div>
+                </div>
+              ) : null}
+              {properties != null ? (
+                <aside
+                  id={PROPERTIES_BAND}
+                  tabIndex={-1}
+                  aria-label="Properties"
+                  data-detail-group
+                  className="record-card record-rail"
+                >
+                  {properties}
+                </aside>
+              ) : null}
+              {rest ? (
+                <div
+                  className="record-card record-main record-rest"
+                  data-joined={lead ? true : undefined}
+                >
+                  {standalone.map((section) => (
+                    <div key={section.id} className="record-band">
+                      <SectionStack sections={[section]} unfolded={unfolded} />
+                    </div>
+                  ))}
+                  {notes != null ? (
+                    <div className="record-band">{notes}</div>
+                  ) : null}
+                  {relations != null || relationSections.length > 0
+                    ? rowsBand(
+                        "relations",
+                        "Relations",
+                        relationSections,
+                        relations,
+                      )
+                    : null}
+                  {evidence.length > 0
+                    ? rowsBand("evidence", "Evidence", evidence)
+                    : null}
+                  {activity ? (
+                    <div
+                      id="activity"
+                      tabIndex={-1}
+                      data-detail-group
+                      className="record-band"
+                    >
+                      <SectionStack sections={[activity]} unfolded={unfolded} />
+                    </div>
+                  ) : null}
+                  {footer}
+                </div>
+              ) : null}
             </div>
-            {page ? (
+            {keys ? (
               <HintLine
                 cursor={cursor}
-                current={currentTitle}
+                current={currentTitle ?? current?.title}
                 needs={targets.needs}
                 stepper={targets.stepper}
               />

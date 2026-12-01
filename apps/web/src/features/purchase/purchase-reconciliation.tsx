@@ -1,14 +1,11 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { PurchaseReconciliation } from "@cubby/schemas/purchase";
 import { reconcilePurchase } from "@cubby/schemas/purchase";
-import { useQueryClient } from "@tanstack/react-query";
-import { type FC, useMemo } from "react";
+import { type FC } from "react";
 
-import { fieldEnumOptions } from "~/entity/display/enum-field-display";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
-import { useEntityMetadata } from "~/entity/metadata";
+import { FieldEnumValue } from "~/features/fields/field-enum-value";
 import { formatCurrency } from "~/lib/number-format";
-import { EnumPill } from "~/ui/text/enum-pill";
 
 /**
  * `statedTotal` vs `SUM(expense.cost)`, as a **soft** cue.
@@ -68,28 +65,18 @@ const reconciliationDelta = (purchase: {
 export const ReconciliationStatus: FC<{
   purchase: ReconciliationPurchase;
 }> = ({ purchase }) => {
-  const queryClient = useQueryClient();
-  useEntityMetadata("purchase");
-  const options = useMemo(
-    () => fieldEnumOptions(queryClient, "purchase", "reconciliation"),
-    [queryClient],
-  );
   const status = purchaseReconciliationStatus(purchase);
   const delta = reconciliationDelta(purchase);
-
   const presentation = STATUS_PRESENTATION[status];
-  const option = options.find((candidate) => candidate.value === status);
   return (
-    <EnumPill
-      stage={option?.stage}
-      optionRole={option?.role}
-      glyph={option?.glyph}
-      color={option?.color ?? "var(--slate)"}
-    >
-      {(status === "mismatch" || status === "refund_adjusted") && delta !== null
-        ? `${presentation.label} ${formatCurrency(delta)}`
-        : presentation.label}
-    </EnumPill>
+    <FieldEnumValue entity="purchase" field="reconciliation" value={status}>
+      {() =>
+        (status === "mismatch" || status === "refund_adjusted") &&
+        delta !== null
+          ? `${presentation.label} ${formatCurrency(delta)}`
+          : presentation.label
+      }
+    </FieldEnumValue>
   );
 };
 

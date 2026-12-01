@@ -16,6 +16,7 @@ struct EntityDetailView: View {
     @State private var relationSections: [RelationSectionModel] = []
     @State private var connectedRecords: ConnectedRecordsPreviewModel?
     @State private var suggestions: DetailSuggestionsModel?
+    @State private var quality: DetailQualityModel?
     @State private var photoCapture: PhotoCaptureModel?
     @State private var editing = false
     @State private var creatingRelation: RelationSectionModel?
@@ -310,6 +311,7 @@ struct EntityDetailView: View {
                     descriptor: descriptor, row: row, requestedID: id,
                     relationSections: relationSections,
                     connectedRecords: connectedRecords,
+                    quality: quality,
                     onChanged: { Task { await refresh() } },
                     onAction: perform,
                     actionsBusy: actions?.isBusy ?? false
@@ -376,8 +378,13 @@ struct EntityDetailView: View {
                 entity: key, recordID: survivorID, client: appModel.client,
                 onChanged: { [appModel, key] in appModel.recordEntityMutation(keys: [key]) })
         }
+        if quality == nil, DetailQualityModel.applies(to: descriptor) {
+            quality = DetailQualityModel(
+                subject: EntityRef(entity: key, id: survivorID), client: appModel.client)
+        }
         await connectedRecords?.loadInitial()
         await suggestions?.load()
+        await quality?.load(row: row)
     }
 
     /// Pull-to-refresh is a `@Sendable` closure, so the token bump stays on the
@@ -397,6 +404,7 @@ struct EntityDetailView: View {
         }
         await connectedRecords?.refresh()
         await suggestions?.load()
+        if let row = model.row { await quality?.load(row: row) }
     }
 
     /// Runs one placed action from the action bar, More or a menu command.
@@ -456,23 +464,33 @@ struct EntityDetailView: View {
 }
 
 /// Plain-data detail rendering, shared by the real screen and `#Preview`s so neither needs a
-/// network round trip to render: the hero, then the declared sections in order.
+/// network round trip to render. One continuous list on every platform: hero, action bar,
+/// glance, Needs you, the lead section, Properties, open standalone sections, Relations,
+/// Evidence, then Activity. At 700 points or wider on Mac and iPad, Properties moves into the
+/// system inspector column beside the record.
 struct EntityDetailContent: View {
     let descriptor: EntityDescriptor
     let row: EntityRow
     var requestedID: String? = nil
     var relationSections: [RelationSectionModel] = []
     var connectedRecords: ConnectedRecordsPreviewModel? = nil
+    var quality: DetailQualityModel? = nil
     var onChanged: () -> Void = {}
     /// Runs a placed action (action bar, section handoff); nil (previews) draws no action bar.
     var onAction: ((PlacedAction) -> Void)? = nil
     var actionsBusy = false
+
+    /// The narrowest detail that seats Properties beside the record.
+    nonisolated static let inspectorMinimumWidth: CGFloat = 700
 
     @Environment(AppModel.self) private var appModel
     @Environment(\.developerOverlays) private var developerOverlays
     @Environment(\.detailSuggestions) private var suggestions
     @Environment(\.detailRefreshToken) private var detailRefreshToken
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @AppStorage("detail.showsPropertiesInspector") private var showsInspector = true
+    @State private var wide = false
     @State private var timeline: EntityTimelineOut?
     @State private var timelineError: String?
     @State private var activityEvents: [DetailActivityEvent] = []
@@ -480,18 +498,42 @@ struct EntityDetailContent: View {
     @State private var activityError: String?
     @State private var activityLoaded = false
     @State private var loadingOlderActivity = false
-    @State private var connectedExpanded = false
     @State private var rawExpanded = false
-    @State private var collapsedMacSections: Set<String> = []
+    @State private var openEvidence: Set<String> = []
     @State private var reportBatches = ReportBatchStore()
 
     private var presentation: EntityPresentation { descriptor.presentation }
+    private var subject: EntityRef { EntityRef(entity: descriptor.key, id: row.id) }
+    private var placement: ActionPlacement { ActionPlacement(entity: descriptor, row: row) }
 
-    private var activityInsertionSectionID: String? {
-        let sections = presentation.detailSections.filter { $0.id != journalSection?.id }
-        return sections.first(where: {
-            $0.title?.localizedCaseInsensitiveCompare("Record") == .orderedSame
-        })?.id ?? sections.first?.id
+    private var bands: DetailBands {
+        DetailBands(sections: presentation.detailSections, isEmpty: isKnownEmpty)
+    }
+
+    /// A section already known to hold nothing: a relation that loaded empty, an empty timeline,
+    /// a slot this record has no view for, or a `fields` section without a recorded value.
+    private func isKnownEmpty(_ section: DetailSection) -> Bool {
+        switch section.kind {
+        case .fields(let keys):
+            !FieldsSectionView(descriptor: descriptor, row: row, keys: keys).hasVisibleRows
+        case .relation:
+            relationSections.first { $0.id == section.id }?.isLoadedEmpty ?? true
+        case .timeline:
+            timelineIsEmpty
+        case .slot:
+            DetailSlotRegistry.view(slot: section.id, row: row) == nil
+        }
+    }
+
+    private var hasProperties: Bool { bands.properties.contains { !isKnownEmpty($0) } }
+
+    /// Properties sits in the inspector only where the system draws it as a trailing column.
+    private var usesInspector: Bool {
+        #if os(iOS)
+            wide && horizontalSizeClass == .regular && showsInspector && hasProperties
+        #else
+            wide && showsInspector && hasProperties
+        #endif
     }
 
     private var shouldShowActivity: Bool {
@@ -499,65 +541,209 @@ struct EntityDetailContent: View {
             && (!activityLoaded || activityError != nil || !activityEvents.isEmpty || activityCursor != nil)
     }
 
-    /// The journal variant's leading section: the first declared relation.
-    private var journalSection: RelationSectionModel? {
-        guard presentation.detailVariant == .journal else { return nil }
-        let firstRelation = presentation.detailSections.first {
-            if case .relation = $0.kind { return true }
-            return false
-        }
-        return firstRelation.flatMap { section in relationSections.first { $0.id == section.id } }
-    }
-
     var body: some View {
-        screen
+        record
+            .inspector(
+                isPresented: Binding(get: { usesInspector }, set: { showsInspector = $0 })
+            ) {
+                Form {
+                    propertySections(anchored: false)
+                    propertiesFoot
+                }
+                .formStyle(.grouped)
+                .navigationLinkIndicatorVisibility(.hidden)
+                .inspectorColumnWidth(min: 260, ideal: 320, max: 420)
+                .accessibilityIdentifier("detail.\(descriptor.key.rawValue).properties")
+            }
+            // Measured outside the inspector, so showing the column never changes the answer.
+            .onGeometryChange(for: Bool.self) {
+                $0.size.width >= Self.inspectorMinimumWidth
+            } action: {
+                wide = $0
+            }
+            .toolbar {
+                if wide, hasProperties {
+                    ToolbarItem {
+                        Button {
+                            showsInspector.toggle()
+                        } label: {
+                            Label("Properties", systemImage: "sidebar.trailing")
+                        }
+                        .help(showsInspector ? "Hide Properties" : "Show Properties")
+                        .accessibilityIdentifier("detail.properties.toggle")
+                    }
+                }
+            }
+            .environment(\.detailInlineEdit, true)
+            .environment(\.reportBatchStore, reportBatches)
+            .task { reportBatches.onRecordStale = onChanged }
+            .task(id: row.id) {
+                await loadTimelineIfDeclared()
+                await loadActivity()
+            }
             .onChange(of: detailRefreshToken) { _, token in
                 guard token > 0 else { return }
                 Task { await loadActivity(replacing: false) }
             }
     }
 
-    @ViewBuilder private var screen: some View {
-        #if os(macOS)
-            macBody
-        #else
-            phoneBody
-        #endif
+    /// At accessibility sizes the bar's tiles stack into a tall column; the record's own facts
+    /// (an amount, a due date, its status) lead so the first screen still says what this is.
+    private var actionsFollowGlance: Bool {
+        dynamicTypeSize.isAccessibilitySize && !presentation.summarySlots.isEmpty
     }
-
-    private var placement: ActionPlacement { ActionPlacement(entity: descriptor, row: row) }
 
     /// The action bar under the hero (`ActionPlacement.actionBar`, at most four tiles).
     @ViewBuilder private var actionBar: some View {
         if let onAction {
             DetailActionBar(
-                entity: descriptor.key, actions: placement.actionBar, busy: actionsBusy, perform: onAction)
+                entity: descriptor.key, actions: placement.actionBar, busy: actionsBusy, perform: onAction
+            )
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
         }
     }
 
-    /// "N suggestions" near the glance when there are several, or when the one pending Suggestion
-    /// has no field row to carry its marker.
-    private var groupedSuggestions: DetailSuggestionsModel? {
-        guard let suggestions, !suggestions.items.isEmpty else { return nil }
-        let several = suggestions.items.count > 1 || suggestions.error != nil
-        return several || !suggestions.items.allSatisfy({ visibleFieldKeys.contains($0.field) })
-            ? suggestions : nil
+    private var record: some View {
+        let bands = bands
+        return List {
+            Section {
+                EntityHeroView(
+                    descriptor: descriptor, row: row, showsNeeds: false, requestedID: requestedID
+                ) { EmptyView() }
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+                if !actionsFollowGlance { actionBar }
+            }
+            if !presentation.summarySlots.isEmpty {
+                Section { DetailGlanceGrid(descriptor: descriptor, row: row) }
+            }
+            if actionsFollowGlance {
+                Section { actionBar }
+            }
+            if DetailNeedsRow.waits(
+                descriptor: descriptor, row: row, suggestions: suggestions, quality: quality)
+            {
+                Section {
+                    DetailNeedsRow(
+                        descriptor: descriptor, row: row, suggestions: suggestions, quality: quality)
+                }
+            }
+            if let lead = bands.lead {
+                leadSection(lead).detailContentsAnchor(lead.id)
+            }
+            if !usesInspector {
+                propertySections(anchored: true)
+                propertiesFoot
+            }
+            ForEach(bands.prose + bands.standalone) { section in
+                declared(section).detailContentsAnchor(section.id)
+            }
+            if hasRelations(bands) {
+                DetailRelationsSection(
+                    descriptor: descriptor, row: row,
+                    relations: bands.relations.compactMap { section in
+                        relationSections.first { $0.id == section.id }
+                    },
+                    declaredTargets: Set(
+                        relationSections.filter { !$0.isLoadedEmpty }.map(\.target.key)),
+                    connected: connectedRecords
+                )
+                .detailContentsAnchor(DetailBandID.relations)
+            }
+            if !visibleEvidence(bands).isEmpty {
+                Section {
+                    ForEach(visibleEvidence(bands)) { evidenceRow($0) }
+                } header: {
+                    Text("Evidence").detailContentsHeader()
+                }
+                .detailContentsAnchor(DetailBandID.evidence)
+            }
+            if shouldShowActivity {
+                Section {
+                    if let activityError {
+                        InlineLoadFailure(message: activityError) { await loadActivity() }
+                    } else if !activityLoaded {
+                        LoadingIndicator(label: "Loading activity")
+                    } else {
+                        DetailActivitySection(
+                            events: activityEvents, isLoadingMore: loadingOlderActivity,
+                            hasMore: activityCursor != nil,
+                            onLoadMore: { Task { await loadOlderActivity() } })
+                    }
+                } header: {
+                    Text("Activity").detailContentsHeader()
+                }
+                .detailContentsAnchor(DetailBandID.activity)
+            }
+            if developerOverlays {
+                DisclosureGroup("Raw record", isExpanded: $rawExpanded) {
+                    RawRecordDisclosure(raw: row.raw)
+                }
+                .detailContentsAnchor("raw-record")
+            }
+        }
+        #if os(iOS)
+            .listStyle(.insetGrouped)
+            .contentMargins(.top, 0, for: .scrollContent)
+            .listSectionMargins(.top, 0)
+        #else
+            .listStyle(.inset)
+        #endif
+        .fieldGuideDetailDensity()
+        .frame(maxWidth: 900)
+        .frame(maxWidth: .infinity, alignment: .top)
+        .accessibilityIdentifier("detail.\(descriptor.key.rawValue)")
+        .modifier(DetailContentsNavigation(entries: contentsEntries(bands)))
     }
 
-    /// Fields drawn as rows in a declared fields section (summary cells carry no marker).
-    private var visibleFieldKeys: Set<String> {
-        var keys = Set<String>()
-        for section in presentation.detailSections {
-            if case .fields(let sectionKeys) = section.kind {
-                for field in FieldsSectionView(descriptor: descriptor, row: row, keys: sectionKeys)
-                    .visibleFields
-                {
-                    keys.insert(field.key)
-                    if let readKey = field.readKey { keys.insert(readKey) }
+    // MARK: Lead
+
+    /// The journal variant leads with its first declared relation as entry cards.
+    @ViewBuilder
+    private func leadSection(_ section: DetailSection) -> some View {
+        if presentation.detailVariant == .journal, case .relation = section.kind,
+            let journal = relationSections.first(where: { $0.id == section.id })
+        {
+            EntityJournalSectionView(model: journal)
+        } else {
+            declared(section)
+        }
+    }
+
+    // MARK: Properties
+
+    /// The declared `fields` sections as titled groups. In the record list each group is a
+    /// Contents target; in the inspector's Form they are plain sections.
+    @ViewBuilder
+    private func propertySections(anchored: Bool) -> some View {
+        ForEach(bands.properties) { section in
+            if case .fields(let keys) = section.kind {
+                let fields = FieldsSectionView(descriptor: descriptor, row: row, keys: keys)
+                if fields.hasVisibleRows {
+                    if anchored {
+                        ContinuousDetailSection(title: section.title ?? "Details") {
+                            fields
+                            sectionHandoffs(section)
+                        }
+                        .detailContentsAnchor(section.id)
+                    } else {
+                        Section(section.title ?? "Details") {
+                            fields
+                            sectionHandoffs(section)
+                        }
+                    }
                 }
             }
         }
-        return keys
+    }
+
+    /// Closes Properties: the quality score opening its checks, then the closed System group.
+    private var propertiesFoot: some View {
+        Section {
+            DetailQualityFoot(descriptor: descriptor, row: row, quality: quality)
+            DetailSystemGroup(row: row)
+        }
     }
 
     /// A record handoff declared for `section`: one inline web row in that section.
@@ -583,272 +769,9 @@ struct EntityDetailContent: View {
         }
     }
 
-    #if os(macOS)
-        private var macBody: some View {
-            ScrollView {
-                VStack(alignment: .leading, spacing: FieldGuideTokens.Space.lg) {
-                    EntityHeroView(descriptor: descriptor, row: row, requestedID: requestedID) { EmptyView() }
-                    actionBar.frame(maxWidth: 560, alignment: .leading)
-                    if let groupedSuggestions {
-                        DetailSuggestionsRow(descriptor: descriptor, model: groupedSuggestions)
-                            .frame(maxWidth: 560, alignment: .leading)
-                    }
-                    DetailSummaryGrid(descriptor: descriptor, row: row)
-                    HStack(alignment: .top, spacing: FieldGuideTokens.Space.lg) {
-                        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.lg) {
-                            if let journal = journalSection,
-                                !(journal.list.phase == .loaded && journal.list.rows.isEmpty)
-                            {
-                                DisclosureGroup(isExpanded: macSectionBinding(journal.id)) {
-                                    EntityJournalSectionView(model: journal, macLayout: true)
-                                } label: {
-                                    Text(journal.section.title ?? "Journal").font(.headline)
-                                }
-                            }
-                            ForEach(presentation.detailSections) { section in
-                                if section.id != journalSection?.id { macDeclared(section) }
-                            }
-                            if descriptor.hasRelatedness {
-                                macDisclosure("Related records", id: "related-records") {
-                                    RelatedRecordsDetailSlot(
-                                        source: .init(entity: descriptor.key, id: row.id))
-                                }
-                            }
-                            if let connectedRecords, connectedHasRows || connectedRecords.error != nil {
-                                DisclosureGroup(isExpanded: $connectedExpanded) {
-                                    ConnectedRecordsSection(model: connectedRecords)
-                                } label: {
-                                    Text("Connected records").font(.headline)
-                                }
-                            }
-                            if developerOverlays {
-                                DisclosureGroup(isExpanded: $rawExpanded) {
-                                    RawRecordDisclosure(raw: row.raw)
-                                } label: {
-                                    Text("Raw record").font(.headline)
-                                }
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        if shouldShowActivity {
-                            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
-                                if let activityError {
-                                    InlineLoadFailure(message: activityError) { await loadActivity() }
-                                } else if activityLoaded {
-                                    DetailActivitySection(
-                                        events: activityEvents, isLoadingMore: loadingOlderActivity,
-                                        hasMore: activityCursor != nil,
-                                        onLoadMore: { Task { await loadOlderActivity() } })
-                                } else {
-                                    Text("Activity").font(.headline)
-                                    LoadingIndicator(label: "Loading activity")
-                                }
-                            }
-                            .frame(width: 320, alignment: .leading)
-                        }
-                    }
-                }
-                .frame(maxWidth: 1_160, alignment: .topLeading)
-                .padding(FieldGuideTokens.Space.lg)
-                .frame(maxWidth: .infinity, alignment: .top)
-            }
-            .accessibilityIdentifier("detail.\(descriptor.key.rawValue)")
-            .task(id: row.id) {
-                await loadTimelineIfDeclared()
-                await loadActivity()
-            }
-            .modifier(DetailContentsNavigation(entries: contentsEntries))
-            .environment(\.detailInlineEdit, true)
-            .environment(\.reportBatchStore, reportBatches)
-            .task { reportBatches.onRecordStale = onChanged }
-        }
+    // MARK: Declared sections
 
-        @ViewBuilder
-        private func macDeclared(_ section: DetailSection) -> some View {
-            switch section.kind {
-            case .fields(let keys):
-                let fields = FieldsSectionView(descriptor: descriptor, row: row, keys: keys, macGrid: true)
-                if fields.hasVisibleRows {
-                    DisclosureGroup(isExpanded: macSectionBinding(section.id)) {
-                        fields
-                        sectionHandoffs(section)
-                    } label: {
-                        Text(section.title ?? "Details").font(.headline)
-                    }
-                }
-            case .relation:
-                if let model = relationSections.first(where: { $0.id == section.id }) {
-                    if model.isLoadedEmpty {
-                        RelationSectionView(model: model, row: row, macLayout: true)
-                    } else {
-                        DisclosureGroup(isExpanded: macSectionBinding(section.id)) {
-                            RelationSectionView(model: model, row: row, macLayout: true)
-                        } label: {
-                            Text(model.countedTitle).font(.headline)
-                        }
-                    }
-                }
-            case .timeline:
-                if !timelineIsEmpty {
-                    VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
-                        Text(section.title ?? "Timeline").font(.headline)
-                        if let timelineError {
-                            InlineLoadFailure(message: timelineError) { await loadTimelineIfDeclared() }
-                        } else if let timeline {
-                            EntityTimelineView(timeline: timeline)
-                        } else {
-                            LoadingIndicator(label: "Loading timeline")
-                        }
-                    }
-                }
-            case .slot:
-                if let view = DetailSlotRegistry.view(slot: section.id, row: row) {
-                    DisclosureGroup(isExpanded: macSectionBinding(section.id)) {
-                        view
-                    } label: {
-                        if let key = section.explanationField, let field = descriptor.field(key) {
-                            FieldExplanationLabel(
-                                field: field, subject: EntityRef(entity: descriptor.key, id: row.id),
-                                labelOverride: section.title
-                            )
-                            .font(.headline)
-                        } else {
-                            Text(section.title ?? section.id).font(.headline)
-                        }
-                    }
-                }
-            }
-        }
-
-        private func macDisclosure<Content: View>(
-            _ title: String, id: String, @ViewBuilder content: @escaping () -> Content
-        ) -> some View {
-            DisclosureGroup(isExpanded: macSectionBinding(id)) {
-                content()
-            } label: {
-                Text(title).font(.headline)
-            }
-        }
-
-        private func macSectionBinding(_ id: String) -> Binding<Bool> {
-            Binding(
-                get: { !collapsedMacSections.contains(id) },
-                set: { expanded in
-                    if expanded { collapsedMacSections.remove(id) } else { collapsedMacSections.insert(id) }
-                })
-        }
-    #endif
-
-    /// At accessibility sizes the bar's tiles stack into a tall column; the record's own facts
-    /// (an amount, a due date, its status) lead so the first screen still says what this is.
-    private var actionsFollowSummary: Bool {
-        dynamicTypeSize.isAccessibilitySize && !presentation.summarySlots.isEmpty
-    }
-
-    private var phoneBody: some View {
-        List {
-            Section {
-                EntityHeroView(descriptor: descriptor, row: row, requestedID: requestedID) { EmptyView() }
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-                if !actionsFollowSummary {
-                    actionBar
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
-                }
-            }
-            if let groupedSuggestions {
-                Section { DetailSuggestionsRow(descriptor: descriptor, model: groupedSuggestions) }
-            }
-            if !presentation.summarySlots.isEmpty {
-                Section {
-                    DetailSummaryGrid(descriptor: descriptor, row: row)
-                }
-            }
-            if actionsFollowSummary {
-                Section {
-                    actionBar
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
-                }
-            }
-            if let journal = journalSection {
-                if !(journal.list.phase == .loaded && journal.list.rows.isEmpty) {
-                    EntityJournalSectionView(model: journal)
-                        .detailContentsAnchor(journal.id)
-                }
-            }
-            ForEach(presentation.detailSections) { section in
-                if section.id != journalSection?.id {
-                    declared(section).detailContentsAnchor(section.id)
-                    if section.id == activityInsertionSectionID {
-                        phoneActivitySection
-                    }
-                }
-            }
-            if activityInsertionSectionID == nil {
-                phoneActivitySection
-            }
-            if descriptor.hasRelatedness {
-                Section("Related records") {
-                    RelatedRecordsDetailSlot(source: .init(entity: descriptor.key, id: row.id))
-                }
-                .detailContentsAnchor("related-records")
-            }
-            if let connectedRecords {
-                if connectedHasRows || connectedRecords.error != nil {
-                    DisclosureGroup("Connected records", isExpanded: $connectedExpanded) {
-                        ConnectedRecordsSection(model: connectedRecords)
-                    }
-                    .detailContentsAnchor("connected-records")
-                }
-            }
-            if developerOverlays {
-                DisclosureGroup("Raw record", isExpanded: $rawExpanded) {
-                    RawRecordDisclosure(raw: row.raw)
-                }
-                .detailContentsAnchor("raw-record")
-            }
-        }
-        #if os(iOS)
-            .listStyle(.insetGrouped)
-            .contentMargins(.top, 0, for: .scrollContent)
-            .listSectionMargins(.top, 0)
-        #else
-            .listStyle(.plain)
-        #endif
-        .fieldGuideDetailDensity()
-        .frame(maxWidth: 900)
-        .frame(maxWidth: .infinity, alignment: .top)
-        .accessibilityIdentifier("detail.\(descriptor.key.rawValue)")
-        .task(id: row.id) {
-            await loadTimelineIfDeclared()
-            await loadActivity()
-        }
-        .modifier(DetailContentsNavigation(entries: contentsEntries))
-        .environment(\.detailInlineEdit, true)
-        .environment(\.reportBatchStore, reportBatches)
-        .task { reportBatches.onRecordStale = onChanged }
-    }
-
-    @ViewBuilder
-    private var phoneActivitySection: some View {
-        if shouldShowActivity {
-            Section("Activity") {
-                if let activityError {
-                    InlineLoadFailure(message: activityError) { await loadActivity() }
-                } else if !activityLoaded {
-                    LoadingIndicator(label: "Loading activity")
-                } else {
-                    DetailActivitySection(
-                        events: activityEvents, isLoadingMore: loadingOlderActivity,
-                        hasMore: activityCursor != nil,
-                        onLoadMore: { Task { await loadOlderActivity() } }, showsTitle: false)
-                }
-            }
-        }
-    }
-
+    /// One declared section as its own open section: the lead, prose, and standalone sections.
     @ViewBuilder
     private func declared(_ section: DetailSection) -> some View {
         switch section.kind {
@@ -866,28 +789,16 @@ struct EntityDetailContent: View {
             }
         case .timeline:
             if !timelineIsEmpty {
-                ContinuousDetailSection(title: section.title ?? "Timeline") {
-                    if let timelineError {
-                        InlineLoadFailure(message: timelineError) { await loadTimelineIfDeclared() }
-                    } else if timeline == nil {
-                        LoadingIndicator(label: "Loading timeline")
-                    }
-                }
-                if let timeline { EntityTimelineView(timeline: timeline) }
+                ContinuousDetailSection(title: section.title ?? "Timeline") { timelineRows }
             }
         case .slot:
             if let view = DetailSlotRegistry.view(slot: section.id, row: row) {
-                if let explanationField = section.explanationField,
-                    let field = descriptor.field(explanationField)
-                {
+                if let field = section.explanationField.flatMap(descriptor.field) {
                     ExplainedDetailSection {
                         view
                     } header: { empty in
                         FieldExplanationLabel(
-                            field: field,
-                            subject: EntityRef(entity: descriptor.key, id: row.id),
-                            labelOverride: section.title, emptyLabel: empty
-                        )
+                            field: field, subject: subject, labelOverride: section.title, emptyLabel: empty)
                     }
                 } else {
                     ContinuousDetailSection(title: section.title ?? "") { view }
@@ -896,43 +807,101 @@ struct EntityDetailContent: View {
         }
     }
 
+    @ViewBuilder private var timelineRows: some View {
+        if let timelineError {
+            InlineLoadFailure(message: timelineError) { await loadTimelineIfDeclared() }
+        } else if let timeline {
+            EntityTimelineView(timeline: timeline)
+        } else {
+            LoadingIndicator(label: "Loading timeline")
+        }
+    }
+
     private var timelineIsEmpty: Bool {
         guard let timeline else { return false }
         return timeline.groups.isEmpty && (timeline.rows ?? []).isEmpty && timelineError == nil
     }
 
-    // Native declarations have no workspace grouping; preserve the detail's reading order.
-    private var contentsEntries: [DetailContentsEntry] {
-        let sections = presentation.detailSections.compactMap { section -> DetailContentsEntry? in
-            switch section.kind {
-            case .fields(let keys):
-                guard FieldsSectionView(descriptor: descriptor, row: row, keys: keys).hasVisibleRows else {
-                    return nil
-                }
-            case .relation:
-                guard let relation = relationSections.first(where: { $0.id == section.id }),
-                    !relation.isLoadedEmpty
-                else { return nil }
-            case .timeline:
-                guard !timelineIsEmpty else { return nil }
-            case .slot:
-                guard DetailSlotRegistry.view(slot: section.id, row: row) != nil else { return nil }
-            }
-            return DetailContentsEntry(id: section.id, title: section.title ?? section.id, group: "Record")
-        }
-        return sections
-            + (descriptor.hasRelatedness
-                ? [DetailContentsEntry(id: "related-records", title: "Related records", group: "Relations")]
-                : [])
-            + (connectedHasRows
-                ? [
-                    DetailContentsEntry(
-                        id: "connected-records", title: "Connected records", group: "Relations")
-                ]
-                : [])
-            + (developerOverlays
-                ? [DetailContentsEntry(id: "raw-record", title: "Raw record", group: "Provenance")] : [])
+    // MARK: Relations and Evidence
+
+    private func hasRelations(_ bands: DetailBands) -> Bool {
+        !bands.relations.isEmpty || connectedRecords != nil || descriptor.hasRelatedness
     }
+
+    private func visibleEvidence(_ bands: DetailBands) -> [DetailSection] {
+        bands.evidence.filter { !isKnownEmpty($0) }
+    }
+
+    /// One Evidence row: the section's title, closed until opened. A web handoff is already one
+    /// row, so it draws in place rather than behind a disclosure.
+    @ViewBuilder
+    private func evidenceRow(_ section: DetailSection) -> some View {
+        switch section.kind {
+        case .slot:
+            if let view = DetailSlotRegistry.view(slot: section.id, row: row) {
+                if NativePresentationCoverage.detailSlot(section.id) == .implemented {
+                    DisclosureGroup(isExpanded: evidenceBinding(section.id)) {
+                        view
+                    } label: {
+                        if let field = section.explanationField.flatMap(descriptor.field) {
+                            FieldExplanationLabel(
+                                field: field, subject: subject, labelOverride: section.title)
+                        } else {
+                            Text(section.title ?? section.id)
+                        }
+                    }
+                    .accessibilityIdentifier("detail.evidence.\(section.id)")
+                } else {
+                    view
+                }
+            }
+        case .timeline:
+            DisclosureGroup(section.title ?? "Timeline", isExpanded: evidenceBinding(section.id)) {
+                timelineRows
+            }
+            .accessibilityIdentifier("detail.evidence.\(section.id)")
+        case .fields, .relation:
+            EmptyView()
+        }
+    }
+
+    private func evidenceBinding(_ id: String) -> Binding<Bool> {
+        Binding(
+            get: { openEvidence.contains(id) },
+            set: { open in
+                if open { openEvidence.insert(id) } else { openEvidence.remove(id) }
+            })
+    }
+
+    // MARK: Contents
+
+    /// The outline lists the record in reading order. Properties in the inspector has no scroll
+    /// target in the record list, so its groups are listed only while they sit in the list.
+    private func contentsEntries(_ bands: DetailBands) -> [DetailContentsEntry] {
+        func entry(_ section: DetailSection, _ group: String) -> DetailContentsEntry? {
+            isKnownEmpty(section)
+                ? nil : DetailContentsEntry(id: section.id, title: section.title ?? section.id, group: group)
+        }
+        var entries: [DetailContentsEntry] = []
+        if let lead = bands.lead, let item = entry(lead, "Record") { entries.append(item) }
+        if !usesInspector { entries += bands.properties.compactMap { entry($0, "Properties") } }
+        entries += (bands.prose + bands.standalone).compactMap { entry($0, "Record") }
+        if hasRelations(bands) {
+            entries.append(.init(id: DetailBandID.relations, title: "Relations", group: "Record"))
+        }
+        if !visibleEvidence(bands).isEmpty {
+            entries.append(.init(id: DetailBandID.evidence, title: "Evidence", group: "Record"))
+        }
+        if shouldShowActivity {
+            entries.append(.init(id: DetailBandID.activity, title: "Activity", group: "Record"))
+        }
+        if developerOverlays {
+            entries.append(.init(id: "raw-record", title: "Raw record", group: "Provenance"))
+        }
+        return entries
+    }
+
+    // MARK: Loads
 
     private func loadTimelineIfDeclared() async {
         let declares = presentation.detailSections.contains {
@@ -948,10 +917,6 @@ struct EntityDetailContent: View {
             timelineError = error.userMessage
             Diagnostics.report(error, context: "detail.timeline")
         }
-    }
-
-    private var connectedHasRows: Bool {
-        connectedRecords?.preview?.views.contains(where: { $0.totalCount > 0 }) ?? false
     }
 
     private func loadActivity(replacing: Bool = true) async {
@@ -988,10 +953,16 @@ struct EntityDetailContent: View {
             activityError = error.userMessage
         }
     }
-
 }
 
-/// Developer overlays layer 4/7: shortcode plus fetched-at/age. No `uuid` field — the generic
+/// The band ids shared with web's record page, so one deep link names the same place on both.
+enum DetailBandID {
+    static let relations = "relations"
+    static let evidence = "evidence"
+    static let activity = "activity"
+}
+
+/// Developer overlays: shortcode plus fetched-at/age. No `uuid` field — the generic
 /// entity API never exposes the underlying uuid, only the public shortcode (`row.id`).
 private struct EntityDetailDiagnostics: Encodable {
     let shortcode: String

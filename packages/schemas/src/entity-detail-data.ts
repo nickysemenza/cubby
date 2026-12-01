@@ -24,6 +24,7 @@ export const detailActivityInputSchema = z
     cursor: z.string().optional(),
   })
   .strict();
+export const detailActivityActorSchema = z.enum(["member", "cubby"]);
 export const detailActivityEventSchema = z.object({
   id: z.string(),
   kind: z.enum(["record", "change"]),
@@ -41,6 +42,11 @@ export const detailActivityEventSchema = z.object({
    * change events, which name an action rather than another record.
    */
   image: imageUrlSummary.optional(),
+  /**
+   * Who made a change event: `cubby` for agent (MCP) and system writes,
+   * `member` for web, app and calendar writes. Omitted on record events.
+   */
+  actor: detailActivityActorSchema.optional(),
 });
 export const detailActivityOutputSchema = z.object({
   items: z.array(detailActivityEventSchema),

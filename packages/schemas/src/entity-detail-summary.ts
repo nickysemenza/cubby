@@ -23,15 +23,15 @@ const identity = {
 };
 
 /**
- * Ordered, bounded detail cells shared by web and native. The first four are
- * the record's glance; a field a slot shows is omitted from later field
- * sections.
+ * Ordered detail cells shared by web and native, at most six: the record's
+ * glance. The first four are the native glance. A field a slot shows is
+ * omitted from later field sections.
  */
 const detailSummarySlotSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     ...identity,
     kind: z.literal("fields"),
-    fields: z.array(z.string().min(1)).min(1).max(4),
+    fields: z.array(z.string().min(1)).length(1),
   }),
   z.strictObject({
     ...identity,
@@ -50,7 +50,17 @@ const detailSummarySlotSchema = z.discriminatedUnion("kind", [
   }),
 ]);
 export type DetailSummarySlot = z.infer<typeof detailSummarySlotSchema>;
-export const detailSummarySchema = z.array(detailSummarySlotSchema).max(8);
+export const detailSummarySchema = z.array(detailSummarySlotSchema).max(6);
+
+/**
+ * Band anchors every record page draws (`#evidence`, `#relations`,
+ * `#activity`). No declared section may take one of these ids.
+ */
+export const DETAIL_BAND_ANCHORS = [
+  "evidence",
+  "relations",
+  "activity",
+] as const;
 
 /**
  * The detail read's `breadcrumb`: the records above this one, outermost

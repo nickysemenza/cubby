@@ -35,9 +35,12 @@ for (const entity of ["task", "product"] as const) {
 
     // Household error surfaces show raw diagnostics, never a softened message.
     await open("error");
-    await expect(page.getByRole("main").getByRole("alert")).toContainText(
-      "SQLSTATE",
-    );
+    await expect(
+      page
+        .getByRole("main")
+        .getByRole("status")
+        .filter({ hasText: "SQLSTATE" }),
+    ).toBeVisible();
 
     await open("empty");
     await expect(page.locator('main [data-slot="empty-state"]')).toBeVisible();

@@ -54,7 +54,9 @@ export function RelatednessRail({ entity, id }: RelatednessInput) {
           }}
         />
       ) : null}
-      {refresh.error ? <ErrorDisplay error={refresh.error} /> : null}
+      {refresh.error ? (
+        <ErrorDisplay live="alert" error={refresh.error} />
+      ) : null}
       {status === "unavailable" ? (
         <Description size="xs">
           Similarity is unavailable until embeddings are configured.

@@ -129,7 +129,7 @@ test("Run evidence uses native bearer cookies and confines the hosted experiment
   await page.goto(`/${run.shortcode}?nativeWorkspace=run-evidence#evidence`);
   await expect(page.locator("[data-native-workspace]")).toBeVisible();
   // The pilot opens the Run's own detail at its Evidence group.
-  const evidence = page.locator("#detail-group-evidence");
+  const evidence = page.locator("#evidence");
   await expect(evidence).toBeInViewport();
   await expect(page.locator('[data-app-shell="authenticated"]')).toHaveCount(0);
   await expect

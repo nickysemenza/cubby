@@ -252,8 +252,8 @@ final class Navigator {
         }
     }
 
-    /// Pushes Dev onto whatever section is currently showing on iOS, since it no longer has its
-    /// own tab (`AppSection.tabs` excludes it there); on macOS, where it stays a sidebar row,
+    /// Pushes Dev onto whatever section is currently showing on iOS, where it has no tab of its
+    /// own (`AppSection.tabs` excludes it there); on macOS, where it is a sidebar row,
     /// selects it directly instead.
     func openDev() {
         #if os(iOS)

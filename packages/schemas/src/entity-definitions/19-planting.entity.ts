@@ -53,9 +53,9 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         {
           kind: "fields",
-          id: "growing-state",
-          title: "Growing state",
-          fields: ["status", "season", "transplantedOn"],
+          id: "season",
+          title: "Season",
+          fields: ["season"],
         },
         {
           kind: "records",
@@ -68,18 +68,6 @@ export const { definition, readSchemas } = defineEntityModel({
           id: "harvest-window",
           title: "Harvest window",
           fields: ["expectedHarvest"],
-        },
-        {
-          kind: "records",
-          id: "seed-source",
-          title: "Seed source",
-          viewKey: "relation:source-product",
-        },
-        {
-          kind: "records",
-          id: "task",
-          title: "Task",
-          viewKey: "relation:task",
         },
         {
           kind: "records",
@@ -900,9 +888,6 @@ export const { definition, readSchemas } = defineEntityModel({
     },
   },
   extensions: {
-    relatednessSignals: [
-      { kind: "semantic", label: "Similar meaning", weight: 1, limit: 8 },
-    ],
     ports: {
       repository: {
         module: "~/server/domains/garden/repo/repository",

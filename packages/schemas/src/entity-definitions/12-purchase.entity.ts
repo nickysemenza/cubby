@@ -714,38 +714,43 @@ export const { definition, readSchemas } = defineEntityModel({
     },
     icons: { phosphor: "Receipt", sfSymbol: "cart", emoji: "🧾" },
     detail: {
-      // The header's key money facts.
-      lines: [
-        { label: "Stated total", field: "statedTotal" },
-        { label: "Expense lines", field: "expenseTotal" },
-        { label: "Settled", field: "financialReconciliationLabel" },
-      ],
       summary: [
         {
           kind: "fields",
-          id: "key-facts",
-          title: "Key facts",
-          fields: ["vendorId", "purchaserId", "date", "vendorAccountId"],
+          id: "stated-total",
+          title: "Stated total",
+          fields: ["statedTotal"],
         },
         {
-          // The side column lists both field cells as one Key facts list.
           kind: "fields",
-          id: "context",
-          title: "Project and notes",
-          fields: ["defaultProjectId", "displayLabel", "notes"],
+          id: "expense-lines",
+          title: "Expense lines",
+          fields: ["expenseTotal"],
+        },
+        {
+          kind: "fields",
+          id: "settled",
+          title: "Settled",
+          fields: ["financialReconciliationLabel"],
+        },
+        {
+          kind: "fields",
+          id: "vendor",
+          title: "Vendor",
+          fields: ["vendorId"],
+        },
+        {
+          kind: "fields",
+          id: "date",
+          title: "Date",
+          fields: ["date"],
         },
         {
           kind: "chart",
           id: "monthly-spend",
-          title: "Spend over 12 months",
+          title: "Spend",
           viewKey: "relation:expenses",
         },
-      ],
-      groups: [
-        { id: "overview", title: "Overview" },
-        { id: "money", title: "Money" },
-        { id: "evidence", title: "Evidence" },
-        { id: "record", title: "Record" },
       ],
 
       activityRelations: [
@@ -762,7 +767,6 @@ export const { definition, readSchemas } = defineEntityModel({
         {
           kind: "relation",
           id: "expenses",
-          tab: "overview",
           title: "Expenses",
           relation: "expenses",
           filter: { descriptor: "purchaseIdFilter" },
@@ -780,13 +784,12 @@ export const { definition, readSchemas } = defineEntityModel({
         {
           kind: "slot",
           id: "receiving",
-          tab: "overview",
+          group: "standalone",
           title: "Receive into Inventory",
         },
         {
           kind: "relation",
           id: "products",
-          tab: "overview",
           title: "Products",
           relation: "products",
           filter: { descriptor: "related:product.purchases" },
@@ -795,34 +798,32 @@ export const { definition, readSchemas } = defineEntityModel({
         {
           kind: "slot",
           id: "financial-settlement",
-          tab: "money",
+          group: "standalone",
           title: "Financial settlement",
           explanationField: "financialReconciliation",
         },
         {
           kind: "slot",
           id: "reconciliation",
-          tab: "money",
+          group: "standalone",
           title: "Reconciliation",
           explanationField: "reconciliation",
         },
         {
           kind: "slot",
           id: "project-allocation",
-          tab: "money",
+          group: "standalone",
           title: "Project allocation",
         },
         {
           kind: "fields",
           id: "spending",
-          tab: "money",
           title: "Spending by category",
           fields: ["spendingCategorySummary"],
         },
         {
           kind: "relation",
           id: "payment-accounts",
-          tab: "money",
           title: "Payment accounts",
           relation: "paymentAccounts",
           filter: { descriptor: "purchaseId" },
@@ -830,7 +831,6 @@ export const { definition, readSchemas } = defineEntityModel({
         {
           kind: "relation",
           id: "emails",
-          tab: "evidence",
           title: "Emails",
           relation: "emails",
           filter: { descriptor: "purchaseId" },
@@ -838,11 +838,10 @@ export const { definition, readSchemas } = defineEntityModel({
           // Linked, then suggestions to act on, then dismissals, newest first.
           sort: { field: "linkState", direction: "asc" },
         },
-        { kind: "slot", id: "runs", tab: "evidence", title: "Import runs" },
+        { kind: "slot", id: "runs", title: "Import runs" },
         {
           kind: "relation",
           id: "shipments",
-          tab: "evidence",
           title: "Shipments",
           relation: "shipments",
           filter: { descriptor: "purchaseId" },
@@ -850,7 +849,6 @@ export const { definition, readSchemas } = defineEntityModel({
         {
           kind: "fields",
           id: "order",
-          tab: "record",
           title: "Order",
           // Date, account and stated total draw in the header and key facts;
           // they stay named here because their quality checks place on them.
@@ -859,13 +857,19 @@ export const { definition, readSchemas } = defineEntityModel({
             "date",
             "vendorAccountId",
             "statedTotal",
+            "purchaserId",
             "purchaserOverrideId",
           ],
         },
         {
           kind: "fields",
+          id: "context",
+          title: "Project and notes",
+          fields: ["defaultProjectId", "displayLabel", "notes"],
+        },
+        {
+          kind: "fields",
           id: "classification",
-          tab: "record",
           title: "Classification",
           fields: [
             "spendingCategoryId",
@@ -877,7 +881,6 @@ export const { definition, readSchemas } = defineEntityModel({
         {
           kind: "fields",
           id: "coverage",
-          tab: "record",
           title: "Coverage",
           fields: [
             "bookingCoverage",

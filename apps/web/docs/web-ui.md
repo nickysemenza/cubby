@@ -481,9 +481,11 @@ alone does not reveal. Do not add a second overlay.
 `RTable`'s `inspector` composes `SidePanelLayout`: a right column at wide widths
 and the shared sheet below, with row stepping over the filtered, sorted model.
 The record inside it (`InspectorRecord`) renders `RecordDetailBody` with
-`variant="inspector"`, the record page's own cards in one column: no second
-inspector layout exists. The inspector never takes on an enclosing record
-page's identity, and its ledger lines mount a section only once opened.
+`page={false}`: the record page's own sheet at the panel's width, including its
+Relations and Activity bands. No second inspector layout exists; the pane's
+width alone decides the layout. The inspector never takes on an enclosing
+record page's identity, history or keys, and its Evidence lines mount a section
+only once opened.
 `desktopInspector` is the docked slot for hosts whose inspection owner already
 handles responsive presentation. Responsive layouts that move an editor between
 sidebar and sheet keep selected values with the page's selection owner.
@@ -543,30 +545,43 @@ props are a discriminated union: `variant="detail"` requires `entity`. Pages
 never call `PageWrapper` directly. Detail bodies use `DetailSections`
 (`~/entity/table/detail-page`) as children.
 
-- A record page passes `workspace` to `Page`: its identity (breadcrumb, cover,
-  title, code, `KindTag`, `StateBadge` or the machinery lines, Needs you,
-  commands and the AI summary) draws as the record's title bar
-  (`RecordTitleBar`) instead of a header block. A detail page whose body is one
-  form omits `workspace` and keeps the header.
-- `DetailSections` renders `RecordWorkspace`: the title bar, the `summary`,
-  `checklist` and Activity cards in the summary column, and the `facts` card,
-  the open section cards and the "More on this record" ledger card in the main
-  column. The first section of the first group and the sections in `attention`
-  (those holding a quality gap) are cards; the rest are ledger lines. Without
-  `detail.groups` an entity gets Overview, Work, Evidence, Relations and
-  Activity, which set the order. Open and closed choices persist per entity
-  under `recordSectionsStorageKey` (`useSectionOpenState`). On a fine-pointer
-  desktop page a closed ledger line keeps its body mounted and hidden
-  (`EagerContentContext` admits its `VisibleContent` at once) so it can report
-  its count and digest; phones and the inspector mount it only once opened;
-  a section or field fragment opens what holds it before focusing it.
-  [DESIGN.md](../DESIGN.md#layout) owns the widths and keys.
+- A record page passes `workspace` to `Page`: its identity (breadcrumb with the
+  previous and next step, cover, title, code, `KindTag`, `StateBadge` or the
+  machinery lines, commands, the context line and the AI summary) draws as the
+  record's identity row (`RecordTitleBar`) instead of a header block. A detail
+  page whose body is one form omits `workspace` and keeps the header.
+- `DetailSections` renders `RecordWorkspace`, the record sheet: the identity
+  row, the `glance` strip, the `needs` bar, then the lead and the bands beside
+  the `properties` rail. `buildDetailSections` is the one pure placement: the
+  lead is the first declared section not known to be empty (else the first);
+  of the rest a relation joins Relations, a `standalone` section stays open
+  under the lead, every other section is a closed line in Evidence, and the
+  section with the Activity id is the last band. Sections in `attention`
+  (those holding a quality gap) start open. `GenericEntityDetail` supplies the
+  parts: `RecordGlance`, `RecordNeedsBar`, `RecordProperties`, `RecordNotes`,
+  and `RecordRelations` for every relation but the lead. Open and closed
+  choices persist per entity under `recordSectionsStorageKey`
+  (`useSectionOpenState`). On a fine-pointer desktop page a closed Evidence
+  line keeps its body mounted and hidden (`EagerContentContext` admits its
+  `VisibleContent` at once) so it can report its count and digest; phones and
+  the inspector mount it only once opened. A fragment for a band
+  (`#relations`, `#evidence`, `#activity`), a section or a field opens what
+  holds it before focusing it. [DESIGN.md](../DESIGN.md#layout) owns the
+  widths and keys.
+- Properties edit in place: `EntityRecordFields` gives a scalar its
+  `EditableCell` and a structured field a `RowEditor`, which opens the
+  one-field `detailEditRequest` form in a popover anchored to the row
+  (`EntityEditDialog` with `anchor`). The whole-record form is "Edit all" in
+  the overflow, and what Edit opens on a phone.
+- A record's Activity is `AuditLogList` with `record`: change history merged
+  with the dated records `DetailActivity` passes as `extra`, behind the
+  People, Cubby and Records chips.
 - A ledger line's digest is the section's own words: `IndexedSection.digest`
   when the page knows it, else what its mounted body reports through
   `useSectionDigest` (relation tables: money total and first names; custom
   slots: their state; report slots: the report's server-composed `digest`,
   which `withDigest` in `server/generic/entity-report/repo/digest.ts` fills
-  from the first block that reads well in one line). Settings and Account
+  from the first block that reads well in one line). Settings
   sections report their current setting the same way.
 - Pages outside a record use the same parts rather than their own: the Work
   queue's Summary is a `LedgerCard` under `RecordSectionControlsContext` with
@@ -576,10 +591,10 @@ never call `PageWrapper` directly. Detail bodies use `DetailSections`
   (`.record-ledger-line`). The record page's H/L and J/K keys belong to
   `RecordWorkspace`; these pages keep their own keys, and their ledger lines
   open with Enter or a click.
-- A fact appears once: header lines, state, kind, the AI summary, the side
-  column's needs field and its summary cells leave the field sections, and an
+- A fact appears once: the context line's fields, state, kind, the AI summary,
+  the needs field and the prose fields Notes draws leave Properties, and an
   embedded table omits the parent-reference column.
-- A field section folds absent values into one "N fields not recorded: …"
+- A Properties group folds absent values into one "+ N not recorded"
   `<details>` line (`FoldedFacts`) whose body keeps the Add controls; fields
   a declared quality check is placed on, or with required validation, stay
   visible. The split reads only the record and declarations, never a later

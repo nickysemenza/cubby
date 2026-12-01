@@ -12,6 +12,7 @@ import { buildRecordComboboxItem } from "~/entity/picker/combobox-builders";
 import { Picker } from "~/entity/picker/picker";
 import { formatDateSpan } from "~/lib/date-span";
 import { calculateFoodAmount } from "~/lib/meal-food-nutrition";
+import { draftNumber, NumberInput, numberDraft } from "~/ui/forms/number-input";
 import { RemoveButton } from "~/ui/forms/remove-button";
 import { Disclosure } from "~/ui/layout/disclosure";
 import { Panel } from "~/ui/layout/panel";
@@ -19,7 +20,6 @@ import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
 import { Overlay } from "~/ui/overlays/overlay";
 import { Button } from "~/ui/primitives/button";
-import { Input } from "~/ui/primitives/input";
 import { Label } from "~/ui/primitives/label";
 import { Description } from "~/ui/text/description";
 
@@ -295,28 +295,24 @@ function YieldFields({
           <Label htmlFor={`${source.mealRecipeId}-expected`}>
             Expected (g)
           </Label>
-          <Input
+          <NumberInput
             id={`${source.mealRecipeId}-expected`}
-            type="number"
             min={1}
-            inputMode="decimal"
             className="h-11 tabular-nums"
-            value={expectedYield}
-            onChange={(event) => onExpectedChange(event.target.value)}
+            value={draftNumber(expectedYield)}
+            onValueChange={(value) => onExpectedChange(numberDraft(value))}
             aria-invalid={!expectedIsValid}
           />
         </Stack>
         <Stack gap="xs">
           <Label htmlFor={`${source.mealRecipeId}-actual`}>Made (g)</Label>
-          <Input
+          <NumberInput
             id={`${source.mealRecipeId}-actual`}
-            type="number"
             min={1}
-            inputMode="decimal"
             className="h-11 tabular-nums"
             placeholder="After cooking"
-            value={actualYield}
-            onChange={(event) => onActualChange(event.target.value)}
+            value={draftNumber(actualYield)}
+            onValueChange={(value) => onActualChange(numberDraft(value))}
             aria-invalid={!actualIsValid}
           />
         </Stack>

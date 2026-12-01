@@ -412,9 +412,15 @@ export const { definition, readSchemas } = defineEntityModel(
         summary: [
           {
             kind: "fields",
-            id: "amount-event",
-            title: "Amount & event",
-            fields: ["amount", "transactionDate", "kind", "status"],
+            id: "amount",
+            title: "Amount",
+            fields: ["amount"],
+          },
+          {
+            kind: "fields",
+            id: "date",
+            title: "Date",
+            fields: ["transactionDate"],
           },
           {
             kind: "records",
@@ -428,8 +434,6 @@ export const { definition, readSchemas } = defineEntityModel(
             title: "Purchase",
             viewKey: "relation:purchase",
           },
-          // Web renders unallocated lines with the booking review form, which
-          // belongs in the Record section rather than a glance cell.
           {
             kind: "fields",
             id: "reconciliation",
@@ -441,29 +445,6 @@ export const { definition, readSchemas } = defineEntityModel(
             kind: "records",
             id: "expenses",
             title: "Expenses",
-            viewKey: "relation:expenses",
-          },
-          {
-            kind: "report",
-            id: "source-observations",
-            title: "Source observations",
-            slot: "financialTransaction.source-summary",
-          },
-          {
-            kind: "fields",
-            id: "classification-coverage",
-            title: "Classification coverage",
-            fields: [
-              "bookingCoverage",
-              "documentCoverage",
-              "itemizationCoverage",
-              "productsCoverage",
-            ],
-          },
-          {
-            kind: "chart",
-            id: "monthly-spend",
-            title: "Spend over 12 months",
             viewKey: "relation:expenses",
           },
         ],

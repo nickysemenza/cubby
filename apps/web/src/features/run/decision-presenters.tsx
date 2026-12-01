@@ -605,7 +605,7 @@ const transferPairPresenter: DecisionPresenter = {
     },
     {
       id: "gap",
-      header: "Gap",
+      header: "Days apart",
       value: (row) => parse(row)?.dateGapDays ?? null,
       align: "right",
       className: "font-mono",

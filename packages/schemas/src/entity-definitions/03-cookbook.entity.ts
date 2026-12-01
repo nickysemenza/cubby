@@ -184,15 +184,15 @@ export const { definition, readSchemas } = defineEntityModel(
         summary: [
           {
             kind: "fields",
-            id: "author-subjects",
-            title: "Author & subjects",
-            fields: ["author", "subjects"],
+            id: "author",
+            title: "Author",
+            fields: ["author"],
           },
           {
             kind: "fields",
             id: "recipe-coverage",
-            title: "Recipe coverage",
-            fields: ["recipeCount", "sourceRecipeCount"],
+            title: "Recipes",
+            fields: ["recipeCount"],
           },
           {
             kind: "records",
@@ -614,9 +614,6 @@ export const { definition, readSchemas } = defineEntityModel(
       },
     },
     extensions: {
-      relatednessSignals: [
-        { kind: "semantic", label: "Similar meaning", weight: 1, limit: 8 },
-      ],
       ports: {
         reports: {
           module: "~/server/domains/cookbook/repo/report-bindings",

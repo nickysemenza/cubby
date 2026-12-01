@@ -11,11 +11,11 @@ import { task } from "~/integrations/tanstack-query/generated/domains/task.gen";
 import { householdLocalDate } from "~/lib/household-date";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { SimpleLoading } from "~/ui/feedback/loading-skeletons";
+import { draftNumber, NumberInput, numberDraft } from "~/ui/forms/number-input";
 import { Disclosure } from "~/ui/layout/disclosure";
 import { Row } from "~/ui/layout/row";
 import { Section } from "~/ui/layout/section";
 import { Stack } from "~/ui/layout/stack";
-import { Input } from "~/ui/primitives/input";
 import { RecordList, RecordRow } from "~/ui/records/record-list";
 import { Description } from "~/ui/text/description";
 import { DateDisplay } from "~/ui/values/date-display";
@@ -279,13 +279,16 @@ function SpendingYearField({
   return (
     <Row gap="sm" align="center">
       <label htmlFor="maintenance-year">Spending year</label>
-      <Input
+      <NumberInput
         id="maintenance-year"
-        type="number"
         min={1900}
         max={9999}
-        value={draft}
-        onChange={(event) => setDraft(event.target.value)}
+        step={1}
+        inputMode="numeric"
+        // A year reads as 2026, not 2,026.
+        format={{ useGrouping: false }}
+        value={draftNumber(draft)}
+        onValueChange={(value) => setDraft(numberDraft(value))}
         onBlur={commit}
         onKeyDown={(event) => {
           if (event.key === "Enter") event.currentTarget.blur();

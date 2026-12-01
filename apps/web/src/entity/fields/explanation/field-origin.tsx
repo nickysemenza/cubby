@@ -188,6 +188,7 @@ export function FieldOriginLine({
       </output>
       {authority.error || decide.error ? (
         <ErrorDisplay
+          live="alert"
           error={authority.error ?? decide.error}
           title="this change"
         />

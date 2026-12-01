@@ -93,10 +93,9 @@ final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
         scannedCount = 0
     }
 
-    /// The full step/elapsed/batch/analysis picture the Photos header used to print as six lines
-    /// of monospaced text. `PhotoLibraryHeader`'s one-line load-step caption replaces that on
-    /// screen, but a frozen support case still needs every one of these fields — this is what the
-    /// "Copy diagnostics" payload (`PhotosRootView`'s `CopyDiagnosticsButton`) carries instead.
+    /// The full step/elapsed/batch/analysis picture. `PhotoLibraryHeader` shows only a one-line
+    /// load-step caption, but a frozen support case needs every one of these fields, so the
+    /// "Copy diagnostics" payload (`PhotosRootView`'s `CopyDiagnosticsButton`) carries them.
     struct LoadDiagnostics: Encodable {
         let step: String
         let elapsedSeconds: Double

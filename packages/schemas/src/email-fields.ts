@@ -279,9 +279,9 @@ export const mailImportGapLabel = (
   category: z.infer<typeof mailImportGapCategory>,
 ): string | null =>
   category === "missing_evidence"
-    ? "Evidence wait"
+    ? "Waiting for evidence"
     : category === "identity_ambiguity" || category === "member_decision"
-      ? "Member hold"
+      ? "Your call"
       : null;
 
 /** The Email's import outcome with the reason a member or agent reads beside it. */

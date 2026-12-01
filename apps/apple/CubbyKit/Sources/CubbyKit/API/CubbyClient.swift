@@ -43,20 +43,6 @@ public actor CubbyClient {
         return try await native_product_findOrCreateByCode(body: .scan(.init(kind: .scan, value: raw)))
     }
 
-    /// The photo backlog: products with no image, newest first. `location` narrows to one bin.
-    public func productsMissingImages(
-        page: Int = 1,
-        pageSize: Int = 50,
-        at location: LocationCode? = nil
-    ) async throws -> ListPage<EntityRow> {
-        var filters = EntityFilterState([
-            EntityFilterParameter.Product.image: [PresenceFilterValue.none.rawValue]
-        ])
-        if let location { filters.set([location.rawValue], for: EntityFilterParameter.Product.location) }
-        return try await list(
-            EntityCatalog[.product], page: page, pageSize: pageSize, sort: "-createdAt", filters: filters)
-    }
-
     /// Products that are physically stocked somewhere — the only ones worth a Spotlight entry.
     public func stockedProducts(page: Int = 1, pageSize: Int = 200) async throws -> ListPage<EntityRow> {
         try await list(

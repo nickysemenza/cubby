@@ -8,8 +8,8 @@ import {
 import { useCellSurface } from "~/ui/data-table/cell-surface";
 import { EmptyState } from "~/ui/feedback/empty-state";
 import { Stack } from "~/ui/layout/stack";
+import { ChipCluster } from "~/ui/records/chip-cluster";
 import { NoneValue } from "~/ui/text/none-value";
-import { TruncatedList } from "~/ui/text/truncated-list";
 
 import type { InlineRefLinkProps } from "./inline";
 import { InlineRefLink } from "./inline";
@@ -127,14 +127,17 @@ export function ListRefLink(props: ListRefLinkProps) {
     throw new Error(`Unexpected ${props.entity} inline-link item shape`);
   };
 
-  // When maxItems is set, use TruncatedList for horizontal truncation
+  // maxItems truncates horizontally behind the cluster's "+N" popover.
   if (maxItems !== undefined) {
     return (
-      <TruncatedList
-        items={items}
-        maxItems={maxItems}
-        renderItem={renderItem}
-        gap="gap-1"
+      <ChipCluster
+        lines={1}
+        limit={maxItems}
+        className="gap-1"
+        items={items.map((item, index) => ({
+          key: String(getKey(item, index)),
+          node: renderItem(item, index),
+        }))}
       />
     );
   }

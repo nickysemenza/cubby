@@ -13,35 +13,38 @@ struct StraysView: View {
         NavigationStack {
             List {
                 if !session.strays.isEmpty {
-                    Eyebrow("\(session.strays.count) stocked elsewhere · swipe a row to skip it")
-                        .listRowBackground(FieldGuideTokens.canvas)
-                        .listRowSeparator(.hidden)
-                }
-                ForEach(session.strays) { stray in
-                    VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
-                        Text(stray.productName)
-                            .font(.fieldGuideTitle)
-                            .foregroundStyle(FieldGuideTokens.graphite)
-                            .lineLimit(2)
-                        ForEach(stray.rows) { row in
-                            HStack(spacing: FieldGuideTokens.Space.sm) {
-                                DomainMark(.location)
-                                Text(row.location.name)
-                                    .font(.fieldGuideBody)
-                                    .foregroundStyle(FieldGuideTokens.graphiteSecondary)
-                                    .lineLimit(1)
-                                if row.ambiguousQuantity {
-                                    StatusChip(text: "More than one unit", tone: .warning)
+                    Section {
+                        ForEach(session.strays) { stray in
+                            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
+                                Text(stray.productName)
+                                    .font(.fieldGuideTitle)
+                                    .foregroundStyle(FieldGuideTokens.graphite)
+                                    .lineLimit(2)
+                                ForEach(stray.rows) { row in
+                                    HStack(spacing: FieldGuideTokens.Space.sm) {
+                                        DomainMark(.location)
+                                        Text(row.location.name)
+                                            .font(.fieldGuideBody)
+                                            .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                                            .lineLimit(1)
+                                        if row.ambiguousQuantity {
+                                            StatusChip(text: "More than one unit", tone: .warning)
+                                        }
+                                        FieldValueStatus(
+                                            raw: (try? JSONValue(encoding: row)) ?? .null,
+                                            field: EntityCatalog[.inventory].field("amount"))
+                                    }
                                 }
-                                FieldValueStatus(
-                                    raw: (try? JSONValue(encoding: row)) ?? .null,
-                                    field: EntityCatalog[.inventory].field("amount"))
+                            }
+                            .padding(.vertical, FieldGuideTokens.Space.xs)
+                            .swipeActions {
+                                Button("Skip", role: .destructive) { session.dismissStray(stray.productID) }
                             }
                         }
-                    }
-                    .padding(.vertical, FieldGuideTokens.Space.xs)
-                    .swipeActions {
-                        Button("Skip", role: .destructive) { session.dismissStray(stray.productID) }
+                    } header: {
+                        Text("\(ValueFormat.count(session.strays.count)) stocked elsewhere")
+                    } footer: {
+                        Text("Swipe a row to skip it.")
                     }
                 }
                 if let summary {

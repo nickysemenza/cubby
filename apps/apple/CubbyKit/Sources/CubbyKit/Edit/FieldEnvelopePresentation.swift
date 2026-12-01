@@ -353,12 +353,41 @@ extension FieldEnvelopePresentation {
         }
     }
 
+    /// A record held for a member's decision.
+    public static let memberHoldLabel = "Your call"
+
+    /// A list row's machinery in one line. A record waiting on evidence says what it waits for and
+    /// a record held for a member says it is their call, in place of the stage's own name.
+    public static func listLine(_ read: MachineryListFields) -> String {
+        let gap = read.firstGap.map {
+            $0.split(whereSeparator: \.isWhitespace).prefix(6).joined(separator: " ")
+        }
+        switch read.stage {
+        case .waiting:
+            if let gap {
+                let source = read.nextActor.map { " from \(actorLabel($0))" } ?? ""
+                return "Waiting for \(gap)\(source)"
+            }
+        case .needsYou where read.nextActor == nil || read.nextActor == "you":
+            return [memberHoldLabel, gap].compactMap { $0 }.joined(separator: " · ")
+        default:
+            break
+        }
+        let actor = read.nextActor.map { actorLabel($0) }
+        return [stageLabel(read.stage.rawValue), actor, gap].compactMap { $0 }.joined(separator: " · ")
+    }
+
     public static func stageLine(_ read: Machinery) -> String {
         let stage = stageLabel(read.stage.rawValue)
         guard let gap = read.gaps.items.first else { return stage }
         let actor = gap.actor
-        let mode = read.stage == .working ? "working" : "waiting"
-        let base = "\(stage) · \(mode) for \(gap.input) from \(actorLabel(actor))"
+        let base =
+            switch read.stage {
+            case .needsYou where actor == "you": "\(memberHoldLabel) · \(gap.input)"
+            case .waiting: "Waiting for \(gap.input) from \(actorLabel(actor))"
+            case .working: "\(stage) · working for \(gap.input) from \(actorLabel(actor))"
+            default: "\(stage) · waiting for \(gap.input) from \(actorLabel(actor))"
+            }
         guard actor != "you", let queue = gap.queue else { return base }
         let position = "\(queue.position) of \(queue.of) in line"
         return queue.eta.map { "\(base) · \(position) · \(etaLabel(instant($0)))" } ?? "\(base) · \(position)"

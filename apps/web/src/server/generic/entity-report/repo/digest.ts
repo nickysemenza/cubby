@@ -17,51 +17,107 @@ const figureText = (figure: Stats["figures"][number]) =>
       ? formatCurrency(figure.value)
       : String(figure.value));
 
+type Line = { digest: string; figure?: string; context?: string };
+
 /** One block in words, or undefined when it has no line worth reading. */
-function blockDigest(block: ReportBlock): string | undefined {
+function blockLine(block: ReportBlock): Line | undefined {
   switch (block.kind) {
-    case "stats":
-      return block.figures.length
-        ? block.figures
-            .slice(0, NAMES)
-            .map((figure) => `${figure.label} ${figureText(figure)}`)
-            .join(" · ")
-        : undefined;
+    case "stats": {
+      const [lead, ...rest] = block.figures;
+      if (!lead) return undefined;
+      const words = (figure: Stats["figures"][number]) =>
+        `${figure.label} ${figureText(figure)}`;
+      return {
+        digest: block.figures.slice(0, NAMES).map(words).join(" · "),
+        figure: figureText(lead),
+        context: rest.length
+          ? rest
+              .slice(0, NAMES - 1)
+              .map(words)
+              .join(" · ")
+          : lead.label,
+      };
+    }
     case "records": {
       const count = block.totalCount ?? block.rows.length;
-      if (count === 0) return block.empty || undefined;
-      const names = block.rows.slice(0, NAMES).map((row) => row.title);
-      return [
-        `${count} · ${names.join(", ")}${count > names.length ? "…" : ""}`,
-        ...(block.footer ? [block.footer] : []),
-      ].join(" · ");
+      if (count === 0)
+        return block.empty
+          ? { digest: block.empty, figure: "0", context: block.empty }
+          : undefined;
+      const names = `${block.rows
+        .slice(0, NAMES)
+        .map((row) => row.title)
+        .join(", ")}${count > Math.min(NAMES, block.rows.length) ? "…" : ""}`;
+      return {
+        digest: [
+          `${count} · ${names}`,
+          ...(block.footer ? [block.footer] : []),
+        ].join(" · "),
+        figure: String(count),
+        context: names,
+      };
     }
     case "progress":
-      return block.summary || undefined;
+      return block.summary
+        ? {
+            digest: block.summary,
+            ...(block.total
+              ? {
+                  figure: `${Math.round((block.processed / block.total) * 100)}%`,
+                }
+              : {}),
+            context: block.summary,
+          }
+        : undefined;
     case "note":
-      return block.text || undefined;
-    case "table":
-      return block.rows.length
-        ? `${block.rows.length}${block.truncated ? "+" : ""} ${block.rows.length === 1 ? "row" : "rows"}`
-        : block.empty;
+      return block.text
+        ? { digest: block.text, context: block.text }
+        : undefined;
+    case "table": {
+      if (!block.rows.length)
+        return block.empty
+          ? { digest: block.empty, figure: "0", context: block.empty }
+          : undefined;
+      const rows = `${block.rows.length}${block.truncated ? "+" : ""}`;
+      return {
+        digest: `${rows} ${block.rows.length === 1 ? "row" : "rows"}`,
+        figure: rows,
+        context: block.rows.length === 1 ? "row" : "rows",
+      };
+    }
     case "chart":
-      return block.caption;
+      return block.caption
+        ? { digest: block.caption, context: block.caption }
+        : undefined;
     case "schedule":
-      return block.rows.length ? `${block.rows.length} scheduled` : undefined;
+      return block.rows.length
+        ? {
+            digest: `${block.rows.length} scheduled`,
+            figure: String(block.rows.length),
+            context: "scheduled",
+          }
+        : undefined;
   }
 }
 
 /**
- * The line a folded report stands on, composed once from its blocks for every
- * client: a builder's own digest wins, else the first block that reads well
- * in one line (its leading figures, a record count with the first names, a
- * progress summary or a note).
+ * The lines a folded report stands on, composed once from its blocks for every
+ * client: a builder's own wins, else the first block that reads well in one
+ * line (its leading figures, a record count with the first names, a progress
+ * summary or a note). `digest` is the whole line; `figure` and `context` split
+ * it for a glance cell.
  */
 export function withDigest(report: EntityReportOut): EntityReportOut {
-  if (report.digest !== undefined) return report;
+  if (report.digest !== undefined && report.figure !== undefined) return report;
   for (const block of report.blocks) {
-    const digest = blockDigest(block);
-    if (digest) return { ...report, digest };
+    const line = blockLine(block);
+    if (!line) continue;
+    return {
+      ...report,
+      digest: report.digest ?? line.digest,
+      figure: report.figure ?? line.figure,
+      context: report.context ?? line.context,
+    };
   }
   return report;
 }

@@ -22,15 +22,17 @@ struct EntityHeroView<Actions: View>: View {
     private var presentation: EntityPresentation { descriptor.presentation }
     private var imageSubject: EntityRef { EntityRef(entity: descriptor.key, id: row.id) }
     let showsTitle: Bool
+    let showsNeeds: Bool
 
     init(
-        descriptor: EntityDescriptor, row: EntityRow, showsTitle: Bool? = nil, requestedID: String? = nil,
-        @ViewBuilder actions: () -> Actions
+        descriptor: EntityDescriptor, row: EntityRow, showsTitle: Bool? = nil, showsNeeds: Bool = true,
+        requestedID: String? = nil, @ViewBuilder actions: () -> Actions
     ) {
         self.descriptor = descriptor
         self.row = row
         self.requestedID = requestedID
         self.showsTitle = showsTitle ?? true
+        self.showsNeeds = showsNeeds
         self.actions = actions()
     }
 
@@ -82,7 +84,7 @@ struct EntityHeroView<Actions: View>: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            let facts = RecordHeaderFacts(descriptor: descriptor, row: row)
+            let facts = RecordHeaderFacts(descriptor: descriptor, row: row, showsNeeds: showsNeeds)
             if facts.hasContent { facts }
             RecordMachineryHeader(model: machinery, subject: imageSubject)
             actions
@@ -280,7 +282,6 @@ struct FieldsSectionView: View {
     let descriptor: EntityDescriptor
     let row: EntityRow
     let keys: [String]
-    var macGrid = false
     var summary = false
     @Environment(AppModel.self) private var appModel
     @Environment(\.detailInlineEdit) private var inlineEditEnabled
@@ -295,56 +296,19 @@ struct FieldsSectionView: View {
     var body: some View {
         let rows = rows
         Group {
-            if macGrid {
-                Grid(alignment: .leading, horizontalSpacing: FieldGuideTokens.Space.md, verticalSpacing: 0) {
-                    ForEach(rows, id: \.key) { field in
-                        if isWide(field) {
-                            GridRow { macWideField(field) }
-                                .gridCellColumns(2)
-                        } else {
-                            GridRow(alignment: .firstTextBaseline) {
-                                FieldExplanationLabel(
-                                    field: field, subject: EntityRef(entity: descriptor.key, id: row.id)
-                                )
-                                .font(.caption)
-                                .multilineTextAlignment(.trailing)
-                                .frame(width: 118, alignment: .trailing)
-                                .frame(minHeight: 20)
-                                if let session = inlineSession, session.field.key == field.key {
-                                    InlineFieldEditor(session: session) { finishEditing(session) }
-                                        .labelsHidden()
-                                } else {
-                                    VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
-                                        HStack(spacing: FieldGuideTokens.Space.xs) {
-                                            macGridValue(field)
-                                            FieldValueStatus(raw: row.raw, field: field)
-                                        }
-                                        FieldProvenanceCaption(raw: row.raw, field: field)
-                                        suggestionMarker(field)
-                                    }
-                                    .frame(minHeight: 20)
-                                    .modifier(inlineEntry(field))
-                                }
-                            }
-                        }
-                    }
-                }
-                .navigationLinkIndicatorVisibility(.hidden)
-            } else {
-                ForEach(rows, id: \.key) { field in
-                    if isCompact(field) {
-                        // Each field needs its own Form cell: a shared cell routes adjacent
-                        // context menus through the first field's menu host.
-                        dossierField(field)
-                            .font(.subheadline)
-                            .navigationLinkIndicatorVisibility(.hidden)
-                            .listRowInsets(
-                                EdgeInsets(
-                                    top: 0, leading: FieldGuideTokens.Space.md,
-                                    bottom: 0, trailing: FieldGuideTokens.Space.md))
-                    } else {
-                        fieldRowWithResolutionActions(field)
-                    }
+            ForEach(rows, id: \.key) { field in
+                if isCompact(field) {
+                    // Each field needs its own Form cell: a shared cell routes adjacent
+                    // context menus through the first field's menu host.
+                    dossierField(field)
+                        .font(.subheadline)
+                        .navigationLinkIndicatorVisibility(.hidden)
+                        .listRowInsets(
+                            EdgeInsets(
+                                top: 0, leading: FieldGuideTokens.Space.md,
+                                bottom: 0, trailing: FieldGuideTokens.Space.md))
+                } else {
+                    fieldRowWithResolutionActions(field)
                 }
             }
         }
@@ -496,85 +460,6 @@ struct FieldsSectionView: View {
         return editsInline(field) || field.reference != nil || field.detailRenderer == .recipeSource
             || field.format == "external-link"
             || FieldEnvelope.of(row.raw, field: field)?.isInherited == true
-    }
-
-    private func isWide(_ field: FieldDescriptor) -> Bool {
-        field.reference?.multiple == true || field.itemsPath != nil || field.controlKind == .textarea
-            || field.detailRenderer == .expenseSpendingCategory
-            || field.detailRenderer == .spendingCategorySummary
-            || field.detailRenderer == .recipeSource
-    }
-
-    @ViewBuilder
-    private func macWideField(_ field: FieldDescriptor) -> some View {
-        if field.displayApplicabilityRefusal(in: row.raw) != nil {
-            fieldRowWithResolutionActions(field)
-        } else if field.controlKind == .textarea,
-            let value = EntityFieldValue.text(in: row.raw, field: field, surface: "detail")
-        {
-            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
-                FieldExplanationLabel(
-                    field: field, subject: EntityRef(entity: descriptor.key, id: row.id)
-                )
-                .font(.caption)
-                FieldValueStatus(raw: row.raw, field: field)
-                Text(value).font(.body).textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                FieldProvenanceCaption(raw: row.raw, field: field)
-            }
-            .modifier(
-                FieldExplanationPresenter(
-                    field: field, subject: EntityRef(entity: descriptor.key, id: row.id),
-                    menuActions: AnyView(resolutionActions(field))))
-        } else {
-            fieldRowWithResolutionActions(field)
-        }
-    }
-
-    @ViewBuilder
-    private func macGridValue(_ field: FieldDescriptor) -> some View {
-        if let reason = field.displayApplicabilityRefusal(in: row.raw) {
-            inapplicableValue(field, reason: reason)
-        } else if let reference = EntityFieldValue.reference(in: row.raw, field: field) {
-            VStack(alignment: .leading, spacing: 2) {
-                NavigationLink(value: Route.entityDetail(reference.entity, id: reference.id)) {
-                    Text(reference.name ?? EntityCatalog[reference.entity].linkedRecordLabel)
-                        .foregroundStyle(.tint)
-                }
-                .buttonStyle(.plain)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .modifier(
-                FieldExplanationPresenter(
-                    field: field, subject: EntityRef(entity: descriptor.key, id: row.id),
-                    menuActions: AnyView(resolutionActions(field))))
-        } else if let value = displayText(field) {
-            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
-                HStack(spacing: 6) {
-                    if let url = externalURL(field, value: value) {
-                        Link(value, destination: url).foregroundStyle(.tint)
-                    } else if let option = EntityFieldValue.option(
-                        in: row.raw, field: field, surface: "detail"),
-                        let chip = StatusChip(text: value, option: option)
-                    {
-                        chip.textSelection(.enabled)
-                    } else if let date = EntityFieldValue.dateValue(
-                        in: row.raw, field: field, surface: "detail")
-                    {
-                        DateDisplay(date)
-                    } else {
-                        Text(value)
-                            .font(field.kind == .identifier ? .fieldGuideCode : .subheadline)
-                            .textSelection(.enabled)
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .modifier(
-                FieldExplanationPresenter(
-                    field: field, subject: EntityRef(entity: descriptor.key, id: row.id),
-                    menuActions: AnyView(resolutionActions(field))))
-        }
     }
 
     private func inapplicableValue(_ field: FieldDescriptor, reason: String) -> some View {
@@ -780,8 +665,8 @@ struct FieldsSectionView: View {
     }
 }
 
-/// Tap (Mac: double-click) a simple field's row to edit it in place; VoiceOver gets an Edit action.
-/// A row whose value is a link offers Edit from its menu instead.
+/// Tap (Mac: double-click) a simple field's row to edit it in place; a focused row edits on Return,
+/// and VoiceOver gets an Edit action. A row whose value is a link offers Edit from its menu instead.
 struct InlineEditEntry: ViewModifier {
     let enabled: Bool
     let tapEdits: Bool
@@ -798,6 +683,11 @@ struct InlineEditEntry: ViewModifier {
                     #else
                         .onTapGesture(perform: begin)
                     #endif
+                    .focusable()
+                    .onKeyPress(.return) {
+                        begin()
+                        return .handled
+                    }
                     .accessibilityAddTraits(.isButton)
                     .accessibilityHint("Edits \(label)")
                     .accessibilityAction(named: Text("Edit \(label)"), begin)
@@ -911,11 +801,16 @@ struct ExplanationEvidenceValue: View {
 // MARK: - Relation
 
 /// A `relation` section: the target's filtered rows as links, capped at the declared `limit`
-/// with "See all" opening the target's list under the same filter. Creation lives in the detail menu.
+/// with "Open all" opening the target's list under the same filter. Creation lives in the detail
+/// menu. As the record's lead it is its own section; `grouped`, it is one group of the Relations
+/// section: a counted heading over at most three preview rows, "Open all" when it holds more,
+/// and nothing at all once it loads empty (Relations names it under "Nothing in").
 struct RelationSectionView: View {
     let model: RelationSectionModel
     let row: EntityRow
-    var macLayout = false
+    var grouped = false
+
+    static let previewRows = 3
 
     @Environment(AppModel.self) private var appModel
     @State private var context: [String: RelationFinancialEvidence] = [:]
@@ -934,41 +829,49 @@ struct RelationSectionView: View {
     }
 
     var body: some View {
-        Group {
-            let fields = FieldsSectionView(
-                descriptor: model.source, row: row, keys: model.spec.contextFields, macGrid: macLayout)
-            if model.isLoadedEmpty && !fields.hasVisibleRows {
-                // An empty relation is one quiet row, not a headed section.
-                if macLayout { quietRow } else { Section { quietRow } }
-            } else if macLayout {
-                VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
-                    if fields.hasVisibleRows { fields }
-                    content
-                }
-            } else {
+        let fields = FieldsSectionView(
+            descriptor: model.source, row: row, keys: model.spec.contextFields)
+        if grouped {
+            if !model.isLoadedEmpty || fields.hasVisibleRows {
+                // The heading alone owns the loads: a modifier on the group would repeat them
+                // once per row.
+                loading(
+                    RelationGroupHeading(
+                        title: model.title, count: model.list.meta?.totalCount.map(ValueFormat.count)))
+                if fields.hasVisibleRows { fields }
+                content
+            }
+        } else if model.isLoadedEmpty && !fields.hasVisibleRows {
+            // An empty relation is one quiet row, not a headed section.
+            loading(Section { quietRow })
+        } else {
+            loading(
                 Section {
                     if fields.hasVisibleRows { fields }
                     content
                 } header: {
                     Text(model.countedTitle).detailContentsHeader(empty: false)
-                }
+                })
+        }
+    }
+
+    private func loading<V: View>(_ view: V) -> some View {
+        view
+            .task(id: "\(model.source.key.rawValue):\(model.recordID):\(model.id)") {
+                await model.list.loadInitial()
+                await model.loadConnectionEvidence()
             }
-        }
-        .task(id: "\(model.source.key.rawValue):\(model.recordID):\(model.id)") {
-            await model.list.loadInitial()
-            await model.loadConnectionEvidence()
-        }
-        .task(
-            id:
-                "\(model.source.key.rawValue):\(model.recordID):\(contextRevision):\(model.list.rows.map(\.id).joined(separator: ","))"
-        ) {
-            context = [:]
-            contextError = nil
-            await loadFinancialContext()
-        }
-        .onChange(of: model.list.activity) { previous, current in
-            if previous == .refreshing, current == .idle { contextRevision += 1 }
-        }
+            .task(
+                id:
+                    "\(model.source.key.rawValue):\(model.recordID):\(contextRevision):\(model.list.rows.map(\.id).joined(separator: ","))"
+            ) {
+                context = [:]
+                contextError = nil
+                await loadFinancialContext()
+            }
+            .onChange(of: model.list.activity) { previous, current in
+                if previous == .refreshing, current == .idle { contextRevision += 1 }
+            }
     }
 
     private func loadFinancialContext() async {
@@ -1061,7 +964,7 @@ struct RelationSectionView: View {
                 Text(model.spec.empty ?? "No \(model.target.plural.lowercased())").foregroundStyle(.secondary)
                     .preference(key: DetailSectionEmpty.self, value: true)
             }
-            ForEach(list.rows) { row in
+            ForEach(grouped ? Array(list.rows.prefix(Self.previewRows)) : list.rows) { row in
                 VStack(alignment: .leading, spacing: 5) {
                     // The related record's row command (a subtask's Done) sits outside its link.
                     HStack(spacing: FieldGuideTokens.Space.xs) {
@@ -1085,7 +988,7 @@ struct RelationSectionView: View {
             if let error = model.connectionError {
                 InlineLoadFailure(message: error) { await model.loadConnectionEvidence() }
             }
-            if list.hasMore {
+            if list.hasMore || (grouped && list.rows.count > Self.previewRows) {
                 NavigationLink(value: Route.entityList(model.target.key, filters: list.filters)) {
                     Text(list.meta?.totalCount.map { "Open all · \(ValueFormat.count($0))" } ?? "Open all")
                         .frame(minHeight: FieldGuideTokens.touchTarget)
@@ -1110,19 +1013,12 @@ extension RelationSectionModel {
 /// The journal variant's leading section: the first relation's rows as entry cards, newest first.
 struct EntityJournalSectionView: View {
     let model: RelationSectionModel
-    var macLayout = false
 
     var body: some View {
-        Group {
-            if macLayout {
-                journalContent
-            } else {
-                Section {
-                    journalContent
-                } header: {
-                    Text(model.section.title ?? "Journal").detailContentsHeader(empty: false)
-                }
-            }
+        Section {
+            journalContent
+        } header: {
+            Text(model.section.title ?? "Journal").detailContentsHeader(empty: false)
         }
         .task {
             await model.list.loadInitial()

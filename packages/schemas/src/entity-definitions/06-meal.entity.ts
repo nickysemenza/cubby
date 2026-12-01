@@ -340,12 +340,6 @@ export const { definition, readSchemas } = defineEntityModel(
         quickFields: ["mealType"],
         summary: [
           {
-            kind: "fields",
-            id: "when-occasion",
-            title: "When & occasion",
-            fields: ["date", "mealType"],
-          },
-          {
             kind: "records",
             id: "recipes",
             title: "Recipes",
@@ -354,14 +348,8 @@ export const { definition, readSchemas } = defineEntityModel(
           {
             kind: "records",
             id: "direct-products",
-            title: "Direct Products",
+            title: "Products",
             viewKey: "relation:food-products",
-          },
-          {
-            kind: "records",
-            id: "direct-ingredients",
-            title: "Direct Ingredients",
-            viewKey: "relation:food-ingredients",
           },
           {
             kind: "records",
@@ -382,10 +370,10 @@ export const { definition, readSchemas } = defineEntityModel(
             fields: ["cost"],
           },
           {
-            kind: "records",
-            id: "evidence",
-            title: "Evidence",
-            viewKey: "relation:images",
+            kind: "fields",
+            id: "date",
+            title: "Date",
+            fields: ["date"],
           },
         ],
 
@@ -1086,9 +1074,6 @@ Rules:
       },
     },
     extensions: {
-      relatednessSignals: [
-        { kind: "semantic", label: "Similar meaning", weight: 1, limit: 8 },
-      ],
       ports: {
         reports: {
           module: "~/server/domains/meal/repo/report-bindings",

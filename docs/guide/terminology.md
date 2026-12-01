@@ -65,6 +65,25 @@ resolves concepts whose names differ across layers.
   to its amount exactly and shares its sign. Recording a split as two _posted
   transactions_ instead would assert card events that never occurred.
 
+### Member-facing labels
+
+One name per thing, and a sidebar row and its page title use the same words.
+Code, API, MCP, route and database identifiers keep their names.
+
+| Label                   | Names                                                                     | Not                  |
+| ----------------------- | ------------------------------------------------------------------------- | -------------------- |
+| **People**              | Ledger Parties (`ledgerParty`, `/ledger-parties`)                         | Ledger Parties       |
+| **Garden log**          | Garden Entries; one record is a **Log entry**                             | Garden Entries       |
+| **Tools**               | The tool coverage page (`/tools`)                                         | Tool coverage        |
+| **Print labels**        | The label printing page (`/labels`)                                       | Labels               |
+| **Connections**         | The one surface for how records relate (`/connections`)                   | Graph, Relationships |
+| **Item categories**     | Product Categories (`productCategory`)                                    | Categories           |
+| **Spending categories** | Spending Categories (`spendingCategory`)                                  | Categories           |
+| **Waiting for {fact}**  | An Evidence wait, naming what it waits on ("Waiting for the bank charge") | Evidence wait        |
+| **Your call**           | A Member hold                                                             | Member hold          |
+
+Member-facing rows show no raw stage labels and no Gap, Sweep or Drift.
+
 ---
 
 ## Core entities
@@ -591,7 +610,7 @@ Inventory a member deliberately keeps of a Product that is not stock-tracked, su
 _Avoid_: stash, reserve, pantry inventory
 
 **Ledger Party**:
-An economic participant in household contribution accounting, and the identity behind Device ownership and Image Sighting reports. Its kind is exactly member, guest, or household. A null attribution is unknown; unknown is not a party.
+Shown to members as a Person (People). An economic participant in household contribution accounting, and the identity behind Device ownership and Image Sighting reports. Its kind is exactly member, guest, or household. A null attribution is unknown; unknown is not a party.
 _Avoid_: payer, account owner, beneficiary
 
 **Owner**:
@@ -710,7 +729,7 @@ as a Product Category's feature or a Spending Category.
 _Avoid_: tag (Tags are free-form labels, not classifications)
 
 **Product Category**:
-A classification of what a Product is, independent of why it was purchased.
+Shown to members as an Item category. A classification of what a Product is, independent of why it was purchased.
 Each category's description in the app defines what belongs in it.
 _Avoid_: Spending Category, tag
 

@@ -84,7 +84,7 @@ describe("MobileListScreen refresh failures", () => {
     );
 
     expect(await screen.findByText("Retained row")).toBeVisible();
-    expect(screen.getByRole("alert")).toHaveTextContent("Refresh failed");
+    expect(screen.getByRole("status")).toHaveTextContent("Refresh failed");
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(onRefresh).toHaveBeenCalledOnce();
   });
@@ -99,7 +99,7 @@ describe("MobileListScreen refresh failures", () => {
       { wrapper: harness.wrapper },
     );
 
-    expect(await screen.findByRole("alert")).toHaveTextContent(
+    expect(await screen.findByRole("status")).toHaveTextContent(
       "Initial load failed",
     );
     expect(screen.queryByText("Empty success")).not.toBeInTheDocument();

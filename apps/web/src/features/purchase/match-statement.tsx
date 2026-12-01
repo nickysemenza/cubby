@@ -20,6 +20,7 @@ import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { financialTransaction as financeOperations } from "~/integrations/tanstack-query/generated/domains/financialTransaction.gen";
 import { purchase as purchaseOperations } from "~/integrations/tanstack-query/generated/domains/purchase.gen";
 import { formatCurrency } from "~/lib/number-format";
+import { draftNumber, NumberInput, numberDraft } from "~/ui/forms/number-input";
 import { Overlay } from "~/ui/overlays/overlay";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
@@ -237,14 +238,17 @@ function MatchStatementReview({
                 className="space-y-1 text-xs text-muted-foreground"
               >
                 Amount
-                <Input
+                <NumberInput
                   id={`amount-${row.key}`}
                   aria-label={`Amount ${index + 1}`}
-                  type="number"
-                  step="0.01"
-                  value={row.amount}
-                  onChange={(event) =>
-                    edit(index, { amount: event.target.value })
+                  step={0.01}
+                  format={{
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2,
+                  }}
+                  value={draftNumber(row.amount)}
+                  onValueChange={(value) =>
+                    edit(index, { amount: numberDraft(value) })
                   }
                 />
               </label>

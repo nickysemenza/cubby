@@ -341,15 +341,15 @@ export const { definition, readSchemas } = defineEntityModel({
       summary: [
         {
           kind: "fields",
-          id: "source-scope",
-          title: "Source & scope",
-          fields: ["source", "label", "dateKind"],
+          id: "source",
+          title: "Source",
+          fields: ["source"],
         },
         {
           kind: "fields",
           id: "intake-counts",
-          title: "Intake counts",
-          fields: ["rowCountStored", "rowCountDeclared"],
+          title: "Rows",
+          fields: ["rowCountStored"],
         },
         {
           kind: "records",

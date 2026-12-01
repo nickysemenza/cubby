@@ -24,11 +24,6 @@ import { NeedsYou } from "./needs-you";
 import { PinnedViews } from "./pinned-views";
 import { RecentActivityFeed } from "./recent-activity-feed";
 
-const HomeInsights = lazy(async () => {
-  const module = await import("./home-insights");
-  return { default: module.HomeInsights };
-});
-
 const EntityCount = lazy(() => import("./entitycount"));
 
 const LOG_MEAL = createActionFor("meal");
@@ -110,29 +105,6 @@ export function TodayPage({ asOf }: { asOf: HomeAsOfWindow }) {
                   }
                 >
                   <EntityCount />
-                </Suspense>
-              </Section>
-            </HomeCard>
-            {/* Insights — exploration, not operation: the heaviest reads on
-                the most-visited route and the least likely to change what
-                anyone does next, so the region is collapsed by default.
-                Section mounts its body only while open, so a closed region
-                runs no queries. */}
-            <HomeCard>
-              <Section
-                headingAs="h2"
-                title="Insights"
-                caption="Four exploratory views"
-                disclosure={{}}
-              >
-                <Suspense
-                  fallback={
-                    <output className="block min-h-24 text-sm text-muted-foreground">
-                      Loading insights…
-                    </output>
-                  }
-                >
-                  <HomeInsights />
                 </Suspense>
               </Section>
             </HomeCard>

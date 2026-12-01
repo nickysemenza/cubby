@@ -547,19 +547,13 @@ export const { definition, readSchemas } = defineEntityModel(
           {
             kind: "records",
             id: "direct-holdings",
-            title: "Direct holdings",
+            title: "Holdings",
             viewKey: "relation:inventory",
-          },
-          {
-            kind: "records",
-            id: "child-locations",
-            title: "Child locations",
-            viewKey: "relation:children",
           },
           {
             kind: "report",
             id: "contents-valuation",
-            title: "Contents valuation",
+            title: "Valuation",
             slot: "location.contents-valuation",
           },
           {
@@ -570,27 +564,15 @@ export const { definition, readSchemas } = defineEntityModel(
           },
           {
             kind: "records",
+            id: "child-locations",
+            title: "Child locations",
+            viewKey: "relation:children",
+          },
+          {
+            kind: "records",
             id: "plantings",
             title: "Plantings",
             viewKey: "relation:plantings",
-          },
-          {
-            kind: "records",
-            id: "garden-observations",
-            title: "Garden observations",
-            viewKey: "relation:garden-entries",
-          },
-          {
-            kind: "records",
-            id: "space-reference",
-            title: "Space reference",
-            viewKey: "relation:images",
-          },
-          {
-            kind: "records",
-            id: "parent-location",
-            title: "Parent location",
-            viewKey: "relation:parent",
           },
         ],
 
@@ -607,6 +589,21 @@ export const { definition, readSchemas } = defineEntityModel(
           breadcrumb: "parentId",
         },
         sections: [
+          {
+            kind: "relation",
+            id: "inventory",
+            title: "Inventory",
+            relation: "inventory",
+            filter: { descriptor: "locationId" },
+            columns: [
+              "amount",
+              "placement",
+              "ownerLedgerPartyId",
+              "valuation",
+              "verifiedAt",
+            ],
+            empty: "Nothing stored here yet.",
+          },
           {
             kind: "relation",
             id: "children",
@@ -656,7 +653,7 @@ export const { definition, readSchemas } = defineEntityModel(
           {
             kind: "relation",
             id: "garden-entries",
-            title: "Garden entries",
+            title: "Garden log",
             relation: "garden-entries",
             filter: { descriptor: "locationId" },
             sort: { field: "observedOn", direction: "desc" },
@@ -1615,16 +1612,6 @@ Rules:
       },
     },
     extensions: {
-      relatednessSignals: [
-        { kind: "semantic", label: "Similar meaning", weight: 1, limit: 8 },
-        {
-          kind: "scalarOverlap",
-          label: "Shared tag",
-          field: "tags",
-          popularityCap: 24,
-          scoring: "displayOnly",
-        },
-      ],
       ports: {
         reports: {
           module: "~/server/domains/location/repo/report-bindings",
@@ -1695,7 +1682,7 @@ export default defineEntity(
           .path("gardenEntry", "many", [
             { edge: "GardenEntry.locationId", direction: "incoming" },
           ])
-          .named("garden-entries", "Garden entries"),
+          .named("garden-entries", "Garden log"),
         "gardenEntry.location",
       ),
     ],

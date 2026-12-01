@@ -41,9 +41,9 @@ struct SectionView: View {
         var body: some View {
             Group {
                 switch tab {
-                case .work: WorkRootView()
+                case .work: TodayView()
                 case .capture: CaptureView()
-                case .library: LibraryHomeView()
+                case .library: BrowseRootView(title: "Library")
                 case .find: SearchView()
                 case .settings: SettingsView(isSidebarRoot: true)
                 }
@@ -76,7 +76,6 @@ struct RouteDestinationView: View {
         case .entityList(let key, let filters, let savedView):
             EntityListView(key: key, filters: filters, savedViewID: savedView)
         case .audit(let id): AuditRootView(locationID: id)
-        case .needsPhoto(let id): NeedsPhotoView(locationID: id)
         case .locationPhotoPass(let scope): LocationPhotoPassView(scope: scope)
         case .identify: IdentifyView()
         case .dev: DevView()

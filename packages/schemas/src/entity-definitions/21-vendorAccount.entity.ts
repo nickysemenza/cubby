@@ -290,12 +290,6 @@ export const { definition, readSchemas } = defineEntityModel({
           viewKey: "expenses",
         },
         {
-          kind: "fields",
-          id: "import-health",
-          title: "Import health",
-          fields: ["lastRunAt", "lastSuccessAt"],
-        },
-        {
           kind: "report",
           id: "emails",
           title: "Emails",

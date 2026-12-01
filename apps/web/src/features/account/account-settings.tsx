@@ -8,7 +8,6 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
 
-import { Page } from "~/entity/page/page";
 import {
   ApiKeySettings,
   ConnectedAppsSettings,
@@ -25,7 +24,6 @@ import { authClient } from "~/lib/auth-client";
 import { hasGmailReadonlyScope } from "~/lib/google-auth";
 import { GMAIL_READONLY_SCOPE } from "~/lib/google-auth-constants";
 import { useSectionDigest } from "~/ui/data-table/detail-section-state";
-import { IndexedSections } from "~/ui/data-table/indexed-sections";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";
 import { Row } from "~/ui/layout/row";
@@ -46,82 +44,75 @@ import { Input } from "~/ui/primitives/input";
 import { RecordList, RecordRow } from "~/ui/records/record-list";
 import { DateDisplay } from "~/ui/values/date-display";
 
-export function AccountPage() {
+/**
+ * The signed-in member's own identity and access, as the leading groups of
+ * Settings: profile, sign-in methods, sessions, connected apps and API keys.
+ */
+export function useAccountSettingsGroups() {
   const sessions = useQuery(authSessionsQuery);
   const apps = useQuery(oauth.listConnectedApps.queryOptions(null));
   const apiKeys = useQuery(authApiKeysQuery);
-
-  return (
-    <Page variant="list" title="Account" canvas>
-      <IndexedSections
-        layout="ledger"
-        storageKey="cubby.account-sections"
-        groups={[
-          {
-            id: "detail-group-identity",
-            title: "Identity",
-            sections: [
-              {
-                id: "profile",
-                title: "Profile",
-                icon: UserIcon,
-                content: <ProfileSettings />,
-              },
-              {
-                id: "sign-in",
-                title: "Sign-in",
-                icon: ShieldCheckIcon,
-                description: "How you prove it's you.",
-                content: <SignInSettings />,
-              },
-            ],
-          },
-          {
-            id: "detail-group-access",
-            title: "Access",
-            sections: [
-              {
-                id: "sessions",
-                title: "Sessions",
-                icon: DesktopIcon,
-                description: "Browsers and apps signed in as you.",
-                count: sessions.data?.length,
-                digest: sessions.data
-                  ? `${sessions.data.length} signed in`
-                  : undefined,
-                content: <SessionSettings sessions={sessions} />,
-              },
-              {
-                id: "connected-apps",
-                title: "Connected apps",
-                icon: PlugIcon,
-                description:
-                  "MCP clients you authorized over OAuth. Revoking ends their tokens at once; they can reconnect by signing in again.",
-                count: apps.data?.length,
-                digest: apps.data
-                  ? `${apps.data.length} authorized`
-                  : undefined,
-                content: <ConnectedAppsSettings apps={apps} />,
-              },
-              {
-                id: "api-keys",
-                title: "API keys",
-                icon: KeyIcon,
-                description:
-                  "Keys for scripts and the HTTP API. Each key acts as you.",
-                count: apiKeys.data?.length,
-                digest: apiKeys.data
-                  ? `${apiKeys.data.length} ${apiKeys.data.length === 1 ? "key" : "keys"}`
-                  : undefined,
-                overflowVisible: true,
-                content: <ApiKeySettings apiKeys={apiKeys} />,
-              },
-            ],
-          },
-        ]}
-      />
-    </Page>
-  );
+  return [
+    {
+      id: "detail-group-identity",
+      title: "Your account",
+      sections: [
+        {
+          id: "profile",
+          title: "Profile",
+          icon: UserIcon,
+          content: <ProfileSettings />,
+        },
+        {
+          id: "sign-in",
+          title: "Sign-in",
+          icon: ShieldCheckIcon,
+          description: "How you prove it's you.",
+          content: <SignInSettings />,
+        },
+      ],
+    },
+    {
+      id: "detail-group-access",
+      title: "Access",
+      sections: [
+        {
+          id: "sessions",
+          title: "Sessions",
+          icon: DesktopIcon,
+          description: "Browsers and apps signed in as you.",
+          count: sessions.data?.length,
+          digest: sessions.data
+            ? `${sessions.data.length} signed in`
+            : undefined,
+          content: <SessionSettings sessions={sessions} />,
+        },
+        {
+          id: "connected-apps",
+          title: "Connected apps",
+          icon: PlugIcon,
+          description:
+            "MCP clients you authorized over OAuth. Revoking ends their tokens at once; they can reconnect by signing in again.",
+          count: apps.data?.length,
+          digest: apps.data ? `${apps.data.length} authorized` : undefined,
+          content: <ConnectedAppsSettings apps={apps} />,
+        },
+        {
+          id: "api-keys",
+          title: "API keys",
+          icon: KeyIcon,
+          description:
+            "Keys for scripts and the HTTP API. Each key acts as you.",
+          count: apiKeys.data?.length,
+          digest: apiKeys.data
+            ? `${apiKeys.data.length} ${apiKeys.data.length === 1 ? "key" : "keys"}`
+            : undefined,
+          overflowVisible: true,
+          content: <ApiKeySettings apiKeys={apiKeys} />,
+        },
+      ],
+    },
+  ];
 }
 
 function initials(name: string | null | undefined) {
@@ -366,7 +357,7 @@ function GoogleRow({
       unwrapAuth(
         authClient.linkSocial({
           provider: "google",
-          callbackURL: "/account",
+          callbackURL: "/settings#sign-in",
           scopes: [GMAIL_READONLY_SCOPE],
         }),
       ),

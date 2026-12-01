@@ -26,7 +26,13 @@ struct ReportDetailSlot: View {
     var host: ReportHost?
     /// The record's status as the screen shows it; a report that read another reloads the record.
     var shownStatus: String?
-    var compact = false
+    /// Set when the slot draws as one cell of the record's glance grid.
+    var glance: Glance?
+
+    struct Glance {
+        let cellID: String
+        let label: String
+    }
 
     @Environment(AppModel.self) private var appModel
     @Environment(\.reportBatchStore) private var batchStore
@@ -35,8 +41,10 @@ struct ReportDetailSlot: View {
     var body: some View {
         Group {
             if let model {
-                ReportSlotContent(model: model, host: host, compact: compact)
+                ReportSlotContent(model: model, host: host, glance: glance)
                     .id("\(slot.rawValue)|\(id)")
+            } else if let glance {
+                GlanceCell(label: glance.label) { LoadingIndicator(label: "Loading \(glance.label)") }
             } else {
                 LoadingIndicator(label: "Loading")
             }
@@ -72,14 +80,35 @@ struct ReportDetailSlot: View {
 private struct ReportSlotContent: View {
     let model: ReportSlotModel
     let host: ReportHost?
-    var compact = false
+    var glance: ReportDetailSlot.Glance?
     @Environment(AppModel.self) private var appModel
 
+    /// A report the server gave no figure for keeps its informational blocks and a full row.
+    private var glanceNeedsWidth: Bool {
+        guard glance != nil, let presentation = model.presentation else { return false }
+        return presentation.glance == nil && !presentation.summaryIsEmpty
+    }
+
     var body: some View {
+        if let glance {
+            GlanceCell(label: glance.label) { content }
+                .preference(key: GlanceCellWide.self, value: glanceNeedsWidth ? [glance.cellID] : [])
+        } else {
+            content
+        }
+    }
+
+    private var content: some View {
         Group {
             if let presentation = model.presentation {
-                if compact {
-                    if !presentation.summaryIsEmpty { CompactReportBlocksView(report: presentation) }
+                if glance != nil {
+                    if let figure = presentation.glance {
+                        GlanceFigure(figure: figure.figure, context: figure.context)
+                    } else if presentation.summaryIsEmpty {
+                        GlanceFigure(figure: "None", muted: true)
+                    } else {
+                        CompactReportBlocksView(report: presentation)
+                    }
                 } else {
                     ReportBlocksView(report: presentation, host: host, model: model)
                 }
@@ -113,11 +142,6 @@ private struct ReportSlotContent: View {
                 LoadingIndicator(label: "Loading")
             }
         }
-        .preference(
-            key: SummaryCellEmpty.self,
-            value: compact && model.presentation?.summaryIsEmpty == true && model.failure == nil
-                && !model.canLoadMore
-        )
         .onChange(of: model.failure) { _, failure in
             if let failure {
                 Diagnostics.report(
@@ -200,7 +224,7 @@ private struct CompactReportBlocksView: View {
                         RecordRowView(row: row, informational: true)
                     }
                     if let source = records.connectionSource, let key = records.connectionViewKey {
-                        NavigationLink("Related records", value: Route.connectedRecords(source, viewKey: key))
+                        NavigationLink("Open all", value: Route.connectedRecords(source, viewKey: key))
                             .frame(minHeight: FieldGuideTokens.touchTarget)
                     }
                     if let link = records.listLink {

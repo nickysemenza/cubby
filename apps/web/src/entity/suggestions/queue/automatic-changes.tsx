@@ -160,6 +160,7 @@ function AutomaticHistoryRow({
       </Button>
       {review.error ? (
         <ErrorDisplay
+          live="alert"
           error={review.error}
           title="automatic decision feedback"
         />

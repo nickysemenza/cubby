@@ -5,7 +5,6 @@ import type { ReactNode } from "react";
 
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { MobileCardSkeletonList } from "~/ui/feedback/mobile-card-skeleton";
-import { PullToRefresh } from "~/ui/feedback/pull-to-refresh";
 import { QueryRefreshStatus } from "~/ui/feedback/query-refresh-status";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
 
@@ -131,34 +130,19 @@ export function MobileListScreen<TItem extends RowData>({
       {isLoading || !hydrated ? (
         <MobileCardSkeletonList {...mobileListLayout(table)} />
       ) : error && table.getRowModel().rows.length === 0 ? null : (
-        (() => {
-          const cardView = (
-            <MobileCardView
-              table={table}
-              onRowClick={onRowClick}
-              entity={entity}
-              getDetailsHref={getDetailsHref}
-              disableDetailsHref={disableDetailsHref}
-              renderRowFooter={renderRowFooter}
-              infiniteScroll={infiniteScroll}
-              groupConfig={groupConfig}
-              isTransitioning={isTransitioning}
-              rowContentVersion={rowContentVersion}
-              emptyState={emptyState}
-            />
-          );
-          return refreshControls ? (
-            <PullToRefresh
-              onRefresh={refreshControls.onRefresh}
-              disabled={refreshControls.isRefreshing || isTransitioning}
-              getScrollTop={() => window.scrollY}
-            >
-              {cardView}
-            </PullToRefresh>
-          ) : (
-            cardView
-          );
-        })()
+        <MobileCardView
+          table={table}
+          onRowClick={onRowClick}
+          entity={entity}
+          getDetailsHref={getDetailsHref}
+          disableDetailsHref={disableDetailsHref}
+          renderRowFooter={renderRowFooter}
+          infiniteScroll={infiniteScroll}
+          groupConfig={groupConfig}
+          isTransitioning={isTransitioning}
+          rowContentVersion={rowContentVersion}
+          emptyState={emptyState}
+        />
       )}
     </div>
   );

@@ -1229,14 +1229,20 @@ export const { definition, readSchemas } = defineEntityModel(
           {
             kind: "report",
             id: "stock",
-            title: "On hand & locations",
+            title: "On hand",
             slot: "product.stock-summary",
           },
           {
             kind: "fields",
-            id: "brand",
-            title: "Brand",
-            fields: ["brandId"],
+            id: "unit-price",
+            title: "Unit price",
+            fields: ["unitPrice"],
+          },
+          {
+            kind: "chart",
+            id: "monthly-spend",
+            title: "Spend, 12 mo",
+            viewKey: "relation:expenses",
           },
           {
             kind: "report",
@@ -1253,26 +1259,8 @@ export const { definition, readSchemas } = defineEntityModel(
           {
             kind: "report",
             id: "purchase-pricing",
-            title: "Purchases & charges",
+            title: "Purchases",
             slot: "product.pricing-summary",
-          },
-          {
-            kind: "chart",
-            id: "monthly-spend",
-            title: "Spend over 12 months",
-            viewKey: "relation:expenses",
-          },
-          {
-            kind: "records",
-            id: "purchase-projects",
-            title: "Purchase projects",
-            viewKey: "purchase-projects",
-          },
-          {
-            kind: "report",
-            id: "evidence",
-            title: "Supporting records",
-            slot: "product.evidence-summary",
           },
         ],
 
@@ -1283,22 +1271,6 @@ export const { definition, readSchemas } = defineEntityModel(
           { relation: "tasks", dateField: "dueDate" },
           { relation: "meals", dateField: "date" },
           { relation: "images", dateField: "capturedAt" },
-        ],
-        overviewSections: [
-          "identity",
-          "names-and-tags",
-          "stock-and-price",
-          "identifiers",
-          "garden-source",
-          "coverage",
-          "ownership",
-          "notes",
-          "labels",
-          "owners",
-          "stocked-at",
-          "movements",
-          "purchases",
-          "expenses",
         ],
         relationFilterOverrides: {
           // Seller history is distinct from the new branded-product filter.
@@ -1365,7 +1337,6 @@ export const { definition, readSchemas } = defineEntityModel(
             kind: "timeline",
             id: "movements",
             title: "Movements",
-            group: "standalone",
           },
           {
             kind: "relation",

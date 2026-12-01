@@ -21,6 +21,7 @@ import { formatCurrency } from "~/lib/number-format";
 import { useSectionDigest } from "~/ui/data-table/detail-section-state";
 import { StaticTable } from "~/ui/data-table/static-table";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
+import { draftNumber, NumberInput, numberDraft } from "~/ui/forms/number-input";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
 import {
@@ -34,7 +35,6 @@ import {
   AlertDialogTitle,
 } from "~/ui/primitives/alert-dialog";
 import { Button } from "~/ui/primitives/button";
-import { Input } from "~/ui/primitives/input";
 import {
   CodeBlock,
   CodeBlockContent,
@@ -394,17 +394,15 @@ export function FundingBudgetEditor({
               return (
                 <Row align="center" gap="sm">
                   <span>{formatCurrency(budget[id].spentUsd)} of $</span>
-                  <Input
+                  <NumberInput
                     aria-label={`${row.source} budget per window`}
-                    type="number"
-                    inputMode="decimal"
                     min={0}
                     max={100}
                     step={0.5}
-                    value={draft[id]}
+                    value={draftNumber(draft[id])}
                     disabled={pending}
-                    onChange={(event) =>
-                      setDraft({ ...draft, [id]: event.target.value })
+                    onValueChange={(value) =>
+                      setDraft({ ...draft, [id]: numberDraft(value) })
                     }
                     className="h-7 w-20 shrink-0 tabular-nums"
                   />

@@ -237,13 +237,13 @@ describe("listPage", () => {
     expect(rowSelection).toBeChecked();
     expect(screen.getByText("1 selected")).toBeVisible();
 
-    fireEvent.click(await displayControl(/Ledger parties view:/i));
+    fireEvent.click(await displayControl(/People view:/i));
     fireEvent.click(
       await screen.findByRole("menuitem", { name: "Cards view" }),
     );
     expect(await screen.findByTestId("entity-card-grid")).toBeVisible();
 
-    fireEvent.click(await displayControl(/Ledger parties view:/i));
+    fireEvent.click(await displayControl(/People view:/i));
     fireEvent.click(await screen.findByRole("menuitem", { name: "List view" }));
     const restoredRowSelection = await screen.findByRole("checkbox", {
       name: "Select row",

@@ -163,7 +163,10 @@ const productionOperations: EntityRelationTableOperations = {
  * instance (only one is ever visible at a time), so neither has to reach
  * into the other's state.
  */
-function useRelationCreateDialog(plan: RelationSectionPlan, recordId: string) {
+export function useRelationCreateDialog(
+  plan: RelationSectionPlan,
+  recordId: string,
+) {
   const [creating, setCreating] = useState(false);
   const dialog =
     plan.seed !== null ? (
@@ -339,16 +342,8 @@ type RelationRow = BaseListRow;
 
 const DIGEST_NAMES = 3;
 
-/**
- * A relation in one line while its section is closed: its money total (the
- * server's sum of the first summed money column) and the first few names.
- */
-function relationDigest(
-  queryClient: QueryClient,
-  target: BrowserRoutedEntity,
-  table: CubbyTable<RelationRow>,
-  count: number | undefined,
-) {
+/** The server's sum of the table's first summed money column. */
+function relationMoneyTotal(table: CubbyTable<RelationRow>) {
   const sums = table.options.meta?.serverTotals?.sums;
   const money = table
     .getAllLeafColumns()
@@ -357,7 +352,20 @@ function relationDigest(
         column.columnDef.meta?.valueKind === "money" &&
         sums?.[column.id] !== undefined,
     );
-  const total = money ? sums?.[money.id] : undefined;
+  return money ? sums?.[money.id] : undefined;
+}
+
+/**
+ * A relation in one line while its section is closed: its money total and
+ * the first few names.
+ */
+function relationDigest(
+  queryClient: QueryClient,
+  target: BrowserRoutedEntity,
+  table: CubbyTable<RelationRow>,
+  count: number | undefined,
+) {
+  const total = relationMoneyTotal(table);
   const { titleField } = entityMetadata(queryClient, target).summary;
   const rows = table.getCoreRowModel().rows;
   const names = rows.slice(0, DIGEST_NAMES).flatMap((row) => {
@@ -407,7 +415,19 @@ type EntityRelationTableProps = {
   operations?: EntityRelationTableOperations;
   /** Known row count from the page's batched read, for an exact skeleton. */
   expectedRows?: number;
+  /**
+   * A Relations band preview: the first `plan.limit` rows with no closing
+   * "Showing … of …" line (the band links to all), reporting the relation's
+   * complete count and money total once its first page resolves.
+   */
+  onSummary?: (summary: RelationSummary) => void;
 };
+
+/** A resolved relation's complete row count and its server money total. */
+export interface RelationSummary {
+  count: number;
+  total: number | undefined;
+}
 
 /** Rows a loading relation shows: its known page of rows, else at most three. */
 export const relationSkeletonRows = (
@@ -525,6 +545,7 @@ function LiveEntityRelationTable({
   title,
   emptyLabel,
   expectedRows,
+  onSummary,
   operations = productionOperations,
 }: EntityRelationTableProps) {
   const { target } = plan;
@@ -696,6 +717,13 @@ function LiveEntityRelationTable({
   const resolvedEmpty =
     !list.workbench.error && !filtered && list.totalCount === 0;
   useSectionEmpty(resolvedEmpty);
+  const moneyTotal = list.workbench.isLoading
+    ? undefined
+    : relationMoneyTotal(list.workbench.table);
+  useEffect(() => {
+    if (!filtered && unfilteredCount !== undefined)
+      onSummary?.({ count: unfilteredCount, total: moneyTotal });
+  }, [filtered, moneyTotal, onSummary, unfilteredCount]);
   useSectionDigest(
     filtered || list.workbench.isLoading
       ? undefined
@@ -736,6 +764,7 @@ function LiveEntityRelationTable({
   }
 
   const truncated =
+    onSummary === undefined &&
     plan.limit != null &&
     list.totalCount !== undefined &&
     list.totalCount > plan.limit;

@@ -146,12 +146,12 @@ export const SIDEBAR_SECTIONS = [
         sfSymbol: "building.2",
       },
       {
-        label: "Categories",
+        label: "Item categories",
         route: "/product-categories",
         entity: "productCategory",
       },
       {
-        label: "Labels",
+        label: "Print labels",
         route: "/labels",
         sfSymbol: "qrcode",
       },
@@ -202,7 +202,7 @@ export const SIDEBAR_SECTIONS = [
         entity: "task",
       },
       {
-        label: "Tool coverage",
+        label: "Tools",
         route: "/tools",
         sfSymbol: "wrench.and.screwdriver",
       },
@@ -288,7 +288,7 @@ export const SIDEBAR_SECTIONS = [
         entity: "transactionImport",
       },
       {
-        label: "Categories",
+        label: "Spending categories",
         route: "/spending-categories",
         entity: "spendingCategory",
       },

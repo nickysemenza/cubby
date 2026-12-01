@@ -63,7 +63,7 @@ export function CubbyFieldActions({
         {write.isSuccess ? "Decision recorded." : null}
       </output>
       {write.error ? (
-        <ErrorDisplay error={write.error} title="this change" />
+        <ErrorDisplay live="alert" error={write.error} title="this change" />
       ) : null}
     </div>
   );

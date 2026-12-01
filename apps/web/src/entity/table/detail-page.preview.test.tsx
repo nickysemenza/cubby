@@ -15,9 +15,9 @@ afterEach(() => {
   harness.dispose();
 });
 
-// The primary section is a card; the rest are ledger lines a link opens in
-// place. A jump never costs a draft.
-it("opens a ledger line through its fragment and keeps drafts", async () => {
+// The lead is open; the rest are Evidence lines a link opens in place. A
+// jump never costs a draft.
+it("opens an Evidence line through its fragment and keeps drafts", async () => {
   await page.viewport(1280, 900);
   render(
     <DetailSections
@@ -34,8 +34,7 @@ it("opens a ledger line through its fragment and keeps drafts", async () => {
           id: "source",
           title: "Source evidence",
           icon: CircleIcon,
-          group: "standalone",
-          tab: "evidence",
+          group: "card",
           content: <p>Source evidence body</p>,
         },
       ]}
@@ -67,7 +66,6 @@ it("opens folded execution evidence through its fragment", async () => {
           group: "card",
           title: "Execution log",
           icon: CircleIcon,
-          tab: "evidence",
           collapsed: true,
           content: <p>Recorded execution evidence</p>,
         },

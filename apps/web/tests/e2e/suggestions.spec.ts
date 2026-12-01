@@ -18,7 +18,6 @@ import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolv
 
 import {
   gotoAuthenticatedPage,
-  showAllFacts,
   showDetailSection,
   uniqueName,
   waitForAppHydration,
@@ -281,17 +280,11 @@ test("prunes real Product tags and retains the assignment Decision", async ({
     field: "tags",
     value: ["ecosystem", "mount"],
   });
-  // The detail fact lists the stored proposal beneath the field.
+  // The record's Needs you bar offers the stored proposal.
   await gotoAuthenticatedPage(page, `/products/${product.id}`);
-  await showAllFacts(page);
   await page
-    .getByText("Tags", { exact: true })
-    .first()
-    .scrollIntoViewIfNeeded();
-  await expect(page.getByText("Cubby would remove")).toBeVisible({
-    timeout: 15_000,
-  });
-  await page.getByRole("button", { name: /^Remove synthetic-brand/ }).click();
+    .getByRole("button", { name: "Use ecosystem, mount", exact: true })
+    .click();
   await expect
     .poll(
       async () =>

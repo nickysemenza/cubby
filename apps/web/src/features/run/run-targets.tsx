@@ -6,6 +6,7 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import RTable from "~/entity/table/table";
 import { run as runOperations } from "~/integrations/tanstack-query/generated/domains/run.gen";
+import { Picker } from "~/ui/combobox/picker";
 import { useSectionCount } from "~/ui/data-table/detail-section-state";
 import {
   createCubbyColumnCollection,
@@ -232,25 +233,21 @@ export function RunTargetsTable({ rows }: { rows: readonly RunTarget[] }) {
   return (
     <div className="min-w-0" data-testid="run-targets">
       <div className="mb-2 flex flex-wrap items-center gap-2">
-        <Button
-          size="sm"
-          variant={attention ? "default" : "outline"}
-          aria-pressed={attention}
-          onClick={() => {
-            setAttentionIds(admitted.filter(targetNeedsAttention).map(rowId));
-            setAttention(true);
+        <Picker
+          mode="segmented"
+          label="Run targets view"
+          options={[
+            { value: "attention", label: "Needs attention" },
+            { value: "results", label: "Results" },
+          ]}
+          value={attention ? "attention" : "results"}
+          onValueChange={(value) => {
+            if (value === "attention") {
+              setAttentionIds(admitted.filter(targetNeedsAttention).map(rowId));
+              setAttention(true);
+            } else if (value === "results") setAttention(false);
           }}
-        >
-          Needs attention
-        </Button>
-        <Button
-          size="sm"
-          variant={!attention ? "default" : "outline"}
-          aria-pressed={!attention}
-          onClick={() => setAttention(false)}
-        >
-          Results
-        </Button>
+        />
         {arrivals.length ? (
           <Button
             size="sm"

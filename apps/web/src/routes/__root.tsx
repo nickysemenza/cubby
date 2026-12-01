@@ -19,6 +19,7 @@ import {
   markCommandMenuOpen,
   preloadCommandMenu,
 } from "~/features/command-menu/command-menu-loader";
+import { AppFooter } from "~/features/shell/app-footer";
 import { AuthenticatedAppShell } from "~/features/shell/authenticated-app-shell";
 import { MainNav } from "~/features/shell/main-nav";
 import { getClientAuthed, getGuardSession } from "~/lib/auth-guard";
@@ -41,7 +42,6 @@ import { RouteErrorComponent } from "~/ui/feedback/route-error";
 import { RouteNotFound } from "~/ui/feedback/route-not-found";
 import { appearanceScript, useAppearanceSync } from "~/ui/hooks/use-appearance";
 import { useDebug } from "~/ui/hooks/use-debug";
-import { AppFooter } from "~/ui/layout/footer";
 import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
 import { Toaster } from "~/ui/primitives/sonner";
 

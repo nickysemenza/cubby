@@ -49,15 +49,13 @@ test("location relation sections create a planting and list both plantings", asy
   const plantingsSection = page.locator("#plantings");
   const gardenEntriesSection = page.locator("#garden-entries");
 
-  await gotoAuthenticatedPage(page, `/locations/${growingBed.id}#work`);
+  await gotoAuthenticatedPage(page, `/locations/${growingBed.id}#relations`);
   await expect(plantingsSection).toBeVisible();
-  // A relation known to be empty folds into the "Nothing recorded" line.
-  await page
-    .getByRole("button", { name: "Show Garden entries, nothing recorded" })
-    .click();
+  // A relation known to be empty folds into the Relations band's
+  // "Nothing in: …" line, which keeps its anchor.
   await expect(gardenEntriesSection).toBeVisible();
   await expect(
-    gardenEntriesSection.getByText("0", { exact: true }),
+    page.getByText(/^Nothing in:/).filter({ has: gardenEntriesSection }),
   ).toBeVisible();
 
   // Create a second planting through the section's own generic create
@@ -108,7 +106,7 @@ test("a planting journal entry persists and appears in its location relation", a
   );
   await page.getByRole("button", { name: "Log entry...", exact: true }).click();
   const dialog = page.getByRole("dialog");
-  await expect(dialog.getByText("New Garden Entry")).toBeVisible();
+  await expect(dialog.getByText("New Log entry")).toBeVisible();
   await selectComboboxItem(
     page,
     dialog.getByRole("combobox", { name: "Location", exact: true }),
@@ -129,10 +127,10 @@ test("a planting journal entry persists and appears in its location relation", a
   ).toBeVisible();
   // The entry it just logged (`locationId: growingBed`) is a garden entry
   // for the bed too, so its Garden entries section now shows the entry.
-  await gotoAuthenticatedPage(page, `/locations/${growingBed.id}#work`);
+  await gotoAuthenticatedPage(page, `/locations/${growingBed.id}#relations`);
   const gardenEntries = (
     await showDetailSection(page, "garden-entries")
-  ).getByRole("table", { name: "Garden entries" });
+  ).getByRole("table", { name: "Garden log" });
   await expect(gardenEntries).toBeVisible();
   await expect(
     gardenEntries.getByText("First harvest from this planting", {

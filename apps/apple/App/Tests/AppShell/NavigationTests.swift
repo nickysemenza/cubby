@@ -227,14 +227,14 @@ struct NavigationTests {
     func inPlaceEntityLinkRetainsOriginatingHistory(section: AppSection) {
         let navigator = Navigator()
         navigator.section = section
-        navigator.paths[section] = [.needsPhoto(locationID: nil)]
+        navigator.paths[section] = [.locationPhotoPass(scope: nil)]
 
         navigator.openInPlace(.entity(.product, id: "PRD-1"))
 
         #expect(navigator.section == section)
         #expect(
             navigator.paths[section] == [
-                .needsPhoto(locationID: nil),
+                .locationPhotoPass(scope: nil),
                 .entityDetail(.product, id: "PRD-1"),
             ])
     }
@@ -402,7 +402,7 @@ struct NavigationTests {
         }
     #endif
 
-    // B1: a briefing row nested its title link inside the row link, and one tap pushed two
+    // A briefing row nested its title link inside the row link, and one tap pushed two
     // screens. The row is now exactly one link to its task; the project it mentions is a menu
     // reference and Done is a command beside the link.
     @Test func aBriefingRowIsExactlyOneLinkToItsTask() throws {

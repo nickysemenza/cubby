@@ -447,7 +447,7 @@ struct PhotoImportFlowTests {
         #expect(manifest.needsDestination.isEmpty)
         let body = try #require(manifest.createDraftBody(for: item.id))
         #expect(body["locationId"] == .string("LOC-0009"))
-        // Developer overlays layer 2: an unconditional primary route with no matches records
+        // Developer overlays: an unconditional primary route with no matches records
         // `.automaticPrimary`.
         #expect(manifest.groups.first?.decision == .automaticPrimary)
     }
@@ -615,7 +615,7 @@ struct PhotoImportFlowTests {
             return
         }
         #expect(bedManifest.groups.first?.id.hasPrefix(conditional.id) == true)
-        // Developer overlays layer 2: the matched predicate is recorded, not just "automatic".
+        // Developer overlays: the matched predicate is recorded, not just "automatic".
         #expect(
             bedManifest.groups.first?.decision
                 == .automaticConditional(field: predicate.field, value: predicate.values[0]))

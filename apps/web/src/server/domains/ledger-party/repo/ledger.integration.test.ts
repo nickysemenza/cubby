@@ -354,7 +354,7 @@ describe("consolidated household ledger", () => {
     ).toBe(true);
     await expect(
       deleteLedgerParties(ctx.db, [member.output.id], ctx.actor),
-    ).rejects.toThrow("Cannot delete ledger party:");
+    ).rejects.toThrow("Cannot delete person:");
     await expect(
       deleteThroughKernel(ctx.db, ctx.actor, "financialTransaction", [
         parseShortcodeFor("financialTransaction", inflow.shortcode),

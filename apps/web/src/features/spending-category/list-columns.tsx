@@ -90,7 +90,7 @@ function SpendingCategoryInspector({
               </ul>
             ) : (
               <Description>
-                No Product Categories map directly or by inheritance to this
+                No Item categories map directly or by inheritance to this
                 category.
               </Description>
             ))}
@@ -203,8 +203,7 @@ export const spendingCategoryListOverride = defineListOverride<
           />
           <Description>
             All history, including planned. Net spending includes descendants.
-            Mappings counts configured Product Categories for each category
-            itself.
+            Mappings counts configured Item categories for each category itself.
           </Description>
           {spending.error && (
             <ErrorDisplay

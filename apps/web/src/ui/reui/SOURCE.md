@@ -24,7 +24,7 @@ Other evaluated items remain Cubby-owned:
 - Time Picker: no consumer.
 - Tree: adds an any-typed dependency; TreeOutline implements the WAI tree pattern.
 - Stepper: linear, while Cubby steps have independent statuses.
-- Timeline, Frame and Icon Tile: covered by RecordList, Panel and SidePanelIconTile.
+- Timeline, Frame and Icon Tile: covered by RecordList, Panel and `media/IconTile`.
 - Scrollspy: writes location.hash outside the router.
 
 Cubby-specific adaptations add strict TypeScript compatibility, event-class

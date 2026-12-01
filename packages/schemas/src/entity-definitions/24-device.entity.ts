@@ -340,9 +340,9 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         {
           kind: "fields",
-          id: "platform-versions",
-          title: "Platform & versions",
-          fields: ["platform", "osVersion", "appVersion"],
+          id: "app-version",
+          title: "App version",
+          fields: ["appVersion"],
         },
         {
           kind: "fields",
@@ -358,9 +358,9 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         {
           kind: "fields",
-          id: "image-readiness",
-          title: "Image work readiness",
-          fields: ["updateRequired", "inactive", "appleIntelligenceAvailable"],
+          id: "update-required",
+          title: "Update required",
+          fields: ["updateRequired"],
         },
       ],
       sections: [

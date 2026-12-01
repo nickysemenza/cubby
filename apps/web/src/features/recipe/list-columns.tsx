@@ -22,8 +22,8 @@ import {
   createCubbyColumnHelper,
 } from "~/ui/data-table/table-features";
 import { attachCubbyColumnMeta } from "~/ui/data-table/table-meta";
+import { ChipCluster } from "~/ui/records/chip-cluster";
 import { NoneValue } from "~/ui/text/none-value";
-import { TruncatedList } from "~/ui/text/truncated-list";
 
 import { defineListOverride } from "../../entity/list-columns/types";
 
@@ -84,10 +84,14 @@ export const recipeListOverride = defineListOverride<
       const renderTags = (tags: string[] | null) => {
         if (!tags?.length) return <NoneValue />;
         return (
-          <TruncatedList
-            items={tags}
-            maxItems={2}
-            renderItem={(tag) => <RecipeTag key={tag} tag={tag} size="sm" />}
+          <ChipCluster
+            lines={1}
+            limit={2}
+            items={tags.map((tag) => ({
+              key: tag,
+              label: tag,
+              node: <RecipeTag tag={tag} size="sm" />,
+            }))}
           />
         );
       };

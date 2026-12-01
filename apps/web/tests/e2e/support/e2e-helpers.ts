@@ -181,7 +181,9 @@ export async function inlineExplanation(page: Page, control: Locator) {
  * Open the record or Settings section with this id (or title, for a generated
  * relation section) the way a member does, wherever it starts: a closed ledger
  * row or card opens from its heading, and a known-empty section from its name
- * on the "Nothing recorded" line. Returns the open section, scrolled into view.
+ * on the "Nothing recorded" line. A relation the record does not lead with is
+ * a group in its Relations band, already open. Returns the open section,
+ * scrolled into view.
  */
 export async function showDetailSection(
   page: Page,
@@ -192,6 +194,19 @@ export async function showDetailSection(
       ? `[id="${target}"][data-detail-section]`
       : `[data-detail-section][data-section-title="${target.title}"]`,
   );
+  const group = page
+    .locator(
+      typeof target === "string"
+        ? `#relations section[id="${target}"]`
+        : `#relations section[aria-label="${target.title}"]`,
+    )
+    .first();
+  await expect(section.or(group).first()).toBeAttached();
+  if ((await section.count()) === 0) {
+    await group.scrollIntoViewIfNeeded();
+    await expect(group).toBeVisible();
+    return group;
+  }
   // A section still waiting on its batched count renders untitled.
   await expect(section).toHaveAttribute("data-section-title");
   if (await section.isHidden()) {
@@ -212,13 +227,13 @@ export async function showDetailSection(
   return section;
 }
 
-/** Show every fact on the record's facts card, past its "All N facts". */
+/** Show every property in the record's Properties, past "All N properties". */
 export async function showAllFacts(scope: Page | Locator) {
-  const all = scope.getByRole("button", { name: /^All \d+ facts$/ });
+  const all = scope.getByRole("button", { name: /^All \d+ properties$/ });
   if (await all.isVisible()) await all.click();
 }
 
-/** Open the folded "N fields not recorded" list that names this field label. */
+/** Open the folded "+ N not recorded" list that names this field label. */
 export async function openFoldedFacts(scope: Page | Locator, label: string) {
   // The summary alone: the folded body's text runs on from its labels.
   const summary = scope.locator("summary").filter({
@@ -751,4 +766,13 @@ export async function closePopovers(page: Page) {
     if ((await popovers.count()) > 0) await page.keyboard.press("Escape");
     await expect(popovers).toHaveCount(0, { timeout: 500 });
   }).toPass({ timeout: 5000 });
+}
+
+/**
+ * Opens a record's whole-record form. On a desktop the Edit button edits in
+ * place, so the form lives under More actions as "Edit all".
+ */
+export async function openWholeRecordEditor(page: Page) {
+  await page.getByRole("button", { name: "More actions", exact: true }).click();
+  await page.getByRole("button", { name: "Edit all", exact: true }).click();
 }

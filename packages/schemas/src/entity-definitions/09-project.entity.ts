@@ -685,15 +685,21 @@ export const { definition, readSchemas } = defineEntityModel({
       summary: [
         {
           kind: "fields",
-          id: "progress-dates",
-          title: "Progress & dates",
-          fields: ["status", "taskProgress", "dates"],
+          id: "progress",
+          title: "Progress",
+          fields: ["taskProgress"],
         },
         {
-          kind: "records",
-          id: "tasks",
-          title: "Tasks",
-          viewKey: "relation:tasks",
+          kind: "report",
+          id: "budget-coverage",
+          title: "Budget",
+          slot: "project.budget",
+        },
+        {
+          kind: "chart",
+          id: "monthly-spend",
+          title: "Spend, 12 mo",
+          viewKey: "relation:expenses",
         },
         {
           kind: "records",
@@ -702,34 +708,16 @@ export const { definition, readSchemas } = defineEntityModel({
           viewKey: "relation:blocked-by",
         },
         {
-          kind: "report",
-          id: "budget-coverage",
-          title: "Budget & coverage",
-          slot: "project.budget",
-        },
-        {
           kind: "fields",
-          id: "places-assignee",
-          title: "Places & assignee",
-          fields: ["locations", "assigneeId"],
-        },
-        {
-          kind: "records",
-          id: "sub-projects",
-          title: "Sub-projects",
-          viewKey: "relation:sub-projects",
+          id: "dates",
+          title: "Dates",
+          fields: ["dates"],
         },
         {
           kind: "records",
           id: "purchased-products",
-          title: "Purchased Products",
+          title: "Bought",
           viewKey: "relation:purchased-products",
-        },
-        {
-          kind: "chart",
-          id: "monthly-spend",
-          title: "Spend over 12 months",
-          viewKey: "relation:expenses",
         },
       ],
 
@@ -826,7 +814,6 @@ export const { definition, readSchemas } = defineEntityModel({
           kind: "slot",
           id: "analytics",
           title: "Analytics",
-          group: "standalone",
         },
         {
           kind: "fields",
@@ -2369,9 +2356,6 @@ Rules:
     },
   },
   extensions: {
-    relatednessSignals: [
-      { kind: "semantic", label: "Similar meaning", weight: 1, limit: 8 },
-    ],
     ports: {
       reports: {
         module: "~/server/domains/project/repo/report-bindings",

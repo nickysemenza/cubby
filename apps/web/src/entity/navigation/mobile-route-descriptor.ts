@@ -27,7 +27,6 @@ function titleFromPath(pathname: string) {
 }
 
 function labelForPath(pathname: string) {
-  if (segmentMatches(pathname, "/account")) return "Account";
   // A hub's tabs share its name; its records name their owning tab.
   const hubTab = hubTabForPath(pathname);
   if (hubTab) return hubTab.hub.label;
@@ -42,7 +41,6 @@ function labelForPath(pathname: string) {
 
 function parentForPath(pathname: string): LinkProps["to"] | null {
   if (pathname === "/") return null;
-  if (segmentMatches(pathname, "/account")) return "/settings";
   if (hubTabForPath(pathname)) return "/";
   const owner = owningHubTab(pathname);
   if (owner) return owner.to;

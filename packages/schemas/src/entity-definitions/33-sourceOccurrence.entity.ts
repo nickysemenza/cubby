@@ -246,9 +246,21 @@ export const { definition, readSchemas } = defineEntityModel(
         summary: [
           {
             kind: "fields",
-            id: "identity",
-            title: "Source identity",
-            fields: ["source", "identityKind", "reviewState"],
+            id: "source",
+            title: "Source",
+            fields: ["source"],
+          },
+          {
+            kind: "fields",
+            id: "identity-kind",
+            title: "Identity kind",
+            fields: ["identityKind"],
+          },
+          {
+            kind: "fields",
+            id: "review-state",
+            title: "Review",
+            fields: ["reviewState"],
           },
         ],
         sections: [

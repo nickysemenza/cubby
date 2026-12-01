@@ -9,9 +9,9 @@ protocol PhotoMonthAsset {
 }
 
 /// The month-grouped photo index `PhotoLibraryStore` keeps in memory for the app's lifetime.
-/// Pulled out of `PhotoLibraryStore.refresh()` — which used to rebuild `assetsByID` and the whole
-/// month grouping from every asset loaded so far on *every* 200-asset batch (quadratic in library
-/// size) — so `append` is O(batch size) and `apply` (a PhotoKit change) is O(changed assets).
+/// `append` is O(batch size) and `apply` (a PhotoKit change) is O(changed assets): rebuilding
+/// `assetsByID` and the month grouping from every loaded asset per 200-asset batch is quadratic
+/// in library size.
 struct PhotoMonthIndex<Asset: PhotoMonthAsset> {
     private(set) var assetsByID: [String: Asset] = [:]
     private var grouped: [Date: [Asset]] = [:]

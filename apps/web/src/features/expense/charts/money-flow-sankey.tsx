@@ -110,7 +110,7 @@ export function MoneyFlowSankey({
           link.filter,
         ]),
       ),
-      summary: `Money flow of ${formatCurrency(data.totals.linked)} from funders through projects to Spending Categories. Largest flows: ${topLinks.join("; ")}`,
+      summary: `Money flow of ${formatCurrency(data.totals.linked)} from funders through projects to spending categories. Largest flows: ${topLinks.join("; ")}`,
     };
   }, [data]);
 

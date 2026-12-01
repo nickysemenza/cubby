@@ -22,8 +22,8 @@ import {
   type InventoryEntryBase,
   type InventoryRelatedEntity,
 } from "../../ui/data-table/inventory-column-helpers";
+import { ChipCluster } from "../../ui/records/chip-cluster";
 import { tryFormatAmount } from "../../ui/text/format-amount";
-import { TruncatedList } from "../../ui/text/truncated-list";
 import {
   entityDisplayImageKey,
   useEntityDisplayImageMap,
@@ -260,13 +260,15 @@ function InventoryEntriesCellBody<
     }
 
     const list = (
-      <TruncatedList
-        items={entries}
-        maxItems={1}
-        gap="gap-1"
-        className="min-w-0 flex-1"
-        renderItem={(entry) => renderEntry(entry)}
-        renderOverflowItem={(entry) => renderEntry(entry)}
+      <ChipCluster
+        lines={1}
+        limit={1}
+        className="min-w-0 flex-1 gap-1"
+        items={entries.map((entry, index) => ({
+          key: String(index),
+          node: renderEntry(entry),
+          overflow: renderEntry(entry),
+        }))}
       />
     );
 

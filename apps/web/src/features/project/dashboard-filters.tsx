@@ -13,10 +13,6 @@ import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
 import { Overlay } from "~/ui/overlays/overlay";
 import { Button } from "~/ui/primitives/button";
-import {
-  FilterChipGroup,
-  SingleSelectChipGroup,
-} from "~/ui/records/filter-chips";
 
 import {
   activeFilterCount,
@@ -102,15 +98,10 @@ function DashboardFilterControls({
     [availableCompletionYears],
   );
 
-  function toggle(key: "statuses" | "kinds" | "locations", value: string) {
-    const next = new Set(filters[key]);
-    if (next.has(value)) {
-      next.delete(value);
-    } else {
-      next.add(value);
-    }
-    onFiltersChange({ ...filters, [key]: next });
-  }
+  const setValues = (
+    key: "statuses" | "kinds" | "locations",
+    values: readonly string[],
+  ) => onFiltersChange({ ...filters, [key]: new Set(values) });
 
   const selectedYear = /^\d{4}$/.test(filters.dateRange ?? "")
     ? (filters.dateRange ?? "")
@@ -120,41 +111,69 @@ function DashboardFilterControls({
       {savedViews}
 
       <Stack gap="md">
-        <FilterChipGroup
+        <MultiFilterField
           label="Status"
-          options={[...projectStatusValues]}
-          selected={filters.statuses}
-          onToggle={(v) => toggle("statuses", v)}
-          formatLabel={(v) => {
-            const status = projectStatusSchema.safeParse(v);
-            return status.success ? PROJECT_STATUS_LABELS[status.data] : v;
-          }}
+          options={projectStatusValues.map((value) => {
+            const status = projectStatusSchema.safeParse(value);
+            return {
+              value,
+              label: status.success
+                ? PROJECT_STATUS_LABELS[status.data]
+                : value,
+            };
+          })}
+          values={filters.statuses}
+          onValuesChange={(values) => setValues("statuses", values)}
         />
-        <FilterChipGroup
+        <MultiFilterField
           label="Kind"
-          options={availableKinds}
-          selected={filters.kinds}
-          onToggle={(v) => toggle("kinds", v)}
-          formatLabel={capitalize}
+          options={availableKinds.map((value) => ({
+            value,
+            label: capitalize(value),
+          }))}
+          values={filters.kinds}
+          onValuesChange={(values) => setValues("kinds", values)}
         />
-        <FilterChipGroup
+        <MultiFilterField
           label="Location"
-          options={availableLocations}
-          selected={filters.locations}
-          onToggle={(v) => toggle("locations", v)}
+          options={availableLocations.map((value) => ({ value, label: value }))}
+          values={filters.locations}
+          onValuesChange={(values) => setValues("locations", values)}
         />
         {/* Single-select: a union of date ranges isn't meaningful. Narrows
             expenses (by date), tasks (by due date), and the project set (by
             interval overlap) — undated projects drop out of that last one
             while a window is set. */}
-        <SingleSelectChipGroup
-          label="Date range"
-          options={DATE_RANGE_PRESETS.map(({ key }) => key)}
-          value={filters.dateRange}
-          onChange={(dateRange) => onFiltersChange({ ...filters, dateRange })}
-          formatLabel={(v) => DATE_PRESET_LABELS.get(v) ?? v}
-          hint="narrows expenses, tasks & projects by date"
-        />
+        <Stack gap="xs">
+          <span className="text-xs font-medium text-muted-foreground">
+            Date range
+          </span>
+          <Picker
+            mode="segmented"
+            label="Date range"
+            options={[
+              { value: "", label: "Any" },
+              ...DATE_RANGE_PRESETS.map(({ key }) => ({
+                value: key,
+                label: DATE_PRESET_LABELS.get(key) ?? key,
+              })),
+            ]}
+            // A calendar year, set below, leaves every preset off.
+            value={
+              DATE_PRESET_LABELS.has(filters.dateRange ?? "")
+                ? (filters.dateRange ?? "")
+                : filters.dateRange
+                  ? null
+                  : ""
+            }
+            onValueChange={(value) =>
+              onFiltersChange({ ...filters, dateRange: value || null })
+            }
+          />
+          <span className="text-xs text-muted-foreground">
+            Narrows expenses, tasks and projects by date.
+          </span>
+        </Stack>
         <Stack gap="xs">
           <label
             htmlFor={yearId}
@@ -240,4 +259,37 @@ function activeScopeSummary(filters: Filters): string[] {
       : []),
     ...(filters.completionYear ? [`Completed ${filters.completionYear}`] : []),
   ];
+}
+
+/** A labelled multi-value filter; none chosen means every value. */
+function MultiFilterField({
+  label,
+  options,
+  values,
+  onValuesChange,
+}: {
+  label: string;
+  options: readonly PickerOption[];
+  values: ReadonlySet<string>;
+  onValuesChange: (values: string[]) => void;
+}) {
+  const id = useId();
+  if (options.length === 0) return null;
+  return (
+    <Stack gap="xs">
+      <label htmlFor={id} className="text-xs font-medium text-muted-foreground">
+        {label}
+      </label>
+      <Picker
+        mode="choose"
+        multiple
+        inputId={id}
+        label={label}
+        placeholder={`Any ${label.toLowerCase()}`}
+        options={options}
+        values={[...values]}
+        onValuesChange={onValuesChange}
+      />
+    </Stack>
+  );
 }

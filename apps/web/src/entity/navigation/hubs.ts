@@ -233,6 +233,12 @@ export const HUBS: readonly Hub[] = [
         name: "Contributions",
         icon: UsersThreeIcon,
       },
+      {
+        to: "/finance/insights",
+        label: "Insights",
+        name: "Insights",
+        icon: LightbulbIcon,
+      },
     ],
   },
 ];

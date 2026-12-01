@@ -1,6 +1,6 @@
 import Observation
 
-/// Developer overlays' request-timing strip (PR C layer 6): the last 20 requests
+/// Developer overlays' request-timing strip: the last 20 requests
 /// `NativeHTTPTransport` observed, and the most recent one. Lives in CubbyKit (not the App target)
 /// so a stub-client test can exercise it directly; `AppModel` owns one instance and passes it to
 /// `CubbyClient` as its `RequestObserver`.

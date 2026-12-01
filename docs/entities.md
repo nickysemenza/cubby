@@ -681,48 +681,55 @@ under readable ids:
 - `slot`: the one per-platform hand-written fill, rendered only where a registry provides it
   (`DetailSlotId<E>` / `ListSlotId<E>` in `entity-manifest.ts` type those registries).
 
-Sections are authored for reading; nothing derives from edit groups. Web detail is one record workspace:
-every `fields` section's fields in the left rail, the signals (Needs you, summary cells) pinned
-above the section groups, and a contents index at the rail's foot. `detail.groups: [{ id, title }]` declares the groups in order,
-and each section's `tab` names its group. An entity without `groups` gets
-`DEFAULT_DETAIL_GROUPS` (Overview, Work, Evidence, Relations, Activity), and a section without
-`tab` joins one from its kind and position: relations join Work, timelines and sections that set
-`overview: false` Evidence, and other sections Overview, while Relations and Activity hold the
-capability-derived Connected records, Relationships and history. The generator refuses a
-`tab` that names no declared group. Index entries show counts and every group is deep-linked as
-`#<group>`; a section anchor scrolls to and focuses its section. Sections render full width in
-declaration order within their group.
-`detail.overviewSections` still emits independent `overview` metadata for web and Swift. Native
-keeps its own Contents order and reads no groups, and a board list view marked `webOnly` is omitted
-from Swift. A section's `group` is `card` (shares a ruled card) or `standalone` (its own card); a slot
-marked `leadsRunConsole` is listed first in the native Run console as the Run's next action;
-journal presentations keep relation-first ordering. A quality check's `placement: "images"` shows
-its result in Images. Web identity and media composition follow
-[the web design contract](../apps/web/DESIGN.md); galleries remain their own section.
+Sections are authored for reading; nothing derives from edit groups. The record page is one
+scrolling sheet with no tabs, and placement follows from each section's kind and `group`:
+
+- The **lead** is the first declared non-`fields` section that is non-empty (counts come from the
+  relation counts), falling back to the first. It renders open under the glance.
+- `group: "standalone"` sections render open, in declared order, between the lead and Relations
+  (Purchase money slots, the Run console slots, Product Notes, Project Schedule).
+- Other slots and timelines form the closed **Evidence** band. A section with a quality gap opens.
+- Non-lead relation sections, connected records and Similar form one **Relations** band (see
+  [Relations band](#relations-band)).
+- `fields` sections are **Properties** groups, each headed by its title and anchored by its id.
+- **Activity** follows the record.
+
+Anchors are the Properties group ids, slot ids, the lead id, the bands `#evidence`, `#relations`
+and `#activity`, and `#contents`. Band ids are reserved and no section may declare one; a section
+anchor scrolls to and focuses its section, opening the band that holds it. A native handoff
+(`native-coverage.ts`) must name one of these anchors on its record, and `pnpm generate` refuses
+one that does not. A slot marked `leadsRunConsole` is listed first in the native Run console as the
+Run's next action; journal presentations keep relation-first ordering. A quality check's
+`placement: "images"` shows its result in Images. A board list view marked `webOnly` is omitted
+from Swift. Web identity and media composition follow [the web design contract](../apps/web/DESIGN.md);
+galleries remain their own section.
 
 Relation sections may declare a web `createLabel` for the scoped create action; the compiled seed
-still owns the prefilled reference. Location leads with its direct Child locations table, kept when
-empty, offering Add child location with the parent prefilled. Lead relation tables and the first
+still owns the prefilled reference. Location leads with its Inventory table, ahead of Child
+locations, which offers Add child location with the parent prefilled. Lead relation tables and the first
 remaining relation stream immediately; later relations wait for counts, keeping fragment
 destinations mounted. A loaded relation's heading carries its total (`Photos · 12`) from the first
 page's `meta.totalCount`; at zero the section collapses to one quiet row with the declared `empty`
 copy or `Title · 0`, and its create action stays reachable. Visibility and folding flags are absent
 from declarations and catalogs; pagination and show-more behavior are declaration-owned.
 
-Every generic detail includes the Connected records section ahead of Relationships, including an
-empty section when no local routes exist. It reads one `entity.connectedRecordsPreview`: every
-local-path logical relationship and its inverse, including same-type relationships, plus curated
-multi-step routes, grouped by target kind with target records deduplicated and every witnessed
-explanation kept; curated route keys stay addressable aliases. Every group and body renders
-continuously; navigation scrolls to stable sections and preserves mounted drafts. Headings and index
-entries stay present while loading and after a section empties. Old group fragments remain jump
-aliases; a real section id wins over a matching alias. Explicit jumps add history; scrolling only
-moves the highlight. Photo comparison grids respond to their own width. Apple keeps native record
-fields and Contents navigation (following the native reading order, all bodies visible) and hosts
-Connections in the shared workspace; the Run evidence pilot renders only the shared Evidence group
-in its isolated hosted surface. Durable transcripts and structured logs stay available for every
-Run purpose; purchase-import predicates apply only to workflow reports. Workspace vocabulary is
-presentation metadata, separate from SQL enums.
+#### Relations band
+
+Every generic detail draws one Relations band. Its groups are, in order, the non-lead declared and
+derived relation sections, the connected records from one `entity.connectedRecordsPreview` read
+(every local-path logical relationship and its inverse, including same-type relationships, plus
+curated multi-step routes), and Similar; a target already listed earlier is not repeated. A group
+shows its heading, count, money total where the target has one, its create action, up to three
+preview rows in the declared columns, and "All N →". Groups with no records collapse into one
+"Nothing in: …" line whose names keep their create actions. A List | Map toggle defaults to List;
+Map is the graph explorer. Similar is the `hasRelatedness` capability, which only Product and
+Recipe declare (`relatednessSignals`). Headings stay present while loading and after a group
+empties; curated route keys stay addressable aliases and a real section id wins over a matching
+alias. Apple draws the same groups in one Relations section and hosts Connections in the shared
+workspace; the Run evidence pilot renders only the shared Evidence band in its isolated hosted
+surface. Durable transcripts and structured logs stay available for every Run purpose;
+purchase-import predicates apply only to workflow reports. Workspace vocabulary is presentation
+metadata, separate from SQL enums.
 
 Relation tables are opt-out: every `many` relation renders a table, either a declared `relation`
 section or one the compiler derives (`generator/entities/derive.ts`, `derived: true`, the target's
@@ -759,40 +766,45 @@ never declared.
 
 ### Detail summary
 
-`presentation.detail.summary` owns the ordered header cells for every entity. The generic header
-renders up to eight applicable cells beneath the identity and actions; it adds no Overview section.
-The first four are the record's glance, which each client's DESIGN.md lays out first, so order them
-to answer the record's main question. A field a `fields` slot shows is omitted from later field
-sections and relation context fields on both clients; on web the cell carries the field's renderer
-or inline editor. A one-field cell with no value is omitted and its field stays in field sections.
-Keep workflow-form renderers (FinancialTransaction allocations' booking review) out of the web
-summary with `surfaces: ["native"]`. Summary cells drop absent fields and readers that find nothing.
+`presentation.detail.summary` is the record's glance: at most six cells, ordered to answer the
+record's main question, drawn as one strip under the identity header. The first four are the
+native glance; native draws every cell in its two-across grid. A cell links to the section that
+holds its whole story. A field a `fields` cell shows is omitted from later field sections and
+relation context fields on both clients; on web the cell carries the field's renderer or inline
+editor. A cell with no value is omitted and its field stays in field sections. Keep workflow-form
+renderers (FinancialTransaction allocations' booking review) out of the web glance with
+`surfaces: ["native"]`. Cells drop absent fields and readers that find nothing.
 
 Summary slots and detail sections accept `surfaces: ["web"]` or `["native"]`; omitted, both render.
 Native generation drops the other surface's entries and web filters at render, so one declaration
 keeps one order. Entries have stable `id` and `title` and one of four kinds:
 
-- `fields` groups one to four readable field keys with the record's effective values and renderers.
-- `records` names a declared connected view or `relation:<key>`, showing bounded linked targets (two
-  on web), the complete count and witnessed paths. Web cells always show a count/link when
+- `fields` names one readable field key, drawn with the record's effective value and renderer.
+- `records` names a declared connected view or `relation:<key>`, showing its complete count and the
+  first names from the connected-records read. Web cells always show a count/link when
   populated; a relation with a matching web section links to that section's id (from an inspector it
   opens the full record there), others to Connections. Empty lead relations keep their count/link;
   unknown or failed reads never claim an empty count.
-- `report` names an existing report owner for concise figures, records, progress or charts.
-  Workflow forms and commands stay in their owning section.
+- `report` names an existing report owner. The cell draws the report's `figure` and `context`, which
+  the server's digest builder fills beside `digest` from the report's first readable block unless
+  the builder words them. Workflow forms and commands stay in their owning section.
 - `chart` names an Expense-ending connection view and draws the canonical monthly-spend series; it
-  consumes one of the eight slots.
+  consumes one of the six cells and draws its total with a 12-bar spark.
 
-Three more header declarations sit between the summary and the tabs on web. Each names a readable
-field placed once, so it leaves later field sections:
+Three more header declarations sit with the identity header. Each names a readable field placed
+once, so it leaves later field sections:
 
 - `detail.lines: [{ label, field }]`, at most `MAX_DETAIL_LINES` (3), are labelled lines that lead the
   rail's facts. A field is text, a `labelField` or a `displayItem`; references stay links. Runs declare
   Why, What and Outcome.
 - `detail.aiSummary` names a stored AI-written summary drawn in the rail under the commands, absent until written.
-- `detail.side: { needs? }` fills the record's Needs you card. `needs` is a `displayItems` field
-  listing what waits on a member and shows only when non-empty. The `fields` summary cells join
-  the rail's facts.
+- `detail.side: { needs? }` names a `displayItems` field listing what waits on a member; its items
+  join the record's Needs you bar.
+
+The record's Needs you bar is the same on both clients: its declared needs, pending suggestions and
+failing quality checks, through the existing `useNeedsYou` reader. Passing checks fold behind
+"Quality N · M checks"; failing checks and accepted exceptions stay beside their field. Native has
+no side column; it reads the quality breakdown it already loads.
 
 Do not maintain per-entity header maps, a second chart registry or client arithmetic. Empty optional
 relationships may disappear; meaningful unknown values, pending reads and failed reads stay
@@ -916,12 +928,11 @@ a `reason`: native draws one row that opens the record at the declared `section`
 the list route with `query`. Records are typed against the generated id unions;
 `native-coverage.unit.test.ts` fails on an unclassified id and pins the handoff roster. `pnpm
 generate` writes `native-coverage.json` into the CubbyKit bundle for `NativePresentationCoverage` and
-refuses a detail-slot handoff to an undeclared section; the schema page lists each entity's handoffs.
+refuses a handoff to a missing [anchor](#detail-sections); the schema page lists each entity's handoffs.
 To move a surface to web, classify it `handoff` in review; to bring it native, build the view and
 flip the status. The `presentation.state` badge and `presentation.progress` meter are the shared
 list cells `state` and `progress` (`SHARED_LIST_RENDERERS`), classified whether or not a
-declaration names them. Native draws neither the detail groups, header lines, AI summary nor side
-column. Named renderers are classified by this owner during compilation; whole-row
+declaration names them. Native draws neither header lines, AI summary nor a side column. Named renderers are classified by this owner during compilation; whole-row
 renderers declare their minimum consumed inputs beside that disposition. Compiler schema checks do
 not prove executable web or native registration.
 

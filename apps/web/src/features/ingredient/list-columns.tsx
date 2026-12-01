@@ -31,8 +31,8 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "~/ui/primitives/tooltip";
+import { ChipCluster } from "~/ui/records/chip-cluster";
 import { NoneValue } from "~/ui/text/none-value";
-import { TruncatedList } from "~/ui/text/truncated-list";
 
 import { useStableIds } from "../../entity/list-columns/stable-ids";
 import { defineListOverride } from "../../entity/list-columns/types";
@@ -54,13 +54,16 @@ const columnHelper = createCubbyColumnHelper<IngredientListItem>();
  * opening each product. USDA summaries hydrate after the first table paint.
  */
 function ProductPillsCell({ products }: { products: IngredientProduct[] }) {
+  if (products.length === 0) return <NoneValue />;
   return (
-    <TruncatedList
-      items={products}
-      maxItems={1}
-      renderItem={(product: IngredientProduct) => (
-        <ProductPillWithFood key={product.id} product={product} />
-      )}
+    <ChipCluster
+      lines={1}
+      limit={1}
+      items={products.map((product) => ({
+        key: product.id,
+        label: product.name,
+        node: <ProductPillWithFood product={product} />,
+      }))}
     />
   );
 }

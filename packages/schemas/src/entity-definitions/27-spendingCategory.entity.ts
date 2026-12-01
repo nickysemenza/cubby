@@ -453,7 +453,7 @@ export const { definition, readSchemas } = defineEntityModel({
     }),
   ],
 
-  names: { singular: "Spending Category", plural: "Spending Categories" },
+  names: { singular: "Spending category", plural: "Spending categories" },
   route: {
     basePath: "spending-categories",
     listColumns: {
@@ -496,12 +496,6 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         {
           kind: "records",
-          id: "parent-category",
-          title: "Parent category",
-          viewKey: "relation:parent",
-        },
-        {
-          kind: "records",
           id: "child-categories",
           title: "Child categories",
           viewKey: "relation:children",
@@ -509,19 +503,19 @@ export const { definition, readSchemas } = defineEntityModel({
         {
           kind: "chart",
           id: "monthly-spend",
-          title: "Spend over 12 months",
+          title: "Spend, 12 mo",
           viewKey: "relation:expenses",
         },
         {
           kind: "fields",
           id: "itemization-policy",
-          title: "Itemization policy",
-          fields: ["productExpectation", "itemizationExpectation"],
+          title: "Itemization",
+          fields: ["itemizationExpectation"],
         },
         {
           kind: "fields",
           id: "mapped-product-categories",
-          title: "Mapped Product categories",
+          title: "Item categories",
           fields: ["productCategories"],
         },
       ],

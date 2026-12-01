@@ -63,7 +63,7 @@ struct EntityManifestTests {
     // the first four slots are the glance.
     @Test func authoredSectionsAndGlanceArriveInDeclaredOrder() {
         let product = EntityCatalog[.product].presentation
-        #expect(product.summarySlots.prefix(4).map(\.id) == ["stock", "brand", "uses", "bought-from"])
+        #expect(product.summarySlots.prefix(4).map(\.id) == ["stock", "unit-price", "monthly-spend", "uses"])
         #expect(product.detailSections.prefix(2).map(\.id) == ["stocked-at", "identity"])
         #expect(product.heroBreadcrumb == "primaryPlacement")
         #expect(

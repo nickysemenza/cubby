@@ -488,40 +488,34 @@ export const { definition, readSchemas } = defineEntityModel(
       detail: {
         summary: [
           {
-            kind: "fields",
-            id: "yield-time",
-            title: "Yield & time",
-            fields: ["servings", "yield", "activeMinutes", "totalMinutes"],
-          },
-          {
             kind: "report",
             id: "availability",
             title: "Availability",
             slot: "recipe.availability",
           },
           {
-            kind: "fields",
-            id: "nutrition",
-            title: "Nutrition",
-            fields: ["calories", "protein", "carbs", "fat"],
-          },
-          {
-            kind: "fields",
-            id: "source",
-            title: "Source",
-            fields: ["source"],
-          },
-          {
             kind: "report",
             id: "estimated-cost-coverage",
-            title: "Estimated cost & coverage",
+            title: "Estimated cost",
             slot: "recipe.costing-coverage",
           },
           {
-            kind: "records",
-            id: "ingredient-products",
-            title: "Ingredient Products",
-            viewKey: "products",
+            kind: "fields",
+            id: "total-time",
+            title: "Total time",
+            fields: ["totalMinutes"],
+          },
+          {
+            kind: "fields",
+            id: "servings",
+            title: "Servings",
+            fields: ["servings"],
+          },
+          {
+            kind: "fields",
+            id: "calories",
+            title: "Calories",
+            fields: ["calories"],
           },
           {
             kind: "records",

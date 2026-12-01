@@ -8,6 +8,7 @@ import { createEvidenceHarnessContext } from "./fixtures/core";
 import { dispatchesOperation } from "./support/dispatch-wire";
 import {
   gotoAuthenticatedPage,
+  openWholeRecordEditor,
   showAllFacts,
   uniqueName,
   waitForAppHydration,
@@ -82,9 +83,7 @@ test("source evidence uses generic records while provider facts remain immutable
     page,
     `/source-transaction-records/${evidence.shortcode}`,
   );
-  await page
-    .getByRole("button", { name: /Edit Source transaction record/i })
-    .click();
+  await openWholeRecordEditor(page);
   const dialog = page.getByRole("dialog", {
     name: /Edit Source transaction record/i,
   });
@@ -157,6 +156,9 @@ test("source evidence uses generic records while provider facts remain immutable
     page.getByRole("button", { name: /Edit Transaction import/i }),
   ).toHaveCount(0);
   await expect(
-    page.getByText(description, { exact: true }).first(),
+    page
+      .getByText(description, { exact: true })
+      .filter({ visible: true })
+      .first(),
   ).toBeVisible();
 });

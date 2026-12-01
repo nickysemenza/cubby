@@ -3,6 +3,7 @@ import { useState } from "react";
 
 import { formatCount } from "~/lib/number-format";
 import { RankedBarBreakdown } from "~/ui/charts/kit";
+import { Picker } from "~/ui/combobox/picker";
 import { Section } from "~/ui/layout/section";
 import { Button } from "~/ui/primitives/button";
 
@@ -72,21 +73,19 @@ export function BackgroundWorkSummary({
               </Button>
             </>
           ) : null}
-          <fieldset className="flex items-center gap-1">
-            <legend className="sr-only">Breakdown by</legend>
-            {DIMENSIONS.map((option) => (
-              <Button
-                key={option}
-                type="button"
-                size="sm"
-                variant={dimension === option ? "secondary" : "ghost"}
-                aria-pressed={dimension === option}
-                onClick={() => setDimension(option)}
-              >
-                {DIMENSION_LABELS[option]}
-              </Button>
-            ))}
-          </fieldset>
+          <Picker
+            mode="segmented"
+            label="Breakdown by"
+            options={DIMENSIONS.map((option) => ({
+              value: option,
+              label: DIMENSION_LABELS[option],
+            }))}
+            value={dimension}
+            onValueChange={(value) => {
+              const next = DIMENSIONS.find((option) => option === value);
+              if (next) setDimension(next);
+            }}
+          />
         </>
       }
     >
