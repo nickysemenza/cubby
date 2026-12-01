@@ -50,57 +50,88 @@ type Sender = {
 const within = (domain: string, suffix: string) =>
   domain === suffix || domain.endsWith(`.${suffix}`);
 
-const RULES: readonly { reason: string; matches: (mail: Sender) => boolean }[] =
-  [
-    {
-      reason:
-        "USPS Informed Delivery digests carry no merchant purchase evidence",
-      matches: ({ domain }) => within(domain, "informeddelivery.usps.com"),
-    },
-    {
-      reason: "Person-to-person payments are not purchase evidence",
-      matches: ({ address, domain }) =>
-        within(domain, "venmo.com") ||
-        within(domain, "cash.app") ||
-        address === "cash@square.com",
-    },
-    {
-      reason: "The sender sends only promotional mail",
-      matches: ({ address }) => PROMOTIONAL_SENDERS.has(address),
-    },
-    {
-      reason: "eBay member messages are conversations, not order evidence",
-      matches: ({ domain, subject, outcome }) =>
-        !outcome &&
-        (within(domain, "members.ebay.com") ||
-          (within(domain, "ebay.com") &&
-            /\bsent a message about\b/iu.test(subject))),
-    },
-    {
-      reason: "Brokerage trade confirmations document securities activity",
-      matches: ({ subject, body, outcome, completeBodyWithoutAttachments }) =>
-        completeBodyWithoutAttachments &&
-        !outcome &&
-        !CONVERSATION_SUBJECT.test(subject) &&
-        TRADE_CONFIRMATION.test(subject) &&
-        SECURITIES_EVIDENCE.test(body),
-    },
-    {
-      reason: "Payouts and seller statements record sales, not purchases",
-      matches: ({ domain, subject, outcome }) =>
-        !outcome &&
-        (PAYOUT.test(subject) ||
-          (within(domain, "ebay.com") &&
-            /\bstatement summary\b/iu.test(subject))),
-    },
-    {
-      reason: "Quotes, estimates, bids and cart reminders precede a purchase",
-      matches: ({ subject, outcome }) =>
-        !outcome &&
-        (PRE_PURCHASE.test(subject) || ABANDONED_CART.test(subject)) &&
-        !PURCHASE_OUTCOME.test(subject),
-    },
-  ];
+type RelevanceRule = {
+  reason: string;
+  senderDomains?: readonly string[];
+  senderAddresses?: readonly string[];
+  subjectAny?: readonly RegExp[];
+  subjectNone?: readonly RegExp[];
+  bodyAny?: readonly RegExp[];
+  completeBodyWithoutAttachments?: boolean;
+  excludeOutcome?: boolean;
+};
+
+/** Ordered policy rows. Matching and guards live in the classifier below. */
+const RULES: readonly RelevanceRule[] = [
+  {
+    reason:
+      "USPS Informed Delivery digests carry no merchant purchase evidence",
+    senderDomains: ["informeddelivery.usps.com"],
+  },
+  {
+    reason: "Person-to-person payments are not purchase evidence",
+    senderDomains: ["venmo.com", "cash.app"],
+    senderAddresses: ["cash@square.com"],
+  },
+  {
+    reason: "The sender sends only promotional mail",
+    senderAddresses: [...PROMOTIONAL_SENDERS],
+  },
+  {
+    reason: "eBay member messages are conversations, not order evidence",
+    senderDomains: ["members.ebay.com"],
+    excludeOutcome: true,
+  },
+  {
+    reason: "eBay member messages are conversations, not order evidence",
+    senderDomains: ["ebay.com"],
+    subjectAny: [/\bsent a message about\b/iu],
+    excludeOutcome: true,
+  },
+  {
+    reason: "Brokerage trade confirmations document securities activity",
+    subjectAny: [TRADE_CONFIRMATION],
+    subjectNone: [CONVERSATION_SUBJECT],
+    bodyAny: [SECURITIES_EVIDENCE],
+    completeBodyWithoutAttachments: true,
+    excludeOutcome: true,
+  },
+  {
+    reason: "Payouts and seller statements record sales, not purchases",
+    subjectAny: [PAYOUT],
+    excludeOutcome: true,
+  },
+  {
+    reason: "Payouts and seller statements record sales, not purchases",
+    senderDomains: ["ebay.com"],
+    subjectAny: [/\bstatement summary\b/iu],
+    excludeOutcome: true,
+  },
+  {
+    reason: "Quotes, estimates, bids and cart reminders precede a purchase",
+    subjectAny: [PRE_PURCHASE, ABANDONED_CART],
+    subjectNone: [PURCHASE_OUTCOME],
+    excludeOutcome: true,
+  },
+];
+
+function matchesRule(rule: RelevanceRule, mail: Sender) {
+  const senderMatches =
+    (!rule.senderDomains?.length && !rule.senderAddresses?.length) ||
+    rule.senderAddresses?.includes(mail.address) === true ||
+    rule.senderDomains?.some((domain) => within(mail.domain, domain)) === true;
+  return (
+    senderMatches &&
+    (!rule.subjectAny?.length ||
+      rule.subjectAny.some((pattern) => pattern.test(mail.subject))) &&
+    !rule.subjectNone?.some((pattern) => pattern.test(mail.subject)) &&
+    (!rule.bodyAny?.length ||
+      rule.bodyAny.some((pattern) => pattern.test(mail.body))) &&
+    (!rule.completeBodyWithoutAttachments ||
+      mail.completeBodyWithoutAttachments) &&
+    (!rule.excludeOutcome || !mail.outcome)
+  );
+}
 
 /** The rule reason for mail that is never purchase evidence, or null. */
 export function mailRelevanceRule(
@@ -133,5 +164,5 @@ export function mailRelevanceRule(
     outcome:
       OUTCOME_EVIDENCE.test(readable(subject)) || OUTCOME_EVIDENCE.test(body),
   };
-  return RULES.find((rule) => rule.matches(sender))?.reason ?? null;
+  return RULES.find((rule) => matchesRule(rule, sender))?.reason ?? null;
 }

@@ -7,7 +7,7 @@ import type {
 import type { ShipmentExtraTrackingNumberRemovals } from "@cubby/schemas/shipment-fields";
 import { testUserId } from "@cubby/schemas/testing";
 import { sha256Hex } from "@cubby/shared/sha256";
-import { eq, inArray } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import { createRepoIdentity } from "tooling/factories/repo";
 import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb } from "tooling/test-setup";
@@ -38,6 +38,7 @@ import {
   memberImportWorld,
   retainedMailFixture,
 } from "~/server/domains/purchase-import/operations/order-import.fixtures";
+import { trackingIdentityNumber } from "~/server/domains/shipment/repo/carrier-recognition";
 import { shipmentTrackingReport } from "~/server/domains/shipment/repo/report-shipment";
 import {
   appendShipmentHeader,
@@ -1607,6 +1608,30 @@ describe("Shipment retained evidence", () => {
     expect(first.shipmentIds).toHaveLength(2);
     expect(unrelated.shipmentIds[0]).not.toBe(first.shipmentIds[0]);
     expect(await getDb(ctx.db).select().from(shipment)).toHaveLength(3);
+  });
+
+  it("keeps PostgreSQL and TypeScript tracking identity equal across carrier formats", async () => {
+    const canonical = "9400000000000000000001";
+    const values = [
+      canonical,
+      "42094110" + canonical,
+      "420941109876" + canonical,
+      "4209411099000000000000000000",
+      " 1z999aa10123456784\n",
+      "LX123456789US",
+      "123456789012",
+      "D10000000000042",
+    ];
+    const valuesArray = sql.join(
+      values.map((value) => sql`${value}`),
+      sql`, `,
+    );
+    const result = await getDb(ctx.db).execute<{ value: string; key: string }>(
+      sql`SELECT value, shipment_tracking_key(value) AS key FROM unnest(ARRAY[${valuesArray}]::text[]) value`,
+    );
+    expect(result.rows.map((row) => [row.value, row.key])).toEqual(
+      values.map((value) => [value, trackingIdentityNumber(value)]),
+    );
   });
 
   it("combines nearby tracking evidence without a Purchase or known carrier", async () => {

@@ -1711,7 +1711,7 @@ async function assertRetainedCarrierShipment(
         eq(shipment.shortcode, shipmentCode),
         notDeleted(shipment),
         sql`shipment_tracking_key(${shipment.trackingNumber}) = ${tracking}`,
-        notice.notice.carrierName === "USPS"
+        notice.notice.identityGuard === "exclude_rivals"
           ? sql`NOT EXISTS (
               SELECT 1 FROM shipment_identity_window(${shipment.id}) w
               CROSS JOIN LATERAL shipment_identity_candidates(

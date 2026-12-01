@@ -84,13 +84,48 @@ function statedDay(month: string, day: string, year: string) {
     : null;
 }
 
-const USPS_SENDER = /@(?:[a-z0-9-]+\.)*usps\.(?:com|gov)>?$/iu;
-const FEDEX_SENDER = /@(?:[a-z0-9-]+\.)*fedex\.com>?$/iu;
-const USPS_EXPECTED =
-  /^USPS® Expected Delivery (?:on|by) [A-Za-z]+, ([A-Za-z]+) (\d{1,2}), (\d{4}) (?:arriving by \d{1,2}:\d{2}[ap]m|Between \d{1,2}:\d{2}[ap]m and \d{1,2}:\d{2}[ap]m) (\d{20,38})$/u;
-const FEDEX_ON_THE_WAY = /^Your shipment is on the way (\d{12,15})$/u;
-const FEDEX_TOMORROW =
-  /^Your shipment is scheduled for delivery tomorrow (\d{12,15})$/u;
+type CarrierNoticeRule = {
+  carrierName: "USPS" | "FedEx";
+  sender: RegExp;
+  subject: RegExp;
+  kind: "in_transit" | "unknown";
+  timeBasis: "notification_received" | "estimate";
+  dateBasis: "notification_received" | "subject_estimate";
+  identityGuard: "exclude_rivals" | "none";
+};
+
+/** Ordered carrier mail rules. The classifier interprets these fields once. */
+const CARRIER_NOTICE_RULES: readonly CarrierNoticeRule[] = [
+  {
+    carrierName: "USPS",
+    sender: /@(?:[a-z0-9-]+\.)*usps\.(?:com|gov)>?$/iu,
+    subject:
+      /^USPS® Expected Delivery (?:on|by) [A-Za-z]+, (?<month>[A-Za-z]+) (?<day>\d{1,2}), (?<year>\d{4}) (?:arriving by \d{1,2}:\d{2}[ap]m|Between \d{1,2}:\d{2}[ap]m and \d{1,2}:\d{2}[ap]m) (?<trackingNumber>\d{20,38})$/u,
+    kind: "unknown",
+    timeBasis: "estimate",
+    dateBasis: "subject_estimate",
+    identityGuard: "exclude_rivals",
+  },
+  {
+    carrierName: "FedEx",
+    sender: /@(?:[a-z0-9-]+\.)*fedex\.com>?$/iu,
+    subject: /^Your shipment is on the way (?<trackingNumber>\d{12,15})$/u,
+    kind: "in_transit",
+    timeBasis: "notification_received",
+    dateBasis: "notification_received",
+    identityGuard: "none",
+  },
+  {
+    carrierName: "FedEx",
+    sender: /@(?:[a-z0-9-]+\.)*fedex\.com>?$/iu,
+    subject:
+      /^Your shipment is scheduled for delivery tomorrow (?<trackingNumber>\d{12,15})$/u,
+    kind: "unknown",
+    timeBasis: "notification_received",
+    dateBasis: "notification_received",
+    identityGuard: "none",
+  },
+];
 
 export type CarrierNotice = {
   carrierName: "USPS" | "FedEx";
@@ -99,6 +134,7 @@ export type CarrierNotice = {
   kind: "in_transit" | "unknown";
   day: string;
   timeBasis: "notification_received" | "estimate";
+  identityGuard: "exclude_rivals" | "none";
 };
 
 /**
@@ -115,35 +151,33 @@ export function carrierNotice(evidence: {
   const { sender, notificationDay } = evidence;
   const subject = evidence.subject?.trim();
   if (!sender || !subject || !notificationDay) return null;
-  const inBody = (number: string) =>
-    evidence.text.replaceAll(/\s/gu, "").includes(number);
-  if (USPS_SENDER.test(sender.trim())) {
-    const match = USPS_EXPECTED.exec(subject);
-    if (!match) return null;
-    const [, month, day, year, trackingNumber] = match;
-    const stated = statedDay(month!, day!, year!);
-    if (!stated || !inBody(trackingNumber!)) return null;
-    return {
-      carrierName: "USPS",
-      trackingNumber: trackingNumber!,
-      rawStatus: subject,
-      kind: "unknown",
-      day: stated,
-      timeBasis: "estimate",
-    };
-  }
-  if (!FEDEX_SENDER.test(sender.trim())) return null;
-  const moving = FEDEX_ON_THE_WAY.exec(subject);
-  const forecast = FEDEX_TOMORROW.exec(subject);
-  const trackingNumber = moving?.[1] ?? forecast?.[1];
-  if (!trackingNumber || !inBody(trackingNumber)) return null;
+  const senderValue = sender.trim();
+  const rule = CARRIER_NOTICE_RULES.find(
+    (candidate) =>
+      candidate.sender.test(senderValue) && candidate.subject.test(subject),
+  );
+  const match = rule?.subject.exec(subject);
+  const trackingNumber = match?.groups?.trackingNumber;
+  if (!rule || !match || !trackingNumber) return null;
+  if (!evidence.text.replaceAll(/\s/gu, "").includes(trackingNumber))
+    return null;
+  const day =
+    rule.dateBasis === "subject_estimate"
+      ? statedDay(
+          match.groups?.month ?? "",
+          match.groups?.day ?? "",
+          match.groups?.year ?? "",
+        )
+      : notificationDay;
+  if (!day) return null;
   return {
-    carrierName: "FedEx",
+    carrierName: rule.carrierName,
     trackingNumber,
     rawStatus: subject,
-    kind: moving ? "in_transit" : "unknown",
-    day: notificationDay,
-    timeBasis: "notification_received",
+    kind: rule.kind,
+    day,
+    timeBasis: rule.timeBasis,
+    identityGuard: rule.identityGuard,
   };
 }
 

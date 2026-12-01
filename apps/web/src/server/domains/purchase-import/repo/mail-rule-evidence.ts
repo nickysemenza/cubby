@@ -8,6 +8,10 @@ import {
   type ShortcodeFor,
   type VendorId,
 } from "@cubby/schemas/identifiers";
+import {
+  SHIPMENT_TRACKING_GRAMMAR,
+  USPS_ROUTING_PREFIX_PATTERN,
+} from "@cubby/schemas/shipment-fields";
 import { and, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -37,6 +41,7 @@ import {
   carrierFromHost,
   carrierFromNumber,
   normalizeTrackingNumber,
+  TRACKING_TOKEN,
   TRACKING_PARAMS,
   trackingIdentityNumber,
   USPS_NUMBER,
@@ -56,19 +61,24 @@ export type MailKeys = {
 };
 type Carrier = EmailTrackingKeys[number]["carrier"];
 
-const ONTRAC_IN_TEXT = /\b[CD]\d{14}\b/gu;
-const FEDEX_LENGTHS = new Set([12, 15, 20, 22]);
-const UPS_IN_TEXT = /\b1Z[0-9A-Z]{16}\b/giu;
-const USPS_INTERNATIONAL_IN_TEXT = /\b[A-Z]{2}\d{9}US\b/gu;
+const ONTRAC_IN_TEXT = new RegExp(
+  "\\b" + SHIPMENT_TRACKING_GRAMMAR.ontrac + "\\b",
+  "gu",
+);
+const FEDEX_LENGTHS = new Set<number>(SHIPMENT_TRACKING_GRAMMAR.fedex.lengths);
+const UPS_IN_TEXT = new RegExp(
+  "\\b" + SHIPMENT_TRACKING_GRAMMAR.ups + "\\b",
+  "giu",
+);
+const USPS_INTERNATIONAL_IN_TEXT = new RegExp(
+  "\\b" + SHIPMENT_TRACKING_GRAMMAR.usps.international + "\\b",
+  "gu",
+);
 // Contiguous digits, or the space-grouped form carriers print (9400 1000 ...).
 const DIGITS_IN_TEXT =
   /(?<![\dA-Za-z])(?:\d{4}(?: \d{4}){2,8}(?: \d{1,4})?|\d{12,38})(?![\dA-Za-z])/gu;
 const FEDEX_CONTEXT = /fedex|track|shipment|package/iu;
-/**
- * Carrier tracking numbers an Email prints: UPS `1Z…`, USPS IMpb and
- * international formats, FedEx 12/15/20/22 digits only beside FedEx or
- * tracking wording in a FedEx Email, and tracking-link query parameters.
- */
+/** Carrier references found in message text and structured tracking links. */
 function trackingKeys(text: string, links: readonly string[]) {
   const found = new Map<string, Carrier>();
   const add = (raw: string, carrier: Carrier) => {
@@ -104,7 +114,7 @@ function trackingKeys(text: string, links: readonly string[]) {
       if (TRACKING_PARAMS.has(name.toLowerCase()))
         for (const part of value.split(/[,\s]+/u)) {
           const number = normalizeTrackingNumber(part);
-          if (/^[A-Z0-9]{8,40}$/u.test(number) && /\d/u.test(number))
+          if (TRACKING_TOKEN.test(number) && /\d/u.test(number))
             add(number, carrierFromHost(href) ?? carrierFromNumber(number));
         }
   }
@@ -115,8 +125,8 @@ const PACKAGE_LABEL = /\b(?:track(?:ing)?|package|parcel|shipment)s?\b/giu;
 /** How far past a label (across line breaks) a reference may follow it. */
 const PACKAGE_LABEL_WINDOW = 80;
 const MIN_REFERENCE = 6;
-/** A USPS IMpb routing prefix (420 + ZIP or ZIP+4) printed before its number. */
-const USPS_ROUTING_PREFIX = /^420\d{5}(?:\d{4})?$/u;
+/** The routing-prefix match from the shared carrier grammar. */
+const USPS_ROUTING_PREFIX = USPS_ROUTING_PREFIX_PATTERN;
 
 /** A run right after one of these words is an order reference, not a package. */
 const ORDER_WORD = /^(?:order|invoice|receipt|confirmation)$/iu;
@@ -187,7 +197,7 @@ function linkedReferences(links: readonly string[]) {
     for (const [, value] of params)
       for (const part of value.split(/[,\s]+/u)) {
         const reference = part.replaceAll("-", "").toUpperCase();
-        if (/^[A-Z0-9]{8,40}$/u.test(reference) && /\d/u.test(reference))
+        if (TRACKING_TOKEN.test(reference) && /\d/u.test(reference))
           references.push(reference);
       }
   }
