@@ -162,7 +162,7 @@ describe("finance.record evidence admission", () => {
     ).rejects.toThrow("does not verify");
     await setHolder(holderId);
     const setKind = (kind: "purchase" | "refund") =>
-      withKernelApply(null, () =>
+      withKernelApply(null, async () =>
         getDb(ctx.db).execute(
           sql`UPDATE "FinancialTransaction" SET kind=${financialTransactionKind.enum[kind]} WHERE id=${chargeId}::uuid`,
           "objects",
