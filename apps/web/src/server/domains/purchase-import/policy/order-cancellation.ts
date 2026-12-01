@@ -1,9 +1,8 @@
 import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
 import { moneyToMinor } from "@cubby/shared";
+import { normalizeEvidenceText } from "@cubby/shared/evidence-text";
 
 import { canonicalJson } from "~/server/kernel/keys";
-
-import { lineTitleKey } from "./import-lines";
 
 type Candidate = ExtractedOrderCandidate | null | undefined;
 
@@ -11,7 +10,7 @@ const lineFacts = (candidate: ExtractedOrderCandidate) =>
   candidate.lines
     .map((line) =>
       canonicalJson([
-        lineTitleKey(line.title),
+        normalizeEvidenceText(line.title).toLowerCase(),
         line.lineKind ?? null,
         line.amount == null ? null : moneyToMinor(line.amount).toString(),
       ]),

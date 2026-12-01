@@ -4,6 +4,7 @@ import type {
   ExtractedOrderCandidate,
 } from "@cubby/schemas/purchase-import";
 import { cents } from "@cubby/shared";
+import { normalizeEvidenceText } from "@cubby/shared/evidence-text";
 
 import { completePaymentMatches } from "~/server/domains/purchase-import/policy/payment-match";
 
@@ -78,8 +79,8 @@ const linesTotal = (lines: ExtractedPurchaseLine[]): number | null =>
     ? null
     : lines.reduce((total, line) => total + cents(line.amount ?? 0), 0);
 
-export const lineTitleKey = (title: string) =>
-  title.trim().replace(/\s+/gu, " ").toLowerCase();
+const lineTitleKey = (title: string) =>
+  normalizeEvidenceText(title).toLowerCase();
 
 export const sameLineTitle = (left: string, right: string) =>
   lineTitleKey(left) === lineTitleKey(right);
