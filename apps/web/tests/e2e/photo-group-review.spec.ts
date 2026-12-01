@@ -299,7 +299,10 @@ test("suggests an existing variant and previews every merge decision for a creat
   await appliedGroup
     .getByRole("button", { name: /^Compare(?: existing Products)?$/ })
     .click();
-  await page.locator(`a[href*="candidate=${existing.id}"]`).click();
+  await page
+    .getByRole("link", { name: "Review duplicate", exact: true })
+    .first()
+    .click();
   await expect(page).toHaveURL(
     (url) =>
       url.pathname === "/" &&

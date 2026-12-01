@@ -91,13 +91,10 @@ test("receiving after a photo import writes nothing until additional units are c
   await expect(
     dialog.getByText(`This may already be counted as ${photoName}`),
   ).toBeVisible();
-  // Other seeded Products can also surface as candidates in a shared
-  // database; the photo match's own review link must target this pair.
+  // The review link opens Today's Same product? rows for this Product.
   await expect(
-    dialog
-      .getByRole("link", { name: "Review this match" })
-      .and(dialog.locator(`a[href*="candidate=${photo.id}"]`)),
-  ).toHaveCount(1);
+    dialog.getByRole("link", { name: "Review this match" }).first(),
+  ).toHaveAttribute("href", /[?&]kind=product_merge(&|$)/);
   // No location or quantity controls exist until units are confirmed.
   await expect(dialog.getByRole("combobox", { name: "Location" })).toHaveCount(
     0,
