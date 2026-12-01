@@ -24,7 +24,7 @@ import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 
 const EMBEDDED_TABLE_STATE = {
-  initialSort: "postedDate",
+  initialSort: "effectiveDate",
   initialSortDesc: true,
   urlSync: false,
   readUrlState: false,
@@ -143,6 +143,7 @@ export function LinkedTransactions({
             only: [
               ...(accountId ? [] : ["accountId"]),
               "status",
+              "transactionDate",
               "postedDate",
               "amount",
             ],

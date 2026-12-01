@@ -379,9 +379,7 @@ export const { definition, readSchemas } = defineEntityModel(
             label: "Outstanding",
             description: "Expected or pending — money that hasn't moved yet",
             // The owed-money list: an expected refund a vendor never issued, or a
-            // credit still in flight. `postedDate` is null on these by construction
-            // (posted entries require one), so the sort is really "most recently
-            // recorded first".
+            // credit still in flight. Sort by when Cubby recorded them.
             filters: [{ id: "status", value: ["expected", "pending"] }],
             sort: [{ id: "createdAt", desc: true }],
           },
@@ -390,7 +388,7 @@ export const { definition, readSchemas } = defineEntityModel(
             label: "Not linked to a purchase",
             description: "Settlement evidence with no order attached",
             filters: [{ id: "purchasePresence", value: "none" }],
-            sort: [{ id: "postedDate", desc: true }],
+            sort: [{ id: "effectiveDate", desc: true }],
           },
         ],
       },
@@ -1418,6 +1416,7 @@ export const { definition, readSchemas } = defineEntityModel(
       derived: {
         sourceTransactionRecordId: { via: "acceptedSourceRecords.record" },
         merchant: { type: "text" },
+        effectiveDate: { type: "date" },
         // Allocated to a live Purchase (not the mirror column, which is NULL
         // for a transaction split across two purchases).
         purchase: { via: "purchase" },
@@ -1445,6 +1444,7 @@ export const { definition, readSchemas } = defineEntityModel(
       },
       sort: {
         fields: [
+          "effectiveDate",
           "transactionDate",
           "postedDate",
           "amount",
@@ -1554,7 +1554,7 @@ export const { definition, readSchemas } = defineEntityModel(
         },
         {
           name: "FinancialTransaction_posted_date_check",
-          sql: "{status} <> 'posted' OR {postedDate} IS NOT NULL",
+          sql: "{status} <> 'posted' OR coalesce({transactionDate}, {postedDate}) IS NOT NULL",
         },
       ],
       relations: {

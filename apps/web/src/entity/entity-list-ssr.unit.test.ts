@@ -37,7 +37,7 @@ const metadataClient = await metadataQueryClient();
 afterEach(() => vi.restoreAllMocks());
 
 describe("entityListDefaultSort", () => {
-  it("matches the route-primary table defaults that establish hydration keys", () => {
+  it("matches the route-primary table defaults that establish hydration keys", async () => {
     expect(entityListDefaultSort(metadataClient, "vendor")).toEqual({
       orderBy: "spend",
       direction: "desc",
@@ -49,9 +49,35 @@ describe("entityListDefaultSort", () => {
     expect(
       entityListDefaultSort(metadataClient, "financialTransaction"),
     ).toEqual({
-      orderBy: "transactionDate",
+      orderBy: "effectiveDate",
       direction: "desc",
     });
+
+    const queryClient = await metadataQueryClient();
+    const entity = "financialTransaction";
+    const ensure = vi
+      .spyOn(queryClient, "ensureInfiniteQueryData")
+      .mockResolvedValue({ pages: [], pageParams: [] });
+    await ensureEntityListSsr({ queryClient, entity, search: {} });
+    const mountedInput = compileEntityListInput(
+      queryClient,
+      entity,
+      {},
+      {
+        fields: declaredListReadProjection(queryClient, entity, {
+          createdAt: false,
+          updatedAt: false,
+        }),
+      },
+    );
+    expect(mountedInput.sort).toEqual([
+      { orderBy: "effectiveDate", direction: "desc" },
+    ]);
+    expect(ensure.mock.calls[0]?.[0].queryKey).toEqual(
+      infiniteOperationQueryKey(
+        entityListFor(entity).selectedListQueryPlan(mountedInput).queryKey,
+      ),
+    );
   });
 });
 

@@ -208,7 +208,7 @@ type BankInput = {
   }[];
   history: { id: string; kind: string | null }[];
   accepted: typeof financialTransaction.$inferSelect | null;
-  postedDateEvidence: boolean;
+  dateKind: (typeof transactionImport.$inferSelect)["dateKind"];
   /** Accounts of the descriptor's accepted transactions, read only while no other rule matches. */
   learned: readonly string[];
   /** Another bank event attaches, or another live occurrence accepts, this scope's transaction. */
@@ -294,10 +294,12 @@ export function createBankEvent({
     manual,
     resolved,
     kindAssigned,
+    dateAssigned,
     historical,
     acceptedAccountOnly,
     bulk,
     fill,
+    retainedDates,
     c,
   }: {
     input: BankInput;
@@ -305,11 +307,16 @@ export function createBankEvent({
     manual: FinancialTransactionCreateInput | null;
     resolved: Account;
     kindAssigned: boolean;
+    dateAssigned: boolean;
     historical: boolean;
     bulk: boolean;
     acceptedAccountOnly: boolean;
     /** No transaction of this scope exists yet, so answers only fill new values. */
     fill: boolean;
+    retainedDates: Pick<
+      typeof financialTransaction.$inferSelect,
+      "transactionDate" | "postedDate"
+    >;
     c: Pure;
   }) {
     const movement = observation
@@ -339,18 +346,45 @@ export function createBankEvent({
     }
     const amount =
       movement?.effectiveAmountMinor ?? moneyToMinor(manual!.amount);
+    const { dateKind } = input;
+    const day = observation?.statementDate;
+    // Untyped days keep a single legacy ledger date. Known days establish only
+    // their own field; later statements cannot erase the other day's evidence.
+    const untypedWithRecordedDate =
+      observation &&
+      dateKind === "unknown" &&
+      (retainedDates.transactionDate !== null ||
+        retainedDates.postedDate !== null);
+    const matchesRetainedDay =
+      day === retainedDates.transactionDate || day === retainedDates.postedDate;
+    const untypedDateRevision =
+      untypedWithRecordedDate &&
+      !matchesRetainedDay &&
+      !dateAssigned &&
+      input.observations.some(
+        (prior) =>
+          prior.createdAt < observation.createdAt &&
+          (prior.statementDate === retainedDates.transactionDate ||
+            prior.statementDate === retainedDates.postedDate),
+      );
+    if (untypedDateRevision && !acceptedAccountOnly)
+      c.gap.evidence(
+        "Whether the revised statement day is a transaction or posting date",
+        "agent",
+      );
+    const transactionDate =
+      dateKind === "posted" || untypedWithRecordedDate
+        ? retainedDates.transactionDate
+        : (day ?? null);
+    const postedDate =
+      dateKind === "posted" ? (day ?? null) : retainedDates.postedDate;
     const values = {
       accountId: resolved.id,
       amount,
       kind: manual?.kind ?? "other",
       status: manual?.status ?? observation?.providerStatus ?? "observed",
-      transactionDate:
-        manual?.transactionDate ?? observation?.statementDate ?? null,
-      postedDate:
-        manual?.postedDate ??
-        (observation?.providerStatus === "posted"
-          ? observation.statementDate
-          : null),
+      transactionDate: manual ? manual.transactionDate : transactionDate,
+      postedDate: manual ? manual.postedDate : postedDate,
       merchant: manual?.merchant ?? observation?.merchant ?? null,
       rawDescription:
         manual?.rawDescription ?? observation?.rawDescription ?? null,
@@ -361,20 +395,19 @@ export function createBankEvent({
       itemizationExpectation: manual?.itemizationExpectation ?? null,
     };
     const accepted = input.accepted;
+    const matchesAcceptedDay =
+      dateKind === "posted"
+        ? accepted?.postedDate === day
+        : accepted?.transactionDate === day ||
+          (dateKind === "unknown" &&
+            (accepted?.postedDate === day || dateAssigned));
     if (
       accepted &&
       observation &&
       !accepted.deletedAt &&
       accepted.accountId === resolved.id &&
       accepted.amount === amount &&
-      (accepted.transactionDate === observation.statementDate ||
-        (accepted.transactionDate === null &&
-          input.postedDateEvidence &&
-          observation.providerStatus === "posted")) &&
-      accepted.postedDate ===
-        (observation.providerStatus === "posted"
-          ? observation.statementDate
-          : null) &&
+      matchesAcceptedDay &&
       accepted.status === (observation.providerStatus ?? "observed") &&
       accepted.merchant === observation.merchant &&
       accepted.rawDescription === observation.rawDescription &&
@@ -384,6 +417,7 @@ export function createBankEvent({
         ...values,
         kind: accepted.kind,
         transactionDate: accepted.transactionDate,
+        postedDate: accepted.postedDate,
         notes: accepted.notes,
         spendingCategoryId: accepted.spendingCategoryId,
         itemizationExpectation: accepted.itemizationExpectation,
@@ -567,7 +601,7 @@ export function createBankEvent({
   const bankEvent = defineReconciler<BankInput>({
     scope: "bankEvent",
     lane: "money",
-    version: 10,
+    version: 11,
     reads: [
       source.evidence(occurrenceEvidence),
       source.evidence(statementEvidence),
@@ -788,13 +822,11 @@ export function createBankEvent({
                   acceptedId,
                 ) ?? null)
               : null;
-          // A posted statement does not establish a separate transaction date.
-          const postedDateEvidence =
-            !!current &&
-            acceptedTransaction?.transactionDate === null &&
-            (await scoped.rows(transactionImport, [current.batchId])).get(
-              current.batchId,
-            )?.dateKind === "posted";
+          const batch = current
+            ? (await scoped.rows(transactionImport, [current.batchId])).get(
+                current.batchId,
+              )
+            : null;
           const aliasAccounts = accounts.flatMap((account) => {
             const sourceAliases = aliasById.get(account.id);
             return sourceAliases ? [{ ...account, sourceAliases }] : [];
@@ -836,7 +868,7 @@ export function createBankEvent({
               ),
               history,
               accepted: acceptedTransaction,
-              postedDateEvidence,
+              dateKind: batch?.dateKind ?? "unknown",
               learned: unlearned,
               shared:
                 !!own &&
@@ -1217,6 +1249,19 @@ export function createBankEvent({
         c.gap.evidence("Routine admission for accepted bank history", "cubby");
         return retained(c);
       }
+      const stored = c.stored(bankTransactionWrites, naturalKey);
+      const retainedDates = {
+        transactionDate:
+          typeof stored?.transactionDate === "string"
+            ? stored.transactionDate
+            : null,
+        postedDate:
+          typeof stored?.postedDate === "string" ? stored.postedDate : null,
+      };
+      const dateAssigned = ["transactionDate", "postedDate"].some((field) => {
+        const choice = assigned(field);
+        return choice?.kind === "set" || choice?.kind === "none";
+      });
       const derive = (resolved: Account, acceptedAccountOnly: boolean) =>
         deriveBankValues({
           input,
@@ -1224,10 +1269,12 @@ export function createBankEvent({
           manual,
           resolved,
           kindAssigned: assigned("kind") !== null,
+          dateAssigned,
           bulk,
           historical: !existing && !owner?.acceptedTransactionId && !acceptance,
           acceptedAccountOnly,
           fill: !existing,
+          retainedDates,
           c,
         });
       // Exact replay of the owned accepted transaction comes before any
@@ -1288,7 +1335,6 @@ export function createBankEvent({
       const values = replayed ?? derive(resolved, false);
       if (!values) return retained(c);
       if (manual && naturalKey === legacyManualKey) {
-        const stored = c.stored(bankTransactionWrites, naturalKey);
         Object.assign(values, {
           spendingCategoryId: stored?.spendingCategoryId ?? null,
         });

@@ -217,7 +217,7 @@ describe("LinkedTransactions", () => {
     );
     expect(list).toHaveBeenCalledWith(
       expect.objectContaining({
-        sort: [{ orderBy: "postedDate", direction: "desc" }],
+        sort: [{ orderBy: "effectiveDate", direction: "desc" }],
       }),
     );
   });

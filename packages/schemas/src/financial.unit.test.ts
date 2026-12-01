@@ -134,7 +134,7 @@ describe("financial transaction contracts", () => {
     postedDate: "2026-07-02",
   };
 
-  it("requires a posting date and preserves canonical amount signs", () => {
+  it("requires either recorded date and preserves canonical amount signs", () => {
     expect(financialTransactionCreateInput.parse(transaction).amount).toBe(
       60.56,
     );
@@ -148,6 +148,19 @@ describe("financial transaction contracts", () => {
     expect(
       financialTransactionCreateInput.safeParse({
         ...transaction,
+        postedDate: null,
+      }).success,
+    ).toBe(true);
+    expect(
+      financialTransactionCreateInput.safeParse({
+        ...transaction,
+        transactionDate: null,
+      }).success,
+    ).toBe(true);
+    expect(
+      financialTransactionCreateInput.safeParse({
+        ...transaction,
+        transactionDate: null,
         postedDate: null,
       }).success,
     ).toBe(false);

@@ -15,6 +15,7 @@ import {
   financialTransactionAllocation,
   sourceOccurrence,
   sourceTransactionRecord,
+  transactionImport,
 } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import { householdWrite } from "~/server/kernel/api";
@@ -293,8 +294,18 @@ export async function decideStatement(
         throw new Error("The bank event has no financial transaction");
       const targetId = parseEntityId("financialTransaction", target.id);
       const values = Object.fromEntries(
-        input.application.fields.map((field) => [field, source[field]]),
+        input.application.fields
+          .filter((field) => field !== "postedDate")
+          .map((field) => [field, source[field]]),
       );
+      if (input.application.fields.includes("postedDate")) {
+        const [batch] = await q
+          .select({ dateKind: transactionImport.dateKind })
+          .from(transactionImport)
+          .where(eq(transactionImport.id, observation.batchId));
+        if (batch?.dateKind === "posted")
+          Object.assign(values, { postedDate: observation.statementDate });
+      }
       if (input.application.kindOverride)
         Object.assign(values, { kind: input.application.kindOverride });
       if (input.application.fields.includes("amount")) {
@@ -317,7 +328,8 @@ export async function decideStatement(
             "Reconcile the target's allocation split before changing its movement.",
           );
       }
-      await updateBankTransactions(tx, [{ id: targetId, values }], actor);
+      if (Object.keys(values).length)
+        await updateBankTransactions(tx, [{ id: targetId, values }], actor);
       if (id !== targetId) {
         await decide(tx, actor, [
           {

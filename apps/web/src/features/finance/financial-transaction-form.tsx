@@ -53,9 +53,11 @@ export const financialTransactionFormSchema = z
   })
   .refine(
     (transaction) =>
-      transaction.status !== "posted" || Boolean(transaction.postedDate),
+      transaction.status !== "posted" ||
+      Boolean(transaction.transactionDate || transaction.postedDate),
     {
-      message: "Posted transactions require a posted date",
+      message:
+        "Enter a transaction date or posting date for the posted transaction",
       path: ["postedDate"],
     },
   );

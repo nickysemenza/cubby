@@ -391,8 +391,8 @@ export function projectFinancialRows(
         amount: normalizedAmount,
         kind,
         status: row.providerStatus ?? "observed",
-        transactionDate: row.providerStatus === "posted" ? null : row.date,
-        postedDate: row.providerStatus === "posted" ? row.date : null,
+        transactionDate: row.date,
+        postedDate: null,
         merchant: row.merchant,
         rawDescription: row.originalStatement,
         sourceCategory: row.category,
@@ -428,7 +428,8 @@ export function projectFinancialRows(
     ) =>
       cents(Number(transaction.amount)) === cents(normalizedAmount) &&
       transaction.status === "posted" &&
-      transaction.postedDate === row.date;
+      (transaction.postedDate === row.date ||
+        transaction.transactionDate === row.date);
     const alreadyRecorded = exactOccurrence.length
       ? exactOccurrence
       : providerMatches.length === 1 &&

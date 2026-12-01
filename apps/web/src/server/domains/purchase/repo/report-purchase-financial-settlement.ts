@@ -119,7 +119,7 @@ export const purchaseFinancialSettlementReport = async (
   const linked = await listAll((pagination) =>
     financialTransactionScaffold.read(db, {
       filters: { purchaseId },
-      sorts: [{ orderBy: "postedDate", direction: "desc" }],
+      sorts: [{ orderBy: "effectiveDate", direction: "desc" }],
       pagination,
     }),
   );

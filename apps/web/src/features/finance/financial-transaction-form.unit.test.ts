@@ -7,7 +7,7 @@ import {
 } from "./financial-transaction-form";
 
 describe("financial transaction form", () => {
-  it("requires a posted date when status is posted", () => {
+  it("requires a date when status is posted", () => {
     const result = financialTransactionFormSchema.safeParse({
       ...emptyFinancialTransactionForm,
       accountId: "FAC-2222",
@@ -38,19 +38,21 @@ describe("financial transaction form", () => {
     });
   });
 
-  it("rejects a cleared posted date for posted transactions", () => {
-    const result = financialTransactionFormSchema.safeParse({
+  it("accepts a transaction-only date when status is posted", () => {
+    const values = financialTransactionFormSchema.parse({
       ...emptyFinancialTransactionForm,
       accountId: "FAC-2222",
       amount: 10,
       status: "posted",
       postedDate: null,
+      transactionDate: "2026-05-04",
     });
 
-    expect(result.success).toBe(false);
-    expect(result.error?.issues).toContainEqual(
-      expect.objectContaining({ path: ["postedDate"] }),
-    );
+    expect(normalizeFinancialTransactionForm(values)).toMatchObject({
+      postedDate: null,
+      status: "posted",
+      transactionDate: "2026-05-04",
+    });
   });
 
   it("normalizes nullable text and drops incomplete evidence pairs", () => {
