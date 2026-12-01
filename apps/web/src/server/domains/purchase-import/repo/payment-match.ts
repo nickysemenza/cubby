@@ -1293,7 +1293,11 @@ export const paymentMatching: Pick<
   reconcile(input, c) {
     const paymentsFor: PaymentsFor = (order) =>
       input.paymentsByOrder.get(order.id) ?? [];
-    const heads = acceptedOrderHeads(input.orders, c);
+    // A merchant cancellation may reprint the original payment; it proves no
+    // charge and never revises one. The order scope reads it by event key.
+    const heads = acceptedOrderHeads(input.orders, c).filter(
+      (head) => head.extraction.candidate?.sourceEvent !== "cancelled",
+    );
     const headsByPaymentSet = new Map<string, Order[]>();
     const events = new Map<string, Order>();
     const { keysByEvent, provenOwners } = orderPaymentRoutes(

@@ -250,28 +250,42 @@ function keepsHistoricalAggregate(
 }
 
 type OrderHead = Input["orders"][number];
+type Belongs = ReturnType<typeof createOrderPaymentMatcher>;
 
 /**
- * A member's or agent's choice about the booking. The import's own answers
- * for its source lines and purchaser, and Cubby's classification, are not.
+ * A member's or agent's choice about the booking. The import's purchaser
+ * account and Cubby's classification are not; a line choice counts when it
+ * names a Product, and any bare-event choice or payment identity counts.
  */
 function holdsBookingDecision(c: Pure, subject: string) {
-  return [...c.assignments(subject)].some(
-    ([field, choice]) =>
-      !choice.system &&
-      !field.startsWith("line:") &&
-      field !== "vendorAccountId",
-  );
+  return [...c.assignments(subject)].some(([field, choice]) => {
+    if (choice.system || field === "vendorAccountId") return false;
+    if (!field.startsWith("line:")) return true;
+    const value = choice.value;
+    return (
+      !!value &&
+      typeof value === "object" &&
+      !Array.isArray(value) &&
+      (value.kind === "existing" || value.kind === "new")
+    );
+  });
 }
 
 /**
- * A cancellation retracts the whole order only when it restates the order's
- * total and, when it lists lines, exactly the order's lines.
+ * A cancellation restates a capture only with explicit whole-order evidence:
+ * the capture's priced total and lines, and the same total and every line.
  */
-function cancelsWholeOrder(cancel: OrderHead, order: OrderHead) {
-  if (cancel.totalMinor === null || cancel.totalMinor !== order.totalMinor)
+function restatesCapture(cancel: OrderHead, order: OrderHead) {
+  if (
+    order.refund ||
+    !order.policy.writesLines ||
+    order.policy.unpriced ||
+    !order.date ||
+    order.totalMinor === null ||
+    cancel.totalMinor !== order.totalMinor ||
+    !cancel.lines.length
+  )
     return false;
-  if (!cancel.lines.length) return true;
   const facts = (row: OrderHead) =>
     row.lines
       .map((line) =>
@@ -285,30 +299,58 @@ function cancelsWholeOrder(cancel: OrderHead, order: OrderHead) {
   return canonicalJson(facts(cancel)) === canonicalJson(facts(order));
 }
 
+/** A live bank movement this order's printed payments are bound to. */
+function bankSettled(
+  input: Input,
+  orders: readonly OrderHead[],
+  belongs: Belongs,
+) {
+  const bound = effectiveBindings(input.orderBindings);
+  return input.payments.some(
+    (payment) =>
+      orders.some((order) => belongs(payment, order.observation)) &&
+      bound.some(
+        (binding) =>
+          binding.fact.kind === "retainedPayment" &&
+          binding.fact.id === payment.id &&
+          binding.eventKey.startsWith("bank:") &&
+          input.transactions.some(
+            (row) =>
+              row.id === binding.eventKey.slice(5) &&
+              !row.deletedAt &&
+              row.status !== "void",
+          ),
+      ),
+  );
+}
+
 /**
- * A whole-order merchant cancellation removes the booking this scope
- * generated. Recorded settlement, independent captures and member decisions
- * stay, each with the question that keeps it.
+ * Why a whole-order cancellation cannot retract the booking this scope
+ * generated, as the question that keeps it; null when it can.
  */
-function retractCancelledOrder(
+function retractionHold(
   input: Input,
   c: Pure,
   {
     orders,
     subjects,
+    events,
     manualSeeds,
+    belongs,
   }: {
     orders: readonly OrderHead[];
     subjects: readonly string[];
+    events: readonly string[];
     manualSeeds: readonly OrderSeed[];
+    belongs: Belongs;
   },
-) {
+): { kind: "decision" | "unsupported"; question: string } | null {
   const own = targets.flatMap((target) =>
     c
       .existing(target)
       .map((key) => ({ target, key, id: c.recordId(target, key) })),
   );
-  if (!own.length) return keep(c);
+  const ownIds = new Set(own.map((row) => row.id));
   const purchaseIds = new Set(
     own.flatMap((row) =>
       row.target === purchaseRecords && row.id ? [row.id] : [],
@@ -316,24 +358,38 @@ function retractCancelledOrder(
   );
   if (
     orders.some((row) => row.refund) ||
+    bankSettled(input, orders, belongs) ||
     input.allocations.some(
       (row) => !row.deletedAt && purchaseIds.has(row.purchaseId),
     )
-  ) {
-    c.gap.decision(
-      "refund accounting for the cancelled order's recorded settlement",
-    );
-    return keepAcceptedManualGraph(input, c, manualSeeds);
-  }
-  if (orders.some((row) => row.observation.sourceKind !== "mail_message")) {
-    c.gap.decision(
-      "whether the merchant's cancellation retracts the independently captured order",
-    );
-    return keepAcceptedManualGraph(input, c, manualSeeds);
-  }
+  )
+    return {
+      kind: "decision",
+      question:
+        "refund accounting for the cancelled order's recorded settlement",
+    };
+  if (orders.some((row) => row.observation.sourceKind !== "mail_message"))
+    return {
+      kind: "decision",
+      question:
+        "whether the merchant's cancellation retracts the independently captured order",
+    };
   if (
     manualSeeds.length ||
     subjects.some((subject) => holdsBookingDecision(c, subject)) ||
+    events.some(
+      (event) =>
+        [...c.assignments(event)].some(
+          ([field, choice]) =>
+            !choice.system &&
+            // An import routing its capture to this booking chooses nothing.
+            !(
+              field === "purchaseId" &&
+              typeof choice.value === "string" &&
+              purchaseIds.has(choice.value)
+            ),
+        ) || [...c.identityDecisions(event).values()].includes("same"),
+    ) ||
     own.some(
       ({ target, id }) =>
         !!id &&
@@ -342,27 +398,88 @@ function retractCancelledOrder(
           recordSubject(target.entity ?? target.name, id),
         ),
     )
-  ) {
-    c.gap.unsupported(
-      "the merchant cancelled this order, and its booking carries member decisions",
-    );
-    return keepAcceptedManualGraph(input, c, manualSeeds);
-  }
-  const ownIds = new Set(own.map((row) => row.id));
-  for (const { target, key, id } of own)
-    c.retire(
-      target,
-      key,
-      target === bookingVendors ||
-        (target === purchaseRecords &&
-          input.expenses.some(
-            (row) =>
-              !row.deletedAt && row.purchaseId === id && !ownIds.has(row.id),
-          ))
-        ? "keep"
-        : "remove",
-    );
+  )
+    return {
+      kind: "unsupported",
+      question:
+        "the merchant cancelled this order, and its booking carries member decisions",
+    };
+  if (
+    input.expenses.some(
+      (row) =>
+        !row.deletedAt &&
+        !!row.purchaseId &&
+        purchaseIds.has(row.purchaseId) &&
+        !ownIds.has(row.id),
+    ) ||
+    (input.shipmentPurchaseIds ?? []).some((id) => purchaseIds.has(id))
+  )
+    return {
+      kind: "unsupported",
+      question:
+        "the merchant cancelled this order, and other records depend on its booking",
+    };
+  return null;
+}
+
+/**
+ * A system retraction removes what this scope generated, so later explicit
+ * evidence can book the order again. A member's delete is a rejection and
+ * stays.
+ */
+function retractCancelledOrder(c: Pure) {
+  for (const target of targets)
+    for (const key of c.existing(target))
+      c.retire(target, key, target === bookingVendors ? "keep" : "remove");
   return c.done();
+}
+
+/**
+ * A live bank movement the payment scope matched to every printed payment of
+ * this capture, totalling it and settling no other Purchase: the evidence
+ * that makes a revised capture the order's head.
+ */
+function bankProvesCapture(
+  input: Input,
+  order: OrderHead,
+  belongs: Belongs,
+  ownPurchaseIds: ReadonlySet<string>,
+) {
+  const payments = input.payments.filter((payment) =>
+    belongs(payment, order.observation),
+  );
+  if (!payments.length || order.totalMinor === null) return false;
+  const bound = effectiveBindings(input.orderBindings);
+  const charges = new Set<string>();
+  for (const payment of payments) {
+    const binding = bound.find(
+      (row) =>
+        row.fact.kind === "retainedPayment" &&
+        row.fact.id === payment.id &&
+        row.eventKey.startsWith("bank:"),
+    );
+    if (!binding) return false;
+    charges.add(binding.eventKey.slice(5));
+  }
+  let total = 0n;
+  for (const id of charges) {
+    const charge = input.transactions.find((row) => row.id === id);
+    if (
+      !charge ||
+      charge.deletedAt ||
+      charge.kind !== "purchase" ||
+      ["void", "expected"].includes(charge.status) ||
+      input.allocations.some(
+        (row) =>
+          !row.deletedAt &&
+          row.transactionId === id &&
+          !ownPurchaseIds.has(row.purchaseId),
+      )
+    )
+      return false;
+    total += charge.amount;
+  }
+  return total === order.totalMinor;
 }
 
 /** Accepted order facts complete the same purchase event in either arrival order. */
@@ -460,16 +577,35 @@ export function reconcileOrderPurchase(
         ),
     ),
   );
-  const ownHeads = sourceHeads.filter(
-    (row) =>
-      sourceScope(row.observation.id) === input.key ||
-      (!sourceScope(row.observation.id) &&
-        !row.observation.extraction.candidate?.payments.length &&
-        orderEventKey(row.observation) === input.key),
+  const ownsCapture = (row: OrderHead) =>
+    sourceScope(row.observation.id) === input.key ||
+    (!sourceScope(row.observation.id) &&
+      !row.observation.extraction.candidate?.payments.length &&
+      orderEventKey(row.observation) === input.key);
+  let ownOrders = sourceHeads.filter(
+    (row) => !row.cancelled && ownsCapture(row),
   );
-  // A merchant cancellation retracts what it names; it never books lines.
-  const cancellations = ownHeads.filter((row) => row.cancelled);
-  const ownOrders = ownHeads.filter((row) => !row.cancelled);
+  // A merchant cancellation proves no payment. It joins the scope that books
+  // its order's captures, or its order scope while no other scope books one.
+  const cancelledEvents = new Set(
+    ownOrders.map((row) => orderEventKey(row.observation)),
+  );
+  if (
+    input.key.startsWith("order:") &&
+    !sourceHeads.some(
+      (row) =>
+        !row.cancelled &&
+        orderEventKey(row.observation) === input.key &&
+        !!sourceScope(row.observation.id) &&
+        sourceScope(row.observation.id) !== input.key,
+    )
+  )
+    cancelledEvents.add(input.key);
+  const cancellations = sourceHeads.filter(
+    (row) =>
+      row.cancelled && cancelledEvents.has(orderEventKey(row.observation)),
+  );
+  const ownHeads = [...ownOrders, ...cancellations];
 
   if (currentBank && linkedOrders.length && !ownHeads.length) {
     const destinations = [
@@ -519,7 +655,7 @@ export function reconcileOrderPurchase(
   if (!ownHeads.length) {
     if (!input.key.startsWith("order:")) return null;
     const observed = sourceHeads.filter(
-      (row) => orderEventKey(row.observation) === input.key,
+      (row) => !row.cancelled && orderEventKey(row.observation) === input.key,
     );
     if (observed.length) {
       for (const row of observed) {
@@ -531,14 +667,35 @@ export function reconcileOrderPurchase(
     }
     return keep(c);
   }
-  const confirmations = ownOrders.filter((row) => !row.refund);
   if (cancellations.length) {
-    if (
-      cancellations.some((cancel) =>
-        confirmations.every((order) => cancelsWholeOrder(cancel, order)),
-      )
-    )
-      return retractCancelledOrder(input, c, {
+    if (!ownOrders.some((row) => !row.refund)) {
+      // A cancellation alone books nothing and retracts no recorded spending.
+      if (targets.some((target) => c.existing(target).length))
+        c.gap.decision(
+          "whether the merchant's cancellation retracts the recorded spending",
+        );
+      return keepAcceptedManualGraph(input, c, manualSeeds);
+    }
+    const restated = new Set(
+      ownOrders
+        .filter((order) =>
+          cancellations.some((cancel) => restatesCapture(cancel, order)),
+        )
+        .map((row) => row.observation.id),
+    );
+    const standing = ownOrders.filter(
+      (row) => !row.refund && !restated.has(row.observation.id),
+    );
+    if (!restated.size)
+      c.gap.decision("accounting for the merchant's partial cancellation");
+    else if (standing.length)
+      // Another capture of the order stands, a revision or reinstatement the
+      // cancellation does not restate; the cancelled captures stop booking.
+      ownOrders = ownOrders.filter(
+        (row) => !restated.has(row.observation.id),
+      );
+    else {
+      const hold = retractionHold(input, c, {
         orders: ownOrders,
         subjects: [
           ...new Set(
@@ -548,14 +705,27 @@ export function reconcileOrderPurchase(
             ].map((key) => `purchaseEvent:${key}`),
           ),
         ],
+        events: [
+          ...new Set(ownHeads.map((row) => orderEventKey(row.observation))),
+        ],
         manualSeeds,
+        belongs: paymentBelongsToOrder,
       });
-    c.gap.decision("accounting for the merchant's partial cancellation");
+      if (!hold) return retractCancelledOrder(c);
+      // The booking stands exactly as without the cancellation.
+      if (hold.kind === "unsupported") c.gap.unsupported(hold.question);
+      else c.gap.decision(hold.question);
+    }
   }
+  const confirmations = ownOrders.filter((row) => !row.refund);
   // Arrival time cannot order two confirmations. When their totals disagree,
-  // the payment scope proves only the capture a bank movement completely
-  // matches, and the input reads live charges at those totals: that capture
-  // is the corroborated revision.
+  // only the capture whose every printed payment the bank movement settles
+  // in full is the corroborated revision.
+  const ownPurchaseIds = new Set(
+    c
+      .existing(purchaseRecords)
+      .flatMap((key) => c.recordId(purchaseRecords, key) ?? []),
+  );
   const proven = (row: OrderHead) =>
     bindings.some(
       (binding) =>
@@ -565,8 +735,7 @@ export function reconcileOrderPurchase(
         binding.scope.kind === "purchaseEvent" &&
         binding.scope.key.startsWith("payment:"),
     ) &&
-    row.totalMinor !== null &&
-    (input.revisionCharges ?? []).includes(row.totalMinor);
+    bankProvesCapture(input, row, paymentBelongsToOrder, ownPurchaseIds);
   const complete = confirmations.filter(
     (row) =>
       row.policy.writesLines &&

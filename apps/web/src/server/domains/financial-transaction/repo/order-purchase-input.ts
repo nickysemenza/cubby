@@ -1,5 +1,4 @@
 import { entitySchema } from "@cubby/schemas/entity";
-import { moneyToMinor } from "@cubby/shared";
 import { sql } from "drizzle-orm";
 
 import { textArrayParam } from "~/server/db/helpers/array-param";
@@ -15,6 +14,7 @@ import {
   ledgerParty,
   purchase,
   purchasePaymentEvidence,
+  shipment,
   sourceOrderObservation,
   spendingCategory,
   vendor,
@@ -34,11 +34,11 @@ import type { ScopeReads } from "~/server/kernel/api";
 import { decisionKey, rowKey } from "~/server/kernel/keys";
 
 import {
-  transactionAmounts,
   expenseAttributions,
   orderPayments,
   purchaseAllocations,
   purchaseExpenses,
+  purchaseShipments,
   unlinkedProductExpenses,
   purchasePayments,
 } from "./money-read-indexes";
@@ -111,53 +111,6 @@ async function carriedExpenseIds(
   ).map((row) => row.id);
 }
 
-/**
- * Confirmations of one order that disagree on the total are revisions; a live
- * bank purchase at a total corroborates that capture.
- */
-async function revisionCharges(
-  reads: ScopeReads,
-  observations: readonly (typeof sourceOrderObservation.$inferSelect)[],
-) {
-  const totals = new Map<string, Set<bigint>>();
-  for (const row of observations) {
-    const candidate = row.extraction.candidate;
-    if (
-      (candidate?.sourceEvent ?? "confirmation") !== "confirmation" ||
-      candidate?.currency !== "USD" ||
-      candidate.printedGrandTotal == null
-    )
-      continue;
-    const event = orderEventKey(row);
-    const amounts = totals.get(event) ?? new Set<bigint>();
-    amounts.add(moneyToMinor(candidate.printedGrandTotal));
-    totals.set(event, amounts);
-  }
-  const amounts = [
-    ...new Set(
-      [...totals.values()].flatMap((set) => (set.size > 1 ? [...set] : [])),
-    ),
-  ];
-  if (!amounts.length) return [];
-  const charges = await reads.lookup(
-    financialTransaction,
-    transactionAmounts,
-    amounts.map(String),
-  );
-  return [
-    ...new Set(
-      charges
-        .filter(
-          (row) =>
-            !row.deletedAt &&
-            row.kind === "purchase" &&
-            !["void", "expected"].includes(row.status),
-        )
-        .map((row) => row.amount),
-    ),
-  ];
-}
-
 /** Follow only this event's accepted facts, bindings and stored money graph. */
 export async function loadOrderPurchaseInput(
   reads: ScopeReads,
@@ -188,10 +141,24 @@ export async function loadOrderPurchaseInput(
       row.orderObservationId ? [row.orderObservationId] : [],
     ),
   );
-  const observations = unique([
+  const captures = unique([
     ...(facts.get(input.key) ?? []),
     ...boundOrders.values(),
     ...paymentOrders.values(),
+  ]);
+  // A merchant cancellation binds to no payment: the scope booking its order
+  // reads it by the order's event key.
+  const orderEvents = [...new Set(captures.map(orderEventKey))].filter(
+    (key) => key !== input.key,
+  );
+  const related = orderEvents.length
+    ? await reads.facts(orderEvidence, orderEvents)
+    : new Map<string, (typeof sourceOrderObservation.$inferSelect)[]>();
+  const observations = unique([
+    ...captures,
+    ...[...related.values()]
+      .flat()
+      .filter((row) => row.extraction.candidate?.sourceEvent === "cancelled"),
   ]);
   if (!observations.length)
     return {
@@ -419,7 +386,23 @@ export async function loadOrderPurchaseInput(
     purchases: allPurchases,
     expenses: allExpenses,
     carriedExpenseIds: await carriedExpenseIds(reads, allExpenses),
-    revisionCharges: await revisionCharges(reads, observations),
+    shipmentPurchaseIds: observations.some(
+      (row) => row.extraction.candidate?.sourceEvent === "cancelled",
+    )
+      ? [
+          ...new Set(
+            (
+              await reads.lookup(
+                shipment,
+                purchaseShipments,
+                allPurchases.map((row) => row.id),
+              )
+            ).flatMap((row) =>
+              !row.deletedAt && row.purchaseId ? [row.purchaseId] : [],
+            ),
+          ),
+        ]
+      : [],
     allocations: allAllocations,
     attributions: allAttributions,
     vendors: unique([...input.vendors, ...vendors.values()]),

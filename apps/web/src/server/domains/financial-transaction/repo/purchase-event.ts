@@ -25,6 +25,7 @@ import {
   ledgerParty,
   purchase,
   purchasePaymentEvidence,
+  shipment,
   sourceOccurrence,
   sourceOrderObservation,
   spendingCategory,
@@ -89,6 +90,7 @@ import {
   transactionAllocations,
   purchaseAllocations,
   purchaseExpenses,
+  purchaseShipments,
   unlinkedProductExpenses,
   expenseAttributions,
   vendorPurchases,
@@ -172,6 +174,7 @@ const tableReads = [
     [vendorNames],
   ),
   source.table(spendingCategory, ["deletedAt"]),
+  source.table(shipment, ["purchaseId", "deletedAt"], [purchaseShipments]),
   source.table(
     purchasePaymentEvidence,
     ["purchaseId", "amountMinor", "chargedAt"],
@@ -2113,7 +2116,7 @@ export function createPurchaseEvent({
   return defineReconciler<Input | PaymentMatchInput>({
     scope: purchaseEvent.scope,
     lane: purchaseEvent.lane,
-    version: 20,
+    version: 22,
     drift: {
       provesInsert: provenOrderSettlement,
       async provesCorrections(tx, corrections) {

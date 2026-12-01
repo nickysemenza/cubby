@@ -30,8 +30,8 @@ export type Input = {
   expenses: (typeof expense.$inferSelect)[];
   /** Source-backed unpriced item details whose money a separate aggregate carries. */
   carriedExpenseIds: string[];
-  /** Amounts with a live bank purchase, read only when an order's confirmations disagree on its total. */
-  revisionCharges?: bigint[];
+  /** Purchases a live Shipment names, read only beside a merchant cancellation. */
+  shipmentPurchaseIds?: string[];
   allocations: (typeof financialTransactionAllocation.$inferSelect)[];
   attributions: (typeof expenseAttribution.$inferSelect)[];
   vendors: (typeof vendor.$inferSelect)[];

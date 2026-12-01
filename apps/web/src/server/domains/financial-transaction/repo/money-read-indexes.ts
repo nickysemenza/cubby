@@ -16,6 +16,7 @@ import {
   expenseAttribution,
   purchase,
   purchasePaymentEvidence,
+  shipment,
   sourceTransactionRecord,
   vendor,
 } from "~/server/db/schema";
@@ -234,6 +235,13 @@ export const transactionAllocations = defineReadIndex(
       sql`${financialTransactionAllocation.transactionId} = ANY(${columnArrayParam(values)})`,
   },
 );
+/** The Shipments a Purchase's order association names. */
+export const purchaseShipments = defineReadIndex(shipment, {
+  name: "shipment.purchase",
+  values: (row) => (row.purchaseId ? [row.purchaseId] : []),
+  where: (values) =>
+    sql`${shipment.purchaseId} = ANY(${columnArrayParam(values)})`,
+});
 export const purchaseAllocations = defineReadIndex(
   financialTransactionAllocation,
   {
