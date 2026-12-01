@@ -1648,6 +1648,7 @@ export const { definition, readSchemas } = defineEntityModel({
       checks: [
         {
           id: "email_relevance_undecided",
+          exceptions: "forbidden",
           satisfiedLabel: "Relevance classified",
           placement: { field: "classification" },
           facet: "content",
@@ -1665,6 +1666,7 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         {
           id: "email_preview_missing",
+          exceptions: "forbidden",
           satisfiedLabel: "Extraction preview recorded",
           placement: { section: "review" },
           facet: "content",
@@ -1673,6 +1675,7 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         {
           id: "email_not_imported",
+          exceptions: "forbidden",
           satisfiedLabel: "Import complete",
           placement: { section: "review" },
           facet: "linkage",
