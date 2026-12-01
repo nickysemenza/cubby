@@ -216,6 +216,16 @@ describe("evidence-facts kernel", () => {
     await dirty("synthetic.up", "arriving");
     expect(await claim([down, up])).toEqual(["synthetic.down:waiting"]);
     expect(await claim([down, up])).toEqual(["synthetic.up:arriving"]);
+    await dirty("synthetic.up", "fresh-head");
+    await dirty("synthetic.up", "retry");
+    await q.execute(sql`UPDATE "ScopeDirty" SET "lastError" = 'synthetic connection failure'
+      WHERE "scopeKind" = 'synthetic.up' AND "scopeKey" = ${"retry"}`);
+    await dirty("synthetic.up", "fresh");
+    expect(await claim([up])).toEqual([
+      "synthetic.up:fresh-head",
+      "synthetic.up:fresh",
+    ]);
+    expect(await claim([up])).toEqual(["synthetic.up:retry"]);
     expect(
       (
         await q.execute<{ later: boolean }>(
