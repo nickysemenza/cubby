@@ -244,7 +244,6 @@ export const machineryContract = defineContract(
           )
           .min(1)
           .max(50),
-        offset: z.number().int().nonnegative(),
         remember: z.boolean().default(false),
       }),
       output: z.object({

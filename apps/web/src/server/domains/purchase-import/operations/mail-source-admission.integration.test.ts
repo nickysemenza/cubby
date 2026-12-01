@@ -641,7 +641,6 @@ describe("Mail import source admission", () => {
     ).toMatchObject({ ok: false });
     const clusterInput = {
       cluster: question.cluster.key,
-      offset: 0,
       selected: [{ entity: "email" as const, id: row!.shortcode, basis }],
       action: {
         channel: mine.channel,

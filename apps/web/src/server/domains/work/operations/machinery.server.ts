@@ -341,7 +341,10 @@ async function decideCluster(
     const page = await kernel.needsYou(tx, {
       cluster: input.cluster,
       limit: CLUSTER_PAGE,
-      offset: input.offset,
+      selected: input.selected.map(({ entity, id }) => ({
+        entity,
+        shortcode: id,
+      })),
       additional: await memberNeedsYouAdditional(tx, memberPartyId),
     });
     const selected = input.selected.map((row) => {

@@ -260,7 +260,6 @@ function ClusterRecords({
             bulk.mutate(
               {
                 cluster,
-                offset,
                 action: {
                   channel: action.channel,
                   kind: action.kind,
