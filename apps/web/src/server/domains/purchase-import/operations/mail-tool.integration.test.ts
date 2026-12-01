@@ -1624,6 +1624,91 @@ describe("public mail tool", () => {
       });
     });
 
+    it("does not offer Purchase-link actions for a human purchaser question", async () => {
+      const party = await member();
+      const vendor = await insertWithShortcode(ctx.db, "vendor", {
+        name: "Synthetic purchaser-question seller",
+        website: "https://shop.example",
+      });
+      const source = await retainedMailFixture(ctx.db, {
+        ledgerPartyId: party.id,
+        mailboxId,
+        messageId: "purchaser-question-no-link-actions",
+        checksum: "c".repeat(64),
+        vendorId: vendor.id,
+        bodyText: "Synthetic order confirmation.",
+      });
+      const target = await createPurchaseEventRecord(ctx.db, "purchase", {
+        vendorId: vendor.id,
+      });
+      const [event] = await getDb(ctx.db)
+        .insert(orderMailEvent)
+        .values({
+          orderMailId: source.id,
+          event: "confirmation",
+          orderId: "SYN-PURCHASER-1",
+          sourceKey: "synthetic-purchaser-question-link",
+        })
+        .returning();
+      if (!event) throw new Error("Synthetic order event missing");
+      await publishEmailLinkDecision(
+        ctx.db,
+        {
+          eventId: event.id,
+          purchaseId: target.id,
+          decision: "linked",
+          evidenceChecksum: source.rawChecksum,
+          decidedByUserId: ctx.actor.userId,
+          proposedBy: "agent",
+          emailId: source.emailId,
+        },
+        "automatic",
+      );
+      const ref = { mailboxId, messageId: source.messageId };
+      const initial = await readMail(ctx.db, ref, ctx.actor);
+      if (!initial.state) throw new Error("Synthetic Email state missing");
+      await resolveMail(
+        ctx.db,
+        {
+          ...ref,
+          checksum: source.rawChecksum,
+          expected: initial.state,
+          disposition: {
+            kind: "unresolved",
+            category: "identity_ambiguity",
+            question: "purchaser",
+            reason: "The member must identify who placed this order.",
+          },
+          _runExecution: { operationId: "purchaser-question-no-link-actions" },
+        },
+        { ...ctx.actor, oauthClientId: "synthetic-agent" },
+      );
+      const [identity] = await getDb(ctx.db)
+        .select({ shortcode: entityIdentity.shortcode })
+        .from(entityIdentity)
+        .where(eq(entityIdentity.id, source.emailId))
+        .limit(1);
+      if (!identity?.shortcode) throw new Error("Synthetic Email code missing");
+      expect(
+        (await purchaseLinkQuestionActions(ctx.db, [identity.shortcode])).get(
+          identity.shortcode,
+        ),
+      ).toBeUndefined();
+      const work = await readRecordWorkQueue(ctx.db, {
+        id: identity.shortcode,
+        memberPartyId: party.id,
+        memberOnly: false,
+        memberDecision: true,
+      });
+      const question = work.items.find(
+        (row) => row.key === `email:import-gap:${identity.shortcode}`,
+      );
+      expect(question?.memberDecision).toBeUndefined();
+      expect(question?.reason).not.toBe(
+        "Which Purchase did this order confirm, or is it distinct?",
+      );
+    });
+
     it("requires a member's link or distinct choice until independent order evidence exists", async () => {
       const party = await member();
       const vendor = await insertWithShortcode(ctx.db, "vendor", {

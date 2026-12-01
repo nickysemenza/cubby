@@ -393,14 +393,45 @@ export async function purchaseLinkQuestionActions(
         ),
       ),
   ]);
+  const waits = await Promise.all(
+    emails.map(
+      async (mail) =>
+        [
+          mail.id,
+          mail.checksum
+            ? await currentPurchaseLinkWait(
+                db,
+                parseEntityId("email", mail.id),
+                mail.checksum,
+              )
+            : null,
+        ] as const,
+    ),
+  );
+  const waitByEmail = new Map(waits);
+  const eligibleEmails = new Set(
+    emails.flatMap((mail) => {
+      const currentMemberChoices = historyLinks.filter(
+        (link) =>
+          link.emailId === mail.id &&
+          link.active &&
+          link.authority === "member" &&
+          ["linked", "dismissed", "distinct"].includes(link.decision),
+      );
+      const hasCurrentDistinctChoice = currentMemberChoices.some(
+        (link) =>
+          link.evidenceChecksum === mail.checksum &&
+          link.decision === "distinct",
+      );
+      return waitByEmail.get(mail.id)?.validPrevious || hasCurrentDistinctChoice
+        ? [mail.id]
+        : [];
+    }),
+  );
   const historicalOptions = await Promise.all(
     emails.map(async (mail) => {
       if (!mail.checksum) return [];
-      const wait = await currentPurchaseLinkWait(
-        db,
-        parseEntityId("email", mail.id),
-        mail.checksum,
-      );
+      const wait = waitByEmail.get(mail.id);
       const currentMemberChoices = historyLinks.filter(
         (link) =>
           link.emailId === mail.id &&
@@ -456,7 +487,7 @@ export async function purchaseLinkQuestionActions(
     : [];
   return new Map(
     emails.flatMap((row) => {
-      if (!row.checksum) return [];
+      if (!row.checksum || !eligibleEmails.has(row.id)) return [];
       const actions = candidates
         .filter(
           (link) =>
