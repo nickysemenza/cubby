@@ -1472,7 +1472,7 @@ describe("public mail tool", () => {
         .select({ stage: scopeState.stage, error: scopeState.error })
         .from(scopeState)
         .where(eq(scopeState.scopeKey, scope.key)),
-    ).toEqual([{ stage: "needs_you", error: null }]);
+    ).toEqual([{ stage: "waiting", error: null }]);
   });
 
   describe("search", () => {
@@ -1823,8 +1823,8 @@ describe("public mail tool", () => {
         )
       ).find((row) => row.id === identity.shortcode);
       expect(question?.memberDecision).toBeUndefined();
-      expect(question?.reason).toBe(global?.reason);
-      expect(global?.reason).toBe("Unresolved mail import");
+      expect(global).toBeUndefined();
+      expect(question?.reason).toBe("Unresolved mail import");
     });
 
     it("requires a member's link or distinct choice until independent order evidence exists", async () => {
@@ -2065,7 +2065,7 @@ describe("public mail tool", () => {
           reason: "Which Purchase did this order confirm, or is it distinct?",
           memberDecision: expect.objectContaining({
             input: "Which Purchase did this order confirm, or is it distinct?",
-            since: null,
+            since: expect.any(String),
             actions: expect.arrayContaining([
               expect.objectContaining({
                 field: "emailPurchaseLink",

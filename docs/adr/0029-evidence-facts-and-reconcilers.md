@@ -716,7 +716,7 @@ The egress and plan objects keep funding admission (ADR 0027).
 A lapsed reservation that never reached transport remains queued. A lapsed
 `sent` Ask first recovers any retained Answer. A send pinned to an included
 route for the whole attempt can retry within its attempt budget. An ambiguous
-metered send becomes `unknown` and waits for the member or a result lookup.
+unpinned send becomes `unknown`.
 A receipt that arrives late may settle the unchanged original attempt. Apply
 still checks that its inputs are current.
 
@@ -727,11 +727,15 @@ Settlement makes the Pass due, and a woken discovery Pass must regain
 admission before repeating its page. The discovery pause frees its slot and
 announces the vacancy after commit.
 
-A member may explicitly ask again, accepting that the original call may have
-been charged. The same Ask and response-cache identity remain: a retained
-answer replays without another call, and a live in-flight claim defers the retry.
-Giving up does not erase an unknown outcome or its repeat-charge warning.
-Only a member actor may authorize that retry; agents and automatic work cannot.
+An unknown Ask goes to Agent work when its recorded send was pinned to a
+declared included Apple device, Workers AI or subscriber-credit route for the
+whole attempt, with no paid fallback. A retry that can charge requires a Member hold with one
+estimated price per batch, grouped by Ask producer and usage feature. If Cubby
+cannot estimate the charge, the gap names the missing price as an Evidence
+wait. An answer to a paid batch rechecks the displayed price and membership,
+and each Decision retains its caller's attribution. The same Ask and
+response-cache identity remain on retry. A retained answer replays without
+another call, and a live in-flight claim defers the retry.
 
 ### 9. Identity, merge and delete
 
@@ -800,8 +804,8 @@ fields.
 
 Use the owning domain command when retained evidence and existing authority
 determine a result. Route a missing fact to the agent or named source that can
-supply it, with the evidence that will reopen the work. Keep a Member hold for
-a consequential choice only the member can make. State the choice, what it
+supply it, with the evidence that will reopen the work. Keep a Member hold for an answerable duplicate, settlement conflict, identity
+ambiguity or new-spend decision. State the choice, what it
 changes and the evidence for the recommended answer. Share one question across
 the records it decides.
 
@@ -850,7 +854,7 @@ A detail header is three lines: the stage line, the first gap as one sentence
 with its action, and a count line that opens the panel. Everything else,
 including Cubby's routine work, is in the panel.
 
-Needs you is the set of gaps whose actor is a member, read one row per
+Needs you is the set of answerable Member holds, read one row per
 cluster: the same entity, scope kind, gap and offered action templates
 (channel, kind, field and label, without the item's own subject or value). A
 member selects up to 50 displayed records in a cluster
@@ -863,9 +867,8 @@ Merges, rejections, identity decisions, Drift approvals and picks among more
 than two actions are ineligible. Drift approvals verify each record's proposal
 hash individually. The same read with actor `agent` lists the
 research Cubby routes out of Needs you. A Run is the set of
-facts and asks that carry its `runId`; its page summarizes those scopes and
-offers the same retry and abandon decisions for an unknown Ask as other
-records. Runs stay as cost evidence and as the workspace for Sweeps and photo
+facts and Asks that carry its `runId`. Its page summarizes those scopes and
+offers their record-level actions. Runs stay as cost evidence and as the workspace for Sweeps and photo
 review.
 
 ### 11. Changes that would rewrite history
@@ -1176,7 +1179,7 @@ states for the other settled amounts.
   visit, preserving their records and outstanding work.
 - A member's edit can wait up to 2 seconds behind a background apply.
 - Every uncached producer call adds two Neon commits, `sent` and the Answer.
-- An `unknown` paid call waits for a member rather than risk paying twice.
+- A priced retry batch asks for one decision and shows its estimated charge.
 - A merge can turn one shortcode into a redirect to another.
 - The dirty queue and the dependency index bring back mark-and-drain. The
   bound on scope kinds in section 2 is what keeps it from growing into the

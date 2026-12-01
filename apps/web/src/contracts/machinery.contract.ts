@@ -128,7 +128,7 @@ export const machineryContract = defineContract(
         limit: z.number().int().min(1).max(100).optional(),
         offset: z.number().int().nonnegative().optional(),
         cluster: z.string().min(1).optional(),
-        actor: z.enum(["you", "agent"]).optional(),
+        actor: z.enum(["you", "agent", "evidence"]).optional(),
         group: needsYouGroup.optional(),
         summary: z.literal(true).optional(),
       }),
@@ -138,9 +138,12 @@ export const machineryContract = defineContract(
     gaps: query({
       exposure: "capability",
       description:
-        "Agent work across every entity, for a Member session to research: each record's failing checks, the field each names, and whether Cubby's own Ask for that field is queued or unknown. Most valuable then oldest first, or oldest first. Member-only work stays in needs_you.",
+        "Agent work and Evidence waits across every entity. Each kernel cause names its reconciler, gap kind, work class and age. Research rows name their failing checks and any queued or unknown field Ask. Use needs_you for Member holds.",
       input: z.strictObject({
         entity: z.array(shortcodeEntity).min(1).optional(),
+        workClass: z
+          .enum(["agent_work", "evidence_wait"])
+          .default("agent_work"),
         order: z.enum(["valuable", "oldest"]).default("valuable"),
         pageIndex: z.number().int().min(0).default(0),
         pageSize: z.number().int().min(1).max(100).default(25),

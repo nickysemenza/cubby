@@ -58,7 +58,9 @@ recovery when Code Mode is unavailable.
      after the wait.
    - Use `identity_ambiguity` for research that a laptop agent can continue
      from retained sources, account evidence or a signed-in order page. Use
-     `member_decision` when only the member can resolve the remaining choice.
+     `member_decision` with a typed question when the existing actions can
+     resolve a remaining identity choice. Keep other unresolved correspondence
+     in Agent work or a named Evidence wait.
      - After commit refuses `PURCHASER_EVIDENCE_REQUIRED` `absent=ambiguous`,
        add `question: "purchaser"`: Needs You asks which member bought it once
        per sender; the answer is recorded for each current Email and never
@@ -248,7 +250,7 @@ recovery when Code Mode is unavailable.
      member review. Pi can reuse an existing member-approved mapping for this
      Email and checksum when the event still matches. For a missing payment,
      resolve `unresolved` with category `missing_evidence` and `waitingOn`
-     the bank charge. A conflict between recorded settlements is a Member hold.
+     the bank charge. A conflict between recorded settlements is a Member hold when it offers a settlement action.
    - **A forwarded or shared copy, or any Email not addressed by the vendor
      to this mailbox's owner alone**: holding the mailbox never proves who
      bought it. `commit` binds a Vendor Account only on purchaser evidence and

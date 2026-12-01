@@ -1,3 +1,8 @@
+import {
+  gapWorkClass,
+  kernelGapKind,
+  memberHoldKind,
+} from "@cubby/schemas/kernel/stage";
 import { HOUSEHOLD_PROJECT_SHORTCODE } from "@cubby/schemas/project-fields";
 import {
   workDiagnosticFacts,
@@ -15,6 +20,8 @@ import {
   selectWorkCandidates,
   type WorkSource,
 } from "~/server/generic/work-queue/repo/work-source";
+import { isoText } from "~/server/kernel/sql-time";
+
 type PrivateReference =
   WorkDiagnosticFacts["privateEntries"][string][number]["refs"][number];
 const privateOwnerRelation = (ref: {
@@ -82,6 +89,13 @@ export const storedPrivateDiagnosticCandidates = (
       name: sql`finding.name`,
       reason: sql`finding.reason`,
       reasonKeys: [source.id],
+      ...(source.id.startsWith("duplicate") && {
+        cause: sql`jsonb_build_object(
+          'reconciler', 'workDiagnosticFacts', 'gapKind', ${kernelGapKind.enum.decision}::text,
+          'workClass', ${gapWorkClass.enum.member_hold}::text, 'holdKind', ${memberHoldKind.enum.duplicate}::text,
+          'since', ${isoText(sql`publication."computedAt"`)}
+        )`,
+      }),
       owners,
       shared: false,
     }).from(sql`"Project" anchor

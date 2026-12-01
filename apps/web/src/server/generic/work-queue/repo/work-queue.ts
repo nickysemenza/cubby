@@ -45,6 +45,7 @@ import {
   type ListFilterValues,
 } from "~/server/generic/list/repo/field-compiler";
 import { resolveLiveShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { isoText } from "~/server/kernel/sql-time";
 
 import {
   emptyWorkCandidates,
@@ -91,6 +92,7 @@ const memberWorkRecords = z
     id: workQueueRowFields.id.unwrap(),
     reason: workQueueRowFields.reason,
     family: workQueueRowFields.family,
+    since: z.iso.datetime().nullable(),
   })
   .array();
 type MemberWorkRecord = Omit<
@@ -292,6 +294,8 @@ async function queryWorkQueue(
   const input = workQueueInput.parse(read.input);
   const scope: WorkScope = {
     record: read.record,
+    view: input.view,
+    memberPartyId: read.memberPartyId,
     entityFilter: and(
       ...compileDeclaredFilters(
         {
@@ -498,8 +502,15 @@ async function queryWorkQueue(
   if (projection === "member-records") {
     const rows = await getDb(db).execute(
       sql`${populationCtes}
-        SELECT entity, id, reason, family FROM (${eligible}) records
-        WHERE entity IS NOT NULL OR id IS NOT NULL
+        SELECT records.*,
+          coalesce(records.cause->>'since', ${isoText(sql`observed.at`)}) AS since
+        FROM (${eligible}) records
+        LEFT JOIN LATERAL (
+          SELECT e."createdAt" AS at
+          FROM "Entity" e
+          WHERE e.shortcode = records.id AND e.kind = records.entity
+        ) observed ON true
+        WHERE records.entity IS NOT NULL AND records.id IS NOT NULL
         ORDER BY ${orderBy}`,
       "objects",
     );
@@ -513,7 +524,12 @@ async function queryWorkQueue(
     }
     const records = [...distinct.values()];
     await stateRowQualities(db, records.filter(rowGapView));
-    return records.map(({ entity, id, reason }) => ({ entity, id, reason }));
+    return records.map(({ entity, id, reason, since }) => ({
+      entity,
+      id,
+      reason,
+      since,
+    }));
   }
 
   const result = await getDb(db).execute(
@@ -576,7 +592,7 @@ async function queryWorkQueue(
         'family', family, 'executor', executor, 'reason', reason, 'reasonKeys', reason_keys,
         'owners', coalesce((SELECT jsonb_agg(jsonb_build_object('id', member.shortcode, 'name', member.name)
           ORDER BY member.name, member.shortcode) FROM members member WHERE member.shortcode = ANY(page.owner_codes)), '[]'::jsonb),
-        'shared', shared, 'amount', amount, 'date', date
+        'shared', shared, 'amount', amount, 'date', date, 'cause', cause
       ) ORDER BY position) FROM page), '[]'::jsonb) AS items
   `,
     "objects",
@@ -596,6 +612,7 @@ async function queryWorkQueue(
     shared: z.boolean(),
     amount: z.number().nullable(),
     date: z.string().nullable(),
+    cause: workQueueRowFields.cause,
   });
   const row = z
     .object({
@@ -805,11 +822,18 @@ export const readMemberWorkRecordsWith = (
   db: Database,
   composition: WorkQueueComposition,
   memberPartyId: LedgerPartyId | null,
+  typedEmailOnly = false,
 ): Promise<MemberWorkRecord[]> =>
   queryWorkQueue(
     db,
     composition,
-    { input: { view: "human" }, memberPartyId, memberOnly: true },
+    {
+      input: typedEmailOnly
+        ? { view: "human", entity: ["email"], reason: ["email:import-gap"] }
+        : { view: "human" },
+      memberPartyId,
+      memberOnly: true,
+    },
     "member-records",
   );
 

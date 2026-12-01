@@ -38,7 +38,7 @@ import {
 import { readWorkQueue as readComposedQueue } from "~/server/domains/work/service/work-queue-read";
 import { resolveFilterTokens } from "~/server/entity-kernel/filter-tokens";
 import { needsYou } from "~/server/kernel/api";
-import { askMemberGap } from "~/server/kernel/ask-gap";
+import { askBlockedGap } from "~/server/kernel/ask-gap";
 import { drainStoredDerived } from "~/server/testing/background-queue";
 import { publishAllQualityFixtures } from "~/server/testing/quality.fixtures";
 import {
@@ -628,8 +628,18 @@ describe("composed Work queue engine", () => {
         first.id,
       ),
     ).toEqual([
-      { entity: "product", id: "PRD-AAAAA", reason: "First reason" },
-      { entity: "product", id: "PRD-BBBBB", reason: "Synthetic reason" },
+      {
+        entity: "product",
+        id: "PRD-AAAAA",
+        reason: "First reason",
+        since: null,
+      },
+      {
+        entity: "product",
+        id: "PRD-BBBBB",
+        reason: "Synthetic reason",
+        since: null,
+      },
     ]);
     const emailResearch = {
       ...fakeSource(
@@ -682,8 +692,18 @@ describe("composed Work queue engine", () => {
         first.id,
       ),
     ).toEqual([
-      { entity: "email", id: "EML-AAAAA", reason: "Synthetic reason" },
-      { entity: "email", id: "EML-DDDDD", reason: "Synthetic reason" },
+      {
+        entity: "email",
+        id: "EML-AAAAA",
+        reason: "Synthetic reason",
+        since: null,
+      },
+      {
+        entity: "email",
+        id: "EML-DDDDD",
+        reason: "Synthetic reason",
+        since: null,
+      },
     ]);
   });
 
@@ -1083,7 +1103,7 @@ describe("composed Work queue engine", () => {
       name: "Synthetic source uncertain field request",
       kind: "household",
     });
-    const retryGap = askMemberGap(
+    const retryGap = askBlockedGap(
       {
         inputHash: "synthetic-work-unknown-answer",
         state: "unknown",
@@ -1109,13 +1129,7 @@ describe("composed Work queue engine", () => {
     const memberWork = await needsYou(ctx.db, {
       selected: [{ entity: "project", shortcode: retryProject.output.id }],
     });
-    expect(memberWork.items).toMatchObject([
-      {
-        shortcode: retryProject.output.id,
-        firstGap: retryGap.input,
-        actions: retryGap.actions,
-      },
-    ]);
+    expect(memberWork.items).toEqual([]);
     const pending = async (filters: WorkQueueInput) => {
       const result = await readComposedQueue(ctx.db, {
         input: {

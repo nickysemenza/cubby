@@ -75,22 +75,12 @@ const ACTION_KEYS = new Map<string, TodayAction>(
   }),
 );
 
-/** What `accept` says on each kind that offers it. */
-const acceptLabel = (row: TodayRow) =>
-  row.kind === "overdue_task" ? "Mark done" : "Accept";
-
 const ageOf = (since: string, now: number | undefined) =>
   now === undefined
     ? ""
     : formatCompactRelative(since, now).replace(/ ago$/, "");
 
 function TierBadge({ row }: { row: TodayRow }) {
-  if (row.tier === "overdue")
-    return (
-      <Badge variant="warning-light" size="xs">
-        {row.kind === "aging_evidence" ? "Waiting" : "Overdue"}
-      </Badge>
-    );
   if (row.kind === "member_hold")
     return (
       <Badge variant="outline" size="xs">
@@ -430,7 +420,7 @@ export function NeedsYouList({
           id="needs-you-heading"
           className="text-base/4.5 font-semibold text-foreground"
         >
-          Needs you
+          {search.kind === "suggestion" ? "Suggestions" : "Needs you"}
         </h2>
         {all !== undefined ? (
           <Badge variant={all > 0 ? "warning-light" : "outline"} size="xs">
@@ -633,7 +623,7 @@ function NeedsYouCard({
           <div className="rounded-md bg-muted px-2.5 py-2">
             <h4 className="text-2xs font-medium text-muted-foreground">
               {offered("accept")
-                ? `${acceptLabel(row)} writes exactly this`
+                ? `$Accept writes exactly this`
                 : "Confirming writes exactly this"}
             </h4>
             <ul className="mt-0.5 grid gap-0.5 text-sm">
@@ -652,7 +642,7 @@ function NeedsYouCard({
             className="max-md:min-h-11"
             onClick={() => onAct("accept")}
           >
-            {acceptLabel(row)} <Kbd>y</Kbd>
+            Accept <Kbd>y</Kbd>
           </Button>
         ) : null}
         {offered("reject") ? (

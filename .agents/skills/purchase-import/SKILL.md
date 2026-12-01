@@ -24,11 +24,10 @@ generic entity mutation.
 Start member-input triage with `machinery_read.needs_you` (`pageSize`, `cursor`);
 each record carries its stage, first gap and offered actions. Inspect the record
 with `machinery_read.read` before acting. Research backlog comes from the
-entity's `research-queue` saved view. Settle what the evidence allows; when you
-cannot decide, call `activity.resolve_run_finding` with `action: "ask_member"`
-and one specific `question`. Route an Email with researchable identity ambiguity
-to the Agent queue. Use `member_decision` for a remaining private choice
-and the purchaser question for an ambiguous purchaser. For `purchase_link`, a
+entity's `research-queue` saved view. Settle what the evidence supports. Give a missing fact a named Evidence
+wait and leave researchable identity ambiguity in Agent work. For an answerable
+Email identity hold, use `member_decision` with the applicable typed question.
+Use `purchaser` for an ambiguous purchaser. For `purchase_link`, a
 member chooses Link or Mark distinct in the Email grid. Distinct is durable and
 returns the source to Agent research; the agent may import it only as a new
 Purchase. Source ownership still governs private originals and accounts; a gap
@@ -137,8 +136,8 @@ checksums, replay, money conservation and unresolved-identity review still apply
    that reopened the Email's Evidence wait already holds, at any date, so two
    Emails of one order book it once. A candidate with the same line amounts and an accepted
    source is that order: link the Email to it instead of importing. A partial
-   match, or one on the other member's account, is a Member hold (likely
-   duplicate). A receipt
+   match or a candidate on another account stays in Agent work until evidence
+   supports a match or offers an answerable identity choice. A receipt
    targeting a statement lump files the reviewed lump replacement rather than
    adding lines. Shipping mail can establish
    an incomplete identified Purchase while itemization stays unknown. What an
@@ -146,9 +145,8 @@ checksums, replay, money conservation and unresolved-identity review still apply
    image) waits in the Research queue for a member's Claude or Codex session.
    That session opens the Vendor's `orderUrlTemplate` page for the order id
    in the member's signed-in browser before deciding whether an order was
-   cancelled, returned, partly shipped or a specific variant, and before
-   asking the member: the order page is the authoritative record, and an
-   email's later silence is not.
+   cancelled, returned, partly shipped or a specific variant. Use the order
+   page as the authoritative record and keep any missing fact in Evidence wait.
 2. For Monarch MCP transactions or statement exports, use
    [financial-evidence-import](../financial-evidence-import/SKILL.md). That skill
    owns client parsing, complete source enumeration, normalization and bounded

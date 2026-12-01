@@ -45,18 +45,20 @@ import { isoText } from "~/server/kernel/sql-time";
 import {
   askGapState,
   askIsStuck,
-  askMemberGap,
+  askBlockedGap,
   askSettledGap,
 } from "./ask-gap";
 import { MAX_SCOPE_ATTEMPTS } from "./claim";
 import { computeBatch } from "./compute";
 import {
   evidenceVisibleTo,
+  isIncludedAskRoute,
   type ColumnValues,
   type Json,
   type ScopeRef,
 } from "./define";
 import { machineryErrorText as rawText } from "./error-presentation";
+import { classifiedGapSql, gapSinceSql } from "./held-gap";
 import { resolveForRead } from "./identity";
 import { recordSubject } from "./keys";
 import { memberActionScopes } from "./projection";
@@ -220,10 +222,19 @@ export async function machinery(
           reconciledAt: string | null;
           inputsChangedAt: string | null;
         }>(sql`
-          SELECT s."scopeKind" AS kind, s."scopeKey" AS key, s.version, s.gaps, s.inputs, s.stage,
+          SELECT s."scopeKind" AS kind, s."scopeKey" AS key, s.version,
+            (SELECT coalesce(jsonb_agg(detail.gap || jsonb_build_object('since',
+              ${gapSinceSql(sql`detail.gap`, sql`p."createdAt"`, sql`coalesce(s."inputsChangedAt", s."reconciledAt", d0."updatedAt", e."createdAt")`)})
+              ORDER BY stored.ordinal), '[]'::jsonb)
+              FROM jsonb_array_elements(s.gaps) WITH ORDINALITY stored(gap, ordinal)
+              CROSS JOIN LATERAL (${classifiedGapSql(sql`stored.gap`, sql`s."scopeKind"`, sql`s."scopeKey"`, sql`p.difference`)}) detail
+            ) AS gaps, s.inputs, s.stage,
             s."errorClass", s.error, s."durationMs", ${isoText(sql`s."reconciledAt"`)} AS "reconciledAt",
             ${isoText(sql`s."inputsChangedAt"`)} AS "inputsChangedAt"
-          FROM "ScopeState" s JOIN ${wanted} w ON w.kind = s."scopeKind" AND w.key = s."scopeKey"`),
+          FROM "ScopeState" s JOIN ${wanted} w ON w.kind = s."scopeKind" AND w.key = s."scopeKey"
+          LEFT JOIN "Drift" p USING ("scopeKind", "scopeKey")
+          LEFT JOIN "ScopeDirty" d0 USING ("scopeKind", "scopeKey")
+          LEFT JOIN "Entity" e ON e.id = ${ref.id}::uuid AND e.kind = ${ref.entity}`),
         q.execute<{
           kind: string;
           key: string;
@@ -246,6 +257,7 @@ export async function machinery(
           sentAt: string | null;
           answeredAt: string | null;
           feature: string;
+          includedRoute: string | null;
           state: string;
           attempts: number;
           maxAttempts: number;
@@ -264,6 +276,7 @@ export async function machinery(
             FROM "Ask" WHERE state = ${ASK.queued} AND "cancelledAt" IS NULL AND attempts < "maxAttempts"
           )
           SELECT s.kind, s.key, a.id::text AS "askId", a."inputHash", a.feature, a.state,
+            a."includedRoute",
             a.attempts, a."maxAttempts", (a."claimToken" IS NOT NULL AND a."claimDeadline" > now()) AS live,
             a."cancelledAt" IS NOT NULL AS cancelled, a.hosted,
             ${isoText(sql`a."availableAt"`)} AS "availableAt", ${isoText(sql`a."createdAt"`)} AS "createdAt",
@@ -491,8 +504,8 @@ export async function machinery(
         for (const input of inputs)
           if (input.answer) input.answer.rawError = null;
 
-      // A settled ask shows with its reason and its action to ask again; it
-      // sets no stage, whatever gap the scope stored for it.
+      // A settled Ask shows its reason and any available action without
+      // setting the record's stage.
       const settled = new Map<string, { scope: ScopeRef; gap: KernelGap }>();
       for (const row of asks.rows) {
         if (row.state === "answered" || settled.has(row.inputHash)) continue;
@@ -500,6 +513,7 @@ export async function machinery(
           row,
           registry.asks.get(row.feature)?.label ?? row.feature,
           row.createdAt,
+          isIncludedAskRoute(row.includedRoute),
         );
         if (gap)
           settled.set(row.inputHash, {
@@ -509,17 +523,17 @@ export async function machinery(
       }
       const active = (gap: KernelGap) =>
         !gap.inputHash || !settled.has(gap.inputHash);
-      // An answer Cubby cannot settle alone reads as the member's gap, live.
-      const memberGap = (gap: KernelGap) => {
+      const currentAskGap = (gap: KernelGap) => {
         const ask = gap.inputHash
           ? asks.rows.find((row) => row.inputHash === gap.inputHash)
           : undefined;
         return (
           (ask &&
-            askMemberGap(
+            askBlockedGap(
               ask,
               registry.asks.get(ask.feature)?.label ?? gap.input,
-              gap.since,
+              ask.sentAt ?? ask.createdAt,
+              isIncludedAskRoute(ask.includedRoute),
             )) ??
           gap
         );
@@ -534,7 +548,12 @@ export async function machinery(
           return [
             {
               scope: recordWaiter,
-              gap: askMemberGap(row, label, row.createdAt) ?? {
+              gap: askBlockedGap(
+                row,
+                label,
+                row.sentAt ?? row.createdAt,
+                isIncludedAskRoute(row.includedRoute),
+              ) ?? {
                 kind: "answer" as const,
                 input: label,
                 actor: "cubby" as const,
@@ -551,7 +570,7 @@ export async function machinery(
         ...scopes.flatMap((scope) =>
           (stateOf(scope)?.gaps ?? []).filter(active).map((gap) => ({
             scope,
-            gap: memberGap(gap),
+            gap: currentAskGap(gap),
           })),
         ),
         ...askGaps,

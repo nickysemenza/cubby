@@ -27,7 +27,6 @@ import {
   selectWorkCandidates,
   type WorkSource,
 } from "~/server/generic/work-queue/repo/work-source";
-import { MEMBER_WORK_GAP_PATH } from "~/server/kernel/api";
 
 const finding = alias(runFinding, "finding");
 const identity = alias(entityIdentity, "identity");
@@ -64,22 +63,10 @@ const routingKind = sql`CASE
     WHEN finding.kind = ${"other" satisfies RunFindingRoutingKind} AND finding."entityKind" = ${entitySchema.enum.email} THEN ${"relevance_conflict" satisfies RunFindingRoutingKind}
     WHEN finding.kind = ANY(${textArrayParam(routingKinds)}) THEN finding.kind
     ELSE ${"other" satisfies RunFindingRoutingKind} END`;
-/**
- * A source-order finding belongs in Needs you while the owning Purchase
- * event asks a member. Research and automatic checks keep their own work.
- * A finding with no proposed fix must read false so other kinds still route.
- */
-const sourceConflictWithoutMemberDecision = sql`(coalesce(finding."proposedFix"->>'kind' = ${sourceConflictFix}, false)
-  AND finding."proposedFix"->'retainedPreparation' IS NULL
-  AND NOT EXISTS (
-    SELECT 1 FROM "RecordKey" owner
-    JOIN "ScopeState" state ON state."scopeKind" = owner."scopeKind" AND state."scopeKey" = owner."scopeKey"
-    WHERE owner.entity = ${entitySchema.enum.purchase} AND owner."entityId" = finding."entityId"
-      AND owner."scopeKind" = ${"purchaseEvent"} AND owner."mergedAt" IS NULL AND owner."rejectedAt" IS NULL
-      AND state.gaps @> '[{"actor":"you"}]'::jsonb
-      AND jsonb_path_exists(state.gaps, ${MEMBER_WORK_GAP_PATH}::jsonpath)))`;
 const memberKinds = routingKinds.filter(
-  (kind) => decisionExecutor(RUN_FINDING_ROUTING[kind].decision) === "human",
+  (kind) =>
+    kind !== "source_conflict" &&
+    decisionExecutor(RUN_FINDING_ROUTING[kind].decision) === "human",
 );
 
 /**
@@ -145,7 +132,6 @@ function findingSource(historical: boolean): WorkSource {
           and(
             activeFindingSql("finding"),
             sql`NOT ${obsoleteExecutionFindingSql("finding")}`,
-            sql`NOT ${sourceConflictWithoutMemberDecision}`,
             sql`NOT (finding."entityKind" = ${entitySchema.enum.run} AND finding.kind = ${"unresolved_targets" satisfies RunFindingRoutingKind})`,
             scope.record
               ? sql`identity.kind = ${scope.record.entity} AND identity.shortcode = ${scope.record.id}`

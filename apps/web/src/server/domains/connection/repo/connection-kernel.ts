@@ -73,7 +73,8 @@ const connectionReconciler = defineReconciler({
       (!choice || choice.kind === "release") &&
       !(alreadyLinked && (!choice || choice.system))
     )
-      c.gap.decision(candidate.label, {
+      c.gap.hold(candidate.label, {
+        holdKind: "identity_ambiguity",
         actions: [
           {
             channel: "assignment",

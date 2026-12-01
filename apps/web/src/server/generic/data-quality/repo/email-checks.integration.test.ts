@@ -350,7 +350,12 @@ describe("Email data quality", () => {
     expect(
       await readMemberWorkRecordsWith(ctx.db, composition, party.id),
     ).toEqual(
-      paged.items.map(({ entity, id, reason }) => ({ entity, id, reason })),
+      paged.items.map(({ entity, id, reason }) => ({
+        entity,
+        id,
+        reason,
+        since: expect.any(String),
+      })),
     );
   });
 

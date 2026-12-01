@@ -339,7 +339,7 @@ export function createBankEvent({
     if (movement?.reviewReason) {
       if (!acceptedAccountOnly) {
         if (bulk) c.gap.evidence(movement.reviewReason, "agent");
-        else c.gap.decision(movement.reviewReason);
+        else c.gap.agent(movement.reviewReason);
       }
       return null;
     }
@@ -587,7 +587,7 @@ export function createBankEvent({
             "agent",
           );
         else
-          c.gap.decision(
+          c.gap.agent(
             `the statement transaction kind (${kind}); the votes and counterparty require review`,
           );
         return null;
@@ -1169,9 +1169,7 @@ export function createBankEvent({
         return retained(c);
       }
       if (owner && owner.reviewState !== "ready") {
-        c.gap.decision(
-          "the source occurrence identity and current observation",
-        );
+        c.gap.agent("the source occurrence identity and current observation");
         return retained(c);
       }
       const assigned = (field: string) => {
@@ -1196,7 +1194,7 @@ export function createBankEvent({
           owner.acceptedTransactionId,
         );
         if (!accepted) {
-          c.gap.decision(
+          c.gap.agent(
             "the accepted transaction identity cannot be resolved; retain the stored acceptance",
           );
           return retained(c);
@@ -1249,7 +1247,7 @@ export function createBankEvent({
           : null;
       const accountDecision = assigned("accountId");
       if (accountDecision?.kind === "none") {
-        c.gap.decision("the financial account");
+        c.gap.evidence("a matching financial account", "cubby");
         return retained(c);
       }
       const decidedAccount =
@@ -1257,7 +1255,7 @@ export function createBankEvent({
           ? c.reference("financialAccount", accountDecision.value)
           : null;
       if (accountDecision?.kind === "set" && !decidedAccount) {
-        c.gap.decision("a live financial account for the assignment");
+        c.gap.evidence("a live financial account for the assignment", "cubby");
         return retained(c);
       }
       const account =
@@ -1328,7 +1326,8 @@ export function createBankEvent({
         : (account ??
           (evidenced?.kind === "matched" ? evidenced.account : undefined));
       const accountGap = (inputName = "the financial account") => {
-        c.gap.decision(inputName, {
+        c.gap.choose(inputName, {
+          holdKind: "identity_ambiguity",
           actions: [
             ...offered,
             ...input.accounts.filter((account) => !offered.includes(account)),
@@ -1522,9 +1521,10 @@ export function createBankEvent({
             c.emit({ kind: "bankEvent", key: p.owner.id }, { when: "changed" });
         }
         if (unresolved.length) {
-          c.gap.decision(
+          c.gap.choose(
             "whether this statement charge and the existing transaction are the same or distinct",
             {
+              holdKind: "duplicate",
               actions: unresolved.flatMap((row) => [
                 {
                   channel: "identity",

@@ -19,6 +19,7 @@ import { readWorkQueue } from "./work-queue-read";
 type RecordGapsInput = {
   entity?: readonly ShortcodeEntity[];
   order: "valuable" | "oldest";
+  workClass?: "agent_work" | "evidence_wait";
   pageIndex: number;
   pageSize: number;
 };
@@ -49,7 +50,7 @@ export async function readRecordGaps(
 ): Promise<RecordGapsPage> {
   const queue = await readWorkQueue(db, {
     input: workQueueInput.parse({
-      view: "agent",
+      view: input.workClass === "evidence_wait" ? "external" : "agent",
       sort: ORDER[input.order],
       pageIndex: input.pageIndex,
       pageSize: input.pageSize,
@@ -76,7 +77,7 @@ export async function readRecordGaps(
       (gap) =>
         !dataCheck.safeParse(gap.check).success || failing.has(gap.check),
     );
-    return gaps.length ? [{ ...row, gaps }] : [];
+    return gaps.length || !row.gaps.length ? [{ ...row, gaps }] : [];
   });
   const owed = await readOwedFieldAsks(
     db,
@@ -110,6 +111,7 @@ export async function readRecordGaps(
         shortcode: row.id,
         name: row.name,
         reason: row.reason,
+        cause: row.cause ?? null,
         gaps: [
           ...checks,
           ...[...asks]

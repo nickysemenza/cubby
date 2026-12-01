@@ -1014,12 +1014,16 @@ function createPure(
       until?: Date | null;
       actions?: readonly KernelGap["actions"][number][];
       inputHash?: string | null;
+      holdKind?: KernelGap["holdKind"];
     } = {},
   ) =>
     gaps.push({
       kind,
       input,
       actor,
+      ...(options.holdKind
+        ? { workClass: "member_hold" as const, holdKind: options.holdKind }
+        : {}),
       since: options.since?.toISOString() ?? null,
       until: options.until?.toISOString() ?? null,
       actions: [...(options.actions ?? [])],
@@ -1069,7 +1073,7 @@ function createPure(
     identity: identityOf,
     disagree(input, options) {
       disagreements.push(input);
-      if (!options?.asked) gap("decision", input, "you");
+      if (!options?.asked) gap("decision", input, "agent");
     },
     reference(entity, ref, options) {
       const chain = [ref];
@@ -1328,11 +1332,20 @@ function createPure(
       evidence: (input, actor, options) =>
         gap("evidence", input, actor, options),
       answer: (input, actor, options) => gap("answer", input, actor, options),
-      decision: (input, options) => gap("decision", input, "you", options),
+      agent: (input, options) => gap("decision", input, "agent", options),
+      hold: (input, options) => gap("decision", input, "you", options),
+      choose(input, { holdKind, actions, since }) {
+        const [first, ...rest] = actions;
+        if (first) {
+          this.hold(input, { holdKind, actions: [first, ...rest], since });
+        } else {
+          this.agent(input, { since });
+        }
+      },
       time: (input, until, options) =>
         gap("time", input, "time", { ...options, until }),
       unsupported: (input, options) =>
-        gap("unsupported", input, "you", options),
+        gap("unsupported", input, "agent", options),
     },
     done: () => ({
       attachments,

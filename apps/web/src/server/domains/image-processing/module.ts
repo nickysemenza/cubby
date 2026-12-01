@@ -9,6 +9,7 @@ import {
 } from "@cubby/schemas/image-processing";
 import { z } from "zod";
 
+import { IMAGE_DESCRIPTION_FEATURE } from "~/server/ai/policy/features";
 import { imageProcessingEvent } from "~/server/db/image-processing-schema";
 import { imageEvidence } from "~/server/db/retained-tables";
 import {
@@ -50,6 +51,8 @@ export const cloudImageAsk = defineAsk({
   ...deviceImageAsk,
   feature: IMAGE_CLOUD_ASK_FEATURE,
   label: "a cloud image result",
+  retryUsageFeature: ({ kind }) =>
+    kind === "describe_image" ? IMAGE_DESCRIPTION_FEATURE.feature : null,
 });
 export const imageExecutionEvidence = defineEvidence({
   kind: "image.execution",

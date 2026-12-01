@@ -2,9 +2,11 @@
 
 Work is the household's operational entry point, the Work hub at `/work`. Its
 Overview tab shows the Kernel work
-health verdict and stuck records, followed by Needs you grouped by stage.
-Needs you reads public records with a member-supplied kernel gap, one row per
-cluster (same entity, gap and offered actions) with its size and first records.
+health verdict and stuck records, followed by Needs you grouped by cause.
+Each cause names the reconciler, gap kind, hold kind, oldest date and record
+count. Its cluster key includes the entity, reconciler, gap and offered
+actions. A paid retry appears as one batch with its estimated price and
+actions to retry or give up.
 Home, Work, sidebar and MCP read that population directly; each row links its
 oldest record and carries the offered actions. A cluster opens its individual
 records; a bulk answer applies only to explicitly selected records on that page.
@@ -28,7 +30,8 @@ with its executor, family, owner and reason facets, its Agent view of
 work), Changes by Cubby (`/work/suggestions`: Suggestions Cubby applied) and
 History (`/work/history`: Run outcomes and recorded changes). Pending review is
 Today's Needs you: `/work/queue?view=human` and a `/work/suggestions` link that
-carries a review scope there with that scope. Agent work never counts toward
+carries a review scope there with that scope. An explicit field or recommendation
+scope opens Suggestions there. Agent work never counts toward
 the sidebar badge or Home, and members keep every action on its items.
 Maintenance lives at Settings → Maintenance. `JOB-` codes open Work, or the
 Run when the link named one. List counts, detail and inspector suggestion
@@ -115,9 +118,11 @@ attention read, and displays that limitation beside its results.
 
 Pending reviewable suggestions produce one row per live record, combining their
 family reason keys and opening that record's Suggestions. A field suggestion
-offers a proposed value for that record. An unanswered Ask that needs explicit
-permission to retry appears under its request reason in Work Overview's Needs you
-and in the record's machinery. Statement proposals
+offers a proposed value for that record. An unknown Ask is Agent work when
+its recorded send was pinned to Apple device execution, Workers AI or
+subscriber credit without a paid fallback. Priced retries share a paid-spend
+hold by Ask feature and usage feature. The queue names the missing retry price
+when pricing evidence is unavailable. Statement proposals
 belong to their financial account. There are no family-only suggestion rows.
 Needs you excludes optional field and connection proposals; a reason filter
 prunes those families before any suggestion evidence is read. Suggestions remain
@@ -153,20 +158,13 @@ something outside the household — and is separate from Owner: an automatic
 step can still wait on a member's evidence, and Waiting covers posting windows,
 the AI budget and paused Runs.
 
-Mail identity ambiguity goes to an agent session first while source or
-candidate research can change the match. A purchaser question and a current
-explicit member choice stay with the member at any age. A recent settlement
-conflict also stays with the member; an older unresolved settlement conflict
-starts with agent research. This age fallback remains a heuristic, not a
-member decision. Agent research does not grant authority to settle an
-unresolved member choice.
-
-A reconciliation investigation is actionable member work even when the
-automatic writer lacks evidence. Running status alone does not establish
-automatic execution: the Run source requires a Workflow-backed purpose or a
-retained dispatch event. Unscheduled interactive Runs keep their domain handoff
-instead of appearing as automatic work; authorized Vendor-history prerequisite
-waits remain visible.
+Mail import research goes to an agent session. Typed purchaser and
+Purchase-link questions with offered choices are identity holds. A
+reconciliation investigation goes to Agent work while its writer gathers
+evidence or resolves conflicting inputs. Workflow-backed Runs and retained
+dispatch events establish automatic execution. Unscheduled interactive Runs
+keep their domain actions. Vendor-history prerequisite waits name the
+prerequisite.
 
 ## Problems and declared actions
 
@@ -207,32 +205,22 @@ logos, including ordinary Vendors created only as Brands before any Purchase.
 Generic / Unbranded is exempt from both checks and does not enter that queue. A supported website
 exception closes that gap without suppressing independent logo research.
 
-Only a member decides a merge, a delete, booking money on a judgment, moving
-stock, contradicting what a person recorded, and anything needing the member's
-own sign-in, a physical errand or a file only they hold. Every work reason
-declares which of these it needs, or none; work with none is agent work, and
-only work that names one is Needs you. Cubby resolves work from current evidence under the rules of its owning
-domain. Group shared causes so a provider account mapping or source-order
-conflict yields one question with the affected records. An abandoned optional
-answer stays in record history with its retry action. An unresolved required
-answer still needs an owner and a path to resolution. The browser's Agent view shows agent work newest first. MCP exposes member
-gaps through `machinery_read.needs_you`, agent work over every entity through
-`machinery_read.gaps`, and the complete record machinery through
-`machinery_read.read`; research comes from the entity's `research-queue` saved
-view. A Member session drains agent work on the member's own subscription and
-records researched field values as Cubby's suggestions with sources
-([`member-session-drain`](../../.agents/skills/member-session-drain/SKILL.md)). A Claude or ChatGPT session acts with the connected member's authority
-and settles what the evidence allows. When it cannot decide, it calls
-`resolve_run_finding` with `action: "ask_member"` and one specific `question`:
-that closes its finding and files a member question on the same record, routed
-to Needs you; the member answers by acting and then dismisses it. For a Mail
-import Email, resolving it unresolved with the `member_decision` or
-`identity_ambiguity` category is the handoff. A standalone resolution retains
-its reason and category for the reviewed Email checksum, and an explicit
-member handoff stays in Needs you regardless of the Email's age. A newer Run
-outcome for that checksum supplies the current judgment and routing. An agent
-inside a Run (the in-app purchase agent) cannot take member-decision actions. Queue membership never
-launches a session.
+Needs you admits four answerable hold kinds: duplicate, settlement conflict,
+identity ambiguity and paid spend. Missing facts name their Evidence wait.
+Pi and Member sessions investigate or act on the remaining work. A proposed
+change to accepted records requires member attention when it changes money
+facts, identity, ownership or bindings. Money takes precedence when a proposal
+touches both. A settled Ask stays in record history with its retry action.
+
+MCP uses `machinery_read.needs_you` for Member holds,
+`machinery_read.gaps` for Agent work and Evidence waits, and
+`machinery_read.read` for the complete record machinery. Stored gap reasons
+carry their reconciler and kind on the same read as their class and age.
+Research also appears in the entity's `research-queue` saved view. Follow
+[`member-session-drain`](../../.agents/skills/member-session-drain/SKILL.md)
+for research and supported writes. Missing evidence keeps a named wait. An
+unresolved decision reaches Needs you through the owning action that can
+settle it.
 
 The Agent view can start a Member session for selected records. Its Run holds
 the assignments for a renewable 30-minute lease; another session can claim a
@@ -248,23 +236,15 @@ Email relevance decided by a rule, the decision model or the relevance model is
 final. Accepted Purchase evidence or a reviewed link for the current Email
 settles the relevance question. An active Mail import owns its question until
 it records an outcome. Other uncertain relevance, unpublished inputs and
-missing originals go to an agent who can re-read the original. An Email a
-Mail import left unresolved is its own item, routed by its gap. Without an
-explicit standalone handoff, a Needs you Email received within 365 days goes
-to the member, older mail and every Needs research Email go to an agent, and a Waiting Email (a held source, a
-transient failure or an Evidence wait) is no item because Cubby re-runs it by itself when its source settles or
-the evidence it waits on is accepted.
+missing originals go to an agent who can re-read the original. An Email a Mail import leaves unresolved follows its recorded gap. A typed
+question can reach Needs you at any age. A held source, transient failure or
+Evidence wait reopens when the source settles or the named evidence arrives.
 
 Each open Run finding is one item named by its routing kind (reason key
-`finding:<kind>`). Member kinds are a possible duplicate Product, a total that
-does not match its lines, duplicate lines, another currency, a return or refund
-kind, a kit booked twice, delivered or ready to receive, a refund not booked, a
-return window, a vendor sign-in, an unrelated Email with an accepted
-Purchase, and an agent's member question. A source-order finding follows the
-Purchase event. It appears in Needs you while that event asks a member.
-Research and automatic checks continue through their owning work. Other finding
-kinds are agent work. Each Email in a Run's unresolved-targets finding has its own
-`email:import-gap` item. A finding closes when it is fixed or dismissed.
+`finding:<kind>`). Source-order findings enter Agent work with the retained
+order for comparison. Findings with dedicated review tools stay available on
+the Run or affected record. Each Email in a Run's unresolved-targets finding
+has its own `email:import-gap` item. A finding closes when it is fixed or dismissed.
 Run needs attention follows the Run's
 stop: photo-inventory group proposals go to the member, a paused Run is
 Waiting, a failed or dispatch-failed Run is Automatic (Background work lists

@@ -35,7 +35,9 @@ describes.
 
 Leave these out of every partition; they stay with their owners:
 
-- Member work: `machinery_read.needs_you` is the member's, not the session's.
+- Member holds: `machinery_read.needs_you` lists answerable duplicates,
+  settlement conflicts, identity ambiguities and priced batches. Use
+  `machinery_read.gaps` for Agent work and named Evidence waits.
   It lists one row per cluster (same entity, gap and offered actions). When
   the member answers for selected records, send their IDs, displayed question
   and offered actions to `machinery.decide_cluster`. Refresh a changed row
@@ -145,7 +147,7 @@ can inspect the member's signed-in order page. Only household evidence
 establishes what was bought and paid.
 
 A worker is done when its report names its checkpoint artifact and accounts for
-every assigned record as recorded, written, excepted, handed to the member, or
+every assigned record as recorded, written, excepted, an answerable hold, or
 unresearched with its reason.
 
 ## Worker report

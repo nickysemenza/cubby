@@ -319,7 +319,7 @@ export async function readBackgroundWork(
       SELECT *,
         md5(kind || ':' || name || ':' || key) AS "itemId",
         CASE WHEN state=${"active"}::text THEN 'In progress'
-          WHEN uncertain THEN 'Waiting for a member to settle an unknown outcome'
+          WHEN uncertain THEN 'Request sent with an unknown outcome'
           WHEN settling THEN 'Waiting for an answer or claim recovery'
           WHEN "waitCause"='statement_failure' THEN (SELECT h.failure FROM history_rows h WHERE h.id::text=key)
           WHEN attempts>=maximum THEN 'Attempt limit reached'

@@ -47,7 +47,7 @@ import { withTrace } from "~/server/observability/tracing";
 import {
   askGapState,
   askIsStuck,
-  askMemberGap,
+  askBlockedGap,
   askSettled,
   type AskCondition,
 } from "./ask-gap";
@@ -1684,7 +1684,7 @@ async function applyBatch(
         if (!ask) return [gap];
         if (askSettled(ask)) return [];
         if (ask.cancelled && optionalAsks.has(ask.inputHash)) return [];
-        const member = askMemberGap(ask, gap.input, gap.since);
+        const member = askBlockedGap(ask, gap.input, gap.since);
         return [member ?? { ...gap, askState: askGapState(ask) }];
       });
       return {

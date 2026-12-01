@@ -28,6 +28,7 @@ import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { RecordPillHost } from "~/ui/records/record-pill";
+import { DateDisplay } from "~/ui/values/date-display";
 
 const PAGE_SIZE = 50;
 
@@ -379,6 +380,7 @@ export function ClusterRecords({ cluster }: { cluster: string }) {
               cell: (item) => (
                 <Checkbox
                   aria-label={`Select ${item.shortcode}`}
+                  disabled={item.holdKind === "paid_spend"}
                   checked={selected.some(
                     (row) => row.shortcode === item.shortcode,
                   )}
@@ -479,7 +481,7 @@ function GapRecords({ group, entity }: { group: GapGroup; entity?: Entity }) {
   const [offset, setOffset] = useState(0);
   const read = useQuery(
     machinery.needsYou.queryOptions({
-      group: { entity: group.entity, firstGap: group.firstGap },
+      group: { key: group.key },
       limit: PAGE_SIZE,
       offset,
     }),
@@ -556,7 +558,16 @@ function GapLine({ group }: { group: GapGroup }) {
     <li className="border-b border-hairline-soft py-1.5 last:border-b-0">
       <Disclosure
         summary={sentenceCase(group.firstGap)}
-        meta={kindCount(group, entity)}
+        meta={
+          <>
+            {kindCount(group, entity)} · {group.reconciler} · {group.gapKind}
+            {group.holdKind
+              ? ` · ${group.holdKind.replaceAll("_", " ")}`
+              : null}
+            {" · Since "}
+            <DateDisplay timestamp={group.since} clock="day" />
+          </>
+        }
       >
         <GapRecords group={group} entity={entity} />
       </Disclosure>
@@ -589,10 +600,7 @@ export function NeedsYou() {
       ) : (
         <ul>
           {read.data.groups?.map((group) => (
-            <GapLine
-              key={JSON.stringify([group.entity, group.firstGap])}
-              group={group}
-            />
+            <GapLine key={group.key} group={group} />
           ))}
         </ul>
       )}

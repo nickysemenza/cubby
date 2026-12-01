@@ -4,7 +4,11 @@
  * bounded passes wait a day instead of scheduling the next durable pass;
  * targeted search falls through to whole-mailbox history or searches a Vendor
  * name; completed coverage keeps chaining passes; one mailbox starves another. */
-import { runEntityId, vendorShortcode } from "@cubby/schemas/identifiers";
+import {
+  runEntityId,
+  runShortcode,
+  vendorShortcode,
+} from "@cubby/schemas/identifiers";
 import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import {
   mailboxDiscoveryInput,
@@ -17,6 +21,15 @@ import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import {
+  modelAskFor,
+  structuredModelInput,
+  type ModelInput,
+} from "~/server/ai/model-asks";
+import {
+  MAILBOX_RELEVANCE_FEATURE,
+  MAILBOX_TRIAGE_FEATURE,
+} from "~/server/ai/policy/features";
 import { account } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
 import { kernelPass } from "~/server/db/kernel-schema";
@@ -35,7 +48,7 @@ import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { readRunPass } from "~/server/domains/run/repo/run-execution";
 import { machineryHandlers } from "~/server/domains/work/operations/machinery.server";
 import { systemPrincipal } from "~/server/http/authenticate";
-import { createKernel, defineAsk, defineModule } from "~/server/kernel/api";
+import { createKernel, defineModule } from "~/server/kernel/api";
 import { controlWorkflowRun } from "~/server/workflows/runs/control";
 import { launchWorkflowRun } from "~/server/workflows/runs/lifecycle";
 import { withRunPassFixture } from "~/server/workflows/runs/pass.fixtures";
@@ -781,27 +794,45 @@ describe("scheduled Gmail discovery", () => {
       const { advanceRunPass } =
         await import("~/server/workflows/runs/pass.fixtures");
       const discovery = await import("./discovery");
-      const produce = vi.fn(async () => ({ output: "related" as const }));
-      const ask = defineAsk({
-        feature: "synthetic.discovery-classification",
-        producer: "model",
-        promptVersion: "1",
-        input: z.string(),
-        output: z.literal("related"),
+      const produce = vi.fn(async () => ({
+        output: { value: "related", model: null },
+      }));
+      const feature =
+        classifier === "triage"
+          ? MAILBOX_TRIAGE_FEATURE
+          : MAILBOX_RELEVANCE_FEATURE;
+      const ask = {
+        ...modelAskFor(feature),
+        admit: undefined,
         produce,
-      });
+      };
+      const input: ModelInput =
+        classifier === "triage"
+          ? {
+              kind: "choice",
+              model: MAILBOX_TRIAGE_FEATURE.model,
+              subject: "Synthetic email",
+              rules: "Classify the synthetic email.",
+              choices: ["related"],
+              allowNone: false,
+            }
+          : structuredModelInput(MAILBOX_RELEVANCE_FEATURE, {
+              systemPrompts: [],
+              messages: [],
+            });
       const kernel = createKernel([
         defineModule({
           name: "synthetic.discovery-classification",
           asks: [ask],
         }),
       ]);
-      const classify = vi.fn(() =>
-        kernel.withAsk(ctx.db, ask, "synthetic email", {
+      const classify = vi.fn(async () => {
+        const answer = await kernel.withAsk(ctx.db, ask, input, {
           runId,
           initialOutcome: "unknown",
-        }),
-      );
+        });
+        return z.literal("related").parse(answer.value);
+      });
       const real = discovery.advanceMailDiscoveryPage;
       const page = vi
         .spyOn(discovery, "advanceMailDiscoveryPage")
@@ -938,7 +969,6 @@ describe("scheduled Gmail discovery", () => {
           "the request was sent and its outcome is unknown",
         );
         expect(gap?.actions.map((action) => action.value)).toEqual([
-          "retry",
           "abandoned",
         ]);
         const failedRunId = await ensureRun(ctx.db, ctx.actor, {
@@ -954,7 +984,7 @@ describe("scheduled Gmail discovery", () => {
           .set({ status: "failed", failureCode: "job_failed" })
           .where(eq(run.id, failedRunId));
         await expect(
-          kernel.withAsk(ctx.db, ask, "synthetic email", {
+          kernel.withAsk(ctx.db, ask, input, {
             runId: failedRunId,
           }),
         ).rejects.toMatchObject({ name: "AskUnknownError" });
@@ -971,21 +1001,54 @@ describe("scheduled Gmail discovery", () => {
           (item) => item.askState === "unknown",
         );
         expect(failedGap?.actions).toEqual(gap?.actions);
-        const action = failedGap?.actions.find(
-          (action) => action.value === outcome,
-        );
-        if (!action) throw new Error("Unknown Ask decision was not offered");
-        const { label: _label, ...decision } = action;
         if (!failedGap) throw new Error("Unknown Ask gap was not found");
-        const basis = {
+        const recordBasis = {
           input: failedGap.input,
           since: failedGap.since,
           actions: failedGap.actions,
         };
+        const pricedOffer = async () => {
+          await repositoryQueries(ctx.db).execute(sql`
+            INSERT INTO "AiUsage" (feature, provider, model, operation, "standardCost", "durationMs")
+            VALUES (${feature.feature}, 'fixture', 'synthetic', 'test', 0.06, 1)
+          `);
+          const work = await machineryHandlers.operations.needsYou({
+            data: {},
+            request,
+          });
+          if (!work.ok) throw new Error(work.error.message);
+          const batch = work.data.items.find(
+            (item) =>
+              item.holdKind === "paid_spend" &&
+              item.actions.some(
+                (action) => action.label === "Retry batch (estimated $0.06)",
+              ),
+          );
+          if (!batch)
+            throw new Error("The priced discovery retry was not offered");
+          return {
+            target: {
+              entity: "run" as const,
+              id: runShortcode.parse(batch.shortcode),
+            },
+            basis: {
+              input: batch.firstGap,
+              since: batch.since,
+              actions: batch.actions,
+            },
+          };
+        };
+        const { target, basis } =
+          outcome === "retry"
+            ? await pricedOffer()
+            : { target: failedRecord, basis: recordBasis };
+        const action = basis.actions.find((action) => action.value === outcome);
+        if (!action) throw new Error("Unknown Ask decision was not offered");
+        const { label: _label, ...decision } = action;
         expect(
           await machineryHandlers.operations.decide({
             data: {
-              ...failedRecord,
+              ...target,
               decisions: [decision],
               basis: { ...basis, input: "Changed question" },
             },
@@ -994,7 +1057,7 @@ describe("scheduled Gmail discovery", () => {
         ).toMatchObject({ ok: false });
         expect(
           await machineryHandlers.operations.decide({
-            data: { ...failedRecord, decisions: [decision], basis },
+            data: { ...target, decisions: [decision], basis },
             request,
           }),
         ).toMatchObject({ ok: true });

@@ -1436,13 +1436,13 @@ describe("Mail import claim", () => {
       category: disposition.category,
       reason: disposition.reason,
     });
-    const memberWork = () =>
+    const agentWork = () =>
       readWorkQueue(ctx.db, {
-        input: { view: "human", entity: ["email"] },
+        input: { view: "agent", entity: ["email"] },
         memberPartyId: party.id,
         memberOnly: true,
       });
-    expect((await memberWork()).items.map((item) => item.id)).toContain(
+    expect((await agentWork()).items.map((item) => item.id)).toContain(
       row.shortcode,
     );
     expect((await emailOf(source)).orderMailId).toBe(source.id);
@@ -1462,7 +1462,7 @@ describe("Mail import claim", () => {
     expect(
       (await loadEmailImportOutcomes(ctx.db, [row])).get(row.id),
     ).toMatchObject({ outcome: "failed", category: null, reason: null });
-    expect((await memberWork()).items.map((item) => item.id)).not.toContain(
+    expect((await agentWork()).items.map((item) => item.id)).not.toContain(
       row.shortcode,
     );
   });

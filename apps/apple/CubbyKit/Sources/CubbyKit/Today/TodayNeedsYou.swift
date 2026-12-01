@@ -9,50 +9,33 @@ public typealias TodayKind = SharedTodayKind
 extension TodayKind {
     public var label: String {
         switch self {
-        case .overdueTask: "Overdue tasks"
-        case .agingEvidence: "Waiting"
-        case .booking: "Booking"
         case .statementMatch: "Statement match"
         case .transferPair: "Transfers"
         case .productMerge: "Same product?"
         case .duplicateClaim: "Duplicates"
         case .suggestion: "Suggestions"
         case .memberHold: "Your call"
-        case .shelfTriage: "Shelf triage"
         case .unrecognized(let raw): raw
         }
     }
 
     public var symbol: String {
         switch self {
-        case .overdueTask: "checklist"
-        case .agingEvidence: "hourglass"
-        case .booking: "receipt"
         case .statementMatch: "building.columns"
         case .transferPair: "arrow.left.arrow.right"
         case .productMerge: "arrow.triangle.merge"
         case .duplicateClaim: "doc.on.doc"
         case .suggestion: "sparkles"
         case .memberHold: "hand.raised"
-        case .shelfTriage: "shippingbox"
         case .unrecognized: "questionmark.circle"
-        }
-    }
-
-    /// Money and identity reviews: the member confirms a validated draft in the kind's own
-    /// editor, so these never take a one-tap write whatever a row lists.
-    var opensEditorOnly: Bool {
-        switch self {
-        case .booking, .statementMatch, .transferPair, .productMerge, .duplicateClaim: true
-        case .overdueTask, .agingEvidence, .suggestion, .memberHold, .shelfTriage, .unrecognized: false
         }
     }
 
     /// Kinds whose review surface exists only on web; their rows hand off to `open`.
     var reviewsOnWeb: Bool {
         switch self {
-        case .booking, .statementMatch, .transferPair, .productMerge, .duplicateClaim, .shelfTriage: true
-        case .overdueTask, .agingEvidence, .suggestion, .memberHold, .unrecognized: false
+        case .statementMatch, .transferPair, .productMerge, .duplicateClaim: true
+        case .suggestion, .memberHold, .unrecognized: false
         }
     }
 }
@@ -63,8 +46,6 @@ public enum TodayRowWrite: Hashable, Sendable {
     case acceptSuggestion(id: String, fingerprint: String, entity: EntityKey, recordID: String)
     /// `suggestion.review`, recording the miss without changing the record.
     case dismissSuggestion(id: String)
-    /// The declared task `complete` action.
-    case completeTask(id: String)
 }
 
 /// Where a Today row opens.
@@ -91,20 +72,13 @@ public struct TodayRowPlan: Hashable, Sendable {
         }
         var accept: TodayRowWrite?
         var dismiss: TodayRowWrite?
-        if !kind.opensEditorOnly {
-            switch row.source {
-            case .value1(let source):
-                if row.actions.contains(.accept), let subject {
-                    accept = .acceptSuggestion(
-                        id: source.suggestionId, fingerprint: source.fingerprint,
-                        entity: subject.key, recordID: subject.id)
-                }
-                if row.actions.contains(.reject) { dismiss = .dismissSuggestion(id: source.suggestionId) }
-            case .value2(let source):
-                if row.actions.contains(.accept) { accept = .completeTask(id: source.taskId) }
-            default:
-                break
+        if kind == .suggestion, case .value1(let source) = row.source {
+            if row.actions.contains(.accept), let subject {
+                accept = .acceptSuggestion(
+                    id: source.suggestionId, fingerprint: source.fingerprint,
+                    entity: subject.key, recordID: subject.id)
             }
+            if row.actions.contains(.reject) { dismiss = .dismissSuggestion(id: source.suggestionId) }
         }
         self.kind = kind
         self.accept = accept
@@ -114,21 +88,13 @@ public struct TodayRowPlan: Hashable, Sendable {
             TodayRowDestination.web(
                 path: open.to, query: (open.search ?? [:]).mapValues(Self.searchValue), fragment: open.hash)
         }
-        if kind.reviewsOnWeb {
+        if kind.reviewsOnWeb || row.open?.to == "/work" {
             destination = web
         } else if let subject {
             destination = .record(subject.key, id: subject.id)
         } else {
             destination = web
         }
-    }
-
-    /// The accept control's wording: the task action's declared label, else Accept.
-    public var acceptLabel: String {
-        if case .completeTask = accept, let plan = HeroActionRunner.plan(for: .complete, on: .task) {
-            return plan.label
-        }
-        return "Accept"
     }
 
     /// One web search value as the router writes it: a plain string, quoted when it would
@@ -182,14 +148,6 @@ extension CubbyClient {
                     correction: .value1(SuggestionCorrectionFalse(present: .falseValue)),
                     reason: .value(nil), evidence: .value(nil), intent: .history, suggestionId: id))
             return []
-        case .completeTask(let id):
-            guard let plan = HeroActionRunner.plan(for: .complete, on: .task) else {
-                throw HeroActionError.unsupported(EntityHeroActionID.complete.rawValue)
-            }
-            let row = EntityRow(id: id, title: "", subtitle: nil, imageURL: nil, raw: .object([:]))
-            _ = try await HeroActionRunner(client: self).perform(
-                plan, on: .task, row: row, values: [:], confirmed: false)
-            return [.task]
         }
     }
 }

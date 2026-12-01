@@ -1412,7 +1412,7 @@ export const paymentMatching: Pick<
       const plan = planFor(order);
       if (plan.kind === "conflicting") {
         publishPaymentReview(() =>
-          c.gap.decision(PAYMENT_REVIEW_QUESTIONS.evidenceConflict),
+          c.gap.agent(PAYMENT_REVIEW_QUESTIONS.evidenceConflict),
         );
         continue;
       }
@@ -1426,7 +1426,8 @@ export const paymentMatching: Pick<
         );
       if (ambiguous) {
         publishPaymentReview(() =>
-          c.gap.decision(PAYMENT_REVIEW_QUESTIONS.chargeChoice, {
+          c.gap.choose(PAYMENT_REVIEW_QUESTIONS.chargeChoice, {
+            holdKind: "settlement_conflict",
             actions: (plan.partial
               ? plan.candidates
               : choicesFor(order).eligible
@@ -1474,7 +1475,8 @@ export const paymentMatching: Pick<
       }
       if (competing) {
         publishPaymentReview(() =>
-          c.gap.decision(PAYMENT_REVIEW_QUESTIONS.ownerChoice, {
+          c.gap.choose(PAYMENT_REVIEW_QUESTIONS.ownerChoice, {
+            holdKind: "settlement_conflict",
             actions: (plan.matches ?? []).flatMap((match) => [
               {
                 channel: "identity" as const,

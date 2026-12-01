@@ -1,5 +1,7 @@
 /** Batched reads for Needs you and the work carrying a Run. */
+import { entitySchema } from "@cubby/schemas/entity";
 import { passWork, type PassWork } from "@cubby/schemas/kernel/machinery";
+import { gapWorkClass, kernelGap } from "@cubby/schemas/kernel/stage";
 import {
   needsYouPage,
   runWork,
@@ -8,6 +10,7 @@ import {
 } from "@cubby/schemas/kernel/work";
 import { getTableColumns, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
+import type { z } from "zod";
 
 import type { Database } from "~/server/db/database";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
@@ -20,9 +23,10 @@ import {
 import { askRejectedSql } from "~/server/kernel/ask-rejection";
 import { isoText } from "~/server/kernel/sql-time";
 
+import { readAskRetryWork } from "./ask-gap";
 import { passOrder } from "./claim";
 import { machineryErrorText } from "./error-presentation";
-import { MEMBER_WORK_GAP_PATH } from "./held-gap";
+import { classifiedGapSql, gapSinceSql } from "./held-gap";
 import { clusterKeySql } from "./precedent";
 import type { KernelRegistry } from "./registry";
 import { ASK, STAGE } from "./vocab";
@@ -31,10 +35,20 @@ const publicEntity = alias(entityIdentity, "e");
 
 type Q = Pick<RepositoryQueryClient, "execute">;
 
+type WorkItem = NeedsYouPage["items"][number];
+type WorkAction = WorkItem["actions"][number];
 type NeedsYouSupplement = Pick<
-  NeedsYouPage["items"][number],
-  "entity" | "shortcode" | "firstGap"
-> & { actions?: NeedsYouPage["items"][number]["actions"] };
+  WorkItem,
+  "entity" | "shortcode" | "firstGap" | "since" | "reconciler" | "gapKind"
+> &
+  (
+    | {
+        workClass: "member_hold";
+        holdKind: NonNullable<WorkItem["holdKind"]>;
+        actions: readonly [WorkAction, ...WorkAction[]];
+      }
+    | { workClass: "evidence_wait" | "agent_work"; holdKind: null }
+  );
 
 export type NeedsYouOptions = {
   selected?: readonly { entity: string; shortcode: string }[];
@@ -50,11 +64,13 @@ export type NeedsYouOptions = {
    * `agent`: the same read over gaps an agent supplies, the research Cubby
    * routes out of Needs you. Supplements are member rows and are left out.
    */
-  actor?: "you" | "agent";
+  actor?: "you" | "agent" | "evidence";
+  entities?: readonly string[];
+  memberPartyId?: string | null;
   /** Counts by reason and record type instead of rows. */
   summary?: true;
   /** One reason and record type's rows. */
-  group?: Pick<NeedsYouSupplement, "entity" | "firstGap">;
+  group?: { key: string };
 };
 
 export async function loadRunPasses(q: Q, runId: string): Promise<PassWork[]> {
@@ -88,33 +104,27 @@ export async function loadRunPasses(q: Q, runId: string): Promise<PassWork[]> {
   );
 }
 
-/**
- * One row per cluster of public records with a member-supplied gap, oldest
- * first; each row is its oldest record with the cluster's key, size and first
- * records. No per-record reads.
- */
-export async function readNeedsYou(
-  db: Database,
-  registry: KernelRegistry,
-  options: NeedsYouOptions = {},
-): Promise<NeedsYouPage> {
-  const consumers = [...registry.machinery.values()].flatMap((capability) =>
+const severity = sql`CASE stage WHEN ${STAGE.ended} THEN 0 WHEN ${STAGE.stuck} THEN 1
+    WHEN ${STAGE.working} THEN 2 WHEN ${STAGE.needsYou} THEN 3 WHEN ${STAGE.waiting} THEN 4 ELSE 5 END`;
+
+const machineryConsumers = (registry: KernelRegistry) =>
+  [...registry.machinery.values()].flatMap((capability) =>
     (capability.scopes ?? []).map((kind) => ({
       entity: capability.entity,
       kind,
     })),
   );
-  const limit = Math.max(1, Math.min(100, Math.floor(options.limit ?? 50)));
-  const offset = Math.max(0, Math.floor(options.offset ?? 0));
-  const actor = options.actor ?? "you";
-  const gapPath =
-    actor === "you"
-      ? MEMBER_WORK_GAP_PATH
-      : '$[*] ? (@.actor == "agent" && !(@.askState == "abandoned"))';
-  const memberGap = sql`jsonb_path_query_first(s.gaps, ${gapPath}::jsonpath)`;
-  // Literal text keeps the containment probe on the gaps index.
-  const memberActor = sql.raw(`s.gaps @> '[{"actor":"${actor}"}]'::jsonb`);
-  const additional = options.additional ?? [];
+/** The scope gap relation shared by Needs you and the Work queue. */
+export function scopeGapRecordsSql(
+  registry: KernelRegistry,
+  options: {
+    workClass?: z.output<typeof gapWorkClass>;
+    excludeDirty?: boolean;
+    supplementalAsks?: readonly NeedsYouSupplement[];
+    entities?: readonly string[];
+    memberPartyId?: string | null;
+  } = {},
+): SQL {
   const actionTokens = (gap: SQL) => sql`ARRAY(
     SELECT DISTINCT ref.token
     FROM jsonb_array_elements(coalesce((${gap})->'actions', '[]'::jsonb)) action
@@ -123,7 +133,7 @@ export async function readNeedsYou(
   )`;
   const canonicalSubjects = (scopes: SQL) => sql`
     SELECT DISTINCT ON (ref."scopeKind", ref."scopeKey")
-      ref."scopeKind", ref."scopeKey", e.id, e.kind AS entity, e.shortcode
+      ref."scopeKind", ref."scopeKey", e.id, e.kind AS entity, e.shortcode, e."createdAt"
     FROM (
       SELECT m."scopeKind", m."scopeKey", k."entityId" AS id, k.entity AS kind
       FROM ${scopes} m JOIN "RecordKey" k USING ("scopeKind", "scopeKey")
@@ -158,61 +168,136 @@ export async function readNeedsYou(
     JOIN "Entity" e ON e.id = ref.id AND e.kind = ref.kind
       AND ${notDeleted(publicEntity)} AND e."mergedIntoId" IS NULL
     ORDER BY ref."scopeKind", ref."scopeKey", (e.kind = 'sourceOccurrence'), e.kind, e.shortcode`;
-  const severity = sql`CASE stage WHEN ${STAGE.ended} THEN 0 WHEN ${STAGE.stuck} THEN 1
-    WHEN ${STAGE.working} THEN 2 WHEN ${STAGE.needsYou} THEN 3 WHEN ${STAGE.waiting} THEN 4 ELSE 5 END`;
+  return sql`
+    WITH consumers AS MATERIALIZED (
+      SELECT * FROM jsonb_to_recordset(${JSON.stringify(machineryConsumers(registry))}::jsonb) c(entity text, kind text)
+    ), member_scopes AS MATERIALIZED (
+      SELECT s."scopeKind", s."scopeKey", s.stage, detail.gap,
+        ${gapSinceSql(sql`detail.gap`, sql`p."createdAt"`, sql`coalesce(s."inputsChangedAt", s."reconciledAt")`)} AS since,
+        ${actionTokens(sql`detail.gap`)} AS action_tokens
+      FROM "ScopeState" s
+      LEFT JOIN "Drift" p USING ("scopeKind", "scopeKey")
+      CROSS JOIN LATERAL jsonb_array_elements(s.gaps) stored(gap)
+      CROSS JOIN LATERAL (${classifiedGapSql(sql`stored.gap`, sql`s."scopeKind"`, sql`s."scopeKey"`, sql`p.difference`)}) detail
+      WHERE s."mergedIntoKey" IS NULL AND s.gaps <> '[]'::jsonb
+        AND ${
+          options.workClass
+            ? sql`detail.gap->>'workClass' = ${options.workClass}`
+            : sql`detail.gap->>'workClass' <> ${gapWorkClass.enum.member_hold}`
+        }
+        AND detail.gap->>'askState' IS DISTINCT FROM ${kernelGap.shape.askState.unwrap().unwrap().enum.abandoned}
+        AND detail.gap->>${"inputHash"} IS NULL
+        ${options.workClass === "member_hold" ? sql`AND s.gaps @> '[{"actor":"you"}]'::jsonb` : sql``}
+    ), actionable AS MATERIALIZED (
+      SELECT * FROM member_scopes m WHERE ${
+        options.excludeDirty
+          ? sql`NOT EXISTS (SELECT 1 FROM "ScopeDirty" d
+              WHERE d."scopeKind" = m."scopeKind" AND d."scopeKey" = m."scopeKey")`
+          : sql`true`
+      }
+    ), scope_records AS (
+      SELECT DISTINCT ON (entity, shortcode, cluster) entity, shortcode, id, "scopeKind", "scopeKey",
+        since, severity, cluster, "firstGap", gap
+      FROM (
+        SELECT subject.*, coalesce(m.since, ${isoText(sql`subject."createdAt"`)}) AS since,
+          m.gap->>${"input"} AS "firstGap", m.gap,
+          ${clusterKeySql(sql`subject.entity`, sql`m."scopeKind"`, sql`m.gap`)} AS cluster,
+          CASE WHEN stage IN (${STAGE.ended}, ${STAGE.stuck}, ${STAGE.working})
+            THEN ${severity} ELSE CASE WHEN m.gap->>'workClass' = ${gapWorkClass.enum.member_hold} THEN 3 ELSE 4 END END AS severity
+        FROM (${canonicalSubjects(sql`actionable`)}) subject
+        JOIN actionable m USING ("scopeKind", "scopeKey")
+        WHERE subject.shortcode IS NOT NULL
+          ${
+            options.memberPartyId === undefined
+              ? sql``
+              : sql`
+            AND (subject.entity <> ${entitySchema.enum.email} OR EXISTS (
+              SELECT FROM "Email" source WHERE source.id = subject.id AND ${notDeleted("source")} AND source."ledgerPartyId" = ${options.memberPartyId}::uuid
+            ))`
+          }
+          ${options.entities ? sql`AND subject.entity IN (SELECT jsonb_array_elements_text(${JSON.stringify(options.entities)}::jsonb))` : sql``}
+      ) ranked
+      ORDER BY entity, shortcode, cluster, since, "scopeKind", "scopeKey"
+    )
+    SELECT * FROM scope_records
+    ${
+      options.supplementalAsks?.length
+        ? sql`
+    UNION ALL
+    SELECT candidate.entity, candidate.shortcode, e.id, candidate.reconciler, NULL::text, candidate.since,
+      4, md5(jsonb_build_array(candidate.reconciler, candidate."workClass", candidate."firstGap")::text), candidate."firstGap",
+      jsonb_build_object('kind', candidate."gapKind", 'workClass', candidate."workClass")
+    FROM jsonb_to_recordset(${JSON.stringify(options.supplementalAsks)}::jsonb) candidate(
+      entity text, shortcode text, reconciler text, since text, "workClass" text, "gapKind" text, "firstGap" text
+    ) JOIN "Entity" e ON e.kind = candidate.entity AND e.shortcode = candidate.shortcode
+    `
+        : sql``
+    }
+`;
+}
+
+/**
+ * One row per cluster of public records with a member-supplied gap, oldest
+ * first; each row is its oldest record with the cluster's key, size and first
+ * records. No per-record reads.
+ */
+export async function readNeedsYou(
+  db: Database,
+  registry: KernelRegistry,
+  options: NeedsYouOptions = {},
+): Promise<NeedsYouPage> {
+  const limit = Math.max(1, Math.min(100, Math.floor(options.limit ?? 50)));
+  const offset = Math.max(0, Math.floor(options.offset ?? 0));
+  const actor = options.actor ?? "you";
+  const workClass =
+    actor === "you"
+      ? "member_hold"
+      : actor === "agent"
+        ? "agent_work"
+        : "evidence_wait";
+  const retryWork =
+    options.memberPartyId === undefined
+      ? null
+      : await readAskRetryWork(db, registry, options.memberPartyId);
+  const additional = [
+    ...(options.additional ?? []),
+    ...(actor === "you"
+      ? (retryWork?.paid.map(({ item }) => item) ?? [])
+      : (retryWork?.other ?? [])),
+  ].filter(
+    (row) =>
+      row.workClass === workClass &&
+      (!options.entities || options.entities.includes(row.entity)),
+  );
   const result = await repositoryQueries(db).execute<{
     items: unknown;
     count: number;
     clusterCount: number;
   }>(sql`
-    WITH consumers AS MATERIALIZED (
-      SELECT * FROM jsonb_to_recordset(${JSON.stringify(consumers)}::jsonb) c(entity text, kind text)
-    ), member_scopes AS MATERIALIZED (
-      SELECT s."scopeKind", s."scopeKey", s.stage, gap,
-        gap->>${"input"} IS NOT NULL AS actionable, gap->>'since' AS since,
-        ${actionTokens(sql`gap`)} AS action_tokens
-      FROM "ScopeState" s
-      CROSS JOIN LATERAL (SELECT ${memberGap} AS gap OFFSET 0) detail
-      WHERE s."mergedIntoKey" IS NULL AND ${memberActor}
-    ), actionable AS MATERIALIZED (
-      SELECT "scopeKind", "scopeKey", stage, since, action_tokens, gap
-      FROM member_scopes m WHERE actionable${
-        options.cluster
-          ? sql` AND NOT EXISTS (SELECT 1 FROM "ScopeDirty" d
-              WHERE d."scopeKind" = m."scopeKind" AND d."scopeKey" = m."scopeKey")`
-          : sql``
-      }
-    ), eligible AS MATERIALIZED (
-      SELECT DISTINCT ON (entity, shortcode) entity, shortcode, id, "scopeKind", "scopeKey", since, severity, cluster, "firstGap"
-      FROM (
-        SELECT subject.*, m.since, m.gap->>${"input"} AS "firstGap",
-          ${clusterKeySql(sql`subject.entity`, sql`m."scopeKind"`, sql`m.gap`)} AS cluster,
-          min(${severity}) OVER (PARTITION BY subject.entity, subject.shortcode) AS severity
-        FROM (${canonicalSubjects(sql`actionable`)}) subject
-        JOIN actionable m USING ("scopeKind", "scopeKey")
-        WHERE subject.shortcode IS NOT NULL
-      ) ranked
-      ORDER BY entity, shortcode, since NULLS LAST, "scopeKind", "scopeKey"
+    WITH eligible AS MATERIALIZED (
+      ${scopeGapRecordsSql(registry, { workClass, ...options, excludeDirty: !!options.cluster })}
     ), combined AS (
-      SELECT *, 0::bigint AS ordinal, NULL::jsonb AS "extraActions" FROM eligible
+      SELECT *, 0::bigint AS ordinal FROM eligible
       UNION ALL
       SELECT extra.item->>'entity', extra.item->>${"shortcode"}, NULL::uuid,
-        NULL::text, NULL::text, NULL::text, ${actor === "agent" ? 4 : 3},
-        md5(jsonb_build_array(extra.item->>'entity', NULL, NULL, extra.item->>'firstGap', '[]'::jsonb)::text),
-        extra.item->>'firstGap', extra.ordinal, coalesce(extra.item->'actions', '[]'::jsonb)
+        extra.item->>'reconciler', NULL::text, extra.item->>'since',
+        ${actor === "you" ? 3 : 4},
+        ${clusterKeySql(sql`extra.item->>'entity'`, sql`extra.item->>'reconciler'`, sql`detail.gap`)},
+        extra.item->>'firstGap', detail.gap, extra.ordinal
       FROM jsonb_array_elements(${JSON.stringify(additional)}::jsonb)
         WITH ORDINALITY AS extra(item, ordinal)
-      WHERE NOT EXISTS (
-        SELECT 1 FROM eligible
-        WHERE entity = extra.item->>'entity' AND shortcode = extra.item->>${"shortcode"}
-      )
-    ), clustered AS MATERIALIZED (
+      CROSS JOIN LATERAL (SELECT jsonb_build_object(
+        'input', extra.item->>'firstGap', 'kind', extra.item->>'gapKind',
+        'workClass', extra.item->>'workClass', 'holdKind', extra.item->>'holdKind',
+        'actions', coalesce(extra.item->'actions', '[]'::jsonb)
+      ) AS gap) detail
+        ), clustered AS MATERIALIZED (
       SELECT combined.*,
         count(*) OVER (PARTITION BY cluster) AS cluster_count,
         row_number() OVER (PARTITION BY cluster
           ORDER BY (ordinal > 0), since NULLS LAST, entity, shortcode) AS cluster_rank
       FROM combined WHERE ${options.cluster ? sql`cluster = ${options.cluster}` : sql`true`}
-        AND ${options.group ? sql`entity = ${options.group.entity} AND "firstGap" = ${options.group.firstGap}` : sql`true`}
+        AND ${options.group ? sql`cluster = ${options.group.key}` : sql`true`}
     )
     ${
       options.summary
@@ -220,7 +305,10 @@ export async function readNeedsYou(
     SELECT coalesce(sum(grouped.count), 0)::int AS count, 0 AS "clusterCount", '[]'::jsonb AS items,
       coalesce(jsonb_agg(to_jsonb(grouped) ORDER BY grouped.count DESC, grouped."firstGap", grouped.entity), '[]'::jsonb) AS groups
     FROM (
-      SELECT entity, "firstGap", count(*)::int AS count FROM clustered GROUP BY entity, "firstGap"
+      SELECT cluster AS key, entity, "firstGap", "scopeKind" AS reconciler,
+        gap->>'kind' AS "gapKind", gap->>'workClass' AS "workClass", gap->>'holdKind' AS "holdKind",
+        min(since) AS since, count(*)::int AS count
+      FROM clustered GROUP BY cluster, entity, "firstGap", "scopeKind", "gapKind", "workClass", "holdKind"
     ) grouped`
         : sql`, samples AS (
       SELECT cluster, jsonb_agg(shortcode ORDER BY cluster_rank) AS sample
@@ -245,29 +333,15 @@ export async function readNeedsYou(
       WHERE p.id IS NOT NULL
       UNION
       SELECT consumer.kind, p.id::text, p.id
-      FROM page p JOIN consumers consumer ON consumer.entity = p.entity
+      FROM page p
+      JOIN jsonb_to_recordset(${JSON.stringify(machineryConsumers(registry))}::jsonb) consumer(entity text, kind text)
+        ON consumer.entity = p.entity
       WHERE p.id IS NOT NULL
-      UNION
-      SELECT m."scopeKind", m."scopeKey", p.id
-      FROM member_scopes m
-      JOIN page p ON (p.entity || ':' || p.id::text) = ANY(m.action_tokens)
-      WHERE NOT m.actionable
-    ), sibling_scopes AS MATERIALIZED (
-      SELECT k."scopeKind", k."scopeKey", detail.stage, detail.action_tokens
-      FROM (SELECT DISTINCT "scopeKind", "scopeKey" FROM siblings) k
-      CROSS JOIN LATERAL (
-        SELECT s.stage, ${actionTokens(memberGap)} AS action_tokens
-        FROM "ScopeState" s
-        WHERE s."scopeKind" = k."scopeKind" AND s."scopeKey" = k."scopeKey"
-          AND s."mergedIntoKey" IS NULL AND (${memberGap})->>${"input"} IS NULL
-        LIMIT 1
-      ) detail
     ), sibling_severity AS (
-      SELECT subject.id, min(${severity}) AS severity
-      FROM (${canonicalSubjects(sql`sibling_scopes`)}) subject
-      JOIN sibling_scopes USING ("scopeKind", "scopeKey")
-      JOIN siblings USING ("scopeKind", "scopeKey", id)
-      GROUP BY subject.id
+      SELECT siblings.id, min(${severity}) AS severity
+      FROM siblings JOIN "ScopeState" s USING ("scopeKind", "scopeKey")
+      WHERE s."mergedIntoKey" IS NULL AND s.stage IN (${STAGE.ended}, ${STAGE.stuck}, ${STAGE.working})
+      GROUP BY siblings.id
     )
     SELECT (SELECT count(*)::int FROM clustered) AS count,
       (SELECT count(*)::int FROM clustered WHERE cluster_rank = 1) AS "clusterCount",
@@ -278,16 +352,13 @@ export async function readNeedsYou(
             WHEN 3 THEN ${STAGE.needsYou} WHEN 4 THEN ${STAGE.waiting} ELSE ${STAGE.done} END,
           'since', page.since,
           'firstGap', page."firstGap",
-          'actions', CASE WHEN page.ordinal = 0 THEN detail.gap->'actions' ELSE page."extraActions" END,
+          'actions', page.gap->'actions',
+          'reconciler', page."scopeKind", 'gapKind', page.gap->>'kind',
+          'workClass', page.gap->>'workClass', 'holdKind', page.gap->>'holdKind',
           'cluster', jsonb_build_object('key', page.cluster, ${"count"}::text, page.cluster_count, 'sample', samples.sample)
         ) ORDER BY (page.ordinal > 0), page.since NULLS LAST, page.ordinal, page.entity, page.shortcode)
         FROM page LEFT JOIN sibling_severity USING (id)
         LEFT JOIN samples USING (cluster)
-        LEFT JOIN LATERAL (
-          SELECT ${memberGap} AS gap
-          FROM "ScopeState" s WHERE page.ordinal = 0
-            AND s."scopeKind" = page."scopeKind" AND s."scopeKey" = page."scopeKey"
-        ) detail ON true
       ), '[]'::jsonb) AS items`
     }`);
   return needsYouPage.parse(result.rows[0]);

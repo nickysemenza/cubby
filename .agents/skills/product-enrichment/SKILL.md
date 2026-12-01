@@ -23,9 +23,9 @@ For member-input triage, `machinery_read.needs_you` pages the kernel's record
 gaps with `pageSize` and `cursor`; `machinery_read.read` shows a record's complete
 evidence and actions. Research backlog uses the entity's `research-queue` saved
 view. Public Product facts are shared work; private original/order/account work
-follows current source ownership. Settle what the evidence allows; when you
-cannot decide, call `activity.resolve_run_finding` with `action: "ask_member"`
-and one specific `question`.
+follows current source ownership. Record supported values and their sources.
+Keep uncertain Product facts in Agent work while another source can clarify
+them. Name a missing fact in its Evidence wait.
 
 Use supplied `PRD-` identifiers regardless of inventory. Enrichment never
 decides whether an import line becomes a Product and never receives inventory.

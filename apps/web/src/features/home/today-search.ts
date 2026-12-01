@@ -40,7 +40,11 @@ export function todaySearchFromSuggestions(search: {
   sweep?: string;
 }): TodaySearch {
   return todaySearchSchema.parse({
-    kind: search.family ? FAMILY_KIND[search.family] : undefined,
+    kind: search.family
+      ? FAMILY_KIND[search.family]
+      : search.record || search.runId
+        ? "suggestion"
+        : undefined,
     record: search.record,
     run: search.runId,
     sweep: search.sweep,

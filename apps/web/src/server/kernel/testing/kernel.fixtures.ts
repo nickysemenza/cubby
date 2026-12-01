@@ -235,6 +235,7 @@ export function fixtureModule(hooks: FixtureHooks = {}) {
         }
       : { tier: "fast" },
     label: "a category",
+    includedRoute: () => "workers_ai",
     async produce(input, { db }) {
       const category = await (
         hooks.categorize ?? (async () => "Uncategorized")
@@ -600,7 +601,7 @@ export function fixtureModule(hooks: FixtureHooks = {}) {
         if (answer.status === "answered") value = answer.output.category;
       }
       if (value !== null && vetoed.has(value)) {
-        c.gap.decision(`a category other than ${value}`);
+        c.gap.agent(`a category other than ${value}`);
         value = null;
       }
       c.patch(categoryWrites, input.id, { category: value });

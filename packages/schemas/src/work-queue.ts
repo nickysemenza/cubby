@@ -1,3 +1,4 @@
+import { gapCause } from "./kernel/stage";
 import { z } from "zod";
 
 import { incompleteWorkDiagnosticSource } from "./work-diagnostic-facts";
@@ -156,6 +157,7 @@ const workQueueRowSchema = z
     executor: workExecutor,
     /** Plain text; a gap row's is its gap messages as sentences. */
     reason: z.string(),
+    cause: gapCause.nullable().optional(),
     /** Any-of memberships: data checks, problem keys, or a source's keys. */
     reasonKeys: z.array(z.string().min(1)),
     /** The members who can act; shared work lists every member. Empty is

@@ -59,6 +59,7 @@ export type StoredDecision = DecisionInput & {
  * reconciler owns.
  */
 export type DecisionWriters = {
+  paidAskBatchAuthorized?: boolean;
   field?(tx: Database, decision: StoredDecision): Promise<void>;
   reject?(tx: Database, decision: StoredDecision): Promise<void>;
 };
@@ -286,6 +287,7 @@ export async function decide(
           askHash,
           outcome,
           actorKind(actor),
+          writers.paidAskBatchAuthorized,
         );
         continue;
       }

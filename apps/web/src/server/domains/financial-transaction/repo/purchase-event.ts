@@ -1376,7 +1376,7 @@ export function createPurchaseEvent({
         recorded.length &&
         !recorded.every((row) => ownAllocations.has(row.id))
       ) {
-        if (prior?.kind === "review") c.gap.decision(prior.reason);
+        if (prior?.kind === "review") c.gap.agent(prior.reason);
         retained(c);
         return c.done();
       }
@@ -1384,7 +1384,7 @@ export function createPurchaseEvent({
         (row) => row.id === transaction.accountId && !row.deletedAt,
       );
       if (!account) {
-        c.gap.decision("a live financial account");
+        c.gap.evidence("a live financial account", "cubby");
         retained(c);
         return c.done();
       }
@@ -1574,7 +1574,8 @@ export function createPurchaseEvent({
           retained(c);
           return c.done();
         }
-        c.gap.decision(blocker.reason, {
+        c.gap.choose(blocker.reason, {
+          holdKind: "identity_ambiguity",
           actions: input.vendors
             .filter((row) => !row.deletedAt)
             .map((row) => ({
@@ -1599,7 +1600,7 @@ export function createPurchaseEvent({
       ];
       const creations = bookingVendorCreations(bookings, checked);
       if (creations.kind !== "ready") {
-        c.gap.decision(creations.reason);
+        c.gap.agent(creations.reason);
         retained(c);
         return c.done();
       }
@@ -1620,7 +1621,7 @@ export function createPurchaseEvent({
         new Map([[0, { row: minted, candidates: [] }]]),
       );
       if (selection.kind !== "ready") {
-        c.gap.decision(selection.reason);
+        c.gap.agent(selection.reason);
         retained(c);
         return c.done();
       }
@@ -1783,9 +1784,10 @@ export function createPurchaseEvent({
           (row) => row.id === explicitPurchase && !row.deletedAt,
         )
       ) {
-        c.gap.decision(
+        c.gap.hold(
           "the Purchase chosen for this charge was removed; choose another Purchase or book it on its own",
           {
+            holdKind: "identity_ambiguity",
             actions: [
               {
                 channel: "assignment",
@@ -1888,9 +1890,9 @@ export function createPurchaseEvent({
             { actions },
           );
         } else {
-          c.gap.decision(
+          c.gap.choose(
             "whether this charge and the candidate Purchase are the same or distinct",
-            { actions },
+            { holdKind: "duplicate", actions },
           );
         }
         retained(c);
@@ -1908,7 +1910,7 @@ export function createPurchaseEvent({
         existingTarget?.itemizationExpectation ??
         resolved?.itemizationExpectation;
       if (!existingTarget && waiting === "required" && value("book") !== true) {
-        c.gap.evidence("waiting for order details", "you", {
+        c.gap.evidence("order details", sourceActor("the merchant"), {
           actions: [
             {
               channel: "assignment",
@@ -1938,7 +1940,7 @@ export function createPurchaseEvent({
           })
         : undefined;
       if (categoryChosen && !category) {
-        c.gap.decision("a live spending category");
+        c.gap.evidence("a live spending category", "cubby");
         retained(c);
         return c.done();
       }
@@ -1965,7 +1967,7 @@ export function createPurchaseEvent({
           )
         : 0n;
       if (available === null) {
-        c.gap.decision(
+        c.gap.agent(
           "the chosen Purchase has an unpriced or unclassified line or an uncertain payment, so its remaining capacity for this charge is unknown",
         );
         retained(c);
@@ -1997,7 +1999,7 @@ export function createPurchaseEvent({
           .reduce((sum, entry) => sum + entry.amountMinor, 0n),
       });
       if (capacity.kind === "refused") {
-        c.gap.decision(capacity.reason);
+        c.gap.agent(capacity.reason);
         retained(c);
         return c.done();
       }
@@ -2008,7 +2010,7 @@ export function createPurchaseEvent({
         existingPurchaseId &&
         holdsOtherSpending(c, input, existingPurchaseId)
       ) {
-        c.gap.decision(
+        c.gap.agent(
           "the Purchase this charge booked holds other spending; reconcile it before moving the charge",
         );
         retained(c);
@@ -2065,7 +2067,7 @@ export function createPurchaseEvent({
         next: [{ purchaseId, amountMinor: rows.allocation.amountMinor }],
       });
       if (violation) {
-        c.gap.decision(violation);
+        c.gap.agent(violation);
         retained(c);
         return c.done();
       }

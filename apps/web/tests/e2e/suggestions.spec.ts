@@ -38,7 +38,7 @@ import {
 /** Keep a scenario's generation independent of earlier imports in its worker database. */
 
 const needsYou = (page: Page) =>
-  page.getByRole("region", { name: "Needs you" });
+  page.getByRole("region", { name: "Suggestions" });
 
 test("reviews a field suggestion for a named record", async ({
   page,
@@ -113,7 +113,7 @@ test("reviews a field suggestion for a named record", async ({
     `/work/suggestions?record=product:${item.id}`,
   );
   // The moved review link lands on Today, scoped to the record.
-  await expect(page).toHaveURL(/\/\?record=product/);
+  await expect(page).toHaveURL(/record=product/);
   const field = needsYou(page)
     .getByRole("list", { name: "Needs you" })
     .getByRole("listitem");
@@ -289,7 +289,7 @@ test("prunes real Product tags and retains the assignment Decision", async ({
     field: "tags",
     value: ["ecosystem", "mount"],
   });
-  // The record's Needs you bar offers the stored proposal.
+  // The record's Suggestions offer the stored proposal.
   await gotoAuthenticatedPage(page, `/products/${product.id}`);
   await page
     .getByRole("button", { name: "Use ecosystem, mount", exact: true })
