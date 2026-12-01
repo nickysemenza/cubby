@@ -20,9 +20,12 @@ import {
 } from "~/server/db/retained-tables";
 import {
   financialTransactionAllocation,
+  orderMail,
+  orderMailEvent,
   purchase,
   expense,
 } from "~/server/db/schema";
+import { publishEmailLinkDecision } from "~/server/domains/email/repo/email-link-write";
 import { seedBankTransaction } from "~/server/domains/financial-transaction/repo/bank.fixtures";
 import {
   appendOrderEvidence,
@@ -464,6 +467,105 @@ describe("settlement from retained order evidence", () => {
       },
     ]);
     expect(await proofOwner()).toEqual([{ event: ownerB }]);
+  });
+
+  it("uses the reviewed Email event while another order has no capture", async () => {
+    const setup = await world();
+    const run = await startImportRunFixture(ctx.db, setup.run);
+    const db = getDb(ctx.db);
+    const checksum = "b".repeat(64);
+    const [original] = await db
+      .insert(orderMail)
+      .values({
+        ledgerPartyId: setup.party.id,
+        rawChecksum: checksum,
+        content: {
+          snippet: null,
+          bodyText: "Synthetic orders",
+          bodyHtml: null,
+          headers: {},
+        },
+      })
+      .returning();
+    const email = await insertWithShortcode(ctx.db, "email", {
+      ledgerPartyId: setup.party.id,
+      mailboxId: "synthetic-settlement-mailbox",
+      messageId: "synthetic-reviewed-events",
+      orderMailId: original!.id,
+      checksum,
+      status: "completed",
+    });
+    const [eventA, eventB] = await db
+      .insert(orderMailEvent)
+      .values(
+        ["SYNTHETIC-A", "SYNTHETIC-B"].map((orderId) => ({
+          orderMailId: original!.id,
+          event: "confirmation" as const,
+          orderId,
+          sourceKey: orderId,
+        })),
+      )
+      .returning();
+    const order = await syntheticOrder(
+      setup,
+      run,
+      "SYNTHETIC-A",
+      27,
+      "b",
+      email.id,
+    );
+    expect(order.purchaseId).toBeNull();
+    const target = await insertWithShortcode(ctx.db, "purchase", {
+      date: "2026-09-01",
+      vendorId: setup.vendor.id,
+    });
+    const [owner] = await db
+      .select({ key: recordKey.scopeKey })
+      .from(recordKey)
+      .where(
+        and(
+          eq(recordKey.entity, "purchase"),
+          eq(recordKey.entityId, target.id),
+        ),
+      );
+    const link = (
+      eventId: string,
+      decision: "linked" | "dismissed" = "linked",
+    ) =>
+      publishEmailLinkDecision(ctx.db, {
+        eventId,
+        purchaseId: target.id,
+        decision,
+        evidenceChecksum: checksum,
+        decidedByUserId: ctx.actor.userId,
+        proposedBy: "member",
+      });
+    await charge(setup.card.id, {
+      amount: 27,
+      postedDate: "2026-09-02",
+      merchant: setup.vendor.name,
+    });
+    const scope = { kind: "purchaseEvent", key: paymentAmountKey(2700n) };
+    const proof = async () => {
+      await reconcileNow(ctx.db, [scope]);
+      const [binding] = await db
+        .select({ event: evidenceBinding.eventKey })
+        .from(evidenceBinding)
+        .where(
+          and(
+            eq(evidenceBinding.factId, order.id),
+            eq(evidenceBinding.basis, "proven"),
+          ),
+        );
+      return binding?.event;
+    };
+    await link(eventB!.id);
+    expect(await proof()).toBe(orderEventKey(order));
+    await link(eventA!.id);
+    await link(eventA!.id, "dismissed");
+    expect(await proof()).toBe(orderEventKey(order));
+    await link(eventA!.id);
+    expect(await proof()).toBe(owner!.key);
   });
 
   it("dirties only the payment scope whose own amount gains a charge", async () => {

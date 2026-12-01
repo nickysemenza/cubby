@@ -31,10 +31,12 @@ import {
   purchase,
   vendorAccount,
 } from "~/server/db/generated/entity-table-definitions.gen";
+import { columnArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { householdDaySqlText, uuidArrayParam } from "~/server/db/helpers/query";
 import { type RepositoryQueryTransaction as DrizzleTransaction } from "~/server/db/repository-access.boundary";
 import { repositoryQueries as unwrapDb } from "~/server/db/repository-access.boundary";
+import { orderMailEvent } from "~/server/db/retained-tables";
 import {
   emailLinkDecisionsForEmailsSql,
   emailLinkDecisionsForOrderMailSql,
@@ -42,6 +44,15 @@ import {
 import { emailAcceptedEvidenceSql } from "~/server/domains/email/repo/email-sql";
 import { matchingOrderIdSql } from "~/server/domains/purchase-import/repo/order-identity-sql";
 import type { PageStoredMeta } from "~/server/generic/derived/repo/read-context";
+import { defineReadIndex } from "~/server/kernel/define";
+
+/** Matches the leading column of `OrderMailEvent_source_key`. */
+export const originalEvents = defineReadIndex(orderMailEvent, {
+  name: "orderMailEvent.original",
+  values: (row) => [row.orderMailId],
+  where: (values) =>
+    sql`${orderMailEvent.orderMailId} = ANY(${columnArrayParam(values)})`,
+});
 
 /**
  * The record an Emails section or filter is scoped to. A Vendor scope also
