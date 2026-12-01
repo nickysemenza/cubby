@@ -15,9 +15,8 @@
  * propagate its edges (a finished phase can't still be "blocking" its own
  * sub-projects), but the walk continues past it to check further-up
  * ancestors. Reuses `projectsById` (live, non-done) as the membership test
- * for "does this candidate project's own edges count" — no separate status
- * fetch needed, just the id→parentProjectId map to walk with (see
- * `allProjectParentRowsForActionable`).
+ * for "does this candidate project's own edges count", and the parent map
+ * for walking the hierarchy.
  *
  * Actionable = live, status in {not_started, in_progress, later}, zero
  * blocked reasons — partitioned into `next` (not_started/in_progress) and
@@ -40,26 +39,26 @@
  * `updatedAt` descending. `blocked` sorts by effective due date ascending
  * (nulls last), then name ascending.
  *
- * Single-user scale: everything is batch-loaded (5 queries — live open
- * tasks, all task edges, live open projects, all project edges, all live
- * projects' id/parentProjectId pairs for the ancestor walk — plus one
- * grouped subtask-count query) and computed in TS, no per-row queries.
+ * The graph reads follow outgoing live blocker edges from the matching
+ * tasks and their effective projects. The full Task read hydrates only
+ * matches for presentation.
  *
  * Subtask rows (`parentTaskId` set) are excluded from both `actionable` and
  * `blocked` — a checklist item is represented via its parent, not
- * independently. They still participate in `tasksById`/`taskEdgesByOwner`, so
- * a why-chain can walk through one if an edge points at it.
+ * independently. A why-chain can walk through one if an edge points at it.
  */
 import {
   type ProjectId,
   parseEntityId,
   type TaskId,
 } from "@cubby/schemas/identifiers";
-import type {
-  BlockedReason,
-  ProjectStatus,
-  TaskFilters,
-  TaskStatus,
+import {
+  type BlockedReason,
+  projectStatusSchema,
+  type ProjectStatus,
+  type TaskFilters,
+  taskStatusSchema,
+  type TaskStatus,
 } from "@cubby/schemas/project";
 import {
   type RawActionableTaskOut,
@@ -67,8 +66,7 @@ import {
   type RawBlockedTaskOut,
   rawTaskOut,
 } from "@cubby/schemas/work-raw-read";
-import { and, asc, ne } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
+import { inArray, sql } from "drizzle-orm";
 
 import { householdLocalDate } from "~/lib/household-date";
 import { effectiveTaskDueDate } from "~/lib/task-dates";
@@ -76,14 +74,12 @@ import type { Database } from "~/server/db";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { relations } from "~/server/db/helpers/relations";
 import { entityLink, project, task } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 import { listAll } from "~/server/generic/list/repo/list-all";
 
 import { taskScaffold } from "./lookup";
-import { hydrateTaskInheritanceRows } from "./task-project-inheritance";
 
 /** The subset of a live, non-done task's fields the chain walk needs. */
 type OpenTaskNode = {
@@ -92,6 +88,8 @@ type OpenTaskNode = {
   name: string;
   status: TaskStatus;
   projectId: ProjectId | null;
+  parentTaskId: TaskId | null;
+  blockers: TaskId[];
 };
 
 /** The subset of a live, non-done project's fields the chain walk needs. */
@@ -100,10 +98,17 @@ type OpenProjectNode = {
   shortcode: string;
   name: string;
   status: ProjectStatus;
+  parentProjectId: ProjectId | null;
+  blockers: ProjectId[];
 };
 
 type ChainNode = BlockedReason["chain"][number];
 
+const doneTask = sqlEnumConstant(taskStatusSchema, taskStatusSchema.enum.done);
+const doneProject = sqlEnumConstant(
+  projectStatusSchema,
+  projectStatusSchema.enum.done,
+);
 const MAX_CHAIN_DEPTH = 10;
 /** Defensive cap on the ancestor walk — mirrors project/subtree.ts's
  * `MAX_PROJECT_TREE_DEPTH`. A well-formed tree (cycles rejected at
@@ -138,9 +143,9 @@ function ancestorProjectIds(
 /**
  * Walk one representative path from `startId` (the nearest blocker),
  * following the first open edge at each hop: task → task via
- * `taskEdgesByOwner`, falling back to task → project via the task's own
- * `projectId` + `projectEdgesByOwner` once no further task edge is open;
- * project → project via `projectEdgesByOwner`. Cycle-guarded with a
+ * task dependencies, falling back to task → project via the task's effective
+ * project once no further task edge is open, and project → project via
+ * project dependencies. Cycle-guarded with a
  * `type:id` visited set seeded with the entity the reason belongs to (so the
  * chain never loops back to the task/project it's explaining), depth-capped
  * at {@link MAX_CHAIN_DEPTH}.
@@ -151,8 +156,6 @@ function buildChain(
   seedVisitedKey: string,
   tasksById: Map<TaskId, OpenTaskNode>,
   projectsById: Map<ProjectId, OpenProjectNode>,
-  taskEdgesByOwner: Map<TaskId, TaskId[]>,
-  projectEdgesByOwner: Map<ProjectId, ProjectId[]>,
 ): ChainNode[] {
   const chain: ChainNode[] = [];
   const visited = new Set<string>([seedVisitedKey]);
@@ -174,9 +177,7 @@ function buildChain(
         type: "task",
       });
 
-      const nextTask = taskEdgesByOwner
-        .get(t.id)
-        ?.find((blockerId) => tasksById.has(blockerId));
+      const nextTask = t.blockers[0];
       if (nextTask) {
         currentId = nextTask;
         currentType = "task";
@@ -186,11 +187,7 @@ function buildChain(
       const ownProject = t.projectId
         ? projectsById.get(t.projectId)
         : undefined;
-      const nextProject = ownProject
-        ? projectEdgesByOwner
-            .get(ownProject.id)
-            ?.find((blockerId) => projectsById.has(blockerId))
-        : undefined;
+      const nextProject = ownProject?.blockers[0];
       if (nextProject) {
         currentId = nextProject;
         currentType = "project";
@@ -208,25 +205,13 @@ function buildChain(
       type: "project",
     });
 
-    const nextProject = projectEdgesByOwner
-      .get(p.id)
-      ?.find((blockerId) => projectsById.has(blockerId));
+    const nextProject = p.blockers[0];
     if (!nextProject) break;
     currentId = nextProject;
     currentType = "project";
   }
 
   return chain;
-}
-
-/** Push `value` onto `map.get(key)`, creating the array on first insert. */
-function pushTo<K, V>(map: Map<K, V[]>, key: K, value: V): void {
-  const arr = map.get(key);
-  if (arr) {
-    arr.push(value);
-  } else {
-    map.set(key, [value]);
-  }
 }
 
 /**
@@ -286,104 +271,99 @@ function compareBlocked(a: RawBlockedTaskOut, b: RawBlockedTaskOut): number {
   return a.task.name.localeCompare(b.task.name);
 }
 
-async function loadTaskDependencyGraph(db: Database) {
-  const [taskEdgeRows, openProjectRows, projectEdgeRows, allProjectParentRows] =
-    await Promise.all([
-      getDb(db)
-        .select({
-          taskId: entityLink.fromEntityId,
-          blockedByTaskId: entityLink.toEntityId,
-        })
-        .from(entityLink)
-        .where(liveLinks("taskDependency"))
-        .orderBy(asc(entityLink.createdAt), asc(entityLink.id)),
-      getDb(db)
-        .select({
-          id: project.id,
-          shortcode: project.shortcode,
-          name: project.name,
-          status: project.status,
-        })
-        .from(project)
-        .where(and(notDeleted(project), ne(project.status, "done"))),
-      getDb(db)
-        .select({
-          projectId: entityLink.fromEntityId,
-          blockedByProjectId: entityLink.toEntityId,
-        })
-        .from(entityLink)
-        .where(liveLinks("projectDependency"))
-        .orderBy(asc(entityLink.createdAt), asc(entityLink.id)),
-      // ALL live projects (any status) — just enough to walk `parentProjectId`
-      // up from a task's project; done-ness is checked separately against
-      // `projectsById` per ancestor (see module doc comment).
-      getDb(db)
-        .select({ id: project.id, parentProjectId: project.parentProjectId })
-        .from(project)
-        .where(notDeleted(project)),
-    ]);
-  return {
-    taskEdgeRows,
-    openProjectRows,
-    projectEdgeRows,
-    allProjectParentRows,
-  };
+// UNION deduplicates the reachable IDs, so even malformed cyclic links terminate.
+async function loadTaskNodes(db: Database, shortcodes?: string[]) {
+  const liveOpenTasks = sql`${notDeleted(task)} AND ${task.status} <> ${doneTask}`;
+  const openEdges = sql`
+    SELECT ${entityLink.fromEntityId} AS owner, ${entityLink.toEntityId} AS blocker,
+           ${entityLink.createdAt} AS created, ${entityLink.id} AS id
+    FROM ${entityLink}
+    JOIN ${task} ON ${task.id} = ${entityLink.toEntityId} AND ${liveOpenTasks}
+    WHERE ${liveLinks("taskDependency")}
+  `;
+  const { rows } = await getDb(db).execute<OpenTaskNode>(sql`
+    WITH RECURSIVE edges AS NOT MATERIALIZED (${openEdges}), reachable(id) AS (
+      SELECT ${task.id} FROM ${task}
+      WHERE ${liveOpenTasks}
+      ${
+        shortcodes
+          ? sql`
+        AND ${inArray(task.shortcode, shortcodes)}
+        UNION
+        SELECT edges.blocker FROM reachable JOIN edges ON edges.owner = reachable.id
+      `
+          : sql``
+      }
+    )
+    SELECT ${task.id} AS id, ${task.shortcode} AS shortcode, ${task.name} AS name,
+           ${task.status} AS status, ${task.parentTaskId} AS "parentTaskId",
+           ${effectiveFieldSql<ProjectId | null>("task", "projectId")} AS "projectId",
+           ARRAY(SELECT blocker FROM edges WHERE owner = ${task.id} ORDER BY created, id) AS blockers
+    FROM reachable JOIN ${task} ON ${task.id} = reachable.id
+  `);
+  return rows;
+}
+
+async function loadProjectNodes(db: Database, roots: ProjectId[]) {
+  if (roots.length === 0) return [];
+  const openEdges = sql`
+    SELECT ${entityLink.fromEntityId} AS owner, ${entityLink.toEntityId} AS blocker,
+           ${entityLink.createdAt} AS created, ${entityLink.id} AS id
+    FROM ${entityLink}
+    JOIN ${project} ON ${project.id} = ${entityLink.toEntityId}
+      AND ${notDeleted(project)} AND ${project.status} <> ${doneProject}
+    WHERE ${liveLinks("projectDependency")}
+  `;
+  const { rows } = await getDb(db).execute<OpenProjectNode>(sql`
+    WITH RECURSIVE edges AS NOT MATERIALIZED (${openEdges}), reachable(id) AS (
+      SELECT ${project.id} FROM ${project}
+      WHERE ${notDeleted(project)} AND ${inArray(project.id, roots)}
+      UNION
+      SELECT adjacent.id FROM reachable
+      JOIN ${project} ON ${project.id} = reachable.id
+      CROSS JOIN LATERAL (
+        SELECT parent.id FROM "Project" parent
+        WHERE parent.id = ${project.parentProjectId} AND ${notDeleted("parent")}
+        UNION ALL
+        SELECT blocker FROM edges WHERE owner = ${project.id} AND ${project.status} <> ${doneProject}
+      ) adjacent
+    )
+    SELECT ${project.id} AS id, ${project.shortcode} AS shortcode, ${project.name} AS name,
+           ${project.status} AS status, ${project.parentProjectId} AS "parentProjectId",
+           ARRAY(
+             SELECT blocker FROM edges
+             WHERE owner = ${project.id} AND ${project.status} <> ${doneProject} ORDER BY created, id
+           ) AS blockers
+    FROM reachable JOIN ${project} ON ${project.id} = reachable.id
+  `);
+  return rows;
+}
+
+async function loadTaskDependencyGraph(db: Database, shortcodes?: string[]) {
+  const tasks = await loadTaskNodes(db, shortcodes);
+  const roots = [
+    ...new Set(tasks.flatMap((row) => (row.projectId ? [row.projectId] : []))),
+  ];
+  const projects = await loadProjectNodes(db, roots);
+  return { tasks, blockedReasonsFor: taskBlockerResolver(tasks, projects) };
 }
 
 function taskBlockerResolver(
-  hydratedOpenTaskRows: readonly OpenTaskNode[],
-  {
-    taskEdgeRows,
-    openProjectRows,
-    projectEdgeRows,
-    allProjectParentRows,
-  }: Awaited<ReturnType<typeof loadTaskDependencyGraph>>,
+  tasks: readonly OpenTaskNode[],
+  projects: readonly OpenProjectNode[],
 ) {
-  const tasksById = new Map<TaskId, OpenTaskNode>(
-    hydratedOpenTaskRows.map((row) => [
-      row.id,
-      {
-        id: row.id,
-        shortcode: row.shortcode,
-        name: row.name,
-        status: row.status,
-        projectId: row.projectId,
-      },
-    ]),
+  const tasksById = new Map(tasks.map((row) => [row.id, row]));
+  const projectsById = new Map(
+    projects.filter((row) => row.status !== "done").map((row) => [row.id, row]),
   );
-  const projectsById = new Map<ProjectId, OpenProjectNode>(
-    openProjectRows.map((row) => [row.id, row]),
-  );
-
-  // blockedByIds/blockingIds mirror `taskDependencyIds`' semantics (raw edge
-  // ids, regardless of the other side's live/done state) — built here from
-  // the same edge rows instead of a second pair of queries.
-  const blockedByIds = new Map<TaskId, TaskId[]>();
-  const blockingIds = new Map<TaskId, TaskId[]>();
-  // Edges grouped by owner, in the fetch's stable (createdAt, id) order —
-  // `.find(...)` over this array is the "first open edge" the chain walk uses.
-  const taskEdgesByOwner = new Map<TaskId, TaskId[]>();
-
-  for (const edge of taskEdgeRows) {
-    pushTo(blockedByIds, edge.taskId, edge.blockedByTaskId);
-    pushTo(blockingIds, edge.blockedByTaskId, edge.taskId);
-    pushTo(taskEdgesByOwner, edge.taskId, edge.blockedByTaskId);
-  }
-
-  const projectEdgesByOwner = new Map<ProjectId, ProjectId[]>();
-  for (const edge of projectEdgeRows) {
-    pushTo(projectEdgesByOwner, edge.projectId, edge.blockedByProjectId);
-  }
-
-  const parentProjectById = new Map<ProjectId, ProjectId | null>(
-    allProjectParentRows.map((row) => [row.id, row.parentProjectId]),
+  const parentProjectById = new Map(
+    projects.map((row) => [row.id, row.parentProjectId]),
   );
 
   const blockedReasonsFor = (row: OpenTaskNode) => {
     const reasons: BlockedReason[] = [];
     if (row.status === "blocked") reasons.push({ kind: "manual", chain: [] });
-    for (const blockerId of taskEdgesByOwner.get(row.id) ?? []) {
-      if (!tasksById.has(blockerId)) continue;
+    for (const blockerId of row.blockers) {
       reasons.push({
         kind: "task",
         chain: buildChain(
@@ -392,8 +372,6 @@ function taskBlockerResolver(
           `task:${row.id}`,
           tasksById,
           projectsById,
-          taskEdgesByOwner,
-          projectEdgesByOwner,
         ),
       });
     }
@@ -405,11 +383,8 @@ function taskBlockerResolver(
       ...ancestorProjectIds(row.projectId, parentProjectById),
     ];
     for (const candidateProjectId of candidateProjectIds) {
-      if (!projectsById.has(candidateProjectId)) continue;
-      for (const blockerProjectId of projectEdgesByOwner.get(
-        candidateProjectId,
-      ) ?? []) {
-        if (!projectsById.has(blockerProjectId)) continue;
+      for (const blockerProjectId of projectsById.get(candidateProjectId)
+        ?.blockers ?? []) {
         reasons.push({
           kind: "project",
           chain: buildChain(
@@ -418,8 +393,6 @@ function taskBlockerResolver(
             `project:${candidateProjectId}`,
             tasksById,
             projectsById,
-            taskEdgesByOwner,
-            projectEdgesByOwner,
           ),
         });
       }
@@ -427,27 +400,13 @@ function taskBlockerResolver(
     return reasons;
   };
 
-  return { blockedReasonsFor, blockedByIds, blockingIds };
+  return blockedReasonsFor;
 }
 
 /** Dependency state without Task presentation, quality, media, or public-ID hydration. */
 export async function readTaskActionability(db: Database) {
-  const [rows, graph] = await Promise.all([
-    getDb(db)
-      .select({
-        id: task.id,
-        shortcode: task.shortcode,
-        name: task.name,
-        status: task.status,
-        projectId: effectiveFieldSql<ProjectId | null>("task", "projectId"),
-        parentTaskId: task.parentTaskId,
-      })
-      .from(task)
-      .where(and(notDeleted(task), ne(task.status, "done"))),
-    loadTaskDependencyGraph(db),
-  ]);
-  const { blockedReasonsFor } = taskBlockerResolver(rows, graph);
-  return rows
+  const { tasks, blockedReasonsFor } = await loadTaskDependencyGraph(db);
+  return tasks
     .filter((row) => !row.parentTaskId)
     .map((row) => ({
       id: row.id,
@@ -467,13 +426,14 @@ export async function listActionableTasks(
   filters: TaskFilters = {},
 ): Promise<RawActionableTasksOut> {
   // Membership is delegated to the ordinary list predicate. The actionable
-  // renderer then adds its disclosed open/top-level semantics while retaining
-  // the full graph below to explain why a matching row is blocked.
+  // renderer loads only matching rows and the reachable blocker graph.
   const matching = await listAll((pagination) =>
     taskScaffold.read(db, {
       filters: { ...filters, completion: "open", topLevelOnly: true },
       sorts: [],
       pagination,
+      includeCount: false,
+      projection: ["id"],
     }),
   );
   const matchingShortcodes = new Set<string>(
@@ -483,28 +443,11 @@ export async function listActionableTasks(
     return { next: [], later: [], blocked: [] };
   }
 
-  const [openTaskRows, graph] = await Promise.all([
-    getDb(db).query.task.findMany({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(table, and(notDeleted(task), ne(task.status, "done"))),
-      },
-      ...relations.task.withProject,
-    }),
-    loadTaskDependencyGraph(db),
+  const shortcodes = [...matchingShortcodes];
+  const [{ tasks, blockedReasonsFor }, details] = await Promise.all([
+    loadTaskDependencyGraph(db, shortcodes),
+    taskScaffold.get(db, shortcodes),
   ]);
-
-  const hydratedOpenTaskRows = await hydrateTaskInheritanceRows(
-    db,
-    openTaskRows,
-  );
-  const { blockedReasonsFor } = taskBlockerResolver(
-    hydratedOpenTaskRows,
-    graph,
-  );
-
-  // The renderer groups records; the declared read loads each one.
-  const details = await taskScaffold.get(db, [...matchingShortcodes]);
   const recordByCode = new Map(
     details.data.map((row) => {
       const record = rawTaskOut.parse(row);
@@ -517,14 +460,13 @@ export async function listActionableTasks(
   const blocked: RawBlockedTaskOut[] = [];
   const today = householdLocalDate();
 
-  const appendActionableRow = (row: (typeof hydratedOpenTaskRows)[number]) => {
+  for (const row of tasks) {
     // Checklist items are represented via their parent, not surfaced as
     // independent actionable/blocked rows (they can still appear inside a
-    // why-chain through the shared blocker resolver — its graph stays
-    // unfiltered).
-    if (row.parentTaskId) return;
+    // why-chain through the shared blocker resolver).
+    if (row.parentTaskId) continue;
     const taskOutRow = recordByCode.get(row.shortcode);
-    if (!taskOutRow) return;
+    if (!taskOutRow) continue;
 
     const reasons = blockedReasonsFor(row);
 
@@ -537,8 +479,7 @@ export async function listActionableTasks(
     } else {
       blocked.push({ task: taskOutRow, reasons });
     }
-  };
-  for (const row of hydratedOpenTaskRows) appendActionableRow(row);
+  }
 
   next.sort((a, b) => compareNext(a, b, today));
   later.sort(compareLater);

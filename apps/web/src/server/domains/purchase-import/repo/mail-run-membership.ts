@@ -160,20 +160,9 @@ export async function readMailRunRoster(
   client: DrizzleClient | DrizzleTransaction,
   runId: RunId,
 ) {
-  const [owner] = await client
-    .select({
-      input: run.input,
-      purpose: run.purpose,
-      retirementReason: run.retirementReason,
-    })
-    .from(run)
-    .where(eq(run.id, runId));
-  if (owner?.purpose !== "mail_import") return null;
-  // An erased Run's roster is NULL and admits no sources. A live Run with a
-  // missing roster still fails the parse below.
-  if (runInputsErased(owner.retirementReason) && owner.input === null)
-    return [];
-  const frozen = mailResearchRunInput.parse(owner.input).sources;
+  const frozen = await frozenMailRunSources(client, runId);
+  if (frozen === null) return null;
+  if (frozen.length === 0) return [];
   const messages = await client
     .select()
     .from(emailTable)
@@ -185,10 +174,42 @@ export async function readMailRunRoster(
         })),
       ).match({ entity: "orderMail", id: sql`${emailTable.orderMailId}` }),
     );
+  return projectMailRunRoster(frozen, messages, runId);
+}
+
+async function frozenMailRunSources(
+  client: DrizzleClient | DrizzleTransaction,
+  runId: RunId,
+) {
+  const [owner] = await client
+    .select({
+      input: run.input,
+      purpose: run.purpose,
+      retirementReason: run.retirementReason,
+    })
+    .from(run)
+    .where(eq(run.id, runId));
+  if (owner?.purpose !== "mail_import") return null;
+  if (runInputsErased(owner.retirementReason) && owner.input === null)
+    return [];
+  return mailResearchRunInput.parse(owner.input).sources;
+}
+
+function projectMailRunRoster<
+  Email extends Pick<
+    typeof emailTable.$inferSelect,
+    "orderMailId" | "runId" | "checksum"
+  >,
+>(
+  frozen: readonly { orderMailId: string; checksum: string }[],
+  messages: readonly Email[],
+  runId: RunId,
+) {
+  const byOrderMailId = new Map(
+    messages.map((email) => [email.orderMailId, email]),
+  );
   return frozen.map((source, position) => {
-    const email = messages.find(
-      (message) => message.orderMailId === source.orderMailId,
-    );
+    const email = byOrderMailId.get(source.orderMailId);
     if (!email)
       throw new Error("An admitted Email is missing its durable identity.");
     return {
@@ -201,12 +222,41 @@ export async function readMailRunRoster(
   });
 }
 
+/** Membership checks need frozen identity and revision, never the Email payload. */
+async function readMailRunMembershipProjection(
+  client: DrizzleClient | DrizzleTransaction,
+  runId: RunId,
+) {
+  const frozen = await frozenMailRunSources(client, runId);
+  if (frozen === null) return null;
+  if (frozen.length === 0) return [];
+  const messages = await client
+    .select({
+      id: emailTable.id,
+      orderMailId: emailTable.orderMailId,
+      runId: emailTable.runId,
+      checksum: emailTable.checksum,
+      mailboxId: emailTable.mailboxId,
+      ledgerPartyId: emailTable.ledgerPartyId,
+    })
+    .from(emailTable)
+    .where(
+      requested(
+        frozen.map((source) => ({
+          entity: "orderMail",
+          id: source.orderMailId,
+        })),
+      ).match({ entity: "orderMail", id: sql`${emailTable.orderMailId}` }),
+    );
+  return projectMailRunRoster(frozen, messages, runId);
+}
+
 export async function assertMailRunMembership(
   client: DrizzleClient | DrizzleTransaction,
   runId: RunId,
   orderMailId: string,
 ) {
-  const source = (await readMailRunSources(client, runId)).find(
+  const source = (await readMailRunMembershipProjection(client, runId))?.find(
     (item) => item.orderMailId === orderMailId,
   );
   if (!source?.owned)
@@ -230,7 +280,7 @@ export async function assertMailRunReadAuthority(
   runId: RunId,
   mail: Pick<RetainedMail, "id" | "ledgerPartyId" | "mailboxId">,
 ) {
-  const sources = await readMailRunSources(client, runId);
+  const sources = (await readMailRunMembershipProjection(client, runId)) ?? [];
   const admitted = sources.find((source) => source.orderMailId === mail.id);
   if (admitted?.owned) return { admitted: true };
   const [owner] = await client

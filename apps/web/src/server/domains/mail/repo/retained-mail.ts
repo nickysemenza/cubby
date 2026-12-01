@@ -41,6 +41,7 @@ type RetainedMailFilter = {
 
 const retainedMailIdentityProjection = {
   id: retainedMailProjection.id,
+  emailId: retainedMailProjection.emailId,
   ledgerPartyId: retainedMailProjection.ledgerPartyId,
   mailboxId: retainedMailProjection.mailboxId,
   messageId: retainedMailProjection.messageId,

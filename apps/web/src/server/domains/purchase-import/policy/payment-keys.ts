@@ -17,11 +17,10 @@ export const orderEventKey = (
     | "ledgerPartyId"
     | "vendorId"
     | "orderKey"
-    | "extraction"
     | "sourceKind"
     | "sourceExternalKey"
     | "sourceClaimId"
-  >,
+  > & { extraction: { candidate?: { orderId?: string | null } | null } },
 ) =>
   row.extraction.candidate?.orderId
     ? `order:${row.ledgerPartyId}:${row.vendorId}/order/${normalizeOrderKey(row.extraction.candidate.orderId)}`
