@@ -3,7 +3,7 @@ import { emailPurchaseLink } from "@cubby/schemas/email-fields";
 import { financialBookingInput } from "@cubby/schemas/financial-booking";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
-import { and, eq, isNull, like } from "drizzle-orm";
+import { and, eq, inArray, isNull, like, or } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import {
   completeDescribeImageJobs,
@@ -33,7 +33,13 @@ import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { withKernelApply } from "~/server/db/kernel-apply-context";
-import { evidenceBinding, recordKey } from "~/server/db/kernel-schema";
+import {
+  decision,
+  evidenceBinding,
+  factKey,
+  manualEntry,
+  recordKey,
+} from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { emailScaffold } from "~/server/domains/email/repo/email";
 import {
@@ -656,6 +662,162 @@ describe("import order convergence", { timeout: 30_000 }, () => {
     queue = captureBackgroundQueue();
   });
   afterEach(() => queue.restore());
+
+  it("keeps a settled accepted aggregate when only optional historical itemization remains", async () => {
+    const harness = await createConvergenceHarness(ctx);
+    await harness.sources.csv();
+    await harness.sources.retailer();
+    const q = repositoryQueries(ctx.db);
+    const [charge] = await q.select().from(schema.financialTransaction);
+    const [purchase] = await q.select().from(schema.purchase);
+    const [aggregate] = await q.select().from(schema.expense);
+    const [capture] = await q.select().from(schema.sourceOrderObservation);
+    if (
+      !charge ||
+      !purchase?.date ||
+      !aggregate ||
+      !capture?.extraction.candidate ||
+      !purchase.vendorId
+    )
+      throw new Error("Synthetic Purchase evidence is incomplete");
+    await q
+      .update(schema.sourceOrderObservation)
+      .set({
+        extraction: {
+          ...capture.extraction,
+          candidate: {
+            ...capture.extraction.candidate,
+            orderedAt: purchase.date,
+          },
+        },
+      })
+      .where(eq(schema.sourceOrderObservation.id, capture.id));
+    const scope = { kind: "purchaseEvent", key: charge.id };
+    const [owner] = await q
+      .select({ naturalKey: recordKey.naturalKey })
+      .from(recordKey)
+      .where(
+        and(
+          eq(recordKey.scopeKind, scope.kind),
+          eq(recordKey.scopeKey, scope.key),
+          eq(recordKey.entityId, aggregate.id),
+        ),
+      );
+    if (!owner) throw new Error("Synthetic aggregate has no booking owner");
+    const [snapshot] = await q
+      .insert(manualEntry)
+      .values({
+        entity: "expense",
+        userId: ctx.actor.userId,
+        payload: {
+          purchaseEvent: scope.key,
+          acceptedScope: scope,
+          table: "Expense",
+          naturalKey: owner.naturalKey,
+          values: {
+            purchaseId: purchase.id,
+            lineBasis: "allocation",
+            cost: String(aggregate.cost),
+          },
+        },
+        createdAt: new Date(capture.createdAt.getTime() + 1_000),
+      })
+      .returning({ id: manualEntry.id });
+    if (!snapshot) throw new Error("Synthetic snapshot was not recorded");
+    await q.insert(factKey).values({
+      key: `purchaseEvent:${scope.key}`,
+      factKind: "manualEntry",
+      factId: snapshot.id,
+    });
+    await q
+      .insert(evidenceBinding)
+      .values({
+        scopeKind: scope.kind,
+        scopeKey: `payment:${capture.id}`,
+        factKind: "orderObservation",
+        factId: capture.id,
+        eventKey: scope.key,
+        basis: "proven",
+      })
+      .onConflictDoUpdate({
+        target: [
+          evidenceBinding.factKind,
+          evidenceBinding.factId,
+          evidenceBinding.basis,
+        ],
+        set: {
+          scopeKind: scope.kind,
+          scopeKey: `payment:${capture.id}`,
+          eventKey: scope.key,
+        },
+      });
+    await q.insert(evidenceBinding).values({
+      scopeKind: scope.kind,
+      scopeKey: scope.key,
+      factKind: "manualEntry",
+      factId: snapshot.id,
+      eventKey: aggregate.id,
+      basis: "baseline",
+    });
+    const kernel = await productionKernel();
+    const plan = async () => {
+      const [computed] = await computeBatch(
+        q,
+        kernel.registry,
+        kernel.registry.reconcilers.get(scope.kind)!,
+        [scope],
+        { db: ctx.db, locked: false, hideBaseline: true },
+      );
+      if (!computed?.desired)
+        throw new Error("Synthetic approval failed to compute");
+      return {
+        ...difference(computed, { releaseBaseline: true }),
+        gaps: computed.desired.gaps.map((gap) => gap.input),
+      };
+    };
+    const setExpectation = (expectation: "required" | "not_expected") =>
+      withKernelApply(null, async () =>
+        q
+          .update(schema.vendor)
+          .set({ itemizationExpectation: expectation })
+          .where(eq(schema.vendor.id, purchase.vendorId!)),
+      );
+    await setExpectation("required");
+    const itemIdentity = "the reviewed Product identity for this accepted item";
+    expect((await plan()).gaps).toContain(itemIdentity);
+    await setExpectation("not_expected");
+    expect((await plan()).gaps).toContain(itemIdentity);
+    await q
+      .delete(decision)
+      .where(
+        or(
+          like(decision.field, "line:%"),
+          inArray(decision.field, [
+            "vendorAccountId",
+            "defaultTrade",
+            "purchaserId",
+            "spendingCategoryId",
+          ]),
+        ),
+      );
+    expect(await plan()).toMatchObject({
+      inserts: [],
+      updates: [],
+      removals: [],
+      bindingsAdd: [],
+      bindingsRemove: [],
+      gaps: [],
+    });
+    await q
+      .update(schema.sourceOrderObservation)
+      .set({ createdAt: new Date(capture.createdAt.getTime() + 2_000) })
+      .where(eq(schema.sourceOrderObservation.id, capture.id));
+    expect((await plan()).bindingsRemove).toContainEqual({
+      fact: { kind: "manualEntry", id: snapshot.id },
+      eventKey: aggregate.id,
+      basis: "baseline",
+    });
+  });
 
   it.each(SOURCE_ORDERS.map((order) => [order]))(
     "Gmail, retailer, own photos and statement converge: %j",
