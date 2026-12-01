@@ -40,6 +40,7 @@ import {
 import {
   type AiRunContext,
   recordApplicationCacheHit,
+  askUsage,
   recordFeatureUsage,
 } from "~/server/ai/run-feature";
 import { insideProduce } from "~/server/kernel/produce-ledger";
@@ -615,11 +616,11 @@ async function runDecisionChoiceInternal(
       args.usage.db,
       {
         ...kind,
-        async produce() {
+        async produce(_input, owner) {
           const value = await runDecisionChoiceInternal(
             {
               ...args,
-              usage: { ...args.usage, applicationCache: false },
+              usage: askUsage(args.usage, owner),
             },
             pending,
           );

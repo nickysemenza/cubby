@@ -33,16 +33,39 @@ import { wakeAtDeadline } from "~/server/kernel/wake";
 
 /** Paid work belongs to a live running Run. */
 export async function assertRunExecutable(db: Database, runId: RunId) {
+  return assertExecutableRun(await readExecutionRun(db, runId));
+}
+
+async function readExecutionRun(db: Database, runId: RunId) {
   const [current] = await unwrapDb(db)
     .select({
       status: run.status,
+      endedAt: run.endedAt,
+      failureCode: run.failureCode,
       retiredAt: run.retiredAt,
       trigger: run.trigger,
     })
     .from(run)
     .where(and(eq(run.id, runId), notDeleted(run)))
     .limit(1);
-  return assertExecutableRun(current);
+  return current;
+}
+
+/** Queued work can outlive its admitting Run. Active work retains its Run's grant and fence. */
+export async function askFundingRun(
+  db: Database,
+  runId: RunId,
+): Promise<RunId | null> {
+  const owner = await readExecutionRun(db, runId);
+  if (
+    owner?.endedAt &&
+    owner.trigger !== "ephemeral" &&
+    owner.failureCode !== "user_cancelled" &&
+    owner.failureCode !== "execution_limit"
+  )
+    return null;
+  assertExecutableRun(owner);
+  return runId;
 }
 
 /** {@link assertRunExecutable} over a live Run row the caller already holds locked. */

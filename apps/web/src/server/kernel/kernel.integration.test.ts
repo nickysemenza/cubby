@@ -3663,6 +3663,7 @@ describe("evidence-facts kernel", () => {
     });
     const runId = await ensureRun(ctx.db, ctx.actor, {
       purpose: "background",
+      trigger: "scheduled",
       execution: false,
     });
     await expect(
@@ -3696,10 +3697,60 @@ describe("evidence-facts kernel", () => {
     await repositoryQueries(ctx.db).execute(
       sql`UPDATE "Ask" SET "availableAt"=now() WHERE feature=${fixture.categorize.feature}`,
     );
-    await cancelRunAsks(ctx.db, runId);
-    expect(await runQueuedAsks(ctx.db, kernel.registry, 10)).toBe(0);
+    await repositoryQueries(ctx.db).execute(
+      sql`UPDATE "Run" SET status=${"completed"}, "endedAt"=now() WHERE id=${runId}::uuid`,
+    );
     expect(calls).toBe(0);
+    await expect(
+      kernel.withAsk(
+        ctx.db,
+        {
+          ...fixture.categorize,
+          admit: async (_db, context) => {
+            expect(context).toMatchObject({ runId: null, background: true });
+          },
+        },
+        { merchant: "Synthetic Funding Shop" },
+        { runId },
+      ),
+    ).resolves.toEqual({ category: "Groceries" });
+    expect(calls).toBe(1);
   });
+
+  it.each([
+    ["failed", "user_cancelled"],
+    ["needs_review", "execution_limit"],
+  ] as const)(
+    "keeps Asks from a %s Run stopped by %s unsent",
+    async (status, failureCode) => {
+      const categorize = vi.fn(async () => "Groceries");
+      const { kernel, fixture } = kernelWith({ categorize });
+      const runId = await ensureRun(ctx.db, ctx.actor, {
+        purpose: "background",
+        trigger: "scheduled",
+        execution: false,
+      });
+      const q = repositoryQueries(ctx.db);
+      await q.execute(
+        sql`UPDATE "Run" SET status=${status}, "failureCode"=${failureCode}, "endedAt"=now() WHERE id=${runId}::uuid`,
+      );
+      const admit = vi.fn(async () => {});
+      await expect(
+        kernel.withAsk(
+          ctx.db,
+          { ...fixture.categorize, admit },
+          { merchant: "Synthetic Stopped Shop" },
+          { runId },
+        ),
+      ).rejects.toThrow("Run is no longer executable");
+      expect(admit).not.toHaveBeenCalled();
+      expect(categorize).not.toHaveBeenCalled();
+      const { rows } = await q.execute<{ state: string; sentAt: Date | null }>(
+        sql`SELECT state, "sentAt" FROM "Ask" WHERE feature=${fixture.categorize.feature}`,
+      );
+      expect(rows).toEqual([{ state: "queued", sentAt: null }]);
+    },
+  );
 
   it("retains the original database failure for a transactional field writer", async () => {
     const { kernel } = kernelWith();

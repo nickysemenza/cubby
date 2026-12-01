@@ -142,7 +142,7 @@ export async function vectorLookupClaim(
       and(
         eq(ask.id, id),
         eq(ask.executor, "vectorize.lookup"),
-        sql`${ask.state} IN (${askState.enum.sent},${askState.enum.unknown})`,
+        sql`${ask.state} IN (${askState.enum.queued},${askState.enum.sent},${askState.enum.unknown})`,
         sql`${ask.cancelledAt} IS NULL`,
       ),
     );

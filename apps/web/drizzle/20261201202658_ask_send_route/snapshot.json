@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "99180ae0-af6f-4953-9afd-ad5a86706717",
+  "prevIds": [
+    "8f4cc8a4-55bf-416d-a1fc-d3f4d68fde0c"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Ask",
+        "includedRoute"
+      ],
+      "writes": [
+        "s|col|public.Ask.includedRoute",
+        "n|col|public.Ask.includedRoute",
+        "e|col|public.Ask.includedRoute"
+      ],
+      "reads": [
+        "n|tbl|public.Ask",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Ask",
+        "name": "includedRoute",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

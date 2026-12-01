@@ -408,7 +408,7 @@ export async function deferImageProcessingJob(
       !(await releaseExternalAsk(
         databaseForTransaction(tx),
         { id: held.id, token: input.attemptId, executor: held.executor },
-        input.until,
+        { availableAt: input.until, reason: input.reason },
       ))
     )
       return false;

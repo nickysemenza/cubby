@@ -1,6 +1,7 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import {
   workDiagnostics,
+  type WorkStatus,
   type workRetryTarget,
 } from "@cubby/schemas/work-status";
 import { sql } from "drizzle-orm";
@@ -12,6 +13,10 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { askRejectedSql } from "~/server/kernel/ask-rejection";
 import {
   askHasLiveWaiter,
+  askRoutineSql,
+  passRoutineSql,
+  runnerAsk,
+  runnerAskKinds,
   MAX_SCOPE_ATTEMPTS,
   promotedPassCursorSql,
   UNREGISTERED_RECONCILER,
@@ -22,15 +27,19 @@ import { WORK_WINDOW_OPENING } from "~/server/kernel/pass";
 import { isoText } from "~/server/kernel/sql-time";
 import { ASK } from "~/server/kernel/vocab";
 import { wakeAfterCommit } from "~/server/kernel/wake";
+import { admittingWorkWindow } from "~/server/kernel/work-window";
 
 // A scope a Worker reported unregistered keeps its attempts so the next
 // Worker can claim it; until one does, it is Stuck with that report.
-const unfinishedWork = sql`SELECT ${"scope"}::text AS type, "scopeKind" AS kind, "scopeKey" AS key,
+const unfinishedWork = (
+  passes: Parameters<typeof passRoutineSql>[1],
+  features: readonly string[],
+) => sql`SELECT ${"scope"}::text AS type, "scopeKind" AS kind, "scopeKey" AS key,
       NULL::uuid AS id, "availableAt", "createdAt", "updatedAt", "claimToken", "claimDeadline", attempts,
       CASE WHEN "lastError" = ${UNREGISTERED_RECONCILER} || "scopeKind" THEN 0 ELSE ${MAX_SCOPE_ATTEMPTS} END::int AS max,
-      "lastError", false AS unknown
+      "lastError", false AS unknown, routine, true AS runnable
     FROM "ScopeDirty"
-    UNION ALL SELECT ${"ask"}, feature, "inputHash", id, "availableAt", "createdAt", "updatedAt", "claimToken", "claimDeadline", attempts, "maxAttempts", "lastError", state=${ASK.unknown}
+    UNION ALL SELECT ${"ask"}, feature, "inputHash", id, "availableAt", "createdAt", "updatedAt", "claimToken", "claimDeadline", attempts, "maxAttempts", "lastError", state=${ASK.unknown}, ${askRoutineSql(sql`"Ask"`)}, ${runnerAsk(sql`"Ask"`, features)}
     FROM "Ask" WHERE state<>${ASK.answered} AND "cancelledAt" IS NULL
       -- A runner-produced Ask still to run counts only while something waits
       -- on it, as the runner claims it; unknown and exhausted Asks always count.
@@ -38,9 +47,12 @@ const unfinishedWork = sql`SELECT ${"scope"}::text AS type, "scopeKind" AS kind,
         OR ${askHasLiveWaiter(sql`"Ask"`)})
       -- A content rejection settled the Ask: it is no unfinished work.
       AND NOT ${askRejectedSql(sql`"Ask"`)}
-    UNION ALL SELECT ${"pass"}, name, key, NULL::uuid, "availableAt", "createdAt", "updatedAt", "claimToken", "claimDeadline", attempts, "maxAttempts", "lastError", false
+    UNION ALL SELECT ${"pass"}, name, key, NULL::uuid, "availableAt", "createdAt", "updatedAt", "claimToken", "claimDeadline", attempts, "maxAttempts", "lastError", false, ${passRoutineSql(sql`"Pass"`, passes)}, true
     FROM "Pass" WHERE "doneAt" IS NULL AND "cancelledAt" IS NULL`;
-const stuck = sql`attempts>=max OR unknown`;
+const stuckReason = sql`CASE WHEN unknown THEN ${"unknown_outcome"}::text
+  WHEN max=0 THEN ${"unregistered_reconciler"}::text
+  WHEN attempts>=max THEN ${"attempt_limit"}::text END`;
+const stuck = sql`(${stuckReason}) IS NOT NULL`;
 const waiting = sql`attempts<max AND NOT unknown AND NOT coalesce("claimDeadline">now(),false)`;
 const lastFinished = sql`SELECT max(at) FROM (
   SELECT "reconciledAt" AS at FROM "ScopeState"
@@ -48,21 +60,44 @@ const lastFinished = sql`SELECT max(at) FROM (
   UNION ALL SELECT "doneAt" FROM "Pass" WHERE name <> ${WORK_WINDOW_OPENING}
 ) finished`;
 
-/** The household verdict needs only counts and timestamps. */
+async function workQueueSql() {
+  const { registry } = await productionKernel();
+  return unfinishedWork(
+    registry.passes.values(),
+    runnerAskKinds(registry).map((kind) => kind.feature),
+  );
+}
+
+/** Household totals contain aggregate metadata only, including for private or unlinked work. */
 export async function readKernelHealth(db: Database, now: Date) {
+  const [work, window] = await Promise.all([
+    workQueueSql(),
+    admittingWorkWindow(now),
+  ]);
   const {
     rows: [health],
-  } = await repositoryQueries(db).execute<{
-    lastFinishedAt: string | null;
-    stuckCount: number;
-    behind: boolean;
-  }>(sql`WITH work AS (${unfinishedWork}) SELECT
+  } = await repositoryQueries(db).execute<
+    Omit<WorkStatus, "readAt" | "stuckCount">
+  >(sql`
+    WITH work AS MATERIALIZED (${work}), stuck_groups AS (
+      SELECT type, kind, ${stuckReason} AS reason, count(*)::int AS count
+      FROM work WHERE ${stuck} GROUP BY type, kind, reason
+    ) SELECT
     ${isoText(sql`(${lastFinished})`)} AS "lastFinishedAt",
-    count(*) FILTER (WHERE ${stuck})::int AS "stuckCount",
-    coalesce(min("createdAt") FILTER (WHERE ${waiting}) < ${new Date(now.getTime() - 5 * 60_000).toISOString()}::timestamptz AT TIME ZONE 'UTC', false) AS behind
+    coalesce((SELECT jsonb_agg(to_jsonb(g) ORDER BY type, kind, reason) FROM stuck_groups g), '[]'::jsonb) AS "stuckGroups",
+    coalesce(min("createdAt") FILTER (WHERE ${waiting} AND runnable AND (NOT routine OR ${!!window})
+      AND "availableAt" <= ${now.toISOString()}::timestamp)
+      < ${new Date(now.getTime() - 5 * 60_000).toISOString()}::timestamp, false) AS behind
     FROM work`);
   if (!health) throw new Error("Missing kernel health aggregate");
-  return { readAt: now.toISOString(), ...health };
+  return {
+    readAt: now.toISOString(),
+    ...health,
+    stuckCount: health.stuckGroups.reduce(
+      (total, group) => total + group.count,
+      0,
+    ),
+  };
 }
 
 /** All queues share the same member diagnostics, including work with no record gap. */
@@ -71,10 +106,11 @@ export async function readKernelDiagnostics(
   viewer: ActorContext,
 ) {
   const q = repositoryQueries(db);
+  const work = await workQueueSql();
   const [groups, failures, finished] = await Promise.all([
     q.execute<
       z.infer<typeof workDiagnostics>["groups"][number]
-    >(sql`WITH work AS (${unfinishedWork}) SELECT type, kind,
+    >(sql`WITH work AS (${work}) SELECT type, kind,
       count(*) FILTER (WHERE ${waiting} AND "availableAt"<=now())::int AS due,
       count(*) FILTER (WHERE "claimToken" IS NOT NULL AND "claimDeadline">now())::int AS claimed,
       count(*) FILTER (WHERE ${waiting})::int AS waiting,
@@ -83,10 +119,10 @@ export async function readKernelDiagnostics(
       FROM work GROUP BY type,kind ORDER BY type,kind`),
     q.execute<
       z.infer<typeof workDiagnostics>["failures"][number]
-    >(sql`WITH work AS (${unfinishedWork}) SELECT
+    >(sql`WITH work AS (${work}) SELECT
       CASE WHEN type=${"ask"} THEN jsonb_build_object('type',type,'id',id)
         ELSE jsonb_build_object('type',type,${"kind"}::text,kind,'key',key) END AS target,
-      unknown, coalesce("lastError", ${"Execution outcome is unknown"}) AS error, ${isoText(sql`"updatedAt"`)} AS at
+      unknown, coalesce("lastError", CASE WHEN unknown THEN 'Execution outcome is unknown' ELSE 'Attempt limit reached' END) AS error, ${isoText(sql`"updatedAt"`)} AS at
       FROM work WHERE ${stuck} ORDER BY "updatedAt" LIMIT 100`),
     q.execute<{
       at: string | null;

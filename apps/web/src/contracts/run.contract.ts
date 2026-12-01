@@ -3,6 +3,7 @@ import { aiRunUsageInput, aiRunUsageOut } from "@cubby/schemas/ai";
 import { mailReclassificationRead } from "@cubby/schemas/email-actions";
 import { mailImportGapCategory } from "@cubby/schemas/email-fields";
 import { runOut } from "@cubby/schemas/entities/run";
+import { runWaitingOn } from "@cubby/schemas/execution";
 import {
   runShortcode,
   imageShortcode,
@@ -412,7 +413,7 @@ export const runContract = defineContract(
     }),
     workSnapshot: query({
       description:
-        "One Run's live state: status, counts, findings (each `id` is what activity.resolve_run_finding takes; activity_read.report shows a proposed fix), each target's outcome (`warning` holds a skip's reason), progress history, write operations, and stepFailures (each failed step's scrubbed error sample). An owned discovery Run also returns mailDiscovery: a paged emails audit (emailCursor/emailLimit, follow nextCursor), execution-time outcomes/ownership alongside current Email state, explicitly incomplete historical coverage, frozen mailbox scope and current mailbox coverage summarized as query counts with the next pending queries, persisted Workflow checkpoint with its in-flight page as counts, recorded AI usage/retries, and failure diagnostics. Reads stored evidence only; it never loads or resumes execution. An owned relevance reclassification Run returns mailReclassification: selected Email codes/checksums, durable publication receipts (null for legacy Runs), retained possibly truncated notes, and separately labeled classification observations that are not publication receipts. After a client timeout, read receipts before rerunning; historical completed receipts can include deferred work with linked recovery. Failed or absent receipts have unknown publication outcomes and require reconciliation before retrying. Read this to follow a run instead of polling entity_read.",
+        "One Run's live state: status, waiting reason, counts, findings (each `id` is what activity.resolve_run_finding takes; activity_read.report shows a proposed fix), each target's outcome (`warning` holds a skip's reason), progress history, write operations, and stepFailures (each failed step's scrubbed error sample). An owned discovery Run also returns mailDiscovery: a paged emails audit (emailCursor/emailLimit, follow nextCursor), execution-time outcomes/ownership alongside current Email state, explicitly incomplete historical coverage, frozen mailbox scope and current mailbox coverage summarized as query counts with the next pending queries, persisted Workflow checkpoint with its in-flight page as counts, recorded AI usage/retries, and failure diagnostics. Reads stored evidence only; it never loads or resumes execution. An owned relevance reclassification Run returns mailReclassification: selected Email codes/checksums, durable publication receipts (null for legacy Runs), retained possibly truncated notes, and separately labeled classification observations that are not publication receipts. After a client timeout, read receipts before rerunning; historical completed receipts can include deferred work with linked recovery. Failed or absent receipts have unknown publication outcomes and require reconciliation before retrying. Read this to follow a run instead of polling entity_read.",
       nativeModels: { output: "json" },
       input: z.object({
         runId: runShortcode,
@@ -436,6 +437,7 @@ export const runContract = defineContract(
         targetsTotal: z.number().int(),
         targetsCompleted: z.number().int(),
         workProgress: runWorkProgress,
+        waitingOn: runWaitingOn.nullable(),
         /**
          * Each target's outcome: what the run worked and why it ended where it
          * did (a skip keeps its reason in `warning`).

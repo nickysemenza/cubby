@@ -133,6 +133,7 @@ export type ProduceContext = {
   signal: AbortSignal;
   ask: { id: string; inputHash: string; promptVersion?: string };
   runId: string | null;
+  attributedRunId: string | null;
 };
 
 /**
@@ -150,6 +151,9 @@ export type AskPolicy = {
 /** Household-wide admission shared by Ask and Pass claims. */
 export type ClaimLimit = { readonly partition: string; readonly slots: number };
 
+/** A producer may replay a lapsed send only when its whole attempt is pinned here. */
+export type IncludedAskRoute = "apple_device" | "workers_ai";
+
 export type AskKind<I = unknown, O = unknown> = {
   readonly type: "ask";
   readonly feature: string;
@@ -162,6 +166,7 @@ export type AskKind<I = unknown, O = unknown> = {
   readonly claimLimit?: ClaimLimit;
   /** The durable host re-enters withAsk; the worker cannot reconstruct its transport. */
   readonly hosted?: boolean;
+  readonly includedRoute?: IncludedAskRoute;
   /** Member-facing name of what this ask supplies, for its gap. */
   readonly label: string;
   // Methods, so an AskKind<I, O> is an AskKind of the registry's shared shape.
@@ -186,6 +191,7 @@ export function defineAsk<I, O>(spec: {
   maxAttempts?: number;
   claimLimit?: ClaimLimit;
   hosted?: boolean;
+  includedRoute?: IncludedAskRoute;
   label?: string;
   admit?(
     db: Database,
@@ -706,6 +712,7 @@ export type Pass = {
   readonly restartFloorMs?: number;
   readonly window?: PassWindow;
   readonly gate?: "queued";
+  readonly routinePriority?: true;
   readonly key?: (input: Json) => string;
   run(db: Database, cursor: Json | null, claim: Claim): Promise<PassResult>;
 };
@@ -724,6 +731,8 @@ export function definePass(spec: {
    * the page budget instead of failing at a member's 2 s limit.
    */
   gate?: "queued";
+  /** A window publisher can claim ahead of other routine work, then yields their next turn. */
+  routinePriority?: true;
   key?(input: Json): string;
   run(db: Database, cursor: Json | null, claim: Claim): Promise<PassResult>;
 }): Pass {

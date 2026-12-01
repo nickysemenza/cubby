@@ -45,6 +45,7 @@ import {
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { outer } from "~/server/db/helpers/related";
 import {
   purchase,
   ledgerParty,
@@ -61,6 +62,7 @@ import {
   assertRunActive,
   markRunFailed,
 } from "~/server/domains/run/repo/run-control";
+import { preparedImportWaitingSql } from "~/server/domains/run/repo/run-execution";
 import {
   publishRunFinding,
   updateRunFinding,
@@ -366,11 +368,7 @@ function staleRunWhere(cutoff: Date) {
     ),
     // A prepared file import waits for its caller's resolutions. A gate refusal
     // leaves no commit row, so age alone cannot distinguish it from review.
-    or(
-      ne(runTable.purpose, runPurpose.enum.file_import),
-      sql`NOT EXISTS (SELECT 1 FROM "RunOperation" o WHERE o."runId" = "Run".id AND o.kind = 'prepare_purchase_import' AND o.state = ${importOperationStatusOut.shape.state.enum.completed})`,
-      sql`EXISTS (SELECT 1 FROM "RunOperation" o WHERE o."runId" = "Run".id AND o.kind = 'commit_purchase_import')`,
-    ),
+    sql`NOT ${preparedImportWaitingSql({ id: outer(runTable.id), purpose: sql`${runTable.purpose}`, status: sql`${runTable.status}` })}`,
     notInArray(runTable.purpose, [...EXECUTED_RUN_PURPOSES]),
     or(
       ne(runTable.purpose, runPurpose.enum.photo_inventory),

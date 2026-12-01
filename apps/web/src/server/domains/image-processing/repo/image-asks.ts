@@ -171,6 +171,8 @@ export async function cloudAskPassState(
     done: boolean;
     unknown: boolean;
     sent: boolean;
+    included: boolean;
+    exhausted: boolean;
     deadline: string | null;
   }>(sql`
     SELECT a.state = ${askState.enum.answered} OR a."cancelledAt" IS NOT NULL
@@ -178,6 +180,8 @@ export async function cloudAskPassState(
       OR j.state IN (${imageProcessingJobState.enum.ready}, ${imageProcessingJobState.enum.skipped}, ${imageProcessingJobState.enum.failed}) AS done,
       a.state = ${askState.enum.unknown} AS unknown,
       ${sent} AS sent,
+      (a."includedRoute" IS NOT NULL OR j.kind = ${"identify_image"}) AS included,
+      a.attempts + (a.state <> ${askState.enum.queued})::int >= a."maxAttempts" AS exhausted,
       ${isoText(sql`CASE WHEN ${sent} THEN a."claimDeadline"
         ELSE greatest(a."availableAt", coalesce(j."leaseUntil", j."runAt")) END`)} AS deadline
     FROM "Ask" a
@@ -188,10 +192,14 @@ export async function cloudAskPassState(
   if (!state) return undefined;
   if (state.done) return { kind: "done" };
   const now = Date.now();
-  // The paid attempt cannot be reclaimed while sent or unknown. Keep a
-  // bounded recheck for terminal changes that omit the Pass settlement wake.
+  // Exhaustion and uncertain paid sends wait for settlement or an explicit retry.
   const deadline = state.deadline ? new Date(state.deadline) : null;
-  if (state.unknown || (state.sent && (!deadline || deadline.getTime() <= now)))
+  if (
+    state.exhausted ||
+    (!state.included &&
+      (state.unknown ||
+        (state.sent && (!deadline || deadline.getTime() <= now))))
+  )
     return { kind: "waiting", until: new Date(now + 3_600_000) };
   if (deadline && deadline.getTime() > now)
     return { kind: "waiting", until: deadline };

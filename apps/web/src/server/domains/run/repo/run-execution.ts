@@ -11,8 +11,11 @@ import type {
  */
 import { askState, kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import type { WorkWindow } from "@cubby/schemas/kernel/work-windows";
+import { importOperationStatusOut } from "@cubby/schemas/purchase-import";
 import {
   isExecutedRunPurpose,
+  runPurpose,
+  runStatus,
   type ExecutedRunPurpose,
   type RunPurpose,
 } from "@cubby/schemas/run-fields";
@@ -29,6 +32,19 @@ import {
   passFreeAt,
   runOwnedPassRoutineSql,
 } from "~/server/kernel/pass-timing";
+
+export const PREPARED_IMPORT_WAIT = "Prepared, waiting to commit";
+
+/** The durable prepare receipt stays available through an unstarted or refused commit. */
+export const preparedImportWaitingSql = (owner: {
+  id: SQL;
+  purpose: SQL;
+  status: SQL;
+}) =>
+  sql<boolean>`(${owner.status} = ${runStatus.enum.running} AND ${owner.purpose} = ${runPurpose.enum.file_import}
+    AND EXISTS (SELECT 1 FROM "RunOperation" o WHERE o."runId" = ${owner.id}
+      AND o.kind = 'prepare_purchase_import' AND o.state = ${importOperationStatusOut.shape.state.enum.completed})
+    AND NOT EXISTS (SELECT 1 FROM "RunOperation" o WHERE o."runId" = ${owner.id} AND o.kind = 'commit_purchase_import'))`;
 
 export const RUN_EXECUTE_PASS = "run.execute";
 const RUN_PASSES = [RUN_EXECUTE_PASS, "purchase.dispatch"] as const;

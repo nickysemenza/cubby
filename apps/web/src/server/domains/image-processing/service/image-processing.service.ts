@@ -318,16 +318,42 @@ async function completeNormalizedImageInput(
     // Recheck after storage IO; the cloud helper snapshots these bytes under a server-only key.
     const current = await getLeasedImageProcessingJobContext(db, result);
     if (!current || current.inputKey !== snapshotKey) return { adopted: false };
+    const { withExecutionFence } =
+      await import("~/server/workflows/runs/execution");
+    const { markExternalAskSent } = await import("~/server/kernel/api");
+    const { assertImageLeaseHeld } =
+      await import("~/server/domains/image-processing/repo/image-processing");
     const { completeCloudImageDescription } =
       await import("~/server/domains/image-processing/service/cloud-description");
     return {
-      adopted: await completeCloudImageDescription(db, {
-        jobId: result.jobId,
-        attemptId: result.attemptId,
-        imageId: parseEntityId("image", context.imageId),
-        runId: context.runId,
-        normalizedInput: { bytes, key: snapshotKey },
-      }),
+      adopted: await withExecutionFence(
+        {
+          check: () =>
+            assertImageLeaseHeld(db, {
+              id: result.jobId,
+              attemptId: result.attemptId,
+            }),
+          fence: (tx) =>
+            assertImageLeaseHeld(tx, {
+              id: result.jobId,
+              attemptId: result.attemptId,
+            }),
+          beforeSend: () =>
+            markExternalAskSent(
+              db,
+              { id: result.jobId, token: result.attemptId },
+              null,
+            ),
+        },
+        () =>
+          completeCloudImageDescription(db, {
+            jobId: result.jobId,
+            attemptId: result.attemptId,
+            imageId: parseEntityId("image", context.imageId),
+            runId: context.runId,
+            normalizedInput: { bytes, key: snapshotKey },
+          }),
+      ),
     };
   } catch (error) {
     // The verified JPEG stays retained under this attempt's input key; only

@@ -1,12 +1,24 @@
 import { entitySchema } from "./entity";
 import { z } from "zod";
 
+const stuckGroup = z.object({
+  type: z.enum(["scope", "ask", "pass"]),
+  kind: z.string(),
+  reason: z.enum([
+    "unknown_outcome",
+    "attempt_limit",
+    "unregistered_reconciler",
+  ]),
+  count: z.number().int().positive(),
+});
+
 /** Aggregate household work health. Item diagnostics live in workDiagnostics. */
 export const workStatus = z.object({
   readAt: z.iso.datetime(),
   lastFinishedAt: z.iso.datetime().nullable(),
   /** Work has waited a while but is still finishing. */
   behind: z.boolean(),
+  stuckGroups: z.array(stuckGroup).default([]),
   stuckCount: z.number().int().nonnegative().default(0),
 });
 export type WorkStatus = z.infer<typeof workStatus>;

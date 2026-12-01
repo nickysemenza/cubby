@@ -1089,6 +1089,7 @@ describe("queued model request", () => {
         {
           db,
           runId: null,
+          attributedRunId: null,
           signal: new AbortController().signal,
           ask: {
             id: crypto.randomUUID(),

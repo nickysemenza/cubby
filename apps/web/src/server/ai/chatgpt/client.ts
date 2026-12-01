@@ -20,6 +20,7 @@ export interface ChatGptCallOptions {
    * failure without any response still belongs to the ChatGPT plan.
    */
   onSelected?: () => void;
+  beforeSend?: () => Promise<void>;
 }
 
 export async function chatGptInference(
@@ -42,6 +43,7 @@ export async function connectedChatGptInference(
 ): Promise<Response | null> {
   const status = await plan.status();
   if (!status.connected || status.needsReauthorization) return null;
+  await options.beforeSend?.();
   options.onSelected?.();
   try {
     return await inferChatGptPlan(plan, body, options);

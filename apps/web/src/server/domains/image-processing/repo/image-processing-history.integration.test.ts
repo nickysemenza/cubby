@@ -1,7 +1,7 @@
 import { type ImageJobId, parseEntityId } from "@cubby/schemas/identifiers";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { TEST_ACTOR, withTestDb } from "tooling/test-setup";
 import { describe, expect, it, vi } from "vitest";
 
@@ -704,6 +704,17 @@ describe("image execution history conservation", () => {
     const [pass] = await q.select().from(kernelPass).where(passKey);
     expect(pass).toMatchObject({ claimToken: token, wakeVersion: 8 });
     expect(pass?.availableAt.getTime()).toBeLessThanOrEqual(Date.now());
+    await q
+      .update(ask)
+      .set({ attempts: sql`${ask.maxAttempts}` })
+      .where(askKey);
+    const exhaustedAt = Date.now();
+    const exhausted = await cloudAskPassState(ctx.db, jobId, saved.askId);
+    if (exhausted?.kind !== "waiting")
+      throw new Error("An exhausted Ask must wait");
+    expect(exhausted.until.getTime()).toBeGreaterThanOrEqual(
+      exhaustedAt + 3_600_000,
+    );
     await q
       .update(imageProcessingJob)
       .set({ state: "failed" })

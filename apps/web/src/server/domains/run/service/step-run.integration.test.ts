@@ -1,4 +1,5 @@
 import type { RunId } from "@cubby/schemas/identifiers";
+import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import { mailboxDiscoveryProgress } from "@cubby/schemas/mailbox-research";
 import type { RunStepDeclaration } from "@cubby/schemas/run-fields";
 import { eq, sql } from "drizzle-orm";
@@ -19,7 +20,7 @@ import {
   getRunLiveProgress,
   recordRunProgress as recordRunEventImplementation,
 } from "../repo/run-progress";
-import { readRunSteps } from "../repo/run-step";
+import { readRunSteps, scheduledSweepAhead } from "../repo/run-step";
 import {
   advanceStepRun as advanceStepRunImplementation,
   retryRunStep,
@@ -122,6 +123,32 @@ describe("step-ledger Runs", () => {
 
   const readRun = async (id: RunId) =>
     (await getDb(ctx.db).select().from(run).where(eq(run.id, id)))[0];
+
+  it("lets a later scheduled Sweep pass a capacity wait", async () => {
+    const older = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "sweep",
+      trigger: "scheduled",
+      execution: false,
+    });
+    const newer = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "sweep",
+      trigger: "scheduled",
+      execution: false,
+    });
+    const db = getDb(ctx.db);
+    await db.execute(
+      sql`UPDATE "Run" SET "createdAt"=now()-interval '1 hour' WHERE id=${older}::uuid`,
+    );
+    await db.execute(sql`INSERT INTO "Pass" (name, key, "runId", cursor)
+      VALUES ('run.execute', ${older}, ${older}::uuid, '{}'), ('run.execute', ${newer}, ${newer}::uuid, '{}')`);
+    expect(await scheduledSweepAhead(ctx.db, newer)).toBe(true);
+    await db.execute(sql`UPDATE "Pass" SET "availableAt"=now()+interval '1 hour', "waitCause"=${kernelWaitCause.enum.provider_capacity}
+      WHERE name='run.execute' AND key=${older}`);
+    expect(await scheduledSweepAhead(ctx.db, newer)).toBe(false);
+    await db.execute(sql`UPDATE "Pass" SET "claimDeadline"=now()+interval '1 minute', "claimToken"=gen_random_uuid()
+      WHERE name='run.execute' AND key=${older}`);
+    expect(await scheduledSweepAhead(ctx.db, newer)).toBe(true);
+  });
 
   it("retains a capacity deadline across a successor instead of re-admitting early", async () => {
     const { id, params } = await startRun();

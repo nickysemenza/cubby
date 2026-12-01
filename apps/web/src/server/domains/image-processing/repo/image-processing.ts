@@ -797,8 +797,14 @@ export async function claimImageProcessingJob(
         id,
         executor: input.deviceId ?? "cloud",
         leaseMs: input.leaseMs,
-        // Device image work has token-fenced, replaceable outputs; reclaiming it cannot repeat a paid call.
-        reclaimExpired: devicePull,
+        // The legacy identification transport and native-only commands were
+        // fixed to Workers AI and Apple respectively, including before send pins.
+        reclaimExpired:
+          candidate.kind === "identify_image" ||
+          (devicePull &&
+            (candidate.kind === "subject_lift" ||
+              receipt.processorRevision ===
+                IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION)),
       });
       if (!claim) return null;
       const attemptId = claim.token;
@@ -882,14 +888,15 @@ export async function claimImageProcessingJob(
 export async function finalizeCompanionImageLeases(
   db: Database,
   input: {
-    claims: readonly Pick<ImageProcessingCommand, "jobId" | "attemptId">[];
+    claims: readonly ImageProcessingCommand[];
     leaseMs: number;
   },
 ): Promise<Date> {
   const now = new Date();
   const expires = new Date(now.getTime() + input.leaseMs);
   if (!input.claims.length) return expires;
-  const { renewExternalAsk } = await import("~/server/kernel/api");
+  const { markExternalAskSent, renewExternalAsk } =
+    await import("~/server/kernel/api");
   for (const claim of input.claims) {
     const rows = await getDb(db).execute<{ executor: string }>(
       sql`SELECT executor FROM "Ask" WHERE id=${claim.jobId}::uuid`,
@@ -904,6 +911,14 @@ export async function finalizeCompanionImageLeases(
       ))
     )
       throw new WorkSupersededError();
+    // Normalization hands back a JPEG. Its subsequent cloud model has its
+    // own send boundary and may be metered.
+    if (claim.kind === "subject_lift" || !claim.analysisOutput)
+      await markExternalAskSent(
+        db,
+        { id: claim.jobId, token: claim.attemptId },
+        "apple_device",
+      );
   }
   const claims = requestedRows(
     input.claims,
@@ -1056,7 +1071,11 @@ export async function releaseImageProcessingLease(
       !(await releaseExternalAsk(
         databaseForTransaction(tx),
         { id: input.jobId, token: input.attemptId, executor },
-        input.delayMs ? new Date(Date.now() + input.delayMs) : undefined,
+        {
+          availableAt: input.delayMs
+            ? new Date(Date.now() + input.delayMs)
+            : undefined,
+        },
       ))
     )
       return false;

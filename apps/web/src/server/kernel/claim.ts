@@ -636,13 +636,15 @@ export async function claimExternalAskRow(
         input: unknown;
         deadline: string;
       }>(sql`
-        UPDATE "Ask" SET state=${ASK.sent}, "sentAt"=now(), "claimToken"=${token}::uuid,
+        UPDATE "Ask" SET state=${ASK.queued}, "sentAt"=NULL,
+          "includedRoute"=NULL, "claimToken"=${token}::uuid,
           "claimPartition"=${kind.claimLimit?.partition ?? null},
           attempts=attempts+CASE WHEN state<>${ASK.queued} THEN 1 ELSE 0 END,
           "claimDeadline"=clock_timestamp()+${leaseInterval(options.leaseMs)}, executor=${options.executor}, "waitCause"=NULL
         WHERE id=${options.id}::uuid AND feature=${kind.feature} AND "cancelledAt" IS NULL
-          AND "availableAt"<=clock_timestamp() AND attempts<"maxAttempts"
-          AND ((state=${ASK.queued} AND "claimToken" IS NULL) OR
+          AND "availableAt"<=clock_timestamp() AND attempts + (state<>${ASK.queued})::int < "maxAttempts"
+          AND ((state=${ASK.queued} AND ("claimDeadline" IS NULL OR "claimDeadline"<=clock_timestamp())) OR
+            (state=${ASK.sent} AND "claimDeadline"<=clock_timestamp() AND "includedRoute" IS NOT NULL) OR
             (${options.reclaimExpired === true} AND "claimToken" IS NOT NULL AND
               ((state=${ASK.sent} AND "claimDeadline"<=clock_timestamp()) OR state=${ASK.unknown})))
         RETURNING id, input, ${isoText(sql`"claimDeadline"`)} AS deadline`);
@@ -855,6 +857,7 @@ let lastPassName: string | undefined;
 function passTurnOrder(
   due: readonly { name: string; member: boolean }[],
   served: string | undefined,
+  priority: ReadonlySet<string>,
   random = Math.random,
 ): string[] {
   const names = [...new Set(due.map((row) => row.name))].sort();
@@ -871,10 +874,13 @@ function passTurnOrder(
   const member = new Set(
     due.filter((row) => row.member).map((row) => row.name),
   );
-  return [...names].sort(
-    (a, b) =>
-      Number(member.has(b)) - Number(member.has(a)) || turn(a) - turn(b),
-  );
+  const rank = (name: string) =>
+    member.has(name)
+      ? 2
+      : !priority.has(served ?? "") && priority.has(name)
+        ? 1
+        : 0;
+  return [...names].sort((a, b) => rank(b) - rank(a) || turn(a) - turn(b));
 }
 
 /**
@@ -898,7 +904,10 @@ export async function claimPass(
       passes.map((pass) => pass.name),
     )} AND ${passEligibleAt(sql`"Pass"`, passes, window)} <= now()
     GROUP BY name`);
-  for (const name of passTurnOrder(candidates.rows, lastPassName)) {
+  const priority = new Set(
+    passes.filter((pass) => pass.routinePriority).map((pass) => pass.name),
+  );
+  for (const name of passTurnOrder(candidates.rows, lastPassName, priority)) {
     const pass = passes.find((entry) => entry.name === name);
     if (!pass) continue;
     const claimed = await claimPassGroup(db, pass, window);

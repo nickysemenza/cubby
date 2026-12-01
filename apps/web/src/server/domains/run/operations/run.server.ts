@@ -51,6 +51,7 @@ import {
   loadRunLog,
 } from "~/server/domains/run/repo/run-detail";
 import { loadMailReclassificationRead } from "~/server/domains/run/repo/run-reclassification-read";
+import { readRunRollups } from "~/server/domains/run/repo/run-rollup";
 import { readRunSteps } from "~/server/domains/run/repo/run-step";
 import {
   listRuns,
@@ -403,12 +404,13 @@ export const runHandlers = implementOperationDomain(runContract, {
       party ? { userId: context.auth.userId, ledgerPartyId: party.id } : null,
     );
     const run = await loadRunDetail(context.db, input.runId);
-    const workProgress = await getRunWorkProgress(context.db, input.runId);
+    const runId = await resolveOrThrow(context.db, "run", input.runId);
+    const [workProgress, steps, [rollup]] = await Promise.all([
+      getRunWorkProgress(context.db, input.runId),
+      readRunSteps(context.db, runId),
+      readRunRollups(context.db, [runId]),
+    ]);
     if (!workProgress) throw new Error("Run progress was not found");
-    const steps = await readRunSteps(
-      context.db,
-      await resolveOrThrow(context.db, "run", input.runId),
-    );
     return {
       runId: input.runId,
       purpose: runPurpose.parse(run.purpose),
@@ -428,6 +430,7 @@ export const runHandlers = implementOperationDomain(runContract, {
         (target) => target.state === "completed" || target.state === "skipped",
       ).length,
       workProgress,
+      waitingOn: rollup?.waitingOn ?? null,
       targets: run.targets.map((target) => ({
         targetType: target.targetType,
         targetShortcode: target.targetShortcode,
