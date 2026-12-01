@@ -64,13 +64,20 @@ describe("Gmail sync targets", () => {
       kind: "member",
       userId: ctx.actor.userId,
     });
-    await getDb(ctx.db).insert(account).values({
-      id: crypto.randomUUID(),
-      accountId: "synthetic-google-subject",
-      providerId: "google",
-      userId: ctx.actor.userId,
-      updatedAt: new Date(),
-    });
+    // Charges belong to the member, so a second mailbox must not repeat them.
+    await getDb(ctx.db)
+      .insert(account)
+      .values(
+        ["synthetic-google-subject", "synthetic-google-subject-2"].map(
+          (accountId) => ({
+            id: crypto.randomUUID(),
+            accountId,
+            providerId: "google",
+            userId: ctx.actor.userId,
+            updatedAt: new Date(),
+          }),
+        ),
+      );
     const card = await createRepoEntity(ctx, "financialAccount", {
       name: "Synthetic card",
       identity: { kind: "cash" },
@@ -120,9 +127,13 @@ describe("Gmail sync targets", () => {
       resolveVendorNames,
     );
     expect(
-      report.rows.find((row) => row.vendorId === market.shortcode)
-        ?.unallocatedCharges,
-    ).toEqual({ count: 2, amount: 21 });
+      report.rows
+        .filter((row) => row.vendorId === market.shortcode)
+        .map((row) => row.unallocatedCharges),
+    ).toEqual([
+      { count: 2, amount: 21 },
+      { count: 0, amount: 0 },
+    ]);
     expect(
       report.unmatchedMerchants.map((row) => [
         row.merchant,

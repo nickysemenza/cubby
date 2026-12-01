@@ -155,44 +155,75 @@ function SenderCoverageDetails({
 }
 
 const coverageViews = [
-  ["all", "All coverage"],
-  ["activity", "Running & queued"],
-  ["never_searched", "Never searched"],
-  ["incomplete", "Incomplete"],
-  ["attention", "Needs attention"],
+  ["all", "All Vendors"],
+  ["charges", "Charges, no order"],
+  ["order_mail", "Order mail, no order"],
+  ["cant_search", "Can't search"],
+  ["runs", "Runs"],
 ] satisfies [MailCoverageView, string][];
+const runProblem = (row: MailCoverageRow) =>
+  row.controlledRun !== null &&
+  (row.controlledRun.imports.failed > 0 ||
+    row.controlledRun.imports.needsReview > 0 ||
+    ["failed", "dispatch_failed", "paused_auth"].includes(
+      row.controlledRun.status,
+    ));
 const inView = (row: MailCoverageRow, view: MailCoverageView) => {
   switch (view) {
     case "all":
       return true;
-    case "activity":
-      return row.queue.state === "running" || row.queue.state === "queued";
-    case "never_searched":
-      return row.state === "not_started";
-    case "incomplete":
-      return row.searchesTotal > row.searchesCompleted;
-    case "attention":
+    case "charges":
+      return row.unallocatedCharges.count > 0;
+    case "order_mail":
+      return row.unlinkedOrderEmails > 0;
+    case "cant_search":
+      return row.state === "no_search_identity";
+    case "runs":
       return (
-        row.state === "no_search_identity" ||
-        row.queue.state === "paused" ||
-        (row.controlledRun !== null &&
-          (row.controlledRun.imports.failed > 0 ||
-            row.controlledRun.imports.needsReview > 0 ||
-            ["failed", "dispatch_failed", "paused_auth"].includes(
-              row.controlledRun.status,
-            )))
+        row.queue.state === "running" ||
+        row.queue.state === "queued" ||
+        row.controlledRun !== null
       );
   }
 };
+const viewEmptyState = {
+  all: "Connect Gmail in Settings to see Mail coverage.",
+  charges: "Every charge with a Vendor has an order.",
+  order_mail: "Every order Email Cubby kept is linked to an order.",
+  cant_search: "Every Vendor has a mail search.",
+  runs: "No search is running or queued, and no import was requested.",
+} satisfies Record<MailCoverageView, string>;
+/** Rows the member can act on first: money, then mail, then blocked searches. */
+const urgency = (row: MailCoverageRow) =>
+  row.unallocatedCharges.count
+    ? 0
+    : row.unlinkedOrderEmails
+      ? 1
+      : runProblem(row)
+        ? 2
+        : row.state === "no_search_identity"
+          ? 3
+          : row.queue.state === "running" || row.queue.state === "queued"
+            ? 4
+            : row.state === "in_progress" || row.state === "not_started"
+              ? 5
+              : 6;
+const byUrgency = (a: MailCoverageRow, b: MailCoverageRow) =>
+  urgency(a) - urgency(b) ||
+  b.unallocatedCharges.amount - a.unallocatedCharges.amount ||
+  b.unlinkedOrderEmails - a.unlinkedOrderEmails ||
+  a.vendorName.localeCompare(b.vendorName);
+
+const queueLabel = (row: MailCoverageRow) =>
+  row.queue.state === "running"
+    ? "Running now"
+    : row.queue.state === "queued"
+      ? `Next · #${row.queue.position ?? 1}`
+      : row.queue.state === "paused"
+        ? "Paused"
+        : null;
+
 function QueueCell({ row }: { row: MailCoverageRow }) {
-  const label =
-    row.queue.state === "running"
-      ? "Running now"
-      : row.queue.state === "queued"
-        ? `Next · #${row.queue.position ?? 1}`
-        : row.queue.state === "paused"
-          ? "Paused"
-          : "—";
   return (
     <span
       className="flex items-center gap-1"
@@ -207,7 +238,7 @@ function QueueCell({ row }: { row: MailCoverageRow }) {
               : "muted"
         }
       >
-        {label}
+        {queueLabel(row) ?? "—"}
       </StatusText>
       {row.queue.runId ? (
         <EntityRefLink entity="run" id={row.queue.runId} />
@@ -215,6 +246,36 @@ function QueueCell({ row }: { row: MailCoverageRow }) {
     </span>
   );
 }
+
+/** Searches done, when last searched and the queue, on one line. */
+function SearchCell({ row }: { row: MailCoverageRow }) {
+  if (!row.searchesTotal) return <StatusText tone="muted">—</StatusText>;
+  const queue = queueLabel(row);
+  return (
+    <span
+      className="flex items-center gap-1.5 whitespace-nowrap"
+      title={row.queue.reason ?? undefined}
+    >
+      <span className="font-mono tabular-nums">
+        {row.searchesCompleted}/{row.searchesTotal}
+      </span>
+      <span aria-hidden className="text-muted-foreground">
+        ·
+      </span>
+      {row.lastSearchedAt ? (
+        <DateDisplay timestamp={row.lastSearchedAt} />
+      ) : (
+        <StatusText tone="muted">Never</StatusText>
+      )}
+      {queue ? (
+        <StatusText tone={row.queue.state === "running" ? "positive" : "muted"}>
+          · {queue}
+        </StatusText>
+      ) : null}
+    </span>
+  );
+}
+
 function CoverageCountLink({
   row,
   stage,
@@ -610,33 +671,6 @@ function StateGlyph({ state }: { state: MailCoverageState }) {
 }
 
 /** Found mail with no linked Purchase is the gap the grid exists to show. */
-const orderGap = (row: MailCoverageRow) =>
-  row.state === "matches_found" && row.linkedPurchases === 0;
-
-function CoverageLegend() {
-  return (
-    <div className="space-y-1">
-      <ul
-        className="flex flex-wrap gap-x-4 gap-y-1 text-xs"
-        aria-label="Search states"
-      >
-        {mailCoverageState.options.map((state) => (
-          <li key={state} className="flex items-center gap-1.5">
-            <StateGlyph state={state} />
-            {mailCoverageStatePresentation[state].label}
-          </li>
-        ))}
-      </ul>
-      <Description size="xs">
-        Counts cover mail Cubby holds, not Gmail totals. A finished search
-        records what it scanned, not that every order was imported. Charges are
-        purchase charges with no Purchase, matched to a Vendor by merchant name
-        or alias.
-      </Description>
-    </div>
-  );
-}
-
 function MailboxHealth({
   coverage,
   mailboxId,
@@ -723,26 +757,33 @@ const accountLabel = (row: MailCoverageRow) =>
 const needsAttribution = (
   row: MailCoverage["senderCoverage"][number],
 ): boolean =>
-  row.attribution.state !== "shared" && row.attribution.state !== "verified";
+  row.attribution.state === "unmapped" || row.attribution.state === "disputed";
 
 function StateCell({ row }: { row: MailCoverageRow }) {
-  const gap = orderGap(row);
   return (
-    <span className="flex min-w-0 flex-col gap-0.5">
-      <span className="flex items-center gap-1.5 whitespace-nowrap">
-        <StateGlyph state={row.state} />
-        <StatusText tone={gap ? "warning" : null}>
-          {gap
-            ? "Mail found, no order"
-            : mailCoverageStatePresentation[row.state].label}
-        </StatusText>
+    <span
+      className="flex min-w-0 items-center gap-1.5"
+      title={row.searchGap?.problem}
+    >
+      <StateGlyph state={row.state} />
+      <span className="shrink-0">
+        {mailCoverageStatePresentation[row.state].label}
       </span>
-      {row.state === "no_search_identity" && row.queue.reason ? (
-        <Description size="xs">{row.queue.reason}</Description>
+      {row.searchGap ? (
+        <span className="truncate text-muted-foreground">
+          · {row.searchGap.problem}
+        </span>
       ) : null}
     </span>
   );
 }
+
+const searchGapFix = {
+  attribute_sender:
+    "Attribute its order sender to it under Unattributed senders, or add its own website.",
+  add_identity: "Add its own website or an order sender to the Vendor.",
+  add_sender: "Add a verified order sender to the Vendor.",
+} satisfies Record<NonNullable<MailCoverageRow["searchGap"]>["fix"], string>;
 
 function CellInspector({
   row,
@@ -750,6 +791,7 @@ function CellInspector({
   coverage,
   address,
   onAddress,
+  onOpenSenders,
   onSaved,
   draft,
   onDraftChange,
@@ -759,6 +801,7 @@ function CellInspector({
   coverage: MailCoverage;
   address?: string;
   onAddress: (address: string) => void;
+  onOpenSenders: () => void;
   onSaved: () => void;
   draft: ReturnType<typeof initialControlledMailDraft>;
   onDraftChange: (draft: ReturnType<typeof initialControlledMailDraft>) => void;
@@ -792,10 +835,45 @@ function CellInspector({
         <span>{mailCoverageStatePresentation[row.state].label}</span>
         <QueueCell row={row} />
       </div>
+      {row.searchGap ? (
+        <section className="space-y-2 text-sm" aria-label="Why it can't search">
+          <p>{row.searchGap.problem}.</p>
+          <p className="text-muted-foreground">
+            {searchGapFix[row.searchGap.fix]}
+          </p>
+          {row.searchGap.fix === "attribute_sender" ? (
+            <Button variant="outline" size="sm" onClick={onOpenSenders}>
+              Open Unattributed senders
+            </Button>
+          ) : (
+            <p className="flex flex-wrap items-center gap-1">
+              Edit{" "}
+              <EntityRefLink
+                entity="vendor"
+                id={row.vendorId}
+                name={row.vendorName}
+              />
+            </p>
+          )}
+        </section>
+      ) : null}
       <CoverageDetails
         label="Mail and orders"
         open
         facts={[
+          [
+            "Account",
+            row.vendorAccountId ? (
+              <EntityRefLink
+                key="account"
+                entity="vendorAccount"
+                id={row.vendorAccountId}
+                name={accountLabel(row)}
+              />
+            ) : (
+              "None"
+            ),
+          ],
           [
             "Known Emails",
             <CoverageCountLink key="known" row={row} stage="known">
@@ -820,6 +898,7 @@ function CellInspector({
               {row.linkedEmails}
             </CoverageCountLink>,
           ],
+          ["Order Emails with no order", row.unlinkedOrderEmails],
           [
             "Orders",
             row.linkedPurchaseIds.length ? (
@@ -888,8 +967,7 @@ function CellInspector({
           </ul>
         ) : (
           <StatusText>
-            {row.queue.reason ??
-              "Add a website or verified sender to the Vendor to enable searches."}
+            No search until the Vendor has its own website or order sender.
           </StatusText>
         )}
         <p className="text-xs break-words">
@@ -1076,68 +1154,114 @@ function MerchantsInspector({
 
 function CoverageSummary({
   coverage,
+  rows,
   mailboxes,
   onOpen,
+  onView,
 }: {
   coverage: MailCoverage;
+  rows: readonly MailCoverageRow[];
   mailboxes: MailCoverage["mailboxes"];
   onOpen: (selection: Selection) => void;
+  onView?: (view: MailCoverageView) => void;
 }) {
+  const shown = new Set(mailboxes.map((mailbox) => mailbox.mailboxId));
+  const merchants = coverage.unmatchedMerchants.filter((entry) =>
+    shown.has(entry.mailboxId),
+  );
+  const withVendor = rows.reduce(
+    (total, row) => ({
+      count: total.count + row.unallocatedCharges.count,
+      amount: total.amount + row.unallocatedCharges.amount,
+    }),
+    { count: 0, amount: 0 },
+  );
+  const withoutVendor = merchants.reduce(
+    (total, entry) => ({
+      count: total.count + entry.charges,
+      amount: total.amount + entry.amount,
+    }),
+    { count: 0, amount: 0 },
+  );
+  const charges = withVendor.count + withoutVendor.count;
   return (
-    <div className="flex flex-wrap gap-2">
-      {mailboxes.flatMap((mailbox) => {
-        const prefix = mailboxes.length > 1 ? `${mailbox.label} · ` : "";
-        const emails =
-          coverage.discovery.find(
+    <div className="space-y-2">
+      <p className="text-sm">
+        {charges ? (
+          <>
+            <span className="font-mono font-semibold tabular-nums">
+              {formatExactCurrency(withVendor.amount + withoutVendor.amount)}
+            </span>{" "}
+            in {countLabel(charges, "charge")} has no order.
+          </>
+        ) : (
+          <StatusText tone="muted">Every charge has an order.</StatusText>
+        )}
+      </p>
+      <div className="flex flex-wrap gap-2">
+        {onView && withVendor.count ? (
+          <Button variant="outline" size="sm" onClick={() => onView("charges")}>
+            Charges with a Vendor
+            <StatusText tone="warning" className="font-mono tabular-nums">
+              {countLabel(withVendor.count, "charge")} ·{" "}
+              {formatExactCurrency(withVendor.amount)}
+            </StatusText>
+          </Button>
+        ) : null}
+        {mailboxes.flatMap((mailbox) => {
+          const prefix = mailboxes.length > 1 ? `${mailbox.label} · ` : "";
+          const emails =
+            coverage.discovery.find(
+              (entry) => entry.mailboxId === mailbox.mailboxId,
+            )?.sellerUnresolved ?? 0;
+          const senders = coverage.senderCoverage.filter(
+            (entry) =>
+              entry.mailboxId === mailbox.mailboxId && needsAttribution(entry),
+          ).length;
+          const own = merchants.filter(
             (entry) => entry.mailboxId === mailbox.mailboxId,
-          )?.sellerUnresolved ?? 0;
-        const senders = coverage.senderCoverage.filter(
-          (entry) =>
-            entry.mailboxId === mailbox.mailboxId && needsAttribution(entry),
-        ).length;
-        const merchants = coverage.unmatchedMerchants.filter(
-          (entry) => entry.mailboxId === mailbox.mailboxId,
-        );
-        const charges = merchants.reduce(
-          (total, entry) => total + entry.charges,
-          0,
-        );
-        return [
-          <Button
-            key={`senders/${mailbox.mailboxId}`}
-            variant="outline"
-            size="sm"
-            onClick={() =>
-              onOpen({ kind: "senders", mailboxId: mailbox.mailboxId })
-            }
-          >
-            {prefix}Unattributed senders
-            <StatusText
-              tone={emails ? "warning" : "muted"}
-              className="font-mono tabular-nums"
+          );
+          const ownCharges = own.reduce(
+            (total, entry) => total + entry.charges,
+            0,
+          );
+          return [
+            <Button
+              key={`merchants/${mailbox.mailboxId}`}
+              variant="outline"
+              size="sm"
+              onClick={() =>
+                onOpen({ kind: "merchants", mailboxId: mailbox.mailboxId })
+              }
             >
-              {countLabel(emails, "Email")} · {countLabel(senders, "sender")}
-            </StatusText>
-          </Button>,
-          <Button
-            key={`merchants/${mailbox.mailboxId}`}
-            variant="outline"
-            size="sm"
-            onClick={() =>
-              onOpen({ kind: "merchants", mailboxId: mailbox.mailboxId })
-            }
-          >
-            {prefix}Charges with no Vendor
-            <StatusText
-              tone={charges ? "warning" : "muted"}
-              className="font-mono tabular-nums"
+              {prefix}Charges with no Vendor
+              <StatusText
+                tone={ownCharges ? "warning" : "muted"}
+                className="font-mono tabular-nums"
+              >
+                {countLabel(ownCharges, "charge")} ·{" "}
+                {countLabel(own.length, "merchant")}
+              </StatusText>
+            </Button>,
+            <Button
+              key={`senders/${mailbox.mailboxId}`}
+              variant="outline"
+              size="sm"
+              onClick={() =>
+                onOpen({ kind: "senders", mailboxId: mailbox.mailboxId })
+              }
             >
-              {countLabel(charges, "charge")} ·{" "}
-              {countLabel(merchants.length, "merchant")}
-            </StatusText>
-          </Button>,
-        ];
-      })}
+              {prefix}Unattributed senders
+              <StatusText
+                tone={emails || senders ? "warning" : "muted"}
+                className="font-mono tabular-nums"
+              >
+                {countLabel(emails, "Email")} · {countLabel(senders, "sender")}
+              </StatusText>
+            </Button>,
+          ];
+        })}
+      </div>
     </div>
   );
 }
@@ -1183,8 +1307,9 @@ function CoverageTable({
       ),
     [coverage.rows, vendorId, mailboxId, accountId],
   );
+  // Column sorting overrides this order; unsorted, the gaps come first.
   const rows = useMemo(
-    () => contextRows.filter((row) => inView(row, view)),
+    () => contextRows.filter((row) => inView(row, view)).sort(byUrgency),
     [contextRows, view],
   );
   const open = useCallback(
@@ -1221,30 +1346,16 @@ function CoverageTable({
           rowHelper.accessor("vendorName", {
             id: "vendor",
             header: "Vendor",
-            size: 240,
+            size: 220,
             meta: attachCubbyColumnMeta<MailCoverageRow>({
               mobile: { slot: "title", priority: 0, renderTitle: true },
             }),
             cell: ({ row: { original: row } }) => (
-              <span className="flex min-w-0 items-center gap-1">
-                <EntityRefLink
-                  entity="vendor"
-                  id={row.vendorId}
-                  name={row.vendorName}
-                />
-                {row.vendorAccountId ? (
-                  <>
-                    <span aria-hidden className="text-muted-foreground">
-                      ·
-                    </span>
-                    <EntityRefLink
-                      entity="vendorAccount"
-                      id={row.vendorAccountId}
-                      name={accountLabel(row)}
-                    />
-                  </>
-                ) : null}
-              </span>
+              <EntityRefLink
+                entity="vendor"
+                id={row.vendorId}
+                name={row.vendorName}
+              />
             ),
           }),
         );
@@ -1252,9 +1363,8 @@ function CoverageTable({
           rowHelper.accessor((row) => stateRank.get(row.state) ?? 0, {
             id: "state",
             header: "State",
-            size: 300,
+            size: 280,
             meta: attachCubbyColumnMeta<MailCoverageRow>({
-              prose: true,
               mobile: { slot: "meta", priority: 0 },
             }),
             cell: ({ row }) => <StateCell row={row.original} />,
@@ -1264,34 +1374,57 @@ function CoverageTable({
           rowHelper.accessor("linkedPurchases", {
             id: "orders",
             header: "Orders",
-            size: 90,
+            size: 80,
             sortDescFirst: true,
             meta: attachCubbyColumnMeta<MailCoverageRow>({
               numeric: true,
               mobile: { slot: "meta", priority: 1 },
             }),
-            cell: ({ row: { original: row } }) => (
-              <StatusText tone={row.linkedPurchases ? null : "muted"}>
-                {countLabel(row.linkedPurchases, "order")}
-              </StatusText>
-            ),
+            cell: ({ row: { original: row } }) =>
+              row.linkedPurchases ? (
+                countLabel(row.linkedPurchases, "order")
+              ) : (
+                <StatusText tone="muted">—</StatusText>
+              ),
           }),
         );
         add(
-          rowHelper.accessor((row) => row.unallocatedCharges.amount, {
-            id: "charges",
-            header: "Charges, no order",
-            size: 170,
+          rowHelper.accessor("unlinkedOrderEmails", {
+            id: "orderMail",
+            header: "Order mail, no order",
+            size: 160,
             sortDescFirst: true,
             meta: attachCubbyColumnMeta<MailCoverageRow>({
               numeric: true,
               mobile: { slot: "meta", priority: 2 },
             }),
             cell: ({ row: { original: row } }) =>
+              row.unlinkedOrderEmails ? (
+                <CoverageCountLink row={row} stage="retained">
+                  <StatusText tone="warning">
+                    {countLabel(row.unlinkedOrderEmails, "Email")}
+                  </StatusText>
+                </CoverageCountLink>
+              ) : (
+                <StatusText tone="muted">—</StatusText>
+              ),
+          }),
+        );
+        add(
+          rowHelper.accessor((row) => row.unallocatedCharges.amount, {
+            id: "charges",
+            header: "Charges, no order",
+            size: 160,
+            sortDescFirst: true,
+            meta: attachCubbyColumnMeta<MailCoverageRow>({
+              numeric: true,
+              mobile: { slot: "meta", priority: 3 },
+            }),
+            cell: ({ row: { original: row } }) =>
               row.unallocatedCharges.count ? (
                 <StatusText tone="warning" className="whitespace-nowrap">
-                  {countLabel(row.unallocatedCharges.count, "charge")} ·{" "}
-                  {formatExactCurrency(row.unallocatedCharges.amount)}
+                  {formatExactCurrency(row.unallocatedCharges.amount)} ·{" "}
+                  {row.unallocatedCharges.count}
                 </StatusText>
               ) : (
                 <StatusText tone="muted">—</StatusText>
@@ -1299,67 +1432,15 @@ function CoverageTable({
           }),
         );
         add(
-          rowHelper.accessor("linkedEmails", {
-            id: "emails",
-            header: "Linked Emails",
-            size: 110,
-            sortDescFirst: true,
-            meta: attachCubbyColumnMeta<MailCoverageRow>({
-              numeric: true,
-              mobile: { slot: "hidden" },
-            }),
-          }),
-        );
-        add(
-          rowHelper.accessor(
-            (row) =>
-              row.searchesTotal
-                ? row.searchesCompleted / row.searchesTotal
-                : -1,
-            {
-              id: "searches",
-              header: "Searches",
-              size: 100,
-              meta: attachCubbyColumnMeta<MailCoverageRow>({
-                numeric: true,
-                mobile: { slot: "hidden" },
-              }),
-              cell: ({ row: { original: row } }) =>
-                row.searchesTotal ? (
-                  `${row.searchesCompleted}/${row.searchesTotal}`
-                ) : (
-                  <StatusText tone="muted">—</StatusText>
-                ),
-            },
-          ),
-        );
-        add(
           rowHelper.accessor((row) => row.lastSearchedAt ?? "", {
-            id: "lastSearched",
-            header: "Last searched",
-            size: 140,
+            id: "search",
+            header: "Search",
+            size: 200,
             sortDescFirst: true,
             meta: attachCubbyColumnMeta<MailCoverageRow>({
-              mobile: { slot: "hidden" },
+              mobile: { slot: "meta", priority: 4 },
             }),
-            cell: ({ row: { original: row } }) =>
-              row.lastSearchedAt ? (
-                <DateDisplay timestamp={row.lastSearchedAt} />
-              ) : (
-                <StatusText tone="muted">Never</StatusText>
-              ),
-          }),
-        );
-        add(
-          rowHelper.accessor((row) => row.queue.state, {
-            id: "queue",
-            header: "Queue",
-            size: 140,
-            enableSorting: false,
-            meta: attachCubbyColumnMeta<MailCoverageRow>({
-              mobile: { slot: "hidden" },
-            }),
-            cell: ({ row }) => <QueueCell row={row.original} />,
+            cell: ({ row }) => <SearchCell row={row.original} />,
           }),
         );
         if (multipleMailboxes)
@@ -1369,7 +1450,7 @@ function CoverageTable({
               header: "Mailbox",
               size: 160,
               meta: attachCubbyColumnMeta<MailCoverageRow>({
-                mobile: { slot: "meta", priority: 3 },
+                mobile: { slot: "meta", priority: 5 },
               }),
             }),
           );
@@ -1422,8 +1503,10 @@ function CoverageTable({
       {!vendorId && !accountId ? (
         <CoverageSummary
           coverage={coverage}
+          rows={contextRows}
           mailboxes={mailboxes}
           onOpen={open}
+          onView={onViewChange}
         />
       ) : null}
       {onViewChange ? (
@@ -1481,6 +1564,12 @@ function CoverageTable({
                         onAddress={(address) =>
                           setSelection({ ...selection, address })
                         }
+                        onOpenSenders={() =>
+                          open({
+                            kind: "senders",
+                            mailboxId: selectedRow.mailboxId,
+                          })
+                        }
                         onSaved={close}
                         draft={draft}
                         onDraftChange={setDraft}
@@ -1491,11 +1580,8 @@ function CoverageTable({
               ) : null,
           }}
           emptyState={
-            <EmptyState
-              size="inline"
-              description="Connect Gmail in Settings, or clear filters to see all Vendors."
-            >
-              No coverage rows
+            <EmptyState size="inline" description={viewEmptyState[view]}>
+              {view === "all" ? "No coverage rows" : "Nothing needs you here"}
             </EmptyState>
           }
         />
@@ -1526,23 +1612,30 @@ export function MailCoveragePage({
   const loading = useHydratedLoading(query.isPending);
   return (
     <div className="min-w-0 space-y-3">
-      <div className="flex flex-wrap items-center gap-2 text-xs">
-        <Button
-          variant="ghost"
-          size="sm"
-          disabled={query.isFetching}
-          onClick={() => void query.refetch()}
-        >
-          {query.isFetching ? "Refreshing…" : "Refresh coverage"}
-        </Button>
-        {query.dataUpdatedAt ? (
-          <span className="text-muted-foreground">
-            Updated{" "}
-            <DateDisplay
-              timestamp={new Date(query.dataUpdatedAt).toISOString()}
-            />
-          </span>
-        ) : null}
+      <div className="flex flex-wrap items-start justify-between gap-2 text-xs">
+        {query.data ? (
+          <MailboxHealth coverage={query.data} mailboxId={mailboxId} />
+        ) : (
+          <span />
+        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={query.isFetching}
+            onClick={() => void query.refetch()}
+          >
+            {query.isFetching ? "Refreshing…" : "Refresh coverage"}
+          </Button>
+          {query.dataUpdatedAt ? (
+            <span className="text-muted-foreground">
+              Updated{" "}
+              <DateDisplay
+                timestamp={new Date(query.dataUpdatedAt).toISOString()}
+              />
+            </span>
+          ) : null}
+        </div>
       </div>
       {loading ? <StatusText>Loading Mail coverage…</StatusText> : null}
       {query.error ? (
@@ -1559,8 +1652,11 @@ export function MailCoveragePage({
       ) : null}
       {query.data ? (
         <>
-          <MailboxHealth coverage={query.data} mailboxId={mailboxId} />
-          <CoverageLegend />
+          <Description size="xs">
+            Counts cover mail Cubby holds, not Gmail totals. Order mail is Email
+            Cubby kept as an order; a finished search records what it scanned,
+            not that every order was imported.
+          </Description>
           <CoverageTable
             coverage={query.data}
             vendorId={vendorId}

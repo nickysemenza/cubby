@@ -1,3 +1,5 @@
+import type { MailCoverageRow } from "@cubby/schemas/mail-coverage";
+
 import {
   broadcastSender,
   SHARED_SENDER_DOMAINS,
@@ -26,14 +28,14 @@ export const vendorSearchTerms = (vendor: VendorMailIdentity): string[] => {
 };
 
 /**
- * Why a Vendor has no automatic mail search, stated as what the member can fix.
+ * Why a Vendor has no automatic mail search, and which fix unlocks one.
  * Mirrors `vendorSearchTerms`: a website on a shared mail domain, generic
  * senders and senders not attributed to the Vendor never seed a search.
  */
 export const vendorSearchGap = (
   vendor: VendorMailIdentity,
   attributed: (address: string) => boolean,
-): string => {
+): NonNullable<MailCoverageRow["searchGap"]> => {
   const domain = vendorWebsiteDomain(vendor.website);
   const unattributed = vendor.orderEmailSenders.filter(
     (address) => !attributed(address),
@@ -53,11 +55,14 @@ export const vendorSearchGap = (
         : unattributed > 1
           ? `${unattributed} order senders not yet attributed to it`
           : "only generic order senders";
-  const fix =
-    unattributed > 0
-      ? "Attribute its sender under Unattributed senders, or add its own website."
-      : site
-        ? "Add its own website or an order sender."
-        : "Add a verified order sender.";
-  return `Can't search: ${[site, sender].filter(Boolean).join(", ")}. ${fix}`;
+  const problem = [site, sender].filter(Boolean).join(", ");
+  return {
+    problem: problem.charAt(0).toUpperCase() + problem.slice(1),
+    fix:
+      unattributed > 0
+        ? "attribute_sender"
+        : site
+          ? "add_identity"
+          : "add_sender",
+  };
 };

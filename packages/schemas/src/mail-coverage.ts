@@ -12,12 +12,16 @@ import {
 } from "./identifiers";
 import { runStatus } from "./run-fields";
 
+/**
+ * Mail coverage views, one per gap the member can act on: charges with no
+ * order, order mail with no order, Vendors that can't be searched, and Runs.
+ */
 export const mailCoverageView = z.enum([
   "all",
-  "activity",
-  "never_searched",
-  "incomplete",
-  "attention",
+  "charges",
+  "order_mail",
+  "cant_search",
+  "runs",
 ]);
 export type MailCoverageView = z.infer<typeof mailCoverageView>;
 
@@ -108,6 +112,13 @@ export const mailCoverageRow = z.strictObject({
       queuePosition: count.nullable(),
     }),
   ),
+  /** Why the Vendor has no search, and which fix unlocks one. */
+  searchGap: z
+    .strictObject({
+      problem: z.string(),
+      fix: z.enum(["attribute_sender", "add_identity", "add_sender"]),
+    })
+    .nullable(),
   queue: z.strictObject({
     state: z.enum(["running", "queued", "paused", "idle"]),
     position: count.nullable(),
@@ -139,10 +150,16 @@ export const mailCoverageRow = z.strictObject({
   linkedEmails: count,
   /** Linked Emails whose original content is still retained. */
   linkedRetainedEmails: count,
+  /** Retained order Emails linked to no Purchase: order mail not yet imported. */
+  unlinkedOrderEmails: count,
   /** Distinct linked Purchases; several Emails can link the same Purchase. */
   linkedPurchases: count,
   linkedPurchaseIds: z.array(purchaseShortcode),
-  /** The member's purchase charges with no Purchase whose merchant resolves to this Vendor. */
+  /**
+   * The member's purchase charges with no Purchase whose merchant resolves to
+   * this Vendor. Charges belong to the member, not a mailbox, so only the
+   * member's first mailbox row carries them and row totals add up.
+   */
   unallocatedCharges: z.strictObject({ count, amount: money }),
 });
 
@@ -190,6 +207,7 @@ export const mailCoverage = z.strictObject({
   /**
    * Merchants of the mailbox member's purchase charges with no Purchase that
    * resolve to no single Vendor, with the state of their merchant mail search.
+   * Like row charges, only the member's first mailbox lists them.
    */
   unmatchedMerchants: z.array(
     z.strictObject({
