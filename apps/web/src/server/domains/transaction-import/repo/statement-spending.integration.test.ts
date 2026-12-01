@@ -260,9 +260,13 @@ describe("statement spending review and re-import", () => {
       await expectFixedPoint();
       expect(await transactions()).toEqual(before);
 
+      const transactionCode = parseShortcodeFor(
+        "financialTransaction",
+        before[0]!.shortcode,
+      );
       const updatedNotes = await updateFinancialTransaction(
         ctx.db,
-        before[0]!.shortcode,
+        transactionCode,
         { notes: "Synthetic source note" },
         ctx.actor,
       );
@@ -276,7 +280,7 @@ describe("statement spending review and re-import", () => {
       const additionalDate = "2026-05-06";
       const edited = await updateFinancialTransaction(
         ctx.db,
-        before[0]!.shortcode,
+        transactionCode,
         dateKind === "posted"
           ? { transactionDate: additionalDate }
           : { postedDate: additionalDate },
