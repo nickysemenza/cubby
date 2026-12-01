@@ -111,7 +111,7 @@ const targets = [
   bookingVendors,
 ];
 const tableReads = [
-  source.table(email, ["receivedAt", "mailboxId", "messageId"]),
+  source.table(email, ["receivedAt", "mailboxId", "messageId", "checksum"]),
   source.table(financialTransaction, [
     "accountId",
     "kind",
@@ -2109,7 +2109,7 @@ export function createPurchaseEvent({
   return defineReconciler<Input | PaymentMatchInput>({
     scope: purchaseEvent.scope,
     lane: purchaseEvent.lane,
-    version: 10,
+    version: 11,
     after: [...purchaseEvent.after],
     // Payment decisions resolve saved Purchase references inside the fence.
     identityKinds: ["purchase"],
