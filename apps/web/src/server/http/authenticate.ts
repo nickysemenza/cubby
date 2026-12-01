@@ -367,9 +367,6 @@ async function verifyCredential(
   return {
     actor: {
       userId: userId.parse(session.user.id),
-      ...(credential === "bearer" && {
-        agentId: `member-session:${session.session.id}`,
-      }),
       sessionId: session.session.id,
       channel,
     },
@@ -415,10 +412,9 @@ export function createAuthenticator(ports: AuthPorts) {
     const context = await withTrace("auth.context", () =>
       ports.context({ headers, actor: verified.actor }),
     );
-    if (
-      (verified.actor.agentId || policy === API_AUTH) &&
-      !(await context.currentParty())
-    )
+    // A household party authorizes agent credentials. A verified interactive
+    // login identifies the member even before they have a ledger-party record.
+    if (verified.actor.agentId && !(await context.currentParty()))
       return unauthorized(policy);
     if (
       verified.delegation &&

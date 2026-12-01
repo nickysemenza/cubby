@@ -133,6 +133,24 @@ describe("the same-origin rule", () => {
 });
 
 describe("credential policy", () => {
+  it.each(["cookie", "bearer"] as const)(
+    "keeps a verified %s API session human without a ledger party",
+    async (credential) => {
+      ports.context.mockImplementation(async ({ actor }) => ({
+        actorContext: actor,
+        currentParty: async () => null,
+      }));
+      const headers = new Headers({ origin: "https://cubby.example" });
+      if (credential === "cookie") headers.set("cookie", "session=fixture");
+      else headers.set("authorization", "Bearer token.signature");
+      const caller = principal(
+        await authenticate(request({ method: "POST", headers }), API_AUTH),
+      );
+      expect(caller.context.actorContext.userId).toBe("user-fixture");
+      expect(caller.context.actorContext.agentId).toBeUndefined();
+    },
+  );
+
   it("refuses a credential the endpoint does not accept without verifying it", async () => {
     expect(
       await authenticate(

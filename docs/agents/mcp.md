@@ -131,7 +131,7 @@ foreground work outside the AI budget. Explicit member selections of Vendor
 order Emails use the same policy within the existing selection limit. Other
 frontier chat-model calls draw from the household AI budget, a stopgap safety
 net ([import journey](../guide/import-journey.md)).
-The Pi and authenticated Member sessions use the generated household catalog. A Pi mutation must fit the current Run claim under its signed generation. The dispatcher reserves funding changes, resuming stopped work, member hold answers, data deletion and irreversible external effects for the member. API-key and OAuth session Decisions record the session as their agent. A coordinator Decision records the Pi model.
+The Pi and authenticated Member sessions use the generated household catalog. A Pi mutation must fit the current Run claim under its signed generation. The dispatcher reserves funding changes, resuming stopped work, member hold answers, data deletion and irreversible external effects for the member. A verified browser cookie or signed native session bearer identifies the human member. API-key and OAuth session Decisions record the session as their agent. Scheduled Worker operations record the system as their actor. A coordinator Decision records the Pi model.
 
 Burn-down works the Research queue (`research-queue` saved views) with the
 caller's own browser; research is retained in ordinary `notes` inside entity
