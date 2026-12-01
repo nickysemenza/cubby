@@ -1,3 +1,5 @@
+import { mailResolveInput } from "@cubby/schemas/mailbox-research";
+
 import type { OperationIdOfKind } from "~/lib/generated/operation-registry.gen";
 
 // Lease/assignment and push-registration state are not calendar projection inputs.
@@ -9,5 +11,21 @@ const transportOnlyMutations: ReadonlySet<string> = new Set([
 ] satisfies OperationIdOfKind<"mutation">[]);
 
 /** Unknown and entity-kernel writes conservatively refresh the projection. */
-export const mutationAffectsCalendarProjection = (operation: string): boolean =>
-  !transportOnlyMutations.has(operation);
+export function mutationAffectsCalendarProjection(
+  operation: string,
+  input: unknown,
+): boolean {
+  if (transportOnlyMutations.has(operation)) return false;
+  if (operation !== "purchaseImport.mailResolve") return true;
+  const parsed = mailResolveInput.safeParse(input);
+  if (!parsed.success) return true;
+  const { disposition, dryRun } = parsed.data;
+  // These resolutions settle Email state and receipts. A purchase-link
+  // question can also retract an existing link, so it keeps invalidation.
+  return !(
+    dryRun ||
+    disposition.kind === "unrelated" ||
+    (disposition.kind === "unresolved" &&
+      disposition.question !== "purchase_link")
+  );
+}
