@@ -299,13 +299,11 @@ test("connects Google and retains Gmail MIME evidence without economic writes", 
     .click();
   const row = coverage.getByRole("row").filter({ hasText: vendorName });
   await expect(row).toBeVisible();
-  await page
-    .getByRole("tab", { name: /Never searched/ })
-    .last()
-    .click();
-  await expect(page).toHaveURL(/view=never_searched/);
-  await expect(row).toBeVisible();
-  await page.getByRole("tab", { name: /All coverage/ }).click();
+  // The confirmed sender gives the Vendor a search, so it leaves Can't search.
+  await page.getByRole("tab", { name: /Can't search/ }).click();
+  await expect(page).toHaveURL(/view=cant_search/);
+  await expect(row).toBeHidden();
+  await page.getByRole("tab", { name: /All Vendors/ }).click();
   // The State cell opens the inspector; the Vendor cell holds record links.
   const cell = row.getByRole("cell").nth(1);
   await cell.click();

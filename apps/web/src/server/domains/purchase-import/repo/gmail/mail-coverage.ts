@@ -77,7 +77,6 @@ function summarizeQueue({
   active,
   pause,
   enabled,
-  searchGap,
 }: {
   controlledRun: MailCoverageRow["controlledRun"];
   running: boolean;
@@ -85,8 +84,6 @@ function summarizeQueue({
   active: { id: string; status: string } | undefined;
   pause: boolean;
   enabled: boolean;
-  /** Set when the Vendor has no search: why, as what the member can fix. */
-  searchGap: string | null;
 }): MailCoverageRow["queue"] {
   const controlledActive =
     controlledRun &&
@@ -118,21 +115,19 @@ function summarizeQueue({
       : running || (position !== null && active?.status !== "running")
         ? (active?.id ?? null)
         : null,
-    reason:
-      searchGap ??
-      (controlledPaused
-        ? "Selected work is paused; open its Run for recovery."
-        : pause && !controlledActive
-          ? "Other imports are paused until you resume this mailbox; automatic searches may still classify mail."
-          : !enabled && !controlledActive
-            ? "Automatic import is off; discovery can still search and classify mail."
-            : active && active.status !== "running"
-              ? `Discovery is ${active.status.replaceAll("_", " ")}; open its Run for recovery.`
-              : controlledActive && controlledRun.queued
-                ? "Waiting for active work to finish."
-                : position !== null
-                  ? "Position among pending targeted queries in this mailbox; new-mail checks may run between searches."
-                  : null),
+    reason: controlledPaused
+      ? "Selected work is paused; open its Run for recovery."
+      : pause && !controlledActive
+        ? "Other imports are paused until you resume this mailbox; automatic searches may still classify mail."
+        : !enabled && !controlledActive
+          ? "Automatic import is off; discovery can still search and classify mail."
+          : active && active.status !== "running"
+            ? `Discovery is ${active.status.replaceAll("_", " ")}; open its Run for recovery.`
+            : controlledActive && controlledRun.queued
+              ? "Waiting for active work to finish."
+              : position !== null
+                ? "Position among pending targeted queries in this mailbox; new-mail checks may run between searches."
+                : null,
   });
 }
 
@@ -693,6 +688,9 @@ function projectMailCoverage(
       )?.enabledBefore ?? null,
     canControl: member.userId === viewerUserId,
   }));
+  const isFirstMailbox = (member: (typeof members)[number]) =>
+    members.find((other) => other.ledgerPartyId === member.ledgerPartyId)
+      ?.mailboxId === member.mailboxId;
   const rows = members.flatMap((member) => {
     const coverage =
       cursors.get(`${member.ledgerPartyId}/${member.mailboxId}`) ?? null;
@@ -732,6 +730,8 @@ function projectMailCoverage(
       (entry) => entry.mailboxId === member.mailboxId,
     );
     const enabled = settings.enabledMailboxes.includes(member.mailboxId);
+    // Charges belong to the member; one mailbox row carries them so totals add up.
+    const firstMailbox = isFirstMailbox(member);
     return vendors.map((row) => {
       const searchTerms = terms.get(row.id) ?? [];
       const queries = vendorQueries.get(row.id) ?? [];
@@ -791,21 +791,13 @@ function projectMailCoverage(
         active,
         pause,
         enabled,
-        searchGap: queries.length
-          ? null
-          : vendorSearchGap(
-              row,
-              (address) =>
-                attributionBySender.get(address.trim().toLowerCase())
-                  ?.vendorId === row.shortcode,
-            ),
       });
       const dates = searched
         .flatMap((entry) => (entry?.completedAt ? [entry.completedAt] : []))
         .sort();
-      const charges = vendorCharges.get(
-        `${row.shortcode}/${member.ledgerPartyId}`,
-      );
+      const charges = firstMailbox
+        ? vendorCharges.get(`${row.shortcode}/${member.ledgerPartyId}`)
+        : undefined;
       return {
         key: `${row.shortcode}/${member.mailboxId}`,
         vendorId: row.shortcode,
@@ -839,6 +831,14 @@ function projectMailCoverage(
             queuePosition: pendingPositions.get(queryKey(query)) ?? null,
           };
         }),
+        searchGap: queries.length
+          ? null
+          : vendorSearchGap(
+              row,
+              (address) =>
+                attributionBySender.get(address.trim().toLowerCase())
+                  ?.vendorId === row.shortcode,
+            ),
         queue,
         lastSearchedAt: dates.at(-1) ?? null,
         controlledRun:
@@ -848,6 +848,10 @@ function projectMailCoverage(
         ...counts,
         linkedEmails: associated?.emails ?? 0,
         linkedRetainedEmails: associated?.retained ?? 0,
+        unlinkedOrderEmails: Math.max(
+          0,
+          counts.retained - (associated?.retained ?? 0),
+        ),
         linkedPurchases: associated?.purchases.size ?? 0,
         linkedPurchaseIds: [...(associated?.purchases ?? [])].sort(),
         unallocatedCharges: {
@@ -984,6 +988,7 @@ function projectMailCoverage(
       });
   });
   const unmatchedMerchants = members.flatMap((member) => {
+    if (!isFirstMailbox(member)) return [];
     const coverage =
       cursors.get(`${member.ledgerPartyId}/${member.mailboxId}`) ?? null;
     const target = targets.find(
