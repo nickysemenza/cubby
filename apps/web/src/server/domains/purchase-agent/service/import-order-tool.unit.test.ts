@@ -283,6 +283,21 @@ describe("ordinary Email extraction", () => {
 
   it("does not write without the current complete checksum-bound evidence", async () => {
     const peer = writerPeer();
+    const ordinaryTool = importExtractedOrderTool(runId, () => ordinaryMail);
+    const advertised = z
+      .object({
+        properties: z.object({
+          extraction: z.object({
+            properties: z.object({
+              candidate: z.object({ required: z.array(z.string()) }),
+            }),
+          }),
+        }),
+      })
+      .parse(ordinaryTool.parameters);
+    expect(
+      advertised.properties.extraction.properties.candidate.required,
+    ).toContain("sourceReferences");
     const result = await importExtractedOrderTool(
       runId,
       () => undefined,
