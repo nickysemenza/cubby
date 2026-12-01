@@ -68,6 +68,8 @@ export interface WorkCandidates {
 export interface WorkSource {
   /** Unique across composed sources; rows carry it as `source`. */
   readonly id: string;
+  /** Preserve source reasons and keys when record quality adds gap details. */
+  readonly preserveReason?: boolean;
   readonly family: WorkFamily;
   /** Optional maintenance is admitted only in the Problems view. */
   readonly onlyInProblems?: boolean;

@@ -49,6 +49,7 @@ export const readRecordWorkQueue = async (
     (row) =>
       row.entity === "email" &&
       row.executor === "human" &&
+      row.reason === PURCHASE_LINK_QUESTION_REASON &&
       row.key === `email:import-gap:${read.id}`,
   );
   if (!target?.id) return result;
@@ -62,7 +63,6 @@ export const readRecordWorkQueue = async (
       row.key === target.key
         ? {
             ...row,
-            reason: PURCHASE_LINK_QUESTION_REASON,
             memberDecision: {
               input: PURCHASE_LINK_QUESTION_REASON,
               since: null,

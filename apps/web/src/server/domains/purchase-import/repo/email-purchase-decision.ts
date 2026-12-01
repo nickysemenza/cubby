@@ -9,6 +9,7 @@ import {
   parseShortcodeFor,
   type LedgerPartyId,
 } from "@cubby/schemas/identifiers";
+import { decisionChannel, decisionKind } from "@cubby/schemas/kernel/stage";
 import type { KernelGapAction } from "@cubby/schemas/kernel/stage";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
@@ -350,6 +351,14 @@ export async function purchaseLinkQuestionActions(
       id: email.id,
       shortcode: email.shortcode,
       checksum: email.checksum,
+      purchaserAnswered: sql<boolean>`EXISTS (
+        SELECT 1 FROM "Decision" purchaser
+        WHERE purchaser.subject = 'email:' || "Email".id::text
+          AND purchaser.channel = ${decisionChannel.enum.assignment}
+          AND purchaser.slot = ${"purchaser"}
+          AND purchaser.kind = ${decisionKind.enum.set}
+          AND purchaser.value->>'checksum' = "Email".checksum
+      )`,
     })
     .from(email)
     .where(
@@ -411,26 +420,23 @@ export async function purchaseLinkQuestionActions(
   const waitByEmail = new Map(waits);
   const eligibleEmails = new Set(
     emails.flatMap((mail) => {
-      const currentMemberChoices = historyLinks.filter(
+      if (mail.purchaserAnswered) return [];
+      const currentDistinctChoice = historyLinks.some(
         (link) =>
           link.emailId === mail.id &&
+          link.evidenceChecksum === mail.checksum &&
           link.active &&
           link.authority === "member" &&
-          ["linked", "dismissed", "distinct"].includes(link.decision),
-      );
-      const hasCurrentDistinctChoice = currentMemberChoices.some(
-        (link) =>
-          link.evidenceChecksum === mail.checksum &&
           link.decision === "distinct",
       );
-      return waitByEmail.get(mail.id)?.validPrevious || hasCurrentDistinctChoice
+      return waitByEmail.get(mail.id)?.validPrevious || currentDistinctChoice
         ? [mail.id]
         : [];
     }),
   );
   const historicalOptions = await Promise.all(
     emails.map(async (mail) => {
-      if (!mail.checksum) return [];
+      if (!mail.checksum || mail.purchaserAnswered) return [];
       const wait = waitByEmail.get(mail.id);
       const currentMemberChoices = historyLinks.filter(
         (link) =>

@@ -104,7 +104,7 @@ import {
   readMemberAgentEmailRecordsWith,
   readMemberWorkRecordsWith,
 } from "~/server/generic/work-queue/repo/work-queue";
-import { decide } from "~/server/kernel/api";
+import { decide, recordSubject } from "~/server/kernel/api";
 import { HouseholdWriteBusyError } from "~/server/kernel/gate";
 import { activeEmailPurchaseDecision as orderMailCandidateDecision } from "~/server/testing/email-link.fixtures";
 
@@ -1629,6 +1629,8 @@ describe("public mail tool", () => {
       const vendor = await insertWithShortcode(ctx.db, "vendor", {
         name: "Synthetic purchaser-question seller",
         website: "https://shop.example",
+        orderEmailSenders: ["orders@shop.example"],
+        orderEmailSenderPolicies: { "orders@shop.example": "confirmed" },
       });
       const source = await retainedMailFixture(ctx.db, {
         ledgerPartyId: party.id,
@@ -1636,8 +1638,16 @@ describe("public mail tool", () => {
         messageId: "purchaser-question-no-link-actions",
         checksum: "c".repeat(64),
         vendorId: vendor.id,
-        bodyText: "Synthetic order confirmation.",
+        bodyText:
+          "Order SYN-PURCHASER-1 from Synthetic purchaser-question seller.",
       });
+      await getDb(ctx.db)
+        .update(emailTable)
+        .set({
+          orderKeys: ["SYN-PURCHASER-1"],
+          mailKeysChecksum: source.rawChecksum,
+        })
+        .where(eq(emailTable.id, source.emailId));
       const target = await createPurchaseEventRecord(ctx.db, "purchase", {
         vendorId: vendor.id,
       });
@@ -1665,6 +1675,12 @@ describe("public mail tool", () => {
         "automatic",
       );
       const ref = { mailboxId, messageId: source.messageId };
+      const [identity] = await getDb(ctx.db)
+        .select({ shortcode: entityIdentity.shortcode })
+        .from(entityIdentity)
+        .where(eq(entityIdentity.id, source.emailId))
+        .limit(1);
+      if (!identity?.shortcode) throw new Error("Synthetic Email code missing");
       const initial = await readMail(ctx.db, ref, ctx.actor);
       if (!initial.state) throw new Error("Synthetic Email state missing");
       await resolveMail(
@@ -1676,19 +1692,90 @@ describe("public mail tool", () => {
           disposition: {
             kind: "unresolved",
             category: "identity_ambiguity",
-            question: "purchaser",
-            reason: "The member must identify who placed this order.",
+            reason: "A same-total Purchase may match this order.",
           },
-          _runExecution: { operationId: "purchaser-question-no-link-actions" },
+          _runExecution: { operationId: "purchaser-question-initial-wait" },
         },
         { ...ctx.actor, oauthClientId: "synthetic-agent" },
       );
-      const [identity] = await getDb(ctx.db)
-        .select({ shortcode: entityIdentity.shortcode })
-        .from(entityIdentity)
-        .where(eq(entityIdentity.id, source.emailId))
-        .limit(1);
-      if (!identity?.shortcode) throw new Error("Synthetic Email code missing");
+      const beforeLinkQuestion = await readMail(ctx.db, ref, ctx.actor);
+      if (!beforeLinkQuestion.state)
+        throw new Error("Synthetic link-question state missing");
+      await resolveMail(
+        ctx.db,
+        {
+          ...ref,
+          checksum: source.rawChecksum,
+          expected: beforeLinkQuestion.state,
+          disposition: {
+            kind: "unresolved",
+            category: "identity_ambiguity",
+            question: "purchase_link",
+            waitingOn: {
+              kind: "order",
+              orderId: "SYN-PURCHASER-1",
+              vendorId: vendor.shortcode,
+            },
+            reason: "The member must choose link or distinct.",
+          },
+          _runExecution: { operationId: "purchaser-question-link-wait" },
+        },
+        { ...ctx.actor, oauthClientId: "synthetic-agent" },
+      );
+      const linkActions = await purchaseLinkQuestionActions(ctx.db, [
+        identity.shortcode,
+      ]);
+      const distinctAction = linkActions
+        .get(identity.shortcode)
+        ?.find(
+          (action) =>
+            typeof action.value === "object" &&
+            action.value !== null &&
+            "decision" in action.value &&
+            action.value.decision === "distinct",
+        );
+      if (
+        !distinctAction ||
+        typeof distinctAction.value !== "object" ||
+        distinctAction.value === null
+      )
+        throw new Error("Synthetic distinct action missing");
+      await decideEmailPurchase(
+        ctx.db,
+        emailPurchaseDecisionInput.parse({
+          id: parseShortcodeFor("email", identity.shortcode),
+          ...distinctAction.value,
+        }),
+        ctx.actor,
+      );
+      const afterDistinct = await readMail(ctx.db, ref, ctx.actor);
+      if (!afterDistinct.state)
+        throw new Error("Synthetic purchaser-question state missing");
+      await resolveMail(
+        ctx.db,
+        {
+          ...ref,
+          checksum: source.rawChecksum,
+          expected: afterDistinct.state,
+          disposition: {
+            kind: "unresolved",
+            category: "identity_ambiguity",
+            question: "purchaser",
+            reason: "The member must identify who placed this order.",
+          },
+          _runExecution: { operationId: "purchaser-question-after-distinct" },
+        },
+        { ...ctx.actor, oauthClientId: "synthetic-agent" },
+      );
+      await decide(ctx.db, ctx.actor, [
+        {
+          channel: "assignment",
+          kind: "set",
+          subject: recordSubject("email", source.emailId),
+          field: "purchaser",
+          value: { partyId: party.id, checksum: source.rawChecksum },
+        },
+      ]);
       expect(
         (await purchaseLinkQuestionActions(ctx.db, [identity.shortcode])).get(
           identity.shortcode,
@@ -1703,10 +1790,16 @@ describe("public mail tool", () => {
       const question = work.items.find(
         (row) => row.key === `email:import-gap:${identity.shortcode}`,
       );
+      const global = (
+        await readMemberWorkRecordsWith(
+          ctx.db,
+          { sources: emailWorkSources, deferrals: [] },
+          party.id,
+        )
+      ).find((row) => row.id === identity.shortcode);
       expect(question?.memberDecision).toBeUndefined();
-      expect(question?.reason).not.toBe(
-        "Which Purchase did this order confirm, or is it distinct?",
-      );
+      expect(question?.reason).toBe(global?.reason);
+      expect(global?.reason).toBe("Unresolved mail import");
     });
 
     it("requires a member's link or distinct choice until independent order evidence exists", async () => {
@@ -1953,6 +2046,11 @@ describe("public mail tool", () => {
           }),
         }),
       );
+      expect(
+        recordWork.items.find(
+          (row) => row.key === `email:import-gap:${identity.shortcode}`,
+        )?.memberDecision?.actions,
+      ).toEqual(actions.get(identity.shortcode));
       const composition = { sources: emailWorkSources, deferrals: [] };
       expect(
         await readMemberAgentEmailRecordsWith(ctx.db, composition, party.id),

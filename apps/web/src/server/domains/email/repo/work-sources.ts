@@ -64,6 +64,7 @@ const OUTCOME = emailImportOutcome.enum;
  */
 const importGap: WorkSource = {
   id: "email:import-gap",
+  preserveReason: true,
   family: "email",
   executor: "dynamic",
   entity: "email",
