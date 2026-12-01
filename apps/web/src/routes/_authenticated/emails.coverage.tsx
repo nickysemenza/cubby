@@ -11,7 +11,8 @@ const searchSchema = z.object({
   vendor: z.string().optional(),
   mailbox: z.string().optional(),
   account: z.string().optional(),
-  view: mailCoverageView.default("all"),
+  // An unknown view shows all Vendors rather than a route error.
+  view: mailCoverageView.optional().catch(undefined),
 });
 
 export const Route = createFileRoute("/_authenticated/emails/coverage")({
