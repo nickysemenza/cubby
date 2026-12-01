@@ -359,8 +359,19 @@ describe("fields scope", () => {
     const [ordinary, corrected, other] = items;
     if (!ordinary || !corrected || !other)
       throw new Error("Synthetic precedents missing");
-    const plan = fieldsPlans().get("product");
-    if (!plan) throw new Error("Product field plan missing");
+    const declared = fieldsPlans().get("product");
+    if (!declared) throw new Error("Product field plan missing");
+    // A prune target declares no parents; give the array field one here to
+    // exercise precedent loading on rows this fixture can build.
+    expect(
+      declared.fields.find((field) => field.key === "tags")?.parents,
+    ).toEqual([]);
+    const plan = {
+      ...declared,
+      fields: declared.fields.map((field) =>
+        field.key === "tags" ? { ...field, parents: ["brandId"] } : field,
+      ),
+    };
     const result = await loadFieldPrecedents(reads, plan, [
       { key: "subject", row: subject },
     ]);
