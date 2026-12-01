@@ -337,6 +337,10 @@ describe("Mail import switch and discovery through MCP", () => {
           vendorId: vendor.shortcode,
           vendorAccountId: null,
           state: "no_search_identity",
+          queue: {
+            reason:
+              "Can't search: no website, no order sender. Add its own website or an order sender.",
+          },
           scanned: 0,
           retained: 0,
           linkedPurchases: 0,
