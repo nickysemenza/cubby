@@ -2,6 +2,7 @@ import { entitySchema } from "@cubby/schemas/entity";
 import { sql } from "drizzle-orm";
 
 import { textArrayParam } from "~/server/db/helpers/array-param";
+import { requestedRows } from "~/server/db/helpers/requested";
 import { decision } from "~/server/db/kernel-schema";
 import { recordKey } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -31,7 +32,10 @@ import { paymentBankEventKey } from "~/server/domains/purchase-import/policy/pay
 import { recordedAttributionMargins } from "~/server/domains/purchase-import/policy/replacement-attributions";
 import { acceptedOrdersBoundTo } from "~/server/domains/purchase-import/repo/accepted-order-read";
 import { parseMailSourceKey } from "~/server/domains/purchase-import/repo/import-scope";
-import { orderEvidence } from "~/server/domains/purchase-import/repo/order-evidence";
+import {
+  orderClaimPurchaseKey,
+  orderEvidence,
+} from "~/server/domains/purchase-import/repo/order-evidence";
 import { unpricedForeignExpenseSql } from "~/server/domains/purchase-import/repo/writer-policy";
 import type { Binding, ScopeReads } from "~/server/kernel/api";
 import { decisionKey, rowKey } from "~/server/kernel/keys";
@@ -172,16 +176,47 @@ async function unreadAcceptedBindings(
         other.fact.id === row.fact.id,
     );
   const kept = orders.filter(sole);
+  const legacy = [...evidence.values()].flatMap((payment) =>
+    !payment.orderObservationId && payment.sourceClaimId && payment.purchaseId
+      ? [{ claim: payment.sourceClaimId, purchase: payment.purchaseId }]
+      : [],
+  );
+  const links = requestedRows(
+    legacy,
+    { claim: "uuid", purchase: "uuid" },
+    "accepted_payment_origins",
+  );
+  const origins =
+    kept.length && legacy.length
+      ? await reads.select(
+          sourceOrderObservation,
+          legacy.map(({ claim, purchase }) =>
+            orderClaimPurchaseKey(claim, purchase),
+          ),
+          sql`EXISTS (SELECT 1 FROM ${links.from}
+          WHERE ${sourceOrderObservation.sourceClaimId} = ${links.col("claim")}
+            AND ${sourceOrderObservation.purchaseId} = ${links.col("purchase")})`,
+        )
+      : [];
+  const namesKeptOrder = (row: Binding) => {
+    const payment = evidence.get(row.fact.id);
+    if (!payment) return false;
+    const matches = payment.orderObservationId
+      ? [payment.orderObservationId]
+      : origins
+          .filter(
+            (o) =>
+              o.sourceClaimId === payment.sourceClaimId &&
+              o.purchaseId === payment.purchaseId,
+          )
+          .map((o) => o.id);
+    return (
+      matches.length === 1 && kept.some((order) => order.fact.id === matches[0])
+    );
+  };
   return [
     ...kept,
-    ...payments.filter(
-      (row) =>
-        sole(row) &&
-        kept.some(
-          (order) =>
-            order.fact.id === evidence.get(row.fact.id)?.orderObservationId,
-        ),
-    ),
+    ...payments.filter((row) => sole(row) && namesKeptOrder(row)),
   ].map(({ fact, eventKey }) => ({ fact, eventKey }));
 }
 
