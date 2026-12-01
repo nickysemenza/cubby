@@ -3,7 +3,7 @@ import CubbyKit
 import Foundation
 import Observation
 
-/// Screen state for Identify: builds (or reuses) an on-device `FeaturePrintIndex` of the
+/// State for Camera's Identify mode: builds (or reuses) an on-device `FeaturePrintIndex` of the
 /// household's product covers, then ranks a photo against it. Created per client, so a base URL
 /// change gets a fresh one — mirrors `CaptureModel`.
 ///

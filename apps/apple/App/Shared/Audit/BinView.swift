@@ -1,12 +1,8 @@
 import CubbyKit
 import SwiftUI
 
-#if os(iOS)
-    import VisionKit
-#endif
-
-/// The working screen of a walk: one bin's expected rows, a scanner/manual-entry pair for finding
-/// what turns up, and the staged decisions overflow (strays, adoptions, a stale snapshot) that
+/// The working screen of a walk, inside Camera's Count mode: one bin's expected rows, a typed-code
+/// field beside the shared camera for finding what turns up, and the staged decisions overflow (strays, adoptions, a stale snapshot) that
 /// need a look before "Done" can commit. A `List` root — not the `Panel`-over-`ScrollView` stack
 /// the rest of the app uses — because the expected rows need real swipe actions.
 struct BinView: View {
@@ -22,9 +18,6 @@ struct BinView: View {
                     .listRowBackground(FieldGuideTokens.canvas)
                     .listRowSeparator(.hidden)
             }
-            #if os(iOS)
-                scannerRow
-            #endif
             manualEntryRow
             chipsRows
             rowsSection
@@ -54,71 +47,11 @@ struct BinView: View {
         session.tree?.breadcrumb(of: bin.id).map(\.name).joined(separator: " › ") ?? bin.name
     }
 
-    #if os(iOS)
-        /// The same `DataScannerView` usage as `CaptureView`, minus its own "no camera" explanation:
-        /// on the simulator (unsupported) and on macOS (compiled out entirely) the manual entry field
-        /// below is the only way in, with nothing else competing for the eye.
-        @ViewBuilder
-        private var scannerRow: some View {
-            if DataScannerViewController.isSupported {
-                RoundedRectangle(cornerRadius: FieldGuideTokens.radiusPanel)
-                    .fill(FieldGuideTokens.inset)
-                    .aspectRatio(4.0 / 3.0, contentMode: .fit)
-                    .frame(maxWidth: .infinity, maxHeight: 300)
-                    // Floating labels come from the expected rows — a local match, never a
-                    // request per frame — so the walk shows what is verified before you scan it.
-                    .overlay {
-                        ScannerSlot(
-                            onRead: { code in session.submit(code) },
-                            annotate: { raw in session.annotation(forScanned: raw) }
-                        )
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: FieldGuideTokens.radiusPanel))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: FieldGuideTokens.radiusPanel)
-                            .strokeBorder(
-                                FieldGuideTokens.hairline, lineWidth: FieldGuideTokens.hairlineWidth)
-                    )
-                    .listRowBackground(FieldGuideTokens.canvas)
-                    .listRowSeparator(.hidden)
-            }
-        }
-    #endif
-
     private var manualEntryRow: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
-            Eyebrow("Scan or type a code")
-            HStack(spacing: FieldGuideTokens.Space.sm) {
-                TextField("Barcode, ISBN, or PRD-/LOC- label", text: $manualEntry)
-                    .keyboardDismissBar()
-                    .font(.fieldGuideCode)
-                    .textFieldStyle(.plain)
-                    .autocorrectionDisabled()
-                    #if os(iOS)
-                        .keyboardType(.asciiCapable)
-                        .textInputAutocapitalization(.characters)
-                    #endif
-                    .onSubmit(submitManualEntry)
-                    .padding(.horizontal, FieldGuideTokens.Space.md)
-                    .frame(height: FieldGuideTokens.touchTarget)
-                    .background(
-                        RoundedRectangle(cornerRadius: FieldGuideTokens.radiusControl)
-                            .fill(FieldGuideTokens.surface)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: FieldGuideTokens.radiusControl)
-                            .strokeBorder(
-                                FieldGuideTokens.hairline, lineWidth: FieldGuideTokens.hairlineWidth)
-                    )
-                Button("Submit", action: submitManualEntry)
-                    .font(.fieldGuideTitle)
-                    .buttonStyle(.borderedProminent)
-                    .buttonBorderShape(.roundedRectangle(radius: FieldGuideTokens.radiusControl))
-                    .tint(FieldGuideTokens.interaction)
-                    .frame(height: FieldGuideTokens.touchTarget)
-                    .disabled(manualEntry.isEmpty)
-            }
-        }
+        CodeEntryField(
+            prompt: "Barcode, ISBN, or PRD-/LOC- label", text: $manualEntry, actionTitle: "Submit",
+            submit: submitManualEntry
+        )
         .listRowBackground(FieldGuideTokens.canvas)
         .listRowSeparator(.hidden)
     }

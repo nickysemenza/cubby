@@ -7,7 +7,7 @@ import SwiftUI
 
 /// A scan chip's status (`ScanSession.ChipStatus` — shared by `ScanSession` and
 /// `RecountSession`, which reuses the same type) reduced to the three feedback buckets
-/// `BinView`/`CaptureView` drive haptics and sound from.
+/// `BinView`/`CameraView` drive haptics and sound from.
 public enum ScanFeedbackKind: Sendable, Hashable {
     case success, warning, error
 }

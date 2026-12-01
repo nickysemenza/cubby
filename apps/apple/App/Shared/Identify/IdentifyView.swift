@@ -1,61 +1,55 @@
 import CubbyKit
 import SwiftUI
 
-/// Ranks a photo against the household's own product covers using on-device Vision feature
-/// prints (`FeaturePrintIndex`). This is closed-set matching only — "which of MY products is
-/// this" — never an open-world guess, so results are always shown as a raw distance, never a
-/// percentage or "confidence".
-struct IdentifyView: View {
-    @Environment(AppModel.self) private var model
-    @State private var identify: IdentifyModel?
+/// Identify mode: ranks a still against the household's own product covers using on-device Vision
+/// feature prints (`FeaturePrintIndex`). This is closed-set matching only — "which of MY products
+/// is this" — never an open-world guess, so results are always shown as a raw distance, never a
+/// percentage or "confidence". It never writes.
+struct IdentifyModePanel: View {
+    @Bindable var camera: CameraModel
 
-    var body: some View {
-        Group {
-            if let identify {
-                IdentifyContent(identify: identify)
-            } else {
-                LoadingIndicator.screen(label: "Loading Identify")
-            }
-        }
-        .fieldGuideScreen()
-        .navigationTitle("Identify")
-        .task(id: model.host) {
-            let identify = IdentifyModel(client: model.client, index: model.featurePrints)
-            self.identify = identify
-            await identify.prepare()
-        }
-    }
-}
-
-/// The real screen's content: owns the picker state and drives `IdentifyModel`. Split from
-/// `IdentifyView` so the model is guaranteed non-nil here, matching `CaptureView`/`CaptureContent`.
-private struct IdentifyContent: View {
-    @Bindable var identify: IdentifyModel
+    private var identify: IdentifyModel { camera.identify }
+    private var usesCamera: Bool { LiveCamera.isSupported && !camera.usingLibrary }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xl) {
-                statusPanel
-                photoSection
+            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.md) {
+                status
+                if !usesCamera {
+                    PhotoSourceButtons { image in
+                        Task { await identify.identify(image) }
+                    }
+                    .disabled(!identify.canIdentify)
+                }
+                if LiveCamera.isSupported {
+                    // The library sources bring their own camera, so the live one stops first.
+                    Button(
+                        camera.usingLibrary ? "Back to the camera" : "Choose a photo instead",
+                        systemImage: camera.usingLibrary ? "camera" : "photo.on.rectangle"
+                    ) {
+                        camera.usingLibrary.toggle()
+                    }
+                    .buttonStyle(.borderless)
+                    .tint(FieldGuideTokens.interaction)
+                }
+                if let error = camera.photoError {
+                    Text(error)
+                        .font(.fieldGuideLabel)
+                        .foregroundStyle(FieldGuideTokens.destructive)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 IdentifyResultsSection(
                     matches: identify.candidates,
                     probe: identify.probe,
                     failure: failureMessage
                 )
             }
-            .padding(FieldGuideTokens.Space.lg)
-            .frame(maxWidth: FieldGuideTokens.readingWidth, alignment: .leading)
-            .frame(maxWidth: .infinity)
+            .padding(.horizontal, FieldGuideTokens.Space.lg)
+            .padding(.bottom, FieldGuideTokens.Space.lg)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .fieldGuideScreen()
-        .toolbar {
-            ToolbarItem {
-                Button("Rebuild index") {
-                    Task { await identify.rebuild() }
-                }
-                .disabled(identify.isIndexing)
-            }
-        }
+        .task { await identify.prepare() }
     }
 
     /// `phase` covers both the index build and the last ranking attempt, so a failure here might
@@ -66,19 +60,16 @@ private struct IdentifyContent: View {
         return nil
     }
 
-    private var statusPanel: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
-            Eyebrow("On-device index")
-            Panel {
-                HStack(spacing: FieldGuideTokens.Space.md) {
-                    statusText
-                    Spacer(minLength: FieldGuideTokens.Space.sm)
-                    if case .indexing = identify.phase {
-                        LoadingIndicator(label: "Indexing photos").controlSize(.small)
-                    }
-                }
-                .frame(minHeight: FieldGuideTokens.touchTarget - 20)
+    private var status: some View {
+        HStack(spacing: FieldGuideTokens.Space.md) {
+            statusText
+            if case .indexing = identify.phase {
+                LoadingIndicator(label: "Indexing photos").controlSize(.small)
             }
+            Spacer(minLength: FieldGuideTokens.Space.sm)
+            Button("Rebuild index") { Task { await identify.rebuild() } }
+                .buttonStyle(.borderless)
+                .disabled(identify.isIndexing)
         }
     }
 
@@ -101,16 +92,6 @@ private struct IdentifyContent: View {
             Text("Index unavailable")
                 .font(.fieldGuideBody)
                 .foregroundStyle(FieldGuideTokens.destructive)
-        }
-    }
-
-    private var photoSection: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
-            Eyebrow("Photo")
-            PhotoSourceButtons { image in
-                Task { await identify.identify(image) }
-            }
-            .disabled(!identify.canIdentify)
         }
     }
 }
@@ -160,10 +141,12 @@ struct IdentifyResultsSection: View {
                         Text("No matches yet")
                             .font(.fieldGuideTitle)
                             .foregroundStyle(FieldGuideTokens.graphite)
-                        Text("Choose or take a photo to rank it against your own product covers.")
-                            .font(.fieldGuideBody)
-                            .foregroundStyle(FieldGuideTokens.graphiteSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                        Text(
+                            "Take or choose a photo to rank it against your own product covers. Lower distance is closer."
+                        )
+                        .font(.fieldGuideBody)
+                        .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     }
                 } else {
                     Panel(padding: 0, spacing: 0) {

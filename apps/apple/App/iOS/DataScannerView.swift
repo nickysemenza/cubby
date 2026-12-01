@@ -10,6 +10,10 @@ struct ScannerSlot: View {
     let onRead: (String) -> Void
     /// Labels the camera floats over each recognized code; nil leaves the viewfinder bare.
     var annotate: ((String) -> ShelfAnnotation?)? = nil
+    /// Receives the running scanner's still capture, so Photo and Identify share this camera.
+    var shutter: CameraShutter? = nil
+    /// Space the caller's controls cover; permission and failure messages stay clear of it.
+    var messageInsets = EdgeInsets()
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
     @State private var status = AVCaptureDevice.authorizationStatus(for: .video)
@@ -21,7 +25,7 @@ struct ScannerSlot: View {
             switch status {
             case .authorized:
                 ZStack {
-                    DataScannerView(onRead: onRead, annotate: annotate, startup: startup)
+                    DataScannerView(onRead: onRead, annotate: annotate, shutter: shutter, startup: startup)
                         .id(attempt)
                     if let error = startup.error {
                         ContentUnavailableView {
@@ -35,6 +39,7 @@ struct ScannerSlot: View {
                             }
                             .accessibilityIdentifier("scanner.retry")
                         }
+                        .padding(messageInsets)
                         .background(.background)
                     }
                 }
@@ -54,6 +59,7 @@ struct ScannerSlot: View {
                     }
                     .accessibilityIdentifier("scanner.openSettings")
                 }
+                .padding(messageInsets)
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active { status = AVCaptureDevice.authorizationStatus(for: .video) }
                 }
@@ -66,6 +72,7 @@ struct ScannerSlot: View {
                 } actions: {
                     Button("Use Camera") { Task { await requestAccess() } }
                 }
+                .padding(messageInsets)
                 .task {
                     if status == .notDetermined { await requestAccess() }
                 }
@@ -76,6 +83,7 @@ struct ScannerSlot: View {
                 systemImage: "camera.metering.unknown",
                 description: Text("Type or paste a code below.")
             )
+            .padding(messageInsets)
         }
     }
 
@@ -109,6 +117,7 @@ final class ScannerStartupState {
 struct DataScannerView: UIViewControllerRepresentable {
     let onRead: (String) -> Void
     var annotate: ((String) -> ShelfAnnotation?)? = nil
+    var shutter: CameraShutter? = nil
     let startup: ScannerStartupState
 
     /// Live labels are capped so a dense shelf stays readable; the rest stay highlighted only.
@@ -128,6 +137,15 @@ struct DataScannerView: UIViewControllerRepresentable {
         )
         controller.delegate = context.coordinator
         context.coordinator.start(controller, state: startup)
+        // The still comes from the scanner's own session: a second capture session would stop it.
+        shutter?.take = { [weak controller] in
+            guard let controller, controller.isScanning else { throw CameraShutter.Failure.notRunning }
+            let image = try await controller.capturePhoto()
+            guard let data = image.jpegData(compressionQuality: 1) else {
+                throw CameraShutter.Failure.encoding
+            }
+            return data
+        }
         return controller
     }
 

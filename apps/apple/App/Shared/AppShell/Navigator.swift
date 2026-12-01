@@ -147,10 +147,11 @@ final class Navigator {
         }
         paths[pathSection] = path
     }
-    /// Set by a `capture?location=` link; `CaptureView` takes it once its locations have loaded.
-    var pendingCaptureLocation: LocationCode?
-    /// A code found while looking something up elsewhere (Search's scan sheet), destined for
-    /// Capture's manual-entry field. `CaptureView` only ever loads this into the text field — it
+    /// What a link, intent or control asked Camera to show; `CameraView` takes it once its
+    /// locations have loaded.
+    var pendingCamera: CameraRequest?
+    /// A code found while looking something up elsewhere (Search's scan sheet), destined for the
+    /// sweep's manual-entry field. `CameraView` only ever loads this into the text field — it
     /// never submits it, so stock never changes without an explicit tap.
     var pendingCaptureCode: String?
     /// A query typed or spoken elsewhere (an intent's fallback), for `SearchView` to prefill.
@@ -221,19 +222,19 @@ final class Navigator {
                 paths[.browse] = [.entityDetail(key, id: id)]
             #endif
         case .capture(let location):
-            section = .capture
-            paths[.capture] = []
-            pendingCaptureLocation = location
+            // Unscoped, Camera keeps its last mode; a location asks for a sweep there.
+            openCamera(mode: location == nil ? nil : .count, location: location, count: .sweep)
         case .audit(let location):
-            section = .capture
-            paths[.capture] = [.audit(locationID: location)]
+            openCamera(mode: .count, location: location)
+        case .camera(let mode, let location):
+            openCamera(mode: mode, location: location)
         case .photos:
             section = .photos
             #if os(iOS)
                 paths[.browse] = [.photosLibrary]
             #endif
         case .identify:
-            openIdentify()
+            openCamera(mode: .identify)
         case .today:
             section = .today
             paths[.today] = []
@@ -311,11 +312,14 @@ final class Navigator {
         #endif
     }
 
-    /// Opens Identify as part of Capture's navigation stack. Keeping the parent route in Capture
-    /// makes the workflow consistent across tabs, sidebar selection, and deep-link entry points.
-    func openIdentify() {
+    /// Opens Camera at its root. `mode` nil keeps the last mode. Count opens the recount for
+    /// `location` (resuming its saved walk) unless `count` says sweep; neither writes until the
+    /// member acts inside the panel.
+    func openCamera(mode: CameraMode?, location: LocationCode? = nil, count: CountWrite = .recount) {
+        launchLinkApplied = true
         section = .capture
-        paths[.capture] = [.identify]
+        paths[.capture] = []
+        pendingCamera = CameraRequest(mode: mode, count: mode == .count ? count : nil, location: location)
     }
 
     /// Opens an entity on top of the section the user is already in, so a result found from the
@@ -329,9 +333,9 @@ final class Navigator {
         }
     }
 
-    func takeCaptureLocation() -> LocationCode? {
-        defer { pendingCaptureLocation = nil }
-        return pendingCaptureLocation
+    func takeCameraRequest() -> CameraRequest? {
+        defer { pendingCamera = nil }
+        return pendingCamera
     }
 
     func takeCaptureCode() -> String? {
@@ -343,6 +347,14 @@ final class Navigator {
         defer { pendingSearchQuery = nil }
         return pendingSearchQuery
     }
+}
+
+/// One request to show Camera: the mode (nil keeps the current one), Count's write mode, and
+/// the location the pill should hold.
+struct CameraRequest: Hashable {
+    var mode: CameraMode?
+    var count: CountWrite?
+    var location: LocationCode?
 }
 
 enum ActivitySelection: Hashable, Identifiable, Codable {

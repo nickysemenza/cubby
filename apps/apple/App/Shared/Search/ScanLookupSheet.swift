@@ -8,7 +8,7 @@ import SwiftUI
 #if os(iOS)
     /// A single-shot code lookup, presented from Search's toolbar and empty state on iPhone and iPad:
     /// scan or type a code, then act on what it resolves to. Mac has no camera here; its search field
-    /// resolves codes on submit. Unlike `CaptureView`'s sweep, there is no location and
+    /// resolves codes on submit. Unlike Camera Count's sweep, there is no location and
     /// no tally — this answers "what is this" and hands off, it never writes stock itself.
     struct ScanLookupSheet: View {
         /// Called when the resolved value is plain text (not a code at all); the caller feeds it back

@@ -30,8 +30,8 @@ nonisolated enum IntentContext {
     }
 
     /// Opens the Search tab with `query` prefilled — an intent's fallback when a code or a name
-    /// doesn't resolve to exactly one entity. `SearchView` consumes this the same way `CaptureView`
-    /// consumes a pending location: set-then-taken, so a relaunch does not repeat it.
+    /// doesn't resolve to exactly one entity. `SearchView` takes the pending query once, so a
+    /// relaunch does not repeat it.
     @MainActor
     static func openSearch(prefilling query: String) {
         guard let navigator = AppModel.active?.navigator else { return }

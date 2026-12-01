@@ -79,6 +79,7 @@ struct EntityListView: View {
     @State private var browsePresentation = BrowsePresentation.list
     @State private var hiddenTableColumns = Set<String>()
     #if os(macOS)
+        @Environment(\.openWindow) private var openWindow
         /// Column hides, order and widths per entity, restored with the window.
         @SceneStorage private var columnCustomization: TableColumnCustomization<EntityRow>
     #endif
@@ -1412,7 +1413,11 @@ struct EntityListView: View {
                         }
                     }
                 } primaryAction: { records in
-                    if !usesBrowseSelection, let id = records.first, EntityTreeNode.isRecordID(id) {
+                    guard let id = records.first, EntityTreeNode.isRecordID(id) else { return }
+                    // ⌘-double-click (or ⌘Return) opens the record in its own window.
+                    if NSEvent.modifierFlags.contains(.command) {
+                        openWindow(id: RecordWindowScene.id, value: RecordSelection(key: key, id: id))
+                    } else if !usesBrowseSelection {
                         open(RecordSelection(key: key, id: id))
                     }
                 }

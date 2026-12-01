@@ -3,7 +3,7 @@ import SwiftUI
 
 /// The Search tab: search-as-you-type across every intent-exposed entity, scoped by kind, with a
 /// scanner sheet for the barcode/ISBN/label path on iOS (Mac resolves codes typed into the field).
-/// Owns a `SearchModel` created per host, mirroring `CaptureView`/`CaptureModel`.
+/// Owns a `SearchModel` created per host, mirroring `CameraView`/`CameraModel`.
 struct SearchView: View {
     @Environment(AppModel.self) private var model
     @State private var search: SearchModel?

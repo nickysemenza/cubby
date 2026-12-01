@@ -114,6 +114,9 @@ struct EntityRowContextMenu: View {
     var onSelect: (EntityRow) -> Void = { _ in }
 
     var body: some View {
+        #if os(macOS)
+            OpenInNewWindowButton(record: RecordSelection(key: key, id: row.id))
+        #endif
         ForEach(Array(placement.contextMenu.enumerated()), id: \.offset) { _, group in
             Section {
                 ForEach(group) { action in

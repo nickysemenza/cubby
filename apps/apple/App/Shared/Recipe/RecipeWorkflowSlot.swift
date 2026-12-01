@@ -273,6 +273,16 @@ struct RecipeCookModeView: View {
                     UIApplication.shared.isIdleTimerDisabled = previousIdleTimerDisabled
                 }
                 previousIdleTimerDisabled = nil
+                CookLiveActivity.shared.end()
+            }
+            // The Lock Screen shows the step on screen; a recipe without an id (previews) has none.
+            .onChange(of: session.index, initial: true) { _, index in
+                guard let recipeID = session.recipeID, session.plan.steps.indices.contains(index) else {
+                    return
+                }
+                CookLiveActivity.shared.show(
+                    recipeID: recipeID, title: session.plan.title, step: index,
+                    stepCount: session.plan.steps.count, stepText: session.plan.steps[index].text)
             }
         #endif
     }

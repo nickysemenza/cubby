@@ -14,6 +14,8 @@ nonisolated struct DeviceWorkPresentation {
     var additionalCount: Int = 0
     var estimatedRemaining: String?
     var isRunning = true
+    /// Shown as a running clock when set (cook mode's elapsed time).
+    var timerStart: Date?
     let url: URL?
 }
 

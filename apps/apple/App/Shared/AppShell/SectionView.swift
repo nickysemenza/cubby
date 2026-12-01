@@ -11,7 +11,7 @@ struct SectionView: View {
             switch section {
             case .today: TodayView()
             case .activity: ActivityView()
-            case .capture: CaptureView()
+            case .capture: CameraView()
             case .photos: PhotosRootView()
             case .browse:
                 // The Mac split view draws Browse's lists itself; only iOS has a catalog.
@@ -42,7 +42,7 @@ struct SectionView: View {
             Group {
                 switch tab {
                 case .work: TodayView()
-                case .capture: CaptureView()
+                case .capture: CameraView()
                 case .library: BrowseRootView(title: "Library")
                 case .find: SearchView()
                 case .settings: SettingsView(isSidebarRoot: true)
@@ -75,9 +75,7 @@ struct RouteDestinationView: View {
             ConnectedRecordsListView(source: source, viewKey: viewKey)
         case .entityList(let key, let filters, let savedView):
             EntityListView(key: key, filters: filters, savedViewID: savedView)
-        case .audit(let id): AuditRootView(locationID: id)
         case .locationPhotoPass(let scope): LocationPhotoPassView(scope: scope)
-        case .identify: IdentifyView()
         case .dev: DevView()
         case .settings: SettingsView()
         }

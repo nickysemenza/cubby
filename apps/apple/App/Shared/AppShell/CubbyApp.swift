@@ -76,8 +76,9 @@ struct CubbyApp: App {
             }
             .defaultSize(width: 1200, height: 800)
             .commands {
-                CubbyCommands(); SidebarCommands()
+                CubbyCommands(); SidebarCommands(); MacRecordCommands()
             }
+            RecordWindowScene(model: model)
             WindowGroup("Connections", id: "connections", for: ConnectionsWorkspaceSelection.self) {
                 selection in
                 ConnectionsWorkspaceWindow(selection: selection.wrappedValue ?? .init())
