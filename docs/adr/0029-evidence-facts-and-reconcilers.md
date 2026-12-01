@@ -1076,6 +1076,15 @@ owned Purchase. The payment proof can change independently. Keeping the
 bindings preserves accepted authority through a sweep and through approval of
 other changes on that scope.
 
+A reconciler reads its scope's accepted bindings with `c.acceptedBindings`,
+also while a computation hides the baseline. A purchase event keeps an accepted
+order that no other binding names and that the computation could not read: it
+holds no evidence against that order. It also keeps that order's payment and a
+solely accepted payment it could not read. A release therefore proposes no
+change for an accepted order reachable only through its baseline, and the
+scope keeps its Evidence waits. Another binding of the order makes the release
+reviewable again.
+
 An input-triggered reconcile also protects accepted baselines, an empty
 cutover baseline included, so a scope's first booking under one waits on
 approval. Fills apply under the kept baseline. A stored Drift protects

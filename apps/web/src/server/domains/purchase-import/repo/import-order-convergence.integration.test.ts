@@ -36,6 +36,7 @@ import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { withKernelApply } from "~/server/db/kernel-apply-context";
 import {
   decision,
+  drift,
   evidenceBinding,
   factKey,
   manualEntry,
@@ -76,6 +77,7 @@ import { buildCrudServices } from "~/server/http/request-context";
 import { decide } from "~/server/kernel/api";
 import { computeBatch } from "~/server/kernel/compute";
 import { difference } from "~/server/kernel/diff";
+import { driftPlan } from "~/server/kernel/drift-ruling";
 import { productionKernel } from "~/server/kernel/kernel";
 import {
   captureBackgroundQueue,
@@ -1031,6 +1033,102 @@ describe("import order convergence", { timeout: 30_000 }, () => {
       },
     ]);
     expect((await plan()).gaps).toContain(mapping);
+
+    // A release keeps a solely accepted order it cannot read and that
+    // order's payment; another binding of the order still releases both.
+    const [payment] = await q
+      .insert(schema.purchasePaymentEvidence)
+      .values({
+        purchaseId: purchase.id,
+        orderObservationId: capture.id,
+        amountMinor: charge.amount,
+        evidenceIndex: 0,
+      })
+      .returning({ id: schema.purchasePaymentEvidence.id });
+    if (!payment) throw new Error("Synthetic order has no payment evidence");
+    const accepted = [
+      {
+        fact: { kind: "orderObservation", id: capture.id },
+        eventKey: scope.key,
+      },
+      {
+        fact: { kind: "retainedPayment", id: payment.id },
+        eventKey: `bank:${scope.key}`,
+      },
+    ].map((binding) => ({ ...binding, basis: "baseline" }));
+    await q
+      .delete(evidenceBinding)
+      .where(
+        inArray(evidenceBinding.factKind, [
+          "orderObservation",
+          "retainedPayment",
+        ]),
+      );
+    await q.insert(evidenceBinding).values(
+      accepted.map(({ fact, eventKey }) => ({
+        scopeKind: scope.kind,
+        scopeKey: scope.key,
+        factKind: fact.kind,
+        factId: fact.id,
+        eventKey,
+        basis: "baseline" as const,
+      })),
+    );
+    await q
+      .update(schema.sourceOrderObservation)
+      .set({
+        extraction: { status: "unreadable", detail: "Synthetic unreadable" },
+      })
+      .where(eq(schema.sourceOrderObservation.id, capture.id));
+    const unread = await plan();
+    expect(unread).toMatchObject({ inserts: [], updates: [], removals: [] });
+    for (const binding of accepted)
+      expect(unread.bindingsRemove).not.toContainEqual(binding);
+    const [kept, released] = await Promise.all(
+      [false, true].map(async (hideBaseline) => {
+        const [computed] = await computeBatch(
+          q,
+          kernel.registry,
+          kernel.registry.reconcilers.get(scope.kind)!,
+          [scope],
+          { db: ctx.db, locked: false, hideBaseline },
+        );
+        return computed!;
+      }),
+    );
+    expect(kept!.desired!.gaps.map((gap) => gap.input)).toEqual([
+      "readable order details",
+    ]);
+    expect(driftPlan(kept!, released!).ruling).toBe("clean");
+    // Reconciling and replaying stores no proposal and keeps every binding.
+    const bindings = () =>
+      q
+        .select()
+        .from(evidenceBinding)
+        .orderBy(
+          evidenceBinding.factKind,
+          evidenceBinding.factId,
+          evidenceBinding.basis,
+        );
+    const acceptedBindings = await bindings();
+    for (let run = 0; run < 2; run++) {
+      await kernel.reconcileNow(ctx.db, [scope]);
+      expect(
+        await q.select().from(drift).where(eq(drift.scopeKey, scope.key)),
+      ).toEqual([]);
+      expect(await bindings()).toEqual(acceptedBindings);
+    }
+    await q.insert(evidenceBinding).values({
+      scopeKind: scope.kind,
+      scopeKey: "payment:synthetic-other",
+      factKind: "orderObservation",
+      factId: capture.id,
+      eventKey: "bank:synthetic-other",
+      basis: "proven",
+    });
+    expect((await plan()).bindingsRemove).toEqual(
+      expect.arrayContaining(accepted),
+    );
   });
 
   it.each(SOURCE_ORDERS.map((order) => [order]))(

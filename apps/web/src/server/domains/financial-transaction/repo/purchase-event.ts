@@ -1137,6 +1137,29 @@ export function createPurchaseEvent({
         combined.set(key, { ...combined.get(key), ...seed });
       }
       seeds = [...combined.values()];
+      // A computation that cannot read a solely accepted order has no
+      // evidence against it: the order and its payments stay accepted.
+      const unreadOrders = new Set<string>();
+      for (const accepted of c.acceptedBindings(orderEvidence.kind))
+        if (
+          accepted.sole &&
+          !input.orders.some((row) => row.observation.id === accepted.fact.id)
+        ) {
+          unreadOrders.add(accepted.fact.id);
+          c.keepBaselineBinding(accepted.fact, accepted.eventKey);
+        }
+      for (const accepted of c.acceptedBindings("retainedPayment")) {
+        const payment = input.payments.find(
+          (row) => row.id === accepted.fact.id,
+        );
+        if (
+          accepted.sole &&
+          (!payment ||
+            (payment.orderObservationId &&
+              unreadOrders.has(payment.orderObservationId)))
+        )
+          c.keepBaselineBinding(accepted.fact, accepted.eventKey);
+      }
       const order = reconcileOrderPurchase(input, c, seeds, manualSeeds);
       if (order) return order;
       if (seeds.length) {
@@ -2246,7 +2269,7 @@ export function createPurchaseEvent({
   return defineReconciler<ChargeRoutingInput | PaymentMatchInput>({
     scope: purchaseEvent.scope,
     lane: purchaseEvent.lane,
-    version: 23,
+    version: 24,
     drift: {
       provesInsert: provenOrderSettlement,
       async provesCorrections(tx, corrections) {
