@@ -24,6 +24,7 @@ import { aiChargedCostSql } from "~/server/ai/repo/ai-usage";
 import type { Database } from "~/server/db";
 import { readRunAiSummaries } from "~/server/db/computed/run-ai-summary";
 import { runDisplayStatusSql } from "~/server/db/computed/run-display-status";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import {
   databaseForTransaction,
   isTransaction,
@@ -57,6 +58,7 @@ import { AGENT_RETRYABLE, runActionReasons } from "../run-control-rules";
 import {
   runOpenItems,
   runOutcomeLine,
+  runPhraseInputKinds,
   runProgressMeter,
   runStateReason,
   runTitle,
@@ -575,7 +577,16 @@ export const runScaffold = listScaffold("run", runTable, {
     omitStoredColumns: ["progressHistory", "progressEventIds"],
     title: sql`${runTable.purpose}`,
     // Keys outside the read schema are helper columns the bindings read.
-    columns: { [DISPLAY_STATUS_INPUT]: () => runDisplayStatusSql() },
+    columns: {
+      [DISPLAY_STATUS_INPUT]: () => runDisplayStatusSql(),
+      // Run phrases parse these inputs. Other Run inputs belong to execution
+      // and can be large, so the shared presentation read omits their payloads.
+      input: sql`CASE
+        WHEN ${runTable.purpose} IN (${runPurpose.enum.mail_discovery}, ${runPurpose.enum.account_sync})
+          OR ${runTable.input}->>'kind' = ANY(${textArrayParam(runPhraseInputKinds)})
+        THEN ${runTable.input}
+      END`,
+    },
   },
 });
 

@@ -59,16 +59,20 @@ export async function assertProductCategoryChange(
         ),
     },
   });
+  const requiredFeature = impliedProductFeature({
+    fdc_id: current.fdc_id,
+    ingredientId: current.ingredientId,
+    hasIsbn: externalIdsContainIsbn(externalIds),
+  });
   const categoryId = await resolveProductCategory(
     tx,
     requestedCategoryId,
-    impliedProductFeature({
-      fdc_id: current.fdc_id,
-      ingredientId: current.ingredientId,
-      hasIsbn: externalIdsContainIsbn(externalIds),
-    }),
+    requiredFeature,
   );
-  const feature = await getCategoryFeature(tx, categoryId);
+  // Resolution returns a live binding for the required feature, or no category.
+  const feature = categoryId
+    ? (requiredFeature ?? (await getCategoryFeature(tx, categoryId)))
+    : null;
   const projectUsage = await tx.query.entityLink.findFirst({
     where: {
       RAW: (table: PgTable) =>

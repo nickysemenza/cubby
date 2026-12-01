@@ -122,6 +122,30 @@ describe("ensureRun shortcode collisions", () => {
 describe("listRuns", () => {
   const ctx = withTestDb();
 
+  it("keeps the display name of a historical charge search", async () => {
+    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    await ensureRun(ctx.db, ctx.actor, {
+      ledgerPartyId: party.id,
+      purpose: "account_sync",
+      trigger: "manual",
+      execution: false,
+      status: "completed",
+      input: {
+        kind: "charge_hunts",
+        huntIds: ["11111111-1111-4111-8111-111111111111"],
+      },
+    });
+    const page = await runScaffold.read(ctx.db, {
+      filters: { purpose: ["account_sync"] },
+      sorts: [],
+      pagination: { pageIndex: 0, pageSize: 10 },
+      readIntent: "page",
+    });
+    expect(page.data).toMatchObject([
+      { displayName: expect.stringMatching(/^Charge search/) },
+    ]);
+  });
+
   // Automatic usage groups stay stored but do not crowd member session lists.
   it("hides automatic AI Runs until their purpose is explicitly selected", async () => {
     await ensureRun(ctx.db, ctx.actor, { purpose: "ai_suggest" });
