@@ -35,6 +35,7 @@ import {
 } from "~/entity/hooks/use-deferred-reference-filter-options";
 import { useEntityPreview } from "~/entity/hooks/use-entity-preview";
 import { useInfiniteTableList } from "~/entity/hooks/use-infinite-table-list";
+import { MemberSessionAction } from "~/entity/machinery/member-session-action";
 import { Page, usePageWorkbenchTarget } from "~/entity/page/page";
 import {
   createCurrencyColumn,
@@ -915,6 +916,15 @@ function WorkQueue({
   return (
     <>
       <WorkInputStatus meta={firstPage?.meta} />
+      {view === "agent" ? (
+        <div className="flex flex-wrap items-center gap-3 px-3.5 pt-2 md:px-4">
+          <MemberSessionAction />
+          <p className="text-xs text-muted-foreground">
+            Open the copied prompt in Claude or Codex on a laptop. Queue rows do
+            not show session claims or completed work.
+          </p>
+        </div>
+      ) : null}
       {tabsTarget &&
         createPortal(
           <ViewTabs

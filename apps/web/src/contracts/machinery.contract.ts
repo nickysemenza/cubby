@@ -4,7 +4,11 @@ import { anyShortcodeSchema } from "@cubby/schemas/identifiers";
 import { runShortcode } from "@cubby/schemas/identifiers";
 import { backgroundWork } from "@cubby/schemas/kernel/background-work";
 import { machinery } from "@cubby/schemas/kernel/machinery";
-import { decisionChannel, decisionKind } from "@cubby/schemas/kernel/stage";
+import {
+  decisionChannel,
+  decisionKind,
+  kernelGap,
+} from "@cubby/schemas/kernel/stage";
 import {
   cloudStorage,
   durableObjectStorage,
@@ -207,6 +211,9 @@ export const machineryContract = defineContract(
         "Record decisions a record's machinery offers: same, distinct, reject, an assignment, a veto, or a release. Each decision must be one of the record's gap actions or a field decision on the record itself. Retrying an unknown call requires a member and may charge again.",
       input: machineryRecord.extend({
         decisions: z.array(machineryDecision).min(1).max(20),
+        basis: kernelGap
+          .pick({ input: true, since: true, actions: true })
+          .optional(),
       }),
       output: z.object({
         decisions: z.array(z.object({ id: z.string(), subject: z.string() })),
@@ -216,7 +223,7 @@ export const machineryContract = defineContract(
     }),
     decideCluster: mutation({
       description:
-        "Answer a Needs you cluster once: apply each current record's own action matching the chosen template (channel, kind, field and label), up to 50 per call, and keep the answer as a precedent Cubby applies to later records of the cluster in routine windows. Merges, rejections, identity answers, Drift approvals and picks among more than two actions are never precedents; a pick among more than two is refused. A Drift approval needs `proposalHashes` and approves only those proposals. Repeat while `remaining` is above zero. Releasing the precedent is `decide` with an assignment release on its subject.",
+        "Answer explicitly selected records in a Needs you cluster using each displayed question and its current offered action. A standing precedent is optional and applies only to eligible answers. Drift approvals stay per-record.",
       input: z.strictObject({
         cluster: z.string().min(1),
         action: z.strictObject({
@@ -225,12 +232,19 @@ export const machineryContract = defineContract(
           field: z.string().min(1).nullable(),
           label: z.string().min(1),
         }),
-        remember: z.boolean().default(true),
-        /**
-         * Required for a Drift approval: the exact proposals the member saw.
-         * Only those are approved, each re-verified at apply.
-         */
-        proposalHashes: z.array(z.string().min(1)).max(50).optional(),
+        selected: z
+          .array(
+            machineryRecord.extend({
+              basis: kernelGap.pick({
+                input: true,
+                since: true,
+                actions: true,
+              }),
+            }),
+          )
+          .min(1)
+          .max(50),
+        remember: z.boolean().default(false),
       }),
       output: z.object({
         applied: z.number().int().nonnegative(),

@@ -37,6 +37,7 @@ type NeedsYouSupplement = Pick<
 > & { actions?: NeedsYouPage["items"][number]["actions"] };
 
 export type NeedsYouOptions = {
+  selected?: readonly { entity: string; shortcode: string }[];
   limit?: number;
   offset?: number;
   additional?: readonly NeedsYouSupplement[];
@@ -225,7 +226,14 @@ export async function readNeedsYou(
       SELECT cluster, jsonb_agg(shortcode ORDER BY cluster_rank) AS sample
       FROM clustered WHERE cluster_rank <= 5 GROUP BY cluster
     ), page AS MATERIALIZED (
-      SELECT * FROM clustered${options.cluster ? sql`` : sql` WHERE cluster_rank = 1`}
+      SELECT * FROM clustered WHERE ${options.cluster ? sql`true` : sql`cluster_rank = 1`}
+        AND ${
+          options.selected
+            ? sql`(entity, shortcode) IN (
+          SELECT s.entity, s.shortcode FROM jsonb_to_recordset(${JSON.stringify(options.selected)}::jsonb) s(entity text, shortcode text)
+        )`
+            : sql`true`
+        }
       ORDER BY (ordinal > 0), since NULLS LAST, ordinal, entity, shortcode LIMIT ${limit} OFFSET ${offset}
     ), siblings AS (
       SELECT k."scopeKind", k."scopeKey", p.id

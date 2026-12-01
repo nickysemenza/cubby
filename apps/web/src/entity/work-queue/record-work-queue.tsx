@@ -1,9 +1,11 @@
 import {
   workQueueRecordInput,
+  workExecutorOptions,
   type WorkQueueRow,
 } from "@cubby/schemas/work-queue";
 import { useQuery } from "@tanstack/react-query";
 
+import { MemberSessionAction } from "~/entity/machinery/member-session-action";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
 
@@ -52,7 +54,16 @@ export function RecordWorkQueueRow({
       </div>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <WorkActions actions={row.actions} target={{ scope: "item", row }} />
+        <span className="text-xs text-muted-foreground">
+          {
+            workExecutorOptions.find((option) => option.value === row.executor)
+              ?.label
+          }
+        </span>
         <OwnerPill owners={row.owners} shared={row.shared} />
+        {row.executor === "agent" && row.id ? (
+          <MemberSessionAction record={row.id} />
+        ) : null}
       </div>
     </div>
   );
