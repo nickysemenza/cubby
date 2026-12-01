@@ -1,76 +1,11 @@
-import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
 import type { RowData } from "@tanstack/react-table";
 import { type ReactNode, useRef } from "react";
 
 import { formatCount } from "~/lib/number-format";
-import { Button } from "~/ui/primitives/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "~/ui/primitives/dropdown-menu";
 import { CurrencyValue } from "~/ui/values/currency-value";
 
 import { tableMoneyTotals } from "../../ui/data-table/bulk/table-money";
-import { columnLabel } from "../../ui/data-table/data-table-view-options";
 import type { CubbyTable as ITable } from "../../ui/data-table/table-features";
-
-/**
- * Empty columns leave the painted grid; this names them and brings them back.
- * Held in the footer so it stays put while a filter edit changes the rows.
- */
-function EmptyColumnsMenu<TItem extends RowData>({
-  table,
-  emptyColumns,
-  onReveal,
-}: {
-  table: ITable<TItem>;
-  emptyColumns: readonly string[];
-  onReveal: (columnIds: readonly string[]) => void;
-}) {
-  if (emptyColumns.length === 0) return null;
-  const columns = table
-    .getVisibleLeafColumns()
-    .filter((column) => emptyColumns.includes(column.id));
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger
-        render={
-          <Button
-            variant="ghost"
-            size="xs"
-            className="shrink-0 font-normal text-muted-foreground"
-            aria-label={`${emptyColumns.length} empty columns hidden`}
-          />
-        }
-      >
-        +{emptyColumns.length} empty
-        <CaretDownIcon />
-      </DropdownMenuTrigger>
-      <DropdownMenuContent side="top" align="end" className="min-w-44">
-        <DropdownMenuGroup>
-          <DropdownMenuLabel>Empty in these rows</DropdownMenuLabel>
-          {columns.map((column) => (
-            <DropdownMenuItem
-              key={column.id}
-              onClick={() => onReveal([column.id])}
-            >
-              {columnLabel(column)}
-            </DropdownMenuItem>
-          ))}
-        </DropdownMenuGroup>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onClick={() => onReveal(emptyColumns)}>
-          Show all
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
 
 /** "48 products", or "20+ products" while the server has not counted them. */
 function recordCount({
@@ -103,8 +38,6 @@ export function TableFooterBar<TItem extends RowData>({
   failed,
   declaresTotals = false,
   children,
-  emptyColumns,
-  onRevealEmpty,
   pagination,
 }: {
   table: ITable<TItem>;
@@ -121,8 +54,6 @@ export function TableFooterBar<TItem extends RowData>({
   declaresTotals?: boolean;
   /** The list's own totals and status (`ListFooterContent`). */
   children?: ReactNode;
-  emptyColumns: readonly string[];
-  onRevealEmpty: (columnIds: readonly string[]) => void;
   pagination?: ReactNode;
 }) {
   const totals = table.options.meta?.serverTotals;
@@ -170,11 +101,6 @@ export function TableFooterBar<TItem extends RowData>({
       </div>
       {children}
       <div className="ml-auto flex shrink-0 items-center gap-x-3">
-        <EmptyColumnsMenu
-          table={table}
-          emptyColumns={emptyColumns}
-          onReveal={onRevealEmpty}
-        />
         {pagination}
       </div>
     </div>

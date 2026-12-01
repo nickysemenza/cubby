@@ -29,7 +29,7 @@ function desktopDensity() {
 const SINGLE = {
   rowClass: "h-(--table-row-height)",
   cellClass:
-    "h-(--table-row-height) px-1 py-0 text-sm leading-(--table-cell-leading)",
+    "h-(--table-row-height) px-2 py-0 text-sm leading-(--table-cell-leading)",
   cellContentClass:
     "flex h-(--table-row-height) flex-col justify-center overflow-hidden",
 } as const;
@@ -37,7 +37,7 @@ const SINGLE = {
 const DOUBLE = {
   rowClass: "h-(--table-row-height-two-line)",
   cellClass:
-    "h-(--table-row-height-two-line) px-1 py-0 text-sm leading-(--table-cell-leading)",
+    "h-(--table-row-height-two-line) px-2 py-0 text-sm leading-(--table-cell-leading)",
   cellContentClass:
     "flex h-(--table-row-height-two-line) flex-col justify-center overflow-hidden",
 } as const;

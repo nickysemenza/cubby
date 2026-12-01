@@ -12,6 +12,7 @@ import { columnWidthVariables, emptyColumnIds } from "./column-layout";
 import { rowDensity, type RowLines, useRowDensity } from "./density";
 import { useTableVirtualizer } from "./hooks/use-table-virtualizer";
 import { useInfinitePrefetch } from "./infinite-prefetch";
+import { publishColumnCue } from "./table-column-cue";
 import type { CubbyTable as ITable, CubbyRow as Row } from "./table-features";
 import { useCellSelection } from "./use-cell-selection";
 import { useDesktopGroupedRows } from "./use-desktop-grouped-rows";
@@ -22,13 +23,36 @@ import {
 } from "./use-rendered-column-widths";
 
 /**
+ * The unpinned header cells past the pane's visible end, ahead of any
+ * end-pinned columns: what "+N columns ›" counts.
+ */
+function columnsPastEnd(pane: HTMLElement) {
+  const headers = pane.querySelectorAll<HTMLElement>(
+    "thead tr:first-child > th[data-column-id]",
+  );
+  let end = pane.getBoundingClientRect().right;
+  for (const header of headers)
+    if (header.dataset.pinned === "end") end -= header.offsetWidth;
+  let count = 0;
+  for (const header of headers)
+    if (
+      header.dataset.pinned === undefined &&
+      header.getBoundingClientRect().right > end + 1
+    )
+      count += 1;
+  return count;
+}
+
+/**
  * Marks which edges of the pane have columns scrolled past them; `table.css`
- * draws the pinned boundary and edge shadow from that. Written straight to the
- * DOM so horizontal scrolling never re-renders the table.
+ * draws the pinned boundary and edge shadow from that, and the column cue
+ * counts the columns past the end. Written straight to the DOM (and the cue's
+ * store) so horizontal scrolling never re-renders the table.
  */
 function useScrollEdges(
   pane: React.RefObject<HTMLElement | null>,
   enabled: boolean,
+  table: WeakKey,
 ) {
   useEffect(() => {
     const element = pane.current;
@@ -46,6 +70,10 @@ function useScrollEdges(
       element.parentElement?.toggleAttribute("data-scroll-edge-end", end);
       element.toggleAttribute("data-scroll-edge-start", start);
       element.toggleAttribute("data-scroll-edge-end", end);
+      publishColumnCue(table, {
+        pane: element,
+        after: end ? columnsPastEnd(element) : 0,
+      });
     };
     update();
     element.addEventListener("scroll", update, { passive: true });
@@ -58,8 +86,9 @@ function useScrollEdges(
     return () => {
       element.removeEventListener("scroll", update);
       observer?.disconnect();
+      publishColumnCue(table, { pane: null, after: 0 });
     };
-  }, [pane, enabled]);
+  }, [pane, enabled, table]);
 }
 
 export function useDataTableController<TItem extends RowData>({
@@ -169,6 +198,14 @@ export function useDataTableController<TItem extends RowData>({
   const revealEmptyColumns = useCallback((columnIds: readonly string[]) => {
     setRevealedEmpty((previous) => new Set([...previous, ...columnIds]));
   }, []);
+  const resetRevealedEmpty = useCallback(() => setRevealedEmpty(new Set()), []);
+  useEffect(() => {
+    publishColumnCue(table, {
+      empty: emptyColumns,
+      reveal: revealEmptyColumns,
+      reset: resetRevealedEmpty,
+    });
+  }, [table, emptyColumns, revealEmptyColumns, resetRevealedEmpty]);
 
   // Desktop group detection (server trusts ordering)
   const groupedItems = useDesktopGroupedRows(rows, groupConfig, detailRowIds);
@@ -306,7 +343,7 @@ export function useDataTableController<TItem extends RowData>({
     .map((c) => c.id)
     .join(",");
   const desktopLayout = !isMobile && hydrated;
-  useScrollEdges(tableContainerRef, desktopLayout);
+  useScrollEdges(tableContainerRef, desktopLayout, table);
   const columnSizeVars = useMemo(
     () =>
       // Columns a person resized (or a saved view sized) keep exactly that
@@ -346,9 +383,6 @@ export function useDataTableController<TItem extends RowData>({
   return {
     scrollToFlatRow,
     cellSelectionContainerProps,
-    emptyColumns,
-    revealEmptyColumns,
-    resetRevealedEmpty: () => setRevealedEmpty(new Set()),
     unpaintedColumns,
     colSpan,
     columnsKey,

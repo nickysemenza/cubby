@@ -491,7 +491,7 @@ export function useStandardColumns<TData extends BaseListRow>({
                   const work = read.data;
                   return (
                     <span
-                      className="break-words whitespace-normal"
+                      className="block truncate"
                       title={work.firstGap ?? undefined}
                     >
                       {kernelStageLabel(work.stage)}
