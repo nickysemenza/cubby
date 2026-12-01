@@ -2177,8 +2177,6 @@ async function runHeldScopes(
   ];
 }
 
-/** A locked background run that found the gate busy waits this long before its next claim. */
-
 /** A locked run that never got the gate; its caller releases it. */
 const GATE_BUSY = Symbol("gate busy");
 

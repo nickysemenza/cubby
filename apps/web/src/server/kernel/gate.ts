@@ -63,6 +63,7 @@ export class QueuedHouseholdGateBusyError extends HouseholdWriteBusyError {
   override name = "QueuedHouseholdGateBusyError";
 }
 
+/** Delay before retrying background work refused admission to the write gate. */
 export const HOUSEHOLD_GATE_RETRY_MS = 5_000;
 
 const LIMITS_MARK = "cubby.write_limits";

@@ -16,6 +16,7 @@ import {
   DERIVED_SNAPSHOT_PASS,
 } from "~/server/generic/derived/repo/snapshot-state";
 import { runSnapshotPage } from "~/server/generic/derived/snapshot.fixtures";
+import { QueuedHouseholdGateBusyError } from "~/server/kernel/gate";
 import { storedQuality } from "~/server/testing/quality.fixtures";
 import {
   createProductIdentityFixture,
@@ -268,5 +269,52 @@ describe("hourly deterministic snapshot Pass", () => {
     expect((await cursor()).error).toContain(
       "Connection terminated unexpectedly",
     );
+  });
+
+  it("keeps the snapshot preparation budget when publication is refused by the gate", async () => {
+    await products(["Synthetic queued publication"]);
+    const price = rebuildDeclarations().find(
+      (entry) => entry.compute === "product.price",
+    )!;
+    let busy = true;
+    const computes = {
+      ...stubbed(),
+      [price.compute]: derivedSink({
+        prepare: async () => true,
+        async publish() {
+          if (busy) throw new QueuedHouseholdGateBusyError();
+        },
+      }),
+    };
+    await requestDerivedRebuild(ctx.db);
+    await getDb(ctx.db)
+      .update(kernelPass)
+      .set({
+        cursor: {
+          ...(await cursor()),
+          target: price.target,
+          cursorAttempts: 2,
+        },
+      })
+      .where(eq(kernelPass.name, DERIVED_SNAPSHOT_PASS));
+    await runSnapshotPage(ctx.db, computes);
+    expect(await cursor()).toMatchObject({
+      target: price.target,
+      afterId: null,
+      cursorAttempts: 2,
+      pages: 0,
+      passFailures: 0,
+    });
+    busy = false;
+    await getDb(ctx.db)
+      .update(kernelPass)
+      .set({ availableAt: new Date(0) })
+      .where(eq(kernelPass.name, DERIVED_SNAPSHOT_PASS));
+    await runSnapshotPage(ctx.db, computes);
+    expect(await cursor()).toMatchObject({
+      cursorAttempts: 0,
+      pages: 1,
+      passFailures: 0,
+    });
   });
 });

@@ -35,7 +35,11 @@ import {
 } from "./claim";
 import { withScopeWorkClass } from "./context";
 import type { Claim, Json, Pass, PassResult } from "./define";
-import { enterHouseholdGate, type WriteMode } from "./gate";
+import {
+  enterHouseholdGate,
+  QueuedHouseholdGateBusyError,
+  type WriteMode,
+} from "./gate";
 import type { KernelRegistry } from "./registry";
 import { wakeAfterCommit, wakeAtDeadline } from "./wake";
 
@@ -317,6 +321,19 @@ const KERNEL_CURSOR_KEYS = [
   "censusStartedAt",
 ];
 
+async function publishPassPage<T>(
+  result: PassResult,
+  publish: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await publish();
+  } catch (error) {
+    if (error instanceof QueuedHouseholdGateBusyError)
+      await result.onGateBusy?.();
+    throw error;
+  }
+}
+
 /**
  * Run pages of one claim until a page finishes, waits or skips items, the
  * claim nears its transaction deadline or its admitting window closes. Each
@@ -339,10 +356,12 @@ export async function runClaimedPages(
     !claim.windowClosed?.()
   ) {
     const settled = result;
-    await claim.fenced(async (tx) => {
-      await settled.publish?.(tx);
-      await claim.checkpoint!(tx, settled.cursor);
-    });
+    await publishPassPage(settled, () =>
+      claim.fenced(async (tx) => {
+        await settled.publish?.(tx);
+        await claim.checkpoint!(tx, settled.cursor);
+      }),
+    );
     result = await page(settled.cursor);
   }
   return result;
@@ -454,13 +473,13 @@ export async function runOnePass(
             withScopeWorkClass(claim.workClass === "routine", () =>
               publishPage(tx),
             ));
-        const published =
+        const published = await publishPassPage(result, () =>
           publish && result.availableAt !== null
-            ? await claim.fenced(async (tx) => {
+            ? claim.fenced(async (tx) => {
                 await publish(tx);
                 return settle(tx);
               })
-            : await repositoryTransactionDatabase(db, async (tx) => {
+            : repositoryTransactionDatabase(db, async (tx) => {
                 // Register a dependency under the gate before locking the Pass.
                 // Settlement locks the same dependency before waking the Pass.
                 if (publish) {
@@ -469,7 +488,8 @@ export async function runOnePass(
                 }
                 await claim.fence(tx);
                 return settle(tx);
-              });
+              }),
+        );
         wait = published.rows[0];
         if (itemError) {
           span.setError("Pass page skipped items");
