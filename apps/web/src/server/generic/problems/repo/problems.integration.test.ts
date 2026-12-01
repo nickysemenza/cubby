@@ -253,18 +253,26 @@ describe("problems — charges not reconciling", () => {
       { purchasesNotReconciling },
       problemsFastSchema.pick({ purchasesNotReconciling: true }),
     );
-    const page = await publicProblemSlice(
-      ctx.db,
-      {
-        type: "purchasesNotReconciling",
-        total: 2,
-        items: [purchasesNotReconciling[0], { id: 42 }],
-      },
-      { pageIndex: 0, pageSize: 1 },
-    );
+    const page = await publicProblemSlice(ctx.db, {
+      type: "purchasesNotReconciling",
+      total: 2,
+      items: [purchasesNotReconciling[0]],
+    });
     expect(page.total).toBe(2);
     expect(page.items).toHaveLength(1);
     expect(page.items[0]).toMatchObject({ id: purchasesNotReconciling[0]?.id });
+    const clients = createTestRequestContext(ctx.db);
+    const second = await findProblemByType(
+      ctx.db,
+      "purchasesNotReconciling",
+      clients.upcLookupClient,
+      clients.usdaClient,
+      { pageIndex: 1, pageSize: 1 },
+    );
+    expect(second.total).toBe(2);
+    expect((await publicProblemSlice(ctx.db, second)).items).toMatchObject([
+      { id: purchasesNotReconciling[1]?.id },
+    ]);
     const publicRow = selected.purchasesNotReconciling[1];
     expect(publicRow).not.toHaveProperty("expenseTotal");
     expect(publicRow).not.toHaveProperty("expenseCount");

@@ -86,9 +86,8 @@ export const problemsHandlers = implementOperationDomain(problemsContract, {
         definition.key,
         context.upcLookupClient,
         context.usdaClient,
-        definition.source.kind === "derived" ? input : undefined,
+        input,
       ),
-      definition.source.kind === "derived" ? undefined : input,
     );
     return {
       ...projectProblemTypeSlice(slice),

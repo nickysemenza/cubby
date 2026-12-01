@@ -119,7 +119,7 @@ export const findProblemByType = async (
   if (isProjectAttentionProblemKey(key))
     return (
       await import("~/server/generic/problems/service/problems.service")
-    ).findEntityProblemByType(db, key, upcLookupClient, usdaClient);
+    ).findEntityProblemByType(db, key, upcLookupClient, usdaClient, page);
   if (definition.source.kind === "derived") {
     const result = await executeProblem(db, key, {
       diagnostic: { upcLookupClient },
@@ -129,5 +129,5 @@ export const findProblemByType = async (
   }
   return (
     await import("~/server/generic/problems/service/problems.service")
-  ).findEntityProblemByType(db, key, upcLookupClient, usdaClient);
+  ).findEntityProblemByType(db, key, upcLookupClient, usdaClient, page);
 };
