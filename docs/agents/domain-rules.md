@@ -26,10 +26,10 @@ iOS/macOS, HTTP, MCP connections), so change contracts in place:
   addressed to it are refused and name the survivor. Web, native and MCP
   resolve through `resolveForRead`/`resolveForWrite` in the shared get path
   ([ADR 0029](../adr/0029-evidence-facts-and-reconcilers.md) section 9).
-- A queued Ask stores its frozen envelope (`Ask.input`), keyed by
-  `inputHash`. A `promptVersion` change re-keys a queued Ask when it is
-  claimed and carries its requesters (`AskScope`); do not rewrite stored
-  envelopes in a migration.
+- An Ask stores its frozen envelope (`Ask.input`), keyed by `inputHash`.
+  A claimed, never-sent Ask can move its requesters (`AskScope`) to the
+  current prompt. Retained calls and Answers keep their original envelopes,
+  hashes and receipts.
 
 ## Production changes
 

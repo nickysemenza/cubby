@@ -1,11 +1,6 @@
 /**
- * Keyed reads for a reconciler's `load` (ADR 0029 section 3). Each read
- * records its keys against the scope that asked, including a read that finds
- * no rows, together with the `KeyRev` revision the same statement read, so the
- * revision and the rows share one snapshot. Reads
- * issued in the same tick through different scopes coalesce into one
- * statement per source, so a batch load issues a fixed number of statements
- * when it requests each phase with `Promise.all`.
+ * Keyed reads record the revision and rows from the same statement, including
+ * misses. Same-tick reads coalesce across scopes into one statement per source.
  */
 import type { BindingBasis } from "@cubby/schemas/kernel/machinery";
 import {
@@ -28,6 +23,7 @@ import {
 } from "~/server/db/helpers/array-param";
 import { evidenceBinding, factKey } from "~/server/db/kernel-schema";
 import type { RepositoryQueryClient } from "~/server/db/repository-access.boundary";
+import { sha256Text } from "~/server/lib/sha256-text";
 
 import type {
   AskKind,
@@ -43,6 +39,7 @@ import type {
 } from "./define";
 import { readKeyRevs } from "./dirty";
 import {
+  canonicalJson,
   bindingEventKey,
   bindingFactKey,
   rowKey,
@@ -142,30 +139,76 @@ export function rowIdentity(table: PgTable, row: ColumnValues): string {
   return value;
 }
 
+type ObservedFact = { content: string; createdAt: number };
+
+const captureMetadata = new Set([
+  "id",
+  "shortcode",
+  "createdAt",
+  "updatedAt",
+  "runId",
+  "checksum",
+  "contentFingerprint",
+]);
+
 /** Keys read per scope, with the revision each first saw, and the facts it read. */
 export class KeyLedger {
   private readonly scopes = new Map<string, Map<Key, number>>();
   private readonly facts = new Map<string, Map<string, FactRef>>();
-  private readonly observations = new Map<
+  private readonly observations = new Map<string, Map<Key, ObservedFact[]>>();
+  private readonly local = new Map<string, Set<Key>>();
+  private readonly loaderAnswers = new Map<
     string,
-    Map<string, readonly FactRef[]>
+    Map<string, { kind: AskKind; createdAt: number }>
   >();
 
   recordObservation(
     scopes: readonly string[],
-    read: string,
-    facts: readonly FactRef[],
+    key: Key,
+    facts: ObservedFact[],
   ) {
     for (const scope of scopes) {
-      const observations =
-        this.observations.get(scope) ?? new Map<string, readonly FactRef[]>();
-      observations.set(read, facts);
-      this.observations.set(scope, observations);
+      const known =
+        this.observations.get(scope) ?? new Map<Key, ObservedFact[]>();
+      known.set(key, [...(known.get(key) ?? []), ...facts]);
+      this.observations.set(scope, known);
     }
   }
 
-  observationsOf(scope: string): ReadonlyMap<string, readonly FactRef[]> {
-    return this.observations.get(scope) ?? new Map();
+  recordLocal(scopes: readonly string[], keys: readonly Key[]) {
+    for (const scope of scopes) {
+      const known = this.local.get(scope) ?? new Set<Key>();
+      for (const key of keys) known.add(key);
+      this.local.set(scope, known);
+    }
+  }
+
+  localKeys(scope: string): ReadonlySet<Key> {
+    return this.local.get(scope) ?? new Set();
+  }
+
+  observationsOf(scope: string) {
+    return this.observations.get(scope) ?? new Map<Key, ObservedFact[]>();
+  }
+
+  recordLoaderAnswer(
+    scope: string,
+    hash: string,
+    kind: AskKind,
+    createdAt: number,
+  ) {
+    const known = this.loaderAnswers.get(scope) ?? new Map();
+    known.set(hash, { kind, createdAt });
+    this.loaderAnswers.set(scope, known);
+  }
+
+  loaderAnswersOf(scope: string) {
+    return [...(this.loaderAnswers.get(scope) ?? [])].map(
+      ([inputHash, answer]) => ({
+        inputHash,
+        ...answer,
+      }),
+    );
   }
 
   recordFacts(scopeKeys: readonly string[], facts: readonly FactRef[]) {
@@ -288,7 +331,7 @@ export type ReadMode = {
   /** Locked runs read each key's revision behind the gate they hold to commit. */
   locked: boolean;
   lockedRevisions?: ReadonlyMap<Key, number>;
-  /** The version sweep derives without baseline bindings. */
+  /** A released preview derives without baseline bindings. */
   hideBaseline: boolean;
 };
 
@@ -583,18 +626,60 @@ export function createReads(
     ];
   };
 
-  const scopeReads = (scopes: readonly string[]): ScopeReads => ({
+  const observableTables = new Map(
+    reconciler.reads.flatMap((ref) =>
+      ref.type === "evidence"
+        ? [[getTableName(ref.evidence.table), ref.evidence] as const]
+        : [],
+    ),
+  );
+  function observeEvidence<T extends KeyedTable>(
+    scopes: readonly string[],
+    key: Key,
+    evidence: EvidenceKind<T>,
+    entries: readonly InferSelectModel<T>[],
+  ) {
+    ledger.recordFacts(
+      scopes,
+      entries.map((row) => ({
+        kind: evidence.kind,
+        id: String(row.id),
+      })),
+    );
+    ledger.recordObservation(
+      scopes,
+      key,
+      entries.map((row) => {
+        const content =
+          evidence.content?.(row) ??
+          Object.fromEntries(
+            Object.entries(row).filter(
+              ([column]) => !captureMetadata.has(column),
+            ),
+          );
+        return {
+          content: sha256Text(canonicalJson([evidence.kind, content])),
+          createdAt:
+            row.createdAt instanceof Date ? row.createdAt.getTime() : 0,
+        };
+      }),
+    );
+  }
+
+  const scopeReads = (
+    scopes: readonly string[],
+    single = false,
+  ): ScopeReads => ({
     async lookup<T extends KeyedTable>(
       table: T,
       index: ReadIndex,
       values: readonly string[],
     ) {
       declaredIndex(index);
+      const keys = values.map((value) => indexKey(index.name, value));
+      if (single) ledger.recordLocal(scopes, keys);
       // SAFETY: the index selects and partitions rows of this exact table.
-      return (await tableReader(table)(
-        scopes,
-        values.map((value) => indexKey(index.name, value)),
-      )) as InferSelectModel<T>[];
+      return (await tableReader(table)(scopes, keys)) as InferSelectModel<T>[];
     },
     async prepare(sources, load) {
       if (!mode.db)
@@ -625,14 +710,14 @@ export function createReads(
       const revs = await revisions(keys);
       const value = await load(mode.db);
       recordAll(scopes, revs, keys);
+      if (single) ledger.recordLocal(scopes, keys);
       return value;
     },
     async rows<T extends PgTable>(table: T, ids: readonly string[]) {
       const name = requireTable(table);
-      const rows = await tableReader(table)(
-        scopes,
-        ids.map((id) => rowKey(name, id)),
-      );
+      const keys = ids.map((id) => rowKey(name, id));
+      if (single) ledger.recordLocal(scopes, keys);
+      const rows = await tableReader(table)(scopes, keys);
       const property = identityProperty(table);
       // SAFETY: rows come from `select().from(table)` of this same table.
       return new Map(rows.map((row) => [String(row[property]), row])) as Map<
@@ -717,17 +802,13 @@ export function createReads(
         factReaders.set(evidence.kind, reader);
       }
       // SAFETY: rows come from `select().from(evidence.table)`.
-      const rows = (await reader(scopes, keys)) as Map<Key, ColumnValues[]>;
-      for (const [key, entries] of rows) {
-        const facts = entries.map((row) => ({
-          kind: evidence.kind,
-          id: String(row.id),
-        }));
-        ledger.recordFacts(scopes, facts);
-        ledger.recordObservation(scopes, `${evidence.kind}:${key}`, facts);
-      }
-      // SAFETY: as above; the same rows, typed as this table's select model.
-      return rows as Map<Key, InferSelectModel<T>[]>;
+      const rows = (await reader(scopes, keys)) as Map<
+        Key,
+        InferSelectModel<T>[]
+      >;
+      for (const [key, entries] of rows)
+        observeEvidence(scopes, key, evidence, entries);
+      return rows;
     },
 
     async select<T extends PgTable>(
@@ -738,6 +819,12 @@ export function createReads(
       const predicateKeys = selectKeys(table, keys);
       const { rows, revs } = await revised(table, where, predicateKeys);
       recordAll(scopes, revs, predicateKeys);
+      if (single) ledger.recordLocal(scopes, keys);
+      const name = getTableName(table);
+      const evidence =
+        single && scopes.length === 1 ? observableTables.get(name) : undefined;
+      if (evidence)
+        observeEvidence(scopes, `predicate:${name}`, evidence, rows);
       // SAFETY: rows come from `select().from(table)` of this same table.
       return rows as InferSelectModel<T>[];
     },
@@ -746,6 +833,7 @@ export function createReads(
       const predicateKeys = selectKeys(table, keys);
       const { rows, revs } = await revised(table, where, predicateKeys, "id");
       recordAll(scopes, revs, predicateKeys);
+      if (single) ledger.recordLocal(scopes, keys);
       return rows.map((row) => ({ id: String(row.id) }));
     },
 
@@ -754,10 +842,12 @@ export function createReads(
         throw new KernelContractError(
           `Reconciler ${reconciler.scope} reads undeclared evidence bindings`,
         );
-      const bindings = await bindingReader(scopes, [
+      const keys = [
         ...(by.events ?? []).map(bindingEventKey),
         ...(by.facts ?? []).map(bindingFactKey),
-      ]);
+      ];
+      if (single) ledger.recordLocal(scopes, keys);
+      const bindings = await bindingReader(scopes, keys);
       return mode.hideBaseline && !by.accepted
         ? bindings.filter(
             (binding) => binding.basis !== ("baseline" satisfies BindingBasis),
@@ -781,7 +871,8 @@ export function createReads(
 
   return {
     ...scopeReads(batch),
-    for: (scope) => scopeReads(typeof scope === "string" ? [scope] : scope),
+    for: (scope) =>
+      scopeReads(typeof scope === "string" ? [scope] : scope, true),
     async selectEach<T extends PgTable>(
       table: T,
       keys: ReadonlyMap<string, readonly Key[]>,
@@ -791,7 +882,10 @@ export function createReads(
       const all = [...new Set([...keys.values()].flat())];
       if (!all.length) return [];
       const { rows, revs } = await revised(table, where, all);
-      for (const [scope, own] of keys) ledger.record(scope, revs, own);
+      for (const [scope, own] of keys) {
+        ledger.record(scope, revs, own);
+        ledger.recordLocal([scope], own);
+      }
       // SAFETY: rows come from `select().from(table)` of this same table.
       return rows as InferSelectModel<T>[];
     },

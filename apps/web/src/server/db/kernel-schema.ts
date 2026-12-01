@@ -374,12 +374,6 @@ export const scopeDep = pgTable(
   ],
 );
 
-type DeferredScopeAsk = {
-  feature: string;
-  identity: string;
-  evidence: readonly [string, string][];
-};
-
 /** The last outcome per scope; `stage` and `nextActor` are list-projection caches. */
 export const scopeState = pgTable(
   "ScopeState",
@@ -387,15 +381,16 @@ export const scopeState = pgTable(
     scopeKind: text("scopeKind").notNull(),
     scopeKey: text("scopeKey").notNull(),
     version: integer("version").notNull(),
-    /** The reconciler version and ask prompt versions this outcome was derived under. */
+    /** The reconciler and prompt stamp at the last visit. */
     rules: text("rules").notNull(),
     gaps: jsonb("gaps").$type<KernelGap[]>().notNull().default([]),
-    /** Unfiled asks deferred against the evidence of an unchanged scope. */
-    deferredAsks: jsonb("deferredAsks").$type<DeferredScopeAsk[]>(),
-    /** Scope-local evidence observed and downstream work published at reconciliation. */
+    /** Semantic evidence and exact input revisions at acceptance. */
     reconciliationBasis: jsonb("reconciliationBasis").$type<{
-      evidence: DeferredScopeAsk["evidence"] | null;
-      emits: { kind: string; key: string }[];
+      facts?: [string, string[]][];
+      revisions?: [string, number][];
+      answers?: string[];
+      /** The predecessor format supplies known exact revisions until the next acceptance. */
+      evidence?: [string, string][] | null;
     }>(),
     /** The inputs the last run used, in use order. */
     inputs: jsonb("inputs").$type<ScopeInputRef[]>().notNull().default([]),
@@ -418,7 +413,6 @@ export const scopeState = pgTable(
       columns: [table.scopeKind, table.scopeKey],
     }),
     index("ScopeState_stage_idx").on(table.stage, table.nextActor),
-    index("ScopeState_rules_idx").on(table.scopeKind, table.rules),
     // List rows probe gap containment per record (`memberActionScopes`); a
     // pending list would be rescanned by every probe.
     index("ScopeState_gaps_idx")
@@ -514,6 +508,10 @@ export const kernelPass = pgTable(
       .on(table.availableAt)
       .where(sql`${table.doneAt} IS NULL AND ${table.cancelledAt} IS NULL`),
     check("Pass_waitCause_check", waitCauseCheck(table.waitCause)),
+    check(
+      "Pass_retired_name_check",
+      sql`${table.name} NOT IN ('version.sweep', 'drift.reclassify')`,
+    ),
   ],
 );
 

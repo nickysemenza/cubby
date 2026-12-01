@@ -27,13 +27,15 @@ import type { KernelRegistry } from "./registry";
 type Q = Pick<RepositoryQueryClient, "execute">;
 
 /** Raise each key's revision, in key order so overlapping sets cannot deadlock. */
-async function raiseKeys(q: Q, keys: readonly Key[]): Promise<void> {
-  if (!keys.length) return;
-  await q.execute(sql`
+async function raiseKeys(q: Q, keys: readonly Key[], capture: boolean) {
+  if (!keys.length) return new Map<Key, number>();
+  const result = await q.execute<{ key: Key; rev: string | number }>(sql`
     WITH gate AS MATERIALIZED (SELECT ${takeHouseholdGate})
     INSERT INTO "KeyRev" (key, rev)
     SELECT key, 1 FROM unnest(${textArrayParam(keys)}) AS keys(key), gate ORDER BY key
-    ON CONFLICT (key) DO UPDATE SET rev = "KeyRev".rev + 1`);
+    ON CONFLICT (key) DO UPDATE SET rev = "KeyRev".rev + 1
+    ${capture ? sql`RETURNING key, rev` : sql``}`);
+  return new Map(result.rows.map(({ key, rev }) => [key, Number(rev)]));
 }
 
 /**
@@ -86,11 +88,16 @@ export type DirtyInput = {
   /** A coherent batch publishes its snapshot together. */
   excludes?: readonly ScopeRef[];
   reason: string;
+  captureRevisions?: boolean;
   /** Member controls and urgent Ask outcomes can override inherited routine work. */
   routine?: boolean;
 };
 
-export type DirtiedScopes = { count: number; routine: boolean };
+export type DirtiedScopes = {
+  count: number;
+  routine: boolean;
+  revisions?: ReadonlyMap<Key, number>;
+};
 
 /**
  * Raise the keys, then upsert `ScopeDirty` for every scope that read one of
@@ -103,7 +110,11 @@ export async function markDirty(
   registry: KernelRegistry,
   input: DirtyInput,
 ): Promise<DirtiedScopes> {
-  await raiseKeys(q, input.keys);
+  const revisions = await raiseKeys(
+    q,
+    input.keys,
+    input.captureRevisions === true,
+  );
   const kinds = [...registry.reconcilers.values()];
   if (!kinds.length) return { count: 0, routine: false };
   const routine = input.routine ?? isRoutineScopeWork();
@@ -155,6 +166,7 @@ export async function markDirty(
   return {
     count: Number(result.rows[0]?.count ?? 0),
     routine: result.rows[0]?.routine ?? false,
+    ...(input.captureRevisions && { revisions }),
   };
 }
 

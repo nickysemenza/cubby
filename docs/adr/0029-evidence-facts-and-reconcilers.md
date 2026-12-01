@@ -339,11 +339,11 @@ new rows is refused before any record is inserted.
 | `FactKey`         | The keys each evidence, answer, decision or readable authored row is read by.                                       |
 | `ScopeDirty`      | One row per scope that must run: lane, `seq`, reason, claim, attempts, `availableAt`.                               |
 | `ScopeDep`        | The keys a scope read on its last run.                                                                              |
-| `ScopeState`      | The last outcome per scope: reconciler version, gaps, cached stage and next actor, duration, error, `reconciledAt`. |
+| `ScopeState`      | The last outcome, accepted input basis, and last visited reconciler and prompt stamp per scope.                     |
 | `RecordKey`       | `(scope, naturalKey) → entityId`, and a rejected mark.                                                              |
 | `EvidenceBinding` | Which evidence belongs to which purchase event, and on what basis (`proven`, `decision`, `baseline`).               |
 | `Pass`            | One row per registered pass instance: cursor, claim, attempts, `availableAt`.                                       |
-| `Drift`           | One proposal per scope: proposal hash, inputs hash, exact difference, ask count, estimated cost.                    |
+| `Drift`           | One material proposal per scope: rules, exact difference, proposal and inputs hashes, Ask count and estimated cost. |
 | `KeyRev`          | One revision counter per raised key, the serialization point between mutation and dependency registration.          |
 
 Answers, asks and decisions live in Neon. Durable Object SQLite holds only what
@@ -675,7 +675,7 @@ they held has this owner:
 | Mailbox discovery                                                | A source Ask per mailbox whose input carries `MailboxCursor`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `maintenance.purchase-discovery`                                 | A `purchase.discovery` Pass for sender learning, retained Email admission, and late Shipment linking, and, while the census has attempts left, an independent `purchase.mailbox-discovery` Pass for Gmail mailbox admission. In the retained census, the 90-second claim reserves its final 30 seconds for in-flight work and settlement. Retained admission caps statements at 3 seconds after the household gate. The gate arms the 20-second transaction limit before waiting up to 2 seconds. A budget stop checkpoints the work finished so far without spending an attempt. Skipped Emails appear in the page’s Pass error, are reported to Sentry, and are retried by the next census. The next clean page clears the Pass error. |
 | Field automation events                                          | `fields` scopes dirtied by keys.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| Re-asking after a model, prompt or policy revision               | The version sweep (section 11).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Producer policy revisions                                        | Existing Answers are reusable by feature and parsed input (section 11).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | Stopped-execution reconciliation                                 | Claim expiry in the claim module, and a `runs.reconcile` Pass for Run status.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | Retention and pruning                                            | A `retention` Pass.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | The Needs-you publication                                        | The list projection over `ScopeState` (section 10).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
@@ -821,7 +821,7 @@ the records it decides.
   blocked), `source` as a public shortcode, `at`, `by`; answers add `model`,
   `tier`, `costMicros`, `inputHash`, `rawError`; decisions add channel, kind
   and `supersededBy`;
-- `drift`, when a proposal exists;
+- `drift`, when evidence or a selected Sweep produces a material proposal;
 - `totalCost`, and `{ shown, total }` on every collection, capped at 50.
 
 Queue position is the item's rank in the order the runner actually claims:
@@ -874,260 +874,49 @@ review.
 
 ### 11. Changes that would rewrite history
 
-A version change dirties a scope only when filling empty values is its whole
-change, as below. Otherwise `ScopeDirty` rows come only from input mutations, so a scope
-runs under the current rules only when one of its own inputs changed.
+Accepted records keep their values, ownership and bindings across releases.
+A new reconciler version or producer policy changes the rules used for the next
+eligible reconciliation. It creates no dirty scopes, proposals or producer
+work. An independently dirtied scope records the current rules and version
+when it visits. A visit with unchanged accepted inputs updates the stamp and
+keeps the last outcome, dependencies and pending work.
 
-The hourly check starts the `version.sweep` Pass when a registered scope has
-different rules, has no dirty row and has no Drift proposal under the current
-rules. At the start of a pass and when its rules vector changes, it revisits stale
-scopes with actionable member gaps or a stored Drift proposal before continuing
-from the full scan's checkpoint, so a proposal from older rules stops holding
-gaps the current rules no longer raise. A negative check is stored in a
-reserved, unclaimable Pass row for the exact registry rules vector. Scope writes
-that can introduce an eligible scope invalidate it in the same transaction.
-A changed vector or an invalidated check runs the exact
-eligibility query. A scan records a negative result only while its token is
-current, so an intervening write or another check can discard it.
+New semantic evidence, an applicable Decision, a change to a recorded exact
+reference or lookup, and a pending Ask's outcome can admit a scope to
+reconciliation. Evidence content excludes transport metadata and capture IDs.
+The kernel compares record-local observations and revisions against
+`ScopeState.reconciliationBasis`. For an accepted scope with no semantic
+basis, it looks for evidence created after `reconciledAt`. An independently
+issued follow-up may finish the work that issued it. Scopes awaiting initial
+authority and replaceable projections follow their own declared inputs.
 
-The sweep computes each eligible scope with its accepted baseline visible and
-hidden, using retained answers. If both computations leave the records,
-ownership and evidence bindings unchanged and discover no new downstream scope,
-the scope can advance. For a legacy proposal, a recorded emit counts as
-covered if its exact target is queued or has since reconciled and still reads
-the source's ownership or an owned record. The
-publication keeps baseline bookkeeping in place and writes only the scope's
-version, inputs, dependencies and deferrals, retiring its Drift and the
-Drift's gap. It files no Ask and dirties no other scope.
+The full versioned Ask envelope identifies a new producer call. A scope can
+reuse a retained Answer for the same feature and parsed input under another
+prompt, model, tier or parameter set. Output revision and the current codec
+govern whether the old output can be read. The Answer keeps its original hash,
+provenance, cost and output.
 
-When such a change would create non-fill Asks, ScopeState keeps each Ask's
-feature and declared evidence identity with the facts it was deferred on.
-The fact set uses the visible computation's scope-local observations, accepted
-records, direct identity lookups and member decisions. Shared table dependency
-revisions still trigger recomputation. Lifting requires a change in the
-scope's own evidence. An ordinary run that sees new evidence follows normal
-Ask and hold rules even on the first run under new rules. A held publication
-keeps the previous evidence basis. An Ask whose deferral lifts still goes
-through ordinary baseline and Drift holds. An unchanged
-reconcile or a revision to the prompt, model or rendered policy keeps the
-deferral. Filing or withdrawing a question prunes its deferral. A stale
-approval that advances an unchanged scope reports the advance to the member.
-Existing Ask links and their stored gaps stay with the scope. A scope with
-another hold retains the Ask needs and gaps that explain it.
+A member can start a Reconciliation Sweep over selected record shortcodes.
+The Run records the resolved scopes and checkpoints them through its
+Reconciliation step. Each scope uses current rules, existing Decisions and
+the same publication fence as an ordinary visit.
 
-An empty cutover baseline can also advance when the reconciler marks missing
-inference as historical, the scope owns no records, owes no linked Ask and
-holds no Drift proposal under the current rules, the proposed effect is
-unchanged, and its evidence fact set is the one it was last deferred on; before
-its first run, its cutover state counts as that evidence. Reconciliation
-applies the same rule while those conditions hold; new evidence takes the
-ordinary path, where the baseline holds the scope for a member. A prompt or
-model revision never lifts a deferral. A member can accept current statement heads
-for one resolved account or all accounts across an inclusive statement-date range.
-Each acceptance names the observation, account and selection. One cursor per
-selection drains current heads in routine windows at the household row pace.
-Classification and follow-on merchant identity, support and loan escrow share
-the same slot and household plan and paid budgets. A changed head waits for
-fresh acceptance in Background Work.
-The bank reconciler uses their Answer and its ordinary identity check. The
-decision covers the first insertion or proven attachment. Later changes remain
-subject to the accepted baseline. Explicit acceptance and independently owed work
-follow the ordinary reconciliation path. An accepted posting date supported by a posted statement
-does not establish a separate transaction date.
-When the accepted view has no effects, deriving the same manual observations
-on the same events requires no approval. The scope keeps its accepted bindings
-and publishes outstanding evidence waits and downstream work.
-The proposed effects determine who acts (`kernel/drift-ruling.ts`):
+- Supported fills and ordinary changes publish under the owning reconciler's
+  authority.
+- A material change to protected history becomes a Drift proposal. Cubby can
+  approve a rewrite with the declared money read-back or independently
+  corroborated proof. Other supported rewrites wait for a member.
+- A disagreement names the evidence or decision that can settle it. Current
+  member decisions retain their own authority even while the rest is held.
 
-- **Fill.** Every change writes a projection or, on a lane other than money,
-  fills an empty value; or every missing answer fills a value no accepted
-  record holds (asks the reconciler marks `fill`, such as a blank field's).
-  A money lane fills nothing on accepted history without a proposal. The
-  sweep dirties the scope; its normal run applies the fill and files those
-  asks under the kept baseline.
-- **Rewrite.** A record change whose reconciler declares a money read-back,
-  with no ownership change, merge or non-fill ask. Cubby approves it in the
-  next routine window with a Decision citing the rule, only while the
-  proposal it recomputes in the approval transaction still rules a rewrite;
-  otherwise it becomes a Member hold under that hash. The approval reads the
-  money facts of every record the scope owns or would write inside its write
-  transaction before and after its writes (for a Purchase: its date, stated
-  total, Vendor and purchaser; each surviving Expense by id with its signed
-  cost, date, Product, quantity and each party's beneficiary and funder cents;
-  and every bank allocation by id with its transaction and amount). Unequal reads, including
-  a split or replaced Expense, or a removed or rewritten record a member's
-  current Decision holds, roll it back.
-  Cubby can also approve one isolated settlement allocation when the current
-  order payment and posted statement source independently prove the same
-  whole charge and the charge account belongs to the identified purchaser. The order owner checks exclusivity, current evidence and
-  recorded Expense totals in the approval transaction. It verifies the
-  new allocation and preserves the original charge and all existing
-  Purchase, Expense, stock and allocation facts.
-  Cubby also approves a correction of the scope's
-  own proofs: the baseline-released change replaces `proven` bindings the
-  scope holds with `proven` bindings of the same facts and has no record,
-  ownership, baseline, decision-binding or ask effect. Each fact needs a decision binding on the exact
-  destination from a scope with no pending dirtiness or Drift, verified
-  inside the approval transaction, or independent proof from the scope owner
-  when no decision binding exists. Order proof requires a current vendor order
-  reference on one destination Purchase and an exclusive matching posted charge
-  in the posting window on the purchaser’s account or solely held card. Both
-  checks preserve any conflicting member choice. A cutover baseline can share the
-  allocation that produced the proposed proof. The Decision cites that rule and the
-  proposal's downstream work runs as approved.
-- **Member hold.** Anything else, including a rewrite Cubby tried and rolled
-  back, and every ownership write (attaching an existing record, a
-  rejection) or merge. The proposal names ownership writes so an approval
-  covers them; while the hold is open the scope publishes no new ownership.
-  A proposal records the computation it will replay, retaining the baseline
-  when the proposed effect depends on seeing it.
-- **Disagreement.** The scope keeps the reconciler's own gaps, which name who
-  resolves it.
-
-A `Drift` proposal stores the exact difference, the number of asks the change
-would issue and their estimated cost. A Member hold carries the member gap a
-held apply records, which offers the approval, so it reads Needs you until an
-approval or a later run replaces its gaps. Storing or refreshing a proposal
-replaces only the proposal's own gap (the approval, or Cubby's check), first in
-the list and naming the stored hash, also on a scope that went dirty, and keeps
-the gaps the same computation produced and the scope's other gaps: member Ask
-gaps, retries and Evidence waits. A disagreement keeps the gaps that can
-resolve it. Without a declared gap it presents the disagreement itself for a
-member decision. Source-order findings follow the owning Purchase event's
-member decision. Cubby's downgrade of its check to a member approval runs under the
-household write gate, ordered with any refresh. Each ask costs the
-median of the most recent priced Answers for its feature and requested tier,
-else its ask kind's declared estimate; a source ask is free. The estimate is
-unknown, stored as NULL, when any ask has neither, and it stays outside the
-proposal hash. Approval is a decision
-bound to the proposal hash, by item or by class. Approval recomputes the
-scope with the baseline released under the household write gate. Its hash
-covers the difference, the stored rows of every record it removes, rejects or
-merges, ownership effects, downstream work and exact Ask inputs, and it
-applies only when that computation re-derives the approved hash under the
-proposal's rules. Claim, publication and the approval receipt share a
-transaction, and an approval applies its reviewed merges or nothing: a merge
-the writer refuses rolls the approval back and leaves the proposal. A refused
-approval can refresh the proposal under the input fence, with the gaps of the
-refreshed proposal's own ruling, also on a scope that went dirty, which must
-then be approved again, and
-leaves the baseline, owed answers and independently pending work intact; it
-adds no dirty work of its own.
-
-The `drift.reclassify` Pass advances only eligible no-change scopes with stored
-Drifts inside routine windows. Both baseline views must have no record,
-ownership, attachment or effective binding change and no disagreement, and
-their exact downstream targets must be covered. Missing Asks follow the
-no-change deferral rule. The scope must pass the dirty and revision fences
-and retain its recorded evidence basis. The Pass also hands a stored Member
-hold to Cubby's check when its recomputed proposal is a proof correction the
-accepted bindings corroborate at that time.
-
-When independent Evidence waits remain, the stored proposal may only release
-baseline snapshots or order bindings. Each released order must resolve to the
-same single live Purchase with its baseline kept or released. The stored
-proposal's downstream targets must also be covered. The same agent and source
-waits must appear in both views in their stored order. The advance keeps the
-stored waits and any recorded evidence basis, records the current inputs, and
-refreshes dependencies from both views. A scope without an evidence basis
-can advance with no missing Asks and records the observed evidence and verified
-emit coverage. The advance deletes the Drift without releasing Evidence
-bindings or publishing downstream work.
-
-The optional `rerunMemberGaps` phase dirties
-other member-gap scopes and can create paid work through their ordinary
-reconcilers. The flag defaults to false and is fixed for the active scan.
-
-The sweep is deterministic and spends nothing: its pages queue for the write
-gate, and one claim publishes page after page, each with its cursor, until the
-claim nears its deadline or its window closes.
-
-The sweep loads and computes a page outside any transaction, then publishes it
-with its cursor in the pass's fenced transaction: that transaction admits
-the write gate first, then reads the page's input revisions once and writes
-its scope states, dependencies and proposals as sets. A scope
-whose revisions moved retains its previous version, dependencies and
-proposal; one that went dirty retains its version and dependencies.
-
-At cutover every scope gets `ScopeState` at version 0 and its stored records
-enter as inputs: `EvidenceBinding` rows with basis `baseline`, and for each
-reconciled value a `set` decision when a person holds it or a legacy Answer
-when Cubby does. The derivation treats a baseline binding as fixed, below a
-member decision and above automatic matching. Accepted order identity requires
-an effective binding to its Purchase owner; a captured Purchase pointer alone
-is not acceptance. Accepted history retains rejected owners with their deletion status; active linkage requires a live owner. An accepted identity without a captured extraction retains
-its source key, owner and checksum with explicitly unreadable evidence, without
-reconstructing prices or lines from mutable records. A value Cubby held stands
-without an ask while its basis and value are unchanged and no person has
-since ruled that value out on another record of the entity, so a
-correction's recheck asks again. The first sweep then proposes
-drift wherever the derivation without the baseline disagrees, files the asks
-for blank fields, and approving that drift releases the baseline bindings
-listed in the proposal. A scope with no stored
-records gets version 0 and an empty baseline.
-
-When manual input supplies a Purchase, a cutover snapshot keeps its accepted
-binding at the original identity if the retired record key and the current
-merge redirect agree on the same live Purchase. That replay preserves any
-stored proof and adds none. An explicit record decision retains its authority.
-
-An order publication keeps its exact accepted binding when a payment scope
-already proves that order for the same live Purchase owner. It also keeps an
-accepted payment binding when the payment scope independently proves the same
-whole bank movement and a live allocation still settles that amount to the
-owned Purchase. The payment proof can change independently. Keeping the
-bindings preserves accepted authority through a sweep and through approval of
-other changes on that scope.
-
-`reads.bindings` with `accepted` also returns baseline bindings while a
-computation hides the baseline. A purchase event keeps its accepted order when
-no other binding names that order and the computation could not read it: it
-holds no evidence against the order. It keeps an accepted payment only when
-no other binding names the payment and its retained evidence names such an
-order. A payment names its order by observation ID, or by a source claim and Purchase pair identifying exactly one observation. Every other accepted binding releases as before. The reads of those
-facts are tracked, so another binding of the order wakes the scope. A release
-therefore proposes no change for an order reachable only through its
-baseline, and the scope keeps its Evidence waits. While another binding names
-the order, the next sweep proposes the release for review. An input-triggered
-run proposes no release on its own.
-
-An input-triggered reconcile also protects accepted baselines, an empty
-cutover baseline included, so a scope's first booking under one waits on
-approval. Fills apply under the kept baseline. A stored Drift protects
-records, bindings and ownership even for scopes without a baseline.
-Non-fill asks in a substantive proposal wait for approval. A no-change
-proposal advances under the deferral rule in section 11. Once current
-Decisions supply everything a held proposal had left, the run publishes them
-and retires the proposal. A first
-booking with neither a proposal nor a baseline is a normal run. Any other
-automatic difference records
-a Drift proposal, computed as approval computes it and classified as above,
-and applies no record changes or new asks. Decision changes still apply above the
-baseline, also while the scope has a gap, and are not part of the proposal: a
-field assignment on a record or patch whose exact proposed value cites the
-current Decision as its provenance, a new record whose supplied values all cite current
-Decisions or a member's explicit accept or book Decision for that record, and a decision-basis binding with the decision binding it replaces.
-They do not authorize other automatic differences. Creation authority applies
-to those immutable decision values; it does not authorize later changes
-derived from new observations.
-Reference merge and removal policies use `columnOwner` and
-`repointOwnedReference` for owned foreign keys. The kernel takes the money
-gate for a money-owned reference. Callers take it before acquiring other
-record locks. Repointing raises table, row and declared index keys for the
-rows before and after it, including for scopes whose earlier predicate found
-no matching row.
-`c.disagree(input)` records unresolved drift when accepted inputs contradict
-one another and no automatic replacement is justified. It applies only the decision changes
-above, and files no asks. Its proposal is computed with the baseline in force,
-and approval cannot bypass the unresolved disagreement; evidence or a decision
-must first resolve it. The scope keeps the reconciler's gaps: an order whose
-new itemization contradicts recorded lines with equal totals is agent work
-(map each line by a `line-record` decision); unequal totals are a settlement
-conflict for a member. A sole
-[total-only confirmation](../import-evidence-convergence.md#total-only-usd-confirmations)
-whose total equals the recorded priced lines is no contradiction, nor is a sole
-priced source whose lines are
-[provably the recorded ones](../import-evidence-convergence.md#priced-sources-that-restate-recorded-items).
+Drift records the exact proposed difference, ownership and binding effects,
+and the count and estimated cost of the Asks it would file. Approval recomputes
+the affected scope under the gate. A stale approval refreshes the proposal or
+retires it when its effect has cleared, and returns stale. A matching approval
+checks the input and claim fences, applies the exact effect, and records a
+Decision receipt in the same transaction. Approval applies to one proposal or
+to current proposals of the same kind with exactly the reviewed effect. Each
+proposal is checked independently.
 
 ### 12. Cutover migration
 
@@ -1385,10 +1174,10 @@ states for the other settled amounts.
 - One purchase event has one spending writer, so the statement-versus-Email
   convergence policy and the batch dependency rules go.
 - A rule or prompt change alone never alters a record. A scope that receives
-  new evidence or a decision is recomputed whole under the current rules.
-- Background money work runs one scope batch at a time. An edit to a hub
-  record (an account, a Vendor, a category) can dirty thousands of scopes and
-  takes minutes to settle; the panel shows the queue.
+  changed record-local inputs or a member Sweep is recomputed under current rules.
+- Background money work runs one scope batch at a time. A hub dependency can
+  wake several scopes. Accepted scopes with unchanged exact inputs stamp the
+  visit, preserving their records and outstanding work.
 - A member's edit can wait up to 2 seconds behind a background apply.
 - Every uncached producer call adds two Neon commits, `sent` and the Answer.
 - An `unknown` paid call waits for a member rather than risk paying twice.

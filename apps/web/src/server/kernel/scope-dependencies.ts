@@ -24,7 +24,7 @@ export function* scopeDependencyPages<T extends { keys: readonly string[] }>(
 }
 
 /** Replace edges from the fenced roster. Both changes use the same stored set. */
-export function scopeDependencyChanges(roster: "wanted" | "advanced") {
+export function scopeDependencyChanges(roster: "wanted") {
   const scopes = sql.identifier(roster);
   return sql`dependencies AS MATERIALIZED (
           SELECT wanted.kind, wanted.key, dependency.value AS dependency

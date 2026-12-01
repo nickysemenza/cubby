@@ -9,6 +9,7 @@ import {
 } from "@cubby/schemas/field-envelope-presentation";
 import type { Machinery } from "@cubby/schemas/kernel/machinery";
 import type { KernelGapAction } from "@cubby/schemas/kernel/stage";
+import { sweepStartInput } from "@cubby/schemas/sweep";
 import { parseShortcode } from "@cubby/shared";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
@@ -17,6 +18,7 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { isBrowserRoutedEntity } from "~/entity/entities";
 import { MemberSessionAction } from "~/entity/machinery/member-session-action";
 import { machinery as machineryApi } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
+import { run as runApi } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { formatInstant } from "~/lib/date-format";
 import { MachineryPanel } from "~/ui/derived/machinery-panel";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
@@ -52,9 +54,7 @@ export function useMachineryActions(ref: MachineryRef) {
   return {
     pending: decide.isPending || approve.isPending,
     decided:
-      decide.isSuccess ||
-      (approve.isSuccess &&
-        (approve.data.applied > 0 || approve.data.advanced > 0)),
+      decide.isSuccess || (approve.isSuccess && approve.data.applied > 0),
     notice: approve.isSuccess
       ? machineryApprovalNote(approve.data)
       : decide.isSuccess
@@ -128,6 +128,43 @@ const stageNamesGap = (read: Machinery) =>
   read.stage !== "ended" &&
   read.stage !== "done";
 
+function ReconciliationSweepAction({ target }: { target: MachineryRef }) {
+  const sweep = useMutation(runApi.sweep.mutationOptions());
+  const record = parseShortcode(target.id);
+  const entity = record?.type;
+  // The shortlist is server-owned. The public Sweep input accepts only record codes.
+  if (!entity) return null;
+  return (
+    <div>
+      {sweep.data ? (
+        <EntityRefLink entity="run" id={sweep.data.runId} />
+      ) : (
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={sweep.isPending}
+          onClick={() => {
+            const parsed = sweepStartInput.safeParse({
+              families: [
+                {
+                  family: "reconciliation",
+                  records: [{ entity, id: target.id }],
+                },
+              ],
+            });
+            if (parsed.success) sweep.mutate(parsed.data);
+          }}
+        >
+          Reconcile in a Sweep
+        </Button>
+      )}
+      {sweep.error ? (
+        <ErrorDisplay live="alert" error={sweep.error} title="this Sweep" />
+      ) : null}
+    </div>
+  );
+}
+
 /** The panel with its decisions, for record or field scope. */
 export function MachineryPanelFor({
   target,
@@ -156,6 +193,9 @@ export function MachineryPanelFor({
         pending={actions.pending}
       />
       {scope === "record" ? <MachineryFacts read={read} /> : null}
+      {scope === "record" && read.scopes.some((entry) => entry.canSweep) ? (
+        <ReconciliationSweepAction target={target} />
+      ) : null}
       {/* Rendered before it changes so assistive tech announces it; the value
           changes only when the scope reruns. */}
       <output className="text-xs text-muted-foreground">

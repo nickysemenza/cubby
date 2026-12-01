@@ -4,6 +4,7 @@ import { shortcodeEntities } from "@cubby/schemas/entity-manifest";
 import type { RunId } from "@cubby/schemas/identifiers";
 import {
   sweepRunInput,
+  isMemberStartedRun,
   type RunCause,
   type SweepFamily,
   type SweepFamilyScope,
@@ -14,6 +15,10 @@ import type { Database } from "~/server/db";
 import { RUN_EXECUTE_PASS } from "~/server/domains/run/repo/run-execution";
 import { buildCrudServices } from "~/server/http/request-context";
 import { PASS_ANSWER_WAKE_FLOOR_MS } from "~/server/kernel/pass-timing";
+import {
+  currentRunExecution,
+  assertWorkflowEffect,
+} from "~/server/workflows/runs/execution";
 import { launchWorkflowRun } from "~/server/workflows/runs/lifecycle";
 
 import { ensureRun } from "../repo/ensure-run";
@@ -36,6 +41,11 @@ export async function startSweep(
     cause?: RunCause;
   },
 ) {
+  if (
+    input.families.some((entry) => entry.family === "reconciliation") &&
+    (input.trigger !== "manual" || !actor.userId || actor.runId)
+  )
+    throw new Error("Reconciliation requires a member-started Sweep");
   // `actor.runId` must stay null: `ensureRun` returns an inherited Run, so the
   // parent travels as `parentRunId` and the Sweep gets a Run of its own.
   const runId = await ensureRun(db, actor, {
@@ -89,6 +99,7 @@ function scopeOf<F extends SweepFamily>(
 const familyInputCount = {
   // Targets come from the Sweep's own input, a closed population.
   field: async (_db, scope) => fieldTargets(scope.targets).length,
+  reconciliation: async (_db, scope) => scope.scopes.length,
 } satisfies {
   [F in SweepFamily]: (
     db: Database,
@@ -111,7 +122,6 @@ const countFamilyInput = (
     ) => Promise<number>
   )(db, entry.scope, boundary);
 
-/** A label pass keeps its model-funding pause on the step. */
 /** The entity × decision-field targets a field Sweep covers. */
 function fieldTargets(
   targets?: Extract<SweepFamilyScope, { family: "field" }>["scope"]["targets"],
@@ -223,7 +233,66 @@ const fieldEvaluate: StepDriversFor<"sweep">["field_evaluate"] = {
   },
 };
 
+const reconcileRecords: StepDriversFor<"sweep">["reconcile_records"] = {
+  count: async ({ db, run }) => ({
+    total: await familyInputCount.reconciliation(
+      db,
+      scopeOf(run, "reconciliation"),
+    ),
+    boundary: null,
+  }),
+  page: async ({ db, run, step, attempt }) => {
+    const execution = currentRunExecution();
+    if (
+      !isMemberStartedRun(run) ||
+      run.trigger !== "manual" ||
+      execution?.runId !== run.id ||
+      execution.generation !== attempt ||
+      step.key !== "reconcile_records" ||
+      step.state !== "running"
+    )
+      throw new Error("Reconciliation requires a live member Sweep step");
+    const scopes = scopeOf(run, "reconciliation").scopes;
+    // A page is one scope so the claim, review and effects fit one bounded transaction.
+    const index = z
+      .number()
+      .int()
+      .nonnegative()
+      .parse(step.cursor ?? 0);
+    const scope = scopes[index];
+    if (!scope) return { kind: "progress", done: true };
+    const kernel = await import("~/server/kernel/api");
+    const busy = new Error("The selected scope is already claimed");
+    try {
+      return await kernel.householdWrite(db, async (tx) => {
+        const [result] = await kernel.reconcileNow(tx, [scope], {
+          sweep: true,
+          runId: run.id,
+        });
+        if (
+          !result ||
+          result.status === "conflict" ||
+          (result.status === "waiting" && !result.gaps.length)
+        )
+          throw busy;
+        if (result.status === "failed") throw result.cause;
+        await assertWorkflowEffect(tx);
+        return {
+          kind: "progress",
+          cursor: index + 1,
+          delta: { done: 1 },
+          done: index + 1 === scopes.length,
+        };
+      });
+    } catch (error) {
+      if (error !== busy) throw error;
+      return { kind: "progress", done: false, waitSeconds: 2 };
+    }
+  },
+};
+
 export const sweepStepDrivers = {
+  reconcile_records: reconcileRecords,
   field_roster: fieldRoster,
   field_evaluate: fieldEvaluate,
 } satisfies StepDriversFor<"sweep">;

@@ -61,7 +61,7 @@ import { resolveForRead } from "./identity";
 import { recordSubject } from "./keys";
 import { memberActionScopes } from "./projection";
 import { idColumn, KernelContractError } from "./reads";
-import type { KernelRegistry } from "./registry";
+import { bindingWrites, type KernelRegistry } from "./registry";
 import { ASK, RECORD_WAITER } from "./vocab";
 import { loadRunPasses } from "./work";
 
@@ -701,6 +701,15 @@ export async function machinery(
             nextAt: dirtyOf(scope)?.availableAt ?? null,
             durationMs: state?.durationMs ?? null,
             reconciledAt: state?.reconciledAt ?? null,
+            canSweep:
+              !options.field &&
+              Boolean(state?.reconciledAt) &&
+              (registry.reconcilers
+                .get(scope.kind)
+                ?.writes.some(
+                  (target) => target !== bindingWrites && !target.projection,
+                ) ??
+                false),
             version: state?.version ?? null,
             error: state?.error
               ? {
@@ -717,7 +726,7 @@ export async function machinery(
               scope: { kind: proposal.kind, key: proposal.key },
               proposalHash: proposal.proposalHash,
               inputsHash: proposal.inputsHash,
-              // SAFETY: the column stores the JSON the sweep wrote.
+              // SAFETY: the column stores the exact proposed difference.
               difference: proposal.difference as Json,
               askCount: proposal.askCount,
               estimatedCostMicros:

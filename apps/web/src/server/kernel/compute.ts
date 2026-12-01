@@ -16,7 +16,7 @@ import {
   textArrayParam,
   columnArrayParam,
 } from "~/server/db/helpers/array-param";
-import { answer, evidenceBinding, recordKey } from "~/server/db/kernel-schema";
+import { answer, recordKey } from "~/server/db/kernel-schema";
 import type { RepositoryQueryClient } from "~/server/db/repository-access.boundary";
 import { isShortcodeEntity } from "~/server/entity-kernel/repo/entity-identity";
 import { classifyWorkFailure } from "~/server/kernel/failure";
@@ -46,10 +46,10 @@ import {
 import { entityShortcodes } from "./identity-keys";
 import {
   answerKey,
-  canonicalJson,
   decisionKey,
   indexKey,
   rowKey,
+  scopeDecisionKey,
   recordIdentity,
   recordShortcode,
   VETO_SEPARATOR,
@@ -72,6 +72,11 @@ import {
   validateKernelReadKeys,
   type KernelRegistry,
 } from "./registry";
+import {
+  changesAcceptedInput,
+  readScopeHistory,
+  retainedRequest,
+} from "./scope-history";
 
 type Q = Pick<RepositoryQueryClient, "select" | "execute">;
 
@@ -101,8 +106,13 @@ type MissingAnswer = {
   fill: boolean;
   /** The answer may be declined without leaving required work unfinished. */
   optional: boolean;
-  historical: boolean;
-  evidence?: Json;
+};
+
+type AnswerRead = {
+  inputHash: string;
+  output: Json | null;
+  createdAt: number | null;
+  envelope?: AskEnvelope;
 };
 
 type UsedAnswer = {
@@ -121,9 +131,10 @@ export type Computed = {
   storedBindings: readonly Binding[];
   /** Evidence facts the load read, in read order. */
   facts: readonly FactRef[];
-  observations: ReadonlyMap<string, readonly FactRef[]>;
-  /** Direct identity lookups, including misses and redirects. */
-  references: ReadonlyMap<string, string>;
+  observations: ReturnType<KeyLedger["observationsOf"]>;
+  localKeys: ReadonlySet<Key>;
+  /** A visit that updates only the reconciler stamp. */
+  stampOnly?: { legacy: boolean };
   /** Stored rows of records the scope patches, by table name then id. */
   patched: ReadonlyMap<string, ReadonlyMap<string, ColumnValues>>;
   missing: readonly MissingAnswer[];
@@ -136,6 +147,8 @@ export type Computed = {
 export type ComputeMode = ReadMode & {
   /** Assignments treated as released, for a reset preview that writes nothing. */
   released?: readonly { subject: string; field: string }[];
+  /** Ordinary claimed visits check accepted inputs before pure reconciliation. */
+  visit?: { followups: ReadonlySet<string> };
 };
 
 /** The record key's entity column: the manifest entity, or the table name. */
@@ -162,8 +175,6 @@ type Tracked = {
       request: boolean;
       fill: boolean;
       optional: boolean;
-      historical: boolean;
-      evidence?: Json;
     }
   >;
   subjects: Set<string>;
@@ -194,8 +205,18 @@ async function computeBatchInPhase(
       return revs;
     },
   };
+  let history: Awaited<ReturnType<typeof readScopeHistory>> = new Map();
+  const historyRead = readScopeHistory(q, scopes).then((loaded) => {
+    history = loaded;
+  });
+  const retainedFor = (envelope: AskEnvelope, scope: string) =>
+    retainedRequest(history.get(scope), envelope);
+  const answerText = (envelope: AskEnvelope, retainedHash?: string) =>
+    retainedHash
+      ? `${envelopeText(envelope)}:${retainedHash}`
+      : envelopeText(envelope);
   /** Answers by envelope text: the row's output, or null once known missing. */
-  const answers = new Map<string, { inputHash: string; output: Json | null }>();
+  const answers = new Map<string, AnswerRead>();
   // Load-time callers share queued, in-flight and completed reads for this phase.
   const pendingAnswerReads = new Map<string, Promise<void>>();
   let queuedAnswers = new Map<
@@ -204,18 +225,33 @@ async function computeBatchInPhase(
   >();
   let answerFlush: Promise<void> | null = null;
   const readAnswers: AnswerLoader = async (asking, requested) => {
+    await historyRead;
     const texts = requested.map(({ kind, input }) => {
       const envelope = askEnvelope(kind, input);
-      const text = envelopeText(envelope);
+      const retained = retainedFor(envelope, asking[0]!);
+      const shared =
+        retained &&
+        asking.every(
+          (scope) =>
+            retainedFor(envelope, scope)?.inputHash === retained.inputHash,
+        );
+      const text = answerText(
+        envelope,
+        shared ? retained.inputHash : undefined,
+      );
       if (answers.has(text) || pendingAnswerReads.has(text)) return text;
 
-      queuedAnswers.set(text, { kind, envelope, scopes: new Set() });
+      queuedAnswers.set(text, {
+        kind,
+        envelope,
+        scopes: new Set(asking),
+      });
       answerFlush ??= Promise.resolve().then(async () => {
         const wanted = queuedAnswers;
         queuedAnswers = new Map();
         answerFlush = null;
         try {
-          await loadAnswers(q, wanted, answers, ledger, revisions);
+          await loadAnswers(q, wanted, answers, ledger, revisions, history);
         } finally {
           for (const key of wanted.keys()) pendingAnswerReads.delete(key);
         }
@@ -226,13 +262,22 @@ async function computeBatchInPhase(
     await Promise.all(
       new Set(texts.map((text) => pendingAnswerReads.get(text))),
     );
-    return texts.map((text) => {
+    return texts.map((text, index) => {
       const known = answers.get(text);
       if (!known)
         throw new KernelContractError("Answer read completed without a result");
       const key = answerKey(known.inputHash);
       // The first read captured the revision with the output, even for a miss.
-      for (const scope of asking) ledger.record(scope, loadedRevisions, [key]);
+      for (const scope of asking) {
+        ledger.record(scope, loadedRevisions, [key]);
+        if (known.output !== null && known.createdAt !== null)
+          ledger.recordLoaderAnswer(
+            scope,
+            known.inputHash,
+            requested[index]!.kind,
+            known.createdAt,
+          );
+      }
       return known.output;
     });
   };
@@ -252,12 +297,11 @@ async function computeBatchInPhase(
 
   let inputs: Map<string, unknown>;
   let owned: Map<string, OwnedRecord[]>;
-  let storedBindings: Map<string, Binding[]>;
   try {
-    [inputs, owned, storedBindings] = await Promise.all([
+    [inputs, owned] = await Promise.all([
       reconciler.load(reads, scopeKeys),
       loadOwned(q, reconciler, scopes),
-      loadStoredBindings(q, reconciler, scopes),
+      historyRead,
     ]);
   } catch (error) {
     const failure = classifyWorkFailure(error);
@@ -280,6 +324,30 @@ async function computeBatchInPhase(
     return scopes.map((scope) =>
       failed(scope, reconciler, error, performance.now() - started),
     );
+  }
+
+  const skipped = new Set<string>();
+  if (mode.visit) {
+    for (const scope of scopes) {
+      const prior = history.get(scope.key);
+      const decision = scopeDecisionKey(scope);
+      const observed = new Map(
+        Object.entries(prior?.revisions ?? {}).map(([key, rev]) => [
+          key,
+          Number(rev),
+        ]),
+      );
+      ledger.record(scope.key, observed, [decision]);
+      if (!prior?.reconciledAt || mode.visit.followups.has(scope.key)) continue;
+      const accepted =
+        prior.basis?.facts !== undefined ||
+        owned.get(scope.key)?.some((row) => !row.target.projection) ||
+        prior.bindings.length > 0;
+      if (accepted && !changesAcceptedInput(prior, ledger, scope)) {
+        skipped.add(scope.key);
+        ledger.record(scope.key, observed, [...observed.keys()]);
+      }
+    }
   }
 
   const decisions = new Map<string, DecisionRow[]>();
@@ -324,6 +392,10 @@ async function computeBatchInPhase(
     for (const scope of [...scopes].sort((a, b) =>
       a.key < b.key ? -1 : a.key > b.key ? 1 : 0,
     )) {
+      if (skipped.has(scope.key)) {
+        results.set(scope.key, { desired: null, error: null });
+        continue;
+      }
       const tracked = usedBy.get(scope.key)!;
       tracked.answers.clear();
       tracked.subjects.clear();
@@ -343,6 +415,8 @@ async function computeBatchInPhase(
         entityReferences: new Map(entityReferences),
         owned: owned.get(scope.key) ?? [],
         answers,
+        answerText: (envelope) =>
+          answerText(envelope, retainedFor(envelope, scope.key)?.inputHash),
         decisions,
         tracked,
         released,
@@ -432,7 +506,7 @@ async function computeBatchInPhase(
           }
         }
       })(),
-      loadAnswers(q, wantedAnswers, answers, ledger, revisions),
+      loadAnswers(q, wantedAnswers, answers, ledger, revisions, history),
       loadDecisions(
         q,
         wantedSubjects,
@@ -450,11 +524,13 @@ async function computeBatchInPhase(
     scopes.map(async (scope): Promise<Computed> => {
       const result = results.get(scope.key)!;
       const tracked = usedBy.get(scope.key)!;
+      const identityKeys = fencesIdentity
+        ? [...tracked.references.values()].flat().map(identityKey)
+        : [];
+      ledger.recordLocal([scope.key], identityKeys);
       ledger.record(scope.key, loadedRevisions, [
         ...[...tracked.subjects].map(decisionKey),
-        ...(fencesIdentity
-          ? [...tracked.references.values()].flat().map(identityKey)
-          : []),
+        ...identityKeys,
         ...[...tracked.answers.keys()].flatMap((text) => {
           const known = answers.get(text);
           return known ? [answerKey(known.inputHash)] : [];
@@ -463,14 +539,25 @@ async function computeBatchInPhase(
       const keys = ledger.of(scope.key);
       validateKernelReadKeys([...registry.reconcilers.values()], keys.keys());
       const missing: MissingAnswer[] = [];
-      const used: UsedAnswer[] = [];
+      const used = new Map(
+        ledger
+          .loaderAnswersOf(scope.key)
+          .map(({ inputHash, kind }) => [inputHash, { inputHash, kind }]),
+      );
       for (const [text, request] of tracked.answers) {
         const known = answers.get(text);
         if (!known) continue;
         if (known.output === null && request.request)
-          missing.push({ ...request, inputHash: known.inputHash });
+          missing.push({
+            ...request,
+            envelope: known.envelope ?? request.envelope,
+            inputHash: known.inputHash,
+          });
         else if (known.output !== null)
-          used.push({ kind: request.kind, inputHash: known.inputHash });
+          used.set(known.inputHash, {
+            kind: request.kind,
+            inputHash: known.inputHash,
+          });
       }
       const decided = [...tracked.subjects].flatMap((subject) =>
         (decisions.get(subject) ?? []).map((row) => ({ subject, id: row.id })),
@@ -482,26 +569,18 @@ async function computeBatchInPhase(
         desired: result.desired,
         error: result.error,
         owned: owned.get(scope.key) ?? [],
-        storedBindings: storedBindings.get(scope.key) ?? [],
+        storedBindings: history.get(scope.key)?.bindings ?? [],
         facts: ledger.factsOf(scope.key),
         observations: ledger.observationsOf(scope.key),
-        references: new Map(
-          [...tracked.references].map(([ref, chain]) => [
-            ref,
-            canonicalJson(
-              chain.map(
-                (key) =>
-                  entityReferences.get(key) ??
-                  entityReferences.get(key.toUpperCase()) ??
-                  entityReferences.get(key.toLowerCase()) ??
-                  null,
-              ),
-            ),
-          ]),
-        ),
+        localKeys: ledger.localKeys(scope.key),
+        ...(skipped.has(scope.key) && {
+          stampOnly: {
+            legacy: history.get(scope.key)?.basis?.facts === undefined,
+          },
+        }),
         patched,
         missing,
-        answers: used,
+        answers: [...used.values()],
         decisions: decided,
         // [key, revision] pairs of strings and numbers are already canonical
         // JSON; the hash equals `hashCanonical` without walking every pair.
@@ -532,7 +611,7 @@ function failed(
     storedBindings: [],
     facts: [],
     observations: new Map(),
-    references: new Map(),
+    localKeys: new Set(),
     patched: new Map(),
     missing: [],
     answers: [],
@@ -587,9 +666,10 @@ async function loadAnswers(
     string,
     { kind: AskKind; envelope: AskEnvelope; scopes: Set<string> }
   >,
-  answers: Map<string, { inputHash: string; output: Json | null }>,
+  answers: Map<string, AnswerRead>,
   ledger: KeyLedger,
   revisions: Revisions,
+  history: Awaited<ReturnType<typeof readScopeHistory>>,
 ) {
   if (!wanted.size) return;
   const hashed = await Promise.all(
@@ -597,13 +677,35 @@ async function loadAnswers(
       text,
       request,
       inputHash: await inputHashOf(request.envelope),
+      retained:
+        text === envelopeText(request.envelope)
+          ? undefined
+          : retainedRequest(
+              history.get(request.scopes.values().next().value ?? ""),
+              request.envelope,
+            ),
     })),
   );
-  const keys = hashed.map((entry) => answerKey(entry.inputHash));
-  const where = sql`${answer.inputHash} = ANY(${textArrayParam(hashed.map((entry) => entry.inputHash))})`;
+  const hashes = [
+    ...new Set(
+      hashed.flatMap(({ inputHash, retained }) =>
+        retained ? [inputHash, retained.inputHash] : [inputHash],
+      ),
+    ),
+  ];
+  const keys = hashes.map(answerKey);
+  const where = sql`${answer.inputHash} = ANY(${textArrayParam(hashes)})`;
   const held = revisions.held(keys);
-  const fields = { inputHash: answer.inputHash, output: answer.output };
-  let rows: { inputHash: string | null; output: Json | null }[];
+  const fields = {
+    inputHash: answer.inputHash,
+    output: answer.output,
+    createdAt: answer.createdAt,
+  };
+  let rows: {
+    inputHash: string | null;
+    output: Json | null;
+    createdAt: Date | null;
+  }[];
   let revs: Map<Key, number>;
   if (held) {
     revs = held;
@@ -625,15 +727,29 @@ async function loadAnswers(
   }
   revisions.observe(revs);
   const found = new Map(
-    rows.flatMap((row) => (row.inputHash ? [[row.inputHash, row.output]] : [])),
+    rows.flatMap((row) => (row.inputHash ? [[row.inputHash, row]] : [])),
   );
   for (const entry of hashed) {
+    const prior = entry.retained;
+    const output = prior ? found.get(prior.inputHash)?.output : undefined;
+    const compatible =
+      prior &&
+      output !== undefined &&
+      output !== null &&
+      (prior.envelope.outputRevision ===
+        entry.request.envelope.outputRevision ||
+        entry.request.kind.output.safeParse(output).success);
+    const carried = compatible || prior?.pending;
+    const hash = carried ? prior!.inputHash : entry.inputHash;
+    const saved = found.get(hash);
     answers.set(entry.text, {
-      inputHash: entry.inputHash,
-      output: found.get(entry.inputHash) ?? null,
+      inputHash: hash,
+      output: saved?.output ?? null,
+      createdAt: saved?.createdAt?.getTime() ?? null,
+      ...(carried && { envelope: prior!.envelope }),
     });
     for (const scope of entry.request.scopes)
-      ledger.record(scope, revs, [answerKey(entry.inputHash)]);
+      ledger.record(scope, revs, [answerKey(hash)]);
   }
 }
 
@@ -754,34 +870,6 @@ async function loadOwned(
   return owned;
 }
 
-async function loadStoredBindings(
-  q: Q,
-  reconciler: Reconciler,
-  scopes: readonly ScopeRef[],
-): Promise<Map<string, Binding[]>> {
-  const stored = new Map<string, Binding[]>();
-  const rows = await q
-    .select()
-    .from(evidenceBinding)
-    .where(
-      and(
-        sql`${evidenceBinding.scopeKind} = ${reconciler.scope}`,
-        sql`${evidenceBinding.scopeKey} = ANY(${textArrayParam(scopes.map((scope) => scope.key))})`,
-      ),
-    );
-  for (const row of rows) {
-    const list = stored.get(row.scopeKey) ?? [];
-    list.push({
-      fact: { kind: row.factKind, id: row.factId },
-      eventKey: row.eventKey,
-      basis: row.basis,
-      scope: { kind: row.scopeKind, key: row.scopeKey },
-    });
-    stored.set(row.scopeKey, list);
-  }
-  return stored;
-}
-
 const askActor = (kind: AskKind): KernelActor =>
   kind.producer === "source" ? sourceActor(kind.label) : "cubby";
 
@@ -799,7 +887,8 @@ function createPure(
     shortcodeOwners: Map<string, string>;
     entityReferences: Map<string, EntityReference>;
     owned: readonly OwnedRecord[];
-    answers: ReadonlyMap<string, { inputHash: string; output: Json | null }>;
+    answerText(envelope: AskEnvelope): string;
+    answers: ReadonlyMap<string, AnswerRead>;
     decisions: ReadonlyMap<string, readonly DecisionRow[]>;
     tracked: Tracked;
     released: ReadonlySet<string>;
@@ -1034,7 +1123,7 @@ function createPure(
         );
       const untyped: AskKind = kind;
       const envelope = askEnvelope(untyped, input);
-      const text = envelopeText(envelope);
+      const text = state.answerText(envelope);
       const request = options?.request !== false;
       const previous = state.tracked.answers.get(text);
       state.tracked.answers.set(text, {
@@ -1043,9 +1132,6 @@ function createPure(
         request: request || previous?.request === true,
         fill: options?.fill === true && (previous?.fill ?? true),
         optional: options?.optional === true && (previous?.optional ?? true),
-        evidence: options?.evidence ?? previous?.evidence,
-        historical:
-          options?.historical === true && (previous?.historical ?? true),
       });
       const known = state.answers.get(text);
       if (known && known.output !== null)

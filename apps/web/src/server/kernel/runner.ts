@@ -28,25 +28,12 @@ import { withWorkContext } from "./context";
 export { nextWakeSql as kernelNextSql } from "./claim";
 import type { Outcome, ScopeRef } from "./define";
 import { markDirty } from "./dirty";
-import { hasStaleScopes, VERSION_SWEEP } from "./drift";
-import { startPass, runOnePass } from "./pass";
+import { runOnePass } from "./pass";
 import type { KernelRegistry } from "./registry";
 import { wakeAfterCommit, wakeClaimRecovery } from "./wake";
 
 const SCOPE_BATCH = 64;
 const ASK_BATCH = 4;
-const SWEEP_CHECK_MS = 10 * 60_000;
-const lastSweepCheck = new WeakMap<KernelRegistry, number>();
-
-/** Start the version sweep when a deploy left scopes on older rules. */
-async function ensureVersionSweep(db: Database, registry: KernelRegistry) {
-  const checked = lastSweepCheck.get(registry) ?? 0;
-  if (Date.now() - checked < SWEEP_CHECK_MS) return;
-  lastSweepCheck.set(registry, Date.now());
-  const sweep = registry.passes.get(VERSION_SWEEP);
-  if (sweep && (await hasStaleScopes(db, registry))) await startPass(db, sweep);
-}
-
 /** Where each isolate's next scope batch starts in the claim order. */
 const nextKind = new WeakMap<KernelRegistry, number>();
 
@@ -90,15 +77,12 @@ export type KernelRun = { ran: number; exhausted: boolean };
 export async function runKernel(
   db: Database,
   registry: KernelRegistry,
-  options: { budgetMs: number; rulesCheck?: boolean },
+  options: { budgetMs: number },
 ): Promise<KernelRun> {
   return withWorkContext(async () => {
     const deadline = Date.now() + options.budgetMs;
     await stopUnregisteredWork(db, registry);
     await expireAsks(db, registry);
-    // Queue deliveries skip the rules check: it walks every scope a held
-    // proposal keeps stale, and the opening of a work window performs it.
-    if (options.rulesCheck !== false) await ensureVersionSweep(db, registry);
     let ran = 0;
     while (Date.now() < deadline) {
       const scopes = await runScopeBatch(db, registry);
@@ -123,7 +107,12 @@ export async function reconcileNow(
   db: Database,
   registry: KernelRegistry,
   scopes: readonly ScopeRef[],
-  options: { waitMs?: number; runId?: string } = {},
+  options: {
+    waitMs?: number;
+    runId?: string;
+    sweep?: boolean;
+    followUp?: boolean;
+  } = {},
 ): Promise<Outcome[]> {
   if (!scopes.length) return [];
   await markDirty(repositoryQueries(db), registry, {
@@ -149,7 +138,12 @@ async function reconcileDirtied(
   db: Database,
   registry: KernelRegistry,
   scopes: readonly ScopeRef[],
-  options: { waitMs?: number; runId?: string },
+  options: {
+    waitMs?: number;
+    runId?: string;
+    sweep?: boolean;
+    followUp?: boolean;
+  },
   transactional: boolean,
 ): Promise<Outcome[]> {
   const deadline = Date.now() + (transactional ? 0 : (options.waitMs ?? 5_000));
@@ -180,6 +174,8 @@ async function reconcileDirtied(
         {
           releaseBaseline: false,
           mode: "member",
+          sweep: options.sweep,
+          followUp: options.followUp,
         },
       )) {
         outcomes.set(

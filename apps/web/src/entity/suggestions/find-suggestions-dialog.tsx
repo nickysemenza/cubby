@@ -27,7 +27,6 @@ import { Checkbox } from "~/ui/primitives/checkbox";
 import { DropdownMenuItem } from "~/ui/primitives/dropdown-menu";
 import { Description } from "~/ui/text/description";
 
-type Family = SweepStartInput["families"][number]["family"];
 type SweepFieldTarget = z.infer<typeof sweepFieldTargets>[number];
 // Undefined filter values drop out, as they would on the wire.
 const jsonFilters = z
@@ -52,12 +51,14 @@ const FAMILY_ROWS = [
     label: SWEEP_FAMILY_LABEL.field,
     hint: "categories and other decision fields",
   },
-] as const satisfies readonly { family: Family; label: string; hint: string }[];
+] as const;
+type Family = (typeof FAMILY_ROWS)[number]["family"];
 
 /** The unit of each family's first counted step, which the estimate reports. */
 const FAMILY_NOUN = {
   field: "entity",
-} satisfies Record<Family, string>;
+  reconciliation: "scope",
+} satisfies Record<SweepStartInput["families"][number]["family"], string>;
 
 /** The dialog's starting scope; an entity list presets its own fields. */
 export type FindSuggestionsPreset = {
@@ -327,10 +328,7 @@ export function FindSuggestionsDialog({
               {estimate.data.families.map((row) => (
                 <li key={row.family} className="tabular-nums">
                   <span className="block font-medium">
-                    {
-                      FAMILY_ROWS.find((family) => family.family === row.family)
-                        ?.label
-                    }
+                    {SWEEP_FAMILY_LABEL[row.family]}
                   </span>
                   {countLabel(row.records, FAMILY_NOUN[row.family], {
                     formatted: true,

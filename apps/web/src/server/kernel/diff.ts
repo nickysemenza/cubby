@@ -1,7 +1,7 @@
 /**
  * The difference engine (ADR 0029 section 6): Desired against what the
  * scope owns now. Pure; the apply turns the result into set-based writes and
- * the version sweep turns it into a Drift proposal.
+ * the kernel can preview its material effects as Drift.
  */
 import type { Computed } from "./compute";
 import type {
@@ -174,7 +174,7 @@ export function difference(
   const patches = mergedPatches(desired.patches);
   for (const patch of patches.values()) {
     const stored = computed.patched.get(patch.target.name)?.get(patch.id);
-    if (!stored && patch.target.projection) {
+    if (!stored && patch.target.projection === "row") {
       result.inserts.push({
         target: patch.target,
         naturalKey: "",

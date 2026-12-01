@@ -345,6 +345,7 @@ export type ClaimedScope = {
   token: string;
   deadline: Date;
   routine?: boolean;
+  reason?: string;
   windowEnd?: Date | null;
 };
 
@@ -443,6 +444,7 @@ export async function claimScopeBatch(
     updatedAt: string;
     deadline: string;
     routine: boolean;
+    reason: string;
   }>(sql`
     WITH kinds (kind, lane, position) AS (VALUES ${order}),
     classes (routine) AS (VALUES (false)${routineAllowed ? sql`, (true)` : sql``}),
@@ -477,7 +479,7 @@ export async function claimScopeBatch(
         CASE WHEN d.routine THEN ${only ? null : (window?.end.toISOString() ?? null)}::timestamp END),
       "claimedSeq" = d.seq
     FROM picked WHERE d."scopeKind" = picked."scopeKind" AND d."scopeKey" = picked."scopeKey"
-    RETURNING d."scopeKind", d."scopeKey", d.seq, d.attempts, d.conflicts, d.routine,
+    RETURNING d."scopeKind", d."scopeKey", d.seq, d.attempts, d.conflicts, d.routine, d.reason,
       ${isoText(sql`d."updatedAt"`)} AS "updatedAt", ${isoText(sql`d."claimDeadline"`)} AS deadline`);
   return result.rows.map((row) => ({
     kind: row.scopeKind,
@@ -485,6 +487,7 @@ export async function claimScopeBatch(
     seq: Number(row.seq),
     attempts: row.attempts,
     conflicts: row.conflicts,
+    reason: row.reason,
     dirtiedAt: fromIso(row.updatedAt) ?? new Date(),
     deadline: new Date(row.deadline),
     token,

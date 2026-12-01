@@ -10,6 +10,7 @@ import {
 } from "@cubby/schemas/run-fields";
 import type { SweepFamilyScope } from "@cubby/schemas/run-fields";
 import type { SweepStartInput } from "@cubby/schemas/sweep";
+import { parseShortcode } from "@cubby/shared";
 import { and, eq, isNull } from "drizzle-orm";
 import type { z } from "zod";
 
@@ -75,11 +76,53 @@ async function memberParty(context: AuthenticatedRequestContext) {
 
 /** Resolve public entity scopes before estimating or creating any Sweep work. */
 async function sweepScopes(
+  context: AuthenticatedRequestContext,
   input: SweepStartInput,
 ): Promise<SweepFamilyScope[]> {
+  if (
+    new Set(input.families.map(({ family }) => family)).size !==
+    input.families.length
+  )
+    throw new Error("Select each Sweep family once");
   return Promise.all(
     input.families.map(async (entry): Promise<SweepFamilyScope> => {
       switch (entry.family) {
+        case "reconciliation": {
+          const { machinery, resolveForRead } =
+            await import("~/server/kernel/api");
+          const selected = await Promise.all(
+            entry.records.map(async ({ entity, id }) => {
+              const record =
+                parseShortcode(id)?.type === entity
+                  ? await resolveForRead(context.db, id)
+                  : null;
+              if (record?.entity !== entity)
+                throw new Error(`Record ${id} was not found`);
+              const read = await machinery(context.db, context.actorContext, {
+                entity,
+                id: record.id,
+              });
+              const scopes = read.scopes.filter((scope) => scope.canSweep);
+              if (!scopes.length)
+                throw new Error(
+                  `No reconciliation scope is available for ${id}`,
+                );
+              return scopes;
+            }),
+          );
+          const scopes = new Map(
+            selected
+              .flat()
+              .map(({ kind, key }) => [
+                JSON.stringify([kind, key]),
+                { kind, key },
+              ]),
+          );
+          return {
+            family: "reconciliation",
+            scope: { scopes: [...scopes.values()] },
+          };
+        }
         case "field":
           return {
             family: entry.family,
@@ -453,10 +496,18 @@ export const runHandlers = implementOperationDomain(runContract, {
   control: controlRunOperation,
   sweep: async (context, input) => {
     await memberParty(context);
+    if (
+      context.actorContext.runId &&
+      input.families.some((entry) => entry.family === "reconciliation")
+    )
+      throw createAppError(
+        "HOUSEHOLD_MEMBER_REQUIRED",
+        "A member must start reconciliation.",
+      );
     const { startSweep } = await import("../service/sweep");
     const runId = await startSweep(context.db, context.actorContext, {
       trigger: "manual",
-      families: await sweepScopes(input),
+      families: await sweepScopes(context, input),
     });
     const [row] = await getDb(context.db)
       .select({ shortcode: runTable.shortcode })
@@ -468,7 +519,10 @@ export const runHandlers = implementOperationDomain(runContract, {
     await memberParty(context);
     const { estimateSweep } = await import("../service/sweep");
     return {
-      families: await estimateSweep(context.db, await sweepScopes(input)),
+      families: await estimateSweep(
+        context.db,
+        await sweepScopes(context, input),
+      ),
     };
   },
   retryStep: async (context, { runId, stepKey }) => {

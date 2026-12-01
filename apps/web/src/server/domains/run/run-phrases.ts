@@ -101,7 +101,11 @@ const sweepTargets = (input: unknown) => {
   );
   const targets =
     field?.family === "field" ? (field.scope.targets ?? null) : null;
+  const reconciliation = sweep.data.families.find(
+    (entry) => entry.family === "reconciliation",
+  );
   return {
+    reconciliation: reconciliation?.scope.scopes.length ?? 0,
     statement:
       statement?.family === "statement_transaction" ? statement.scope : null,
     targets,
@@ -158,6 +162,8 @@ export function runTitle(row: RunPhraseRow, context: RunPhraseContext): string {
     const scope = sweepTargets(row.input);
     const counted =
       total !== null && unit ? ` for ${plural(total, unit, unit)}` : "";
+    if (scope?.reconciliation && !scope.targets)
+      return "Reconcile selected records";
     if (scope?.statement && !scope.targets)
       return total !== null
         ? `Categorize ${plural(total, "statement line")}`
@@ -256,6 +262,9 @@ export function runWhatLine(
   if (purpose === "sweep") {
     const scope = sweepTargets(row.input);
     const parts = [
+      ...(scope?.reconciliation
+        ? [`${plural(scope.reconciliation, "reconciliation scope")}`]
+        : []),
       ...(scope?.statement
         ? [
             context.importRecord

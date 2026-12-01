@@ -5,7 +5,6 @@ import { mailEvent } from "@cubby/schemas/mailbox-research";
 import { sql, type SQL } from "drizzle-orm";
 import { QueryBuilder } from "drizzle-orm/pg-core";
 
-import { columnArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { sourceOrderObservation } from "~/server/db/retained-tables";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
@@ -18,17 +17,13 @@ const purchaseEntity = sqlEnumConstant(
 
 // A merged baseline remains owned by its original scope. Its RecordKey points
 // to the survivor even though the scope no longer publishes a Purchase.
-const acceptedOrderProjection = (
-  observationScope?: SQL,
-  releaseBaseline = false,
-) => sql`(
+const acceptedOrderProjection = (observationScope?: SQL) => sql`(
   SELECT observation.*, owner."entityId" AS "acceptedPurchaseId",
     CASE WHEN owner."rejectedAt" IS NULL THEN live_owner.id END AS "boundPurchaseId"
   FROM "SourceOrderObservation" observation
   LEFT JOIN LATERAL (
     SELECT * FROM "EvidenceBinding" binding WHERE binding."factKind"='orderObservation'
       AND binding."factId"=observation.id::text
-      ${releaseBaseline ? sql`AND binding.basis <> ${sqlEnumConstant(bindingBasis, bindingBasis.enum.baseline)}` : sql``}
     ORDER BY CASE binding.basis WHEN ${sqlEnumConstant(bindingBasis, bindingBasis.enum.decision)} THEN 0 WHEN ${sqlEnumConstant(bindingBasis, bindingBasis.enum.baseline)} THEN 1 ELSE 2 END LIMIT 1
   ) binding ON true
   LEFT JOIN "RecordKey" owner ON owner.entity=${purchaseEntity} AND owner."scopeKind"='purchaseEvent'
@@ -46,22 +41,6 @@ const acceptedOrderProjection = (
 
 /** Accepted observations point at the reconciler's canonical Purchase identity. */
 export const acceptedOrderPurchasesSql = acceptedOrderProjection();
-
-/** Compare the two resolutions of only the observations a proposal would release. */
-export function unchangedOrderPurchasesSql(ids: readonly string[]) {
-  const observations = sql`observation.id = ANY(${columnArrayParam(ids)})`;
-  return sql`
-    SELECT kept.id::text AS id, baseline."scopeKey", baseline."eventKey"
-    FROM ${acceptedOrderProjection(observations)} kept
-    JOIN ${acceptedOrderProjection(observations, true)} released USING (id)
-    JOIN "EvidenceBinding" baseline ON baseline."factKind" = 'orderObservation'
-      AND baseline."factId" = kept.id::text
-      AND baseline.basis = ${sqlEnumConstant(bindingBasis, bindingBasis.enum.baseline)}
-      AND baseline."scopeKind" = 'purchaseEvent'
-    GROUP BY kept.id, baseline."scopeKey", baseline."eventKey"
-    HAVING count(*) = 1 AND bool_and(coalesce(
-      kept."boundPurchaseId" = released."boundPurchaseId", false))`;
-}
 
 /** Resolve bindings only for observations belonging to the requested Email and party. */
 export const acceptedOrdersForEmailSql = (emailId: SQL, ledgerPartyId: SQL) =>

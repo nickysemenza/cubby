@@ -110,6 +110,11 @@ export async function appendEmailIdentity(
 export const mailOriginalEvidence = defineEvidence({
   kind: "mailOriginal",
   table: orderMail,
+  content: ({ ledgerPartyId, vendorId, content }) => ({
+    ledgerPartyId,
+    vendorId,
+    content,
+  }),
   keys: (row) => [
     rowKey("OrderMail", row.id),
     `mail:checksum:${row.rawChecksum}`,
@@ -128,6 +133,28 @@ export const orderClaimPurchaseKey = (claim: string, purchase: string) =>
 export const orderEvidence = defineEvidence({
   kind: "orderObservation",
   table: sourceOrderObservation,
+  content: ({
+    orderKey,
+    ledgerPartyId,
+    sourceKind,
+    purchaseId,
+    vendorId,
+    extraction,
+    productBindings,
+    primaryDocumentImageId,
+    screenshotImageId,
+  }) =>
+    jsonSnapshot.parse({
+      orderKey,
+      ledgerPartyId,
+      sourceKind,
+      purchaseId,
+      vendorId,
+      extraction,
+      productBindings,
+      primaryDocument: Boolean(primaryDocumentImageId),
+      screenshot: Boolean(screenshotImageId),
+    }),
   keys: (row) => [
     rowKey("SourceOrderObservation", row.id),
     `order:${row.orderKey}`,
@@ -152,6 +179,23 @@ export const orderEvidence = defineEvidence({
 export const retainedPaymentEvidence = defineEvidence({
   kind: "retainedPayment",
   table: purchasePaymentEvidence,
+  content: ({
+    purchaseId,
+    evidenceIndex,
+    amountMinor,
+    chargedAt,
+    cardLastFour,
+    tender,
+    description,
+  }) => ({
+    purchaseId,
+    evidenceIndex,
+    amountMinor: amountMinor.toString(),
+    chargedAt: chargedAt?.toISOString() ?? null,
+    cardLastFour,
+    tender,
+    description,
+  }),
   keys: (row) => [
     rowKey("PurchasePaymentEvidence", row.id),
     paymentAmountKey(row.amountMinor),

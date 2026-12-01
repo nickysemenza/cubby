@@ -66,6 +66,8 @@ export type EvidenceKind<T extends KeyedTable = KeyedTable> = {
   readonly table: T;
   /** Reserve this entity's identity and shortcode atomically with the observation. */
   readonly entity?: ShortcodeType;
+  /** Semantic source content when the row also carries capture metadata. */
+  content?(row: InferSelectModel<T>): Json;
   keys(row: InferSelectModel<T>): Key[];
   discovers(row: InferSelectModel<T>): ScopeRef[];
   readonly ownership?: EvidenceOwnership;
@@ -75,6 +77,8 @@ type EvidenceSpec<T extends KeyedTable> = {
   kind: string;
   table: T;
   entity?: ShortcodeType;
+  /** Semantic source content when the row also carries capture metadata. */
+  content?(row: InferSelectModel<T>): Json;
   keys(row: InferSelectModel<T>): Key[];
   discovers(row: InferSelectModel<T>): ScopeRef[];
   ownership?: EvidenceOwnership;
@@ -166,8 +170,6 @@ export type AskKind<I = unknown, O = unknown> = {
     db: Database,
     context: { runId: string | null; askId: string; background: boolean },
   ): Promise<void>;
-  /** Stable evidence identity when the request also embeds rendered policy. */
-  evidenceIdentity?(input: I): Json;
   /** Places the call; reads only its declared input. */
   produce?(input: I, context: ProduceContext): Promise<Produced<O>>;
   /** Estimated cost of one call, for drift proposals. */
@@ -189,7 +191,6 @@ export function defineAsk<I, O>(spec: {
     db: Database,
     context: { runId: string | null; askId: string; background: boolean },
   ): Promise<void>;
-  evidenceIdentity?(input: I): Json;
   produce?(input: I, context: ProduceContext): Promise<Produced<O>>;
   estimateCostMicros?(input: I): number;
 }): AskKind<I, O> {
@@ -308,8 +309,8 @@ export type Disposition = "remove" | "keep";
 export type ColumnRef = {
   /** A record table (with `id`), or the kernel's own binding table. */
   readonly table: PgTable;
-  /** A disposable row keyed by an existing entity; patch may create the cache row. */
-  readonly projection?: boolean;
+  /** A rebuildable snapshot row or derived columns on an existing record. */
+  readonly projection?: "row" | "columns";
   readonly name: string;
   readonly columns: readonly string[];
   /** Authored catalog values supplied on creation; never owned or re-derived. */
@@ -335,7 +336,7 @@ export function writes<T extends PgTable>(
   table: T,
   columns: readonly (keyof T["_"]["columns"] & string)[],
   options: {
-    projection?: boolean;
+    projection?: "row" | "columns";
     createOnly?: readonly (keyof T["_"]["columns"] & string)[];
     coalesceCreation?: (values: readonly ColumnValues[]) => ColumnValues;
     entity?: string;
@@ -360,7 +361,7 @@ export function writes<T extends PgTable>(
     name: getTableName(table),
     columns,
     entity: options.entity ?? null,
-    projection: options.projection ?? false,
+    projection: options.projection,
     createOnly: options.createOnly ?? [],
     coalesceCreation: options.coalesceCreation,
     // SAFETY: the kernel passes rows read from or written to this table.
@@ -420,11 +421,9 @@ export interface Pure {
   /**
    * `request: false` reads an existing answer without owing a producer call.
    * `fill: true` marks an ask whose answer can only fill a value no accepted
-   * record holds; a version sweep files it instead of proposing Drift.
+   * record holds.
    * `optional: true` lets an explicit abandonment settle this input without
    * requiring a member answer. Every consumer must mark it optional.
-   * `historical` lets the sweep defer new inference on a cutover scope that
-   * has no accepted output, independent Ask demand or consequential change.
    */
   answer<I, O>(
     kind: AskKind<I, O>,
@@ -433,9 +432,6 @@ export interface Pure {
       request?: boolean;
       fill?: boolean;
       optional?: boolean;
-      historical?: boolean;
-      /** The request's own evidence when its input is a rendered transport payload. */
-      evidence?: Json;
     },
   ): AnsweredValue<O> | Missing;
   /**
@@ -468,8 +464,8 @@ export interface Pure {
     options?: { provenance?: Record<string, string>; authored?: boolean },
   ): string;
   /**
-   * Set declared columns of an existing record another scope owns (a
-   * `fields` scope's `apply: "auto"` columns). Never creates or removes it.
+   * Set declared columns of an existing record or publish a disposable
+   * snapshot row for an existing entity.
    */
   patch(
     target: ColumnRef,
@@ -589,7 +585,7 @@ export type Reconciler<In = unknown> = {
   readonly identityKinds?: readonly ShortcodeEntity[];
   /** The asks `reconcile` may read; their prompt versions are part of its rules. */
   readonly asks: readonly AskKind[];
-  /** The version and ask prompt versions a `ScopeState` was derived under. */
+  /** The policy stamp a scope records at its last visit. */
   readonly rules: string;
   /** What Cubby may decide about this reconciler's Drift without a member. */
   readonly drift?: DriftPolicy;

@@ -169,7 +169,12 @@ export async function decide(
 export async function reconcileNow(
   db: Database,
   scopes: readonly ScopeRef[],
-  options?: { waitMs?: number; runId?: string },
+  options?: {
+    waitMs?: number;
+    runId?: string;
+    sweep?: boolean;
+    followUp?: boolean;
+  },
 ): Promise<Outcome[]> {
   return (await productionKernel()).reconcileNow(db, scopes, options);
 }
@@ -343,15 +348,7 @@ export async function approveDriftClass(
   );
 }
 
-/** Start re-classifying every stored Drift proposal in routine windows. */
-export async function reclassifyDrifts(
-  db: Database,
-  options?: { rerunMemberGaps?: boolean },
-): Promise<{ proposals: number }> {
-  return (await productionKernel()).reclassifyDrifts(db, options);
-}
-
-/** Apply one offered gap action: a Drift approval, or the Decision it names. */
+/** Apply the current action offered with a gap. */
 export async function applyGapAction(
   db: Database,
   actor: ActorContext,
@@ -418,7 +415,7 @@ export async function cancelWork(
 /** Run due kernel work within the queue or cron time budget. */
 export async function runProductionKernel(
   db: Database,
-  options: { budgetMs: number; rulesCheck?: boolean },
+  options: { budgetMs: number },
 ): Promise<KernelRun> {
   return (await productionKernel()).run(db, options);
 }
