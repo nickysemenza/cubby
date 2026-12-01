@@ -512,6 +512,38 @@ describe("reviewed accepted source Product association", () => {
     expect(count.rows[0]?.n).toBe(1);
   });
 
+  it("settles only the replacement finding for the reviewed Expense", async () => {
+    const w = await world(false, true, true);
+    const [fact] = await w.db.select().from(sourceOrderObservation);
+    if (!fact?.ledgerPartyId || !w.item.purchaseId || !w.retainedItem)
+      throw new Error("Synthetic retained source missing");
+    const ledgerPartyId = fact.ledgerPartyId;
+    const purchaseId = w.item.purchaseId;
+    const publish = (expenseId: string) =>
+      publishRunFinding(ctx.db, {
+        runId: fact.runId,
+        ledgerPartyId,
+        entityKind: "purchase",
+        entityId: purchaseId,
+        kind: "product_unresolved",
+        summary:
+          "Product resolution is required for “Synthetic household item”: Product review is required.",
+        proposedFix: null,
+        evidenceFingerprint: `replacement:${expenseId}`,
+      });
+    const selected = await publish(w.item.id);
+    const other = await publish(w.retainedItem.id);
+    await w.commit();
+    await w.commit();
+    const rows = await w.db.select().from(runFinding);
+    expect(rows.find((row) => row.id === selected.id)?.status).toBe("applied");
+    expect(rows.find((row) => row.id === other.id)?.status).toBe("open");
+    const count = await w.db.execute<{ n: number }>(
+      sql`SELECT jsonb_array_length(resolutions)::int AS n FROM "RunFinding" WHERE id=${selected.id}`,
+    );
+    expect(count.rows[0]?.n).toBe(1);
+  });
+
   it.each(["existing", "new"] as const)(
     "reviews a retained %s Product while a payment baseline disagreement remains held",
     async (kind) => {
