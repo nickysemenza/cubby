@@ -265,6 +265,19 @@ async function corroboratedProofs(
   );
 }
 
+/** Publish an automatic proof check only when its current evidence supports it. */
+export async function currentDriftPlan(
+  tx: Database,
+  plan: DriftPlan,
+): Promise<DriftPlan> {
+  if (plan.ruling !== "rewrite" || plan.computed.reconciler.drift?.conserved)
+    return plan;
+  const proofs = proofCorrections(plan.computed, plan.diff);
+  return proofs && (await corroboratedProofs(tx, plan.computed, proofs))
+    ? plan
+    : { ...plan, ruling: "hold" };
+}
+
 const noWrites = z.array(z.unknown()).length(0);
 const observationId = z.uuid();
 const bookkeepingDifference = z.object({
@@ -526,12 +539,11 @@ async function proposeOrAdvance(
   const clean = [];
   const fills: ScopeRef[] = [];
   const drifts: DriftPlan[] = [];
-  const corrections: DriftPlan[] = [];
   const pruned = new Map<string, ReturnType<typeof pruneDeferrals>>();
   for (const { visible, hidden } of fenced) {
     const scope = visible.scope;
     const state = states.get(scopeId(scope));
-    const plan = driftPlan(visible, hidden);
+    const plan = await currentDriftPlan(tx, driftPlan(visible, hidden));
     const advance = scopeAdvance({
       visible,
       hidden,
@@ -567,13 +579,8 @@ async function proposeOrAdvance(
       !plan.computed.reconciler.drift?.conserved &&
       !state?.gaps.some((gap) => gap.input === CUBBY_DRIFT_CHECK_INPUT)
     ) {
-      corrections.push(plan);
-    }
-  }
-  for (const plan of corrections) {
-    const proofs = proofCorrections(plan.computed, plan.diff);
-    if (proofs && (await corroboratedProofs(tx, plan.computed, proofs)))
       drifts.push(plan);
+    }
   }
   // A scope that went dirty keeps its version, dependencies and proposal.
   // Dependencies are replaced by difference so the delete and insert touch

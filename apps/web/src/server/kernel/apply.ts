@@ -91,6 +91,7 @@ import {
   historicalDeferrals,
   proposalOf,
   recordDrifts,
+  currentDriftPlan,
   startCubbyDriftDecisions,
 } from "./drift";
 import {
@@ -1180,7 +1181,7 @@ function bookkeepingPlan(
 
 /** Choose the scope's publishable writes and its reviewable remainder together. */
 async function planScope(
-  q: Q,
+  tx: Database,
   item: { computed: Computed; claim: ClaimedScope },
   {
     options,
@@ -1198,6 +1199,7 @@ async function planScope(
     decisionRevision: number;
   },
 ): Promise<{ plan: Plan; proposal?: DriftPlan }> {
+  const q = repositoryQueries(tx);
   const proposed = options.approval?.diff ?? difference(item.computed, options);
   const desired = item.computed.desired!;
   const wasHeld = drifted.has(scopeId(item.computed.scope));
@@ -1241,7 +1243,10 @@ async function planScope(
     ? decisionUpdates(item.computed, proposed)
     : proposed;
   const drift = heldBaseline
-    ? heldDrift(item.computed, hidden, proposed, diff)
+    ? await currentDriftPlan(
+        tx,
+        heldDrift(item.computed, hidden, proposed, diff),
+      )
     : null;
   // When Decisions settle the selected proposal they still cannot unlock a
   // write from the other computation.
@@ -1417,7 +1422,7 @@ async function applyBatch(
       continue;
     }
     const id = scopeId(item.computed.scope);
-    const planned = await planScope(q, item, {
+    const planned = await planScope(tx, item, {
       options,
       drifted,
       historical: historical.has(id),
