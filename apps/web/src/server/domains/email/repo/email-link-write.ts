@@ -100,8 +100,15 @@ export async function publishEmailLinkDecision(
       previous.authority === authority &&
       previous.decidedByUserId === input.decidedByUserId &&
       previous.proposedBy === input.proposedBy
-    )
+    ) {
+      const { reconcileEmailAcceptedAssociationFindings } =
+        await import("~/server/domains/purchase-import/repo/gmail/observations");
+      await reconcileEmailAcceptedAssociationFindings(
+        database,
+        subject.emailId,
+      );
       return previous;
+    }
     const memberChoice = current.find(
       (row) =>
         row.authority === "member" &&
@@ -185,6 +192,9 @@ export async function publishEmailLinkDecision(
     );
     const [row] = await q.select().from(links).where(eq(links.id, ref!.id));
     if (!row) throw new Error("Email link decision returned no row");
+    const { reconcileEmailAcceptedAssociationFindings } =
+      await import("~/server/domains/purchase-import/repo/gmail/observations");
+    await reconcileEmailAcceptedAssociationFindings(database, subject.emailId);
     return row;
   });
 }
@@ -377,6 +387,10 @@ export async function retractAutomaticEmailLinks(
       database,
       siblingIds.map((key) => ({ kind: "emailState" as const, key })),
     );
+    const { reconcileEmailAcceptedAssociationFindings } =
+      await import("~/server/domains/purchase-import/repo/gmail/observations");
+    for (const id of siblingIds)
+      await reconcileEmailAcceptedAssociationFindings(database, id);
     return siblingIds;
   });
 }

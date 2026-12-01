@@ -22,6 +22,7 @@ import {
   runOperation,
 } from "~/server/db/schema";
 import { orderMailEvent } from "~/server/db/schema";
+import { runFinding as runFindingTable } from "~/server/db/schema";
 import { emailLinkDecisionsRead } from "~/server/domains/email/repo/email-decision-sql";
 import { publishEmailLinkDecision } from "~/server/domains/email/repo/email-link-write";
 import { updateEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
@@ -36,7 +37,10 @@ import { runFinding } from "~/server/testing/run-finding.fixtures";
 
 import { ingestGmailMessages } from "../../service/gmail/ingest";
 import { importedPurchaseFixture } from "../../service/import-run.fixtures";
-import { recordEmailClassificationObservation } from "./observations";
+import {
+  recordEmailClassificationApplication,
+  recordEmailClassificationObservation,
+} from "./observations";
 import { captureGmailOriginal } from "./original-capture";
 import { GmailApiError, type GmailProvider } from "./types";
 const storage = {
@@ -639,6 +643,42 @@ describe("immutable Email observations", () => {
           : [],
       );
       expect(findings).toHaveLength(withRun ? 1 : 0);
+      const verifyRetirement = async () => {
+        const resolved = await recordEmailClassificationObservation(ctx.db, {
+          emailId: message.id,
+          runId: runId!,
+          checksum: message.checksum,
+          classification: "related",
+          stage: "resolution",
+          reason: "Synthetic accepted Purchase remains related",
+          classificationVersion: "synthetic-resolution-v2",
+        });
+        await recordEmailClassificationApplication(ctx.db, resolved.id);
+        const [retired] = await getDb(ctx.db).select().from(runFindingTable);
+        expect(retired).toMatchObject({
+          status: "superseded",
+          active: true,
+          resolutions: [
+            expect.objectContaining({
+              verdict: "correct",
+              intent: "history",
+              authority: "automatic",
+              actorUserId: null,
+              metadata: {
+                kind: "email_classification_conflict_no_longer_current",
+                classification: "related",
+                acceptedPurchaseAssociation: true,
+                currentChecksum: expect.any(String),
+              },
+            }),
+          ],
+        });
+        await recordEmailClassificationApplication(ctx.db, resolved.id);
+        expect(
+          (await getDb(ctx.db).select().from(runFindingTable))[0]?.resolutions,
+        ).toHaveLength(1);
+      };
+      if (withRun) await verifyRetirement();
       expect(
         await readRetainedMail(ctx.db, { ledgerPartyIds: [fixture.party.id] }),
       ).toEqual([original]);
