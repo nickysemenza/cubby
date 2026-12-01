@@ -8,6 +8,7 @@ import {
 
 /** The one source of the reasons each exemptible check accepts. */
 const EXCEPTION_REASONS = {
+  email_original_missing: ["unavailable"],
   order_id: ["not_issued", "unavailable"],
   stated_total: ["not_issued", "unavailable"],
   empty_expenses: ["unavailable", "history_expired"],

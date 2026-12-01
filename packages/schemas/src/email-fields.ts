@@ -178,9 +178,9 @@ export const EMAIL_IMPORT_OUTCOME_LABEL = {
 } as const satisfies Record<EmailImportOutcome, string>;
 
 /**
- * Who settles an unresolved import gap. Hands-off: automatic unless only an
- * agent or the member can. An Evidence wait reopens by itself when its
- * `waitingOn` evidence is accepted.
+ * Who can settle the unresolved outcome. The Work queue may route a
+ * researchable identity ambiguity through an agent before this member hold.
+ * An Evidence wait reopens by itself when its `waitingOn` evidence is accepted.
  */
 const mailImportGapExecutor = z.enum(["automatic", "agent", "human"]);
 export type MailImportGapExecutor = z.infer<typeof mailImportGapExecutor>;
@@ -197,11 +197,6 @@ export const MAIL_IMPORT_GAP_EXECUTOR = {
   z.infer<typeof mailImportGapCategory>,
   MailImportGapExecutor
 >;
-/**
- * A member decides an unresolved import only for mail received within this
- * many days; older history is agent research in the Work queue.
- */
-export const MAIL_IMPORT_MEMBER_WINDOW_DAYS = 365;
 export const MAIL_IMPORT_GAP_OUTCOME = {
   automatic: "waiting",
   agent: "needs_research",

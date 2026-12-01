@@ -51,6 +51,7 @@ import {
 } from "~/server/db/schema";
 import { hasAcceptedEmailAssociation } from "~/server/domains/email/repo/email";
 import { writeEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
+import { clearMissingOriginalResearchForEmail } from "~/server/domains/email/repo/missing-original-disposition";
 import {
   reserveMailAttachmentUpload,
   lockMailAttachmentUpload,
@@ -386,6 +387,15 @@ export async function saveEmail(
       input.status === "pending" &&
       (row.status === "unsettled" || row.status === "completed");
     const status = keepsSettlement ? row.status : fields.status;
+    if (
+      input.classification === "related" &&
+      status === "pending" &&
+      fields.orderMailId
+    )
+      await clearMissingOriginalResearchForEmail(
+        databaseForTransaction(tx),
+        row.id,
+      );
     // Routine routing and provider removal cannot resolve historical ownership.
     await writeEmailStateWhere(
       tx,

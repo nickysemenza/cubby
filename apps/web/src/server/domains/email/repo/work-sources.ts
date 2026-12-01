@@ -2,9 +2,9 @@ import { emailFiltersSchema } from "@cubby/schemas/email";
 import {
   emailImportOutcome,
   MAIL_IMPORT_GAP_OUTCOME,
-  MAIL_IMPORT_MEMBER_WINDOW_DAYS,
 } from "@cubby/schemas/email-fields";
 import { decisionChannel, decisionKind } from "@cubby/schemas/kernel/stage";
+import { runStatus } from "@cubby/schemas/run-fields";
 import { workExecutor } from "@cubby/schemas/work-queue";
 import { and, eq, sql } from "drizzle-orm";
 
@@ -32,9 +32,9 @@ const { human, agent, automatic } = workExecutor.enum;
 const OUTCOME = emailImportOutcome.enum;
 
 /**
- * Each Email a Mail import left unresolved is its own item, routed by who
- * settles its gap: an agent researches it, or the member decides recent mail
- * and explicit handoffs. Other older mail is history an agent works. Gaps Cubby settles by itself (a held
+ * Each Email a Mail import left unresolved is its own item. Researchable
+ * identity ambiguity starts in the Agent view; a recent settlement conflict,
+ * purchaser question, or explicit member choice stays in Needs you. Gaps Cubby settles by itself (a held
  * source, a transient failure) are no item.
  */
 const importGap: WorkSource = {
@@ -55,7 +55,25 @@ const importGap: WorkSource = {
         exclusiveOwner: sql`"Email"."ledgerPartyId"`,
         date: householdDaySql(sql`"Email"."receivedAt"`),
         executor: sql`CASE WHEN ${outcome} = ${MAIL_IMPORT_GAP_OUTCOME.human} AND (
-          "Email"."receivedAt" >= (now() AT TIME ZONE 'UTC') - make_interval(days => ${MAIL_IMPORT_MEMBER_WINDOW_DAYS})
+          (
+            ${emailReadSnapshot.relationshipFacts} #>> '{outcome,category}' = ${"member_decision"}
+            AND "Email"."receivedAt" >= (now() AT TIME ZONE 'UTC') - interval '365 days'
+          )
+          OR EXISTS (
+            SELECT 1 FROM "RunOperation" question
+            WHERE question.kind = 'target_outcome'
+              AND question.state = ${runStatus.enum.completed}
+              AND question.result #>> '{target,entityId}' = "Email".id::text
+              AND question.result #>> '{mailOutcome,checksum}' = "Email".checksum
+              AND question.result #>> '{mailOutcome,judgment,question}' = ${PURCHASER_QUESTION}
+              AND NOT EXISTS (
+                SELECT 1 FROM "RunOperation" newer
+                WHERE newer.kind = question.kind
+                  AND newer.state = question.state
+                  AND newer.result #>> '{target,entityId}' = "Email".id::text
+                  AND newer."completedAt" > question."completedAt"
+              )
+          )
           OR EXISTS (
             SELECT 1 FROM (
               SELECT d.kind, d.at FROM "Decision" d
@@ -70,6 +88,14 @@ const importGap: WorkSource = {
                   AND op.result #>> '{mailOutcome,checksum}' = "Email".checksum
                   AND op."completedAt" > explicit.at
               )
+          )
+          OR EXISTS (
+            SELECT 1 FROM "Decision" purchaser
+            WHERE purchaser.subject = 'email:' || "Email".id::text
+              AND purchaser.channel = ${decisionChannel.enum.assignment}
+              AND purchaser.slot = ${"purchaser"}
+              AND purchaser.kind = ${decisionKind.enum.set}
+              AND purchaser.value->>'checksum' = "Email".checksum
           )
         ) THEN ${human} ELSE ${agent} END`,
         // A purchaser question names the sender, so Needs you asks it once

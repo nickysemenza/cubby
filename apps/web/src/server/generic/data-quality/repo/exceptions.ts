@@ -9,13 +9,16 @@ import {
   type SetDataExceptionInput,
 } from "@cubby/schemas/data-quality";
 import { isAuditableEntity } from "@cubby/schemas/entity-manifest";
-import { ENTITY_NOT_FOUND_REASON } from "@cubby/schemas/identifiers";
+import {
+  ENTITY_NOT_FOUND_REASON,
+  parseEntityId,
+} from "@cubby/schemas/identifiers";
 import { parseShortcode } from "@cubby/shared";
 import { and, eq, inArray, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { withTransaction } from "~/server/db/helpers/core";
-import { dataExceptionRecord } from "~/server/db/schema";
+import { dataExceptionRecord, email } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import {
   computeChanges,
@@ -85,6 +88,18 @@ const mutateException = async (
         ENTITY_NOT_FOUND_REASON[entityKind],
         `${entityKind} not found: ${input.entityId}`,
       );
+    }
+    if ("reason" in input && input.check === "email_original_missing") {
+      const [source] = await tx
+        .select({ status: email.status })
+        .from(email)
+        .where(eq(email.id, parseEntityId("email", id)))
+        .limit(1);
+      if (input.reason !== "unavailable" || source?.status !== "deleted")
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "Only a confirmed deleted Email can close this research gap with an unavailable finding.",
+        );
     }
     const current = (
       await tx

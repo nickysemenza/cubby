@@ -13,10 +13,12 @@ import {
   ledgerParty,
   orderMail,
   orderMailAttachment,
+  orderMailEvent,
   run as runTable,
 } from "~/server/db/schema";
 import { emailScaffold } from "~/server/domains/email/repo/email";
 import { updateEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
+import { reopenMissingOriginalResearch } from "~/server/domains/email/repo/missing-original-disposition";
 import { resolveMail } from "~/server/domains/purchase-import/operations/mail-tool";
 import {
   saveEmail,
@@ -39,6 +41,7 @@ import {
 } from "~/server/testing/quality.fixtures";
 
 import { emailChecks, EMAIL_QUALITY_RULES_VERSION } from "./checks/email";
+import { setDataException } from "./exceptions";
 import { loadDataQualities, loadQualityBreakdown } from "./hydrate";
 import { gapCondition } from "./sql";
 
@@ -112,6 +115,95 @@ describe("Email data quality", () => {
       ),
     ).toEqual(expectedMissing);
     expect(await emailChecks.evaluate(ctx.db, [])).toEqual([]);
+  });
+
+  it("closes exhausted deleted originals and reopens them on exact sibling order evidence", async () => {
+    const party = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic deleted-source member",
+      kind: "member",
+    });
+    const [oldSource, siblingSource] = await getDb(ctx.db)
+      .insert(orderMail)
+      .values([
+        { ledgerPartyId: party.id, rawChecksum: "a".repeat(64) },
+        { ledgerPartyId: party.id, rawChecksum: "b".repeat(64) },
+      ])
+      .returning({ id: orderMail.id });
+    if (!oldSource || !siblingSource) throw new Error("Synthetic mail missing");
+    const [oldEvent] = await getDb(ctx.db)
+      .insert(orderMailEvent)
+      .values({
+        orderMailId: oldSource.id,
+        event: "order",
+        orderId: "SYNTHETIC-ORDER-7",
+        sourceKey: "synthetic-old-order-event",
+        payload: {},
+      })
+      .returning({ id: orderMailEvent.id });
+    const source = await insertWithShortcode(ctx.db, "email", {
+      ledgerPartyId: party.id,
+      mailboxId: "synthetic-deleted-source-mailbox",
+      messageId: "synthetic-deleted-source",
+      checksum: "a".repeat(64),
+      classification: "related",
+      status: "deleted",
+      orderMailId: oldSource.id,
+    });
+
+    await setDataException(
+      ctx.db,
+      {
+        entityId: source.shortcode,
+        check: "email_original_missing",
+        reason: "unavailable",
+        note: "Searched the exact synthetic order and retained sibling sources.",
+      },
+      ctx.actor,
+    );
+    await refresh();
+    const closed = await emailScaffold.read(ctx.db, {
+      filters: { dataGap: ["email_original_missing"] },
+      sorts: [],
+      pagination: { pageIndex: 0, pageSize: 10 },
+    });
+    expect(closed.data.map((row) => row.id)).not.toContain(source.shortcode);
+    await refresh();
+    const repeated = await emailScaffold.read(ctx.db, {
+      filters: { dataGap: ["email_original_missing"] },
+      sorts: [],
+      pagination: { pageIndex: 0, pageSize: 10 },
+    });
+    expect(repeated.data.map((row) => row.id)).not.toContain(source.shortcode);
+    expect(
+      (
+        await loadQualityBreakdown(ctx.db, "email", source.shortcode)
+      ).checks.find((check) => check.check === "email_original_missing")?.state,
+    ).toBe("excepted");
+
+    const [newEvent] = await getDb(ctx.db)
+      .insert(orderMailEvent)
+      .values({
+        orderMailId: siblingSource.id,
+        event: "shipment",
+        orderId: "SYNTHETIC-ORDER-7",
+        sourceKey: "synthetic-new-sibling-order-event",
+        payload: {},
+      })
+      .returning({ id: orderMailEvent.id });
+    if (!newEvent || !oldEvent) throw new Error("Synthetic event missing");
+    expect(
+      await reopenMissingOriginalResearch(ctx.db, {
+        ledgerPartyId: party.id,
+        eventIds: [newEvent.id],
+      }),
+    ).toBe(1);
+    await refresh();
+    const reopened = await emailScaffold.read(ctx.db, {
+      filters: { dataGap: ["email_original_missing"] },
+      sorts: [],
+      pagination: { pageIndex: 0, pageSize: 10 },
+    });
+    expect(reopened.data.map((row) => row.id)).toContain(source.shortcode);
   });
 
   it("counts and queues only Emails without a completed import", async () => {

@@ -25,7 +25,7 @@ record before marking any item resolved.
 ## 1. Lead: page the worklist
 
 Page `machinery_read.gaps` to its end before any worker writes (writes shrink
-the population and shift later pages). Each item names its `entity`,
+the population and shift later pages). Page through the reported totalCount even when a page returns fewer records than pageSize: live checks can remove stale candidates after pagination. Each item names its `entity`,
 `shortcode`, `reason` and `gaps`: the failing check, the `field` it names, and
 `ask`, Cubby's own field Ask (`queued`, `unknown`, or null). The default order
 is most valuable, then oldest; `order: "oldest"` and an `entity` filter narrow
@@ -117,15 +117,52 @@ the Pi and stays out of a drain. Hunt priced evidence in bank transactions,
 the mailbox and the member's signed-in vendor pages before leaving an
 Evidence wait (`missing_evidence` naming its `waitingOn`); a signed-in order
 page is also the purchaser evidence (`purchaser`) that binds the member's
-Vendor Account. Leave an ambiguous match, a likely duplicate or a settlement
-conflict for the member: resolve the Email unresolved as `member_decision`
-(settlement conflict) or `identity_ambiguity`, or call
+Vendor Account. Research an `identity_ambiguity` first when retained source,
+account access or candidate details could change which order is correct. If
+those sources do not settle it, leave the likely duplicate for the member with
+`identity_ambiguity`. Research retained source evidence for an older settlement
+conflict before the member decides. Once the evidence is exhausted, the
+settlement choice belongs to the member: resolve the Email unresolved as
+`member_decision`, or call
 `activity.resolve_run_finding` with `action: "ask_member"` and one specific
 question, so it lands in Needs you.
+
+When an Email original is confirmed deleted, search retained and sibling mail
+for the exact order and exhaust those sources before recording
+`email_original_missing` as "searched, not available" with
+`data_exception.set_exception`, reason `unavailable`, and a free-form note
+listing the exact query and retained and sibling sources checked. This closes only that exhausted research gap;
+keep the Email and its open Evidence waits. Restoring the original or adding an
+event for the same vendor and exact order reference reopens matching research.
+Do not close or resolve a dependent wait merely because the awaited original
+was deleted.
+
+For a laptop or another high-value order, use the same purchase-import lane:
+establish the order and purchaser from retained mail, the member's own
+account evidence and, when needed, the member's signed-in vendor order page.
+A public product listing does not establish what was bought or paid. Pi owns
+unattended Mail Runs and already uses its bounded, read-only Code Mode path for
+Mail reads. A Member session may do browser research and typed purchase writes;
+it does not start or retry Pi, duplicate its read orchestration, or infer a
+purchase from a listing.
 
 A worker is done when its report names its checkpoint artifact and accounts for
 every assigned record as recorded, written, excepted, handed to the member, or
 unresearched with its reason.
+
+## Worker report
+
+Keep the private checkpoint outside the repository. For every assigned record,
+report its shortcode, disposition, evidence researched, source URLs, fields or
+notes written, and read-back result. For a Purchase or Email set, also report
+order identity and purchaser evidence, settlement outcome, mail coverage, any
+Run and operation status, and unresolved findings. Mark outcomes as verified,
+pending member decision, evidence wait, unavailable after search, or not
+researched; do not call a record complete while its source coverage is
+incomplete. For laptop purchases, state whether the signed-in order page was
+checked and what remains unavailable. The lead's report separates verified
+writes from exceptions, member handoffs and unresearched items, and names every
+incomplete `coverage` source.
 
 ## 4. Lead: verify and report
 
