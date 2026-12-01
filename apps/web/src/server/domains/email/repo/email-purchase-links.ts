@@ -289,7 +289,7 @@ const emailRelationshipResultExistsSql = sql`EXISTS (
 const cachedEmailPurchaseEvidenceSql = (
   accountOwnerScope: "respect" | "ignore" = "respect",
 ): SQL => sql`
-  SELECT fact."purchaseId", fact."eventId", fact.kind, fact.changed, fact."proposedBy"
+  SELECT fact."purchaseId", fact."eventId", fact."decisionId", fact.kind, fact.changed, fact."proposedBy"
   FROM (${declaredStoredSourceSql("email", "relationshipFacts", sql`"Email".id`)}) v
   CROSS JOIN LATERAL jsonb_to_recordset(CASE WHEN jsonb_typeof(v.value->'facts') = 'array'
     THEN v.value->'facts' ELSE '[]'::jsonb END)
