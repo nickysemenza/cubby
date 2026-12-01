@@ -66,7 +66,9 @@ export const productBrandAliases = defineReadIndex(product, {
           notes: normalizeBasisValue(notes),
         })
           .trim()
-          .toLowerCase(),
+          .toLowerCase()
+          // Match UTF-8 parameter encoding if a basis slice split a surrogate pair.
+          .replace(/\p{Surrogate}/gu, "\uFFFD"),
       }));
       const result = await q.execute<{ id: string; values: string[] }>(sql`
         SELECT edit.id, jsonb_agg(subject.id) AS values

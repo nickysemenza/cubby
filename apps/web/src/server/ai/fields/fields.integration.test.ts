@@ -786,7 +786,7 @@ describe("fields scope", () => {
         action: "update",
         entity: "product",
         id: items[0]!.id,
-        data: { notes: "Synthetic research note" },
+        data: { notes: "a".repeat(499) + "🍎 synthetic tail" },
       }),
     );
     const branded = await dirtiedBy(() =>
