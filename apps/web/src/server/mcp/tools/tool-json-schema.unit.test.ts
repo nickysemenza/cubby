@@ -137,6 +137,13 @@ describe("MCP tool JSON Schema — toWire parity", () => {
       ),
       next: expect.any(String),
     });
+    const reads = tools.find((tool) => tool.name === "nutrition_read");
+    expect(() =>
+      describeMcpActions(nutrition, ["tags"], undefined, reads),
+    ).toThrow('Unknown action "tags". It is an action of nutrition_read.');
+    expect(() =>
+      describeMcpActions(nutrition, ["tags"], new Set(), reads),
+    ).toThrow(/^Unknown action "tags"\. Available actions: \.$/u);
   });
 
   it.each(
