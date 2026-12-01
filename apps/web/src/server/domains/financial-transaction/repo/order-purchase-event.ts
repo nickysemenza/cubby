@@ -16,7 +16,10 @@ import {
   recordPurchaseValue,
   retainPurchaseValue,
 } from "~/server/domains/financial-transaction/repo/purchase-record";
-import { planLineMatch } from "~/server/domains/purchase-import/policy/accepted-source";
+import {
+  planLineMatch,
+  restatesRecordedLines,
+} from "~/server/domains/purchase-import/policy/accepted-source";
 import { sameLineTitle } from "~/server/domains/purchase-import/policy/import-lines";
 import {
   canonicalOrderId,
@@ -904,20 +907,37 @@ export function reconcileOrderPurchase(
       accepted.totalMinor !== null &&
       recordedTotal !== null &&
       accepted.totalMinor === recordedTotal;
-    // The only source prints a total and no item prices, and the recorded
-    // priced items already sum to it: the source restates them, so they stay
-    // as recorded and settlement continues. A recorded aggregate, a second
-    // source or any line decision keeps the mapping question.
+    // The only source restates the recorded priced items, so they stay as
+    // recorded and settlement continues: it prints a total equal to their sum
+    // and no item prices, or each of its priced lines is provably one recorded
+    // line. A recorded aggregate, a second source or any line decision keeps
+    // the mapping question.
+    const product = (id: string | null) =>
+      id ? c.reference("product", id) : null;
     recordedItemization =
       sameTotal &&
-      accepted.policy.unpricedItemization &&
       ownOrders.length === 1 &&
       !!existingPurchase &&
       !recordedLump &&
       ![...scopeChoices.keys()].some(
         (field) =>
           field.startsWith("line:") || field.startsWith("line-record:"),
-      );
+      ) &&
+      (accepted.policy.unpricedItemization ||
+        (!accepted.policy.unpriced &&
+          restatesRecordedLines(
+            accepted.lines.map((line) => ({
+              ...line,
+              productId: line.binding?.createProduct
+                ? null
+                : product(line.productId),
+            })),
+            currentLines.map((row) => ({
+              ...row,
+              productId: product(row.productId),
+            })),
+            accepted.date,
+          )));
     if (!recordedItemization) {
       if (sameTotal)
         c.gap.evidence(

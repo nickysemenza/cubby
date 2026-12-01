@@ -67,3 +67,60 @@ export function planLineMatch(
       : decideLineWrite(current, candidate.lines, valuation);
   return { matchingExpenses, decision, originalExpenses };
 }
+
+/**
+ * A priced source restates recorded item lines only when every line that
+ * carries money or acquires a Product has exactly one recorded counterpart of
+ * the same amount and kind, on the source's date. An item must also name the
+ * recorded Product and quantity; an adjustment must be the only one of its
+ * kind and hold neither. A zero adjustment such as free shipping needs no
+ * record. Titles are not compared.
+ */
+export function restatesRecordedLines(
+  lines: readonly {
+    amountMinor: bigint | null;
+    lineKind: string;
+    productId: string | null;
+    quantity?: number;
+  }[],
+  recorded: readonly {
+    cost: bigint | null;
+    lineKind: string;
+    productId: string | null;
+    productQuantity: number | null;
+    date: string | null;
+  }[],
+  date: string | null,
+) {
+  const item = (line: { lineKind: string }) => line.lineKind === "principal";
+  const restated = lines.filter(
+    (line) => item(line) || line.amountMinor !== 0n,
+  );
+  return (
+    restated.length > 0 &&
+    restated.length === recorded.length &&
+    restated.every((line) => {
+      const same = (other: { lineKind: string }, amount: bigint | null) =>
+        other.lineKind === line.lineKind &&
+        (item(line) ? amount === line.amountMinor : true);
+      const [row, rival] = recorded.filter((row) => same(row, row.cost));
+      return (
+        line.amountMinor !== null &&
+        restated.filter((other) => same(other, other.amountMinor)).length ===
+          1 &&
+        row !== undefined &&
+        rival === undefined &&
+        row.cost === line.amountMinor &&
+        row.date === date &&
+        (item(line)
+          ? line.productId !== null &&
+            row.productId === line.productId &&
+            line.quantity !== undefined &&
+            row.productQuantity === line.quantity
+          : line.productId === null &&
+            row.productId === null &&
+            row.productQuantity === null)
+      );
+    })
+  );
+}
