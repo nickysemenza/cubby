@@ -808,15 +808,26 @@ describe("import order convergence", { timeout: 30_000 }, () => {
       bindingsRemove: [],
       gaps: [],
     });
+    const snapshotBinding = {
+      fact: { kind: "manualEntry", id: snapshot.id },
+      eventKey: aggregate.id,
+      basis: "baseline",
+    };
+    const setOrderId = (orderId: string | null) =>
+      withKernelApply(null, async () =>
+        q
+          .update(schema.purchase)
+          .set({ orderId })
+          .where(eq(schema.purchase.id, purchase.id)),
+      );
+    await setOrderId("SYN-DIFFERENT-ORDER");
+    expect((await plan()).bindingsRemove).toContainEqual(snapshotBinding);
+    await setOrderId(purchase.orderId);
     await q
       .update(schema.sourceOrderObservation)
       .set({ createdAt: new Date(capture.createdAt.getTime() + 2_000) })
       .where(eq(schema.sourceOrderObservation.id, capture.id));
-    expect((await plan()).bindingsRemove).toContainEqual({
-      fact: { kind: "manualEntry", id: snapshot.id },
-      eventKey: aggregate.id,
-      basis: "baseline",
-    });
+    expect((await plan()).bindingsRemove).toContainEqual(snapshotBinding);
   });
 
   it.each(SOURCE_ORDERS.map((order) => [order]))(

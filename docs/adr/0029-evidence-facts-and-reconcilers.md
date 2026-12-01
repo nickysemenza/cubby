@@ -155,9 +155,10 @@ event. That ownership change requires review before the aggregate is retired.
 An accepted aggregate stays in force when itemization is optional and the
 retained receipt predates the snapshot that accepted the aggregate. The
 receipt, Purchase and sole posted charge must agree on the order and amount.
-The charge's full allocation must settle that Purchase. The reconciler
-preserves the existing spending and evidence links. New captures, separate
-payment evidence and explicit order decisions follow normal publication.
+The charge's full allocation must settle that Purchase. The reconciler keeps
+the existing Purchase header, spending and evidence links. Conflicting order
+IDs, new captures, separate payment evidence and explicit order decisions
+follow normal publication.
 An unlinked positive-quantity item Expense matching a selected Product, date
 and price also requires reviewed correspondence before an order can add spending.
 Disposal and reversal quantities are not acquisition candidates.

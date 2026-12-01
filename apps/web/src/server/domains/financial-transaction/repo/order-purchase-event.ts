@@ -147,6 +147,7 @@ function keepsHistoricalAggregate(
     charge.itemizationExpectation ??
     purchase.itemizationExpectation ??
     vendor?.itemizationExpectation;
+  const printedOrderId = order.observation.extraction.candidate?.orderId;
   if (
     !vendor ||
     expectation !== "not_expected" ||
@@ -159,7 +160,10 @@ function keepsHistoricalAggregate(
     aggregate.productQuantity !== null ||
     order.date !== purchase.date ||
     (purchase.statedTotal !== null && purchase.statedTotal !== charge.amount) ||
-    purchase.vendorId !== order.observation.vendorId
+    purchase.vendorId !== order.observation.vendorId ||
+    (purchase.orderId &&
+      printedOrderId &&
+      normalizeOrderKey(purchase.orderId) !== normalizeOrderKey(printedOrderId))
   )
     return false;
 
