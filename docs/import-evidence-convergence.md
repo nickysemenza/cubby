@@ -1381,6 +1381,14 @@ An older source-wide Product finding closes only when its retained source
 fingerprint matches and every principal line has a distinct current Expense
 with a live Product; one linked line cannot settle another line's question.
 
+Creating a Product for an accepted line reads the line and its candidates from
+the one preparation of the same owner, source, checksum and Vendor whose
+extraction equals the accepted extraction. When none is equal, a single
+preparation that differs only in `orderedAt` serves instead: a sender that
+prints no order date leaves each extraction its own receipt-derived time. The
+accepted order time and Purchase date stay as recorded. Any other difference,
+or more than one candidate preparation, is refused.
+
 Pricing a foreign item through ordinary Expense update is refused. This
 protection follows its retained source binding even if its Purchase or
 classification changes; coverage separately requires the current Purchase and

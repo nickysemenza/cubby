@@ -2123,6 +2123,22 @@ describe("reviewed accepted source Product association", () => {
         },
       ],
     };
+    // A preparation that extracted another order time is the same original;
+    // one that also disagrees on any other field is not.
+    const differing = (path: string, value: string) =>
+      w.db.update(importPreparedOrder).set({
+        extraction: sql`jsonb_set(${importPreparedOrder.extraction}, ${path}, ${value}::jsonb)`,
+      });
+    await differing("{candidate,orderedAt}", '"2026-09-03"');
+    await differing("{candidate,merchant}", '"Synthetic other retailer"');
+    await expect(
+      prepareSourceOrderReconciliation(
+        ctx.db,
+        { sourceOrderId: w.association.id, resolution },
+        ctx.actor,
+      ),
+    ).rejects.toThrow(/preparation is missing, changed or ambiguous/);
+    await differing("{candidate,merchant}", '"Synthetic photo retailer"');
     const review = await prepareSourceOrderReconciliation(
       ctx.db,
       { sourceOrderId: w.association.id, resolution },
