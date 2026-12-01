@@ -62,6 +62,7 @@ import { stagePhotoImport } from "~/server/domains/photo-import/service/photo-im
 import { mergeProducts } from "~/server/domains/product/repo/merge";
 import { acceptedOrders } from "~/server/domains/purchase-import/repo/accepted-order-read";
 import { loadRunDetail } from "~/server/domains/run/repo/run-detail";
+import { publishRunFinding } from "~/server/domains/run/repo/run-finding";
 import {
   sourceObservationColumns,
   sourceObservationFrom,
@@ -566,6 +567,32 @@ async function createConvergenceHarness(ctx: TestDbContext) {
       );
     if (!accepted || !line)
       throw new Error("Accepted retailer evidence missing");
+    const title = accepted.extraction.candidate?.lines[0]?.title;
+    if (!accepted.ledgerPartyId || !title)
+      throw new Error("Missing source facts");
+    const reason = "Synthetic source identity needs research";
+    const finding = await publishRunFinding(db, {
+      runId: accepted.runId,
+      ledgerPartyId: accepted.ledgerPartyId,
+      entityKind: "purchase",
+      entityId: purchase.id,
+      kind: "product_unresolved",
+      summary: `Product resolution is required for “${title}”: ${reason}`,
+      proposedFix: null,
+      evidenceFingerprint: await sha256Hex(
+        JSON.stringify({ observationId: accepted.id, lineIndex: 0, reason }),
+      ),
+    });
+    const unrelated = await publishRunFinding(db, {
+      runId: accepted.runId,
+      ledgerPartyId: accepted.ledgerPartyId,
+      entityKind: "purchase",
+      entityId: purchase.id,
+      kind: "product_unresolved",
+      summary: `Product resolution is required for “${title}”: ${reason}`,
+      proposedFix: null,
+      evidenceFingerprint: "synthetic-unrelated-fingerprint",
+    });
     const review = await prepareSourceOrderReconciliation(
       db,
       {
@@ -597,6 +624,17 @@ async function createConvergenceHarness(ctx: TestDbContext) {
         actor,
       ),
     ).toMatchObject({ purchaseId: receipt.purchaseId, alreadyApplied: true });
+    const [settledFinding] = await database
+      .select()
+      .from(schema.runFinding)
+      .where(eq(schema.runFinding.id, finding.id));
+    expect(settledFinding?.status).toBe("applied");
+    expect(settledFinding?.resolutions).toHaveLength(1);
+    const [unrelatedFinding] = await database
+      .select()
+      .from(schema.runFinding)
+      .where(eq(schema.runFinding.id, unrelated.id));
+    expect(unrelatedFinding?.status).toBe("pending");
     expect(await database.select().from(schema.inventoryEntry)).toEqual(
       stockBefore,
     );

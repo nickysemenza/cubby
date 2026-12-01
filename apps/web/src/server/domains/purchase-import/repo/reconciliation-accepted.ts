@@ -10,6 +10,7 @@ import {
   type PrepareSourceOrderReconciliationInput,
 } from "@cubby/schemas/purchase-import";
 import { minorToMoney } from "@cubby/shared";
+import { sha256Hex } from "@cubby/shared/sha256";
 import { and, eq, desc, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -20,6 +21,7 @@ import { outer } from "~/server/db/helpers/related";
 import { requested } from "~/server/db/helpers/requested";
 import { evidenceBinding, recordKey } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { runFinding } from "~/server/db/retained-tables";
 import {
   auditLog,
   expense,
@@ -1337,6 +1339,88 @@ async function acceptedSettlementPreview(
   };
 }
 
+/** Close only the exact source-line finding whose producer fingerprint proves its identity. */
+async function settleAcceptedProductFindings(
+  db: Database,
+  state: Awaited<ReturnType<typeof acceptedState>>,
+  actor: ActorContext,
+  resolution: Resolution,
+) {
+  if (actor.channel === "system") return;
+  const lines = resolution.lines.filter(
+    (line) => line.productId || line.newProduct,
+  );
+  if (!lines.length || !state.fact.ledgerPartyId) return;
+  await withTransaction(db, async (tx) => {
+    const open = await tx
+      .select()
+      .from(runFinding)
+      .where(
+        and(
+          eq(runFinding.entityKind, "purchase"),
+          eq(runFinding.entityId, state.target.id),
+          eq(runFinding.ledgerPartyId, state.fact.ledgerPartyId),
+          eq(runFinding.kind, "product_unresolved"),
+          eq(runFinding.active, true),
+          eq(runFinding.status, "pending"),
+          isNull(runFinding.proposedFix),
+        ),
+      )
+      .for("update");
+    const { resolveRunFindingRow } =
+      await import("~/server/domains/run/repo/run-finding");
+    const { reconciliationFingerprint } =
+      await import("~/server/domains/purchase-import/repo/reconciliation-observations");
+    for (const line of lines) {
+      const item = state.fact.extraction.candidate?.lines[line.lineIndex];
+      const expenseRow = state.expenses.find(
+        (row) => row.shortcode === line.expenseId,
+      );
+      if (!item || !expenseRow) continue;
+      const [current] = await tx
+        .select({ productId: expense.productId })
+        .from(expense)
+        .where(and(eq(expense.id, expenseRow.id), notDeleted(expense)));
+      const selectedProduct = line.productId
+        ? await resolveOrThrow(db, "product", line.productId)
+        : current?.productId;
+      if (!selectedProduct || current?.productId !== selectedProduct) continue;
+      const prefix = `Product resolution is required for “${item.title}”: `;
+      for (const finding of open) {
+        if (!finding.summary.startsWith(prefix)) continue;
+        const reason = finding.summary.slice(prefix.length);
+        const fingerprints = [
+          await sha256Hex(
+            JSON.stringify({
+              observationId: state.fact.id,
+              lineIndex: line.lineIndex,
+              reason,
+            }),
+          ),
+          await reconciliationFingerprint({
+            observationId: state.fact.id,
+            expenseId: expenseRow.id,
+            lineIndex: line.lineIndex,
+            reason,
+          }),
+        ];
+        if (!fingerprints.includes(finding.evidenceFingerprint)) continue;
+        await resolveRunFindingRow(tx, finding.id, {
+          verdict: "correct",
+          intent: "apply",
+          actorUserId: actor.userId,
+          status: "applied",
+          metadata: {
+            kind: "accepted_product_identity",
+            sourceOrderId: state.fact.id,
+            lineIndex: line.lineIndex,
+          },
+        });
+      }
+    }
+  });
+}
+
 /** The existing line's Product override is a durable member decision; its money stays accepted. */
 export async function commitAcceptedSourceOrderReconciliation(
   db: Database,
@@ -1496,6 +1580,12 @@ export async function commitAcceptedSourceOrderReconciliation(
         "Accepted Product association must preserve money, item ownership and settlement",
       );
     }
+    await settleAcceptedProductFindings(
+      database,
+      state,
+      actor,
+      input.resolution,
+    );
     return commitAcceptedSourceOrderReconciliationOut.parse({
       purchaseId: parseShortcodeFor("purchase", state.target.shortcode),
       alreadyApplied: !changed,

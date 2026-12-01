@@ -1372,6 +1372,12 @@ Expenses; every selected line still matches its amount, role and quantity. Missi
 require a reviewed maintenance repair, not a replay that silently changes
 accepted data.
 
+When a member binds an accepted line to a Product, the writer closes an open
+source-line Product finding only when its producer fingerprint proves the same
+observation, line and reason and the live Expense still names that Product.
+Replay applies the same check without duplicating a resolution. Other findings
+remain open until their own evidence is resolved.
+
 Pricing a foreign item through ordinary Expense update is refused. This
 protection follows its retained source binding even if its Purchase or
 classification changes; coverage separately requires the current Purchase and
