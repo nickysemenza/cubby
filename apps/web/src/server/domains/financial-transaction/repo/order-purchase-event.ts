@@ -1,4 +1,5 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
+import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 import { sourceActor } from "@cubby/schemas/kernel/stage";
 import { minorToMoney } from "@cubby/shared";
 
@@ -20,10 +21,8 @@ import {
   planLineMatch,
   restatesRecordedLines,
 } from "~/server/domains/purchase-import/policy/accepted-source";
-import {
-  lineTitleKey,
-  sameLineTitle,
-} from "~/server/domains/purchase-import/policy/import-lines";
+import { sameLineTitle } from "~/server/domains/purchase-import/policy/import-lines";
+import { restatesOrderCapture } from "~/server/domains/purchase-import/policy/order-cancellation";
 import {
   canonicalOrderId,
   normalizeOrderKey,
@@ -273,33 +272,17 @@ function holdsBookingDecision(c: Pure, subject: string) {
   });
 }
 
-/**
- * A cancellation restates a capture only with explicit whole-order evidence:
- * the capture's priced total and lines, and the same total and every line.
- */
-function restatesCapture(cancel: OrderHead, order: OrderHead) {
-  if (
-    order.refund ||
-    !order.policy.writesLines ||
-    order.policy.unpriced ||
-    !order.date ||
-    order.totalMinor === null ||
-    cancel.totalMinor !== order.totalMinor ||
-    !cancel.lines.length
-  )
-    return false;
-  const facts = (row: OrderHead) =>
-    row.lines
-      .map((line) =>
-        canonicalJson([
-          lineTitleKey(line.title),
-          line.lineKind,
-          line.amountMinor?.toString() ?? null,
-        ]),
-      )
-      .sort();
-  return canonicalJson(facts(cancel)) === canonicalJson(facts(order));
-}
+/** A cancellation retracts only a capture the import could book whole. */
+const restatesCapture = (cancel: OrderHead, order: OrderHead) =>
+  !order.refund &&
+  order.policy.writesLines &&
+  !order.policy.unpriced &&
+  !!order.date &&
+  order.totalMinor !== null &&
+  restatesOrderCapture(
+    cancel.observation.extraction.candidate,
+    order.observation.extraction.candidate,
+  );
 
 /** A live bank movement this order's printed payments are bound to. */
 function bankSettled(
@@ -378,6 +361,8 @@ function retractionHold(
     };
   if (
     manualSeeds.length ||
+    // Spending a member entered joined this booking; it is not the import's.
+    own.some(({ key }) => key.startsWith("manual:")) ||
     subjects.some((subject) => holdsBookingDecision(c, subject)) ||
     events.some(
       (event) =>
@@ -438,8 +423,10 @@ function retractCancelledOrder(c: Pure) {
 
 /**
  * A live bank movement the payment scope matched to every printed payment of
- * this capture, totalling it and settling no other Purchase: the evidence
- * that makes a revised capture the order's head.
+ * this capture, totalling it, settling no other Purchase and naming the
+ * capture's merchant or Vendor unless a member joined them: the independent
+ * evidence that makes a revised capture the order's head. An equal amount
+ * alone is coincidence.
  */
 function bankProvesCapture(
   input: Input,
@@ -452,7 +439,15 @@ function bankProvesCapture(
   );
   if (!payments.length || order.totalMinor === null) return false;
   const bound = effectiveBindings(input.orderBindings);
-  const charges = new Set<string>();
+  const vendor = input.vendors.find(
+    (row) => row.id === order.observation.vendorId && !row.deletedAt,
+  );
+  const names = [
+    order.observation.extraction.candidate?.merchant,
+    vendor?.name,
+    ...(vendor?.aliases ?? []),
+  ].flatMap((name) => (name ? [statementMerchantKey(name)] : []));
+  const charges = new Map<string, boolean>();
   for (const payment of payments) {
     const binding = bound.find(
       (row) =>
@@ -461,13 +456,19 @@ function bankProvesCapture(
         row.eventKey.startsWith("bank:"),
     );
     if (!binding) return false;
-    charges.add(binding.eventKey.slice(5));
+    const id = binding.eventKey.slice(5);
+    charges.set(id, !!charges.get(id) || binding.basis === "decision");
   }
   let total = 0n;
-  for (const id of charges) {
+  for (const [id, joined] of charges) {
     const charge = input.transactions.find((row) => row.id === id);
+    const merchant = statementMerchantKey(
+      charge?.merchant ?? charge?.rawDescription ?? "",
+    );
     if (
       !charge ||
+      (!joined &&
+        !names.some((name) => !!name && merchant.includes(name))) ||
       charge.deletedAt ||
       charge.kind !== "purchase" ||
       ["void", "expected"].includes(charge.status) ||
@@ -833,7 +834,7 @@ export function reconcileOrderPurchase(
         manualSeeds,
         belongs: paymentBelongsToOrder,
       });
-      if (!hold) return retractCancelledOrder(c);
+          if (!hold) return retractCancelledOrder(c);
       // The booking stands exactly as without the cancellation.
       if (hold.kind === "unsupported") c.gap.unsupported(hold.question);
       else c.gap.decision(hold.question);

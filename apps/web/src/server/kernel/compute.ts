@@ -863,10 +863,26 @@ function createPure(
       owned?.entityId ??
       shared?.id ??
       recordIdentity(state.scope, declared.name, naturalKey);
+    // A derivation retirement leaves this scope's own identity a tombstone
+    // with no RecordKey; declaring it again revives it. A member's rejection
+    // keeps its RecordKey, so it never reaches here.
+    const tombstone = state.entityReferences.get(id);
+    const revived =
+      !owned &&
+      !shared &&
+      !!tombstone?.deletedAt &&
+      !tombstone.mergedIntoId &&
+      tombstone.kind === declared.entity;
+    if (revived) {
+      const reference = { ...tombstone, deletedAt: null };
+      state.entityReferences.set(id, reference);
+      if (tombstone.shortcode)
+        state.entityReferences.set(tombstone.shortcode, reference);
+    }
     const existingCode =
       typeof owned?.stored?.shortcode === "string"
         ? owned.stored.shortcode
-        : (shared?.shortcode ?? null);
+        : (shared?.shortcode ?? (revived ? tombstone.shortcode : null));
     const code =
       existingCode ??
       (declared.entity && isShortcodeEntity(declared.entity)

@@ -49,6 +49,7 @@ import {
 } from "~/server/domains/financial-transaction/repo/money-read-indexes";
 import { combinedChargeAllocations } from "~/server/domains/purchase-import/policy/combined-charge";
 import { normalizeOrderKey } from "~/server/domains/purchase-import/policy/order-identity";
+import { supersededByCancellation } from "~/server/domains/purchase-import/policy/order-cancellation";
 import {
   paymentBankEventKey,
   createOrderPaymentMatcher,
@@ -1295,8 +1296,21 @@ export const paymentMatching: Pick<
       input.paymentsByOrder.get(order.id) ?? [];
     // A merchant cancellation may reprint the original payment; it proves no
     // charge and never revises one. The order scope reads it by event key.
-    const heads = acceptedOrderHeads(input.orders, c).filter(
-      (head) => head.extraction.candidate?.sourceEvent !== "cancelled",
+    // A capture it restates stops planning while another capture stands.
+    const accepted = acceptedOrderHeads(input.orders, c);
+    const cancelled = (head: Order) =>
+      head.extraction.candidate?.sourceEvent === "cancelled";
+    const superseded = new Set<Order>();
+    for (const event of new Set(accepted.map(orderEventKey))) {
+      const same = accepted.filter((head) => orderEventKey(head) === event);
+      for (const head of supersededByCancellation(
+        same.filter((head) => !cancelled(head)),
+        same.filter(cancelled),
+      ))
+        superseded.add(head);
+    }
+    const heads = accepted.filter(
+      (head) => !cancelled(head) && !superseded.has(head),
     );
     const headsByPaymentSet = new Map<string, Order[]>();
     const events = new Map<string, Order>();
