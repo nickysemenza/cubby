@@ -226,9 +226,11 @@ export interface ScopeReads {
     keys: readonly Key[],
     where: SQL,
   ): Promise<InferSelectModel<T>[]>;
+  /** `accepted` also returns baseline bindings a computation hides. */
   bindings(by: {
     events?: readonly string[];
     facts?: readonly FactRef[];
+    accepted?: boolean;
   }): Promise<Binding[]>;
   /**
    * Stored outputs of declared asks a later read depends on, null when none
@@ -522,12 +524,7 @@ export function createReads(
       );
     const { rows, revs } = await revised(
       evidenceBinding,
-      and(
-        or(...predicates) ?? sql`false`,
-        mode.hideBaseline
-          ? sql`${evidenceBinding.basis} <> ${"baseline" satisfies BindingBasis}`
-          : undefined,
-      )!,
+      or(...predicates) ?? sql`false`,
       keys,
     );
     // SAFETY: rows come from `select().from(evidenceBinding)`.
@@ -727,10 +724,15 @@ export function createReads(
         throw new KernelContractError(
           `Reconciler ${reconciler.scope} reads undeclared evidence bindings`,
         );
-      return bindingReader(scopes, [
+      const bindings = await bindingReader(scopes, [
         ...(by.events ?? []).map(bindingEventKey),
         ...(by.facts ?? []).map(bindingFactKey),
       ]);
+      return mode.hideBaseline && !by.accepted
+        ? bindings.filter(
+            (binding) => binding.basis !== ("baseline" satisfies BindingBasis),
+          )
+        : bindings;
     },
 
     async answers(asks) {

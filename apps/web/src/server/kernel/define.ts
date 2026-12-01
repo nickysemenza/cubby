@@ -489,13 +489,6 @@ export interface Pure {
     options?: { decision?: string },
   ): void;
   bind(fact: FactRef, eventKey: string, basis?: "proven" | "decision"): void;
-  /**
-   * This scope's accepted bindings of one fact kind, also while a computation
-   * hides the baseline. `sole` means no other binding names the fact.
-   */
-  acceptedBindings(
-    kind: string,
-  ): readonly { fact: FactRef; eventKey: string; sole: boolean }[];
   /** Keep this scope's exact accepted binding during an otherwise reviewed rewrite. */
   keepBaselineBinding(fact: FactRef, eventKey: string): void;
   /** Merge existing ids or local natural keys through the declared policy; a member may name the survivor. */

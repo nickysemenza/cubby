@@ -252,7 +252,7 @@ async function computeBatchInPhase(
 
   let inputs: Map<string, unknown>;
   let owned: Map<string, OwnedRecord[]>;
-  let storedBindings: Map<string, StoredBinding[]>;
+  let storedBindings: Map<string, Binding[]>;
   try {
     [inputs, owned, storedBindings] = await Promise.all([
       reconciler.load(reads, scopeKeys),
@@ -342,7 +342,6 @@ async function computeBatchInPhase(
         shortcodeOwners,
         entityReferences: new Map(entityReferences),
         owned: owned.get(scope.key) ?? [],
-        accepted: storedBindings.get(scope.key) ?? [],
         answers,
         decisions,
         tracked,
@@ -755,29 +754,14 @@ async function loadOwned(
   return owned;
 }
 
-type StoredBinding = Binding & { sole: boolean };
-
 async function loadStoredBindings(
   q: Q,
   reconciler: Reconciler,
   scopes: readonly ScopeRef[],
-): Promise<Map<string, StoredBinding[]>> {
-  const stored = new Map<string, StoredBinding[]>();
+): Promise<Map<string, Binding[]>> {
+  const stored = new Map<string, Binding[]>();
   const rows = await q
-    .select({
-      scopeKind: evidenceBinding.scopeKind,
-      scopeKey: evidenceBinding.scopeKey,
-      factKind: evidenceBinding.factKind,
-      factId: evidenceBinding.factId,
-      eventKey: evidenceBinding.eventKey,
-      basis: evidenceBinding.basis,
-      // A fact has one binding per basis, so any other binding names it too.
-      // Qualified by table name: a single-table select leaves columns bare.
-      sole: sql<boolean>`NOT EXISTS (SELECT 1 FROM "EvidenceBinding" other
-        WHERE other."factKind" = "EvidenceBinding"."factKind"
-          AND other."factId" = "EvidenceBinding"."factId"
-          AND other.basis <> "EvidenceBinding".basis)`,
-    })
+    .select()
     .from(evidenceBinding)
     .where(
       and(
@@ -792,7 +776,6 @@ async function loadStoredBindings(
       eventKey: row.eventKey,
       basis: row.basis,
       scope: { kind: row.scopeKind, key: row.scopeKey },
-      sole: row.sole,
     });
     stored.set(row.scopeKey, list);
   }
@@ -816,7 +799,6 @@ function createPure(
     shortcodeOwners: Map<string, string>;
     entityReferences: Map<string, EntityReference>;
     owned: readonly OwnedRecord[];
-    accepted: readonly StoredBinding[];
     answers: ReadonlyMap<string, { inputHash: string; output: Json | null }>;
     decisions: ReadonlyMap<string, readonly DecisionRow[]>;
     tracked: Tracked;
@@ -1225,14 +1207,6 @@ function createPure(
           `Reconciler ${reconciler.scope} binds evidence without declaring bindingWrites`,
         );
       bindings.push({ fact, eventKey, basis });
-    },
-    acceptedBindings(kind) {
-      return state.accepted
-        .filter(
-          (binding) =>
-            binding.basis === "baseline" && binding.fact.kind === kind,
-        )
-        .map(({ fact, eventKey, sole }) => ({ fact, eventKey, sole }));
     },
     keepBaselineBinding(fact, eventKey) {
       if (!writesBindings)
