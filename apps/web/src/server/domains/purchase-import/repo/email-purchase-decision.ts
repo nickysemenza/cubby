@@ -351,8 +351,9 @@ export async function purchaseLinkQuestionActions(
       id: email.id,
       shortcode: email.shortcode,
       checksum: email.checksum,
-      purchaserAnswered: sql<boolean>`EXISTS (
-        SELECT 1 FROM "Decision" purchaser
+      purchaserAtMicros: sql<string | null>`(
+        SELECT floor(extract(epoch from max(purchaser.at)) * 1000000)::bigint::text
+        FROM "Decision" purchaser
         WHERE purchaser.subject = 'email:' || "Email".id::text
           AND purchaser.channel = ${decisionChannel.enum.assignment}
           AND purchaser.slot = ${"purchaser"}
@@ -418,9 +419,17 @@ export async function purchaseLinkQuestionActions(
     ),
   );
   const waitByEmail = new Map(waits);
+  const purchaserAnsweredAfterWait = (mail: (typeof emails)[number]) => {
+    if (mail.purchaserAtMicros === null) return false;
+    const wait = waitByEmail.get(mail.id);
+    return (
+      !wait ||
+      BigInt(mail.purchaserAtMicros) >= BigInt(wait.latest.timestampMicros)
+    );
+  };
   const eligibleEmails = new Set(
     emails.flatMap((mail) => {
-      if (mail.purchaserAnswered) return [];
+      if (purchaserAnsweredAfterWait(mail)) return [];
       const currentDistinctChoice = historyLinks.some(
         (link) =>
           link.emailId === mail.id &&
@@ -436,7 +445,7 @@ export async function purchaseLinkQuestionActions(
   );
   const historicalOptions = await Promise.all(
     emails.map(async (mail) => {
-      if (!mail.checksum || mail.purchaserAnswered) return [];
+      if (!mail.checksum || purchaserAnsweredAfterWait(mail)) return [];
       const wait = waitByEmail.get(mail.id);
       const currentMemberChoices = historyLinks.filter(
         (link) =>

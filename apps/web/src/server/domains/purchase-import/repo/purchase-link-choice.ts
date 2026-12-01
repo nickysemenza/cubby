@@ -204,8 +204,18 @@ export async function currentPurchaseLinkWait(
     history[3]?.judgment.kind === "unresolved" &&
     history[3].judgment.category === "identity_ambiguity" &&
     history[3].producer?.kind === "agent";
+  const sessionLinkAfterAmbiguity =
+    isSameSourceEntry(history[1]) &&
+    history[1]?.judgment.kind === "linked" &&
+    history[1].producer?.kind === "agent" &&
+    history[1].purpose === "member_session" &&
+    isSameSourceEntry(history[2]) &&
+    history[2]?.judgment.kind === "unresolved" &&
+    history[2].judgment.category === "identity_ambiguity" &&
+    history[2].producer?.kind === "agent";
   const retractedSequence = currentAgentAmbiguity && sessionLinkBetweenWaits;
-  const reopenedQuestionSequence = currentQuestion && sessionLinkBetweenWaits;
+  const reopenedQuestionSequence =
+    currentQuestion && (sessionLinkBetweenWaits || sessionLinkAfterAmbiguity);
   if (!currentQuestion && !retractedSequence) return null;
   return {
     history,
