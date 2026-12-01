@@ -4,7 +4,12 @@ import {
   emailPurchaseDecisionOut,
   type EmailPurchaseDecisionInput,
 } from "@cubby/schemas/email-actions";
-import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  type LedgerPartyId,
+} from "@cubby/schemas/identifiers";
+import { decisionChannel, decisionKind } from "@cubby/schemas/kernel/stage";
 import type { KernelGapAction } from "@cubby/schemas/kernel/stage";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
@@ -337,6 +342,7 @@ export async function decideEmailPurchase(
 export async function purchaseLinkQuestionActions(
   db: Database,
   shortcodes: readonly string[],
+  memberPartyId?: LedgerPartyId,
 ): Promise<Map<string, KernelGapAction[]>> {
   if (!shortcodes.length) return new Map();
   const q = repositoryQueries(db);
@@ -345,10 +351,22 @@ export async function purchaseLinkQuestionActions(
       id: email.id,
       shortcode: email.shortcode,
       checksum: email.checksum,
+      purchaserAnswered: sql<boolean>`EXISTS (
+        SELECT 1 FROM "Decision" purchaser
+        WHERE purchaser.subject = 'email:' || "Email".id::text
+          AND purchaser.channel = ${decisionChannel.enum.assignment}
+          AND purchaser.slot = ${"purchaser"}
+          AND purchaser.kind = ${decisionKind.enum.set}
+          AND purchaser.value->>'checksum' = "Email".checksum
+      )`,
     })
     .from(email)
     .where(
-      and(inArray(email.shortcode, [...shortcodes]), isNull(email.deletedAt)),
+      and(
+        inArray(email.shortcode, [...shortcodes]),
+        isNull(email.deletedAt),
+        memberPartyId ? eq(email.ledgerPartyId, memberPartyId) : undefined,
+      ),
     );
   if (!emails.length) return new Map();
   const links = emailLinkDecisionsReadForEmails(
@@ -372,7 +390,11 @@ export async function purchaseLinkQuestionActions(
       ),
     q
       .select()
-      .from(historyView)
+      .from(
+        emails.length === 1
+          ? emailLinkDecisionHistoryReadForEmail(sql`${emails[0]!.id}::uuid`)
+          : historyView,
+      )
       .where(
         inArray(
           historyView.emailId,
@@ -380,14 +402,42 @@ export async function purchaseLinkQuestionActions(
         ),
       ),
   ]);
+  const waits = await Promise.all(
+    emails.map(
+      async (mail) =>
+        [
+          mail.id,
+          mail.checksum
+            ? await currentPurchaseLinkWait(
+                db,
+                parseEntityId("email", mail.id),
+                mail.checksum,
+              )
+            : null,
+        ] as const,
+    ),
+  );
+  const waitByEmail = new Map(waits);
+  const eligibleEmails = new Set(
+    emails.flatMap((mail) => {
+      if (mail.purchaserAnswered) return [];
+      const currentDistinctChoice = historyLinks.some(
+        (link) =>
+          link.emailId === mail.id &&
+          link.evidenceChecksum === mail.checksum &&
+          link.active &&
+          link.authority === "member" &&
+          link.decision === "distinct",
+      );
+      return waitByEmail.get(mail.id)?.validPrevious || currentDistinctChoice
+        ? [mail.id]
+        : [];
+    }),
+  );
   const historicalOptions = await Promise.all(
     emails.map(async (mail) => {
-      if (!mail.checksum) return [];
-      const wait = await currentPurchaseLinkWait(
-        db,
-        parseEntityId("email", mail.id),
-        mail.checksum,
-      );
+      if (!mail.checksum || mail.purchaserAnswered) return [];
+      const wait = waitByEmail.get(mail.id);
       const currentMemberChoices = historyLinks.filter(
         (link) =>
           link.emailId === mail.id &&
@@ -443,7 +493,7 @@ export async function purchaseLinkQuestionActions(
     : [];
   return new Map(
     emails.flatMap((row) => {
-      if (!row.checksum) return [];
+      if (!row.checksum || !eligibleEmails.has(row.id)) return [];
       const actions = candidates
         .filter(
           (link) =>

@@ -619,6 +619,13 @@ async function queryWorkQueue(
   const sourceById = new Map(
     composition.sources.map((source) => [source.id, source]),
   );
+  const preservedReasons = new Map(
+    row.items.flatMap(({ source, key, reason, reasonKeys }) =>
+      sourceById.get(source)?.preserveReason
+        ? [[key, { reason, reasonKeys }] as const]
+        : [],
+    ),
+  );
   const items: WorkQueueRow[] = row.items.map(({ source, ...item }) => {
     const declared = sourceById.get(source);
     return workQueueOutSchema.shape.items.element.parse({
@@ -640,7 +647,15 @@ async function queryWorkQueue(
     };
     if (gaps) {
       item.gaps = gaps;
-      if (gaps.length) item.reasonKeys = gaps.map((gap) => gap.check);
+      if (gaps.length) {
+        const preserved = preservedReasons.get(item.key);
+        if (preserved) {
+          item.reason = preserved.reason;
+          item.reasonKeys = preserved.reasonKeys;
+        } else {
+          item.reasonKeys = gaps.map((gap) => gap.check);
+        }
+      }
     }
   });
   // Member routing fences rows, not imagery borrowed through linked records,

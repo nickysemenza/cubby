@@ -48,5 +48,6 @@ export const workQueueHandlers = implementOperationDomain(workQueueContract, {
       id: input.id,
       memberPartyId: (await context.currentParty())?.id ?? null,
       memberOnly: false,
+      memberDecision: !context.actorContext.runId,
     }),
 });
