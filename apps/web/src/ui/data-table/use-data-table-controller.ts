@@ -102,7 +102,7 @@ export function useDataTableController<TItem extends RowData>({
   onRowClick,
   rowLines = "single",
 }: {
-  /** A table inside a record page: always single-line rows. */
+  /** A table inside a record page: single-line rows, grouped column kept. */
   embedded?: boolean;
   table: ITable<TItem>;
   infiniteScroll?: InfiniteScrollControls;
@@ -184,16 +184,17 @@ export function useDataTableController<TItem extends RowData>({
           .map((column) => column.id)
           .join(",")
       : "";
-  // Painted nowhere: the empty columns, those section headers already state,
-  // and those a two-line row draws on its second line.
+  // Painted nowhere: the empty columns, those a page list's section headers
+  // already state, and those a two-line row draws on its second line. A
+  // record's own grouped table keeps its grouped column to edit in place.
   const unpaintedColumns = useMemo<ReadonlySet<string>>(
     () =>
       new Set([
         ...emptyColumns,
-        ...(groupedKey ? groupedKey.split(",") : []),
+        ...(!embedded && groupedKey ? groupedKey.split(",") : []),
         ...(secondLineKey ? secondLineKey.split(",") : []),
       ]),
-    [emptyColumns, groupedKey, secondLineKey],
+    [emptyColumns, embedded, groupedKey, secondLineKey],
   );
   const revealEmptyColumns = useCallback((columnIds: readonly string[]) => {
     setRevealedEmpty((previous) => new Set([...previous, ...columnIds]));
