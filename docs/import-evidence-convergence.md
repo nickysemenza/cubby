@@ -1473,6 +1473,8 @@ Replacement findings use their exact Expense identity for the same check.
 An audit finding whose sole effect is a missing Product uses its exact Expense
 identity. The audit preserves separate identity, quantity and package questions;
 binding one Product cannot settle those questions.
+If that Product is later unlinked, a fresh audit can file the missing
+association again. A member's dismissal remains recorded and is not reopened.
 Replay applies the same check without duplicating a resolution. Other findings
 remain open until their own evidence is resolved.
 An older source-wide Product finding closes only when its retained source

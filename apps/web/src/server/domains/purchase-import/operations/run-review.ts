@@ -24,11 +24,13 @@ import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
 import { sha256Hex } from "@cubby/shared/sha256";
 import {
   and,
+  desc,
   eq,
   inArray,
   isNotNull,
   isNull,
   lt,
+  like,
   ne,
   notInArray,
   or,
@@ -48,11 +50,13 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   purchase,
   expense,
+  auditLog,
   product,
   ledgerParty,
   photoGroupProposal,
   run as runTable,
   runOperation,
+  runFinding,
   photoRunImage,
 } from "~/server/db/schema";
 import { emitEmailRunAssignment } from "~/server/domains/purchase-import/repo/mail-run-kernel";
@@ -652,7 +656,60 @@ export async function auditImportBatch(
                 notDeleted(expense),
               ),
             );
-          return current ? publishRunFinding(database, publication) : null;
+          if (!current) return null;
+          const [previous] = await getDb(database)
+            .select({
+              id: runFinding.id,
+              status: runFinding.status,
+              active: runFinding.active,
+              evidenceFingerprint: runFinding.evidenceFingerprint,
+            })
+            .from(runFinding)
+            .where(
+              and(
+                eq(runFinding.ledgerPartyId, scope.ledgerPartyId),
+                eq(runFinding.entityKind, "expense"),
+                eq(runFinding.entityId, missingProductExpenseId),
+                eq(runFinding.kind, "product_unresolved"),
+                isNull(runFinding.proposedFix),
+                like(runFinding.evidenceFingerprint, "audit:missing-product:%"),
+              ),
+            )
+            .orderBy(desc(runFinding.createdAt), desc(runFinding.id))
+            .limit(1)
+            .for("update");
+          const [productEdit] = await getDb(database)
+            .select({ id: auditLog.id })
+            .from(auditLog)
+            .where(
+              and(
+                eq(auditLog.entityKind, "expense"),
+                eq(auditLog.entityId, missingProductExpenseId),
+                sql`${auditLog.changes} ? 'productId'`,
+              ),
+            )
+            .orderBy(desc(auditLog.createdAt), desc(auditLog.id))
+            .limit(1);
+          const currentFingerprint = `audit:missing-product:state:${productEdit?.id ?? "initial"}`;
+          if (
+            previous &&
+            (!previous.active ||
+              previous.status === "pending" ||
+              (previous.status !== "applied" &&
+                (!previous.evidenceFingerprint.startsWith(
+                  "audit:missing-product:state:",
+                ) ||
+                  previous.evidenceFingerprint === currentFingerprint)))
+          )
+            return {
+              id: previous.id,
+              created: false,
+              open: previous.active && previous.status === "pending",
+            };
+          return publishRunFinding(database, {
+            ...publication,
+            evidenceFingerprint: currentFingerprint,
+          });
         })
       : await publishRunFinding(db, publication);
     if (!inserted) continue;
