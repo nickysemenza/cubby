@@ -1,7 +1,7 @@
 import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
 import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
 import type { RowData } from "@tanstack/react-table";
-import { useEffect, useSyncExternalStore } from "react";
+import { type ReactNode, useEffect, useSyncExternalStore } from "react";
 
 import { Button } from "~/ui/primitives/button";
 import {
@@ -166,8 +166,9 @@ function CueContent<TItem extends RowData>({
 
 /**
  * "+N empty" (restorable) and "+N columns ›" (scrolls the pane) for one
- * table, placed by a host outside the table, such as a section heading.
- * While it is mounted the table's own header-row cue steps aside.
+ * table: a page list draws it in its header row, and a record page may place
+ * it in a section heading. While one is mounted, a record table's own
+ * header-row cue steps aside.
  */
 export function TableColumnCue<TItem extends RowData>({
   table,
@@ -182,22 +183,25 @@ export function TableColumnCue<TItem extends RowData>({
   return <CueContent table={table} />;
 }
 
-/**
- * The cue at the end of the pane's header row, pinned while the grid
- * scrolls beneath it. Renders nothing while a host shows the cue instead.
- */
-export function PaneColumnCue<TItem extends RowData>({
+/** A record table's cue until a heading places `TableColumnCue` instead. */
+export function RecordTableCue<TItem extends RowData>({
   table,
 }: {
   table: CubbyTable<TItem>;
 }) {
-  const cue = useColumnCue(table);
-  if (cue.hosts > 0 || (cue.empty.length === 0 && cue.after === 0)) return null;
+  return useColumnCue(table).hosts > 0 ? null : <CueContent table={table} />;
+}
+
+/**
+ * The end of the pane's header row, pinned while the grid scrolls beneath it;
+ * it holds the page list's cue or a record table's yielding one.
+ */
+export function HeaderRowCue({ children }: { children: ReactNode }) {
   return (
     <div className="pointer-events-none sticky top-0 left-0 z-40 h-0 w-full">
-      {/* Opaque under the cue, fading over its leading 20px. */}
-      <div className="pointer-events-auto absolute top-0 right-0 flex h-(--table-header-height) items-center bg-[linear-gradient(to_left,var(--card)_calc(100%-20px),transparent)] pr-1 pl-5">
-        <CueContent table={table} />
+      {/* Opaque under the cue, fading over its leading 20px; gone when empty. */}
+      <div className="pointer-events-auto absolute top-0 right-0 flex h-(--table-header-height) items-center bg-[linear-gradient(to_left,var(--card)_calc(100%-20px),transparent)] pr-1 pl-5 empty:hidden">
+        {children}
       </div>
     </div>
   );

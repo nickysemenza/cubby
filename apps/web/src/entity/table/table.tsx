@@ -20,7 +20,11 @@ import {
   StaticTable,
   type StaticTableColumn,
 } from "~/ui/data-table/static-table";
-import { PaneColumnCue } from "~/ui/data-table/table-column-cue";
+import {
+  HeaderRowCue,
+  RecordTableCue,
+  TableColumnCue,
+} from "~/ui/data-table/table-column-cue";
 import { TABLE_SPILL_CELLS } from "~/ui/data-table/use-cell-spill";
 import { ValueChangeScope } from "~/ui/derived/value-change";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
@@ -1134,7 +1138,13 @@ function DesktopTableView<TItem extends RowData>({
               cellSelectionContainerProps.onKeyDown?.(event);
             }}
           >
-            <PaneColumnCue table={table} />
+            <HeaderRowCue>
+              {embedded ? (
+                <RecordTableCue table={table} />
+              ) : (
+                <TableColumnCue table={table} />
+              )}
+            </HeaderRowCue>
             <Table
               aria-label={ariaLabel}
               aria-busy={isTransitioning || isLoading}

@@ -299,7 +299,6 @@ const columnWidths = ["xs", "sm", "md", "lg", "xl"] as const;
  * set. Web tables never drop a column for width; they scroll sideways.
  */
 const COLUMN_PRIORITIES = ["essential", "default", "optional"] as const;
-export type ColumnPriority = (typeof COLUMN_PRIORITIES)[number];
 /**
  * Where a state option leaves its record: waiting on a member (`needs`),
  * under way (`active`) or over (`finished`). An option without `phase` is
