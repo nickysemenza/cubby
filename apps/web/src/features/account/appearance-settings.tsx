@@ -21,12 +21,6 @@ const APPEARANCE_OPTIONS: readonly (PickerOption & {
   { value: "dark", label: "Dark", icon: <MoonIcon className="size-4" /> },
 ];
 
-/** The current choice, for the collapsed section row. */
-export function useAppearanceDigest() {
-  const [setting] = useAppearanceSetting();
-  return APPEARANCE_OPTIONS.find((option) => option.value === setting)?.label;
-}
-
 export function AppearanceSettings() {
   const [setting, setSetting] = useAppearanceSetting();
   return (

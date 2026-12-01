@@ -4,7 +4,6 @@ import {
   expenseFiltersSchema,
   type Trade,
 } from "@cubby/schemas/project";
-import { ChartBarIcon } from "@phosphor-icons/react/dist/csr/ChartBar";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useQuery } from "@tanstack/react-query";
 import { getRouteApi, useNavigate } from "@tanstack/react-router";
@@ -21,9 +20,9 @@ import { useEntityMetadata } from "~/entity/metadata";
 import {
   type IndexedSection,
   IndexedSections,
-  SectionStack,
 } from "~/ui/data-table/indexed-sections";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
+import { Section } from "~/ui/layout/section";
 import { Stack } from "~/ui/layout/stack";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import {
@@ -304,8 +303,6 @@ function ExpenseAnalytics({
           sections={[
             {
               id: "analyze",
-              icon: ChartBarIcon,
-              overflowVisible: true,
               title: "Analyze",
               description:
                 "Complete server-calculated buckets over the same filters as the Ledger. No raw rows are grouped in the browser.",
@@ -322,8 +319,6 @@ function ExpenseAnalytics({
             },
             {
               id: "spending-category",
-              icon: ChartBarIcon,
-              overflowVisible: true,
               title: "Spending by category",
               description:
                 "Net per root category. Tax, shipping, and fees follow the items they were charged on; Uncategorized and Unclassified close the total. Click a bar to open its rows in the Ledger.",
@@ -336,8 +331,7 @@ function ExpenseAnalytics({
             },
             {
               id: "cost-type",
-              icon: ChartBarIcon,
-              overflowVisible: true,
+              pairs: "always",
               title: "Spending by Cost Type",
               description:
                 "Tax, shipping, and fees follow the items they were charged on.",
@@ -355,8 +349,7 @@ function ExpenseAnalytics({
             },
             {
               id: "trade",
-              icon: ChartBarIcon,
-              overflowVisible: true,
+              pairs: "always",
               title: "Spending by Trade",
               description: selectedCostType ? (
                 <button
@@ -383,8 +376,6 @@ function ExpenseAnalytics({
             },
             {
               id: "trade-cost-type",
-              icon: ChartBarIcon,
-              overflowVisible: true,
               title: "Trade × Cost Type",
               description:
                 "Tax, shipping, and fees follow the items they were charged on. Click a cell to filter the Ledger view.",
@@ -398,8 +389,6 @@ function ExpenseAnalytics({
             },
             {
               id: "monthly-spend",
-              icon: ChartBarIcon,
-              overflowVisible: true,
               title: "Monthly Spend",
               description:
                 "Net spend per calendar month — recurring installments and spend rhythm show up as a repeating pattern. Negative months (refunds, credits) render below the axis.",
@@ -407,16 +396,12 @@ function ExpenseAnalytics({
             },
             {
               id: "cumulative-spend",
-              icon: ChartBarIcon,
-              overflowVisible: true,
               title: "Cumulative Spend",
               description: "Running net total across the filtered set.",
               content: <CumulativeSpend cumulative={cumulative} />,
             },
             {
               id: "money-flow",
-              icon: ChartBarIcon,
-              overflowVisible: true,
               title: "Money flow",
               description:
                 "Who paid, through which project, into which root category. Net per path; Credits net inside their path. Click a band to open its rows in the Ledger.",
@@ -429,16 +414,16 @@ function ExpenseAnalytics({
             },
             {
               id: "by-project",
-              icon: ChartBarIcon,
-              overflowVisible: true,
+              pairs: "always",
+              count: byProject.length,
               title: "By Project",
               description: "Net spend per project.",
               content: <ProjectBreakdown byProject={byProject} />,
             },
             {
               id: "by-vendor",
-              icon: ChartBarIcon,
-              overflowVisible: true,
+              pairs: "always",
+              count: byVendor.length,
               title: "By Vendor",
               description:
                 "Net spend per vendor. Expenses with no vendor recorded are excluded, so these bars total less than Net above.",
@@ -451,7 +436,11 @@ function ExpenseAnalytics({
   );
 }
 
-/** Record slots keep the record's existing contents rail. */
+/**
+ * The Expenses page reads the sections as bands. A project record already
+ * draws this whole view inside its own Analytics band, so there they are
+ * sub-sections on that band's content edge: a second gutter would break it.
+ */
 function ExpenseAnalyticsSections({
   sections,
   embedded,
@@ -460,7 +449,20 @@ function ExpenseAnalyticsSections({
   embedded: boolean;
 }) {
   return embedded ? (
-    <SectionStack sections={sections} />
+    <Stack gap="lg">
+      {sections.map((section) => (
+        <Section
+          key={section.id}
+          title={section.title}
+          headingAs="h3"
+          compact
+          count={section.count}
+          caption={section.description}
+        >
+          {section.content}
+        </Section>
+      ))}
+    </Stack>
   ) : (
     <IndexedSections
       groups={[

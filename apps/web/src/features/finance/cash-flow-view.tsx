@@ -458,8 +458,6 @@ export function CashFlowView({
             sections: [
               {
                 id: "monthly-projection",
-                icon: ChartBarIcon,
-                overflowVisible: true,
                 title: "Monthly projection",
                 description: data
                   ? `Baseline from ${data.baselineWindow.from} to ${data.baselineWindow.to}`
@@ -489,8 +487,6 @@ export function CashFlowView({
               },
               {
                 id: "scenarios",
-                icon: ChartBarIcon,
-                overflowVisible: true,
                 title: "Scenarios",
                 content: (
                   <ScenarioEditor
@@ -513,9 +509,8 @@ export function CashFlowView({
                   sections: [
                     {
                       id: "baseline",
-                      icon: ChartBarIcon,
-                      overflowVisible: true,
                       title: "Baseline by spending category",
+                      count: data.baseline.length,
                       content: (
                         <StaticTable
                           rows={data.baseline}
@@ -584,11 +579,11 @@ export function CashFlowView({
                     {
                       id: "scheduled-envelopes",
                       title: "Scheduled envelopes",
-                      icon: ChartBarIcon,
-                      overflowVisible: true,
+                      count: data.envelopes.length,
+                      description:
+                        "Counted projects with an estimate and a future end date.",
                       content: (
                         <ProjectTable
-                          empty="No counted project has an estimate and a future end date."
                           rows={data.envelopes.map((row) => ({
                             ...row,
                             note:
@@ -602,11 +597,11 @@ export function CashFlowView({
                     {
                       id: "unscheduled",
                       title: "Unscheduled",
-                      icon: ChartBarIcon,
-                      overflowVisible: true,
+                      count: data.unscheduled.length,
+                      description:
+                        "Counted projects with an estimate and no future end date.",
                       content: (
                         <ProjectTable
-                          empty="Every counted project with an estimate has a future end date."
                           rows={data.unscheduled.map((row) => ({
                             ...row,
                             note: null,
@@ -625,10 +620,8 @@ export function CashFlowView({
 }
 
 function ProjectTable({
-  empty,
   rows,
 }: {
-  empty: string;
   rows: ReadonlyArray<{
     id: string;
     name: string;
@@ -642,77 +635,67 @@ function ProjectTable({
   }>;
 }) {
   return (
-    <>
-      {rows.length === 0 ? (
-        <p className="my-0 text-xs text-muted-foreground">{empty}</p>
-      ) : (
-        <StaticTable
-          rows={rows}
-          rowKey={(row) => row.id}
-          columns={[
-            {
-              id: "column-0",
-              header: "Project",
-              cell: (row) => (
-                <>
-                  <RecordBucketLabel
-                    entity="project"
-                    id={row.id}
-                    emoji={row.emoji}
-                  >
-                    <Link
-                      to="/projects/$shortcode"
-                      params={{ shortcode: row.id }}
-                      className="underline-offset-4 hover:underline"
-                    >
-                      {row.name}
-                    </Link>
-                  </RecordBucketLabel>
-                  {row.note ? (
-                    <span className="ml-2 text-xs text-muted-foreground">
-                      {row.note}
-                    </span>
-                  ) : null}
-                </>
-              ),
-            },
-            {
-              id: "column-1",
-              header: "Ends",
-              cellClassName: "tabular-nums",
-              cell: (row) => row.endDate ?? "No end date",
-            },
-            {
-              id: "column-2",
-              header: "Estimate",
-              headClassName: numeric,
-              cellClassName: numeric,
-              cell: (row) => formatCurrency(row.estimate),
-            },
-            {
-              id: "column-3",
-              header: "Actual",
-              headClassName: numeric,
-              cellClassName: numeric,
-              cell: (row) => formatCurrency(row.actual),
-            },
-            {
-              id: "column-4",
-              header: "Committed",
-              headClassName: numeric,
-              cellClassName: numeric,
-              cell: (row) => formatCurrency(row.committed),
-            },
-            {
-              id: "column-5",
-              header: "Remaining",
-              headClassName: numeric,
-              cellClassName: `${numeric} font-medium`,
-              cell: (row) => formatCurrency(row.remaining),
-            },
-          ]}
-        />
-      )}
-    </>
+    <StaticTable
+      rows={rows}
+      rowKey={(row) => row.id}
+      columns={[
+        {
+          id: "column-0",
+          header: "Project",
+          cell: (row) => (
+            <>
+              <RecordBucketLabel entity="project" id={row.id} emoji={row.emoji}>
+                <Link
+                  to="/projects/$shortcode"
+                  params={{ shortcode: row.id }}
+                  className="underline-offset-4 hover:underline"
+                >
+                  {row.name}
+                </Link>
+              </RecordBucketLabel>
+              {row.note ? (
+                <span className="ml-2 text-xs text-muted-foreground">
+                  {row.note}
+                </span>
+              ) : null}
+            </>
+          ),
+        },
+        {
+          id: "column-1",
+          header: "Ends",
+          cellClassName: "tabular-nums",
+          cell: (row) => row.endDate ?? "No end date",
+        },
+        {
+          id: "column-2",
+          header: "Estimate",
+          headClassName: numeric,
+          cellClassName: numeric,
+          cell: (row) => formatCurrency(row.estimate),
+        },
+        {
+          id: "column-3",
+          header: "Actual",
+          headClassName: numeric,
+          cellClassName: numeric,
+          cell: (row) => formatCurrency(row.actual),
+        },
+        {
+          id: "column-4",
+          header: "Committed",
+          headClassName: numeric,
+          cellClassName: numeric,
+          cell: (row) => formatCurrency(row.committed),
+        },
+        {
+          id: "column-5",
+          header: "Remaining",
+          headClassName: numeric,
+          cellClassName: `${numeric} font-medium`,
+          cell: (row) => formatCurrency(row.remaining),
+        },
+      ]}
+    />
   );
 }

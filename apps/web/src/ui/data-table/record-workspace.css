@@ -165,8 +165,13 @@
   font-weight: 600;
   color: var(--foreground-strong);
 }
+/* CellBar positions its bar absolutely: the share needs its own line. */
 .record-band-share {
+  position: relative;
+  display: block;
   width: 100%;
+  height: 0.25rem;
+  margin-top: 0.25rem;
 }
 .record-band-actions {
   display: flex;
@@ -250,6 +255,10 @@
   padding: 0.75rem var(--record-sheet-pad);
   font-size: var(--text-xs);
   line-height: 1.125rem;
+  /* 20px provenance rows. */
+  --compact-fact-pad: 0.125rem;
+  /* Hollow source dots fill with the popover colour: match the surface. */
+  --color-popover: var(--record-machinery-surface);
 }
 .record-machinery:focus {
   outline: none;
@@ -364,13 +373,13 @@
 .record-band-group:focus {
   outline: none;
 }
+/* A group heading is one step above its band titles, never an eyebrow. */
 .record-band-group-title {
-  padding: 0.625rem var(--record-sheet-pad) 0;
-  font-size: var(--text-xs);
+  padding: 0.75rem var(--record-sheet-pad) 0.125rem;
+  font-size: var(--text-lg);
   font-weight: 600;
-  letter-spacing: 0.02em;
-  text-transform: uppercase;
-  color: var(--muted-foreground);
+  line-height: var(--text-lg--line-height);
+  color: var(--foreground-strong);
 }
 .record-band-group .record-bands {
   display: grid;
@@ -384,6 +393,20 @@
 }
 .record-band-group .record-band:first-child {
   border-top: 0;
+}
+/* The sheet's spans, restated over the full-width default above. */
+@container record (min-width: 47.5rem) {
+  .record-band-group .record-bands > [data-span="ghost"] {
+    grid-column: span 6;
+  }
+}
+@container record (min-width: 64rem) {
+  .record-band-group .record-bands > [data-span="half"] {
+    grid-column: span 6;
+  }
+  .record-band-group .record-bands > [data-span="ghost"] {
+    grid-column: span 4;
+  }
 }
 
 /* The line that stands for the title once it scrolls away. It takes no room

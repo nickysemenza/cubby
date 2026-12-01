@@ -60,6 +60,8 @@ export interface IndexedSection {
   pairs?: "always" | "one-row";
   /** This band's share (0–1) of a whole, drawn in the gutter. */
   share?: number;
+  /** A reserved band anchor this band also answers to (`evidence`). */
+  anchor?: string;
 }
 
 /** A group heading and its bands. */
@@ -221,6 +223,7 @@ export function SectionBand({
           section.bare ? "bare" : waiting ? "pending" : ghost ? "ghost" : "band"
         }
         data-span={span}
+        data-anchor={section.anchor}
         style={order === undefined ? undefined : { order }}
         className="record-band"
       >
@@ -347,7 +350,11 @@ export function useIndexedSections() {
   const locationHash = useLocation({ select: (location) => location.hash });
   const navigate = useNavigate();
   const focusTarget = useCallback((id: string) => {
-    const target = document.getElementById(id);
+    const target =
+      document.getElementById(id) ??
+      workspaceRef.current?.querySelector<HTMLElement>(
+        `[data-anchor="${CSS.escape(id)}"]`,
+      );
     if (!target || !workspaceRef.current?.contains(target)) return;
     target.scrollIntoView({ behavior: "instant", block: "start" });
     target.focus({ preventScroll: true });
@@ -423,9 +430,11 @@ export function useIndexedSections() {
 }
 
 /**
- * One continuous page of grouped bands: Settings, Account and the analytical
- * pages. Each group is a heading over its bands on one gutter edge; every
- * band is open, and a fragment selects one.
+ * One continuous page of grouped bands: Settings, Account, the analytical
+ * pages and the Work queue's Summary. Each group is a sheet of bands on one
+ * gutter edge, and the gutter titles are the page's only index: every band is
+ * open, and a fragment selects one. A lone group's heading is for assistive
+ * technology only; the page title already names it.
  */
 export function IndexedSections({
   groups,
@@ -457,7 +466,10 @@ export function IndexedSections({
             >
               <h2
                 id={`${group.id}-heading`}
-                className="record-band-group-title"
+                className={cn(
+                  "record-band-group-title",
+                  groups.length === 1 && "sr-only",
+                )}
               >
                 {group.title}
               </h2>

@@ -1,14 +1,8 @@
 import { purchaseAgentConnectionStatus } from "@cubby/schemas/purchase-import-debug";
 import { getErrorMessage } from "@cubby/shared";
 import { ArrowClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowClockwise";
-import { CalendarIcon } from "@phosphor-icons/react/dist/csr/Calendar";
-import { CircleHalfIcon } from "@phosphor-icons/react/dist/csr/CircleHalf";
-import { CoinsIcon } from "@phosphor-icons/react/dist/csr/Coins";
 import { CopyIcon } from "@phosphor-icons/react/dist/csr/Copy";
 import { EnvelopeIcon } from "@phosphor-icons/react/dist/csr/Envelope";
-import { PlugsIcon } from "@phosphor-icons/react/dist/csr/Plugs";
-import { UsersIcon } from "@phosphor-icons/react/dist/csr/Users";
-import { WrenchIcon } from "@phosphor-icons/react/dist/csr/Wrench";
 import { useQueryClient, useMutation, useQuery } from "@tanstack/react-query";
 import { useSearch } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
@@ -23,10 +17,7 @@ import { Picker } from "~/entity/picker/picker";
 import { authAccountsQuery } from "~/features/account/account-queries";
 import { useAccountSettingsGroups } from "~/features/account/account-settings";
 import { AiFundingSettings } from "~/features/account/ai-funding";
-import {
-  AppearanceSettings,
-  useAppearanceDigest,
-} from "~/features/account/appearance-settings";
+import { AppearanceSettings } from "~/features/account/appearance-settings";
 import { ChatGptPlanSettings } from "~/features/account/chatgpt-plan-card";
 import { PurchaseImportAgentConnection } from "~/features/account/purchase-import-agent-connection";
 import { CalendarConnectDialog } from "~/features/calendar/calendar-connect-dialog";
@@ -45,7 +36,6 @@ import {
 import type { ComboboxItem } from "~/ui/combobox/combobox-types";
 import { IndexedSections } from "~/ui/data-table/indexed-sections";
 import { showErrorToast } from "~/ui/feedback/error-details";
-import { Disclosure } from "~/ui/layout/disclosure";
 import { Row } from "~/ui/layout/row";
 import { Section } from "~/ui/layout/section";
 import { Stack } from "~/ui/layout/stack";
@@ -65,13 +55,10 @@ export function SettingsPage({
     from: "__root__",
     select: (search) => search.nativeWorkspace !== undefined,
   });
-  const appearance = useAppearanceDigest();
   const account = useAccountSettingsGroups();
   return (
     <Page variant="list" title="Settings" canvas>
       <IndexedSections
-        layout="ledger"
-        storageKey="cubby.settings-sections"
         groups={[
           ...account,
           ...(hosted
@@ -84,8 +71,6 @@ export function SettingsPage({
                     {
                       id: "appearance",
                       title: "Appearance",
-                      icon: CircleHalfIcon,
-                      digest: appearance,
                       description:
                         "Light, dark, or follow this device's setting.",
                       content: <AppearanceSettings />,
@@ -100,9 +85,6 @@ export function SettingsPage({
               {
                 id: "calendar",
                 title: "Calendar",
-                icon: CalendarIcon,
-                overflowVisible: true,
-                digest: "App password and subscription feeds",
                 description:
                   "Set up editable Calendar access or read-only subscriptions.",
                 content: <CalendarConnectDialog />,
@@ -110,15 +92,11 @@ export function SettingsPage({
               {
                 id: "chatgpt",
                 title: "ChatGPT plan",
-                icon: PlugsIcon,
-                overflowVisible: true,
                 content: <ChatGptPlanSettings />,
               },
               {
                 id: "ai-funding",
                 title: "AI funding",
-                icon: CoinsIcon,
-                overflowVisible: true,
                 content: <AiFundingSettings />,
               },
             ],
@@ -130,22 +108,16 @@ export function SettingsPage({
               {
                 id: "purchase-email",
                 title: "Purchase email",
-                icon: EnvelopeIcon,
-                overflowVisible: true,
                 content: <GmailAccessSettings />,
               },
               {
                 id: "mail-import",
                 title: "Mail import",
-                icon: EnvelopeIcon,
-                overflowVisible: true,
                 content: <MailImportSettings />,
               },
               {
                 id: "purchase-agent",
                 title: "Purchase import agent",
-                icon: PlugsIcon,
-                overflowVisible: true,
                 content: (
                   <PurchaseImportAgentConnection feedback={purchaseAgent} />
                 ),
@@ -159,8 +131,6 @@ export function SettingsPage({
               {
                 id: "member-logins",
                 title: "Member logins",
-                icon: UsersIcon,
-                overflowVisible: true,
                 content: <MemberLoginsSettings />,
               },
             ],
@@ -172,23 +142,16 @@ export function SettingsPage({
               {
                 id: "maintenance",
                 title: "Work and maintenance",
-                digest: "Background work and repairs",
-                icon: WrenchIcon,
                 content: <MaintenanceSettings />,
               },
               {
                 id: "diagnostics",
                 title: "Developer diagnostics",
-                digest: "Connection diagnostics and the calendar feed",
-                icon: WrenchIcon,
-                overflowVisible: true,
                 content: (
-                  <Disclosure summary="Connection diagnostics">
-                    <Stack gap="lg">
-                      <DiagnosticsCard />
-                      <CalendarFeedInspectorCard />
-                    </Stack>
-                  </Disclosure>
+                  <Stack gap="lg">
+                    <DiagnosticsCard />
+                    <CalendarFeedInspectorCard />
+                  </Stack>
                 ),
               },
             ],
@@ -388,10 +351,10 @@ function GmailAccessSettings() {
 }
 
 function CalendarFeedInspectorCard() {
-  const { data, error, isFetching, refetch } = useQuery({
+  // Settings is always open; the Durable Object is read only on request.
+  const { data, error, isFetching, isFetched, refetch } = useQuery({
     ...calendar.inspectFeed.queryOptions(),
-    refetchOnWindowFocus: false,
-    refetchOnReconnect: false,
+    enabled: false,
   });
   const json = data ? JSON.stringify(data, null, 2) : null;
   const clearWrite = useActionMutation({
@@ -420,7 +383,7 @@ function CalendarFeedInspectorCard() {
             ) : (
               <ArrowClockwiseIcon className="size-3" />
             )}
-            {isFetching ? "Reading…" : "Refresh"}
+            {isFetching ? "Reading…" : isFetched ? "Refresh" : "Read state"}
           </Button>
           <Button
             type="button"
@@ -473,7 +436,11 @@ function CalendarFeedInspectorCard() {
         </Stack>
       ) : (
         <Description as="p" size="xs">
-          {isFetching ? "Reading calendar state…" : "No state returned."}
+          {isFetching
+            ? "Reading calendar state…"
+            : isFetched
+              ? "No state returned."
+              : "Not read yet."}
         </Description>
       )}
     </Section>
@@ -491,7 +458,9 @@ function DiagnosticsCard() {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return timingResponseSchema.parse(await res.json());
       },
-      refetchOnWindowFocus: false,
+      // Settings is always open, and the check calls the USDA API and UPC
+      // lookup: it runs only on request.
+      enabled: false,
     });
 
   return (
@@ -507,7 +476,7 @@ function DiagnosticsCard() {
           onClick={() => refetch()}
           disabled={isFetching}
         >
-          {isFetching ? "Measuring…" : "Re-run"}
+          {isFetching ? "Measuring…" : data ? "Re-run" : "Measure"}
         </Button>
       }
     >
@@ -518,7 +487,7 @@ function DiagnosticsCard() {
           </StatusText>
         ) : !data ? (
           <Description as="p" size="xs" className="py-4">
-            Measuring…
+            {isFetching ? "Measuring…" : "Not measured yet."}
           </Description>
         ) : (
           <>
