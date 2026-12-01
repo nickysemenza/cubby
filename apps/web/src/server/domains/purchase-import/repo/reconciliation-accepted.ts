@@ -499,6 +499,32 @@ async function acceptedState(
       "The accepted Purchase has no unique live reconciliation owner",
     );
   scope = owner.scopeKey;
+  const baseline =
+    binding?.basis === "baseline" &&
+    binding.scope.kind === "purchaseEvent" &&
+    binding.scope.key === scope;
+  const [latestSource] =
+    baseline && fact.ledgerPartyId
+      ? await q
+          .select({ id: sourceOrderObservation.id })
+          .from(sourceOrderObservation)
+          .where(
+            and(
+              eq(sourceOrderObservation.sourceKind, fact.sourceKind),
+              eq(
+                sourceOrderObservation.sourceExternalKey,
+                fact.sourceExternalKey,
+              ),
+              eq(sourceOrderObservation.orderKey, fact.orderKey),
+              eq(sourceOrderObservation.ledgerPartyId, fact.ledgerPartyId),
+            ),
+          )
+          .orderBy(
+            desc(sourceOrderObservation.createdAt),
+            desc(sourceOrderObservation.id),
+          )
+          .limit(1)
+      : [];
   const expenses = await q
     .select()
     .from(expense)
@@ -607,6 +633,7 @@ async function acceptedState(
   return {
     fact,
     scope,
+    retainedBaseline: baseline && latestSource?.id === fact.id,
     target,
     expenses,
     appliedNewProducts: [...appliedNewProducts],
@@ -956,40 +983,45 @@ async function recordAcceptedProductReview(
     .select()
     .from(expense)
     .where(and(eq(expense.purchaseId, state.target.id), notDeleted(expense)));
-  const [head] = await appendOrderEvidence(db, [
-    {
-      orderKey: state.fact.orderKey,
-      emailId: state.fact.emailId,
-      input: importWriterInput.parse({
-        ledgerPartyId: state.fact.ledgerPartyId,
-        vendorId: state.fact.vendorId,
-        vendorAccountId: state.target.vendorAccountId,
-        runId,
-        source: {
-          kind: state.fact.sourceKind,
-          externalKey: state.fact.sourceExternalKey,
-          checksum: state.fact.checksum,
+  // A new head cannot acquire payment proof while an independent baseline is held.
+  const [head] = state.retainedBaseline
+    ? [state.fact]
+    : await appendOrderEvidence(db, [
+        {
+          orderKey: state.fact.orderKey,
+          emailId: state.fact.emailId,
+          input: importWriterInput.parse({
+            ledgerPartyId: state.fact.ledgerPartyId,
+            vendorId: state.fact.vendorId,
+            vendorAccountId: state.target.vendorAccountId,
+            runId,
+            source: {
+              kind: state.fact.sourceKind,
+              externalKey: state.fact.sourceExternalKey,
+              checksum: state.fact.checksum,
+            },
+            extraction: state.fact.extraction,
+            primaryDocumentImageId: state.fact.primaryDocumentImageId,
+            screenshotImageId: state.fact.screenshotImageId,
+            productResolutions: state.correspondence.flatMap((binding) => {
+              const selected = current.find(
+                (row) => row.id === binding.expenseId,
+              );
+              if (!selected)
+                throw new Error("The accepted item correspondence changed");
+              return selected.productId
+                ? [
+                    {
+                      kind: "existing",
+                      lineIndex: binding.lineIndex,
+                      productId: selected.productId,
+                    },
+                  ]
+                : [];
+            }),
+          }),
         },
-        extraction: state.fact.extraction,
-        primaryDocumentImageId: state.fact.primaryDocumentImageId,
-        screenshotImageId: state.fact.screenshotImageId,
-        productResolutions: state.correspondence.flatMap((binding) => {
-          const selected = current.find((row) => row.id === binding.expenseId);
-          if (!selected)
-            throw new Error("The accepted item correspondence changed");
-          return selected.productId
-            ? [
-                {
-                  kind: "existing",
-                  lineIndex: binding.lineIndex,
-                  productId: selected.productId,
-                },
-              ]
-            : [];
-        }),
-      }),
-    },
-  ]);
+      ]);
   if (!head) throw new Error("The reviewed accepted source is missing");
   const key = orderEventKey(head);
   const scope = { kind: "purchaseEvent", key: state.scope };

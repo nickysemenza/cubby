@@ -1430,6 +1430,10 @@ Expenses; every selected line still matches its amount, role and quantity. Missi
 require a reviewed maintenance repair, not a replay that silently changes
 accepted data.
 
+Product-only review records line decisions against the current baseline-bound
+original. It preserves independent payment disagreements and their evidence;
+review does not replace the original with a new payment observation.
+
 When a member binds an accepted line to a Product, the writer closes an open
 source-line Product finding only when its producer fingerprint proves the same
 observation, line and reason and the live Expense still names that Product.
