@@ -111,18 +111,33 @@ declaring an evidence wait. Pi owns unattended import Runs.
 
 For researchable Agent work the member asked this session to handle, assign
 records with `run.member_session_start({ records: [shortcodes] })` and use its
-returned Run. Call `run.member_session_read({ run })` before resuming and
+returned Run. Reads are on `run_read`, writes on `run`. Call
+`run_read.member_session_read({ run })` before resuming: it lists each
+assignment as `claimed`, `completed`, `expired` or `released`. Call
 `run.member_session_heartbeat({ run })` while work continues; the heartbeat
-renews unfinished assignments for 30 minutes. For a research field, pass the
-Run to `suggestions.research`. It validates the active assignment and records
-a same-Run evidence receipt only when the write is `recorded`, not when it is
-`in_progress` or `already_answered`. For Email work, use `mail_resolve` in that
-Run, a stable `_runExecution.operationId`, and `expected` from the matching
-`mail_read`. After a timeout, read the operation receipt before retrying.
+renews unfinished assignments for 30 minutes and refuses once any has expired,
+so start a new session for the records that still have Agent work. For a
+research field, pass the Run as `run` to `suggestions.research`. It validates
+the active assignment and records a same-Run evidence receipt only when the
+write is `recorded`, not when it is `in_progress` or `already_answered`. For
+Email work, call `purchase_import.mail_resolve` with
+`_runExecution: { run, operationId }`, a stable `operationId`, and `expected`
+from the matching `purchase_import_read.mail_read`. After a timeout, read the
+receipt with `purchase_import_read.operation_status` before retrying.
 Read the record back, then call `run.member_session_complete({ run, record })`
 only when a matching same-Run completed evidence receipt exists and no Agent
-work remains. The last completed assignment closes the Run. Keep private
-settlement choices and purchaser answers with the member.
+work remains. The last completed assignment closes the Run. To stop early,
+`run.lifecycle({ runId: run, controlAction: "cancel" })` ends the session and
+releases its unfinished assignments for another session; an abandoned session
+releases them when its lease expires. Keep private settlement choices and
+purchaser answers with the member.
+
+A connector that lists none of the `member_session` actions predates them:
+reconnect the Cubby connector. Until then, the same member can call the same
+operations through [`cubby call`](../../../docs/development.md#local-scripting)
+under their HTTP names (`run.memberSessionStart`, `run.memberSessionRead`,
+`run.memberSessionHeartbeat`, `run.memberSessionComplete`, `run.lifecycle`)
+from a CLI built after they were added.
 
 For a confirmed-deleted original, follow the [order-mail recovery procedure](../purchase-import/references/order-mail.md)
 to close exhausted research and preserve dependent waits. A laptop session
