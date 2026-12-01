@@ -26,8 +26,9 @@ each record carries its stage, first gap and offered actions. Inspect the record
 with `machinery_read.read` before acting. Research backlog comes from the
 entity's `research-queue` saved view. Settle what the evidence allows; when you
 cannot decide, call `activity.resolve_run_finding` with `action: "ask_member"`
-and one specific `question` (for an Email, resolve it unresolved as
-`member_decision` or `identity_ambiguity`). Source ownership still governs
+and one specific `question`. Route an Email with researchable identity ambiguity
+to the Agent queue. Use `member_decision` for a remaining private choice
+and the purchaser question for an ambiguous purchaser. Source ownership still governs
 private originals and accounts; a gap grants no paid-execution or source-access
 authority.
 Route paperwork and itemization research by source ownership. Paying for an
