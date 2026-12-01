@@ -25,10 +25,17 @@ LANGUAGE sql STABLE AS $$
   ) SELECT id::text FROM identities WHERE "mergedIntoId" IS NULL LIMIT 1
 $$;
 
+-- Match the USPS package suffix without rewriting the label or original captures.
+CREATE OR REPLACE FUNCTION shipment_tracking_key(value text) RETURNS text
+LANGUAGE sql IMMUTABLE STRICT AS $$
+  SELECT regexp_replace(upper(regexp_replace(value, '[[:space:]]', '', 'g')),
+    '^420[0-9]{5}(?:[0-9]{4})?(9[1-5](?:[0-9]{18,20}|[0-9]{24}))$', '\\1');
+$$;
+
 CREATE OR REPLACE FUNCTION shipment_tracking_refs(p_id uuid) RETURNS jsonb
 LANGUAGE sql STABLE AS $$
   SELECT coalesce(jsonb_agg(jsonb_build_object(
-    'trackingNumber', upper(regexp_replace(r.number, '[[:space:]]', '', 'g')),
+    'trackingNumber', shipment_tracking_key(r.number),
     'carrier', shipment_carrier_key(r.carrier))), '[]'::jsonb)
   FROM "Shipment" s LEFT JOIN "Vendor" v ON v.id = s."carrierId"
   CROSS JOIN LATERAL (
@@ -63,7 +70,7 @@ LANGUAGE sql STABLE AS $$
   CROSS JOIN LATERAL shipment_identity_window(s.id) w
   CROSS JOIN LATERAL jsonb_array_elements(shipment_tracking_refs(s.id)) a
   CROSS JOIN jsonb_array_elements(p_refs) b
-  WHERE s."deletedAt" IS NULL AND a->>'trackingNumber' = b->>'trackingNumber'
+  WHERE s."deletedAt" IS NULL AND a->>'trackingNumber' = shipment_tracking_key(b->>'trackingNumber')
     AND (p_first IS NULL OR w.first_day IS NULL OR
       (p_first <= w.last_day + ${SHIPMENT_IDENTITY_PERIOD_DAYS} AND w.first_day <= p_last + ${SHIPMENT_IDENTITY_PERIOD_DAYS}))
   GROUP BY s.id, s.shortcode, s."purchaseId", w.first_day, w.last_day

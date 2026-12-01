@@ -39,7 +39,7 @@ export async function loadAliasBindings(
     .where(
       and(
         eq(shipmentSourcePackage.sourceKey, sourceKey),
-        sql`upper(regexp_replace(${shipmentObservation.event}->>'trackingNumber', '[[:space:]]', '', 'g')) = ${number}`,
+        sql`shipment_tracking_key(${shipmentObservation.event}->>'trackingNumber') = shipment_tracking_key(${number})`,
       ),
     );
   const packets = await database
@@ -49,7 +49,7 @@ export async function loadAliasBindings(
     .where(
       and(
         eq(shipmentSourcePackage.sourceKey, sourceKey),
-        sql`(upper(regexp_replace(${shipment.trackingNumber}, '[[:space:]]', '', 'g')) = ${number} OR EXISTS (SELECT 1 FROM jsonb_array_elements(${shipment.extraTrackingNumbers}) ref WHERE upper(regexp_replace(ref->>'trackingNumber', '[[:space:]]', '', 'g')) = ${number}))`,
+        sql`(shipment_tracking_key(${shipment.trackingNumber}) = shipment_tracking_key(${number}) OR EXISTS (SELECT 1 FROM jsonb_array_elements(${shipment.extraTrackingNumbers}) ref WHERE shipment_tracking_key(ref->>'trackingNumber') = shipment_tracking_key(${number})))`,
       ),
     );
   return [...prior, ...packets];

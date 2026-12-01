@@ -9,6 +9,12 @@ const UPS_NUMBER = /^1Z[0-9A-Z]{16}$/u;
 // USPS IMpb: 20–22 or 26 digits from 91–95, optionally behind a 420+ZIP prefix.
 export const USPS_NUMBER =
   /^(?:420\d{5}(?:\d{4})?)?(9[1-5](?:\d{18,20}|\d{24}))$/u;
+/** A USPS routing barcode carries a ZIP in front of the package identity. */
+export function trackingIdentityNumber(value: string) {
+  const normalized = normalizeTrackingNumber(value);
+  return USPS_NUMBER.exec(normalized)?.[1] ?? normalized;
+}
+
 const USPS_INTERNATIONAL = /^[A-Z]{2}\d{9}US$/u;
 // OnTrac prints C or D followed by 14 digits.
 const ONTRAC_NUMBER = /^[CD]\d{14}$/u;

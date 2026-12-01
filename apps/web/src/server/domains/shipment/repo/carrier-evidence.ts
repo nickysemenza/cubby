@@ -20,7 +20,10 @@ import {
   shipmentObservation,
   shipmentObservationCapture,
 } from "~/server/db/retained-tables";
-import { normalizeTrackingNumber } from "~/server/domains/shipment/repo/carrier-recognition";
+import {
+  normalizeTrackingNumber,
+  trackingIdentityNumber,
+} from "~/server/domains/shipment/repo/carrier-recognition";
 import { vendorNamedSql } from "~/server/domains/vendor/repo/vendor-name-match";
 import { wasm } from "~/server/wasm";
 
@@ -505,7 +508,7 @@ export async function loadCarrierHistory(
   // character. A shorter or degenerate reference matches nearly every body, which
   // the trigram index cannot narrow (tens of seconds over all captures).
   const mentions = scope.references.flatMap((number) => {
-    const normalized = normalizeTrackingNumber(number);
+    const normalized = trackingIdentityNumber(number);
     return normalized.length < 8 || /^(.)\1*$/u.test(normalized)
       ? []
       : [sql`${captureText} LIKE ${`%${escapeLike(normalized)}%`}`];
@@ -559,12 +562,12 @@ export async function loadCarrierHistory(
       selected.flatMap((row) =>
         scope.references.map((reference) => ({
           id: row.id,
-          reference: normalizeTrackingNumber(reference),
+          reference: trackingIdentityNumber(reference),
           events: row.events,
         })),
       ),
     )}::jsonb) p LEFT JOIN LATERAL jsonb_array_elements(p->'events') event
-    ON upper(regexp_replace(event->>'trackingNumber', '[[:space:]]', '', 'g')) = p->>'reference'
+    ON shipment_tracking_key(event->>'trackingNumber') = p->>'reference'
     GROUP BY p`,
     "objects",
   );
@@ -578,7 +581,7 @@ export async function loadCarrierHistory(
       const period = periods.find(
         (period) =>
           period.id === row.id &&
-          period.reference === normalizeTrackingNumber(reference),
+          period.reference === trackingIdentityNumber(reference),
       );
       if (
         !row.bound &&

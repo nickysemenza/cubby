@@ -121,6 +121,7 @@ import {
   insertOperation,
   readOperation,
 } from "~/server/domains/run/repo/run-operation";
+import { trackingIdentityNumber } from "~/server/domains/shipment/repo/carrier-recognition";
 import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -1618,12 +1619,16 @@ async function assertRetainedCarrierShipment(
         : null,
     }),
   });
+  const tracking =
+    notice.kind === "package_notice"
+      ? trackingIdentityNumber(notice.notice.trackingNumber)
+      : null;
   if (
     notice.kind !== "package_notice" ||
     content.truncated ||
     content.nextByteOffset !== null ||
-    keys.orderKeys.some((key) => key !== notice.notice.trackingNumber) ||
-    keys.trackingKeys.some((key) => key.number !== notice.notice.trackingNumber)
+    keys.orderKeys.some((key) => trackingIdentityNumber(key) !== tracking) ||
+    keys.trackingKeys.some((key) => key.number !== tracking)
   )
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
@@ -1651,7 +1656,18 @@ async function assertRetainedCarrierShipment(
       and(
         eq(shipment.shortcode, shipmentCode),
         notDeleted(shipment),
-        eq(shipment.trackingNumber, notice.notice.trackingNumber),
+        sql`shipment_tracking_key(${shipment.trackingNumber}) = ${tracking}`,
+        notice.notice.carrierName === "USPS"
+          ? sql`NOT EXISTS (
+              SELECT 1 FROM shipment_identity_window(${shipment.id}) w
+              CROSS JOIN LATERAL shipment_identity_candidates(
+                (SELECT jsonb_agg(ref) FROM jsonb_array_elements(shipment_tracking_refs(${shipment.id})) ref
+                  WHERE ref->>'trackingNumber' = ${tracking}),
+                w.first_day, w.last_day
+              ) rival
+              WHERE rival.id <> ${shipment.id} AND NOT rival.carrier_conflict
+            )`
+          : undefined,
         isNull(shipment.purchaseId),
         isNull(shipmentObservation.supersededById),
         eq(shipmentSourceCapture.emailId, message.id),
@@ -1674,6 +1690,22 @@ function shipmentSettlementId(input: MailResolveInput, automatic: boolean) {
       "Shipment settlement requires the current Email state and a stable operation id.",
     );
   return input.disposition.shipmentId;
+}
+
+function assertRuleShipmentsRecorded(
+  automatic: boolean,
+  count: number,
+  recorded: Awaited<ReturnType<typeof recordShipmentEvidence>>,
+) {
+  if (
+    automatic &&
+    (recorded.unresolvedPackages?.length ||
+      recorded.shipmentIds.length !== count)
+  )
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "The printed packages need individual Shipment evidence review.",
+    );
 }
 
 export async function resolveMail(
@@ -2041,8 +2073,8 @@ export async function resolveMail(
             "EMAIL_NOT_FOUND",
             "The reviewed Email no longer exists.",
           );
-        for (const packet of disposition.shipments)
-          await recordShipmentEvidence(
+        for (const packet of disposition.shipments) {
+          const recorded = await recordShipmentEvidence(
             tdb,
             {
               source: {
@@ -2055,6 +2087,12 @@ export async function resolveMail(
             },
             actor,
           );
+          assertRuleShipmentsRecorded(
+            Boolean(rule),
+            packet.shipments.length,
+            recorded,
+          );
+        }
       }
       if (disposition.event === "refunded") {
         const message = await mailboxRow(tdb, mail);
