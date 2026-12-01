@@ -12,7 +12,7 @@ import type {
 
 import type { MailRuleCandidate } from "../repo/mail-rule-evidence";
 
-export const MAIL_IMPORT_RULE_REVISION = "mail-import-rule-2026-11-08.1";
+export const MAIL_IMPORT_RULE_REVISION = "mail-import-rule-2026-11-08.2";
 
 type RuleLifecycleEvent = Extract<
   MailEvent,

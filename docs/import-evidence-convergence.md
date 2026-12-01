@@ -845,7 +845,12 @@ A member-reviewed refund reference from an Email is an
 account label, the reviewed account and decision provenance; it survives
 deletion as history, exposes later account drift, and never writes financial
 allocations. `purchase_import.mail_resolve` can link a lifecycle Email to
-several existing Purchases through `purchaseIds`.
+several existing Purchases through `purchaseIds`. Use the `shipment`
+disposition when a complete carrier-only original already supplies the current
+tracking observation on one unlinked Shipment. The Email completes with
+Shipment provenance. A later seller source can associate that same package with
+its Purchase through the Shipment writer, which preserves member association
+decisions.
 
 An unresolved `purchase_link` question names the Email's sole retained order ID
 and attributed Vendor. When the retained source has no Vendor id, a unique

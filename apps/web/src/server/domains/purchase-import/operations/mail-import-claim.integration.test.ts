@@ -320,7 +320,11 @@ describe("Mail import claim", () => {
       kind: "email",
       email: { messageId: inexact.messageId },
     });
-    expect((await emailOf(unmatched)).status).toBe("unsettled");
+    const settled = await emailOf(unmatched);
+    expect(settled.status).toBe("completed");
+    expect(
+      (await loadEmailImportOutcomes(ctx.db, [settled])).get(settled.id),
+    ).toMatchObject({ outcome: "linked" });
     expect((await linkRows(unmatched)).links).toEqual([]);
     expect((await emailOf(inexact)).status).toBe("researching");
     const packages = await getDb(ctx.db)
@@ -330,15 +334,28 @@ describe("Mail import claim", () => {
       })
       .from(shipment);
     expect(packages).toEqual([{ tracking: "100000000001", purchase: null }]);
+    expect(await getDb(ctx.db).select().from(purchase)).toEqual([]);
+    expect(await getDb(ctx.db).select().from(expense)).toEqual([]);
 
     // A later notice for the same package links only the Purchase it holds.
-    const target = await order("SYN-CARRIER");
-    await updateShipmentWhere(
-      ctx.db,
-      { purchaseId: target.id },
-      eq(shipment.trackingNumber, "100000000001"),
-      ctx.actor,
+    const target = await order("SYN-4000");
+    const sellerNotice = await retain(
+      "seller-for-package",
+      "Your order SYN-4000 has shipped",
+      "Order #SYN-4000 has shipped via FedEx. Tracking number: 100000000001",
     );
+    const sellerRun = await admit(party, [sellerNotice]);
+    expect(await claimMailImportWork(ctx.db, sellerRun.owner.id)).toEqual({
+      kind: "none",
+    });
+    expect(
+      await getDb(ctx.db)
+        .select({
+          tracking: shipment.trackingNumber,
+          purchase: shipment.purchaseId,
+        })
+        .from(shipment),
+    ).toEqual([{ tracking: "100000000001", purchase: target.id }]);
     const later = await retain(
       "carrier-later",
       "Your shipment is scheduled for delivery tomorrow 100000000001",

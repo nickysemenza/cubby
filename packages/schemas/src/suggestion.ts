@@ -9,6 +9,7 @@ export {
 } from "./suggestion-reference";
 import {
   productShortcode,
+  shipmentShortcode,
   entityIdSchema,
   anyShortcodeSchema,
   nonEmptyTuple,
@@ -167,6 +168,7 @@ export const mailImportOutcome = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("linked"),
     event: z.string(),
+    shipmentId: shipmentShortcode.optional(),
     purchases: z.array(
       z.object({
         orderId: z.string().nullable(),
