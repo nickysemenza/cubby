@@ -154,6 +154,7 @@ function SplitPartCard({
           value={draftNumber(part.cost)}
           onValueChange={(value) => onChange({ cost: numberDraft(value) })}
           step={0.01}
+          format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }}
           placeholder="0.00"
           className="w-28 shrink-0 text-right font-mono tabular-nums"
           aria-label={`Part ${index + 1} cost`}

@@ -8,6 +8,7 @@ import {
 } from "./fixtures/photos";
 import {
   gotoAuthenticatedPage,
+  openWholeRecordEditor,
   showDetailSection,
 } from "./support/e2e-helpers";
 import { expect, test } from "./support/e2e-test";
@@ -34,9 +35,7 @@ test("taxonomy edits keep product classification paths and labels separate from 
     `/product-categories/${type.id}`,
     page.getByRole("heading", { level: 1, name: originalType }),
   );
-  await page
-    .getByRole("button", { name: "Edit Product Category", exact: true })
-    .click();
+  await openWholeRecordEditor(page);
   const editor = page.getByRole("dialog");
   await editor
     .getByRole("textbox", { name: "Name", exact: true })

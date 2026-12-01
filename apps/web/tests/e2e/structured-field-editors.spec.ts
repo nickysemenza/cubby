@@ -2,7 +2,10 @@ import { and, asc, eq } from "drizzle-orm";
 import { entityExternalId } from "~/server/db/schema";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { gotoAuthenticatedPage } from "./support/e2e-helpers";
+import {
+  gotoAuthenticatedPage,
+  openWholeRecordEditor,
+} from "./support/e2e-helpers";
 import { expect, test } from "./support/e2e-test";
 import { createEntityFixture, getFixtureDb } from "./fixtures/core";
 
@@ -33,7 +36,7 @@ test("Product identifier edits preserve additions and apply explicit identity ac
       )
       .orderBy(asc(entityExternalId.externalId));
   await gotoAuthenticatedPage(page, `/products/${product.id}`);
-  const edit = page.getByRole("button", { name: "Edit Product", exact: true });
+  const edit = { click: () => openWholeRecordEditor(page) };
   const dialog = page.getByRole("dialog", { name: "Edit Product" });
   const identifiers = dialog.getByRole("group", {
     name: "External IDs",
@@ -103,7 +106,7 @@ test("vendor agent hints are edited with the generic structured editor", async (
     name: `Example supplier ${Date.now()}`,
   });
   await gotoAuthenticatedPage(page, `/vendors/${vendor.id}`);
-  const edit = page.getByRole("button", { name: "Edit Vendor", exact: true });
+  const edit = { click: () => openWholeRecordEditor(page) };
   const dialog = page.getByRole("dialog", { name: "Edit Vendor" });
 
   await edit.click();

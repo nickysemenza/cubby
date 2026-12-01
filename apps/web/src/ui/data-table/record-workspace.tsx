@@ -70,13 +70,16 @@ export function focusFirstProperty(from: Element | null) {
     ?.querySelector<HTMLElement>("[data-record-properties]");
   if (!rail) return false;
   rail.dispatchEvent(new CustomEvent("record-properties-reveal"));
-  const first = rail.querySelector<HTMLElement>(
-    "[data-facts-group] :is([data-cell-edit-trigger], [data-row-editor] > button)",
-  );
+  // A trigger inside a closed fold cannot take focus; skip to a visible one.
+  const first = [
+    ...rail.querySelectorAll<HTMLElement>(
+      "[data-facts-group] :is([data-cell-edit-trigger], [data-row-editor] > button)",
+    ),
+  ].find((trigger) => trigger.checkVisibility());
   if (!first) return false;
   first.scrollIntoView({ block: "nearest" });
   first.focus();
-  return true;
+  return document.activeElement === first;
 }
 
 interface Cursor {

@@ -765,3 +765,12 @@ export async function closePopovers(page: Page) {
     await expect(popovers).toHaveCount(0, { timeout: 500 });
   }).toPass({ timeout: 5000 });
 }
+
+/**
+ * Opens a record's whole-record form. On a desktop the Edit button edits in
+ * place, so the form lives under More actions as "Edit all".
+ */
+export async function openWholeRecordEditor(page: Page) {
+  await page.getByRole("button", { name: "More actions", exact: true }).click();
+  await page.getByRole("button", { name: "Edit all", exact: true }).click();
+}

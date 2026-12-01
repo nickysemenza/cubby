@@ -242,6 +242,10 @@ function MatchStatementReview({
                   id={`amount-${row.key}`}
                   aria-label={`Amount ${index + 1}`}
                   step={0.01}
+                  format={{
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2,
+                  }}
                   value={draftNumber(row.amount)}
                   onValueChange={(value) =>
                     edit(index, { amount: numberDraft(value) })

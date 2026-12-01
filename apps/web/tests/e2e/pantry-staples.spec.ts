@@ -1,6 +1,9 @@
 import type { Page } from "@playwright/test";
 
-import { gotoAuthenticatedPage } from "./support/e2e-helpers";
+import {
+  gotoAuthenticatedPage,
+  openWholeRecordEditor,
+} from "./support/e2e-helpers";
 import { seedStaplePlanningPrerequisite } from "./fixtures/recipes";
 import { expect, test } from "./support/e2e-test";
 
@@ -9,9 +12,7 @@ async function openIngredientEditor(page: Page) {
     name: "Usually on hand",
     exact: true,
   });
-  await page
-    .getByRole("button", { name: "Edit Ingredient", exact: true })
-    .click();
+  await openWholeRecordEditor(page);
   await expect(checkbox).toBeVisible();
   return checkbox;
 }
