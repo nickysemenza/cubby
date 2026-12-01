@@ -46,10 +46,16 @@ function kindCount(group: GapGroup, entity: Entity | undefined) {
   return `${formatCount(group.count)} ${label}`;
 }
 
-/**
- * One cluster: its oldest record and, when the gap offers one or two actions,
- * each as one answer for every record in the cluster.
- */
+// Discard a draft answer when refreshed evidence changes the displayed question.
+function questionKey(item: NeedsYouItem) {
+  return JSON.stringify([
+    item.shortcode,
+    item.firstGap,
+    item.since,
+    item.actions,
+  ]);
+}
+
 function NeedsYouCluster({
   entity,
   item,
@@ -303,7 +309,10 @@ function ClusterRecords({
             label="Answer selected records"
             placeholder="Choose an answer"
             value={choice}
-            onValueChange={(value) => setChoice(value ?? "")}
+            onValueChange={(value) => {
+              setChoice(value ?? "");
+              setRemember(false);
+            }}
             options={options.map((item, index) => ({
               value: String(index),
               label: item.label,
@@ -393,6 +402,7 @@ function ClusterRecords({
               header: "Answer",
               cell: (item) => (
                 <NeedsYouCluster
+                  key={questionKey(item)}
                   entity={entity}
                   item={item}
                   individual
@@ -475,7 +485,7 @@ function GapRecords({ group, entity }: { group: GapGroup; entity?: Entity }) {
           <ul>
             {items.map((item) => (
               <NeedsYouCluster
-                key={item.shortcode}
+                key={questionKey(item)}
                 entity={entity}
                 item={item}
               />
