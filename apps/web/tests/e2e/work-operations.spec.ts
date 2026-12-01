@@ -198,6 +198,14 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
       "Open a record's machinery to inspect its scopes, Asks and Passes.",
     ),
   ).toBeVisible();
+
+  await gotoAuthenticatedPage(page, "/settings#maintenance");
+  await expect(
+    page.getByRole("heading", { name: "Daily maintenance", exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "The maintenance pass, step by step" })
+    .click();
   await expect(
     page.getByText("Email original disposal", { exact: true }),
   ).toBeVisible();
