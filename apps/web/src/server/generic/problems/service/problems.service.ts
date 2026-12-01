@@ -1,9 +1,7 @@
 import { amount, dateTime } from "@cubby/schemas/codec";
-import type { ActorContext } from "@cubby/schemas/context";
 import { problemQueryDeclarations } from "@cubby/schemas/entity-definitions/problems/problem-registry";
 /** Problems service composes detector repos and cross-entity services without direct database access. */
 import {
-  type IngredientId,
   parseEntityId,
   type ProductId,
   parseShortcodeFor,
@@ -37,11 +35,7 @@ import type {
 } from "@cubby/schemas/project";
 import { projectAttentionTypeSchema } from "@cubby/schemas/project";
 import { rawPurchaseOut } from "@cubby/schemas/purchase-raw-read";
-import {
-  isMiscProduct,
-  isNonFoodCategory,
-  getErrorMessage,
-} from "@cubby/shared";
+import { isMiscProduct, isNonFoodCategory } from "@cubby/shared";
 import { countLabel } from "@cubby/shared/pluralize";
 import { sum, uniq, uniqBy } from "es-toolkit";
 import { z } from "zod";
@@ -55,11 +49,9 @@ import {
 import { formatCurrency } from "~/lib/number-format";
 import { isMoneyUnit } from "~/lib/price-mapping-utils";
 import { wasm } from "~/lib/wasm";
-import { deleteStoredObjects } from "~/server/clients/s3";
 import type { Database } from "~/server/db";
 import { countCullablePendingImages } from "~/server/domains/image/repo/image";
 import { findOrCreateIngredient } from "~/server/domains/ingredient/repo/crud";
-import { deleteIngredients } from "~/server/domains/ingredient/repo/deletion";
 import { countProductsWithNoImagesWithGtin } from "~/server/domains/product/repo/analytics";
 import {
   selectProductCoverageIdsPage,
@@ -67,7 +59,6 @@ import {
   type ProductConversionCoverageProjection,
   writeProductConversionCoverageProjection,
 } from "~/server/domains/product/repo/conversion-coverage";
-import { deleteProducts } from "~/server/domains/product/repo/crud";
 import { foodLookupParamFromProduct } from "~/server/domains/product/repo/helpers";
 import { computeAttentionItems } from "~/server/domains/project/repo/attention";
 import { countStaleRecipeTotals } from "~/server/domains/recipe/repo/totals";
@@ -81,7 +72,6 @@ import {
   pruneUnusedAliases,
 } from "~/server/generic/problems/repo/detectors-ingredient";
 import {
-  findLinkedProductIds,
   loadProductsForCoverage,
   loadSoldButStockedPresenterTotals,
   synthesizeEffectiveMappings,
@@ -389,42 +379,6 @@ export const reparseStaleIngredientParsesBatch = async (
     updated: stale.length,
     recipesAffected: uniq(stale.map((s) => s.recipeEntityId)),
   };
-};
-
-// Delete unused ingredients (per-card or bulk). When `alsoDeleteProducts`, each
-// ingredient's non-deleted products are deleted FIRST so deleteIngredients'
-// linked-product guard passes. Processed per ingredient so one failure (a
-// product with inventory → PRODUCT_HAS_INVENTORY, with a ledger row →
-// PRODUCT_HAS_EXPENSES, or used as a task subject → PRODUCT_HAS_TASKS) is
-// reported, not fatal to the batch.
-export const deleteUnusedIngredients = async (
-  db: Database,
-  ingredientIds: IngredientId[],
-  alsoDeleteProducts: boolean,
-  actor: ActorContext,
-): Promise<{
-  deleted: number;
-  failed: { id: IngredientId; reason: string }[];
-}> => {
-  let deleted = 0;
-  const failed: { id: IngredientId; reason: string }[] = [];
-  for (const id of ingredientIds) {
-    try {
-      if (alsoDeleteProducts) {
-        const linked = await findLinkedProductIds(db, id);
-        if (linked.length > 0) {
-          const { detachedImageKeys } = await deleteProducts(db, linked, actor);
-          // After the commit, never inside it: an R2 delete has no rollback.
-          await deleteStoredObjects(detachedImageKeys);
-        }
-      }
-      await deleteIngredients(db, [id], actor);
-      deleted += 1;
-    } catch (error) {
-      failed.push({ id, reason: getErrorMessage(error) });
-    }
-  }
-  return { deleted, failed };
 };
 
 export const findMaintenanceCounts = async (

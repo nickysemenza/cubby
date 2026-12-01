@@ -26,6 +26,7 @@ import { precomputeEnrichmentProposalsWorkflow } from "~/server/domains/run/oper
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { patchEntityRows } from "~/server/entity-kernel/repo/entity-patch";
 import { getAuditLog } from "~/server/generic/audit-log/repo/audit-log-read";
+import { deleteUnusedIngredientsWorkflow } from "~/server/generic/problems/operations/problem-workflows.server";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { requireActor } from "~/server/http/request-context";
 import { bulkUpdateFor } from "~/server/testing/entity-kernel";
@@ -683,13 +684,32 @@ describe("deleteIngredients", () => {
       reason: "INGREDIENT_HAS_RECIPES",
     });
 
-    // Deleting the recipe cascade-soft-deletes its section ingredients,
-    // which is what clears the live usage.
+    const linked = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Recipe ingredient product",
+        ingredientId: usedIngredient.id,
+      }),
+      ctx.actor,
+    );
+    const context = requireActor(
+      createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
+    );
+    const remove = () =>
+      deleteUnusedIngredientsWorkflow(context, {
+        ingredientIds: [usedIngredient.id],
+        alsoDeleteProducts: true,
+      });
+    expect(await remove()).toMatchObject({
+      deleted: 0,
+      failed: [{ id: usedIngredient.id }],
+    });
+    expect(
+      await resolveLiveShortcode(ctx.db, linked.id, "product"),
+    ).toBeTruthy();
     await deleteRecipes(ctx.db, [usingRecipe.entityId], ctx.actor);
-
-    await expect(
-      deleteIngredients(ctx.db, [usedIngredientId], ctx.actor),
-    ).resolves.toMatchObject({ deleted: 1 });
+    expect(await remove()).toEqual({ deleted: 1, failed: [] });
+    expect(await resolveLiveShortcode(ctx.db, linked.id, "product")).toBeNull();
   });
 
   /**

@@ -1,10 +1,18 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { deleteUnusedIngredientsInput } from "@cubby/schemas/problems";
+import { getErrorMessage } from "@cubby/shared";
 import type { z } from "zod";
 
+import { deleteStoredObjects } from "~/server/clients/s3";
+import {
+  runAfterCommit,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
+import { deleteIngredients } from "~/server/domains/ingredient/repo/deletion";
+import { deleteProducts } from "~/server/domains/product/repo/crud";
+import { findLinkedProductIds } from "~/server/generic/problems/repo/detectors-product";
 import { findAllViewProblemIds } from "~/server/generic/problems/service/problem-views.service";
 import {
-  deleteUnusedIngredients,
   selectIngredientsWithUnusedAliases,
   selectStaleIngredientParses,
   pruneUnusedIngredientAliasesBatch,
@@ -45,25 +53,34 @@ export async function deleteUnusedIngredientsWorkflow(
     "ingredient",
     shortcodes,
   );
-  const deleted = await deleteUnusedIngredients(
-    context.db,
-    entityIds,
-    input.alsoDeleteProducts,
-    context.actorContext,
-  );
-  const shortcodeByEntityId = new Map(
-    shortcodes.map((shortcode, index) => [entityIds[index], shortcode]),
-  );
-  return {
-    deleted: deleted.deleted,
-    failed: deleted.failed.map(({ id, reason }) => {
-      const shortcode = shortcodeByEntityId.get(id);
-      if (!shortcode) {
-        throw new Error(`Deleted ingredient result returned unknown id ${id}.`);
-      }
-      return { id: shortcode, reason };
-    }),
-  };
+  let deleted = 0;
+  const failed: { id: (typeof shortcodes)[number]; reason: string }[] = [];
+  for (const [index, id] of entityIds.entries()) {
+    try {
+      const keys = await withTransactionDatabase(context.db, async (tx) => {
+        const linked = input.alsoDeleteProducts
+          ? await findLinkedProductIds(tx, id)
+          : [];
+        const products = linked.length
+          ? await deleteProducts(tx, linked, context.actorContext)
+          : null;
+        const ingredient = await deleteIngredients(
+          tx,
+          [id],
+          context.actorContext,
+        );
+        return [
+          ...(products?.detachedImageKeys ?? []),
+          ...ingredient.detachedImageKeys,
+        ];
+      });
+      await runAfterCommit(context.db, () => deleteStoredObjects(keys));
+      deleted++;
+    } catch (error) {
+      failed.push({ id: shortcodes[index]!, reason: getErrorMessage(error) });
+    }
+  }
+  return { deleted, failed };
 }
 
 const reparseStaleDefinition = defineCoordinatorStream({
