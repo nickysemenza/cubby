@@ -176,9 +176,11 @@ function MobileRouteBar({
       >
         <CaretLeftIcon className="size-5" />
       </Button>
-      <p className="truncate font-heading text-sm font-semibold tracking-tight">
-        {descriptor.label}
-      </p>
+      <div className="min-w-0" data-spill-root="">
+        <p className="truncate font-heading text-sm font-semibold tracking-tight">
+          {descriptor.label}
+        </p>
+      </div>
       <Suspense fallback={<div className="h-8 w-20" aria-hidden="true" />}>
         <ShellControls />
       </Suspense>
@@ -477,6 +479,7 @@ function SidebarFullLeaf({ item, active }: { item: NavItem; active: boolean }) {
         "flex h-(--nav-row-height) min-w-0 items-center gap-2 rounded-lg px-2 text-sm transition-colors hover:bg-sidebar-accent hover:text-foreground-strong",
         active && ["font-medium text-foreground-strong", navActiveClass(item)],
       )}
+      data-spill-root=""
     >
       <Icon
         className={cn("size-3.5 shrink-0", navIconClass(item))}
