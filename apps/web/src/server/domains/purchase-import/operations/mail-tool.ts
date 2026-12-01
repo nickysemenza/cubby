@@ -1692,6 +1692,22 @@ function shipmentSettlementId(input: MailResolveInput, automatic: boolean) {
   return input.disposition.shipmentId;
 }
 
+function assertRuleShipmentsRecorded(
+  automatic: boolean,
+  count: number,
+  recorded: Awaited<ReturnType<typeof recordShipmentEvidence>>,
+) {
+  if (
+    automatic &&
+    (recorded.unresolvedPackages?.length ||
+      recorded.shipmentIds.length !== count)
+  )
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "The printed packages need individual Shipment evidence review.",
+    );
+}
+
 export async function resolveMail(
   db: Database,
   rawInput: MailResolveInput,
@@ -2057,8 +2073,8 @@ export async function resolveMail(
             "EMAIL_NOT_FOUND",
             "The reviewed Email no longer exists.",
           );
-        for (const packet of disposition.shipments)
-          await recordShipmentEvidence(
+        for (const packet of disposition.shipments) {
+          const recorded = await recordShipmentEvidence(
             tdb,
             {
               source: {
@@ -2071,6 +2087,12 @@ export async function resolveMail(
             },
             actor,
           );
+          assertRuleShipmentsRecorded(
+            Boolean(rule),
+            packet.shipments.length,
+            recorded,
+          );
+        }
       }
       if (disposition.event === "refunded") {
         const message = await mailboxRow(tdb, mail);

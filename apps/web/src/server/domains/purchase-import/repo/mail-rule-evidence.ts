@@ -62,7 +62,7 @@ const UPS_IN_TEXT = /\b1Z[0-9A-Z]{16}\b/giu;
 const USPS_INTERNATIONAL_IN_TEXT = /\b[A-Z]{2}\d{9}US\b/gu;
 // Contiguous digits, or the space-grouped form carriers print (9400 1000 ...).
 const DIGITS_IN_TEXT =
-  /(?<![\dA-Za-z])(?:\d{4}(?: \d{4}){2,6}(?: \d{1,4})?|\d{12,34})(?![\dA-Za-z])/gu;
+  /(?<![\dA-Za-z])(?:\d{4}(?: \d{4}){2,8}(?: \d{1,4})?|\d{12,38})(?![\dA-Za-z])/gu;
 const FEDEX_CONTEXT = /fedex|track|shipment|package/iu;
 /**
  * Carrier tracking numbers an Email prints: UPS `1Z…`, USPS IMpb and

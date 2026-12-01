@@ -12,7 +12,7 @@ import type {
 
 import type { MailRuleCandidate } from "../repo/mail-rule-evidence";
 
-export const MAIL_IMPORT_RULE_REVISION = "mail-import-rule-2026-11-08.2";
+export const MAIL_IMPORT_RULE_REVISION = "mail-import-rule-2026-11-08.3";
 
 type RuleLifecycleEvent = Extract<
   MailEvent,
@@ -87,7 +87,7 @@ function statedDay(month: string, day: string, year: string) {
 const USPS_SENDER = /@(?:[a-z0-9-]+\.)*usps\.(?:com|gov)>?$/iu;
 const FEDEX_SENDER = /@(?:[a-z0-9-]+\.)*fedex\.com>?$/iu;
 const USPS_EXPECTED =
-  /^USPS® Expected Delivery (?:on|by) [A-Za-z]+, ([A-Za-z]+) (\d{1,2}), (\d{4}) (?:arriving by \d{1,2}:\d{2}[ap]m|Between \d{1,2}:\d{2}[ap]m and \d{1,2}:\d{2}[ap]m) (\d{20,34})$/u;
+  /^USPS® Expected Delivery (?:on|by) [A-Za-z]+, ([A-Za-z]+) (\d{1,2}), (\d{4}) (?:arriving by \d{1,2}:\d{2}[ap]m|Between \d{1,2}:\d{2}[ap]m and \d{1,2}:\d{2}[ap]m) (\d{20,38})$/u;
 const FEDEX_ON_THE_WAY = /^Your shipment is on the way (\d{12,15})$/u;
 const FEDEX_TOMORROW =
   /^Your shipment is scheduled for delivery tomorrow (\d{12,15})$/u;

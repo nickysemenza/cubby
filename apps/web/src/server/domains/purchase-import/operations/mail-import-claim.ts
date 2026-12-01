@@ -290,12 +290,11 @@ async function linkByExactEvidence(
   const event = mailLifecycleEvent(input.subject, input.text);
   if (!event) return false;
   // The link records package evidence only for references Cubby recognised.
-  // An unknown carrier, an unrecognised tracking reference, or more than one
-  // package (whose individual states the subject cannot prove) needs the
+  // An unknown carrier or an unrecognised tracking reference needs the
   // coordinator's extraction.
   const tracking = input.keys.trackingKeys;
   if (
-    tracking.length > 1 ||
+    tracking.length > 50 ||
     tracking.some((key) => key.carrier === null) ||
     hasUnrecognisedTracking({
       text: `${input.subject ?? ""}\n${input.text}`,
@@ -345,23 +344,25 @@ async function linkByExactEvidence(
   const day = input.receivedAt ? householdLocalDate(input.receivedAt) : null;
   const tracked = numbers.length
     ? await getDb(db)
-        .selectDistinct(shipmentPurchase)
-        .from(shipmentTable)
+        .selectDistinct({
+          ...shipmentPurchase,
+          reference: sql<string>`ref.number`,
+        })
+        .from(
+          sql`jsonb_array_elements_text(${JSON.stringify(numbers)}::jsonb) AS ref(number)`,
+        )
+        .innerJoin(
+          sql`LATERAL shipment_identity_candidates(
+            jsonb_build_array(jsonb_build_object('trackingNumber', ref.number)),
+            ${day}::date, ${day}::date
+          ) candidate`,
+          sql`true`,
+        )
+        .innerJoin(shipmentTable, sql`${shipmentTable.id} = candidate.id`)
         .leftJoin(purchaseTable, eq(purchaseTable.id, shipmentTable.purchaseId))
         .leftJoin(
           vendorAccount,
           and(eq(vendorAccount.id, purchaseTable.vendorAccountId), ownPurchase),
-        )
-        .where(
-          and(
-            notDeleted(shipmentTable),
-            sql`${shipmentTable.id} IN (
-              SELECT candidate.id FROM shipment_identity_candidates(
-                ${JSON.stringify(numbers.map((trackingNumber) => ({ trackingNumber })))}::jsonb,
-                ${day}::date, ${day}::date
-              ) candidate
-            )`,
-          ),
         )
     : [];
   const proposals: {
@@ -387,7 +388,19 @@ async function linkByExactEvidence(
   if (sourcedPurchases[0])
     proposals.push({ ...sourcedPurchases[0], rule: "sourced" });
   const trackedHeld = tracked.filter((row) => row.purchaseId !== null);
-  if (tracked.length > 1) return false;
+  // Count owners per printed reference; two boxes are not competing identities.
+  if (new Set(tracked.map((row) => row.reference)).size !== tracked.length)
+    return false;
+  // Several packages are safe only if the seller's order identifies the
+  // Purchase and each number already names a different unheld Shipment.
+  if (
+    numbers.length > 1 &&
+    (trackedHeld.length ||
+      tracked.length !== numbers.length ||
+      new Set(tracked.map((row) => row.shipmentId)).size !== tracked.length ||
+      input.candidates.length !== 1)
+  )
+    return false;
   if (trackedHeld[0]) proposals.push({ ...trackedHeld[0], rule: "tracked" });
   // (c) Every Purchase the order key names counts, on any account: another
   // member's equal order is a contradiction, never a filtered-out candidate.
@@ -489,7 +502,10 @@ function noticeShipments(input: {
         observations: [
           {
             sourceEventKey: null,
-            kind: OBSERVED_KIND[input.event],
+            kind:
+              input.keys.trackingKeys.length > 1
+                ? ("unknown" as const)
+                : OBSERVED_KIND[input.event],
             time: { kind: "date" as const, value: input.day },
             timeBasis: "notification_received" as const,
             rawStatus: input.subject ?? input.event,

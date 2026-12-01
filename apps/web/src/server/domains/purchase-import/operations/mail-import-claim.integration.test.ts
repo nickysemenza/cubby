@@ -29,7 +29,7 @@ import { z } from "zod";
 
 import type { DecisionPort } from "~/server/ai/decision-model";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { run } from "~/server/db/schema";
 import {
   entityExternalId,
@@ -42,6 +42,8 @@ import {
   orderMailEvent,
   runOperation,
   shipment,
+  shipmentObservation,
+  shipmentSourcePackage,
   purchase,
   vendor,
 } from "~/server/db/schema";
@@ -397,6 +399,109 @@ describe("Mail import claim", () => {
       ]);
     },
   );
+
+  it("links two independently identified boxes and holds a reference with competing owners", async () => {
+    const { party, order, retain } = await world();
+    const target = await order("SYN-4003");
+    const carrier = await createRepoIdentity(ctx, "vendor", { name: "USPS" });
+    const rival = await createRepoIdentity(ctx, "vendor", {
+      name: "Synthetic Rival Carrier",
+    });
+    const first = "94000000000000000000000001";
+    const second = "94000000000000000000000002";
+    const label = (number: string) => `420000000000${number}`;
+    const notices = await Promise.all(
+      [first, second].map((number, index) =>
+        retain(
+          `carrier-box-${index}`,
+          `USPS® Expected Delivery on Sunday, September 20, 2026 arriving by 8:00am ${label(number)}`,
+          `USPS tracking number: ${label(number)}`,
+          "USPS Tracking <updates@tracking.usps.com>",
+        ),
+      ),
+    );
+    const carrierRun = await admit(party, notices);
+    await updateEmailStateWhere(
+      ctx.db,
+      { classification: "related", classificationStage: "decision" },
+      eq(emailTable.runId, carrierRun.owner.id),
+    );
+    expect(await claimMailImportWork(ctx.db, carrierRun.owner.id)).toEqual({
+      kind: "none",
+    });
+    const ownPackages = await getDb(ctx.db).select().from(shipment);
+    expect(ownPackages).toHaveLength(2);
+    expect(
+      ownPackages.every(
+        (row) => row.carrierId === carrier.entityId && row.purchaseId === null,
+      ),
+    ).toBe(true);
+
+    const owned = await retain(
+      "seller-two-boxes",
+      "Your order SYN-4003 has shipped",
+      `Order #SYN-4003 has shipped. Tracking numbers: ${first} and ${second}`,
+    );
+    const sellerRun = await admit(party, [owned]);
+    expect(await claimMailImportWork(ctx.db, sellerRun.owner.id)).toEqual({
+      kind: "none",
+    });
+    expect(
+      (await getDb(ctx.db).select().from(shipment))
+        .map((row) => [row.trackingNumber, row.purchaseId])
+        .sort(),
+    ).toEqual([
+      [label(first), target.id],
+      [label(second), target.id],
+    ]);
+    expect(await getDb(ctx.db).select().from(expense)).toEqual([]);
+
+    const packageId = ownPackages.find(
+      (row) => row.trackingNumber === label(first),
+    )!.id;
+    const [seen] = await getDb(ctx.db)
+      .select()
+      .from(shipmentObservation)
+      .where(eq(shipmentObservation.shipmentId, packageId));
+    if (!seen) throw new Error("Synthetic carrier observation missing");
+    await withTransactionDatabase(ctx.db, async (tx) => {
+      const other = await insertWithShortcode(tx, "shipment", {
+        name: "Synthetic distinct carrier owner",
+        carrierId: rival.entityId,
+        trackingNumber: first,
+      });
+      const [pkg] = await getDb(tx)
+        .insert(shipmentSourcePackage)
+        .values({
+          shipmentId: other.id,
+          sourceKey: seen.sourceKey,
+          packageKey: "synthetic-rival-carrier",
+        })
+        .returning();
+      await getDb(tx)
+        .insert(shipmentObservation)
+        .values({
+          ...seen,
+          id: undefined,
+          shipmentId: other.id,
+          sourcePackageId: pkg!.id,
+          event: { ...seen.event, trackingNumber: first },
+        });
+    });
+    const competing = await retain(
+      "seller-competing",
+      "Your order SYN-4003 has shipped",
+      `Order #SYN-4003 has shipped. Tracking number: ${first}`,
+    );
+    const competingRun = await admit(party, [competing]);
+    expect(
+      await claimMailImportWork(ctx.db, competingRun.owner.id),
+    ).toMatchObject({
+      kind: "email",
+      email: { messageId: competing.messageId },
+    });
+    expect((await linkRows(competing)).links).toEqual([]);
+  });
 
   // An exact link spends no coordinator, so it must be unambiguous and must
   // not drop the package evidence the coordinator would have extracted.
