@@ -1034,6 +1034,7 @@ export function createPurchaseEvent({
             baseline: !!data.acceptedScope,
           });
       }
+      const manualSeeds = [...seeds];
       for (const [field, decision] of c.assignments(subject)) {
         if (!field.startsWith("record:") || decision.kind !== "set") continue;
         const data = decision.value;
@@ -1066,7 +1067,7 @@ export function createPurchaseEvent({
         combined.set(key, { ...combined.get(key), ...seed });
       }
       seeds = [...combined.values()];
-      const order = reconcileOrderPurchase(input, c, seeds);
+      const order = reconcileOrderPurchase(input, c, seeds, manualSeeds);
       if (order) return order;
       if (seeds.length) {
         const acceptedTransaction = input.transactions.find(
