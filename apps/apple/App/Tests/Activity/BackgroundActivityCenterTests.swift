@@ -19,9 +19,8 @@ struct BackgroundActivityCenterTests {
             isUserInitiated: isUserInitiated, isCancellable: false)
     }
 
-    @Test func queueSourceFeedsSharedProgressAndSummaryAndStopsWhenIdle() {
+    @Test func queueSourceReportsLocalProgressAndStopsWhenIdle() {
         var queue = CompanionImageQueueProgress(startedAt: .now)
-        queue.refresh(backlog: .init(waiting: 60, runsWaiting: 1, workingDevices: 2, etaSeconds: 180))
         queue.completedCount = 20
         var worker = CompanionImageWorkerActivity(
             phase: .processing, queueProgress: queue, processingCount: 4)
@@ -29,8 +28,8 @@ struct BackgroundActivityCenterTests {
         let center = BackgroundActivityCenter()
         center.register(source)
         #expect(center.visibleActivities.count == 1)
-        #expect(center.aggregateProgress == 0.25)
-        #expect(center.summary == "Processing image queue · 25%")
+        #expect(center.aggregateProgress == nil)
+        #expect(center.summary == "Processing image queue")
         #expect(center.primary?.detail?.hasPrefix("4 running · 20 done") == true)
         #expect(center.primary?.link == .activity)
         worker = .init(phase: .idle)

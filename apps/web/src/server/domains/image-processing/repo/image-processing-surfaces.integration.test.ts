@@ -119,9 +119,7 @@ describe("image work on every surface", () => {
 
     const stale = await readImageJob(id);
     expect(stale?.state).not.toBe("leased");
-    expect(stale?.waitingOn).toBe(
-      "Lease on Fixture iPad expired; waiting to be reclaimed",
-    );
+    expect(stale?.waitingOn).toBe("Waiting for any Apple device");
   });
 
   it("derives update required and inactivity from the device row", async () => {

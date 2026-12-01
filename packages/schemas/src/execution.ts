@@ -97,7 +97,6 @@ const workWaitingOnReason = z.enum([
 export type WorkWaitingOnReason = z.infer<typeof workWaitingOnReason>;
 
 /** Failures after which never-exhausting work also shows as needing attention. */
-export const WORK_NEEDS_ATTENTION_ATTEMPTS = 5;
 
 const JOB_WAITING_ON_LABEL = {
   due: "Due",

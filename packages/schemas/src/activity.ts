@@ -141,7 +141,11 @@ export const imageAnalysisHistoryOutput = z.object({
   nextCursor: z.string().nullable(),
   total: z.int().nonnegative(),
 });
-export const retryImageProcessingInput = z.object({ id: imageShortcode });
+export const retryImageProcessingInput = z.object({
+  id: imageShortcode,
+  additionalImages: z.array(imageShortcode).max(99).optional(),
+  operationId: z.uuid().optional(),
+});
 export const retryImageProcessingOutput = z.object({
   retried: z.int().nonnegative(),
   submissionId: activitySubmissionId.nullable(),

@@ -5,7 +5,10 @@ import {
 } from "@cubby/schemas/execution";
 import type { ImageId, ImageJobId, DeviceId } from "@cubby/schemas/identifiers";
 import { imageProcessingJobState } from "@cubby/schemas/image-processing";
-import { askState } from "@cubby/schemas/kernel/machinery";
+import {
+  askState,
+  type KernelWaitCause,
+} from "@cubby/schemas/kernel/machinery";
 import { and, count, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -32,8 +35,8 @@ import { image } from "~/server/db/schema";
 import { getDeviceParticipation } from "~/server/domains/device/repo/device-participation";
 import { appendExecutionReceipt } from "~/server/domains/image-processing/repo/execution-receipt-write";
 import { latestImageExecutionReceipt } from "~/server/domains/image-processing/repo/execution-receipts";
+import { readAutomaticAiStop } from "~/server/domains/run/repo/automatic-ai-stop";
 
-import { bringCloudImagePassesForward } from "./image-asks";
 import { ringDeviceWorkAt } from "./image-processing-ring";
 
 export async function recordImageProcessingEvent(
@@ -295,6 +298,35 @@ export async function findImageProcessingDeviceAssignment(
 export const createImageProcessingSubmission = (db: Database) =>
   insertAndReturn(db, imageProcessingSubmission, {});
 
+/** Replay a grouped retry through its existing submission receipt. */
+export async function beginImageRetrySubmission(
+  db: Database,
+  operationId?: string,
+) {
+  if (!operationId)
+    return {
+      submission: await createImageProcessingSubmission(db),
+      retried: null,
+    };
+  const q = getDb(db);
+  const [created] = await q
+    .insert(imageProcessingSubmission)
+    .values({ id: operationId })
+    .onConflictDoNothing({ target: imageProcessingSubmission.id })
+    .returning();
+  if (created) return { submission: created, retried: null };
+  const [submission] = await q
+    .select()
+    .from(imageProcessingSubmission)
+    .where(eq(imageProcessingSubmission.id, operationId));
+  if (!submission) throw new Error("Image retry submission is unavailable");
+  const [result] = await q
+    .select({ retried: count() })
+    .from(imageProcessingSubmissionJob)
+    .where(eq(imageProcessingSubmissionJob.submissionId, operationId));
+  return { submission, retried: result?.retried ?? 0 };
+}
+
 /** Serializes membership with leasing so a reused job is never billed twice. */
 export async function attachSubmissionJobs(
   db: Database,
@@ -373,12 +405,26 @@ export async function deferImageProcessingJob(
     until: Date;
     reason: string;
     waitReason: ExecutionWaitReason;
+    waitCause?: KernelWaitCause;
+    spendAttempt?: boolean;
   },
 ): Promise<boolean> {
   return withTransaction(db, async (tx) => {
+    const transactionDb = databaseForTransaction(tx);
+    const stillStopped =
+      input.waitCause === "stopped" &&
+      (await readAutomaticAiStop(transactionDb, true));
+    const waitCause = stillStopped
+      ? "stopped"
+      : input.waitReason === "ai_funding_window"
+        ? "funding"
+        : input.waitReason;
     const rows = await tx
       .update(imageProcessingJob)
       .set({
+        ...(input.spendAttempt && {
+          failures: sql`${imageProcessingJob.failures} + 1`,
+        }),
         lastError: input.reason,
         leaseUntil: null,
         runAt: input.until,
@@ -400,7 +446,7 @@ export async function deferImageProcessingJob(
     if (!row) return false;
     const { releaseExternalAsk } = await import("~/server/kernel/api");
     const found = await tx.execute<{ id: string; executor: string }>(
-      sql`SELECT id,executor FROM "Ask" WHERE "claimToken"=${input.attemptId}::uuid`,
+      sql`SELECT id,executor FROM "Ask" WHERE id=${input.jobId}::uuid AND "claimToken"=${input.attemptId}::uuid`,
     );
     const held = found.rows[0];
     if (
@@ -408,7 +454,13 @@ export async function deferImageProcessingJob(
       !(await releaseExternalAsk(
         databaseForTransaction(tx),
         { id: held.id, token: input.attemptId, executor: held.executor },
-        { availableAt: input.until, reason: input.reason },
+        {
+          availableAt: input.until,
+          reason: input.reason,
+          waitCause,
+          runnerOwned: true,
+          spendAttempt: input.spendAttempt,
+        },
       ))
     )
       return false;
@@ -423,7 +475,7 @@ export async function deferImageProcessingJob(
         id: input.attemptId,
         jobId: input.jobId,
         patch: {
-          state: "released",
+          state: input.spendAttempt ? "failed" : "released",
           completedAt: new Date().toISOString(),
           error: input.reason,
         },
@@ -491,15 +543,9 @@ export async function wakeFundingWaitingImageJobs(db: Database) {
       lane === "cloud" && askId ? [askId] : [],
     );
     if (cloudIds.length) {
-      const { rows } = await tx.execute<{ id: string }>(sql`
+      await tx.execute(sql`
         UPDATE "Ask" SET "availableAt" = least("availableAt", now()), "waitCause" = NULL
-        WHERE id = ANY(${columnArrayParam(cloudIds)}) AND ${queued}
-        RETURNING id`);
-      await bringCloudImagePassesForward(
-        databaseForTransaction(tx),
-        rows.map(({ id }) => id),
-        true,
-      );
+        WHERE id = ANY(${columnArrayParam(cloudIds)}) AND ${queued}`);
     }
     return woken.length;
   });

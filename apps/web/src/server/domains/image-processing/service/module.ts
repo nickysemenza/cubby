@@ -3,41 +3,13 @@ import { z } from "zod";
 import {
   deviceImageAsk,
   cloudImageAsk,
+  imageProcessAsk,
+  imageLiftAsk,
   imageExecutionEvidence,
   imageMetadataAsk,
   imageObservationEvidence,
 } from "~/server/domains/image-processing/module";
 import { defineModule, definePass } from "~/server/kernel/api";
-const cloudImagePass = definePass({
-  name: "image.cloud",
-  async run(db, cursor) {
-    const { jobId, askId } = z
-      .object({ jobId: z.string(), askId: z.string() })
-      .parse(cursor);
-    const { parseEntityId } = await import("@cubby/schemas/identifiers");
-    const { cloudAskPassState } =
-      await import("~/server/domains/image-processing/repo/image-asks");
-    const before = await cloudAskPassState(db, jobId, askId);
-    if (before?.kind === "done") return { cursor, done: true };
-    if (before?.kind === "waiting")
-      return { cursor, done: false, availableAt: before.until };
-    await (
-      await import("~/server/domains/image-processing/service/dispatch")
-    ).dispatchImageProcessingWakeup(db, parseEntityId("imageJob", jobId), {
-      expectedAskId: askId,
-    });
-    const after = await cloudAskPassState(db, jobId, askId);
-    if (!after || after.kind === "done") return { cursor, done: true };
-    return {
-      cursor,
-      done: false,
-      // A due claim can lose a row-lock race. Bound the retry without
-      // turning an ordinary durable wait into another minute-by-minute poll.
-      availableAt:
-        after.kind === "waiting" ? after.until : new Date(Date.now() + 60_000),
-    };
-  },
-});
 const metadataPass = definePass({
   name: "image.metadata",
   async run(db, cursor, claim) {
@@ -76,11 +48,44 @@ const metadataProducer: typeof imageMetadataAsk = {
     ).produceImageMetadata(input),
   }),
 };
+const imageProcessor: typeof imageProcessAsk = {
+  ...imageProcessAsk,
+  async executeClaim(db, input, claim) {
+    const { parseEntityId } = await import("@cubby/schemas/identifiers");
+    await (
+      await import("./dispatch")
+    ).dispatchImageProcessingWakeup(
+      db,
+      parseEntityId("imageJob", input.receiptId),
+      { runnerClaim: claim },
+    );
+  },
+  async exhausted(db, askId) {
+    await (
+      await import("~/server/domains/image-processing/repo/image-processing")
+    ).failCurrentImageAsk(db, askId, "attempts_exhausted");
+  },
+};
+const liftProcessor: typeof imageLiftAsk = {
+  ...imageLiftAsk,
+  async executeClaim(db, input, claim) {
+    await (
+      await import("./dispatch")
+    ).finishDeviceOpportunity(db, input.receiptId, claim);
+  },
+  exhausted: imageProcessor.exhausted,
+};
 export const imageKernelModule = defineModule({
   name: "image",
-  asks: [deviceImageAsk, cloudImageAsk, metadataProducer],
+  asks: [
+    deviceImageAsk,
+    cloudImageAsk,
+    imageProcessor,
+    liftProcessor,
+    metadataProducer,
+  ],
   evidence: [imageExecutionEvidence, imageObservationEvidence],
-  passes: [cloudImagePass, metadataPass],
+  passes: [metadataPass],
   machinery: [
     { entity: "image", owning: null, fields: false, quality: false },
     { entity: "imageJob", owning: null, fields: false, quality: false },

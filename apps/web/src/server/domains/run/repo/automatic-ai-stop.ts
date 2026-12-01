@@ -1,9 +1,10 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import { eq } from "drizzle-orm";
+import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
+import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { appSettings } from "~/server/db/schema";
 
 const SETTINGS_ID = "00000000-0000-4000-8000-000000000080";
@@ -11,11 +12,12 @@ const automaticAiStop = z.object({
   stoppedAt: z.iso.datetime(),
   stoppedBy: z.string(),
 });
-export async function readAutomaticAiStop(db: Database) {
-  const [row] = await getDb(db)
+export async function readAutomaticAiStop(db: Database, lock = false) {
+  const query = getDb(db)
     .select({ metadata: appSettings.metadata })
     .from(appSettings)
     .where(eq(appSettings.id, SETTINGS_ID));
+  const [row] = await (lock ? query.for("share") : query);
   return row ? automaticAiStop.parse(row.metadata) : null;
 }
 /** The first member Stop stands until resumed; admission checks it before send. */
@@ -33,6 +35,12 @@ export async function stopAutomaticAi(db: Database, actor: ActorContext) {
   return { parked: 0 };
 }
 export async function resumeAutomaticAi(db: Database) {
-  await getDb(db).delete(appSettings).where(eq(appSettings.id, SETTINGS_ID));
-  return { resumed: 0 };
+  return withTransactionDatabase(db, async (tx) => {
+    await getDb(tx).delete(appSettings).where(eq(appSettings.id, SETTINGS_ID));
+    const resumed = await getDb(tx).execute<{ id: string }>(sql`
+      UPDATE "Ask" SET "waitCause" = CASE WHEN feature = 'image.process.lift' THEN ${kernelWaitCause.enum.device} END,
+        "availableAt" = CASE WHEN feature = 'image.process.lift' THEN greatest("availableAt", now() + interval '24 hours') ELSE now() END
+      WHERE "waitCause" = ${kernelWaitCause.enum.stopped} AND "cancelledAt" IS NULL RETURNING id`);
+    return { resumed: resumed.rows.length };
+  });
 }

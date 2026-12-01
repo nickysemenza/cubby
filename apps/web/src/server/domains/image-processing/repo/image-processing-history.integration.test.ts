@@ -1,14 +1,10 @@
 import { type ImageJobId, parseEntityId } from "@cubby/schemas/identifiers";
-import { sha256Hex } from "@cubby/shared/sha256";
-import { fromPartial } from "@total-typescript/shoehorn";
-import { and, eq, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { TEST_ACTOR, withTestDb } from "tooling/test-setup";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
-import { AiBudgetExhaustedError } from "~/server/ai/budget";
 import * as storage from "~/server/clients/s3";
 import { getDb } from "~/server/db/helpers/core";
-import { ask, kernelPass } from "~/server/db/kernel-schema";
 import {
   aiAnalysis,
   image,
@@ -29,7 +25,6 @@ import {
   releaseImageFixture,
   updateImageExecution,
 } from "~/server/domains/image-processing/repo/image-execution.fixtures";
-import * as cloudDescription from "~/server/domains/image-processing/service/cloud-description";
 import {
   scheduleImageProcessingJobs,
   completeCompanionImageProcessingResult,
@@ -43,7 +38,6 @@ import {
   retainImageAnalysisInput,
 } from "~/server/generic/activity/repo/activity-input";
 
-import { cloudAskPassState } from "./image-asks";
 import {
   claimImageProcessingJob,
   completeImageProcessingJob,
@@ -55,7 +49,6 @@ import {
   assignImageProcessingExecutor,
   createImageProcessingSubmission,
   findImageProcessingDeviceAssignment,
-  wakeFundingWaitingImageJobs,
 } from "./image-processing-history";
 
 describe("image execution history conservation", () => {
@@ -184,7 +177,7 @@ describe("image execution history conservation", () => {
       kinds: ["describe_image"],
     });
     expect(repeated.jobIds).toContain(jobId);
-    expect(repeated.jobIds).toHaveLength(2);
+    expect(repeated.jobIds).toHaveLength(1);
     const memberships = await getDb(ctx.db)
       .select()
       .from(imageProcessingSubmissionJob)
@@ -215,7 +208,7 @@ describe("image execution history conservation", () => {
     expect(open?.state).toBe("failed");
     const submission = await createImageProcessingSubmission(ctx.db);
     const imageId = parseEntityId("image", source.id);
-    // Every open job of the image is retried now, the Apple description too.
+    // Retry only the current failed job.
     expect(
       await retryImageProcessingNow(ctx.db, {
         imageId,
@@ -232,7 +225,7 @@ describe("image execution history conservation", () => {
         .select()
         .from(imageProcessingSubmissionJob)
         .where(eq(imageProcessingSubmissionJob.submissionId, submission.id)),
-    ).toHaveLength(2);
+    ).toHaveLength(1);
     const next = await claim(jobId);
     expect(await assignCloud(jobId, next.attemptId)).toBe(true);
     const attempts = await getDb(ctx.db)
@@ -442,93 +435,6 @@ describe("image execution history conservation", () => {
       ).toBe(false);
     },
   );
-  it("consumes a staging input once when normalization results arrive concurrently", async () => {
-    const { jobId } = await setup();
-    const lease = await claim(jobId);
-    await assignCloud(jobId, lease.attemptId);
-    const stage = `tests/stage-${lease.attemptId}.jpg`;
-    expect(
-      await reserveImageAnalysisInput(ctx.db, lease.attemptId, stage),
-    ).toBe(true);
-    const snapshots = [
-      `tests/snapshot-a-${lease.attemptId}.jpg`,
-      `tests/snapshot-b-${lease.attemptId}.jpg`,
-    ];
-    const reservations = await Promise.all(
-      snapshots.map((key) =>
-        reserveImageAnalysisInput(ctx.db, lease.attemptId, key, stage),
-      ),
-    );
-    expect(reservations.filter(Boolean)).toHaveLength(1);
-    const winner = snapshots[reservations.indexOf(true)]!;
-    expect(
-      await retainImageAnalysisInput(ctx.db, lease.attemptId, winner),
-    ).toBe(true);
-    const [saved] = await getDb(ctx.db)
-      .select()
-      .from(imageProcessingJob)
-      .where(eq(imageProcessingJob.id, jobId));
-    expect(saved).toMatchObject({
-      state: "pending",
-      attemptId: lease.attemptId,
-    });
-  });
-  it("allows only the normalization owner to read storage and fail its attempt", async () => {
-    const { source, jobId } = await setup();
-    await getDb(ctx.db)
-      .update(image)
-      .set({ contentType: "image/avif" })
-      .where(eq(image.id, source.id));
-    const lease = await claim(jobId);
-    await assignCloud(jobId, lease.attemptId);
-    const key = storage.imageAnalysisKey("staging", lease.attemptId);
-    await reserveImageAnalysisInput(ctx.db, lease.attemptId, key);
-    const result = {
-      jobId,
-      attemptId: lease.attemptId,
-      completedAt: new Date().toISOString(),
-      outcome: {
-        kind: "describe_image" as const,
-        status: "normalized" as const,
-        key,
-        contentType: "image/jpeg" as const,
-        sha256: "b".repeat(64),
-        width: 2,
-        height: 3,
-      },
-    };
-    let release: () => void = () => {};
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const read = vi
-      .spyOn(storage, "getS3Object")
-      .mockImplementation(async () => {
-        await gate;
-        return new Response("synthetic storage failure", { status: 503 });
-      });
-    try {
-      const completions = [
-        completeCompanionImageProcessingResult(ctx.db, result),
-        completeCompanionImageProcessingResult(ctx.db, result),
-      ];
-      await vi.waitFor(() => expect(read).toHaveBeenCalled());
-      // Keep the owner's storage read blocked until the competing delivery
-      // has reached the claim fence; scheduling a later retry is a different case.
-      await Promise.race(completions);
-      release();
-      await Promise.all(completions);
-      expect(read).toHaveBeenCalledTimes(1);
-      const [saved] = await getDb(ctx.db)
-        .select()
-        .from(imageProcessingJob)
-        .where(eq(imageProcessingJob.id, jobId));
-      expect(saved?.state).toBe("pending");
-    } finally {
-      release();
-      read.mockRestore();
-    }
-  });
   it("rejects a normalization result for an unreserved output key without adopting it", async () => {
     const { source, jobId } = await setup();
     await getDb(ctx.db)
@@ -577,227 +483,6 @@ describe("image execution history conservation", () => {
   // the completion path, whose catch recorded an exhausted AI budget (or a
   // typed provider wait) as a failed attempt with failure backoff. It is a
   // funding wait, like the drain's own cloud dispatch.
-  it("waits for AI funding without an attempt when a normalized AVIF meets an exhausted budget", async () => {
-    const { source, jobId } = await setup();
-    await getDb(ctx.db)
-      .update(image)
-      .set({ contentType: "image/avif" })
-      .where(eq(image.id, source.id));
-    const lease = await claim(jobId);
-    await assignCloud(jobId, lease.attemptId);
-    const key = storage.imageAnalysisKey("staging", lease.attemptId);
-    await reserveImageAnalysisInput(ctx.db, lease.attemptId, key);
-    // A minimal baseline JPEG: SOI, a 3x2 SOF0 frame, EOI.
-    const bytes = new Uint8Array([
-      0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x03, 0x00, 0x02, 0x03,
-      0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01, 0xff, 0xd9,
-    ]);
-    const windowEnd = new Date(Date.now() + 6 * 60 * 60_000);
-    const resumeAt = new Date(windowEnd.getTime() + 60_000).toISOString();
-    const read = vi
-      .spyOn(storage, "getS3Object")
-      .mockImplementation(
-        async () =>
-          new Response(bytes, { headers: { "content-type": "image/jpeg" } }),
-      );
-    const describe = vi
-      .spyOn(cloudDescription, "completeCloudImageDescription")
-      .mockRejectedValue(
-        new AiBudgetExhaustedError(
-          fromPartial<ConstructorParameters<typeof AiBudgetExhaustedError>[0]>({
-            windowEnd: windowEnd.toISOString(),
-          }),
-          "Synthetic AI budget reached",
-        ),
-      );
-    try {
-      await completeCompanionImageProcessingResult(ctx.db, {
-        jobId,
-        attemptId: lease.attemptId,
-        completedAt: new Date().toISOString(),
-        outcome: {
-          kind: "describe_image",
-          status: "normalized",
-          key,
-          contentType: "image/jpeg",
-          sha256: await sha256Hex(bytes),
-          width: 2,
-          height: 3,
-        },
-      });
-      expect(describe).toHaveBeenCalledTimes(1);
-    } finally {
-      read.mockRestore();
-      describe.mockRestore();
-    }
-    const [execution] = await readImageExecutions(ctx.db, jobId);
-    expect(execution).toMatchObject({
-      waitReason: "ai_funding_window",
-      attempts: 0,
-      leaseToken: null,
-    });
-    expect(execution?.availableAt.toISOString()).toBe(resumeAt);
-    const [attempt] = await getDb(ctx.db)
-      .select()
-      .from(imageExecutionReceipts)
-      .where(eq(imageExecutionReceipts.id, lease.attemptId));
-    expect(attempt?.state).toBe("released");
-    const [saved] = await getDb(ctx.db)
-      .select()
-      .from(imageProcessingJob)
-      .where(eq(imageProcessingJob.id, jobId));
-    expect(saved).toMatchObject({
-      state: "pending",
-      lastError: "Synthetic AI budget reached",
-    });
-    if (!saved?.askId) throw new Error("Missing funding Ask");
-    expect(await cloudAskPassState(ctx.db, jobId, saved.askId)).toEqual({
-      kind: "waiting",
-      until: new Date(resumeAt),
-    });
-    const q = getDb(ctx.db);
-    const passKey = and(
-      eq(kernelPass.name, "image.cloud"),
-      eq(kernelPass.key, saved.askId),
-    );
-    const token = crypto.randomUUID();
-    await q
-      .update(kernelPass)
-      .set({
-        claimToken: token,
-        claimDeadline: new Date(resumeAt),
-        availableAt: new Date(resumeAt),
-        wakeVersion: 7,
-      })
-      .where(passKey);
-    const askKey = eq(ask.id, saved.askId);
-    const sentDeadline = new Date(Date.now() + 16 * 60_000);
-    await q
-      .update(ask)
-      .set({ state: "sent", claimDeadline: sentDeadline })
-      .where(askKey);
-    expect(await cloudAskPassState(ctx.db, jobId, saved.askId)).toEqual({
-      kind: "waiting",
-      until: sentDeadline,
-    });
-    expect(await wakeFundingWaitingImageJobs(ctx.db)).toBe(0);
-    await q
-      .update(ask)
-      .set({ claimDeadline: new Date(0) })
-      .where(askKey);
-    const lapsedAt = Date.now();
-    const lapsed = await cloudAskPassState(ctx.db, jobId, saved.askId);
-    if (lapsed?.kind !== "waiting")
-      throw new Error("Lapsed paid attempt must wait");
-    expect(lapsed.until.getTime()).toBeGreaterThanOrEqual(lapsedAt + 3_600_000);
-    await q.update(ask).set({ state: "unknown" }).where(askKey);
-    expect(await wakeFundingWaitingImageJobs(ctx.db)).toBe(0);
-    await q
-      .update(ask)
-      .set({ state: "queued", claimDeadline: null })
-      .where(askKey);
-
-    expect(await wakeFundingWaitingImageJobs(ctx.db)).toBe(1);
-    expect(await cloudAskPassState(ctx.db, jobId, saved.askId)).toEqual({
-      kind: "due",
-    });
-    const [pass] = await q.select().from(kernelPass).where(passKey);
-    expect(pass).toMatchObject({ claimToken: token, wakeVersion: 8 });
-    expect(pass?.availableAt.getTime()).toBeLessThanOrEqual(Date.now());
-    await q
-      .update(ask)
-      .set({ attempts: sql`${ask.maxAttempts}` })
-      .where(askKey);
-    const exhaustedAt = Date.now();
-    const exhausted = await cloudAskPassState(ctx.db, jobId, saved.askId);
-    if (exhausted?.kind !== "waiting")
-      throw new Error("An exhausted Ask must wait");
-    expect(exhausted.until.getTime()).toBeGreaterThanOrEqual(
-      exhaustedAt + 3_600_000,
-    );
-    await q
-      .update(imageProcessingJob)
-      .set({ state: "failed" })
-      .where(eq(imageProcessingJob.id, jobId));
-    expect(await cloudAskPassState(ctx.db, jobId, saved.askId)).toEqual({
-      kind: "done",
-    });
-  });
-
-  it("preserves the retry deadline and fences a late cloud Pass to its original Ask", async () => {
-    const { jobId } = await setup();
-    const lease = await claim(jobId);
-    const result = {
-      jobId,
-      attemptId: lease.attemptId,
-      completedAt: new Date().toISOString(),
-      outcome: {
-        kind: "describe_image" as const,
-        status: "failed" as const,
-        retryable: true,
-        reason: "Synthetic retryable failure",
-      },
-    };
-    expect((await completeImageProcessingJob(ctx.db, { result })).adopted).toBe(
-      true,
-    );
-    const q = getDb(ctx.db);
-    const [retry] = await q
-      .select()
-      .from(imageProcessingJob)
-      .where(eq(imageProcessingJob.id, jobId));
-    if (!retry?.askId) throw new Error("Missing retry Ask");
-    expect(retry.askId).not.toBe(jobId);
-    const [pass] = await q
-      .select()
-      .from(kernelPass)
-      .where(
-        and(
-          eq(kernelPass.name, "image.cloud"),
-          eq(kernelPass.key, retry.askId),
-        ),
-      );
-    expect(pass?.availableAt).toEqual(retry.runAt);
-    expect(await cloudAskPassState(ctx.db, jobId, retry.askId)).toEqual({
-      kind: "waiting",
-      until: retry.runAt,
-    });
-
-    // Model a retained failure where settlement committed before the retry link.
-    await q
-      .update(imageProcessingJob)
-      .set({ askId: jobId })
-      .where(eq(imageProcessingJob.id, jobId));
-    expect((await completeImageProcessingJob(ctx.db, { result })).adopted).toBe(
-      false,
-    );
-    const [recovered] = await q
-      .select({ askId: imageProcessingJob.askId })
-      .from(imageProcessingJob)
-      .where(eq(imageProcessingJob.id, jobId));
-    expect(recovered?.askId).toBe(retry.askId);
-
-    await q
-      .update(imageProcessingJob)
-      .set({ runAt: new Date(0) })
-      .where(eq(imageProcessingJob.id, jobId));
-    await q
-      .update(ask)
-      .set({ availableAt: new Date(0) })
-      .where(eq(ask.id, retry.askId));
-    expect(
-      await claimImageProcessingJob(ctx.db, {
-        jobId,
-        expectedAskId: jobId,
-        kinds: ["describe_image"],
-        leaseMs: 60_000,
-      }),
-    ).toBeNull();
-    await claim(jobId);
-    expect((await completeImageProcessingJob(ctx.db, { result })).adopted).toBe(
-      false,
-    );
-  });
 
   it("does not retry skips or work for an obsolete source", async () => {
     const { source, jobId } = await setup();

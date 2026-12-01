@@ -82,7 +82,7 @@ describe("device work waits parked and records no attempt", () => {
       .select({ state: imageJobDisplayStateSql() })
       .from(imageProcessingJob)
       .where(eq(imageProcessingJob.id, jobId));
-    expect(displayed?.state).toBe("waiting_for_device");
+    expect(displayed?.state).toBe("pending");
   });
 
   it("classifies the same image wait in SQL and in memory", async () => {

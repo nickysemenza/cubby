@@ -171,7 +171,7 @@ describe("photo import atomic commit", () => {
     const result = await commitPhotoImport(context, input(), adapter, ports);
 
     expect(result.committedPhotoIds).toEqual([imageCode]);
-    expect(ports.activateImages).toHaveBeenCalledWith(database, []);
+    expect(ports.activateImages).not.toHaveBeenCalled();
     expect(ports.persistAnalysis).not.toHaveBeenCalled();
   });
 
@@ -186,7 +186,7 @@ describe("photo import atomic commit", () => {
     const result = await commitPhotoImport(context, reuse, adapter, ports);
 
     expect(result.committedPhotoIds).toEqual([imageCode]);
-    expect(ports.activateImages).toHaveBeenCalledWith(database, []);
+    expect(ports.activateImages).not.toHaveBeenCalled();
     expect(ports.persistAnalysis).not.toHaveBeenCalled();
   });
 

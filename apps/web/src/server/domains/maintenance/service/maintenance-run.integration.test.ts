@@ -7,7 +7,7 @@ import { z } from "zod";
 
 import * as cfEnv from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
-import { image, imageProcessingJob, run } from "~/server/db/schema";
+import { image, run } from "~/server/db/schema";
 import {
   countImagesStaleMetadata,
   createUploadedImageRecord,
@@ -235,29 +235,6 @@ describe("maintenance Run", () => {
 
   // Image provider capacity belongs to child Jobs; the maintenance pass only
   // admits bounded pages, so it cannot retain a second paid-work scheduler.
-  it("admits image work in bounded pages without waiting for provider execution", async () => {
-    for (const [index, name] of ["one", "two", "three"].entries())
-      await seedImage(name, String(index + 1).repeat(64));
-    const id = await startPass();
-    await drive(id, only("image-backfill", { pageSize: { imageBackfill: 2 } }));
-    const payloads = await getDb(ctx.db).select().from(imageProcessingJob);
-    expect(payloads).toHaveLength(8);
-    expect(payloads.every((payload) => payload.attemptId === null)).toBe(true);
-    expect(payloads.every((payload) => payload.leaseUntil === null)).toBe(true);
-    expect(await readRun(id)).toMatchObject({ status: "completed" });
-    expect((await readRunSteps(ctx.db, id))[0]).toMatchObject({
-      state: "done",
-      done: 2,
-      failed: 0,
-      left: null,
-      meta: {
-        detail: {
-          device: expect.stringContaining("no completions"),
-          cloud: expect.stringContaining("no completions"),
-        },
-      },
-    });
-  });
 
   it("retries only the failed EXIF refs a step recorded", async () => {
     const missing = await seedImage("retry-missing");

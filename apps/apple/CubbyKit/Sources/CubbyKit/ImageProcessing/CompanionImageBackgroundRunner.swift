@@ -1,7 +1,6 @@
 import Foundation
 
 protocol CompanionImageBackgroundTransport: Sendable {
-    func deviceBacklog() async throws -> DeviceBacklogBanner?
     func pull(hello: ImageProcessingHello, leaseSeconds: Int, maxCommands: Int) async throws
         -> PullCompanionImageProcessingOutput
     func complete(deviceID: String, result: ImageProcessingResult) async throws -> Bool
@@ -13,7 +12,6 @@ protocol CompanionImageBackgroundTransport: Sendable {
 }
 
 extension CompanionImageBackgroundTransport {
-    func deviceBacklog() async throws -> DeviceBacklogBanner? { nil }
 
     func release(deviceID: String, command: ImageProcessingCommand) async throws {
         guard let claim = CompanionImageCommandClaim(command) else {
@@ -26,10 +24,6 @@ extension CompanionImageBackgroundTransport {
 }
 
 extension CubbyClient: CompanionImageBackgroundTransport {
-    func deviceBacklog() async throws -> DeviceBacklogBanner? {
-        try await DeviceBacklogBanner.load(client: self)
-    }
-
     func pull(hello: ImageProcessingHello, leaseSeconds: Int, maxCommands: Int) async throws
         -> PullCompanionImageProcessingOutput
     {

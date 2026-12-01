@@ -1,6 +1,7 @@
 import {
   imageId as parseImageId,
   type ImageId,
+  type RunId,
 } from "@cubby/schemas/identifiers";
 
 import type { PhotoImportCommitInput } from "~/contracts/photo-import.contract";
@@ -40,6 +41,7 @@ const productionFinalizeImportedImagesPorts: FinalizeImportedImagesPorts = {
 
 export interface FinalizeImportedImagesInput {
   pending: readonly PendingImageActivation[];
+  runId?: RunId;
   analyses: readonly PendingImageAnalysis[];
   hooks?: FinalizeImportedImagesHooks;
   ports?: FinalizeImportedImagesPorts;
@@ -76,7 +78,9 @@ export async function finalizeImportedImages(
   const stillPending = input.pending.filter(
     (entry) => entry.row.status === "PENDING",
   );
-  const activatedCount = await ports.activateImages(txDb, stillPending);
+  const activatedCount = stillPending.length
+    ? await ports.activateImages(txDb, stillPending, input.runId)
+    : 0;
   if (activatedCount !== stillPending.length) {
     throw new Error(
       `Photo import activated ${activatedCount} images; expected ${stillPending.length}`,

@@ -8,7 +8,6 @@ import {
   ACTIVITY_KIND_LABEL,
   imageProcessingJobKind,
   imageProcessingJobState,
-  imageJobDisplayState,
 } from "../activity-fields.js";
 import {
   deviceShortcode,
@@ -61,13 +60,6 @@ const stateOptions = [
     stage: "ended",
   },
   {
-    value: "cloud_satisfied",
-    label: "Satisfied by cloud",
-    color: "neutral-status",
-    stage: "ended",
-  },
-  {
-    // Deterministic refusals stop; repeated transient failures still retry.
     value: "failed",
     label: "Needs attention",
     color: "destructive",
@@ -318,25 +310,14 @@ export const { definition, readSchemas } = defineEntityModel({
         {
           id: "attention",
           label: "Needs attention",
-          description:
-            "Uncovered stopped image jobs and repeated failures needing attention",
+          description: "Image jobs that ended with a failure",
           filters: [{ id: "state", value: ["failed"] }],
         },
         {
-          id: "waiting-for-apple",
-          label: "Waiting for Apple",
-          description: "Image jobs parked until an Apple device pulls them",
-          filters: [{ id: "state", value: ["waiting_for_device"] }],
-          // Parked work has no lease, executor, error or completion yet.
-          layout: {
-            columnVisibility: {
-              leaseDeviceId: false,
-              leaseExpiresAt: false,
-              lastExecutor: false,
-              lastError: false,
-              completedAt: false,
-            },
-          },
+          id: "queued",
+          label: "Queued",
+          description: "Image jobs awaiting processing",
+          filters: [{ id: "state", value: ["pending"] }],
         },
         {
           id: "processing",
@@ -394,7 +375,7 @@ export const { definition, readSchemas } = defineEntityModel({
           optionRole: "status",
           optionColor: "neutral-status",
         },
-        validation: readOnly(imageJobDisplayState),
+        validation: readOnly(imageProcessingJobState),
         explanation: {
           ruleId: "image-job.state",
           description:
@@ -626,7 +607,7 @@ export const { definition, readSchemas } = defineEntityModel({
       // column keeps only the outcome (docs/jobs.md#image-processing).
       state: {
         type: "enum",
-        options: [...imageJobDisplayState.options],
+        options: [...imageProcessingJobState.options],
       },
     },
     sort: { fields: ["createdAt", "completedAt", "state", "kind"] },
@@ -652,14 +633,16 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       { key: "attemptId", kind: "identifier" },
       { key: "askId", kind: "identifier" },
+      { key: "supersededAt", kind: "timestamp" },
       { key: "runtime", kind: "json" },
       { key: "result", kind: "json" },
     ],
     indexes: [
       {
-        name: "ImageProcessingJob_identity_key",
+        name: "ImageProcessingJob_current_step_key",
         unique: true,
-        on: ["imageId", "kind", "sourceContentHash", "processorRevision"],
+        on: ["imageId", "kind"],
+        where: "{supersededAt} IS NULL AND {deletedAt} IS NULL",
       },
       { on: ["imageId", { column: "createdAt", desc: true }] },
       {

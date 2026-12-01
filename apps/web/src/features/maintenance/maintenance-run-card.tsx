@@ -5,7 +5,6 @@ import type {
 } from "@cubby/schemas/maintenance";
 import { countLabel } from "@cubby/shared/pluralize";
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import pluralize from "pluralize";
 import type { ReactNode } from "react";
@@ -17,14 +16,12 @@ import { maintenance } from "~/integrations/tanstack-query/generated/domains/mai
 import { formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
 import { formatCount } from "~/lib/number-format";
-import { StaticTable } from "~/ui/data-table/static-table";
 import { EmptyState } from "~/ui/feedback/empty-state";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { ProgressMeter, countedProgress } from "~/ui/feedback/progress-meter";
 import { Disclosure } from "~/ui/layout/disclosure";
 import { Panel } from "~/ui/layout/panel";
 import { Row } from "~/ui/layout/row";
-import { Section } from "~/ui/layout/section";
 import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/text/description";
@@ -35,13 +32,8 @@ export const maintenanceRefetchInterval = (
   plan?: WorkWindowPlan,
 ): number | false => runPollInterval(data?.active ?? undefined, 5_000, plan);
 
-type BacklogKey = Exclude<
-  keyof MaintenanceStatus["backlog"],
-  "imageProcessing"
->;
-
 const BACKLOG: ReadonlyArray<{
-  key: BacklogKey;
+  key: keyof MaintenanceStatus["backlog"];
   noun: string;
   detail: string;
   /** Terminal outcomes a retry must re-admit, not backlog still draining. */
@@ -80,16 +72,6 @@ const BACKLOG: ReadonlyArray<{
     detail: "abandoned more than a day ago",
   },
 ];
-
-const IMAGE_STATES = [
-  ["current", "Current"],
-  ["pending", "Pending"],
-  ["waiting", "Waiting for companion"],
-  ["skipped", "Skipped"],
-  ["failed", "Needs attention (may be retrying)"],
-  ["reviewNeeded", "Cutout eligibility uncertain"],
-  ["remaining", "No current-revision processing"],
-] as const;
 
 export interface MaintenanceRunOperations {
   status: typeof maintenance.status.queryOptions;
@@ -150,7 +132,7 @@ export function MaintenanceRunCard({
         ) : (
           <Description size="xs">No maintenance pass has run yet.</Description>
         )}
-        <Disclosure summary="Backlog and image processing">
+        <Disclosure summary="Backlog">
           <Backlog status={data} />
         </Disclosure>
       </Stack>
@@ -265,7 +247,6 @@ function LastPass({ run }: { run: MaintenanceRunSummary }) {
 
 function Backlog({ status }: { status: MaintenanceStatus }) {
   const lines = BACKLOG.filter((line) => status.backlog[line.key] > 0);
-  const images = status.backlog.imageProcessing;
   return (
     <Stack gap="sm">
       {lines.length ? (
@@ -284,57 +265,6 @@ function Backlog({ status }: { status: MaintenanceStatus }) {
       ) : (
         <EmptyState size="inline">Nothing waiting.</EmptyState>
       )}
-      <Section
-        headingAs="h3"
-        title="Image processing"
-        caption={
-          <>
-            Descriptions use the configured AI vision model and stop at the AI
-            budget. Transparent images wait for an available Apple companion.
-            Originals are retained. Counts use the current processor revision;
-            rows can overlap. Cutout eligibility is a classification, not a
-            review queue.
-          </>
-        }
-      >
-        <StaticTable
-          rows={IMAGE_STATES}
-          rowKey={([key]) => key}
-          columns={[
-            { id: "state", header: "State", cell: ([, label]) => label },
-            {
-              id: "description",
-              header: "Description",
-              cell: ([key]) => images.description[key],
-            },
-            {
-              id: "cutout",
-              header: "Background removal",
-              cell: ([key]) => images.cutout[key],
-            },
-          ]}
-        />
-        <Description size="xs">
-          Inspect{" "}
-          <Link
-            to="/image-jobs"
-            search={{ state: "failed" }}
-            className="text-link hover:underline"
-          >
-            image Jobs needing attention
-          </Link>{" "}
-          or{" "}
-          <Link
-            to="/image-jobs"
-            search={{ state: "waiting_for_device" }}
-            className="text-link hover:underline"
-          >
-            device waits
-          </Link>
-          . These lists include retained revisions; the snapshot above counts
-          only the current revision.
-        </Description>
-      </Section>
     </Stack>
   );
 }

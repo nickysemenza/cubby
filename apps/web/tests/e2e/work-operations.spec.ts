@@ -209,9 +209,6 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
   await expect(
     page.getByText("Email original disposal", { exact: true }),
   ).toBeVisible();
-  await expect(
-    page.getByText("Image work admission", { exact: true }),
-  ).toBeVisible();
   const apply = page.getByRole("button", { name: "Apply reparse repair" });
   await expect(apply).toBeDisabled();
   const reparse = page.getByRole("group", {

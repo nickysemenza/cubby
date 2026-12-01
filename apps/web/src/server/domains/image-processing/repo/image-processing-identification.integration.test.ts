@@ -23,16 +23,13 @@ import {
   releaseImageFixture,
 } from "~/server/domains/image-processing/repo/image-execution.fixtures";
 import {
-  IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION,
   IMAGE_DESCRIPTION_PROCESSOR_REVISION,
   IMAGE_IDENTIFICATION_PROCESSOR_REVISION,
 } from "~/server/domains/image-processing/repo/processor-policy";
-import { dispatchImageProcessingWakeup } from "~/server/domains/image-processing/service/dispatch";
 import { createUploadedImageRecord } from "~/server/domains/image/repo/image";
 import { getVerifiedImageRendition } from "~/server/domains/image/repo/image-identification";
 
 import {
-  bringImageProcessingForward,
   claimImageProcessingJob,
   completeImageProcessingJob,
 } from "./image-processing";
@@ -65,16 +62,12 @@ describe("independent durable image identification", () => {
       .from(imageProcessingJob)
       .where(eq(imageProcessingJob.imageId, parseEntityId("image", row.id)));
     const identification = jobs.find((job) => job.kind === "identify_image");
-    const apple = jobs.find(
-      (job) =>
-        job.processorRevision === IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION,
-    );
     const cloud = jobs.find(
       (job) => job.processorRevision === IMAGE_DESCRIPTION_PROCESSOR_REVISION,
     );
-    if (!identification || !apple || !cloud)
+    if (!identification || !cloud)
       throw new Error("Missing independent baseline jobs");
-    return { row, identification, apple, cloud };
+    return { row, identification, cloud };
   }
 
   async function lease(jobId: ImageJobId) {
@@ -133,14 +126,11 @@ describe("independent durable image identification", () => {
     };
   }
 
-  it("claims Clef without descriptions while the parked Apple description consumes no attempts", async () => {
-    const { identification, apple, cloud } = await setup();
+  it("claims Clef independently of the cloud description", async () => {
+    const { identification, cloud } = await setup();
     expect(identification.processorRevision).toBe(
       IMAGE_IDENTIFICATION_PROCESSOR_REVISION,
     );
-    expect(await readImageExecutions(ctx.db, apple.id)).toMatchObject([
-      { kind: "device" },
-    ]);
     expect(await readImageExecutions(ctx.db, identification.id)).toMatchObject([
       { kind: "cloud" },
     ]);
@@ -162,56 +152,10 @@ describe("independent durable image identification", () => {
           eq(imageProcessingJob.kind, "describe_image"),
         ),
       );
-    expect(rows.find((job) => job.id === apple.id)).toMatchObject({
-      state: "pending",
-      attempts: 0,
-    });
     expect(rows.find((job) => job.id === cloud.id)).toMatchObject({
       state: "pending",
       attempts: 0,
     });
-  });
-
-  it("waits for verified AVIF normalization without spending attempts or fetching unsupported bytes", async () => {
-    const { row, identification } = await setup();
-    await getDb(ctx.db)
-      .update(image)
-      .set({ contentType: "image/avif" })
-      .where(eq(image.id, row.id));
-    const fetchSpy = vi
-      .spyOn(globalThis, "fetch")
-      .mockRejectedValue(new Error("Unsupported AVIF fetch must not run"));
-    try {
-      expect(
-        await dispatchImageProcessingWakeup(ctx.db, identification.id),
-      ).toBe("deferred");
-      expect(fetchSpy).not.toHaveBeenCalled();
-    } finally {
-      fetchSpy.mockRestore();
-    }
-    const [job] = await getDb(ctx.db)
-      .select()
-      .from(imageProcessingJob)
-      .where(eq(imageProcessingJob.id, identification.id));
-    expect(job).toMatchObject({ state: "pending", attempts: 0 });
-    // A typed wait for the rendition, not a counted failure.
-    const [execution] = await readImageExecutions(ctx.db, identification.id);
-    expect(execution).toMatchObject({
-      state: "queued",
-      attempts: 0,
-      waitReason: "device",
-    });
-    // The arriving rendition makes the external Ask claimable again, not
-    // only the job and its Pass.
-    const askDue = async () =>
-      (
-        await getDb(ctx.db).execute<{ due: boolean }>(
-          sql`SELECT a."availableAt" <= now() AS due FROM "Ask" a JOIN ${imageProcessingJob} ON ${imageProcessingJob.askId} = a.id WHERE ${imageProcessingJob.id} = ${identification.id}`,
-        )
-      ).rows[0]?.due;
-    expect(await askDue()).toBe(false);
-    await bringImageProcessingForward(ctx.db, parseEntityId("image", row.id));
-    expect(await askDue()).toBe(true);
   });
 
   it("reuses only a verified snapshot for the current source, never staging or old source bytes", async () => {

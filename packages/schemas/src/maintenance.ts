@@ -41,20 +41,6 @@ const maintenanceRunSummarySchema = z.object({
 });
 export type MaintenanceRunSummary = z.infer<typeof maintenanceRunSummarySchema>;
 
-export const imageProcessingMaintenanceCounts = z.object({
-  current: count,
-  pending: count,
-  waiting: count,
-  skipped: count,
-  failed: count,
-  reviewNeeded: count,
-  remaining: count,
-});
-const imageProcessingMaintenanceOutput = z.object({
-  description: imageProcessingMaintenanceCounts,
-  cutout: imageProcessingMaintenanceCounts,
-});
-
 /**
  * The active (or most recent) maintenance pass and the backlogs it drains,
  * each read from the source rows' own staleness markers.
@@ -69,7 +55,6 @@ export const maintenanceStatusSchema = z.object({
     staleRecipeTotals: count,
     unembeddedEntities: count,
     pendingUploads: count,
-    imageProcessing: imageProcessingMaintenanceOutput,
   }),
   computedAt: z.iso.datetime(),
 });

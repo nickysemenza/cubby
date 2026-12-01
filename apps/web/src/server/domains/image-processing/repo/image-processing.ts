@@ -14,12 +14,12 @@ import {
   type ImageIdentificationResult,
 } from "@cubby/schemas/image-identification";
 import {
-  imageProcessingJobKind,
   imageDescriptionResult,
   imageDescriptionAnalysis,
   selectImageDescription,
   type ImageDescriptionResult,
   imageProcessingSource,
+  imageProcessingJobState,
 } from "@cubby/schemas/image-processing";
 import type {
   ImageProcessingCommand,
@@ -28,13 +28,13 @@ import type {
   ImageProcessingTerminalResult as ImageProcessingResult,
 } from "@cubby/schemas/image-processing";
 import type { ImageRepresentations } from "@cubby/schemas/image-summary";
+import { askState } from "@cubby/schemas/kernel/machinery";
 import { runStatus, VISIBLE_RUN_PURPOSES } from "@cubby/schemas/run-fields";
 import {
   and,
   asc,
   desc,
   eq,
-  gt,
   inArray,
   isNotNull,
   isNull,
@@ -51,7 +51,7 @@ import {
   generateImageKey,
   PRESIGNED_URL_DEFAULT_EXPIRY_SECONDS,
 } from "~/server/clients/s3";
-import type { Database, DrizzleTransaction } from "~/server/db";
+import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
 import {
   type ImageReadScope,
   imageScopeEmpty,
@@ -82,10 +82,7 @@ import {
   parseImageDescriptionInputFingerprint,
 } from "~/server/domains/image-processing/repo/description-policy";
 import { appendExecutionReceipt } from "~/server/domains/image-processing/repo/execution-receipt-write";
-import {
-  imageExecutionReceipts,
-  latestImageExecutionReceipt,
-} from "~/server/domains/image-processing/repo/execution-receipts";
+import { latestImageExecutionReceipt } from "~/server/domains/image-processing/repo/execution-receipts";
 import {
   imageRepresentationRowsSql,
   imageRepresentationRow,
@@ -103,23 +100,16 @@ import { readConfirmedDescription } from "~/server/domains/image/repo/image-desc
 import { MAIL_ATTACHMENT_UPLOAD_REASON } from "~/server/domains/mail/repo/mail-attachment-uploads";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { findOrCreateWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
-import { wakeAfterCommit } from "~/server/kernel/wake";
 import { WorkSupersededError } from "~/server/kernel/work-errors";
 
-import {
-  bringCloudImagePassesForward,
-  queueImageAsk,
-  queueNewImageAsks,
-} from "./image-asks";
+import { queueImageAsk } from "./image-asks";
 import { imageJobClaimable, imageJobDisplayStateSql } from "./image-job-state";
 import {
   appendInitialImageReceipt,
   recordImageProcessingEvent,
 } from "./image-processing-history";
 import {
-  parkedDeviceWork,
   ringDeviceWorkAt,
-  ringImageProcessingCompanions,
   ringImageProcessingCompanionsAfterCommit,
 } from "./image-processing-ring";
 
@@ -156,10 +146,10 @@ async function imageProcessingRecordChanges(
   };
 }
 
-/** A server-side failure is retried later; image work never fails terminally. */
+/** Transient server failures use the same retry budget as device failures. */
 export const SERVER_FAILURE_RETRYABLE = true;
 
-/** Failure backoff: image work waits ever longer and is never abandoned. */
+/** Backoff for reported device failures. */
 const IMAGE_BACKOFF = { baseMs: 30_000, maxMs: 24 * 60 * 60_000 };
 const imageRetryDelayMs = (failures: number) =>
   Math.min(
@@ -169,27 +159,17 @@ const imageRetryDelayMs = (failures: number) =>
 
 const negativeSubjectLiftReasons = ["no_subject", "not_suitable"] as const;
 
-const retainedNegativeSubjectLift = () =>
-  and(
-    eq(imageProcessingJob.kind, "subject_lift"),
-    inArray(sql`${imageProcessingJob.result}->>'status'`, [
-      "skipped",
-      "failed",
-    ]),
-    inArray(
-      sql`${imageProcessingJob.result}->>'reason'`,
-      negativeSubjectLiftReasons,
+const currentImageProcessingProcessor = () =>
+  or(
+    isNull(imageProcessingJob.supersededAt),
+    and(
+      eq(imageProcessingJob.kind, "describe_image"),
+      eq(
+        imageProcessingJob.processorRevision,
+        IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION,
+      ),
     ),
-  );
-
-const currentImageProcessingProcessor = () => sql<boolean>`(
-  (${imageProcessingJob.kind} = ${imageProcessingJobKind.enum.subject_lift}
-    AND ${imageProcessingJob.processorRevision} = ${IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION})
-  OR (${imageProcessingJob.kind} = ${imageProcessingJobKind.enum.identify_image}
-    AND ${imageProcessingJob.processorRevision} = ${IMAGE_IDENTIFICATION_PROCESSOR_REVISION})
-  OR (${imageProcessingJob.kind} = ${imageProcessingJobKind.enum.describe_image}
-    AND ${imageProcessingJob.processorRevision} IN (${IMAGE_DESCRIPTION_PROCESSOR_REVISION}, ${IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION}))
-)`;
+  )!;
 
 /**
  * Source types a device command can carry. Device work on any other type
@@ -321,34 +301,30 @@ export async function createImageProcessingJob(
   db: Database,
   input: JobIdentity & { derivativeId?: string | null },
 ): Promise<ImageJobId | null> {
-  const [liveImage] = await getDb(db)
-    .select({
-      id: image.id,
-      status: image.status,
-      sha256: image.sha256,
-    })
-    .from(image)
-    .where(and(eq(image.id, input.imageId), notDeleted(image)))
-    .limit(1);
-  if (
-    !liveImage ||
-    liveImage.status !== "UPLOADED" ||
-    liveImage.sha256 !== input.sourceContentHash
-  )
-    return null;
+  return withTransaction(db, async (tx) => {
+    const [liveImage] = await tx
+      .select({ status: image.status, sha256: image.sha256 })
+      .from(image)
+      .where(and(eq(image.id, input.imageId), notDeleted(image)))
+      .for("update");
+    if (
+      liveImage?.status !== "UPLOADED" ||
+      liveImage.sha256 !== input.sourceContentHash
+    )
+      return null;
 
-  const job = await ensureImageProcessingJob(db, {
-    ...input,
-    derivativeId: input.derivativeId ?? null,
-    runId: input.runId ?? null,
+    const job = await ensureImageProcessingJob(tx, {
+      ...input,
+      derivativeId: input.derivativeId ?? null,
+      runId: input.runId ?? null,
+    });
+    return job.id;
   });
-  return job.id;
 }
 
 /**
- * The one job per (Image, kind, source, revision). A concurrent scheduler
- * finds the winner's row; a shortcode collision retries with a new code
- * instead of being mistaken for that duplicate.
+ * The caller holds the Image lock while it finds or creates the current job.
+ * An explicit Apple comparison keeps its own source and processor identity.
  */
 async function ensureImageProcessingJob(
   db: Database | DrizzleTransaction,
@@ -358,35 +334,43 @@ async function ensureImageProcessingJob(
   },
 ) {
   return withTransactionOn(db, async (tx) => {
-    const [source] = await tx
-      .select({ contentType: image.contentType })
-      .from(image)
-      .where(eq(image.id, values.imageId));
-    const lane = imageProcessingLane({
-      ...values,
-      contentType: source?.contentType ?? null,
-    });
+    const lane = imageProcessingLane(values);
+    const comparison = values.kind === "describe_image" && lane === "device";
+    const transactionDb = databaseForTransaction(tx);
+    if (!comparison) {
+      await tx.execute(sql`
+        WITH obsolete AS (
+          UPDATE "ImageProcessingJob" SET "supersededAt" = now(), "leaseUntil" = NULL,
+            state = CASE WHEN state = ${imageProcessingJobState.enum.pending} THEN ${imageProcessingJobState.enum.skipped} ELSE state END
+          WHERE "imageId" = ${values.imageId}::uuid AND kind = ${values.kind}
+            AND "supersededAt" IS NULL AND "sourceContentHash" <> ${values.sourceContentHash}
+          RETURNING "askId"
+        )
+        UPDATE "Ask" SET "cancelledAt" = coalesce("cancelledAt", now()),
+          "claimToken" = NULL, "claimDeadline" = NULL
+        WHERE id IN (SELECT "askId" FROM obsolete)
+          AND state <> ${askState.enum.answered}`);
+    }
     const id = parseEntityId("imageJob", crypto.randomUUID());
-    const { row, created } = await findOrCreateWithShortcode(tx, "imageJob", {
+    const { row } = await findOrCreateWithShortcode(tx, "imageJob", {
       where: and(
         eq(imageProcessingJob.imageId, values.imageId),
         eq(imageProcessingJob.kind, values.kind),
         eq(imageProcessingJob.sourceContentHash, values.sourceContentHash),
-        eq(imageProcessingJob.processorRevision, values.processorRevision),
+        comparison
+          ? eq(imageProcessingJob.processorRevision, values.processorRevision)
+          : isNull(imageProcessingJob.supersededAt),
+        notDeleted(imageProcessingJob),
       ),
-      // Due on the claimers' clock, not the database's.
       values: () => ({
         ...values,
         id,
-        askId: id,
         lane,
-        runAt: new Date(),
+        supersededAt: comparison ? new Date() : null,
         state: "pending" as const,
       }),
     });
-    if (created) await queueNewImageAsks(databaseForTransaction(tx), [row]);
-    else if (row.state === "pending")
-      await queueImageAsk(databaseForTransaction(tx), row);
+    if (row.state === "pending") await queueImageAsk(transactionDb, row);
     if (row.state === "pending" && row.lane === "device")
       await ringImageProcessingCompanionsAfterCommit(tx);
     return row;
@@ -635,6 +619,7 @@ export async function claimImageProcessingJob(
     /** The cloud drain claims the one row it selected. */
     jobId?: ImageJobId;
     expectedAskId?: string;
+    runnerClaim?: { id: string; token: string; deadline: Date };
     /**
      * A lease recovery reclaims only this lapsed attempt: once any executor
      * reclaimed or settled the row, its attempt changed and nothing is claimed.
@@ -642,8 +627,6 @@ export async function claimImageProcessingJob(
     attemptId?: string;
     /** Device pulls can execute only declared processor revisions, never cloud jobs. */
     processorRevisions?: readonly number[];
-    /** A normalization-capable device may prepare cloud AVIF input, never other cloud jobs. */
-    allowAvifNormalization?: boolean;
     /** A device pull prefers work whose last attempt ran on another device. */
     deviceId?: string;
     /** The batch shares its transaction and rings once before committing. */
@@ -655,7 +638,7 @@ export async function claimImageProcessingJob(
   return await withTransactionOn(
     input.deviceBatch && isTransaction(client) ? client : db,
     async (tx) => {
-      if (input.jobId)
+      if (input.jobId && !input.runnerClaim)
         await retireObsoleteImageProcessingJobs(databaseForTransaction(tx), {
           jobId: input.jobId,
           expectedAskId: input.expectedAskId,
@@ -731,25 +714,15 @@ export async function claimImageProcessingJob(
                 ? inArray(imageProcessingJob.id, [...candidateIds])
                 : undefined,
               inArray(imageProcessingJob.kind, [...input.kinds]),
-              imageJobClaimable(now),
+              input.runnerClaim
+                ? eq(imageProcessingJob.state, "pending")
+                : imageJobClaimable(),
               currentImageProcessingProcessor(),
               devicePull ? eq(imageProcessingJob.lane, "device") : undefined,
               input.processorRevisions
-                ? or(
-                    inArray(imageProcessingJob.processorRevision, [
-                      ...input.processorRevisions,
-                    ]),
-                    input.allowAvifNormalization
-                      ? and(
-                          eq(imageProcessingJob.kind, "describe_image"),
-                          eq(
-                            imageProcessingJob.processorRevision,
-                            IMAGE_DESCRIPTION_PROCESSOR_REVISION,
-                          ),
-                          eq(image.contentType, "image/avif"),
-                        )
-                      : undefined,
-                  )
+                ? inArray(imageProcessingJob.processorRevision, [
+                    ...input.processorRevisions,
+                  ])
                 : undefined,
             ),
           )
@@ -764,9 +737,11 @@ export async function claimImageProcessingJob(
           // a skipped lapsed attempt would otherwise wait for the hourly cron.
           .for(
             "update",
-            input.attemptId
-              ? { of: [imageProcessingJob, image] }
-              : { of: [imageProcessingJob, image], skipLocked: true },
+            input.runnerClaim
+              ? { of: [imageProcessingJob] }
+              : input.attemptId
+                ? { of: [imageProcessingJob, image] }
+                : { of: [imageProcessingJob, image], skipLocked: true },
           );
       const batch = input.deviceBatch;
       if (
@@ -792,23 +767,54 @@ export async function claimImageProcessingJob(
         databaseForTransaction(tx),
         receipt,
       );
-      const { claimExternalAsk } = await import("~/server/kernel/api");
-      const claim = await claimExternalAsk(databaseForTransaction(tx), kind, {
-        id,
-        executor: input.deviceId ?? "cloud",
-        leaseMs: input.leaseMs,
-        // The legacy identification transport and native-only commands were
-        // fixed to Workers AI and Apple respectively, including before send pins.
-        reclaimExpired:
-          candidate.kind === "identify_image" ||
-          (devicePull &&
-            (candidate.kind === "subject_lift" ||
-              receipt.processorRevision ===
-                IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION)),
-      });
+      const { claimExternalAsk, activateExternalAsk } =
+        await import("~/server/kernel/ask");
+      const transactionDb = databaseForTransaction(tx);
+      const executor =
+        input.deviceId ?? (input.runnerClaim ? "kernel" : "cloud");
+      const claim = input.runnerClaim
+        ? input.runnerClaim.id === id &&
+          (await activateExternalAsk(
+            transactionDb,
+            input.runnerClaim,
+            executor,
+          ))
+          ? input.runnerClaim
+          : null
+        : await claimExternalAsk(transactionDb, kind, {
+            id,
+            executor,
+            leaseMs: input.leaseMs,
+            reclaimExpired: devicePull || candidate.kind === "identify_image",
+            takeDeviceOpportunity: candidate.kind === "subject_lift",
+          });
       if (!claim) return null;
       const attemptId = claim.token;
       const leaseExpiresAt = claim.deadline;
+      if (
+        devicePull &&
+        candidate.previousLease &&
+        candidate.previousAttemptId
+      ) {
+        const previous = latestImageExecutionReceipt(
+          candidate.id,
+          candidate.previousAttemptId,
+        );
+        const [running] = await tx
+          .select({ id: previous.id })
+          .from(previous)
+          .where(eq(previous.state, "running"));
+        if (running)
+          await appendExecutionReceipt(tx, {
+            id: candidate.previousAttemptId,
+            jobId: candidate.id,
+            patch: {
+              state: "released",
+              completedAt: now.toISOString(),
+              error: "Background execution lease expired",
+            },
+          });
+      }
       // A device lease can lapse while every device idles; the ring covers it.
       if (candidate.lane === "device" && !input.deviceBatch)
         await ringDeviceWorkAt(tx, leaseExpiresAt);
@@ -911,14 +917,11 @@ export async function finalizeCompanionImageLeases(
       ))
     )
       throw new WorkSupersededError();
-    // Normalization hands back a JPEG. Its subsequent cloud model has its
-    // own send boundary and may be metered.
-    if (claim.kind === "subject_lift" || !claim.analysisOutput)
-      await markExternalAskSent(
-        db,
-        { id: claim.jobId, token: claim.attemptId },
-        "apple_device",
-      );
+    await markExternalAskSent(
+      db,
+      { id: claim.jobId, token: claim.attemptId },
+      "apple_device",
+    );
   }
   const claims = requestedRows(
     input.claims,
@@ -1046,6 +1049,7 @@ export async function releaseImageProcessingLease(
         derivativeId: imageProcessingJob.derivativeId,
         lane: imageProcessingJob.lane,
         imageId: imageProcessingJob.imageId,
+        kind: imageProcessingJob.kind,
       })
       .from(imageProcessingJob)
       .where(
@@ -1062,19 +1066,26 @@ export async function releaseImageProcessingLease(
       .for("update");
     if (!job) return false;
     const { releaseExternalAsk } = await import("~/server/kernel/api");
-    const claimRows = await tx.execute<{ executor: string }>(
-      sql`SELECT executor FROM "Ask" WHERE id=${input.jobId}::uuid AND "claimToken"=${input.attemptId}::uuid`,
+    const claimRows = await tx.execute<{ executor: string; availableAt: Date }>(
+      sql`SELECT executor, "availableAt" FROM "Ask" WHERE id=${input.jobId}::uuid AND "claimToken"=${input.attemptId}::uuid`,
     );
-    const executor = claimRows.rows[0]?.executor;
+    const current = claimRows.rows[0];
+    const executor = current?.executor;
+    const lift = job.kind === "subject_lift";
     if (
       !executor ||
       !(await releaseExternalAsk(
         databaseForTransaction(tx),
         { id: input.jobId, token: input.attemptId, executor },
         {
-          availableAt: input.delayMs
-            ? new Date(Date.now() + input.delayMs)
-            : undefined,
+          availableAt:
+            lift && current?.availableAt
+              ? new Date(current.availableAt)
+              : input.delayMs
+                ? new Date(Date.now() + input.delayMs)
+                : undefined,
+          runnerOwned: lift || executor === "kernel",
+          waitCause: lift ? "device" : undefined,
         },
       ))
     )
@@ -1111,7 +1122,11 @@ export async function releaseImageProcessingLease(
     const runAt = new Date(Date.now() + (input.delayMs ?? 0));
     await tx
       .update(imageProcessingJob)
-      .set({ leaseUntil: null, waitReason: null, runAt })
+      .set({
+        leaseUntil: null,
+        waitReason: null,
+        runAt: input.delayMs ? runAt : sql`clock_timestamp()`,
+      })
       .where(
         or(
           eq(imageProcessingJob.id, input.jobId),
@@ -1147,6 +1162,118 @@ export async function releaseImageProcessingLease(
   });
 }
 
+export async function readImageJobRequester(
+  db: Database,
+  receiptId: ImageJobId,
+) {
+  const [row] = await getDb(db)
+    .select({ runId: imageProcessingJob.runId })
+    .from(imageProcessingJob)
+    .where(eq(imageProcessingJob.id, receiptId));
+  return row?.runId ?? null;
+}
+
+/** A terminal queue outcome stays on the current job and retires this Ask. */
+export async function failCurrentImageAsk(
+  db: Database,
+  askId: string,
+  reason:
+    | "attempts_exhausted"
+    | "device_unavailable"
+    | "requester_cancelled"
+    | "source_obsolete",
+  token?: string,
+): Promise<void> {
+  await withTransactionDatabase(db, async (tx) => {
+    const q = getDb(tx);
+    const { rows } = await q.execute<{ id: string }>(sql`
+      UPDATE "Ask" SET "cancelledAt" = coalesce("cancelledAt", now()),
+        "claimToken" = NULL, "claimDeadline" = NULL
+      WHERE id = ${askId}::uuid
+        AND state = ${askState.enum.queued}
+        ${token ? sql`AND "claimToken" = ${token}::uuid` : sql``}
+      RETURNING id`);
+    if (!rows.length) return;
+    const jobs = await q
+      .update(imageProcessingJob)
+      .set({
+        state: "failed",
+        completedAt: new Date(),
+        leaseUntil: null,
+        waitReason: null,
+        lastError: reason,
+      })
+      .where(
+        and(
+          eq(imageProcessingJob.askId, askId),
+          eq(imageProcessingJob.state, "pending"),
+        ),
+      )
+      .returning({
+        id: imageProcessingJob.id,
+        imageId: imageProcessingJob.imageId,
+        derivativeId: imageProcessingJob.derivativeId,
+        sourceContentHash: imageProcessingJob.sourceContentHash,
+        processorRevision: imageProcessingJob.processorRevision,
+      });
+    for (const job of jobs) {
+      await failPendingImageDerivative(q, job, reason);
+      await recordChange(tx, {
+        kind: "projection",
+        categories: ["image", "imageJob"],
+        ringFromBackground: true,
+        changes: await imageProcessingRecordChanges(
+          tx,
+          [job.id],
+          [job.imageId],
+        ),
+      });
+    }
+  });
+}
+
+/** A capable hello makes cutouts that timed out eligible for assignment again. */
+export async function reopenUnavailableCutouts(
+  db: Database,
+  limit: number,
+): Promise<void> {
+  await withTransactionDatabase(db, async (tx) => {
+    const client = getDb(tx);
+    const jobs = await client
+      .select()
+      .from(imageProcessingJob)
+      .where(
+        and(
+          eq(imageProcessingJob.kind, "subject_lift"),
+          eq(imageProcessingJob.state, "failed"),
+          eq(imageProcessingJob.lastError, "device_unavailable"),
+          notDeleted(imageProcessingJob),
+          currentImageProcessingProcessor(),
+          sql`EXISTS (SELECT 1 FROM "Image" i WHERE i.id = ${imageProcessingJob.imageId} AND i.sha256 = ${imageProcessingJob.sourceContentHash} AND ${notDeleted("i")})`,
+        ),
+      )
+      .orderBy(asc(imageProcessingJob.completedAt), asc(imageProcessingJob.id))
+      .limit(limit)
+      .for("update", { skipLocked: true });
+    for (const job of jobs) {
+      await client
+        .update(imageProcessingJob)
+        .set({
+          state: "pending",
+          askId: null,
+          leaseUntil: null,
+          lastError: null,
+          completedAt: null,
+          waitReason: null,
+          failures: 0,
+          runAt: sql`clock_timestamp()`,
+        })
+        .where(eq(imageProcessingJob.id, job.id));
+      await queueImageAsk(tx, { ...job, askId: null }, job.askId);
+    }
+  });
+}
+
 /**
  * Retry now: an image's open jobs become due immediately, backoff cleared and
  * prior errors kept. Deterministic failures reopen only on this explicit retry.
@@ -1154,7 +1281,8 @@ export async function releaseImageProcessingLease(
 export async function retryImageProcessingNow(
   db: Database,
   options: {
-    imageId: ImageId;
+    imageId?: ImageId;
+    imageIds?: readonly ImageId[];
     submissionId?: string;
     kinds?: readonly ImageProcessingJobKind[];
   },
@@ -1164,7 +1292,7 @@ export async function retryImageProcessingNow(
       .select({
         id: imageProcessingJob.id,
         attempts: imageProcessingJob.attempts,
-        state: imageProcessingJob.state,
+        askId: imageProcessingJob.askId,
       })
       .from(imageProcessingJob)
       .innerJoin(
@@ -1177,15 +1305,14 @@ export async function retryImageProcessingNow(
       )
       .where(
         and(
-          // A member can retry retained deterministic failures after fixing their cause.
-          or(
-            inArray(imageProcessingJob.state, ["pending", "failed"]),
-            and(
-              eq(imageProcessingJob.state, "skipped"),
-              retainedNegativeSubjectLift(),
-            ),
-          ),
-          eq(imageProcessingJob.imageId, options.imageId),
+          eq(imageProcessingJob.state, "failed"),
+          isNull(imageProcessingJob.leaseUntil),
+          options.imageIds
+            ? inArray(imageProcessingJob.imageId, [...options.imageIds])
+            : options.imageId
+              ? eq(imageProcessingJob.imageId, options.imageId)
+              : sql`false`,
+          sql`NOT EXISTS (SELECT 1 FROM "Ask" a WHERE a.id = ${imageProcessingJob.askId} AND a.state = ${askState.enum.unknown} AND a."cancelledAt" IS NULL)`,
           options.kinds
             ? inArray(imageProcessingJob.kind, [...options.kinds])
             : undefined,
@@ -1201,16 +1328,12 @@ export async function retryImageProcessingNow(
       .set({
         state: "pending",
         completedAt: null,
-        askId: sql`CASE WHEN ${imageProcessingJob.leaseUntil} IS NULL THEN NULL ELSE ${imageProcessingJob.askId} END`,
-        // Keep the negative evidence, but detach its settled attempt so maintenance cannot
-        // mistake this explicit retry for legacy work still waiting for policy settlement.
-        attemptId: sql`CASE WHEN ${retainedNegativeSubjectLift()}
-          AND ${imageProcessingJob.leaseUntil} IS NULL
-          THEN NULL ELSE ${imageProcessingJob.attemptId} END`,
-        // Backoff and waits clear; a held lease keeps running.
-        runAt: new Date(),
+        askId: null,
+        attemptId: null,
+        runAt: sql`clock_timestamp()`,
         waitReason: null,
-        failures: sql`CASE WHEN ${imageProcessingJob.leaseUntil} IS NULL THEN 0 ELSE ${imageProcessingJob.failures} END`,
+        failures: 0,
+        runId: sql`CASE WHEN ${imageProcessingJob.lastError} = ${"requester_cancelled"} THEN NULL ELSE ${imageProcessingJob.runId} END`,
         ...(options.submissionId ? { submissionId: options.submissionId } : {}),
       })
       .where(inArray(imageProcessingJob.id, ids));
@@ -1218,8 +1341,13 @@ export async function retryImageProcessingNow(
       .select()
       .from(imageProcessingJob)
       .where(inArray(imageProcessingJob.id, ids));
+    const previous = new Map(rows.map(({ id, askId }) => [id, askId]));
     for (const receipt of pending)
-      await queueImageAsk(databaseForTransaction(tx), receipt);
+      await queueImageAsk(
+        databaseForTransaction(tx),
+        receipt,
+        previous.get(receipt.id),
+      );
     if (options.submissionId)
       await tx
         .insert(imageProcessingSubmissionJob)
@@ -1239,186 +1367,6 @@ export async function retryImageProcessingNow(
       changes: await imageProcessingRecordChanges(tx, ids),
     });
     return ids;
-  });
-}
-
-/** A newer Apple build may succeed where an older one failed: due again now. */
-export async function retryBackingOffDeviceWork(db: Database) {
-  await getDb(db)
-    .update(imageProcessingJob)
-    .set({ runAt: new Date(), failures: 0 })
-    .where(
-      and(
-        eq(imageProcessingJob.state, "pending"),
-        eq(imageProcessingJob.lane, "device"),
-        isNull(imageProcessingJob.leaseUntil),
-        isNull(imageProcessingJob.waitReason),
-        gt(imageProcessingJob.failures, 0),
-      ),
-    );
-}
-
-/** Settle retained negative cutout evidence without executing it again or rewriting history. */
-async function settleRetainedNegativeSubjectLifts(
-  db: Database,
-  limit: number,
-): Promise<number> {
-  return withTransaction(db, async (tx) => {
-    const rows = await tx
-      .select({
-        id: imageProcessingJob.id,
-        imageId: imageProcessingJob.imageId,
-      })
-      .from(imageProcessingJob)
-      .innerJoin(
-        image,
-        and(eq(image.id, imageProcessingJob.imageId), notDeleted(image)),
-      )
-      .innerJoin(
-        imageExecutionReceipts,
-        and(
-          eq(imageExecutionReceipts.id, imageProcessingJob.attemptId),
-          eq(imageExecutionReceipts.jobId, imageProcessingJob.id),
-          inArray(imageExecutionReceipts.state, ["failed", "skipped"]),
-          eq(
-            sql`${imageExecutionReceipts.result}->>'reason'`,
-            sql`${imageProcessingJob.result}->>'reason'`,
-          ),
-        ),
-      )
-      .where(
-        and(
-          eq(imageProcessingJob.state, "pending"),
-          notDeleted(imageProcessingJob),
-          retainedNegativeSubjectLift(),
-          eq(
-            imageProcessingJob.processorRevision,
-            IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION,
-          ),
-          eq(image.sha256, imageProcessingJob.sourceContentHash),
-          eq(image.status, ImageStatus.enum.UPLOADED),
-          isNull(imageProcessingJob.leaseUntil),
-        ),
-      )
-      .orderBy(asc(imageProcessingJob.id))
-      .limit(limit)
-      .for("update", {
-        of: [imageProcessingJob, image],
-        skipLocked: true,
-      });
-    if (!rows.length) return 0;
-    const ids = rows.map((row) => row.id);
-    await tx
-      .update(imageDerivative)
-      .set({
-        status: "skipped",
-        failureReason: sql`${imageProcessingJob.result}->>'reason'`,
-      })
-      .from(imageProcessingJob)
-      .where(
-        and(
-          inArray(imageProcessingJob.id, ids),
-          eq(imageDerivative.id, imageProcessingJob.derivativeId),
-          eq(
-            imageDerivative.sourceContentHash,
-            imageProcessingJob.sourceContentHash,
-          ),
-          ne(imageDerivative.status, "ready"),
-        ),
-      );
-    await tx
-      .update(imageProcessingJob)
-      .set({
-        state: "skipped",
-        attemptId: null,
-        completedAt: sql`now()`,
-        lastError: null,
-      })
-      .where(inArray(imageProcessingJob.id, ids));
-    await recordChange(tx, {
-      kind: "projection",
-      categories: ["image", "imageJob", "relatedData"],
-      ringFromBackground: true,
-      changes: await imageProcessingRecordChanges(
-        tx,
-        ids,
-        rows.map((row) => row.imageId),
-      ),
-    });
-    return rows.length;
-  });
-}
-
-/**
- * Self-healing for image execution, run by recurring maintenance in bounded
- * batches: settle retained negative cutouts, retire moot work, reopen legacy
- * leased rows and ring for any parked work that came due. Image work is never
- * abandoned, and every open row is claimable from its own columns.
- */
-export async function repairImageProcessingExecution(
-  db: Database,
-  limit: number,
-) {
-  const retired = await retireObsoleteImageProcessingJobs(db, { limit });
-  const negativesSettled = await settleRetainedNegativeSubjectLifts(db, limit);
-  // Rows a pre-cutover writer left leased or device-waiting are open work.
-  const reopened = await getDb(db)
-    .update(imageProcessingJob)
-    .set({ state: "pending", completedAt: null })
-    .where(
-      inArray(
-        imageProcessingJob.id,
-        getDb(db)
-          .select({ id: imageProcessingJob.id })
-          .from(imageProcessingJob)
-          .where(
-            inArray(imageProcessingJob.state, ["leased", "waiting_for_device"]),
-          )
-          .limit(limit),
-      ),
-    )
-    .returning({ id: imageProcessingJob.id });
-  if ((await parkedDeviceWork(db, new Date())).due)
-    await ringImageProcessingCompanions();
-  return {
-    retired,
-    negativesSettled,
-    reopened: reopened.length,
-    more:
-      retired >= limit || negativesSettled >= limit || reopened.length >= limit,
-  };
-}
-
-/**
- * A result that unblocks an image's other work (a prepared rendition) brings
- * its device-waiting jobs forward with their external Asks and cloud Passes,
- * and wakes the runner after commit. A Pass held mid-publication is
- * versioned, so its holder cannot publish the device wait over this. Failure
- * backoff and funding waits are left alone.
- */
-export async function bringImageProcessingForward(
-  db: Database,
-  imageId: ImageId,
-) {
-  await withTransactionDatabase(db, async (tx) => {
-    const jobs = await getDb(tx)
-      .update(imageProcessingJob)
-      .set({ runAt: new Date(), waitReason: null })
-      .where(
-        and(
-          eq(imageProcessingJob.imageId, imageId),
-          eq(imageProcessingJob.state, "pending"),
-          eq(imageProcessingJob.waitReason, "device"),
-          isNull(imageProcessingJob.leaseUntil),
-        ),
-      )
-      .returning({ askId: imageProcessingJob.askId });
-    const keys = jobs.flatMap((job) => (job.askId ? [job.askId] : []));
-    if (!keys.length) return;
-    await wakeAfterCommit(tx);
-    const { bringExternalAsksForward } = await import("~/server/kernel/api");
-    await bringExternalAsksForward(tx, keys);
-    await bringCloudImagePassesForward(tx, keys);
   });
 }
 
@@ -1547,9 +1495,8 @@ function canAdoptCompletion(
   );
 }
 
-/** Consecutive failures before retryable work stops for explicit retry (docs/jobs.md#retries). */
-// With 30 s doubling backoff the twelfth failure lands about a day and a half in.
-const IMAGE_PROCESSING_MAX_FAILURES = 12;
+/** Four reported failures end retryable work. */
+const IMAGE_PROCESSING_MAX_FAILURES = 4;
 
 /**
  * Transient failures back off, up to `IMAGE_PROCESSING_MAX_FAILURES`. A
@@ -1587,11 +1534,22 @@ async function settleImageProcessingFailure(
       lastError: input.reason,
     })
     .where(eq(imageProcessingJob.id, job.id));
-  // A terminal Job must not leave its cutout pending or overwrite a usable output.
-  if (!input.retryable && job.derivativeId)
-    await tx
+  if (!input.retryable) await failPendingImageDerivative(tx, job, input.reason);
+}
+
+/** Settle the requested output without overwriting a usable cutout. */
+async function failPendingImageDerivative(
+  db: DrizzleClient | DrizzleTransaction,
+  job: Pick<
+    CompletionJob,
+    "derivativeId" | "sourceContentHash" | "processorRevision"
+  >,
+  reason: string,
+) {
+  if (job.derivativeId)
+    await db
       .update(imageDerivative)
-      .set({ status: "failed", failureReason: input.reason })
+      .set({ status: "failed", failureReason: reason })
       .where(
         and(
           eq(imageDerivative.id, job.derivativeId),
@@ -1782,7 +1740,7 @@ async function applyImageCompletion(
   reported: CompletionInput,
 ): Promise<{ adopted: boolean; orphanKey: string | null }> {
   const input = reportedSkipAsFailure(reported);
-  let settledPhotoRunId: string | null = null;
+  let settledImageId: ImageId | null = null;
   const completion = await withTransaction(db, async (tx) => {
     // A result after lease expiry is still adopted while no newer attempt
     // has claimed the row (its attemptId is unchanged).
@@ -1878,15 +1836,29 @@ async function applyImageCompletion(
       ringFromBackground: true,
       changes: await imageProcessingRecordChanges(tx, [job.id], [job.imageId]),
     });
-    if (job.kind === "describe_image") settledPhotoRunId = job.runId;
+    if (
+      job.kind === "describe_image" &&
+      job.processorRevision !== IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION
+    )
+      settledImageId = job.imageId;
     return { adopted: true, orphanKey: null };
   });
-  // A settled description can make a photo Run ready to group (or need
-  // attention); the advance runs after commit and never fails this write.
-  if (settledPhotoRunId) {
-    const { advancePhotoRunQuietly } =
-      await import("~/server/domains/photo-import/repo/run/lifecycle");
-    await advancePhotoRunQuietly(db, settledPhotoRunId);
+  if (settledImageId) {
+    const { repositoryAfterCommit, repositoryParentDatabase } =
+      await import("~/server/db/repository-access.boundary");
+    let committedDb = db;
+    for (
+      let parent = repositoryParentDatabase(committedDb);
+      parent;
+      parent = repositoryParentDatabase(committedDb)
+    )
+      committedDb = parent;
+    const imageId: ImageId = settledImageId;
+    await repositoryAfterCommit(db, async () => {
+      await (
+        await import("~/server/domains/photo-import/repo/run/lifecycle")
+      ).advancePhotoRunsForImage(committedDb, imageId);
+    });
   }
   return completion;
 }
@@ -2155,6 +2127,7 @@ export async function getImageProcessingReadProjection(
       and(
         eq(imageProcessingJob.imageId, imageId),
         eq(imageProcessingJob.sourceContentHash, source.sha256 ?? ""),
+        currentImageProcessingProcessor(),
       ),
     )
     .orderBy(desc(imageProcessingJob.processorRevision));
@@ -2381,6 +2354,8 @@ export async function completeImageProcessingJob(
     const {
       deviceImageAsk,
       cloudImageAsk,
+      imageProcessAsk,
+      imageLiftAsk,
       imageExecutionEvidence,
       imageObservationEvidence,
     } = await import("~/server/domains/image-processing/module");
@@ -2394,10 +2369,17 @@ export async function completeImageProcessingJob(
       sql`SELECT round(coalesce(sum("chargedCost"),0)::numeric*1000000)::bigint AS cost,round(coalesce(sum("standardCost"),0)::numeric*1000000)::bigint AS standard FROM "AiUsage" WHERE "jobId"=${reported.result.attemptId} AND "jobKind"='image_processing_attempt'`,
     );
     const model = z.string().safeParse(reported.runtime?.model);
+    const kind = [
+      deviceImageAsk,
+      cloudImageAsk,
+      imageProcessAsk,
+      imageLiftAsk,
+    ].find((candidate) => candidate.feature === row.feature);
+    if (!kind) return { adopted: false, orphanKey: null };
     const settled = await settleExternalAsk(
       tx,
       (await productionKernel()).registry,
-      row.feature === deviceImageAsk.feature ? deviceImageAsk : cloudImageAsk,
+      kind,
       {
         id: reported.result.jobId,
         token: reported.result.attemptId,
@@ -2414,7 +2396,7 @@ export async function completeImageProcessingJob(
       {
         validate: async (tx, input) => {
           const current = await getDb(tx).execute<{ id: string }>(
-            sql`SELECT j.id FROM "ImageProcessingJob" j JOIN "Image" i ON i.id=j."imageId" WHERE j.id=${row.receiptId}::uuid AND i.sha256=${input.sourceContentHash} AND j."sourceContentHash"=i.sha256 AND i.status=${ImageStatus.enum.UPLOADED} AND j."processorRevision"=${input.processorRevision} AND j.state=${"pending"} AND j."attemptId"=${reported.result.attemptId}::uuid AND j."leaseUntil" IS NOT NULL AND ${notDeleted("i")} FOR UPDATE OF j,i`,
+            sql`SELECT j.id FROM "ImageProcessingJob" j JOIN "Image" i ON i.id=j."imageId" WHERE j.id=${row.receiptId}::uuid AND i.sha256=${input.sourceContentHash} AND j."sourceContentHash"=i.sha256 AND i.status=${ImageStatus.enum.UPLOADED} AND j."processorRevision"=${input.processorRevision} AND (j."supersededAt" IS NULL OR j."processorRevision"=${IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION}) AND j.state=${"pending"} AND j."attemptId"=${reported.result.attemptId}::uuid AND j."leaseUntil" IS NOT NULL AND ${notDeleted("i")} FOR UPDATE OF j,i`,
           );
           return current.rows.length > 0;
         },
@@ -2477,7 +2459,8 @@ export async function completeImageProcessingJob(
           ),
         )
         .for("update");
-      if (job) await queueImageAsk(tx, { ...job, askId: null });
+      if (job)
+        await queueImageAsk(tx, { ...job, askId: null }, reported.result.jobId);
     }
     return { adopted: settled.status === "settled", orphanKey: null };
   });

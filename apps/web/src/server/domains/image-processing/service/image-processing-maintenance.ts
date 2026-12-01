@@ -1,7 +1,6 @@
 import type { Database } from "~/server/db";
 
 import { cleanupExpiredImageProcessingOrphans } from "./image-processing.service";
-export { backfillImageProcessing } from "~/server/domains/image-processing/repo/image-processing-maintenance";
 
 /** Direct bounded cleanup; Job claims recover interrupted execution without scanners. */
 export async function repairImageProcessingWork(db: Database) {

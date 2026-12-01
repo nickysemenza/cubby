@@ -36,7 +36,7 @@ import { type ListReadOptions } from "~/server/generic/list/repo/list-projection
 import { lookupEntityReferences } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import {
-  imageJobActionStateSql,
+  imageJobDisplayStateSql,
   imageJobWaitingOn,
 } from "../image-processing/repo/image-job-state";
 
@@ -78,7 +78,7 @@ const loadFacts = async (
       JOIN LATERAL (
         SELECT input FROM "Ask" owed WHERE owed.id=a."askId" LIMIT 1
       ) owed ON true
-      WHERE a.feature = ANY(${textArrayParam([IMAGE_CLOUD_ASK_FEATURE, IMAGE_DEVICE_ASK_FEATURE])})
+      WHERE a.feature = ANY(${textArrayParam([IMAGE_CLOUD_ASK_FEATURE, IMAGE_DEVICE_ASK_FEATURE, "image.process", "image.process.lift"])})
         AND owed.input->${"input"}->>${"receiptId"} = ANY(${textArrayParam(ids)})
       GROUP BY job_id
     )
@@ -94,7 +94,7 @@ const loadFacts = async (
       ) AS executor,
       EXISTS (SELECT 1 FROM page_receipts a
         WHERE a."jobId" = j.id AND a.executor->>${"kind"} = ${"device"}) AS "deviceRan",
-      ${imageJobActionStateSql("j")} AS state
+      ${imageJobDisplayStateSql("j")} AS state
     FROM "ImageProcessingJob" j
     LEFT JOIN page_costs cost ON cost.job_id = j.id::text
     WHERE j.id = ANY(${uuidArrayParam(ids)})
@@ -170,6 +170,12 @@ const issueText = (row: ImageJobRow, deviceRan: boolean) => {
   switch (row.lastError) {
     case "no_subject":
       return "Apple found no foreground subject.";
+    case "device_unavailable":
+      return "An Apple device did not become available for this cutout within 24 hours.";
+    case "attempts_exhausted":
+      return "Image processing reached its retry limit.";
+    case "requester_cancelled":
+      return "The requesting Run was cancelled.";
     case "unsupported_format":
       return "Apple cannot process this image format.";
     case "not_suitable":
@@ -205,7 +211,6 @@ const imageJobRead = {
     );
     const execution = bind.batch(async (page) => {
       const { db, rows } = page;
-      // Displayed `failed` also includes open retrying work. Only stored pending work waits.
       const loaded = await facts.load(page);
       const open = rows.filter(
         (row) => loaded.get(row.id)?.storedState === "pending",
@@ -299,7 +304,7 @@ const imageJobRead = {
 const imageJobScaffold = listScaffold("imageJob", imageProcessingJob, {
   readSchema: imageJobRepositoryReadSchema,
   // Built per read: the derivation compares lease expiry with the read's time.
-  derived: { state: listReadValue(() => imageJobActionStateSql()) },
+  derived: { state: listReadValue(() => imageJobDisplayStateSql()) },
   read: {
     ...imageJobRead,
     title: sql`${imageProcessingJob.kind}`,

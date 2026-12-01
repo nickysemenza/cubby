@@ -1,7 +1,6 @@
 import { imageProcessingJobState } from "@cubby/schemas/image-processing";
 
 import { imageProcessingJob } from "~/server/db/retained-tables";
-import { imageJobActionStateSql } from "~/server/domains/image-processing/repo/image-job-state";
 import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
@@ -9,7 +8,8 @@ const loadImageJobQualityRecords = qualityCheck.records(
   "imageJob",
   imageProcessingJob,
   {
-    state: imageJobActionStateSql(),
+    state: imageProcessingJob.state,
+    supersededAt: imageProcessingJob.supersededAt,
     lastError: imageProcessingJob.lastError,
   },
 );
@@ -30,7 +30,9 @@ export const imageJobChecks = defineStoredEntityChecks({
     imagejob_display_image: qualityCheck.hasImage,
     // Waiting or leased work is operational state, not a quality gap.
     image_job_failed: qualityCheck.observed<ImageJobQualityRecord>(
-      (record) => record.state !== imageProcessingJobState.enum.failed,
+      (record) =>
+        record.supersededAt !== null ||
+        record.state !== imageProcessingJobState.enum.failed,
     ),
     image_job_unexplained_skip: qualityCheck.observed<ImageJobQualityRecord>(
       (record) =>

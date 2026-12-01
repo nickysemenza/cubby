@@ -1,4 +1,4 @@
-import type { RunId, ImageJobId } from "@cubby/schemas/identifiers";
+import type { RunId, ImageJobId, ImageId } from "@cubby/schemas/identifiers";
 import type { ImageProcessingJobKind } from "@cubby/schemas/image-processing";
 
 import type { Database } from "~/server/db";
@@ -7,12 +7,12 @@ import {
   IMAGE_DESCRIPTION_PROCESSOR_REVISION,
   IMAGE_IDENTIFICATION_PROCESSOR_REVISION,
   IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION,
+  IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION,
 } from "~/server/domains/image-processing/repo/processor-policy";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import {
   getUploadedImageProcessingSource,
-  createTransparentDerivativeAndJob,
   createImageProcessingJob,
 } from "./image-processing";
 import {
@@ -22,6 +22,37 @@ import {
 } from "./image-processing-history";
 
 type ScheduledImageProcessing = { jobIds: ImageJobId[]; submissionId?: string };
+
+const PROCESSORS = {
+  identify_image: IMAGE_IDENTIFICATION_PROCESSOR_REVISION,
+  describe_image: IMAGE_DESCRIPTION_PROCESSOR_REVISION,
+  subject_lift: IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION,
+};
+
+export async function ensureCurrentImageWork(
+  db: Database,
+  imageId: ImageId,
+  sourceContentHash: string,
+  runId?: RunId | null,
+  kinds: readonly ImageProcessingJobKind[] = [
+    "identify_image",
+    "describe_image",
+    "subject_lift",
+  ],
+): Promise<ImageJobId[]> {
+  const jobIds: ImageJobId[] = [];
+  for (const kind of new Set(kinds)) {
+    const id = await createImageProcessingJob(db, {
+      imageId,
+      kind,
+      sourceContentHash,
+      processorRevision: PROCESSORS[kind],
+      runId,
+    });
+    if (id) jobIds.push(id);
+  }
+  return jobIds;
+}
 
 /** Membership and job insertion share the image lock and transaction. */
 export async function persistImageProcessingSubmission(
@@ -51,46 +82,13 @@ export async function persistImageProcessingSubmission(
       ? null
       : (input.submission ??
         (await createImageProcessingSubmission(transactionDb)));
-    const jobIds: ImageJobId[] = [];
-    for (const kind of new Set(input.kinds)) {
-      if (kind === "subject_lift") {
-        // Job identity reuses retained results; a new policy revision schedules independent work.
-        const scheduled = await createTransparentDerivativeAndJob(
-          transactionDb,
-          {
-            imageId,
-            sourceContentHash: source.sha256,
-            // Every actual dispatch rotates this placeholder to a fresh key.
-            key: `pending/${crypto.randomUUID()}.png`,
-            runId: input.runId,
-          },
-        );
-        if (scheduled) jobIds.push(scheduled.jobId);
-        continue;
-      }
-      const jobId = await createImageProcessingJob(transactionDb, {
-        imageId,
-        kind,
-        sourceContentHash: source.sha256,
-        processorRevision:
-          kind === "identify_image"
-            ? IMAGE_IDENTIFICATION_PROCESSOR_REVISION
-            : IMAGE_DESCRIPTION_PROCESSOR_REVISION,
-        runId: input.runId,
-      });
-      if (jobId) jobIds.push(jobId);
-      if (kind === "describe_image") {
-        const appleJobId = await createImageProcessingJob(transactionDb, {
-          imageId,
-          kind,
-          sourceContentHash: source.sha256,
-          processorRevision: IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION,
-          runId: input.runId,
-        });
-        if (appleJobId) jobIds.push(appleJobId);
-      }
-    }
-    const unique = [...new Set(jobIds)];
+    const unique = await ensureCurrentImageWork(
+      transactionDb,
+      imageId,
+      source.sha256,
+      input.runId,
+      input.kinds,
+    );
     if (submission)
       await attachSubmissionJobs(
         transactionDb,

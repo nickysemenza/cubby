@@ -149,6 +149,7 @@ import type {
 } from "~/server/domains/image/repo/image-capture-derivation";
 import { displayableImageWhere } from "~/server/domains/image/repo/image-displayability";
 import { imageSearch } from "~/server/domains/image/repo/search-read-image";
+import { persistVerifiedUpload } from "~/server/domains/image/repo/verified-upload";
 import { photoRunImageOrder } from "~/server/domains/photo-import/repo/photo-import";
 import { provenanceEvidenceLabel } from "~/server/entity-kernel/repo/detail-display-labels";
 import { tombstoneEntityIdentities } from "~/server/entity-kernel/repo/entity-identity-writer";
@@ -474,11 +475,13 @@ type UploadedImageParams = {
 const insertUploadedImageRecord = async (
   db: Database | DrizzleTransaction,
   params: UploadedImageParams,
-) =>
-  await insertWithShortcode(db, "image", {
-    ...params,
-    status: "UPLOADED",
-  });
+) => {
+  const [row] = await persistVerifiedUpload(db, async (tx) => [
+    await insertWithShortcode(tx, "image", { ...params, status: "UPLOADED" }),
+  ]);
+  if (!row) throw new Error("Uploaded image was not persisted");
+  return row;
+};
 
 /** Persist an uploaded image and its source intent together. */
 export const createUploadedImageRecord = async (
@@ -1572,12 +1575,21 @@ export const markImageUploaded = async (
   /** The stored bytes' SHA-256: processing reads only an upload with one. */
   sha256: string,
 ): Promise<RawImageDetail> => {
-  await updateAndReturn(
-    db,
-    image,
-    { status: "UPLOADED", sha256 },
-    and(eq(image.id, imageId), eq(image.status, "PENDING"), notDeleted(image)),
-  );
+  await persistVerifiedUpload(db, async (tx) => [
+    await updateAndReturn(
+      tx,
+      image,
+      { status: "UPLOADED", sha256 },
+      and(
+        eq(image.id, imageId),
+        or(
+          eq(image.status, "PENDING"),
+          and(eq(image.status, "UPLOADED"), eq(image.sha256, sha256)),
+        ),
+        notDeleted(image),
+      ),
+    ),
+  ]);
   return readImageById(db, imageId);
 };
 
@@ -1894,6 +1906,13 @@ const deleteImagesTx = async (
     };
 
   const ids = rows.map((row) => row.id);
+  await tx.execute(sql`
+    UPDATE "Ask" a SET "cancelledAt" = coalesce(a."cancelledAt", now()),
+      "claimToken" = NULL, "claimDeadline" = NULL
+    FROM "ImageProcessingJob" j
+    WHERE j."imageId" = ANY(${uuidArrayParam(ids)})
+      AND j."askId" = a.id AND a."cancelledAt" IS NULL AND a."answeredAt" IS NULL`);
+
   const derivatives = await tx
     .select({ id: imageDerivative.id, key: imageDerivative.key })
     .from(imageDerivative)
@@ -2226,11 +2245,13 @@ export const updateImageIntegrity = async (
   >,
 ): Promise<void> => {
   await withTransaction(db, async (tx) => {
-    const changed = await tx
-      .update(image)
-      .set(values)
-      .where(and(eq(image.id, imageId), notDeleted(image)))
-      .returning({ id: image.id });
+    const changed = await persistVerifiedUpload(tx, (writeTx) =>
+      writeTx
+        .update(image)
+        .set(values)
+        .where(and(eq(image.id, imageId), notDeleted(image)))
+        .returning(),
+    );
     // Displayability is a quality input for every attached entity.
     if (changed.length)
       await recordChange(tx, {
@@ -2678,18 +2699,21 @@ export const createOrReuseAttachedImage = async (
       purpose,
       ...record
     } = params;
-    const row = pendingImageId
-      ? await updateAndReturn(
-          tx,
-          image,
-          { ...record, status: "UPLOADED" },
-          and(
-            eq(image.id, pendingImageId),
-            eq(image.status, "PENDING"),
-            notDeleted(image),
+    const [row] = pendingImageId
+      ? await persistVerifiedUpload(tx, async (writeTx) => [
+          await updateAndReturn(
+            writeTx,
+            image,
+            { ...record, status: "UPLOADED" },
+            and(
+              eq(image.id, pendingImageId),
+              eq(image.status, "PENDING"),
+              notDeleted(image),
+            ),
           ),
-        )
-      : await insertUploadedImageRecord(tx, record);
+        ])
+      : [await insertUploadedImageRecord(tx, record)];
+    if (!row) throw new Error("Uploaded image was not persisted");
     const imageId = parseEntityId("image", row.id);
     const previousImageId = await associateImageWithEntity(
       tx,

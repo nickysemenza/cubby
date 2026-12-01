@@ -29,16 +29,6 @@ import {
   maintenanceRefetchInterval,
 } from "./maintenance-run-card";
 
-const zeroImages = {
-  current: 0,
-  pending: 0,
-  waiting: 0,
-  skipped: 0,
-  failed: 0,
-  reviewNeeded: 0,
-  remaining: 0,
-};
-
 const pass = (
   overrides: Partial<MaintenanceRunSummary> = {},
 ): MaintenanceRunSummary => ({
@@ -67,7 +57,6 @@ const status = (
     staleRecipeTotals: 0,
     unembeddedEntities: 0,
     pendingUploads: 0,
-    imageProcessing: { description: zeroImages, cutout: zeroImages },
     ...backlog,
   },
   computedAt: "2026-09-12T12:00:00.000Z",
@@ -131,9 +120,7 @@ describe("MaintenanceRunCard", () => {
     expect(
       await screen.findByText("2 steps with failures", { exact: false }),
     ).toBeInTheDocument();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Backlog and image processing" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Backlog" }));
     expect(screen.getByText(/awaiting EXIF\/GPS extraction/)).toBeVisible();
     expect(screen.getByText(/missing in storage/)).toBeVisible();
     expect(screen.queryByText(/awaiting a search embedding/)).toBeNull();

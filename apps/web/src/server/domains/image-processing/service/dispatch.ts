@@ -1,51 +1,68 @@
 import { executionWaitReason } from "@cubby/schemas/execution";
-import type { ImageJobId } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  type ImageJobId,
+  type RunId,
+} from "@cubby/schemas/identifiers";
 import { IMAGE_IDENTIFICATION_MODEL } from "@cubby/schemas/image-identification";
 import {
   IMAGE_DESCRIPTION_PROMPT_REVISION,
   IMAGE_DESCRIPTION_RESULT_SCHEMA_REVISION,
   imageProcessingCommand,
 } from "@cubby/schemas/image-processing";
-import type { ImageProcessingCommand } from "@cubby/schemas/image-processing";
+import { classifyFundingRefusal } from "@cubby/shared/ai/funding-refusal";
+import type { InferenceFunding } from "@cubby/shared/ai/gateway-request";
 import { providerFor } from "@cubby/shared/ai/models";
 
-import { findErrorCause } from "~/lib/error-diagnostics";
-import type { UnparsedError } from "~/lib/error-utils";
+import { describeErrorCauses, findErrorCause } from "~/lib/error-diagnostics";
+import { fundingResumeAt } from "~/server/ai/budget-window";
+import { readAiFundingStatus } from "~/server/ai/funding";
+import { aiGatewayRateLimitDelayMs } from "~/server/ai/gateway-error";
 import { IMAGE_DESCRIPTION_FEATURE } from "~/server/ai/policy/features";
 import {
   generatePresignedDownloadUrl,
   generatePresignedUploadUrl,
-  imageAnalysisKey,
 } from "~/server/clients/s3";
 import type { Database } from "~/server/db";
+import { parkStoppedImageAsk } from "~/server/domains/image-processing/repo/image-asks";
 import {
   assertImageLeaseHeld,
   claimImageProcessingJob,
   completeImageProcessingJob,
+  failCurrentImageAsk,
+  readImageJobRequester,
 } from "~/server/domains/image-processing/repo/image-processing";
 import {
   assignImageProcessingExecutor,
   deferImageProcessingJob,
 } from "~/server/domains/image-processing/repo/image-processing-history";
-import { IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION } from "~/server/domains/image-processing/repo/processor-policy";
 import { getVerifiedImageRendition } from "~/server/domains/image/repo/image-identification";
-import { reserveImageAnalysisInput } from "~/server/generic/activity/repo/activity-input";
+import { readAutomaticAiStop } from "~/server/domains/run/repo/automatic-ai-stop";
+import { readImageWorkRequester } from "~/server/domains/run/repo/execution-context";
+import { readPaidGrant } from "~/server/domains/run/repo/paid-grant";
 import { markExternalAskSent } from "~/server/kernel/api";
-import { WorkDeferredError } from "~/server/kernel/work-errors";
+import {
+  WorkDeferredError,
+  WorkPausedError,
+  WorkSupersededError,
+} from "~/server/kernel/work-errors";
 import { withExecutionFence } from "~/server/workflows/runs/execution";
 
 import { completeCloudImageDescription } from "./cloud-description";
 import { completeCloudImageIdentification } from "./cloud-identification";
 import { cloudFailureRetryable, safeImageProcessingError } from "./safe-error";
 
-export type CloudImageDispatchOptions = {
-  /** External storage/provider boundary; adoption still uses the real job ledger. */
+type RunnerClaim = {
+  id: string;
+  token: string;
+  deadline: Date;
+  attempts?: number;
+};
+type CloudImageDispatchOptions = {
   describe?: Parameters<typeof completeCloudImageDescription>[2];
-  /** Reclaim only this lapsed attempt (a lease recovery). */
+  runnerClaim?: RunnerClaim;
   attemptId?: string;
-  /** A Pass may dispatch only the Ask generation it owns. */
   expectedAskId?: string;
-  /** Runs once the row's lease is held, before any provider work. */
   onClaimed?: (claim: {
     id: ImageJobId;
     attemptId: string;
@@ -53,19 +70,8 @@ export type CloudImageDispatchOptions = {
   }) => Promise<void>;
 };
 
-/**
- * A cloud attempt holds its row longer than one consumer can live (15 minutes), so
- * an expired lease means its invocation is gone. Nothing renews it. A crashed page
- * waits this long to retry, and the attempt fence protects a late publication.
- */
-const CLOUD_IMAGE_LEASE_MS = 16 * 60_000;
-
-/**
- * An AVIF identification waits this long for a device to prepare its rendition.
- * `bringImageProcessingForward` already sets `runAt` to now when that rendition
- * is stored, so the wait does not have to poll inside the suspend gap.
- */
-const RENDITION_WAIT_MS = 60 * 60_000;
+const CLOUD_IMAGE_LEASE_MS = 90_000;
+const RETRY_DELAYS_MS = [15_000, 60_000, 240_000] as const;
 
 const cloudExecutor = (name: string) => ({
   kind: "cloud" as const,
@@ -76,11 +82,49 @@ const cloudExecutor = (name: string) => ({
   osVersion: null,
 });
 
-/**
- * Run one cloud-lane row. Device work never reaches here: it is parked for
- * device pulls. A typed wait releases the lease without a failure; any other
- * failure is retried with backoff.
- */
+async function descriptionFunding(
+  db: Database,
+  runId: RunId | null,
+): Promise<InferenceFunding> {
+  const status = await readAiFundingStatus(db);
+  if (status.openaiCredit.availability.usable) return "openai_credit";
+  if (status.credit.availability.usable) return "subscriber_credit";
+  if (status.plan.availability.usable) return "subscription";
+  if (
+    runId &&
+    status.paid.availability.usable &&
+    (await readPaidGrant(db, runId))
+  )
+    return "paid";
+  throw new WorkDeferredError(
+    "All included image description routes are unavailable",
+    fundingResumeAt(status.windowEnd),
+    executionWaitReason.enum.ai_funding_window,
+  );
+}
+
+export async function finishDeviceOpportunity(
+  db: Database,
+  receiptId: string,
+  claim: RunnerClaim,
+) {
+  if (await readAutomaticAiStop(db)) {
+    await parkStoppedImageAsk(db, claim.id, claim.token);
+    return;
+  }
+  const runId = await readImageJobRequester(
+    db,
+    parseEntityId("imageJob", receiptId),
+  );
+  const requester = await readImageWorkRequester(db, runId);
+  await failCurrentImageAsk(
+    db,
+    claim.id,
+    requester.cancelled ? "requester_cancelled" : "device_unavailable",
+    claim.token,
+  );
+}
+
 export async function dispatchImageProcessingWakeup(
   db: Database,
   jobId: ImageJobId,
@@ -90,131 +134,201 @@ export async function dispatchImageProcessingWakeup(
     jobId,
     kinds: ["identify_image", "describe_image"],
     leaseMs: CLOUD_IMAGE_LEASE_MS,
-    expectedAskId: options.expectedAskId,
-    ...(options.attemptId && { attemptId: options.attemptId }),
+    expectedAskId: options.runnerClaim?.id ?? options.expectedAskId,
+    runnerClaim: options.runnerClaim,
+    attemptId: options.attemptId,
   });
-  if (!claimed) return "skipped";
+  if (!claimed) {
+    if (options.runnerClaim)
+      await failCurrentImageAsk(
+        db,
+        options.runnerClaim.id,
+        "source_obsolete",
+        options.runnerClaim.token,
+      );
+    return "skipped";
+  }
   await options.onClaimed?.(claimed);
-  // Stops the next paid request, and any fenced publication, once the row is lost.
+  const attempt = { jobId: claimed.id, attemptId: claimed.attemptId };
+  const requester = async () => readImageWorkRequester(db, claimed.runId);
+  let funding: InferenceFunding | null = null;
+  let paidSent = false;
+  const stopped = async () =>
+    !(await requester()).memberStarted && !!(await readAutomaticAiStop(db));
   const fence = {
     check: () => assertImageLeaseHeld(db, claimed),
     fence: (client: Database) => assertImageLeaseHeld(client, claimed),
-    beforeSend: () =>
-      markExternalAskSent(
+    beforeSend: async () => {
+      if (await stopped())
+        throw new WorkPausedError("Automatic AI work is stopped");
+      const owner = await requester();
+      if (owner.cancelled) throw new WorkSupersededError();
+      if (
+        funding === "paid" &&
+        (paidSent ||
+          !owner.activeRunId ||
+          !(await readPaidGrant(db, owner.activeRunId)))
+      )
+        throw new WorkSupersededError();
+      await markExternalAskSent(
         db,
         { id: claimed.id, token: claimed.attemptId },
-        claimed.kind === "identify_image" ? "workers_ai" : null,
-      ),
+        claimed.kind === "identify_image"
+          ? "workers_ai"
+          : funding === "paid"
+            ? null
+            : funding,
+      );
+      paidSent = funding === "paid";
+    },
   };
   return withExecutionFence(fence, async () => {
     try {
+      const owner = await requester();
+      if (owner.cancelled) {
+        await failCurrentImageAsk(
+          db,
+          claimed.id,
+          "requester_cancelled",
+          claimed.attemptId,
+        );
+        return "failed";
+      }
+      if (await stopped())
+        throw new WorkPausedError("Automatic AI work is stopped");
+      const rendition =
+        claimed.originalContentType === "image/avif"
+          ? await getVerifiedImageRendition(db, claimed.imageId)
+          : null;
+      if (claimed.originalContentType === "image/avif" && !rendition)
+        throw new UnsupportedImageError(
+          "format_unsupported: AVIF has no verified JPEG rendition",
+        );
+      const model =
+        claimed.kind === "identify_image"
+          ? IMAGE_IDENTIFICATION_MODEL
+          : IMAGE_DESCRIPTION_FEATURE.model;
+      const assigned = await assignImageProcessingExecutor(db, {
+        ...attempt,
+        executor: cloudExecutor(providerFor(model)),
+      });
+      if (!assigned) return "skipped";
       if (claimed.kind === "identify_image") {
-        if (
-          claimed.originalContentType === "image/avif" &&
-          !(await getVerifiedImageRendition(db, claimed.imageId))
-        ) {
-          await deferImageProcessingJob(db, {
-            jobId: claimed.id,
-            attemptId: claimed.attemptId,
-            until: new Date(Date.now() + RENDITION_WAIT_MS),
-            reason: "Waiting for an Apple device to prepare a JPEG rendition",
-            waitReason: executionWaitReason.enum.device,
-          });
-          // A rendition stored between the check above and this deferral found
-          // the job leased and skipped it, so look again now the wait is durable.
-          if (await getVerifiedImageRendition(db, claimed.imageId))
-            await (
-              await import("~/server/domains/image-processing/repo/image-processing")
-            ).bringImageProcessingForward(db, claimed.imageId);
-          return "deferred";
-        }
-        const assigned = await assignImageProcessingExecutor(db, {
-          jobId: claimed.id,
-          attemptId: claimed.attemptId,
-          executor: cloudExecutor(providerFor(IMAGE_IDENTIFICATION_MODEL)),
-        });
-        if (!assigned) return "skipped";
         return (await completeCloudImageIdentification(db, {
-          jobId: claimed.id,
-          attemptId: claimed.attemptId,
+          ...attempt,
           imageId: claimed.imageId,
-          runId: claimed.runId,
+          runId: owner.activeRunId,
         }))
           ? "completed"
           : "skipped";
       }
-      const assigned = await assignImageProcessingExecutor(db, {
-        jobId: claimed.id,
-        attemptId: claimed.attemptId,
-        executor: cloudExecutor(providerFor(IMAGE_DESCRIPTION_FEATURE.model)),
-      });
-      if (!assigned) return "skipped";
+      funding = options.describe
+        ? "openai_credit"
+        : await descriptionFunding(db, owner.activeRunId);
       return (await completeCloudImageDescription(
         db,
         {
-          jobId: claimed.id,
-          attemptId: claimed.attemptId,
+          ...attempt,
           imageId: claimed.imageId,
-          runId: claimed.runId,
+          runId: owner.activeRunId,
+          funding,
+          rendition,
         },
         options.describe,
       ))
         ? "completed"
         : "skipped";
     } catch (error) {
+      if (paidSent) return "failed";
       if (
-        await deferCloudAttemptForTypedWait(
+        error instanceof WorkSupersededError ||
+        (await requester()).cancelled
+      ) {
+        await failCurrentImageAsk(
           db,
-          { jobId: claimed.id, attemptId: claimed.attemptId },
-          error,
-        )
-      )
+          claimed.id,
+          "requester_cancelled",
+          claimed.attemptId,
+        );
+        return "skipped";
+      }
+      const diagnostic = safeImageProcessingError(error);
+      const paused = findErrorCause(
+        error,
+        (cause): cause is WorkPausedError => cause instanceof WorkPausedError,
+      );
+      const deferred = findErrorCause(
+        error,
+        (cause): cause is WorkDeferredError =>
+          cause instanceof WorkDeferredError,
+      );
+      const refusal =
+        funding &&
+        funding !== "paid" &&
+        describeErrorCauses(error).causes.some(({ status, message }) =>
+          classifyFundingRefusal({
+            status,
+            text: message,
+            funding: funding ?? "openai_credit",
+          }),
+        );
+      const rateLimitDelay = aiGatewayRateLimitDelayMs(error);
+      if (paused || deferred || refusal || rateLimitDelay !== null) {
+        await deferImageProcessingJob(db, {
+          ...attempt,
+          reason: diagnostic,
+          until:
+            deferred?.until ??
+            new Date(Date.now() + (refusal ? 1_000 : (rateLimitDelay ?? 0))),
+          waitReason:
+            deferred?.reason ??
+            (refusal
+              ? "ai_funding_window"
+              : paused
+                ? "provider_capacity"
+                : "rate_limit"),
+          waitCause: paused ? "stopped" : undefined,
+        });
         return "deferred";
+      }
+      const previousFailures = options.runnerClaim?.attempts ?? 0;
+      const retryDelay = RETRY_DELAYS_MS[previousFailures];
+      const retryable =
+        !(error instanceof UnsupportedImageError) &&
+        cloudFailureRetryable(error);
+      if (
+        !paidSent &&
+        retryable &&
+        retryDelay !== undefined &&
+        options.runnerClaim
+      ) {
+        await deferImageProcessingJob(db, {
+          ...attempt,
+          reason: diagnostic,
+          spendAttempt: true,
+          until: new Date(Date.now() + retryDelay),
+          waitReason: "provider_capacity",
+        });
+        return "failed";
+      }
       await completeImageProcessingJob(db, {
         result: {
-          jobId: claimed.id,
-          attemptId: claimed.attemptId,
+          ...attempt,
           completedAt: new Date().toISOString(),
           outcome: {
             kind: claimed.kind,
             status: "failed",
-            retryable: cloudFailureRetryable(error),
-            reason: safeImageProcessingError(error),
+            retryable: !options.runnerClaim && retryable,
+            reason: diagnostic,
           },
         },
       });
-      // The cause is on the row and it backs off; the next claim retries.
       return "failed";
     }
   });
 }
 
-/**
- * A typed wait (`WorkDeferredError`: a provider or funding wait) is a wait,
- * never an attempt: the claim is released until the wait ends. Returns
- * whether `error` was such a wait. Every cloud provider call shares this,
- * including the description of a device-normalized AVIF.
- */
-export async function deferCloudAttemptForTypedWait(
-  db: Database,
-  attempt: { jobId: ImageJobId; attemptId: string },
-  error: UnparsedError,
-): Promise<boolean> {
-  const deferred = findErrorCause(
-    error,
-    (cause): cause is WorkDeferredError => cause instanceof WorkDeferredError,
-  );
-  if (deferred) {
-    await deferImageProcessingJob(db, {
-      ...attempt,
-      until: deferred.until,
-      reason: deferred.message,
-      waitReason: deferred.reason,
-    });
-    return true;
-  }
-  return false;
-}
+class UnsupportedImageError extends Error {}
 
 /** Both transports mint exactly the same source/output capabilities. */
 export async function prepareCompanionImageCommand(
@@ -222,56 +336,10 @@ export async function prepareCompanionImageCommand(
 ) {
   if (claimed.kind === "identify_image")
     throw new Error("Image identification is server-only");
-  if (claimed.kind === "describe_image") {
-    const analysisKey =
-      claimed.originalContentType === "image/avif" &&
-      claimed.processorRevision !== IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION
-        ? imageAnalysisKey("staging", claimed.attemptId)
-        : null;
-    const [sourceUrl, uploadUrl] = await Promise.all([
-      generatePresignedDownloadUrl({ key: claimed.originalKey }),
-      analysisKey
-        ? generatePresignedUploadUrl({
-            key: analysisKey,
-            contentType: "image/jpeg",
-          })
-        : null,
-    ]);
-    return imageProcessingCommand.parse({
-      kind: "describe_image",
-      jobId: claimed.id,
-      attemptId: claimed.attemptId,
-      deadline: claimed.leaseExpiresAt.toISOString(),
-      source: {
-        url: sourceUrl,
-        sha256: claimed.sourceContentHash,
-        contentType: claimed.originalContentType,
-      },
-      promptRevision: IMAGE_DESCRIPTION_PROMPT_REVISION,
-      resultSchemaRevision: IMAGE_DESCRIPTION_RESULT_SCHEMA_REVISION,
-      ...(analysisKey && uploadUrl
-        ? {
-            analysisOutput: {
-              key: analysisKey,
-              contentType: "image/jpeg",
-              uploadUrl,
-            },
-          }
-        : {}),
-    });
-  }
-  // The claim rebuilds a missing derivative and mints a fresh output key.
-  if (!claimed.derivativeKey)
-    throw new Error("Subject-lift lease has no output key");
-  const [sourceUrl, uploadUrl] = await Promise.all([
-    generatePresignedDownloadUrl({ key: claimed.originalKey }),
-    generatePresignedUploadUrl({
-      key: claimed.derivativeKey,
-      contentType: "image/png",
-    }),
-  ]);
-  return imageProcessingCommand.parse({
-    kind: "subject_lift",
+  const sourceUrl = await generatePresignedDownloadUrl({
+    key: claimed.originalKey,
+  });
+  const command = {
     jobId: claimed.id,
     attemptId: claimed.attemptId,
     deadline: claimed.leaseExpiresAt.toISOString(),
@@ -280,22 +348,24 @@ export async function prepareCompanionImageCommand(
       sha256: claimed.sourceContentHash,
       contentType: claimed.originalContentType,
     },
+  };
+  if (claimed.kind === "describe_image") {
+    return imageProcessingCommand.parse({
+      ...command,
+      kind: "describe_image",
+      promptRevision: IMAGE_DESCRIPTION_PROMPT_REVISION,
+      resultSchemaRevision: IMAGE_DESCRIPTION_RESULT_SCHEMA_REVISION,
+    });
+  }
+  if (!claimed.derivativeKey)
+    throw new Error("Subject-lift lease has no output key");
+  const uploadUrl = await generatePresignedUploadUrl({
+    key: claimed.derivativeKey,
+    contentType: "image/png",
+  });
+  return imageProcessingCommand.parse({
+    ...command,
+    kind: "subject_lift",
     output: { key: claimed.derivativeKey, uploadUrl, contentType: "image/png" },
   });
-}
-
-/** Reserve only after assignment creates the attempt, before either transport delivers its PUT. */
-export async function reserveCompanionAnalysisOutput(
-  db: Database,
-  command: ImageProcessingCommand,
-) {
-  return (
-    command.kind !== "describe_image" ||
-    !command.analysisOutput ||
-    (await reserveImageAnalysisInput(
-      db,
-      command.attemptId,
-      command.analysisOutput.key,
-    ))
-  );
 }

@@ -206,7 +206,6 @@ public actor CompanionImageWorker {
     private var running: [String: RunningCommand] = [:]
     private var queueProgress: CompanionImageQueueProgress?
     private var sessionCompletedBaseline = 0
-    private var backlogRefresh: Task<Void, Never>?
     private var backgroundProcessingCount = 0
     private var isPulling = false
     private var lastError: String?
@@ -313,7 +312,6 @@ public actor CompanionImageWorker {
 
     deinit {
         backgroundTask?.cancel()
-        backlogRefresh?.cancel()
         connectionTask?.cancel()
         deliveryRetry?.cancel()
         deliveryTask?.cancel()
@@ -1178,24 +1176,6 @@ public actor CompanionImageWorker {
         guard queueProgress == nil else { return }
         sessionCompletedBaseline = deliverySnapshot.completedCount
         queueProgress = .init(startedAt: .now)
-        let sessionID = queueProgress?.id
-        backlogRefresh = Task { [weak self, transport] in
-            while !Task.isCancelled {
-                do {
-                    guard let backlog = try await transport.deviceBacklog() else { return }
-                    await self?.refreshBacklog(backlog, sessionID: sessionID)
-                } catch is CancellationError { return } catch { await self?.failureObserver?(error) }
-                do { try await Task.sleep(for: .seconds(45)) } catch { return }
-            }
-        }
-    }
-
-    private func refreshBacklog(_ backlog: DeviceBacklogBanner, sessionID: String?) {
-        guard queueProgress?.id == sessionID else { return }
-        queueProgress?.refresh(
-            backlog: backlog,
-            outstanding: commandTasks.count + backgroundProcessingCount + deliverySnapshot.undelivered)
-        reportActivity()
     }
 
     private func reportBackgroundProgress(processed: Int, running: Int) {
@@ -1216,8 +1196,6 @@ public actor CompanionImageWorker {
                 && deliverySnapshot.undelivered == 0 && !backgroundWindowActive)
         {
             queueProgress = nil
-            backlogRefresh?.cancel()
-            backlogRefresh = nil
         }
         let activity = currentActivity()
         guard activity != lastReportedActivity else { return }

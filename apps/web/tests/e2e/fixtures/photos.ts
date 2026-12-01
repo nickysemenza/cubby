@@ -8,7 +8,8 @@ import {
   type ImageShortcode,
 } from "@cubby/schemas/identifiers";
 import type { Page } from "@playwright/test";
-import { eq } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
+import { ask } from "~/server/db/kernel-schema";
 import type { PhotoGroupProposalGroup } from "@cubby/schemas/photo-import-run";
 import * as schema from "~/server/db/schema";
 import {
@@ -200,6 +201,7 @@ export async function seedActivityHistory(
     [
       {
         lane: "cloud",
+        supersededAt: new Date(),
         shortcode: generateShortcode("imageJob"),
         imageId: parseEntityId("image", source.id),
         kind: "describe_image",
@@ -220,6 +222,7 @@ export async function seedActivityHistory(
     [
       {
         lane: "device",
+        supersededAt: new Date(),
         shortcode: generateShortcode("imageJob"),
         imageId: parseEntityId("image", source.id),
         kind: "subject_lift",
@@ -427,6 +430,29 @@ export async function seedPhotoGroupReviewRun(
     seedRunImage("label"),
     seedRunImage("boots"),
   ]);
+
+  // This fixture opens review after cloud description has settled.
+  const settled = await getDb(db)
+    .update(schema.imageProcessingJob)
+    .set({ state: "ready", completedAt: new Date() })
+    .where(
+      and(
+        inArray(schema.imageProcessingJob.imageId, [
+          itemImage.uuid,
+          labelImage.uuid,
+          soloImage.uuid,
+        ]),
+        eq(schema.imageProcessingJob.kind, "describe_image"),
+        isNull(schema.imageProcessingJob.supersededAt),
+      ),
+    )
+    .returning({ askId: schema.imageProcessingJob.askId });
+  const askIds = settled.flatMap(({ askId }) => (askId ? [askId] : []));
+  if (askIds.length)
+    await getDb(db)
+      .update(ask)
+      .set({ cancelledAt: new Date() })
+      .where(inArray(ask.id, askIds));
 
   const run = await startPhotoInventoryRun(db, { actorUserId: userId });
 
