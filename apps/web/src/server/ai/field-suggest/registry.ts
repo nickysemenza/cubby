@@ -31,6 +31,7 @@ import {
 } from "@cubby/shared/redundant-tokens";
 import { z } from "zod";
 
+import { basisText } from "~/server/ai/policy/field-basis-text";
 import {
   type ArrayPruneSuggestDecision,
   emojiDecision,
@@ -374,10 +375,6 @@ const spendingCategoryRuntime = {
   renderLine: (c: SpendingCategoryCandidate) => c.path,
   parentIdOf: (c: SpendingCategoryCandidate) => c.parentId,
 };
-
-/** Every basis value as one text, for name matching against a roster. */
-const basisText = (basis: ResolvedBasis): string =>
-  Object.values(basis).filter(Boolean).join("\n");
 
 /** The Vendors a record names first, so a rarely used seller stays choosable. */
 const sellerVendors = (db: Database, basis: ResolvedBasis) =>

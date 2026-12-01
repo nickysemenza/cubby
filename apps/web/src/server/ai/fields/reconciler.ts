@@ -25,6 +25,7 @@ import { getTableColumns, sql, type SQL } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
+import { productBrandAliases } from "~/server/ai/fields/repo/product-brand-aliases";
 import type { ModelInput } from "~/server/ai/model-asks";
 import {
   decideField,
@@ -85,7 +86,7 @@ import {
  * reading something: scopes keep the old dependency and Answer until they
  * rerun, and only a scope on older rules defers the changed question.
  */
-const FIELDS_VERSION = 5;
+const FIELDS_VERSION = 6;
 
 type Row = FieldsRow;
 
@@ -167,20 +168,36 @@ const QUESTION_COLUMNS = new Set([
   "deletedAt",
 ]);
 
-const questionColumns = (table: PgTable): SourceColumns => ({
+const questionColumns = (
+  table: PgTable,
+  includeAliases = true,
+): SourceColumns => ({
   table,
-  columns: Object.keys(getTableColumns(table)).filter((column) =>
-    QUESTION_COLUMNS.has(column),
+  columns: Object.keys(getTableColumns(table)).filter(
+    (column) =>
+      QUESTION_COLUMNS.has(column) && (includeAliases || column !== "aliases"),
   ),
 });
 
 type SourceColumns = { table: PgTable; columns: readonly string[] };
 
 /** The source columns one field's question reads, by table. */
-function fieldSources(plan: EntityFieldsPlan, field: FieldPlan) {
-  const sources: SourceColumns[] = [];
-  if (field.reference)
-    sources.push(questionColumns(SHORTCODE_TABLE[field.reference]));
+function fieldSources(plan: EntityFieldsPlan, field: FieldPlan, id: string) {
+  const sources: (
+    | { index: typeof productBrandAliases; values: string[] }
+    | SourceColumns
+  )[] = [];
+  const productBrand = plan.entity === "product" && field.key === "brandId";
+  if (field.reference) {
+    // Purchase sellers read aliases from the full Vendor roster. Product
+    // brands track matching aliases per Product, and provider names use labels.
+    const includeAliases =
+      field.reference !== "vendor" || plan.entity === "purchase";
+    sources.push(
+      questionColumns(SHORTCODE_TABLE[field.reference], includeAliases),
+    );
+  }
+  if (productBrand) sources.push({ index: productBrandAliases, values: [id] });
   if (plan.entity === "productCategory" && field.key === "feature")
     sources.push(questionColumns(plan.table));
   for (const basis of field.basis) {
@@ -198,6 +215,7 @@ function fieldSources(plan: EntityFieldsPlan, field: FieldPlan) {
       sources.push(
         questionColumns(
           SHORTCODE_TABLE[ref.entity as keyof typeof SHORTCODE_TABLE],
+          ref.entity !== "vendor",
         ),
       );
     }
@@ -640,7 +658,7 @@ async function load(
         );
         // Capture before shared I/O; later scopes reuse already seen revisions.
         await reads.for(item.key).prepare(
-          fields.flatMap((field) => fieldSources(plan, field)),
+          fields.flatMap((field) => fieldSources(plan, field, item.id)),
           async () => {},
         );
         for (const field of fields)
@@ -768,7 +786,7 @@ export function fieldsReconciler(
         (moneyHistoryTables.has(table) ? source.history : source.table)(
           table,
           Object.keys(getTableColumns(table)) as never[],
-          table === product ? [productIdentityNames] : [],
+          table === product ? [productIdentityNames, productBrandAliases] : [],
         ),
       ),
       source.table(auditLog, ["changes"]),

@@ -74,6 +74,10 @@ import {
 } from "~/server/ai/policy/decision-choice";
 import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
 import {
+  MAX_BASIS_VALUE_LENGTH,
+  normalizeBasisValue,
+} from "~/server/ai/policy/field-basis-text";
+import {
   prunePrompt,
   type RawBasis,
   type ResolvedBasis,
@@ -97,7 +101,6 @@ import {
 import { insideProduce } from "~/server/kernel/produce-ledger";
 
 /** A client-supplied basis value beyond this length is truncated, not rejected. */
-const MAX_BASIS_VALUE_LENGTH = 500;
 
 /** Resolves reference-basis shortcodes to display names. */
 type LabelResolverPort = (
@@ -300,15 +303,6 @@ function suggestionFieldEnvelopes(
   return z
     .record(z.string(), fieldEnvelope(z.json(), z.json()))
     .parse(output.fields);
-}
-
-function normalizeBasisValue(
-  raw: string | null | undefined,
-  limit = MAX_BASIS_VALUE_LENGTH,
-): string | null {
-  if (raw == null) return null;
-  const trimmed = raw.trim().slice(0, limit);
-  return trimmed === "" ? null : trimmed;
 }
 
 /**

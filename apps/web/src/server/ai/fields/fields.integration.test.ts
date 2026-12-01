@@ -716,7 +716,9 @@ describe("fields scope", () => {
       Array.from({ length: 12 }, (_, index) =>
         createProductIdentityFixture(
           ctx.db,
-          makeProductInput({ name: `Synthetic Orchard Tools pruner ${index}` }),
+          makeProductInput({
+            name: `Synthetic Orchard Tools pruner ${index}${index === 0 ? " GossamerZebu" : ""}`,
+          }),
           ctx.actor,
         ),
       ),
@@ -799,6 +801,21 @@ describe("fields scope", () => {
     expect(noted).toEqual([`vendor:${brand.entityId}`]);
     expect(productNoted).toEqual([`product:${items[0]!.entityId}`]);
     expect(branded).toEqual([`product:${items[1]!.entityId}`]);
+
+    for (const aliases of [["GossamerZebu"], []]) {
+      const aliasScopes = await dirtiedBy(() =>
+        executeEntity(kernelCtx(ctx), {
+          action: "update",
+          entity: "vendor",
+          id: sellers[0]!.output.id,
+          data: { aliases },
+        }),
+      );
+      expect(aliasScopes).toEqual([
+        `product:${items[0]!.entityId}`,
+        `vendor:${sellers[0]!.entityId}`,
+      ]);
+    }
 
     // A person's value on a sibling sharing a parent is a precedent: setting
     // it reruns the siblings, whose questions then show it.

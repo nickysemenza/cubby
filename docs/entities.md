@@ -3873,7 +3873,9 @@ sibling is one of its precedents, and a person setting or releasing the field re
 showing that field's precedents. Reads about one entity's records record only for that entity's
 scopes in a mixed batch. A roster drawn from a large
 table is retrieved by relevance to the record's basis, never ordered by activity: a Product's brand
-choices are the Vendors its basis names by name or alias, plus Generic / Unbranded. A seller roster
+choices are the Vendors its basis names by name or alias, plus Generic / Unbranded. An ordinary
+Vendor alias edit rechecks Product brand questions whose basis matches an added or removed alias.
+A seller roster
 (Purchase Vendor, Expense vendor) lists the Vendors its basis names, then the 50 most-purchased
 other Vendors in name order, without system Vendors. Model Asks own
 the response-cache claim; their transports disable the application cache. Page views schedule nothing.
