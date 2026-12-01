@@ -38,6 +38,7 @@ import {
   carrierFromNumber,
   normalizeTrackingNumber,
   TRACKING_PARAMS,
+  trackingIdentityNumber,
   USPS_NUMBER,
 } from "~/server/domains/shipment/repo/carrier-recognition";
 import { wasm } from "~/server/wasm";
@@ -71,8 +72,7 @@ const FEDEX_CONTEXT = /fedex|track|shipment|package/iu;
 function trackingKeys(text: string, links: readonly string[]) {
   const found = new Map<string, Carrier>();
   const add = (raw: string, carrier: Carrier) => {
-    const usps = USPS_NUMBER.exec(normalizeTrackingNumber(raw));
-    const number = usps?.[1] ?? normalizeTrackingNumber(raw);
+    const number = trackingIdentityNumber(raw);
     if (!found.get(number)) found.set(number, carrier);
   };
   for (const match of text.matchAll(UPS_IN_TEXT)) add(match[0], "UPS");

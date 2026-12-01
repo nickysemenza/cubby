@@ -39,7 +39,6 @@ import {
   withTransaction,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { textArrayParam } from "~/server/db/helpers/query";
 import {
   purchase as purchaseTable,
   run as runTable,
@@ -343,6 +342,7 @@ async function linkByExactEvidence(
       ),
     );
   const numbers = input.keys.trackingKeys.map((key) => key.number);
+  const day = input.receivedAt ? householdLocalDate(input.receivedAt) : null;
   const tracked = numbers.length
     ? await getDb(db)
         .selectDistinct(shipmentPurchase)
@@ -355,8 +355,12 @@ async function linkByExactEvidence(
         .where(
           and(
             notDeleted(shipmentTable),
-            sql`(upper(regexp_replace(${shipmentTable.trackingNumber}, '[[:space:]]', '', 'g')) = ANY(${textArrayParam(numbers)}) OR EXISTS (SELECT 1 FROM jsonb_array_elements(${shipmentTable.extraTrackingNumbers}) ref
-              WHERE upper(regexp_replace(ref->>'trackingNumber', '[[:space:]]', '', 'g')) = ANY(${textArrayParam(numbers)})))`,
+            sql`${shipmentTable.id} IN (
+              SELECT candidate.id FROM shipment_identity_candidates(
+                ${JSON.stringify(numbers.map((trackingNumber) => ({ trackingNumber })))}::jsonb,
+                ${day}::date, ${day}::date
+              ) candidate
+            )`,
           ),
         )
     : [];
@@ -383,7 +387,7 @@ async function linkByExactEvidence(
   if (sourcedPurchases[0])
     proposals.push({ ...sourcedPurchases[0], rule: "sourced" });
   const trackedHeld = tracked.filter((row) => row.purchaseId !== null);
-  if (tracked.length > 1 && trackedHeld.length > 0) return false;
+  if (tracked.length > 1) return false;
   if (trackedHeld[0]) proposals.push({ ...trackedHeld[0], rule: "tracked" });
   // (c) Every Purchase the order key names counts, on any account: another
   // member's equal order is a contradiction, never a filtered-out candidate.
@@ -403,7 +407,6 @@ async function linkByExactEvidence(
       rule: "ordered",
     });
   }
-  const day = input.receivedAt ? householdLocalDate(input.receivedAt) : null;
   const [orderKey] = input.keys.orderKeys;
   if (
     !proposals.length &&

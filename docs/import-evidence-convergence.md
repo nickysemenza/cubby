@@ -850,7 +850,9 @@ disposition when a complete carrier-only original already supplies the current
 tracking observation on one unlinked Shipment. The Email completes with
 Shipment provenance. A later seller source can associate that same package with
 its Purchase through the Shipment writer, which preserves member association
-decisions.
+decisions. A USPS routing barcode and its package number match the same
+Shipment within its source-event period. Keep the printed barcode and original
+capture, and leave competing Shipment owners for review.
 
 An unresolved `purchase_link` question names the Email's sole retained order ID
 and attributed Vendor. When the retained source has no Vendor id, a unique

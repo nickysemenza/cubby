@@ -14,7 +14,10 @@ import {
   assessCarrierPacket,
   withoutDeliveryFieldCarrier,
 } from "~/server/domains/shipment/repo/carrier-evidence";
-import { normalizeTrackingNumber } from "~/server/domains/shipment/repo/carrier-recognition";
+import {
+  normalizeTrackingNumber,
+  trackingIdentityNumber,
+} from "~/server/domains/shipment/repo/carrier-recognition";
 import { constraintViolation } from "~/server/errors/app-error";
 
 import {
@@ -179,7 +182,8 @@ export async function prepareShipmentPacket(
   const primaryCarrierCode =
     carrier.code ??
     (row?.trackingNumber &&
-    normalizeTrackingNumber(row.trackingNumber) === number
+    trackingIdentityNumber(row.trackingNumber) ===
+      trackingIdentityNumber(number ?? "")
       ? (boundCarrier?.code ?? null)
       : null);
   const references = [

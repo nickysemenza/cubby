@@ -4,7 +4,10 @@ import { SHIPMENT_IDENTITY_PERIOD_DAYS } from "@cubby/schemas/shipment-fields";
 import { z } from "zod";
 
 import type { shipment, shipmentSourcePackage } from "~/server/db/schema";
-import { normalizeTrackingNumber } from "~/server/domains/shipment/repo/carrier-recognition";
+import {
+  normalizeTrackingNumber,
+  trackingIdentityNumber,
+} from "~/server/domains/shipment/repo/carrier-recognition";
 import { constraintViolation } from "~/server/errors/app-error";
 
 export const identityCandidateSchema = z.object({
@@ -186,7 +189,8 @@ export function planCarrierCorrection(input: {
     row.carrierId &&
     row.carrierId !== input.carrierId &&
     (!row.trackingNumber ||
-      normalizeTrackingNumber(row.trackingNumber) === number)
+      trackingIdentityNumber(row.trackingNumber) ===
+        trackingIdentityNumber(number ?? ""))
   ) {
     if (input.supported) correctingCarrier = !carrierIssue;
     else
@@ -252,7 +256,8 @@ export function planCarrierProjection(input: {
         !correctingCarrier ||
         !(
           ref.carrierId === previousCarrier?.shortcode &&
-          normalizeTrackingNumber(ref.trackingNumber) === number
+          trackingIdentityNumber(ref.trackingNumber) ===
+            trackingIdentityNumber(number ?? "")
         ),
     ),
     ...extraTrackingNumbers,
@@ -262,13 +267,15 @@ export function planCarrierProjection(input: {
     : !row.trackingNumber
       ? (carrier.id ?? row.carrierId)
       : (row.carrierId ??
-        (normalizeTrackingNumber(row.trackingNumber) === number
+        (trackingIdentityNumber(row.trackingNumber) ===
+        trackingIdentityNumber(number ?? "")
           ? carrier.id
           : null));
   if (
     number &&
     row.trackingNumber &&
-    (normalizeTrackingNumber(row.trackingNumber) !== number ||
+    (trackingIdentityNumber(row.trackingNumber) !==
+      trackingIdentityNumber(number) ||
       (adoptedCarrier && carrier.id && adoptedCarrier !== carrier.id))
   )
     refs.push({
@@ -331,7 +338,8 @@ export function planExtraCarrier(input: {
     bound && row
       ? [
           ...(row.trackingNumber &&
-          normalizeTrackingNumber(row.trackingNumber) === number &&
+          trackingIdentityNumber(row.trackingNumber) ===
+            trackingIdentityNumber(number ?? "") &&
           boundCarrier
             ? [
                 {
@@ -342,8 +350,8 @@ export function planExtraCarrier(input: {
             : []),
           ...row.extraTrackingNumbers.filter(
             (ref) =>
-              normalizeTrackingNumber(ref.trackingNumber) === number &&
-              ref.carrierId,
+              trackingIdentityNumber(ref.trackingNumber) ===
+                trackingIdentityNumber(number ?? "") && ref.carrierId,
           ),
         ]
       : [];

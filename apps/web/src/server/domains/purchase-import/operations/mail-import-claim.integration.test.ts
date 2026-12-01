@@ -293,90 +293,110 @@ describe("Mail import claim", () => {
     };
   }
 
-  it("records an exact carrier notice without the coordinator and links only the Shipment's Purchase", async () => {
-    const { party, order, retain } = await world();
-    const fedex = "FedEx Tracking <TrackingUpdates@fedex.com>";
-    const body = (number: string) => `Tracking details\nTracking ID\n${number}`;
-    const unmatched = await retain(
-      "carrier-unmatched",
-      "Your shipment is on the way 100000000001",
-      body("100000000001"),
-      fedex,
-    );
-    const inexact = await retain(
-      "carrier-inexact",
-      "Part of your shipment is scheduled for delivery tomorrow 100000000003",
-      body("100000000003"),
-      fedex,
-    );
-    const first = await admit(party, [unmatched, inexact]);
-    await updateEmailStateWhere(
-      ctx.db,
-      { classification: "related", classificationStage: "decision" },
-      eq(emailTable.runId, first.owner.id),
-    );
+  it.each(["FedEx", "USPS"] as const)(
+    "records an exact %s carrier notice and links only the Shipment's Purchase",
+    async (carrier) => {
+      const { party, order, retain } = await world();
+      const fedex = "FedEx Tracking <TrackingUpdates@fedex.com>";
+      const canonical =
+        carrier === "USPS" ? "9400000000000000000001" : "100000000001";
+      const label = carrier === "USPS" ? `420000000000${canonical}` : canonical;
+      const sender =
+        carrier === "USPS"
+          ? "USPS Tracking <updates@tracking.usps.com>"
+          : fedex;
+      const body = (number: string) =>
+        `Tracking details\nTracking ID\n${number}`;
+      const carrierSubject = (later: boolean) =>
+        carrier === "USPS"
+          ? `USPS® Expected Delivery on Sunday, September 20, 2026 arriving by ${later ? "9:00am" : "8:00am"} ${label}`
+          : later
+            ? `Your shipment is scheduled for delivery tomorrow ${label}`
+            : `Your shipment is on the way ${label}`;
+      const unmatched = await retain(
+        "carrier-unmatched",
+        carrierSubject(false),
+        body(label),
+        sender,
+      );
+      const inexact = await retain(
+        "carrier-inexact",
+        "Part of your shipment is scheduled for delivery tomorrow 100000000003",
+        body("100000000003"),
+        fedex,
+      );
+      const first = await admit(party, [unmatched, inexact]);
+      await updateEmailStateWhere(
+        ctx.db,
+        { classification: "related", classificationStage: "decision" },
+        eq(emailTable.runId, first.owner.id),
+      );
 
-    expect(await claimMailImportWork(ctx.db, first.owner.id)).toMatchObject({
-      kind: "email",
-      email: { messageId: inexact.messageId },
-    });
-    const settled = await emailOf(unmatched);
-    expect(settled.status).toBe("completed");
-    expect(
-      (await loadEmailImportOutcomes(ctx.db, [settled])).get(settled.id),
-    ).toMatchObject({ outcome: "linked" });
-    expect((await linkRows(unmatched)).links).toEqual([]);
-    expect((await emailOf(inexact)).status).toBe("researching");
-    const packages = await getDb(ctx.db)
-      .select({
-        tracking: shipment.trackingNumber,
-        purchase: shipment.purchaseId,
-      })
-      .from(shipment);
-    expect(packages).toEqual([{ tracking: "100000000001", purchase: null }]);
-    expect(await getDb(ctx.db).select().from(purchase)).toEqual([]);
-    expect(await getDb(ctx.db).select().from(expense)).toEqual([]);
-
-    // A later notice for the same package links only the Purchase it holds.
-    const target = await order("SYN-4000");
-    const sellerNotice = await retain(
-      "seller-for-package",
-      "Your order SYN-4000 has shipped",
-      "Order #SYN-4000 has shipped via FedEx. Tracking number: 100000000001",
-    );
-    const sellerRun = await admit(party, [sellerNotice]);
-    expect(await claimMailImportWork(ctx.db, sellerRun.owner.id)).toEqual({
-      kind: "none",
-    });
-    expect(
-      await getDb(ctx.db)
+      expect(await claimMailImportWork(ctx.db, first.owner.id)).toMatchObject({
+        kind: "email",
+        email: { messageId: inexact.messageId },
+      });
+      const settled = await emailOf(unmatched);
+      expect(settled.status).toBe("completed");
+      expect(
+        (await loadEmailImportOutcomes(ctx.db, [settled])).get(settled.id),
+      ).toMatchObject({ outcome: "linked" });
+      expect((await linkRows(unmatched)).links).toEqual([]);
+      expect((await emailOf(inexact)).status).toBe("researching");
+      const packages = await getDb(ctx.db)
         .select({
           tracking: shipment.trackingNumber,
           purchase: shipment.purchaseId,
         })
-        .from(shipment),
-    ).toEqual([{ tracking: "100000000001", purchase: target.id }]);
-    const later = await retain(
-      "carrier-later",
-      "Your shipment is scheduled for delivery tomorrow 100000000001",
-      body("100000000001"),
-      fedex,
-    );
-    const second = await admit(party, [later]);
-    await updateEmailStateWhere(
-      ctx.db,
-      { classification: "related", classificationStage: "decision" },
-      eq(emailTable.runId, second.owner.id),
-    );
+        .from(shipment);
+      expect(packages).toEqual([{ tracking: label, purchase: null }]);
+      expect(await getDb(ctx.db).select().from(purchase)).toEqual([]);
+      expect(await getDb(ctx.db).select().from(expense)).toEqual([]);
 
-    expect(await claimMailImportWork(ctx.db, second.owner.id)).toEqual({
-      kind: "none",
-    });
-    expect((await emailOf(later)).status).toBe("completed");
-    expect((await linkRows(later)).links).toEqual([
-      expect.objectContaining({ decision: "linked", proposedBy: "heuristic" }),
-    ]);
-  });
+      // A later notice for the same package links only the Purchase it holds.
+      const target = await order("SYN-4000");
+      const sellerNotice = await retain(
+        "seller-for-package",
+        "Your order SYN-4000 has shipped",
+        `Order #SYN-4000 has shipped via ${carrier}. Tracking number: ${canonical}`,
+      );
+      const sellerRun = await admit(party, [sellerNotice]);
+      expect(await claimMailImportWork(ctx.db, sellerRun.owner.id)).toEqual({
+        kind: "none",
+      });
+      expect(
+        await getDb(ctx.db)
+          .select({
+            tracking: shipment.trackingNumber,
+            purchase: shipment.purchaseId,
+          })
+          .from(shipment),
+      ).toEqual([{ tracking: label, purchase: target.id }]);
+      const later = await retain(
+        "carrier-later",
+        carrierSubject(true),
+        body(label),
+        sender,
+      );
+      const second = await admit(party, [later]);
+      await updateEmailStateWhere(
+        ctx.db,
+        { classification: "related", classificationStage: "decision" },
+        eq(emailTable.runId, second.owner.id),
+      );
+
+      expect(await claimMailImportWork(ctx.db, second.owner.id)).toEqual({
+        kind: "none",
+      });
+      expect((await emailOf(later)).status).toBe("completed");
+      expect((await linkRows(later)).links).toEqual([
+        expect.objectContaining({
+          decision: "linked",
+          proposedBy: "heuristic",
+        }),
+      ]);
+    },
+  );
 
   // An exact link spends no coordinator, so it must be unambiguous and must
   // not drop the package evidence the coordinator would have extracted.

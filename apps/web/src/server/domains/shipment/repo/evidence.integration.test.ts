@@ -7,7 +7,7 @@ import type {
 import type { ShipmentExtraTrackingNumberRemovals } from "@cubby/schemas/shipment-fields";
 import { testUserId } from "@cubby/schemas/testing";
 import { sha256Hex } from "@cubby/shared/sha256";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { createRepoIdentity } from "tooling/factories/repo";
 import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb } from "tooling/test-setup";
@@ -1584,17 +1584,19 @@ describe("Shipment retained evidence", () => {
   });
 
   it("retains split packages and does not globally identify reused tracking numbers", async () => {
+    const tracking = "9400000000000000000001";
+    const label = `420000000000${tracking}`;
     const first = await recordShipmentEvidence(
       ctx.db,
-      capture("first", [packet(), packet("EXAMPLE-456")]),
+      capture("first", [packet(label), packet("EXAMPLE-456")]),
       ctx.actor,
     );
     const unrelated = await recordShipmentEvidence(
       ctx.db,
       capture("another-order", [
         {
-          ...packet(),
-          observations: packet().observations.map((event) => ({
+          ...packet(tracking),
+          observations: packet(tracking).observations.map((event) => ({
             ...event,
             time: { kind: "date", value: "2026-09-03" },
           })),
@@ -1696,13 +1698,15 @@ describe("Shipment retained evidence", () => {
     );
     const [original] = await getDb(ctx.db).select().from(shipmentObservation);
     if (!original) throw new Error("Synthetic race evidence missing");
-    const attempt = (key: string) =>
+    const canonical = "9400000000000000000001";
+    const label = `420000000000${canonical}`;
+    const attempt = (key: string, trackingNumber: string) =>
       withTransactionDatabase(
         ctx.db,
         async (tdb) => {
           const created = await insertWithShortcode(tdb, "shipment", {
             name: "Synthetic concurrent package",
-            trackingNumber: " example-race ",
+            trackingNumber,
           });
           const [binding] = await getDb(tdb)
             .insert(shipmentSourcePackage)
@@ -1720,15 +1724,15 @@ describe("Shipment retained evidence", () => {
               id: undefined,
               shipmentId: created.id,
               sourcePackageId: binding.id,
-              event: { ...original.event, trackingNumber: "EXAMPLE-RACE" },
+              event: { ...original.event, trackingNumber },
             });
           return created.id;
         },
         { isolationLevel: "repeatable read" },
       );
     const results = await Promise.allSettled([
-      attempt("race-a"),
-      attempt("race-b"),
+      attempt("race-a", label),
+      attempt("race-b", canonical),
     ]);
     expect(results.map((result) => result.status).sort()).toEqual([
       "fulfilled",
@@ -1739,15 +1743,17 @@ describe("Shipment retained evidence", () => {
     expect(databaseError).toMatchObject({
       code: expect.stringMatching(/^(23505|40001)$/),
     });
-    await expect(attempt("race-after-commit")).rejects.toMatchObject({
-      cause: {
-        constraint: "Shipment_tracking_period_unique",
+    await expect(attempt("race-after-commit", canonical)).rejects.toMatchObject(
+      {
+        cause: {
+          constraint: "Shipment_tracking_period_unique",
+        },
       },
-    });
+    );
     const stored = await getDb(ctx.db)
       .select()
       .from(shipment)
-      .where(eq(shipment.trackingNumber, " example-race "));
+      .where(inArray(shipment.trackingNumber, [label, canonical]));
     expect(stored).toHaveLength(1);
   });
 
