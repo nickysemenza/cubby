@@ -11,7 +11,7 @@ import {
 } from "@cubby/schemas/financial-transaction-fields";
 import { expenseCreateInput } from "@cubby/schemas/project";
 import { cents } from "@cubby/shared";
-import { and, eq, isNull, sql, type SQL } from "drizzle-orm";
+import { and, eq, isNull, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 
 import { actualExpense } from "~/server/db/computed/expense-aggregate-sql";
 import { minorToDollarsSql } from "~/server/db/computed/money";
@@ -127,12 +127,14 @@ export const vendorExpenseAggregate = (purchaseId: SQL) =>
   );
 
 /**
- * The settlement total compared with incurred expenses. Outstanding expected
- * or pending rows make the projected total authoritative; otherwise only
- * posted rows count. The Purchase quality loader applies the same rule in its
- * batched aggregate.
+ * An observed movement carries an amount even when the source supplies no
+ * posting status. Keep it in the outstanding comparison without claiming
+ * that it posted.
  */
 const status = financialTransactionStatus.enum;
+export const outstandingSettlementSql = (value: SQLWrapper) =>
+  sql`${value} IN (${status.expected}, ${status.observed}, ${status.pending})`;
+
 const VENDOR_ROLE = expenseCreateInput.shape.economicRole.parse("vendor");
 const SETTLEMENT_MISMATCH: DataCheck = "settlement_mismatch";
 
@@ -148,7 +150,7 @@ const purchaseFinancialComparisonTotal = (purchaseId: SQL) =>
     JOIN "FinancialTransaction" ft ON ft."id" = a."transactionId"
     WHERE a."purchaseId" = ${purchaseId} AND ${notDeleted("a")}
       AND ${notDeleted("ft")} AND ft."kind" IN (${settlementKindList})
-      AND ft."status" IN (${status.expected}, ${status.pending})
+      AND ${outstandingSettlementSql(sql`ft."status"`)}
   ) THEN (
     SELECT COALESCE(sum((${minorToDollarsSql(sql`a."amountMinor"`, "numeric")})), 0)::double precision FROM "FinancialTransactionAllocation" a
     JOIN "FinancialTransaction" ft ON ft."id" = a."transactionId"

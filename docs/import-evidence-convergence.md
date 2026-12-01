@@ -888,6 +888,11 @@ source-claimed lines require individual review.
 
 ## Settlement aging
 
+An observed bank movement with unknown posting status contributes to the
+projected settlement, alongside expected and pending movements. When the
+projected amounts balance incurred spending, the Purchase awaits posting.
+Only posted movements count as posted settlement.
+
 Settlement queue work waits through two complete Monday–Friday days after its
 start date, in America/Los_Angeles, without a holiday calendar. Friday evidence
 is awaiting posting on Tuesday and becomes investigation work on Wednesday. The

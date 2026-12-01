@@ -447,6 +447,7 @@ describe("problems — purchase financial settlement mismatches", () => {
     accountId: FinancialAccountId,
     purchaseShortcode: PurchaseShortcode,
     amount: number,
+    status: "posted" | "observed" = "posted",
   ) => {
     const purchaseId = parseEntityId(
       "purchase",
@@ -456,10 +457,10 @@ describe("problems — purchase financial settlement mismatches", () => {
       accountId,
       purchaseId,
       kind: "purchase",
-      status: "posted",
+      status,
       amount,
       transactionDate: "2026-07-01",
-      postedDate: "2026-07-03",
+      postedDate: status === "posted" ? "2026-07-03" : null,
       merchant: "Settlement Merchant",
       rawDescription: null,
       sourceCategory: null,
@@ -473,7 +474,7 @@ describe("problems — purchase financial settlement mismatches", () => {
       .purchaseFinancialSettlementMismatches;
   };
 
-  it("flags a purchase the card evidence underpays, and leaves a fully-settled one alone", async () => {
+  it("flags an underpaid purchase and distinguishes balanced observed and posted settlement", async () => {
     const settled = await seedLine({
       name: "settled in full",
       cost: 120,
@@ -486,6 +487,12 @@ describe("problems — purchase financial settlement mismatches", () => {
       vendor: "Settle Depot",
       orderId: "SD-SHORT",
     });
+    const observed = await seedLine({
+      name: "observed card movement",
+      cost: 120,
+      vendor: "Settle Depot",
+      orderId: "SD-OBSERVED",
+    });
     const account = await seedAccount();
     await postCharge(
       account.id,
@@ -497,6 +504,12 @@ describe("problems — purchase financial settlement mismatches", () => {
       parseShortcodeFor("purchase", short.purchaseId),
       95,
     );
+    const observedCode = parseShortcodeFor("purchase", observed.purchaseId);
+    const observedId = parseEntityId(
+      "purchase",
+      (await resolveLiveShortcode(ctx.db, observedCode, "purchase"))!,
+    );
+    await postCharge(account.id, observedCode, 120, "observed");
 
     const rows = await mismatches();
     expect(rows.map((row) => row.id)).toEqual([short.purchaseId]);
@@ -510,6 +523,16 @@ describe("problems — purchase financial settlement mismatches", () => {
         postedTotal: 95,
         delta: -25,
       },
+    });
+    expect(
+      (await readPurchaseById(ctx.db, observedId)).financialReconciliation,
+    ).toMatchObject({
+      status: "pending",
+      postedTransactionCount: 0,
+      outstandingTransactionCount: 1,
+      postedTotal: 0,
+      projectedTotal: 120,
+      delta: 0,
     });
   });
 

@@ -12,17 +12,12 @@ import {
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 // Type-only back-edge from that module to this one, so this value import creates
 // no runtime cycle.
-import { postedRefundPredicate } from "~/server/domains/financial-transaction/repo/financial-reconciliation";
+import {
+  outstandingSettlementSql,
+  postedRefundPredicate,
+} from "~/server/domains/financial-transaction/repo/financial-reconciliation";
 import { liveSettlementAllocationWhere } from "~/server/domains/purchase/repo/settlement-predicates";
 
-const expectedTransaction = sqlEnumConstant(
-  financialTransactionStatus,
-  financialTransactionStatus.enum.expected,
-);
-const pendingTransaction = sqlEnumConstant(
-  financialTransactionStatus,
-  financialTransactionStatus.enum.pending,
-);
 const postedTransaction = sqlEnumConstant(
   financialTransactionStatus,
   financialTransactionStatus.enum.posted,
@@ -65,7 +60,7 @@ export async function loadPurchaseFinancialAggregates(
       // it states the intent.
       transactionCount: sql<number>`count(DISTINCT ${financialTransactionAllocation.transactionId})::int`,
       postedTransactionCount: sql<number>`count(DISTINCT ${financialTransactionAllocation.transactionId}) FILTER (WHERE ${financialTransaction.status} = ${postedTransaction})::int`,
-      outstandingTransactionCount: sql<number>`count(DISTINCT ${financialTransactionAllocation.transactionId}) FILTER (WHERE ${financialTransaction.status} IN (${expectedTransaction}, ${pendingTransaction}))::int`,
+      outstandingTransactionCount: sql<number>`count(DISTINCT ${financialTransactionAllocation.transactionId}) FILTER (WHERE ${outstandingSettlementSql(financialTransaction.status)})::int`,
       // Totals sum the ALLOCATION, i.e. this purchase's share. Summing the whole
       // transaction amount would credit a split charge in full to every purchase
       // it touched and report a mismatch on all of them.
