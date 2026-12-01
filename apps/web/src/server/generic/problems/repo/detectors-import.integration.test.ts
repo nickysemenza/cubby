@@ -4,6 +4,7 @@ import { z } from "zod";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
+import { publicProblemSlice } from "~/server/generic/problems/operations/problem-public-read";
 import { runDiagnostic } from "~/server/generic/problems/service/problem-diagnostics.service";
 import { findProblemByType } from "~/server/generic/problems/service/problem-execution.service";
 import {
@@ -102,6 +103,17 @@ describe("SQL-backed finding diagnostic intent", () => {
     expect(focused.total).toBe(16);
     expect(focused.items).toEqual(
       ordered.slice(0, 12).map(({ id }) => expect.objectContaining({ id })),
+    );
+    const secondPage = await findProblemByType(
+      ctx.db,
+      "runFindings",
+      clients.upcLookupClient,
+      clients.usdaClient,
+      { pageIndex: 1, pageSize: 7 },
+    );
+    expect(secondPage.total).toBe(16);
+    expect((await publicProblemSlice(ctx.db, secondPage)).items).toEqual(
+      ordered.slice(7, 14).map(({ id }) => expect.objectContaining({ id })),
     );
     const empty = await runDiagnostic(
       ctx.db,

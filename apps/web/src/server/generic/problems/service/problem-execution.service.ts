@@ -107,6 +107,7 @@ export const findProblemByType = async (
   key: ProblemKey,
   upcLookupClient: UpcLookupBatchPort,
   usdaClient: UsdaFoodBatchPort,
+  page?: { pageIndex: number; pageSize: number },
 ): Promise<{
   type: ProblemKey;
   items: unknown[];
@@ -122,6 +123,7 @@ export const findProblemByType = async (
   if (definition.source.kind === "derived") {
     const result = await executeProblem(db, key, {
       diagnostic: { upcLookupClient },
+      ...(page ? { pageIndex: page.pageIndex, sampleSize: page.pageSize } : {}),
     });
     return { type: key, items: [...result.items], total: result.count };
   }
