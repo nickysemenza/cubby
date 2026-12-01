@@ -400,7 +400,7 @@ export async function recordMailFinancialEvidence(
         eq(emailFinancialAssociationsRead.evidenceChecksum, input.checksum),
       ),
     );
-  if (!actor.runId && (actor.oauthClientId || input.dryRun)) {
+  if (!actor.runId && (actor.agentId || input.dryRun)) {
     if (account.account.identity.kind !== "credit_card")
       throw createAppError(
         "MAIL_REQUEST_REFUSED",

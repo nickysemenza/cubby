@@ -10,6 +10,7 @@ import type { Database } from "~/server/db";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { email as emailTable, ledgerParty, run } from "~/server/db/schema";
+import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { launchWorkflowRun } from "~/server/workflows/runs/lifecycle";
 
@@ -26,8 +27,7 @@ export async function ownedEmailRows(
     | { shortcodes: readonly string[] }
     | { mailboxId: string; messageId: string },
 ) {
-  if (actor.runId)
-    throw new Error("Only a member without a Run can reclassify Emails.");
+  requireMemberControl(actor);
   return getDb(db)
     .select({ email: emailTable })
     .from(emailTable)

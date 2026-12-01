@@ -8,6 +8,10 @@ import {
   type ContextBreakdown,
 } from "@cubby/schemas/context-breakdown";
 import {
+  extractedOrderInput,
+  extractionProposalIdentity,
+} from "@cubby/schemas/extracted-order";
+import {
   agentImportRunPurpose,
   ESCALATE_TOOL,
   EXTRACT_ORDER_TOOL,
@@ -73,6 +77,7 @@ import {
 import {
   cubbyMcpExtension,
   settleMailAttemptLimit,
+  runMcpClient,
   harnessRejected,
   mailWriterOutcome,
 } from "./cubby-mcp";
@@ -88,10 +93,7 @@ import {
   type CoordinatorEscalation,
   type EscalationRequest,
 } from "./escalation";
-import {
-  importExtractedOrderTool,
-  extractedOrderInput,
-} from "./import-order-tool";
+import { importExtractedOrderTool } from "./import-order-tool";
 import { workflowForRun } from "./import-run-workflows";
 import {
   CURRENT_MAIL_SOURCE_KEY,
@@ -437,22 +439,17 @@ export class PurchaseImportRunAgent
     if (this.installed === identity.runId) return;
     const { runId, purpose } = identity;
     const manifest = importRunAgentManifest[purpose];
-    // A Run records its coordinator model. Earlier transient-failure retries
-    // recorded the escalation model; they resume on the primary, since a
-    // stronger model now answers only escalated questions.
-    const recorded =
-      identity.model &&
-      !(
-        "escalationModel" in manifest &&
-        identity.model === manifest.escalationModel
-      )
-        ? identity.model
-        : undefined;
     const models = coordinatorModelsFor(
-      recorded && !this.agentEnv.coordinatorModels
-        ? { ...manifest, model: recorded }
-        : manifest,
+      manifest,
       this.agentEnv.coordinatorModels,
+    );
+    const invoke = runMcpClient(
+      () => this.services(),
+      () =>
+        cubbyAgentModel(
+          this.primaryModel ?? manifest.model,
+          this.agentEnv.fixedModel,
+        ).modelId,
     );
     const attempts =
       purpose === "mail_import"
@@ -473,7 +470,6 @@ export class PurchaseImportRunAgent
           ? [models.escalation]
           : [models.escalation, QUALITY_MODEL]
         : [],
-      useModel: (model) => this.useModel(model),
       ask: (model, request) =>
         this.askEscalation(model, request, attempts?.ordinaryEvidence()?.text),
       unavailable: () => this.services().escalationUnavailable(),
@@ -555,7 +551,6 @@ export class PurchaseImportRunAgent
       this.writeState(`mail-attempt-source:${call.id}`, JSON.stringify(source));
       const stage = escalation.escalated() ? "escalation" : "primary";
       const identity = await extractionIdentity(call);
-      const legacyIdentity = await legacyExtractionIdentity(call);
       const proposal =
         call.name === EXTRACT_ORDER_TOOL
           ? extractedOrderInput.safeParse(call.arguments)
@@ -564,7 +559,6 @@ export class PurchaseImportRunAgent
         source: { ...source, evidenceVersion: source.evidenceVersion },
         generation,
         identity,
-        ...(legacyIdentity ? { legacyIdentity } : {}),
         invocation: call.id,
         publicationPossible: validExtraction(call),
         proposal: proposal?.success
@@ -601,7 +595,7 @@ export class PurchaseImportRunAgent
       }
 
       const settlement = await settleMailAttemptLimit({
-        services: () => this.services(),
+        invoke,
         runId,
         source,
         generation,
@@ -701,7 +695,6 @@ export class PurchaseImportRunAgent
                           },
                           generation,
                           identity: await extractionIdentity(call),
-                          legacyIdentity: await legacyExtractionIdentity(call),
                           invocation: call.id,
                           publicationPossible: validExtraction(call),
                           stage: escalation.escalated()
@@ -825,7 +818,7 @@ export class PurchaseImportRunAgent
                   })
                   .parse(JSON.parse(exhausted));
                 const settlement = await settleMailAttemptLimit({
-                  services: () => this.services(),
+                  invoke,
                   runId,
                   source,
                   generation,
@@ -847,7 +840,7 @@ export class PurchaseImportRunAgent
                   this.writeState(key, String(requests));
                 if (requests > MAX_REQUESTS_PER_MAIL_SOURCE) {
                   const settlement = await settleMailAttemptLimit({
-                    services: () => this.services(),
+                    invoke,
                     runId,
                     source: current,
                     generation,
@@ -925,20 +918,19 @@ export class PurchaseImportRunAgent
         ],
       }),
     );
-    const mcpTools = await this.agentEnv.mcpTools(purpose);
+    const mcpTools = await this.agentEnv.mcpTools();
     const readCode =
       purpose === "mail_import" && this.agentEnv.readCodeSandbox !== undefined;
     this.registry.install(
       cubbyMcpExtension(
         mcpTools,
-        () => this.services(),
+        invoke,
         (api, context) => this.toolGeneration(api, context),
-        purpose === "mail_import" ? runId : undefined,
+        runId,
         readCode,
       ),
     );
-    if (purpose === "mail_import")
-      this.registry.install(createToolSearchExtension());
+    this.registry.install(createToolSearchExtension());
     if (readCode && this.agentEnv.readCodeSandbox) {
       const { readCodeExtension } = await import("./read-code");
       this.registry.install(
@@ -1128,15 +1120,6 @@ export class PurchaseImportRunAgent
           escalation: escalation.active,
         }).instructions,
       },
-      context,
-    );
-  }
-
-  /** The conversation's model for its next request. */
-  private async useModel(model: SupportedChatModel): Promise<void> {
-    const root = await (await this.harness.pi()).root(context);
-    await root.configure(
-      { model: cubbyAgentModel(model, this.agentEnv.fixedModel) },
       context,
     );
   }
@@ -1425,42 +1408,6 @@ const extractionFacts = (extraction: ExtractionOutcome) =>
     Object.entries(extraction).filter(([key]) => key !== "detail"),
   );
 
-/**
- * The identity receipts recorded before `detail` left the hash, when it
- * differs, so an exact replay of a pre-change proposal still matches it.
- */
-async function legacyExtractionIdentity(
-  call: Pick<
-    import("@earendil-works/pi-ai").ToolCall,
-    "id" | "name" | "arguments"
-  >,
-) {
-  const parsed = extractedOrderInput.safeParse(call.arguments);
-  const prepared = parsed.success
-    ? undefined
-    : preparationFacts.safeParse(call.arguments.input);
-  const legacy = parsed.success
-    ? await sha256Hex(JSON.stringify(parsed.data))
-    : prepared?.success
-      ? await sha256Hex(
-          JSON.stringify(
-            prepared.data.orders.map((order) => ({
-              source: order.source,
-              evidenceChecksum: order.evidenceChecksum,
-              vendorId: order.vendorId,
-              vendor: order.vendor,
-              targetPurchaseId: order.targetPurchaseId,
-              distinctFromPurchases: order.distinctFromPurchases,
-              extraction: order.extraction,
-            })),
-          ),
-        )
-      : undefined;
-  return legacy && legacy !== (await extractionIdentity(call))
-    ? legacy
-    : undefined;
-}
-
 async function extractionIdentity(
   call: Pick<
     import("@earendil-works/pi-ai").ToolCall,
@@ -1468,13 +1415,7 @@ async function extractionIdentity(
   >,
 ) {
   const parsed = extractedOrderInput.safeParse(call.arguments);
-  if (parsed.success)
-    return sha256Hex(
-      JSON.stringify({
-        ...parsed.data,
-        extraction: extractionFacts(parsed.data.extraction),
-      }),
-    );
+  if (parsed.success) return extractionProposalIdentity(parsed.data);
   const prepared = preparationFacts.safeParse(call.arguments.input);
   if (prepared.success)
     return sha256Hex(

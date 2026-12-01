@@ -44,6 +44,7 @@ import {
 import { getAiClient } from "~/server/clients/ai";
 import type { Database } from "~/server/db";
 import { applyFinanceCategorySuggestion } from "~/server/domains/financial-transaction/repo/finance-suggestion-context";
+import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import {
   readAutomaticAiStop,
   resumeAutomaticAi,
@@ -340,6 +341,7 @@ export const aiHandlers = implementOperationDomain(aiContract, {
   stopAutomaticWork: (context) =>
     stopAutomaticAi(context.db, context.actorContext),
   resumeAutomaticWork: async (context) => {
+    requireMemberControl(context.actorContext);
     const resumed = await resumeAutomaticAi(context.db);
     const { wakeKernel } =
       await import("~/server/workflows/background-tasks/publish");

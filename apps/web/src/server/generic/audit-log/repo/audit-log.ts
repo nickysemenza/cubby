@@ -212,7 +212,7 @@ const auditActorColumns = (actor: ActorContext) => ({
   channel: actor.channel,
   oauthClientId: actor.oauthClientId,
   deviceId: actor.deviceId,
-  runId: actor.runId,
+  runId: actor.runId ?? actor.receiptRunId ?? null,
 });
 
 /**

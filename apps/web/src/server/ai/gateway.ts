@@ -22,6 +22,10 @@ import { getTestAiGateway, getAiGatewayEgress } from "~/server/cf-env";
 import { refusedBeforeSending } from "~/server/kernel/produce-ledger";
 
 import {
+  checkAgentPaidSend,
+  hasAgentSpendContext,
+} from "./agent-spend-context";
+import {
   coordinatedGatewayRequest,
   failedGatewaySend,
   receivedGatewayResponse,
@@ -176,13 +180,17 @@ export function gatewayFetch(
       ),
     subscriptionRequired: opts.subscriptionRequired,
     subscriptionFallback: opts.subscriptionFallback,
-    flex: opts.flex,
+    flex: hasAgentSpendContext() ? false : opts.flex,
+    beforeHostedSearchRequest: hasAgentSpendContext()
+      ? checkAgentPaidSend
+      : undefined,
     beforePaidRequest: (request) =>
       admission(async () => {
         await (
           await import("~/server/workflows/runs/execution")
         ).assertWorkflowCurrent();
         await opts.beforePaidRequest?.(request);
+        await checkAgentPaidSend(request);
       }),
     beforePlanRequest: (request) =>
       admission(async () => {

@@ -115,7 +115,7 @@ describe("purchase-agent transaction", () => {
   };
 
   it(
-    "merges ingredients on the agent path without deadlocking",
+    "binds recipe costing to the transaction holding the recipe lock",
     { timeout: 15_000 },
     async () => {
       const { keeper, alias, recipeId } = await seedAliasRecipe();
@@ -142,7 +142,7 @@ describe("purchase-agent transaction", () => {
   );
 
   it(
-    "runs no publication and no storage delete when the agent transaction rolls back",
+    "defers publication and storage deletion until the outer transaction commits",
     { timeout: 15_000 },
     async () => {
       const { keeper, alias, recipeId } = await seedAliasRecipe();

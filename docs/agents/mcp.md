@@ -18,8 +18,7 @@ compact schema per action; `describe` with `input.actions` returns the selected
 actions' full input/output JSON Schema, and the server validates each request
 against the action's full Zod schema. A contract group with reads and writes
 publishes two tools, `<group>_read` and `<group>`; `describe` of an action
-that lives on the other one names that tool for a member, and reports only
-unknown to a delegated agent. Every input object refuses undeclared
+that lives on the other one names its tool. Every input object refuses undeclared
 keys at any depth (`strictSchema` in `tools/tool-registration.ts`); an explicit
 catchall (`z.looseObject`) stays open, and a discriminated union keeps its
 per-variant issues. A read's top-level list of scalars (filters, `fields`)
@@ -81,14 +80,15 @@ reconciler reads the Answer before the decision model, skips it when the
 field's effective source is another record at apply time, and applies it under
 ADR 0028's rules, so it is Cubby's value and never an assignment. The same
 transaction abandons exactly the Asks the token names that are still owed,
-through the ask-outcome decision; a replay completes that set. Only a member's
-OAuth session calls it; Run tokens cannot. A decided field or connection is
+through the ask-outcome decision; a replay completes that set. Authenticated Member sessions and the Pi can record research. A Pi write requires a current claim and records its model as executor. A decided field or connection is
 read from Decisions, and a paid model result is read from Answer. A field Sweep
 is a Run, and its AskScope requester links carry that Run even when an Answer
 is replayed. Funding refusal leaves an Ask queued with cause `funding`.
 An unknown sent call requires an explicit outcome decision before another send.
 
 ## Runs and Burn-down
+
+Authenticated sessions can send an `Idempotency-Key` header on HTTP or MCP writes. A session receipt groups the operation, input fingerprint, executor and returned result. Batch items have separate receipts. A changed request with an existing key is refused. An unfinished external effect requires readback.
 
 Run-delegated mutations execute permitted writes without a separate approval.
 Reuse an operation ID only with the identical tool and arguments: a completed
@@ -131,11 +131,7 @@ foreground work outside the AI budget. Explicit member selections of Vendor
 order Emails use the same policy within the existing selection limit. Other
 frontier chat-model calls draw from the household AI budget, a stopgap safety
 net ([import journey](../guide/import-journey.md)).
-No run purpose holds the `start_run` or `member_decision` capability
-(`server/domains/run/repo/purpose-policy.ts`), so a coordinator never starts
-another run or makes a member's decision. That gate applies only to
-Run-delegated tokens: a member OAuth session, including an automated routine
-holding a member token, can call every `member_decision` write.
+The Pi and authenticated Member sessions use the generated household catalog. A Pi mutation must fit the current Run claim under its signed generation. The dispatcher reserves funding changes, resuming stopped work, member hold answers, data deletion and irreversible external effects for the member. API-key and OAuth session Decisions record the session as their agent. A coordinator Decision records the Pi model.
 
 Burn-down works the Research queue (`research-queue` saved views) with the
 caller's own browser; research is retained in ordinary `notes` inside entity
@@ -177,8 +173,7 @@ and validation plus model-facing descriptions must survive.
 Generated presence and Match-all descriptions state their shared operation;
 the parameter key and entity metadata name the field. Schema sharing preserves repeated descriptions in annotation-only `allOf` branches,
 accounts for reference and definition overhead, and inlines definitions left with
-a single reference after an enclosing schema is shared. Agent narrowing prunes
-reachable definitions using both legacy `definitions` and `$defs` pointers.
+a single reference after an enclosing schema is shared. The coordinator consumes the same compact schemas as other sessions.
 Any change to a tool's input schema or its `.describe`
 text, including a shared Zod schema a tool imports, runs
 `pnpm test:postgres src/server/mcp/catalog.integration.test.ts` and the
@@ -282,7 +277,7 @@ open-world and model-backed behavior hints live on the contract member.
 A write's review handle (suggestion id, fingerprint, event id, finding id) must
 be produced by a capability read; when the producer cannot be exposed, defer
 the write too. A person's review or approval remains a member decision and must
-be gated by the `member_decision` capability.
+require an authenticated member acting on the offered choice.
 
 ## Playbooks
 

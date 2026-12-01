@@ -692,7 +692,14 @@ describe("fresh retained Email connection recommendations", () => {
     await expect(
       reviewSuggestion(
         ctx.db,
-        { ...context, actorContext: { ...ctx.actor, runId: run.id } },
+        {
+          ...context,
+          actorContext: {
+            ...ctx.actor,
+            agentId: "pi:synthetic",
+            runId: run.id,
+          },
+        },
         command,
       ),
     ).rejects.toThrow(/purchase_import.mail_resolve|member/i);

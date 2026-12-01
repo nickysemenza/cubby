@@ -13,7 +13,6 @@ import { coordinatorWebResearch } from "./web-research";
 function harness(unavailable?: () => Promise<string | null>) {
   const state = new Map<string, string>();
   const asked: SupportedChatModel[] = [];
-  const configured: SupportedChatModel[] = [];
   const escalation = coordinatorEscalation({
     models: { primary: "gpt-6-luna", escalation: "gpt-6.1-terra" },
     store: {
@@ -23,9 +22,6 @@ function harness(unavailable?: () => Promise<string | null>) {
       },
     },
     ladder: ["gpt-6.1-terra", "gpt-6.1-sol"],
-    useModel: async (model) => {
-      configured.push(model);
-    },
     ask: async (model) => {
       asked.push(model);
       return { text: `answer from ${model}` };
@@ -54,7 +50,7 @@ function harness(unavailable?: () => Promise<string | null>) {
       result,
     );
   };
-  return { escalation, asked, configured, claim, state };
+  return { escalation, asked, claim, state };
 }
 
 const question = {
@@ -110,17 +106,6 @@ describe("coordinator escalation", () => {
       unavailable: "No free source can fund it",
     });
     expect([...funded.asked, ...unfunded.asked]).toEqual([]);
-  });
-
-  it("returns a conversation left on the escalation model to the primary at the next claim", async () => {
-    const { configured, claim, state } = harness();
-    state.set(
-      "escalation:model-configuration",
-      JSON.stringify({ model: "gpt-6.1-terra", status: "applied" }),
-    );
-    await claim("synthetic-1");
-    await claim("synthetic-2");
-    expect(configured).toEqual(["gpt-6-luna"]);
   });
 });
 

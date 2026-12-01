@@ -49,7 +49,7 @@ export async function assertMemberSessionAssignment(
       ),
     )
     .limit(1);
-  if (actor.runId || !row)
+  if (!row)
     throw createAppError(
       "MACHINERY_DECISION_NOT_OFFERED",
       "This record is not assigned to an active Member session.",

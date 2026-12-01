@@ -86,9 +86,10 @@ export async function seedUnimportedOrderMail(
 ) {
   const db = getFixtureDb();
   const member = await ensureMemberParty(page, name);
+  const domain = `herbs-${crypto.randomUUID()}.test`;
   const vendor = await insertWithShortcode(db, "vendor", {
     name,
-    website: "https://herbs.example.test",
+    website: `https://${domain}`,
   });
   const recipient = process.env.E2E_TEST_USER_EMAIL;
   if (!recipient) throw new Error("Synthetic confirmation needs its recipient");
@@ -108,7 +109,7 @@ export async function seedUnimportedOrderMail(
     const metadata = {
       mailboxId: `synthetic-mailbox-${member.id}`,
       messageId: `synthetic-confirmation-${crypto.randomUUID()}`,
-      sender: "orders@herbs.example.test",
+      sender: `orders@${domain}`,
       subject:
         index === 1
           ? "Synthetic itemized confirmation"

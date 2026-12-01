@@ -39,6 +39,8 @@ describe("purchase agent auth tokens", () => {
   it("binds a short-lived delegation to one run and grant", async () => {
     const runId = "15119902-3ed6-4f04-a9cc-8c9860c399b2";
     const token = await issuePurchaseAgentDelegation({
+      model: "synthetic-model",
+      passToken: crypto.randomUUID(),
       runId,
       userId: "user-1",
       grantId: "grant-1",

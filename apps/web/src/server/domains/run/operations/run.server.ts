@@ -42,6 +42,7 @@ import {
   findActivePurchaseAgentGrant,
   PURCHASE_AGENT_OAUTH_CLIENT_ID,
 } from "~/server/domains/run/repo/agent-auth";
+import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import {
   controlRun,
   pauseAuthorizedRuns,
@@ -140,6 +141,7 @@ async function controlRunOperation(
   { runId, ...input }: z.infer<typeof runContract.ops.control.input>,
 ): Promise<z.input<typeof runContract.ops.control.output>> {
   await memberParty(context);
+  if (input.action !== "cancel") requireMemberControl(context.actorContext);
   if (input.action === "run_now_paid")
     await assertPaidOverride(context.db, input.paidOverBudgetUsd);
   else if (input.paidOverBudgetUsd !== undefined)
@@ -148,10 +150,18 @@ async function controlRunOperation(
       "paidOverBudgetUsd applies only to run_now_paid.",
     );
   const [target] = await getDb(context.db)
-    .select({ purpose: runTable.purpose })
+    .select({ id: runTable.id, purpose: runTable.purpose })
     .from(runTable)
     .where(eq(runTable.shortcode, runShortcode.parse(runId)))
     .limit(1);
+  if (
+    context.actorContext.agentId?.startsWith("pi:") &&
+    target?.id !== context.actorContext.runId
+  )
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      "The Pi can cancel only its own Run.",
+    );
   if (target?.purpose === "mail_search")
     throw new Error(
       "Historical vendor-search Runs cannot execute again; start current research instead.",
@@ -322,6 +332,7 @@ export const runHandlers = implementOperationDomain(runContract, {
   setMailImport: async (context, input) =>
     changeMailImport(context, { kind: "switch", ...input }),
   discoverMail: async (context, input) => {
+    requireMemberControl(context.actorContext);
     const party = await memberParty(context);
     if (input.paidAllowed)
       await assertPaidOverride(context.db, input.paidOverBudgetUsd);
@@ -500,14 +511,7 @@ export const runHandlers = implementOperationDomain(runContract, {
   control: controlRunOperation,
   sweep: async (context, input) => {
     await memberParty(context);
-    if (
-      context.actorContext.runId &&
-      input.families.some((entry) => entry.family === "reconciliation")
-    )
-      throw createAppError(
-        "HOUSEHOLD_MEMBER_REQUIRED",
-        "A member must start reconciliation.",
-      );
+    requireMemberControl(context.actorContext);
     const { startSweep } = await import("../service/sweep");
     const runId = await startSweep(context.db, context.actorContext, {
       trigger: "manual",
@@ -530,6 +534,7 @@ export const runHandlers = implementOperationDomain(runContract, {
     };
   },
   retryStep: async (context, { runId, stepKey }) => {
+    requireMemberControl(context.actorContext);
     await memberParty(context);
     const [target] = await getDb(context.db)
       .select({ id: runTable.id })

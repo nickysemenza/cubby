@@ -124,7 +124,7 @@ export interface RunServices {
    * One request to Cubby's MCP server, in process. The host mints a fresh
    * run-bound delegation bearer for it; the agent never holds the token.
    */
-  mcpFetch(request: Request): Promise<Response>;
+  mcpFetch(request: Request, model: string): Promise<Response>;
   stopForReview(
     input: z.input<typeof stopForReviewInput>,
   ): Promise<RunServiceResult>;
@@ -177,7 +177,7 @@ export interface PurchaseAgentEnvironment {
    * The purpose's Cubby MCP tools as the server describes them to the agent,
    * derived from the same compiled catalog the MCP server lists.
    */
-  mcpTools(purpose: AgentImportRunPurpose): Promise<McpToolDefinition[]>;
+  mcpTools(): Promise<McpToolDefinition[]>;
   /** Workerd harness only: the scripted model peer replacing the Gateway. */
   testModel?: { fetch(request: Request): Promise<Response> };
   /** Harness only: select Responses before serialization; never switch funding models. */

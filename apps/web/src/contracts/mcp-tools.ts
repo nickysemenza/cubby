@@ -9,6 +9,12 @@ import {
   usdaFoodMcpOut,
 } from "@cubby/schemas/mcp";
 import {
+  photoGroupProposal,
+  photoGroupProposalList,
+  proposePhotoGroupsOutput,
+  type PhotoGroupProposalList,
+} from "@cubby/schemas/photo-import-run";
+import {
   productLookupUpcOut,
   productFindOrCreateByUPCOut,
 } from "@cubby/schemas/product";
@@ -151,6 +157,40 @@ export const MCP_TOOL_DESCRIPTIONS = {
   },
 } as const;
 
+const photoProposalSummary = z.object({
+  runId: photoGroupProposalList.shape.runId,
+  runStatus: photoGroupProposalList.shape.runStatus,
+  proposalCount: z.number(),
+  unassignedImageCount: z.number(),
+  conflictedGroupCount: z.number(),
+  failedGroupCount: z.number(),
+  groupsNeedingRepair: z.array(
+    z.object({
+      groupKey: z.string(),
+      conflict: photoGroupProposal.shape.conflict,
+      lastError: z.string().nullable(),
+    }),
+  ),
+  savedGroupKeys: z.array(z.string()).optional(),
+  frozenGroupKeys: z.array(z.string()).optional(),
+});
+const summarizePhotoProposals = (list: PhotoGroupProposalList) => ({
+  runId: list.runId,
+  runStatus: list.runStatus,
+  proposalCount: list.proposals.length,
+  unassignedImageCount: list.unassignedImageIds.length,
+  conflictedGroupCount: list.proposals.filter((p) => p.conflict?.length).length,
+  failedGroupCount: list.proposals.filter((p) => p.lastError).length,
+  groupsNeedingRepair: list.proposals
+    .filter((p) => p.conflict?.length || p.lastError)
+    .slice(0, 8)
+    .map((p) => ({
+      groupKey: p.groupKey,
+      conflict: p.conflict?.slice(0, 8) ?? null,
+      lastError: p.lastError?.slice(0, 2000) ?? null,
+    })),
+});
+
 export const MCP_ACTION_OVERRIDES = {
   "auditLog.list": mcpActionOverride(auditLogContract.ops.list, {
     page: { items: "entries" },
@@ -161,6 +201,30 @@ export const MCP_ACTION_OVERRIDES = {
   "mcp.usageActivity": mcpActionOverride(mcpContract.ops.usageActivity, {
     page: { items: "entries" },
   }),
+  "photoImport.proposeGroups": mcpActionOverride(
+    photoImportContract.ops.proposeGroups,
+    {
+      output: z.union([proposePhotoGroupsOutput, photoProposalSummary]),
+      project: (out, input) =>
+        input.resultDetail !== "compact"
+          ? out
+          : {
+              ...summarizePhotoProposals(out),
+              frozenGroupKeys: out.frozenGroupKeys,
+              savedGroupKeys: input.groups
+                .map((group) => group.groupKey)
+                .filter((key) => !out.frozenGroupKeys.includes(key)),
+            },
+    },
+  ),
+  "photoImport.proposals": mcpActionOverride(
+    photoImportContract.ops.proposals,
+    {
+      output: z.union([photoGroupProposalList, photoProposalSummary]),
+      project: (out, input) =>
+        input.resultDetail === "compact" ? summarizePhotoProposals(out) : out,
+    },
+  ),
   "photoImport.runContext": mcpActionOverride(
     photoImportContract.ops.runContext,
     { page: { items: "images" } },

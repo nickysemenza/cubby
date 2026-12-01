@@ -1,4 +1,5 @@
 import { runEntityId } from "@cubby/schemas/identifiers";
+import type { AgentToolArguments } from "@cubby/schemas/import-run-agent";
 import { purchaseImportRunExecution } from "@cubby/schemas/purchase-import";
 import {
   type McpServer,
@@ -17,11 +18,9 @@ import {
 } from "~/lib/operation-result";
 import { roundTo } from "~/lib/round-to";
 import { getDb } from "~/server/db/helpers/core";
+import { withPiWriteScope } from "~/server/db/pi-write-context";
 import { run as runTable } from "~/server/db/schema";
-import {
-  assertPurchaseAgentAction,
-  purchaseAgentRunActions,
-} from "~/server/domains/run/repo/agent-capabilities";
+import { assertPiControl } from "~/server/domains/run/repo/agent-capabilities";
 import {
   errorReportingHeaders,
   withErrorReporting,
@@ -81,13 +80,12 @@ import { safeToJsonSchema, sdkOutputSchema } from "./tool-json-schema";
  * purchase-agent gate and approval protocol.
  */
 
-const toolArgumentsSchema = z.looseObject({});
 const requiredRunExecutionSchema = z.object({
   _runExecution: purchaseImportRunExecution,
 });
 const emptyInputSchema = z.object({});
 
-export type ToolArguments = z.output<typeof toolArgumentsSchema>;
+export type ToolArguments = AgentToolArguments;
 export type ToolEntityExtractor = (params: ToolArguments) => string | undefined;
 export type ToolExtra = Parameters<ToolCallback<typeof emptyInputSchema>>[1];
 type JsonObject = Extract<JSONType, { [key: string]: JSONType }>;
@@ -137,7 +135,7 @@ function principalFromExtra(extra: ToolExtra): Principal {
   return principal;
 }
 
-export function principalInExtra(extra: ToolExtra): Principal | undefined {
+function principalInExtra(extra: ToolExtra): Principal | undefined {
   const candidate: unknown = extra.http?.authInfo?.extra?.principal;
   return isPrincipal(candidate) ? candidate : undefined;
 }
@@ -791,51 +789,6 @@ function toolSchema(
   };
 }
 
-/**
- * Whether a purchase agent's call of `action` reads `_runExecution`: its
- * writer takes the envelope, or the adapter's replay wrapper requires it for a
- * write the writer does not govern (see the tool callback). Reads and
- * self-governed writers without it (mail.*) are bound by the delegation alone.
- */
-const agentReadsRunExecution = (action: CompiledAction) =>
-  action.keepsRunExecution ||
-  (action.kind === "mutation" && !selfGoverned(action));
-
-const narrowedSchemas = new Map<string, ReturnType<typeof toolSchema>>();
-
-/**
- * The description and input schema of `tool` limited to `allowed` actions
- * (`${tool}.${action}`), or null when none is allowed. The purchase agent's
- * catalog is narrowed this way: the agent mounts whole tools and resends every
- * mounted schema on each model call, so an agent sees only its actions, and
- * the `_runExecution` envelope only when one of them reads it.
- */
-export function narrowedToolSchema(
-  tool: CompiledTool,
-  allowed: ReadonlySet<string>,
-  inputActions: readonly string[] = [],
-): ReturnType<typeof toolSchema> | null {
-  const actions = [...tool.actions.values()].filter((action) =>
-    allowed.has(action.name),
-  );
-  if (actions.length === 0) return null;
-  const key = `${actions.map((action) => action.name).join("|")}:${inputActions.join("|")}`;
-  const cached = narrowedSchemas.get(key);
-  if (cached) return cached;
-  const schema = toolSchema(
-    tool.declaration,
-    actions.map((action) => ({
-      action,
-      json: tool.actionJson.get(shortName(action))!,
-    })),
-    actions.some(agentReadsRunExecution),
-    tool.compact,
-    inputActions,
-  );
-  narrowedSchemas.set(key, schema);
-  return schema;
-}
-
 const compiledTools = new WeakMap<McpToolBindings, CompiledTool[]>();
 
 /**
@@ -1037,14 +990,28 @@ function registerCompiledTool(
         action.check?.(input);
         entity = action.telemetryEntity(input);
         stage = "context";
-        if (delegation)
-          await assertPurchaseAgentAction(
-            principal.context.db,
-            delegation.runId,
-            action.name,
-            mutation,
-            entity,
-          );
+        if (delegation) {
+          assertPiControl(action.name, raw);
+          if (!mutation && action.spec.openWorld)
+            throw new Error(
+              "This call requires external access through a member session.",
+            );
+        }
+        const checkScope = async (
+          db: Principal["context"]["db"],
+          item?: { action: string; args: ToolArguments },
+        ) => {
+          if (delegation && mutation) {
+            const { assertPiWriteScope } =
+              await import("~/server/mcp/pi-write-scope");
+            await assertPiWriteScope(
+              db,
+              delegation,
+              item?.action ?? action.name,
+              item?.args ?? raw,
+            );
+          }
+        };
         const governed = selfGoverned(action);
         // A self-governed writer that reads the envelope must name the
         // delegated Run; one without it (mail.*) is bound by the actor's
@@ -1078,8 +1045,13 @@ function registerCompiledTool(
         // transaction with its approval and replay record.
         const transactional = delegation && mutation && !governed;
         const invoke = (unit: ActionCall) => {
-          if (!transactional)
-            return action.invoke(input, unit, action.name, execution, raw);
+          if (!transactional) {
+            const run = () =>
+              action.invoke(input, unit, action.name, execution, raw);
+            if (!delegation || !mutation) return run();
+            // The domain writer rechecks after replay and immediately before publication.
+            return withPiWriteScope(checkScope, run);
+          }
           if (!execution) {
             stage = "input";
             execution = requiredRunExecutionSchema.parse(params, {
@@ -1093,14 +1065,16 @@ function registerCompiledTool(
             toolName: action.name,
             args: input,
             execution,
-            run: (inTransaction) =>
-              action.invoke(
+            run: async (inTransaction) => {
+              await checkScope(inTransaction.context.db);
+              return action.invoke(
                 input,
                 { ...unit, principal: inTransaction },
                 action.name,
                 execution,
                 raw,
-              ),
+              );
+            },
           });
         };
         // One call is budgeted by the runner. A composite spends one budget
@@ -1144,20 +1118,7 @@ function registerCompiledTool(
     input: z.looseObject({}).optional(),
   });
   const registeredCallback = tool.compact
-    ? withProgressiveDisclosure(
-        callback,
-        tool,
-        async (extra) => {
-          const principal = principalInExtra(extra);
-          if (!principal?.delegation) return undefined;
-          const { allowed } = await purchaseAgentRunActions(
-            principal.context.db,
-            principal.delegation.runId,
-          );
-          return new Set(allowed);
-        },
-        sibling,
-      )
+    ? withProgressiveDisclosure(callback, tool, sibling)
     : callback;
   server.registerTool(
     tool.name,
@@ -1178,7 +1139,7 @@ function registerCompiledTool(
   );
 }
 
-/** Compiled tools for catalog narrowing (see `narrowedToolList`). */
+/** The registered household actions with their generated schemas. */
 export function compiledMcpTools(
   bindings: McpToolBindings,
   descriptions: Readonly<Record<string, { description: string }>>,

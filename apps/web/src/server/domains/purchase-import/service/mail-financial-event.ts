@@ -129,8 +129,7 @@ export async function prepareMailFinancialEvent(
       reason: "The Email is not a retained, related original of this member.",
     };
   const { mail } = source;
-  const paymentNotice =
-    !actor.runId && Boolean(actor.oauthClientId || input.dryRun);
+  const paymentNotice = !actor.runId && Boolean(actor.agentId || input.dryRun);
   const usage: AiRunContext = {
     subscriptionRequired: paymentNotice,
     ...(input.dryRun ? { applicationCache: false } : { db }),

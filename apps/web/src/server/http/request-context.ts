@@ -114,6 +114,8 @@ export const buildCrudServices = (
 };
 
 export type RequestActor = {
+  agentId?: string;
+  generation?: string;
   userId: UserId;
   sessionId: string | null;
   channel: AuditChannel;
@@ -180,10 +182,20 @@ export const createRequestContext = async (opts: {
 
   const deviceId = await resolveRequestDevice(crudServices.db, opts.headers);
   if (opts.actor) {
-    const { userId, sessionId, channel, oauthClientId, runId } = opts.actor;
+    const {
+      userId,
+      sessionId,
+      channel,
+      oauthClientId,
+      runId,
+      agentId,
+      generation,
+    } = opts.actor;
     const requestOrigin: RequestOrigin =
       channel === "mcp" ? "mcp" : channel === "web" ? "ui" : "api";
     const actorContext = buildActorContext(userId, channel, {
+      agentId,
+      generation,
       oauthClientId,
       deviceId,
       runId,

@@ -48,6 +48,8 @@ export async function loadRunControlScopeByShortcode(
   const [scope] = await getDb(db)
     .select({
       runId: run.id,
+      actorUserId: run.actorUserId,
+      clientKey: run.clientKey,
       ledgerPartyId: run.ledgerPartyId,
       vendorAccountId: run.vendorAccountId,
       purpose: run.purpose,

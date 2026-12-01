@@ -1,3 +1,7 @@
+import {
+  extractedOrderInput,
+  extractionProposalIdentity,
+} from "@cubby/schemas/extracted-order";
 import type { LedgerPartyId, RunId } from "@cubby/schemas/identifiers";
 import { EXTRACT_ORDER_TOOL } from "@cubby/schemas/import-run-agent";
 import {
@@ -90,6 +94,18 @@ export async function recordMailAttempt(
       .limit(1);
     if (!claim) throw new Error("Mail attempt requires trusted claim evidence");
     const operationId = `mail-attempt:${await sha256Hex(JSON.stringify([input.source, input.identity, input.invocation]))}`;
+    // A saved proposal identifies the same extraction after a restart, even
+    // when the receipt's digest used a different serialization. Keep its
+    // operation, charged slot and uncertain outcome intact.
+    const proposal = extractedOrderInput.safeParse(input.proposal);
+    const hasCanonicalProposal =
+      proposal.success &&
+      (await extractionProposalIdentity(proposal.data)) === input.identity;
+    const matchesAttempt = hasCanonicalProposal
+      ? sql`(${runOperation.result}->>'identity' = ${input.identity} OR
+          ((${runOperation.result}->'proposal') #- '{extraction,detail}') =
+          (${JSON.stringify(input.proposal)}::jsonb #- '{extraction,detail}'))`
+      : sql`${runOperation.result}->>'identity' = ${input.identity}`;
     if (input.action !== "admit") {
       const aliases = await tx
         .select({
@@ -102,10 +118,7 @@ export async function recordMailAttempt(
             eq(runOperation.runId, runId),
             eq(runOperation.kind, "mail_extraction_attempt"),
             sql`${runOperation.result}->${"source"} = ${JSON.stringify(input.source)}::jsonb`,
-            inArray(sql<string>`${runOperation.result}->>${"identity"}`, [
-              input.identity,
-              ...(input.legacyIdentity ? [input.legacyIdentity] : []),
-            ]),
+            matchesAttempt,
             // A refused call never reached a writer: it releases only its own
             // reservation. Uncharged, it neither reconciles an identical
             // uncertain attempt nor blocks that identity's later replay.
@@ -147,6 +160,7 @@ export async function recordMailAttempt(
       ? await tx
           .select({
             result: runOperation.result,
+            sameAttempt: sql<boolean>`${matchesAttempt}`,
             runId: runOperation.runId,
             operationId: runOperation.operationId,
           })
@@ -166,11 +180,7 @@ export async function recordMailAttempt(
       const receipt = attemptReceipt.parse(row.result);
       return {
         ...receipt,
-        // A receipt recorded under the legacy digest is this same attempt.
-        identity:
-          input.legacyIdentity && receipt.identity === input.legacyIdentity
-            ? input.identity
-            : receipt.identity,
+        identity: row.sameAttempt ? input.identity : receipt.identity,
         operationId: row.operationId,
         ownerRunId: row.runId,
       };

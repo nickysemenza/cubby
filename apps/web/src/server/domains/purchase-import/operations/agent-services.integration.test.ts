@@ -87,6 +87,7 @@ describe("non-agent host service authority", () => {
           method: "POST",
           body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
         }),
+        "synthetic-model",
       ),
     ).rejects.toThrow(/photo.inventory/i);
   }, 60_000);

@@ -160,3 +160,10 @@ export type SetMailImportInput = z.infer<typeof setMailImportInput>;
  * the grant was made in.
  */
 export const paidOverBudgetUsd = z.number().positive().max(10);
+
+/** A confirmed physical send is bound to the exact offer shown on the Run. */
+export const paidSendOfferPrefix = "Confirm one paid request ";
+export const expectedPaidOffer = z
+  .string()
+  .startsWith(paidSendOfferPrefix)
+  .max(512);

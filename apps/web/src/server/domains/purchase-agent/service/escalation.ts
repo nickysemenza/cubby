@@ -39,8 +39,6 @@ const claimedEmail = z.looseObject({
 const KEYS = {
   item: "escalation:work-item",
   questions: (item: string) => `escalation:questions:${item}`,
-  /** A conversation model an earlier coordinator switched to on escalation. */
-  legacyConfiguration: "escalation:model-configuration",
 };
 const answeredQuestions = z.array(
   z.object({
@@ -49,7 +47,6 @@ const answeredQuestions = z.array(
     answer: z.string(),
   }),
 );
-const legacyConfiguration = z.object({ model: z.string() });
 
 /**
  * The work item a claim returned: its Email, else that claim call. Per-Email
@@ -91,8 +88,6 @@ export function coordinatorEscalation(input: {
   store: EscalationStore;
   /** The stronger models, in the order one Email may ask them. */
   ladder: readonly SupportedChatModel[];
-  /** Configure the conversation's model for its next request. */
-  useModel?: (model: SupportedChatModel) => Promise<void>;
   /** One question to one model; resolves its text or a raw refusal. */
   ask: (
     model: SupportedChatModel,
@@ -175,17 +170,6 @@ export function coordinatorEscalation(input: {
       result: ToolExecutionResult,
     ): Promise<undefined> {
       if (!active || call.name !== CLAIM_TOOL) return undefined;
-      const legacy = store.read(KEYS.legacyConfiguration);
-      const configured = legacy
-        ? legacyConfiguration.safeParse(JSON.parse(legacy)).data?.model
-        : undefined;
-      if (configured && configured !== primary && input.useModel) {
-        await input.useModel(primary);
-        store.write(
-          KEYS.legacyConfiguration,
-          JSON.stringify({ model: primary }),
-        );
-      }
       const key = claimedWorkItem(call, result);
       if (item() !== key) store.write(KEYS.item, key);
       return undefined;

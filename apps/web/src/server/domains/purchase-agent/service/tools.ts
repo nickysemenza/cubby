@@ -151,7 +151,7 @@ function tool<N extends ToolName>(
 
 /**
  * Host-owned tools selected by the purpose's manifest. Mail claims publish
- * progress themselves; photo inventory retains model-directed progress.
+ * progress through claims and photo proposals.
  */
 export function runAgentTools(
   services: () => RunServices,
@@ -244,42 +244,6 @@ export function runAgentTools(
             ? { ...output, importTool: claimImportTool(output) }
             : output,
           claimStopped(output),
-        );
-      },
-    }),
-    tool("report_agent_progress", {
-      description:
-        "Publish the current import phase for the live run UI. Set awaitingApproval when a Cubby tool requires a human decision; approval and review phases end this submission.",
-      execute: async (args, api, context) => {
-        await step(api, context, `agent-progress:${args.operationId}`, () =>
-          (async () =>
-            services().updateAgentProgress({
-              ...(await progressStamp(api, context)),
-              eventId: `agent-progress:${args.operationId}`,
-              phase: args.phase,
-              currentItem: args.currentItem,
-              awaitingApproval: args.awaitingApproval,
-              detail: args.detail,
-            }))(),
-        );
-        // A `review` report ends the run's submission, so it must also move
-        // the run: a progress row alone left runs `running` with no
-        // coordinator behind them.
-        if (args.phase === "review")
-          await step(
-            api,
-            context,
-            `agent-progress-review:${args.operationId}`,
-            () =>
-              services().stopForReview({
-                operationId: `agent-progress-review:${args.operationId}`,
-                reason: "other",
-                detail: args.detail,
-              }),
-          );
-        return result(
-          { recorded: true, phase: args.phase },
-          args.phase === "awaiting_approval" || args.phase === "review",
         );
       },
     }),

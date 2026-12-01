@@ -11,7 +11,10 @@ import {
   coordinatorModelFor,
   importRunAgentIdentity,
 } from "@cubby/schemas/import-run-agent";
-import { paidOverBudgetUsd } from "@cubby/schemas/mail-import-settings";
+import {
+  expectedPaidOffer,
+  paidOverBudgetUsd,
+} from "@cubby/schemas/mail-import-settings";
 import {
   type AgentFailureCode,
   type AgentProgressEvent,
@@ -472,6 +475,7 @@ const runControlInput = z.object({
     "escalate_sol",
     "run_now_paid",
   ]),
+  expectedPaidOffer: expectedPaidOffer.optional(),
   paidOverBudgetUsd: paidOverBudgetUsd.optional(),
 });
 
@@ -525,6 +529,59 @@ export async function recordRunControlEvent(
   return event;
 }
 
+async function confirmOfferedPrice(
+  db: Database,
+  runId: RunId,
+  dispatchError: string | null,
+  input: { action: string; expectedPaidOffer?: string },
+  actor: ActorContext,
+) {
+  if (
+    input.action === "run_now_paid" &&
+    (input.expectedPaidOffer ||
+      expectedPaidOffer.safeParse(dispatchError).success)
+  ) {
+    if (input.expectedPaidOffer !== dispatchError)
+      throw createAppError(
+        "RUN_CONTROL_REFUSED",
+        "Read the current paid offer and confirm its quoted price.",
+      );
+    await (
+      await import("./paid-send")
+    ).approvePaidSend(db, actor, runId, input.expectedPaidOffer!);
+  }
+}
+
+function checkPaidControl(
+  locked: Pick<
+    typeof runTable.$inferSelect,
+    "purpose" | "dispatchError" | "actorUserId"
+  >,
+  input: { action: string },
+  actor: ActorContext,
+) {
+  const offeredPrice = expectedPaidOffer.safeParse(
+    locked.dispatchError,
+  ).success;
+  if (
+    offeredPrice &&
+    ["resume", "retry", "restart", "retry_dispatch"].includes(input.action)
+  )
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      "Confirm the quoted price before resuming this work.",
+    );
+  if (
+    input.action === "run_now_paid" &&
+    locked.purpose === "member_session" &&
+    (!offeredPrice || locked.actorUserId !== actor.userId)
+  )
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      "This session has no paid request for this member.",
+    );
+}
+
 export async function controlRun(
   db: Database,
   actor: ActorContext,
@@ -536,8 +593,14 @@ export async function controlRun(
   if (!controller)
     throw new Error("Purchase import run is not owned by this member");
   const policy = runPurposePolicy(runPurpose.parse(scope.purpose));
+  const ownSessionOffer =
+    input.action === "run_now_paid" &&
+    scope.purpose === "member_session" &&
+    scope.actorUserId === actor.userId &&
+    scope.clientKey?.startsWith("session-receipts:");
   if (
     policy.control === "owner" &&
+    !ownSessionOffer &&
     scope.ledgerPartyId !== controller.ledgerPartyId
   )
     throw new Error("Only the member this Run belongs to can control it");
@@ -577,6 +640,7 @@ export async function controlRun(
         dispatchEventId: runTable.dispatchEventId,
         coordinatorStartedAt: runTable.coordinatorStartedAt,
         decisionRevision: runTable.decisionRevision,
+        dispatchError: runTable.dispatchError,
       })
       .from(runTable)
       .where(eq(runTable.id, scope.runId))
@@ -589,6 +653,7 @@ export async function controlRun(
       throw new Error("Purchase import control account changed.");
     if (locked.ledgerPartyId !== scope.ledgerPartyId)
       throw new Error("Purchase import control owner changed.");
+    checkPaidControl(locked, input, actor);
     if (input.action === "restart") {
       const refusal = runControlRefusal("restart", {
         ...locked,
@@ -658,6 +723,13 @@ export async function controlRun(
         dispatchEventId,
       };
     }
+    await confirmOfferedPrice(
+      databaseForTransaction(tx),
+      scope.runId,
+      locked.dispatchError,
+      input,
+      actor,
+    );
     await tx.insert(runControlEvent).values({
       runId: scope.runId,
       action: input.action,
@@ -671,6 +743,22 @@ export async function controlRun(
       paidOverBudgetUsd: input.paidOverBudgetUsd ?? null,
     });
     await recordChange(tx, { kind: "source", categories: ["run"] });
+    if (
+      input.action === "run_now_paid" &&
+      locked.purpose === "member_session"
+    ) {
+      await tx
+        .update(runTable)
+        .set({
+          status: "completed",
+          failureCode: null,
+          dispatchError: null,
+          endedAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .where(eq(runTable.id, scope.runId));
+      return { publicId: input.runPublicId, status: "completed" as const };
+    }
     if (input.action === "retry_dispatch") {
       if (
         !new Set(["running", "dispatch_failed"]).has(locked.status) ||

@@ -12,6 +12,7 @@ import { z } from "zod";
 
 import { machineryContract } from "~/contracts/machinery.contract";
 import type { Database } from "~/server/db/database";
+import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import { runBackgroundWorkNow } from "~/server/domains/work/repo/background-work-control";
 /**
  * The machinery read and the decisions it offers (ADR 0029 section 10). An
@@ -78,18 +79,22 @@ function admitted(
   read: Machinery,
   subject: string,
   decision: DecideInput["decisions"][number],
+  pi: boolean,
 ) {
   const target = decision.subject ?? subject;
-  if (target === subject && decision.channel !== "identity") return true;
-  return read.gaps.items.some((gap) =>
-    gap.actions.some(
-      (action) =>
-        action.channel === decision.channel &&
-        action.kind === decision.kind &&
-        action.subject === target &&
-        action.field === (decision.field ?? null) &&
-        isEqual(action.value ?? null, decision.value ?? null),
-    ),
+  if (pi && target !== subject) return false;
+  if (!pi && target === subject && decision.channel !== "identity") return true;
+  return read.gaps.items.some(
+    (gap) =>
+      (!pi || gap.actor === "agent") &&
+      gap.actions.some(
+        (action) =>
+          action.channel === decision.channel &&
+          action.kind === decision.kind &&
+          action.subject === target &&
+          action.field === (decision.field ?? null) &&
+          isEqual(action.value ?? null, decision.value ?? null),
+      ),
   );
 }
 
@@ -112,7 +117,10 @@ async function decideForRecord(
     id: record.id,
   });
   for (const decision of input.decisions)
-    if (!read || !admitted(read, subject, decision))
+    if (
+      !read ||
+      !admitted(read, subject, decision, !!viewer.agentId?.startsWith("pi:"))
+    )
       throw createAppError(
         "MACHINERY_DECISION_NOT_OFFERED",
         `${decision.channel} ${decision.kind} is not offered for ${input.id}`,
@@ -209,6 +217,7 @@ async function approveForRecord(
   viewer: ActorContext,
   input: z.output<typeof machineryContract.ops.approveDrift.input>,
 ) {
+  requireMemberControl(viewer);
   const { approveDrift, approveDriftClass } =
     await import("~/server/kernel/api");
   const counts = { applied: 0, stale: 0, busy: 0, missing: 0 };
@@ -406,6 +415,7 @@ async function decideCluster(
   memberPartyId: Parameters<typeof readMemberWorkRecords>[1],
   input: z.output<typeof machineryContract.ops.decideCluster.input>,
 ) {
+  requireMemberControl(viewer);
   const kernel = await import("~/server/kernel/api");
   const { clusterAction, rememberable } =
     await import("~/server/kernel/precedent");

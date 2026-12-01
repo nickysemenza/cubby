@@ -1,7 +1,8 @@
 import { imageId as parseImageId } from "@cubby/schemas/identifiers";
+import type { AgentToolArguments } from "@cubby/schemas/import-run-agent";
 import { recordShipmentEvidenceInput } from "@cubby/schemas/shipment-evidence";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { StatusCodes } from "http-status-codes";
 import { createRepoEntity } from "tooling/factories/repo";
 import { taxonomyShortcode } from "tooling/product-category-fixtures";
@@ -12,10 +13,15 @@ import { z } from "zod";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
-import { aiAnalysis, photoRunImage } from "~/server/db/schema";
+import { email } from "~/server/db/schema";
+import { aiAnalysis, photoRunImage, run as runTable } from "~/server/db/schema";
 import { startPhotoInventoryRun } from "~/server/domains/photo-import/repo/run/photo-run";
+import { retainedMailFixture } from "~/server/domains/purchase-import/operations/order-import.fixtures";
+import { authorizePurchaseAgent } from "~/server/domains/purchase-import/repo/purchase-agent-workerd.fixtures";
 import { syntheticMailImportRun } from "~/server/domains/purchase-import/service/gmail/execution.fixtures";
+import { findActivePurchaseAgentGrant } from "~/server/domains/run/repo/agent-auth";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
+import { insertOperation } from "~/server/domains/run/repo/run-operation";
 import { recordSourceTransactionRecords } from "~/server/domains/transaction-import/repo/source-transaction-record";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
@@ -246,9 +252,7 @@ describe("MCP catalog", () => {
     }
   });
 
-  // The Mail import agent's entity_read schema carries only its entity kinds;
-  // the server must refuse the others, not just leave them unadvertised.
-  it("refuses entity_read of a kind outside the Mail import agent's kinds", async () => {
+  it("reads the same entity kinds through the Mail coordinator and a Member session", async () => {
     const party = await insertWithShortcode(ctx.db, "ledgerParty", {
       name: "Catalog kinds member",
       kind: "member",
@@ -273,10 +277,7 @@ describe("MCP catalog", () => {
         },
       );
     const recipe = await read("recipe");
-    expect(recipe.isError).toBe(true);
-    expect(JSON.stringify(recipe.content)).toContain(
-      "reads only purchase, vendor, financialTransaction, product",
-    );
+    expect(recipe.isError).not.toBe(true);
     expect((await read("purchase")).isError).not.toBe(true);
   });
 
@@ -359,7 +360,7 @@ describe("MCP catalog", () => {
     expect(JSON.stringify(result.content)).not.toContain("input_schema");
   });
 
-  it("refuses purchase_import mutations for a run purpose that does not mount them", async () => {
+  it("requires an admitted source before an import commit", async () => {
     await insertWithShortcode(ctx.db, "ledgerParty", {
       name: "Catalog gate member",
       kind: "member",
@@ -389,7 +390,7 @@ describe("MCP catalog", () => {
     expect(commit.isError).toBe(true);
     expect(JSON.stringify(commit.content)).not.toContain("inputSchema");
     expect(JSON.stringify(commit.content)).toContain(
-      "does not mount purchase_import.commit",
+      "forbids commit_purchase_import",
     );
     const malformed = await callMcpTool(
       createMcpServer(),
@@ -404,7 +405,7 @@ describe("MCP catalog", () => {
     expect(malformed.isError).toBe(true);
     expect(JSON.stringify(malformed.content)).not.toContain("inputSchema");
     expect(commit.isError).toBe(true);
-    // describe hides unmounted actions too, including from the available list.
+    // Discovery and execution use the same generated actions.
     const described = await callMcpTool(
       createMcpServer(),
       "purchase_import",
@@ -415,13 +416,162 @@ describe("MCP catalog", () => {
         purchaseAgent: { runId: run.id, grantId: "catalog-grant" },
       },
     );
-    expect(described.isError).toBe(true);
-    const refusal = JSON.stringify(described.content);
-    expect(refusal).toContain("Unknown action");
-    expect(refusal).not.toContain("prepare");
+    expect(described.structuredContent).toMatchObject({
+      actions: [{ action: "commit" }],
+    });
   });
 
-  it("shows a purchase agent only its run purpose's actions", async () => {
+  it("fences member controls, hard removal and unproved targets under a live Pi claim", async () => {
+    const party = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const account = await insertWithShortcode(ctx.db, "financialAccount", {
+      name: "Synthetic checking",
+      identity: { kind: "credit_card", network: "visa" },
+      ledgerPartyId: party.id,
+    });
+    const posting = await insertWithShortcode(ctx.db, "financialTransaction", {
+      accountId: account.id,
+      kind: "purchase",
+      status: "posted",
+      amount: 400n,
+      postedDate: "2026-09-02",
+    });
+    const mailboxId = "synthetic-claims";
+    const source = {
+      mailboxId,
+      messageId: "synthetic-offer",
+      checksum: "a".repeat(64),
+    };
+    const runId = await syntheticMailImportRun(ctx.db, ctx.actor, {
+      mailboxId,
+      ledgerPartyId: party.id,
+    });
+    await retainedMailFixture(ctx.db, { ...source, ledgerPartyId: party.id });
+    await getDb(ctx.db)
+      .update(email)
+      .set({ runId, status: "researching" })
+      .where(eq(email.messageId, source.messageId));
+    await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+    const grant = await findActivePurchaseAgentGrant(ctx.db, ctx.actor.userId);
+    const generation = crypto.randomUUID();
+    await getDb(ctx.db)
+      .update(runTable)
+      .set({
+        dispatchEventId: generation,
+        status: "running",
+        ledgerPartyId: party.id,
+      })
+      .where(eq(runTable.id, runId));
+    await insertOperation(getDb(ctx.db), {
+      runId,
+      operationId: "synthetic-claim",
+      kind: "claim_next_work",
+      inputFingerprint: "synthetic",
+      state: "completed",
+      result: { kind: "email", email: source },
+    });
+    const context = requireActor(
+      createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
+    );
+    const actorContext = {
+      ...context.actorContext,
+      channel: "mcp" as const,
+      agentId: "pi:synthetic-model",
+      runId,
+    };
+    const principal = { ...context, actorContext };
+    const passToken = crypto.randomUUID();
+    const { startPass } = await import("~/server/kernel/api");
+    const { purchaseDispatchPass } =
+      await import("~/server/workflows/purchase-dispatch-pass");
+    await startPass(ctx.db, purchaseDispatchPass, {
+      key: runId,
+      runId,
+      cursor: { runId, events: [] },
+    });
+    await getDb(ctx.db).execute(
+      sql`UPDATE "Pass" SET "claimToken"=${passToken}::uuid, "claimDeadline"=clock_timestamp()+interval '10 minutes' WHERE name='purchase.dispatch' AND key=${runId}`,
+    );
+    const extra = {
+      purchaseAgent: { runId, grantId: grant!.id, generation, passToken },
+    };
+    const call = async (
+      tool: string,
+      action: string,
+      args: AgentToolArguments,
+    ) =>
+      callMcpTool(
+        createMcpServer(),
+        tool,
+        {
+          action,
+          ...args,
+          _runExecution: {
+            runId,
+            operationId: crypto.randomUUID(),
+            generation,
+          },
+        },
+        principal,
+        extra,
+      );
+    for (const [tool, action, input] of [
+      ["ai_funding", "set_budget", { paidLimitUsd: 5, planLimitUsd: 3 }],
+      [
+        "run",
+        "discover_mail",
+        { mailboxId: "synthetic@example.test", paidAllowed: true },
+      ],
+      [
+        "entity",
+        "merge",
+        {
+          entity: "ingredient",
+          data: { keepId: "ING-ABCD", mergeIds: ["ING-BCDE"] },
+        },
+      ],
+      [
+        "machinery",
+        "decide",
+        {
+          entity: "product",
+          id: "PRD-ABCD",
+          decisions: [{ channel: "identity", kind: "same", field: "PRD-BCDE" }],
+        },
+      ],
+      [
+        "entity",
+        "merge",
+        {
+          entity: "product",
+          data: { keepId: "PRD-ABCD", mergeIds: ["PRD-BCDE"] },
+        },
+      ],
+      [
+        "finance",
+        "allocate_settlement",
+        {
+          transactionId: posting.shortcode,
+          priorAllocations: [],
+          allocations: [],
+        },
+      ],
+    ] satisfies [string, string, AgentToolArguments][]) {
+      const result = await call(tool, action, input);
+      expect(result._meta?.["cubby/error"]).toMatchObject({
+        reason:
+          tool === "finance" ||
+          (tool === "entity" && input.entity === "product")
+            ? "MACHINERY_DECISION_NOT_OFFERED"
+            : "RUN_CONTROL_REFUSED",
+      });
+    }
+  });
+
+  it("publishes the same catalog to a member and a delegated coordinator", async () => {
     await insertWithShortcode(ctx.db, "ledgerParty", {
       name: "Catalog photo member",
       kind: "member",
@@ -440,35 +590,12 @@ describe("MCP catalog", () => {
         purchaseAgent: { runId: run.id, grantId: "catalog-photo-grant" },
       },
     );
-    const actionsOf = (name: string) =>
-      z
-        .object({
-          properties: z.object({
-            action: z.object({ enum: z.array(z.string()) }),
-          }),
-        })
-        .parse(tools.find((tool) => tool.name === name)?.inputSchema).properties
-        .action.enum;
-
-    expect(tools.map((tool) => tool.name).sort()).toEqual([
-      "entity",
-      "entity_read",
-      "image_read",
-      "run",
-      "run_read",
-      "search_read",
-    ]);
-    expect(actionsOf("entity")).toEqual(["update"]);
-    expect(actionsOf("entity_read")).toEqual(["resolve"]);
-    expect(actionsOf("run").sort()).toEqual(["describe", "propose_groups"]);
-    expect(actionsOf("image_read").sort()).toEqual(["describe", "status"]);
-    expect(actionsOf("run_read").sort()).toEqual([
-      "describe",
-      "product_candidates",
-      "proposals",
-      "run_context",
-    ]);
-    expect(actionsOf("search_read")).toEqual(["similar", "describe"]);
+    const member = await listMcpTools(
+      createMcpServer(),
+      requireActor(requestContext),
+      {},
+    );
+    expect(tools).toEqual(member.tools);
   });
 
   // Failure modes: the outer action hides the writer's choice; omission or

@@ -22,12 +22,16 @@ import { reconcileNow } from "~/server/kernel/api";
 export async function convergeFinancialEvidence(
   db: Database,
   input: FinancialConvergenceInput,
-  _actor: ActorContext,
+  actor: ActorContext,
 ) {
   const q = repositoryQueries(db),
     id = await resolveOrThrow(db, "financialTransaction", input.transactionId);
-  const observations = await q.select().from(sourceOrderObservation);
-  await settleOrderEvidence(db, observations);
+  // The dispatcher has proved the delegated posting against its accepted order.
+  // Reconsidering other orders would publish outside the current claim.
+  if (!actor.agentId?.startsWith("pi:")) {
+    const observations = await q.select().from(sourceOrderObservation);
+    await settleOrderEvidence(db, observations);
+  }
   const outcomes = await reconcileNow(db, [{ kind: "purchaseEvent", key: id }]);
   const [saved] = await q
     .select({ purchaseId: purchase.shortcode, expenseId: expense.shortcode })

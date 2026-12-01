@@ -1,5 +1,4 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { validateToolArguments } from "@earendil-works/pi-ai";
 import {
   ToolTask,
   type HookApi,
@@ -223,33 +222,5 @@ describe("run agent tool behavior", () => {
     const stopped = await call("provider_failure");
     expect(stops).toBe(1);
     expect(stopped).toHaveProperty("control", { terminate: true });
-  });
-
-  it("converts loosely typed scalars", () => {
-    const tool = tools(fromPartial<RunServices>({})).find(
-      (candidate) => candidate.name === "report_agent_progress",
-    );
-    if (!tool) throw new Error("Missing photo progress tool");
-    const cases: Array<[string | number, boolean]> = [
-      ["TRUE", true],
-      ["False", false],
-      ["1", true],
-      ["0", false],
-      [1, true],
-      [0, false],
-    ];
-    for (const [sent, expected] of cases) {
-      const args = validateToolArguments(tool, {
-        type: "toolCall",
-        id: "call-1",
-        name: tool.name,
-        arguments: {
-          operationId: "op-1",
-          phase: "review",
-          awaitingApproval: sent,
-        },
-      });
-      expect(args.awaitingApproval).toBe(expected);
-    }
   });
 });

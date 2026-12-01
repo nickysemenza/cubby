@@ -20,6 +20,7 @@ import type {
   PublicOperationError,
   OperationResult,
 } from "~/lib/operation-result";
+import { withAgentSpendContext } from "~/server/ai/agent-spend-context";
 import { noteRequestOperation } from "~/server/db/db-observability";
 import {
   recordDatabaseWrite,
@@ -600,6 +601,7 @@ export type RunOperationOptions<
   readPolicy?: QueryReadPolicy;
 
   workload?: Workload;
+  external?: boolean;
   run: (
     context: AuthenticatedOperationContext,
     input: z.output<InputSchema>,
@@ -709,14 +711,69 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
         throwIfOperationAborted(options.request.signal);
 
         state.stage = "run";
-        state.mutationStarted = options.type === "mutation";
-        const rawOutput = await options.run(context, input, signal);
-        throwIfOperationAborted(options.request.signal);
-
-        state.stage = "output";
+        // A Mail settlement preview reads the financial evidence without opening a Run.
+        const mailPreview =
+          definition.id === "purchaseImport.mailResolve" &&
+          z.object({ dryRun: z.literal(true) }).safeParse(input).success;
+        state.mutationStarted = options.type === "mutation" && !mailPreview;
+        const run = (selected: typeof context) =>
+          withAgentSpendContext(selected.db, selected.actorContext, () =>
+            options.run(selected, input, signal),
+          );
+        const isSessionWrite =
+          state.mutationStarted &&
+          !context.actorContext.receiptRunId &&
+          context.actorContext.agentId?.startsWith("member-session:");
         const outputSchema = isOutputSchemaResolver(options.outputSchema)
           ? options.outputSchema(input)
           : options.outputSchema;
+        const rawOutput = isSessionWrite
+          ? await (async () => {
+              const { recordSessionOperation } =
+                await import("~/server/domains/run/repo/session-operation");
+              const supplied =
+                context.headers.get("idempotency-key") ??
+                options.request.headers.get("idempotency-key");
+              const operationId = supplied
+                ? z.string().trim().min(1).max(200).parse(supplied)
+                : crypto.randomUUID();
+              principal.responseHeaders.set("cubby-operation-id", operationId);
+              return recordSessionOperation(
+                context.db,
+                context.actorContext,
+                {
+                  operation: definition.id,
+                  operationId,
+                  input,
+                  external:
+                    !!options.external ||
+                    /^(?:run|ai|calendar|image|maintenance|mailbox|purchaseImport|import|photoImport)[.]/u.test(
+                      definition.id,
+                    ),
+                },
+                async (database, receiptRunId) => {
+                  const output = await run({
+                    ...context,
+                    actorContext: { ...context.actorContext, receiptRunId },
+                    db: database,
+                    services:
+                      database === context.db
+                        ? context.services
+                        : {
+                            ...context.services,
+                            recipeCosting:
+                              context.services.recipeCosting.bindTo(database),
+                          },
+                  });
+                  outputSchema.parse(output);
+                  return output;
+                },
+              );
+            })()
+          : await run(context);
+        throwIfOperationAborted(options.request.signal);
+
+        state.stage = "output";
         const data = outputSchema.parse(rawOutput);
         throwIfOperationAborted(options.request.signal);
         if (
@@ -824,6 +881,28 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
           };
         },
       );
+      const actor = principal.context.actorContext;
+      if (principal.channel === "cli" && actor.agentId) {
+        const [{ emitTelemetry }, { getSourceRelease }] = await Promise.all([
+          import("~/server/observability/telemetry"),
+          import("~/server/cf-env"),
+        ]);
+        await emitTelemetry(principal.context.db, {
+          version: 1,
+          queueType: "telemetry",
+          type: "mcp_tool_call",
+          eventId: crypto.randomUUID(),
+          occurredAt: new Date().toISOString(),
+          release: getSourceRelease().commit,
+          toolName: definition.id,
+          outcome: observed.result.ok ? "success" : "error",
+          registeredAtCall: !!definition.registered,
+          surface: "member_api",
+          userId: actor.userId,
+          clientId: actor.agentId,
+          ...(actor.runId && { runId: actor.runId }),
+        });
+      }
       return withReadMarker(observed.result);
     });
   };

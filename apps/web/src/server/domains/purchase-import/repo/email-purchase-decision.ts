@@ -38,6 +38,7 @@ import { writeEmailStateWhere } from "~/server/domains/email/repo/email-state-mu
 import { reopenMissingOriginalResearchForOrders } from "~/server/domains/email/repo/missing-original-disposition";
 import { reconcileEmailAcceptedAssociationFindings } from "~/server/domains/purchase-import/repo/gmail/observations";
 import { currentPurchaseLinkWait } from "~/server/domains/purchase-import/repo/purchase-link-choice";
+import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import {
@@ -58,11 +59,7 @@ export async function decideEmailPurchase(
   } = {},
 ) {
   const input = emailPurchaseDecisionInput.parse(raw);
-  if (actor.runId)
-    throw createAppError(
-      "MAIL_REQUEST_REFUSED",
-      "Only a member reviews an Email's Purchase link.",
-    );
+  requireMemberControl(actor);
   return householdWrite(db, async (database) => {
     const q = repositoryQueries(database);
     const purchaseId = await resolveOrThrow(

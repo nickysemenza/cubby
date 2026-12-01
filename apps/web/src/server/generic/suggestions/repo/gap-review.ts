@@ -40,7 +40,7 @@ export async function reviewGap(
     })
     .from(decision)
     .where(
-      sql`left(${decision.proposalHash}, 64)=${operationKey} AND ${decision.actorId}=${context.actorContext.userId}`,
+      sql`left(${decision.proposalHash}, 64)=${operationKey} AND ${decision.actorId}=${context.actorContext.agentId ?? context.actorContext.userId}`,
     )
     .limit(1);
   if (replayed && replayed.proposalHash !== proposalHash)

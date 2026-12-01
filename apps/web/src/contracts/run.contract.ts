@@ -18,6 +18,7 @@ import {
 } from "@cubby/schemas/mail-coverage-control";
 import {
   mailImportStatus,
+  expectedPaidOffer,
   paidOverBudgetUsd,
   setMailImportInput,
 } from "@cubby/schemas/mail-import-settings";
@@ -239,6 +240,7 @@ const runControlInput = z.object({
    * `run_now_paid` only: the spend past a spent paid budget the member
    * confirmed, valid for the current six-hour window.
    */
+  expectedPaidOffer: expectedPaidOffer.optional(),
   paidOverBudgetUsd: paidOverBudgetUsd.optional(),
 });
 const runRetryStepInput = z.object({

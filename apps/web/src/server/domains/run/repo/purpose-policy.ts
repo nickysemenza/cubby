@@ -6,23 +6,8 @@ import type { Database } from "~/server/db/database";
 import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
 import { run as runTable } from "~/server/db/retained-tables";
 
-export type RunCapability =
-  | "prepare"
-  | "commit_purchase_import"
-  | "generic_mutation"
-  | "attachment"
-  | "business_writer"
-  | "finalize"
-  | "photo_commit"
-  /** Review-queue metadata only: never changes household records. */
-  | "match_proposal"
-  /** Member Run lifecycle controls; no purpose may start or retry another Run. */
-  | "start_run"
-  /**
-   * A member's own review, approval or paid grant; no Run purpose holds it,
-   * so only a member session acting on the member's instruction calls these.
-   */
-  | "member_decision";
+/** Domain writer contracts, independent of the caller's tool catalog. */
+type RunCapability = "prepare" | "commit_purchase_import" | "photo_commit";
 
 /**
  * Everything generic Run code needs to know about one purpose. Code outside
@@ -54,38 +39,20 @@ const authorizesNothing: RunPurposePolicy = {
 
 const RUN_PURPOSE_POLICY = {
   mail_import: {
-    capabilities: new Set([
-      "prepare",
-      "commit_purchase_import",
-      "business_writer",
-      "finalize",
-      "match_proposal",
-    ]),
+    capabilities: new Set(["prepare", "commit_purchase_import"]),
     control: "owner",
     mailSources: "admitted",
     successorKeepsParent: true,
   },
   photo_inventory: {
-    capabilities: new Set([
-      "photo_commit",
-      "attachment",
-      "generic_mutation",
-      "finalize",
-      "match_proposal",
-    ]),
+    capabilities: new Set(["photo_commit"]),
     control: "household",
     mailSources: null,
     successorKeepsParent: false,
   },
   // A member's own import (a receipt, an order Email, a vendor export).
   file_import: {
-    capabilities: new Set([
-      "prepare",
-      "commit_purchase_import",
-      "business_writer",
-      "attachment",
-      "finalize",
-    ]),
+    capabilities: new Set(["prepare", "commit_purchase_import"]),
     control: "owner",
     mailSources: "owner",
     successorKeepsParent: false,

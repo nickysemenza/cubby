@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   BROWSER_AUTH,
+  API_AUTH,
   createAuthenticator,
   delegatedRunHolds,
   isChallenge,
@@ -43,6 +44,7 @@ beforeEach(() => {
     headers: new Headers(),
   });
   ports.context.mockImplementation(async ({ actor }) => ({
+    currentParty: async () => ({ id: "household-member" }),
     actorContext: actor,
     auth: { userId: actor.userId, sessionId: actor.sessionId },
   }));
@@ -175,7 +177,9 @@ describe("MCP tokens", () => {
       sessionId: null,
       clientId: "agent-fixture",
       purchaseAgentRunId: RUN_ID,
+      purchaseAgentModel: "synthetic-model",
       purchaseAgentGrantId: "grant-fixture",
+      purchaseAgentPassToken: RUN_ID,
       purchaseAgentGeneration: "generation-1",
     });
     expect(principal(await authenticate(mcpRequest(), MCP_AUTH))).toMatchObject(
@@ -195,12 +199,34 @@ describe("MCP tokens", () => {
     });
   });
 
+  it("refuses a verified login without a party in this household", async () => {
+    ports.verifyMcpToken.mockResolvedValue({ userId: "outside-login" });
+    ports.verifyApiKey.mockResolvedValue({
+      valid: true,
+      key: {
+        id: "synthetic-key",
+        configId: "http-api",
+        referenceId: "outside-login",
+      },
+    });
+    ports.context.mockResolvedValue({ currentParty: async () => null });
+    const api = request({
+      method: "POST",
+      headers: { "x-api-key": "synthetic-key" },
+    });
+    expect(await authenticate(mcpRequest(), MCP_AUTH)).toMatchObject({
+      status: 401,
+    });
+    expect(await authenticate(api, API_AUTH)).toMatchObject({ status: 401 });
+  });
+
   it("refuses a run-scoped token without its grant", async () => {
     ports.verifyMcpToken.mockResolvedValue({
       userId: "user-fixture",
       sessionId: null,
       clientId: "agent-fixture",
       purchaseAgentRunId: RUN_ID,
+      purchaseAgentModel: "synthetic-model",
     });
     expect(await authenticate(mcpRequest(), MCP_AUTH)).toMatchObject({
       status: 401,

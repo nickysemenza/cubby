@@ -741,11 +741,7 @@ its contents. Every record that exists at cutover gets an immutable
 proven; a new id is minted only when no existing record fits.
 
 Ambiguous identity is a gap for the member with `same` and `distinct`
-actions, and stays unbooked until decided (ADR 0025 item 6). When two existing
-records prove to be one, the kernel merges them without asking only if the
-proof is a unique complete payment match and the record that would be absorbed
-was created by Cubby and carries no decision; this is the one case in which
-Cubby merges on its own, amending ADR 0028 item 1. Every other case is a gap.
+actions, and stays unbooked until decided (ADR 0025 item 6). The kernel may merge on a unique complete payment match when Cubby created the absorbed record and it carries no decision. The Pi may merge claimed records when Cubby verifies a unique canonical identifier in the same issuer and variant namespace, the same canonical source order, or a unique complete payment match. The absorbed record must retain its evidence and carry no member decision. For settlement, the owning reconciler independently verifies the posting against retained order evidence. A proposed record id or an agent Decision supplies no identity or payment proof. Ambiguous targets remain for the member.
 
 A merge runs the declared merge policy inside the apply transaction: foreign
 keys, `EntityLink`, `EntityExternalId`, attachments and collision rules, as

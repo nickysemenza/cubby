@@ -70,6 +70,7 @@ import {
 } from "~/server/db/computed/product-brand-sql";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { checkPiWriteScope } from "~/server/db/pi-write-context";
 import {
   vendor,
   aiAnalysis,
@@ -1241,6 +1242,26 @@ async function publishPhotoGroupingBoundary(
     .where(eq(runTable.id, run.id));
 }
 
+function checkMutableGroups(
+  existingByKey: Map<string, ProposalRow>,
+  boundary: string | null | undefined,
+  input: z.output<typeof proposePhotoGroupsInput>,
+) {
+  const mutable = (key: string) =>
+    !existingByKey.has(key) ||
+    (key === boundary &&
+      existingByKey.get(key)?.state === "proposed" &&
+      existingByKey.get(key)?.origin === "coordinator");
+  if (
+    [
+      ...input.groups.map((group) => group.groupKey),
+      ...(input.removeGroupKeys ?? []),
+      ...(input.boundaryGroupKey ? [input.boundaryGroupKey] : []),
+    ].some((key) => !mutable(key))
+  )
+    throw new Error("The proposal is outside this coordinator's mutable page.");
+}
+
 /**
  * Create or replace `proposed` groups by groupKey and drop `removeGroupKeys`,
  * atomically, then re-check that every image sits in at most one live
@@ -1259,6 +1280,7 @@ export async function proposePhotoGroups(
   const input = proposePhotoGroupsInput.parse(rawInput);
   const run = await loadRun(db, input.runId);
   const frozenGroupKeys = await withTransactionDatabase(db, async (txDb) => {
+    await checkPiWriteScope(txDb);
     // Vendor merge/delete locks the same rows exclusively. Take shared locks
     // in its canonical order before touching proposal rows, through persistence.
     const brandCodes = [
@@ -1323,6 +1345,12 @@ export async function proposePhotoGroups(
       }
     }
     const existingByKey = new Map(existing.map((row) => [row.groupKey, row]));
+    if (origin === "coordinator")
+      checkMutableGroups(
+        existingByKey,
+        run.input?.groupingBoundaryGroupKey,
+        input,
+      );
     const frozen = input.groups
       .map((group) => group.groupKey)
       .filter((key) => {

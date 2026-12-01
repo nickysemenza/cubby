@@ -88,6 +88,8 @@ export const verifyMcpToken = async (request: Request) => {
         purchaseAgentRunId: delegation.run_id,
         purchaseAgentGrantId: delegation.grant_id,
         purchaseAgentGeneration: delegation.generation,
+        purchaseAgentPassToken: delegation.pass_token,
+        purchaseAgentModel: delegation.model,
       };
     }
   }

@@ -331,6 +331,7 @@ export type PhotoGroupProposalGroup = z.infer<typeof photoGroupProposalGroup>;
 export const proposePhotoGroupsInput = z
   .object({
     runId: runShortcode,
+    resultDetail: z.enum(["compact", "full"]).optional(),
     _runExecution: purchaseImportRunExecution.optional(),
     groups: z.array(photoGroupProposalGroup).max(200).default([]),
     /** Persist the last provisional item atomically with this page; null closes it. */
@@ -497,6 +498,7 @@ export const proposePhotoGroupsOutput = photoGroupProposalList.extend({
 export type ProposePhotoGroupsOutput = z.infer<typeof proposePhotoGroupsOutput>;
 
 export const listPhotoGroupProposalsInput = z.object({
+  resultDetail: z.enum(["compact", "full"]).optional(),
   runId: runShortcode,
 });
 

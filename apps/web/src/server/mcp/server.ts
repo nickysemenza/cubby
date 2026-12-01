@@ -9,7 +9,6 @@ import {
 import { type JSONType, z } from "zod";
 
 import { getSourceRelease } from "~/server/cf-env";
-import { purchaseAgentRunActions } from "~/server/domains/run/repo/agent-capabilities";
 import { ENTITY_KERNEL_ENTITIES } from "~/server/entity-kernel/contracts";
 import {
   PLAYBOOK_FILES,
@@ -20,16 +19,9 @@ import {
   MCP_TOOL_DECLARATIONS,
 } from "~/server/mcp/tool-bindings";
 
-import { purchaseAgentTools } from "./agent-tool-catalog";
 import { installToolCallTelemetryHandler } from "./tools/tool-call-telemetry";
 import { installMockStrippedListToolsHandler } from "./tools/tool-catalog";
-import type { ToolCatalogView } from "./tools/tool-catalog";
-import {
-  compiledMcpTools,
-  principalInExtra,
-  registerMcpTools,
-  type ToolExtra,
-} from "./tools/tool-registration";
+import { compiledMcpTools, registerMcpTools } from "./tools/tool-registration";
 import { createMcpClientValidator } from "./validation";
 
 /**
@@ -156,25 +148,6 @@ function registerPlaybookResources(server: McpServer) {
   }
 }
 
-/** The calling purchase agent sees only the actions its run's purpose mounts. */
-async function purchaseAgentCatalogView(
-  extra: ToolExtra,
-): Promise<ToolCatalogView | undefined> {
-  const principal = principalInExtra(extra);
-  if (!principal?.delegation) return undefined;
-  const { allowed, entityRead } = await purchaseAgentRunActions(
-    principal.context.db,
-    principal.delegation.runId,
-  );
-  const tools = new Map(
-    purchaseAgentTools(new Set(allowed), entityRead).map((tool) => [
-      tool.name,
-      tool,
-    ]),
-  );
-  return (name) => tools.get(name) ?? null;
-}
-
 export function createMcpServer() {
   const server = new McpServer(
     {
@@ -190,7 +163,7 @@ export function createMcpServer() {
   registerEntityCatalog(server);
   registerPlaybookResources(server);
   installToolCallTelemetryHandler(server);
-  installMockStrippedListToolsHandler(server, purchaseAgentCatalogView);
+  installMockStrippedListToolsHandler(server);
   return server;
 }
 

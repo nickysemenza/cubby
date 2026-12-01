@@ -461,11 +461,13 @@ export function FundingBudgetEditor({
  */
 export function PaidRunButton({
   label,
+  offer,
   budget,
   pending,
   onConfirm,
 }: {
   label: string;
+  offer?: string;
   budget: AiFundingStatus | undefined;
   pending: boolean;
   onConfirm: (paidOverBudgetUsd: number | undefined) => void;
@@ -482,7 +484,7 @@ export function PaidRunButton({
         size="sm"
         variant="outline"
         disabled={pending || !budget}
-        onClick={() => setStep("paid")}
+        onClick={() => setStep(offer && spent ? "over" : "paid")}
       >
         {label}
       </Button>
@@ -494,6 +496,9 @@ export function PaidRunButton({
           {step === "over" && paid ? (
             <AlertDialogHeader>
               <AlertDialogTitle>Spend past the paid budget?</AlertDialogTitle>
+              {offer && (
+                <AlertDialogDescription>{offer}</AlertDialogDescription>
+              )}
               <AlertDialogDescription>
                 This window has already spent {formatCurrency(paid.spentUsd)} of{" "}
                 {formatCurrency(paid.limitUsd)} on paid models. Allow this Run
@@ -513,6 +518,9 @@ export function PaidRunButton({
                   : ""}
                 .
               </AlertDialogDescription>
+              {offer && (
+                <AlertDialogDescription>{offer}</AlertDialogDescription>
+              )}
               {paid?.state === "refused" ? (
                 <AlertDialogDescription className="text-destructive">
                   The AI Gateway balance was empty

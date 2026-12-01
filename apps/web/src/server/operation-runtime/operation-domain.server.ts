@@ -24,6 +24,8 @@ type OperationDomainDescriptor = {
     readonly input: z.ZodType;
     readonly output: z.ZodType;
     readonly readPolicy?: QueryReadPolicy;
+    readonly modelBacked?: true;
+    readonly openWorld?: true;
   };
 };
 
@@ -153,6 +155,8 @@ function operationHandlerFor<Descriptor extends OperationDomainDescriptor>(
       outputSchema,
       request: options.request,
       readPolicy: descriptor.definition.readPolicy,
+      external:
+        descriptor.definition.openWorld || descriptor.definition.modelBacked,
       run: (context, parsed, signal) => run({ ...context, signal }, parsed),
     });
 }

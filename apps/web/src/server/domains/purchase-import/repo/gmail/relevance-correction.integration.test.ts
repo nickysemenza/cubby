@@ -956,7 +956,7 @@ describe("member-only exact original relevance correction", () => {
     "stale_reviewed",
     "foreign_owner",
     "disconnected_account",
-    "actor_run",
+    "pi_actor",
     "frozen_assignment",
     "ambiguous_assignment",
     "changed_id",
@@ -995,8 +995,12 @@ describe("member-only exact original relevance correction", () => {
         await getDb(ctx.db)
           .delete(account)
           .where(eq(account.accountId, mailboxId));
-      if (failure === "actor_run")
-        actor = { ...actor, runId: runEntityId.parse(crypto.randomUUID()) };
+      if (failure === "pi_actor")
+        actor = {
+          ...actor,
+          agentId: "pi:synthetic",
+          runId: runEntityId.parse(crypto.randomUUID()),
+        };
       if (
         failure === "frozen_assignment" ||
         failure === "ambiguous_assignment"
@@ -1061,7 +1065,7 @@ describe("member-only exact original relevance correction", () => {
         "stale_expected",
         "foreign_owner",
         "disconnected_account",
-        "actor_run",
+        "pi_actor",
         "frozen_assignment",
         "ambiguous_assignment",
       ].includes(failure);

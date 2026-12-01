@@ -459,6 +459,21 @@ export const photoImportHandlers = implementOperationDomain(
         throw new Error(
           "Photo Run notes or one photo exceed the bounded context budget; preserve the evidence and review this Run manually",
         );
+      if (
+        context.actorContext.agentId?.startsWith("pi:") &&
+        context.actorContext.runId &&
+        context.actorContext.generation &&
+        cursor === 0
+      ) {
+        await (
+          await import("~/server/domains/photo-import/repo/run/photo-page-claim")
+        ).recordOfferedPhotoPage(
+          context.db,
+          context.actorContext.runId,
+          context.actorContext.generation,
+          page,
+        );
+      }
       return page;
     },
     productCandidates: async (context, input) => ({
@@ -484,10 +499,9 @@ export const photoImportHandlers = implementOperationDomain(
         context.db,
         buildCrudServices,
         input,
-        context.actorContext.channel === "mcp" &&
-          input._runExecution?.generation
+        context.actorContext.agentId?.startsWith("pi:")
           ? "coordinator"
-          : context.actorContext.channel === "mcp"
+          : context.actorContext.agentId
             ? "external_agent"
             : "member",
         input._runExecution?.generation,

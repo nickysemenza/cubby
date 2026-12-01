@@ -282,7 +282,7 @@ Foreground, retired, reviewed and excluded work stays held.
 
 Pi (`agent-host.ts`, `server/domains/purchase-agent/`) runs on the generic agent
 tools (`claim_next_import_work`, `stop_import_run_for_review`) plus the MCP
-actions its manifest mounts (`packages/schemas/src/import-run-agent.ts`), called
+household actions published to every Member session, called
 in process through the MCP handler with a run-bound delegation
 (`agent-services.ts` `mcpFetch`). Instructions:
 `.agents/skills/purchase-import/references/mail-import.md` via
@@ -462,14 +462,15 @@ retained Emails whose undecided order event names the new or updated
 Purchase's order id and no other Purchase (`linkExactOrderEmails`, an automatic
 decision; see [Emails sections](../../../../../../../docs/entities.md#one-declaration-several-consumers)).
 `purchase_import.mail_resolve` records a lifecycle link, an unresolved gap or
-an unrelated disposal, which deletes the retained copy unless a reviewed
+a member-confirmed unrelated disposal, which deletes the retained copy unless a reviewed
 decision or import uses it; the daily catch-up retries a disposal lost after
 its disposition, and a repeated `unrelated` resolve replays without the copy.
 
 A Mail import Run may read its member's retained Emails from the mailboxes it
 admitted, but writes (prepare, commit, resolve) only the Emails on its roster
 (`mail-run-membership.ts`), and every mail call refuses it once it is
-cancelled, finished, retired or deleted. Naming another original in `prepare`
+cancelled, finished, retired or deleted. A Pi write stays within the current
+claim. A Member session naming another original in `prepare`
 or a `linked` resolve admits it to the roster
 (`operations/mail-source-admission.ts`) only when the `mail-source-relation`
 decision confidently finds the same purchase as a roster Email (or, along a
@@ -688,9 +689,7 @@ in-process boundary enforced by construction:
   a fresh five-minute delegation bearer bound to the Run and the member's live
   Purchase Agent grant; the MCP handler verifies it, the grant, that the member
   started the Run and owns it through their LedgerParty (a photo Run may be
-  owned by the other member's party) (`delegatedRunHolds`), and narrows every
-  tool to the purpose's manifest actions
-  (`importRunAgentManifest[purpose].mcpActions`). The agent never holds the
+  owned by the other member's party) (`delegatedRunHolds`), and checks each write against the current claim under the signed generation. The agent never holds the
   token, and the host reads the agent's request before opening its database
   scope.
 - Oxlint rule `cubby/purchase-agent-boundary` (`tools/oxlint/cubby/`) fails any
@@ -755,8 +754,7 @@ is absent until the tool is loaded. Its prompt catalog inlines no declarations: 
 already carry their schemas, and deferred reads remain discoverable on demand.
 Wrappers restrict the prompt
 catalog, script discovery and dispatch to `entity_read` and
-`purchase_import_read`, still narrowed by the Mail manifest and checked by
-the delegated MCP handler. Exact input signatures are discovered inside the
+`purchase_import_read`, checked by the shared MCP handler. Exact input signatures are discovered inside the
 sandbox with `describeTool`. Read calls return structured JSON objects directly. The
 MCP runner validates domain outputs; Pi's programmatic channel declares the
 shared object transport contract rather than copying the entity output unions.

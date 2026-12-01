@@ -87,7 +87,7 @@ recovery when Code Mode is unavailable.
      `waitingOn` the same way, since a wait that names nothing never reopens;
      `invalid_extraction`, `attempt_limit` and `unknown` are agent work.
      `disposition` is always an object, never a bare word:
-     `{"kind":"unresolved","category":"missing_evidence","reason":"what is missing","waitingOn":{"kind":"order","orderId":"…","vendorId":"VEN-…"}}`, and likewise `kind: "unrelated"`.
+     `{"kind":"unresolved","category":"missing_evidence","reason":"what is missing","waitingOn":{"kind":"order","orderId":"…","vendorId":"VEN-…"}}`, and a member can dispose of an unrelated original with `kind: "unrelated"`.
      The claim's `known` holds the lookups an Email usually starts with:
      `senderVendor`, the Vendor its sender proves (null when none), and
      `purchases`, the live Purchases (at most 5) whose order id is one of
@@ -206,9 +206,8 @@ recovery when Code Mode is unavailable.
      linking never manufactures itemization or resolves unknown Product facts.
      When that Purchase is not itemized yet (`known.purchases[].imported` is
      false), still link the notice; itemizing is the order confirmation's
-     work. Import from the confirmation in this Run only when it is already
-     yours (`boundToRun`) or a `purchase_import` `mail_search` shows it `pending` or
-     `unsettled`. When no Purchase exists yet and the confirmation is yours or
+     work. The Pi imports only the confirmation in its current claim. A member
+     session can also admit a pending or unsettled confirmation through the import flow. When no Purchase exists yet and the confirmation is yours or
      admissible, import it first, then link the notice; a full batch still
      admits it, so never resolve the notice unresolved just to wait for it.
      When the confirmation is not available, record the package with a null
@@ -262,14 +261,16 @@ recovery when Code Mode is unavailable.
      an existing Purchase as evidence is fine and binds nothing.
    - **An order whose Purchase you cannot establish**: `purchase_import` `mail_resolve` with
      `unresolved` and the concrete gap.
-   - **Not about a purchase**: `purchase_import` `mail_resolve` with `unrelated`. Cubby deletes
-     its unprotected retained copy.
+   - **Not about a purchase**: The Pi leaves the original for member review using
+     an unresolved disposition that explains why it appears unrelated. A member
+     session can confirm `unrelated` to dispose of the unprotected retained copy.
 4. When the order's original is missing (a shipment Email for an order you have
-   not seen), `purchase_import` `mail_search` by order number, sender or Vendor before
-   deciding it is unresolved, and read retained matches from the same
-   mailbox with `purchase_import_read` `mail_read` for context. A search result alone is
-   not evidence. To import or link a supporting original of the same
-   purchase, name it in `prepare` or `resolve` like an admitted Email: Cubby
+   not seen), check retained matches with `purchase_import_read.mail_read` for
+   context. The Pi leaves a named Evidence wait when its claimed original is
+   missing. Member sessions can search Gmail by order number, sender or Vendor
+   with `purchase_import.mail_search`. A search result alone is not evidence.
+   A member session can import or link a supporting original of the same
+   purchase by naming it in `prepare` or `resolve` like an admitted Email: Cubby
    admits it to this Run only when its decisions establish the same purchase
    and the recipient's own transaction, within the Run's limits; otherwise
    the call refuses with a CONFLICT naming the missing link.

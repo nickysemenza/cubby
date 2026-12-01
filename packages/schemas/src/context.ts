@@ -20,6 +20,12 @@ export const auditChannelSchema = z.enum(AUDIT_CHANNELS);
 export type AuditChannel = z.infer<typeof auditChannelSchema>;
 
 export interface ActorAttribution {
+  /** Verified producer when a session or the Pi acts for a member. */
+  agentId?: string | null;
+  /** Dispatch generation from the verified Pi delegation. */
+  generation?: string;
+  /** Groups session receipts without granting Run execution authority. */
+  receiptRunId?: RunId;
   oauthClientId: string | null;
   deviceId: DeviceId | null;
   runId: RunId | null;
@@ -38,6 +44,8 @@ export function buildActorContext(
   return {
     userId,
     channel,
+    agentId: attribution.agentId ?? null,
+    ...(attribution.generation && { generation: attribution.generation }),
     oauthClientId: attribution.oauthClientId ?? null,
     deviceId: attribution.deviceId ?? null,
     runId: attribution.runId ?? null,

@@ -1,0 +1,843 @@
+import { financialSettlementAllocationInput } from "@cubby/schemas/financial-booking";
+import type { RunId, EmailId, ProductId } from "@cubby/schemas/identifiers";
+import { runEntityId } from "@cubby/schemas/identifiers";
+import type { AgentToolArguments } from "@cubby/schemas/import-run-agent";
+import { decisionActorKind } from "@cubby/schemas/kernel/stage";
+import { mailReadOut, mailResolveInput } from "@cubby/schemas/mailbox-research";
+import { proposePhotoGroupsInput } from "@cubby/schemas/photo-import-run";
+import {
+  extractedPurchaseLine,
+  type ExtractedPurchaseLine,
+  preparePurchaseImportInput,
+  commitPurchaseImportInput,
+} from "@cubby/schemas/purchase-import";
+import {
+  recordShipmentEvidenceInput,
+  type RetainedShipmentEvidence,
+} from "@cubby/schemas/shipment-evidence";
+import { and, eq, gt, inArray, isNull, sql } from "drizzle-orm";
+import { escapeRegExp } from "es-toolkit";
+import { z } from "zod";
+
+import type { Database } from "~/server/db/database";
+import { getDb } from "~/server/db/helpers/core";
+import { PiEvidenceHold } from "~/server/db/pi-write-context";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import {
+  auditLog,
+  decision,
+  email,
+  expense,
+  importPreparedLine,
+  importPreparedOrder,
+  importSourceProduct,
+  importSourceOrder,
+  run,
+  runOperation,
+  purchase,
+  product,
+  financialTransaction,
+  vendor,
+  entityExternalId,
+} from "~/server/db/schema";
+import {
+  readEmailPurchaseAssociations,
+  readEmailAcceptedSourceOrders,
+} from "~/server/domains/email/repo/email-purchase-associations";
+import { readOfferedPhotoPage } from "~/server/domains/photo-import/repo/run/photo-page-claim";
+import { readRemainingPhotoRunContext } from "~/server/domains/photo-import/repo/run/proposals";
+import {
+  externalIdKey,
+  findProductsByExternalIds,
+} from "~/server/domains/product/repo/find-by-external-ids";
+import { previewMergeProducts } from "~/server/domains/product/repo/merge";
+import { lookupProductIdentifierSources } from "~/server/domains/product/repo/product-identifier-source";
+import { loadProductIdentifierClaims } from "~/server/domains/product/repo/product-identity-claims";
+import { normalizeOrderKey } from "~/server/domains/purchase-import/policy/order-identity";
+import { provenEmailSettlement } from "~/server/domains/purchase-import/repo/settlement-proof";
+import { lineIdentifierRequests } from "~/server/domains/purchase-import/repo/writer-decisions";
+import { findActivePurchaseAgentGrant } from "~/server/domains/run/repo/agent-auth";
+import { trackingIdentityNumber } from "~/server/domains/shipment/repo/carrier-recognition";
+import { createAppError } from "~/server/errors/app-error";
+import {
+  resolveOrThrow,
+  resolveLiveShortcode,
+} from "~/server/generic/shortcode/repo/shortcode-resolver";
+import type { RunDelegation } from "~/server/http/authenticate";
+import { fenceClaim } from "~/server/kernel/claim";
+import { recordSubject } from "~/server/kernel/keys";
+
+const notAssigned = () =>
+  createAppError(
+    "RUN_CONTROL_REFUSED",
+    "This write is not assigned to the Pi's current claim.",
+  );
+const noProof = () =>
+  createAppError(
+    "MACHINERY_DECISION_NOT_OFFERED",
+    "Current retained evidence does not prove this target.",
+  );
+const requireAssigned = (ok: boolean) => {
+  if (!ok) throw notAssigned();
+};
+const requireProof = (ok: boolean) => {
+  if (!ok) throw noProof();
+};
+
+const claimRead = mailReadOut.pick({ checksum: true, content: true });
+const mailClaim = z.object({
+  read: claimRead.nullish(),
+  kind: z.literal("email"),
+  email: z.object({
+    mailboxId: z.string(),
+    messageId: z.string(),
+    checksum: z.string(),
+  }),
+});
+const photoClaim = z.object({ kind: z.literal("photo_inventory") });
+
+/** Held at the household gate before looking up any caller-supplied target. */
+export async function assertPiWriteScope(
+  db: Database,
+  delegation: RunDelegation,
+  action: string,
+  args: AgentToolArguments,
+) {
+  const q = getDb(db);
+  const id = runEntityId.parse(delegation.runId);
+  if (!delegation.passToken) throw notAssigned();
+  await fenceClaim(
+    repositoryQueries(db),
+    { table: "Pass", name: "purchase.dispatch", key: id },
+    delegation.passToken,
+  );
+  const [owner] = await q
+    .select({
+      userId: run.actorUserId,
+      shortcode: run.shortcode,
+      party: run.ledgerPartyId,
+      generation: run.dispatchEventId,
+      purpose: run.purpose,
+    })
+    .from(run)
+    .where(
+      and(
+        eq(run.id, id),
+        eq(run.status, "running"),
+        isNull(run.retiredAt),
+        isNull(run.deletedAt),
+      ),
+    )
+    .for("no key update");
+  if (
+    !owner ||
+    !delegation.generation ||
+    owner.generation !== delegation.generation
+  )
+    throw notAssigned();
+  if (
+    !owner.userId ||
+    !(await findActivePurchaseAgentGrant(db, owner.userId, delegation.grantId))
+  )
+    throw notAssigned();
+  if (action === "ai.stop_automatic_work") return;
+  if (action === "run.lifecycle" && args.controlAction === "cancel") {
+    requireAssigned(args.runId === owner.shortcode);
+    return;
+  }
+  const [latest] = await q
+    .select({
+      id: runOperation.id,
+      result: runOperation.result,
+      completedAt: runOperation.completedAt,
+    })
+    .from(runOperation)
+    .where(
+      and(
+        eq(runOperation.runId, id),
+        eq(runOperation.kind, "claim_next_work"),
+        eq(runOperation.state, "completed"),
+      ),
+    )
+    .orderBy(sql`${runOperation.completedAt} DESC, ${runOperation.id} DESC`)
+    .limit(1);
+  async function unchanged(records: string[]) {
+    if (!latest?.completedAt || !records.length) throw notAssigned();
+    const [outside] = await q
+      .select({ id: auditLog.id })
+      .from(auditLog)
+      .where(
+        and(
+          inArray(auditLog.entityId, records),
+          gt(auditLog.createdAt, latest.completedAt),
+          sql`${auditLog.runId} IS DISTINCT FROM ${id}`,
+        ),
+      )
+      .limit(1);
+    requireAssigned(!outside);
+  }
+  if (owner.purpose === "photo_inventory") {
+    if (!latest || !photoClaim.safeParse(latest.result).success)
+      throw notAssigned();
+    return checkPhotoScope(
+      db,
+      id,
+      owner.shortcode,
+      latest.id,
+      delegation.generation,
+      action,
+      args,
+      unchanged,
+    );
+  }
+  const claim = mailClaim.safeParse(latest?.result).data;
+  const claimed = claim?.email;
+  if (owner.purpose !== "mail_import" || !owner.party || !claimed)
+    throw notAssigned();
+  const [source] = await q
+    .select({
+      id: email.id,
+      shortcode: email.shortcode,
+      keysChecksum: email.mailKeysChecksum,
+      tracking: email.trackingKeys,
+    })
+    .from(email)
+    .where(
+      and(
+        eq(email.runId, id),
+        eq(email.ledgerPartyId, owner.party),
+        eq(email.provider, "gmail"),
+        eq(email.mailboxId, claimed.mailboxId),
+        eq(email.messageId, claimed.messageId),
+        eq(email.checksum, claimed.checksum),
+        eq(email.status, "researching"),
+        isNull(email.deletedAt),
+      ),
+    )
+    .for("update");
+  if (!source) throw notAssigned();
+  await unchanged([source.id]);
+  const purchases = (await readEmailPurchaseAssociations(db, source.id)).filter(
+    (row) => !row.purchaseDeleted,
+  );
+  const purchaseCodes = new Set(purchases.map((row) => row.shortcode));
+  const known = z
+    .object({
+      known: z
+        .object({
+          senderVendor: z
+            .object({ id: z.string(), name: z.string() })
+            .nullable()
+            .optional(),
+          products: z
+            .object({
+              candidates: z.array(z.object({ productId: z.string() })),
+            })
+            .optional(),
+          purchases: z
+            .array(
+              z.object({
+                id: z.string(),
+                orderId: z.string(),
+                vendorId: z.string(),
+              }),
+            )
+            .optional(),
+          orderIds: z.array(z.string()).optional(),
+        })
+        .nullable()
+        .optional(),
+    })
+    .parse(latest?.result).known;
+  const candidateProducts = new Set(
+    known?.products?.candidates.map((row) => row.productId),
+  );
+  const permittedOrderTarget = (code: string): boolean => {
+    if (purchaseCodes.has(code)) return true;
+    const matches = known?.purchases?.filter(
+      (p) =>
+        p.vendorId === known.senderVendor?.id &&
+        known.orderIds?.includes(p.orderId),
+    );
+    return matches?.length === 1 && matches[0]?.id === code;
+  };
+  const printed =
+    claim?.read?.checksum === claimed.checksum ? claim.read.content : null;
+  const verifyLine = (line: ExtractedPurchaseLine) => {
+    if (!line.sku && !line.productUrl) return;
+    requireProof(!!known?.senderVendor && !!printed);
+    if (line.sku) {
+      const sku = new RegExp(
+        `(?:^|[^\\p{L}\\p{N}_-])${escapeRegExp(line.sku)}(?:$|[^\\p{L}\\p{N}_-])`,
+        "u",
+      );
+      const body = printed?.bodyText ?? "";
+      requireProof(sku.test(body) && body.includes(line.title));
+    }
+    if (line.productUrl)
+      requireProof(
+        printed?.links.some((link) => link.href === line.productUrl) === true,
+      );
+  };
+  const externalKey = `gmail:${claimed.mailboxId}:${claimed.messageId}`;
+  const checkPackages = (packets: readonly RetainedShipmentEvidence[]) =>
+    verifyClaimedPackages(
+      packets,
+      source.keysChecksum === claimed.checksum ? (source.tracking ?? []) : [],
+    );
+  if (action === "purchase_import.prepare")
+    return checkPreparedSource(
+      args,
+      claimed,
+      externalKey,
+      known?.senderVendor,
+      known?.orderIds ?? [],
+      checkPackages,
+      verifyLine,
+      permittedOrderTarget,
+    );
+  if (action === "purchase_import.commit")
+    return checkCommit(
+      db,
+      id,
+      args,
+      claimed,
+      externalKey,
+      candidateProducts,
+      known?.senderVendor?.id,
+      verifyLine,
+      permittedOrderTarget,
+    );
+  if (action === "purchase_import.mail_resolve")
+    return checkMailDisposition(
+      args,
+      claimed,
+      permittedOrderTarget,
+      checkPackages,
+    );
+  if (action === "shipments.record") {
+    const input = recordShipmentEvidenceInput.parse(args);
+    requireAssigned(
+      input.source.kind === "email" &&
+        input.source.emailId === source.shortcode &&
+        input.source.checksum === claimed.checksum,
+    );
+    if (input.purchaseId) requireProof(purchaseCodes.has(input.purchaseId));
+    checkPackages(input.shipments);
+    return;
+  }
+  const lines = purchases.length
+    ? await q
+        .select({
+          id: expense.shortcode,
+          product: product.id,
+          productCode: product.shortcode,
+        })
+        .from(expense)
+        .leftJoin(
+          product,
+          and(eq(product.id, expense.productId), isNull(product.deletedAt)),
+        )
+        .where(
+          and(
+            inArray(
+              expense.purchaseId,
+              purchases.map((row) => row.id),
+            ),
+            isNull(expense.deletedAt),
+          ),
+        )
+    : [];
+  if (action === "suggestions.research" || action === "machinery.decide") {
+    requireAssigned(!args.run || args.run === owner.shortcode);
+    return checkMailRecord(args);
+  }
+  if (action === "entity.update") {
+    z.strictObject({ notes: z.string() }).parse(args.data);
+    return checkMailRecord(args);
+  }
+  async function checkMailRecord(target: AgentToolArguments) {
+    const { entity, id: code } = z
+      .object({
+        entity: z.enum(["email", "purchase", "expense", "product"]),
+        id: z.string(),
+      })
+      .parse(target);
+    const assigned =
+      entity === "email"
+        ? code === source?.shortcode
+        : entity === "purchase"
+          ? purchaseCodes.has(code)
+          : entity === "expense"
+            ? lines.some((row) => row.id === code)
+            : lines.some((row) => row.productCode === code);
+    requireAssigned(assigned);
+    await unchanged([await resolveOrThrow(db, entity, code)]);
+  }
+  if (action === "entity.merge")
+    return checkProductMerge(db, source.id, lines, args, unchanged, claimed);
+  if (action === "finance.allocate_settlement" || action === "finance.converge")
+    return checkSettlement(db, source, action, args, unchanged, claimed);
+  if (action.startsWith("finance.") || action === "shipments.merge")
+    throw noProof();
+  throw notAssigned();
+}
+
+async function checkPhotoScope(
+  db: Database,
+  id: RunId,
+  runCode: string,
+  claimId: string,
+  generation: string,
+  action: string,
+  args: AgentToolArguments,
+  unchanged: (ids: string[]) => Promise<void>,
+) {
+  const page = await readRemainingPhotoRunContext(db, runCode);
+  const offered = await readOfferedPhotoPage(db, id, claimId, generation);
+  if (!offered) throw notAssigned();
+  const photos = new Set(
+    page.images
+      .filter((row) => offered.images.includes(row.id))
+      .map((row) => String(row.id)),
+  );
+  const boundary = page.boundaryGroup;
+  const currentBoundary =
+    boundary &&
+    offered.boundary?.groupKey === boundary.groupKey &&
+    offered.boundary.updatedAt === boundary.updatedAt;
+  if (boundary && currentBoundary)
+    for (const row of [...boundary.images, ...(boundary.skip ?? [])])
+      photos.add(row.id);
+  if (action === "run.propose_groups") {
+    const input = proposePhotoGroupsInput.parse(args);
+    requireAssigned(
+      input.runId === runCode &&
+        (input.removeGroupKeys ?? []).every(
+          (key) =>
+            key === offered.boundary?.groupKey &&
+            key === boundary?.groupKey &&
+            offered.boundary?.updatedAt === boundary?.updatedAt,
+        ),
+    );
+    for (const group of input.groups) {
+      if (group.groupKey === boundary?.groupKey)
+        requireAssigned(!!currentBoundary);
+      requireAssigned(
+        [...group.images, ...(group.skip ?? [])].every((row) =>
+          photos.has(row.id),
+        ),
+      );
+    }
+    const codes = [
+      ...new Set(
+        input.groups.flatMap((group) =>
+          [...group.images, ...(group.skip ?? [])].map((photo) => photo.id),
+        ),
+      ),
+    ];
+    if (codes.length)
+      await unchanged(
+        await Promise.all(
+          codes.map((code) => resolveOrThrow(db, "image", code)),
+        ),
+      );
+    return;
+  }
+  if (action === "entity.update" && args.entity === "image") {
+    requireAssigned(typeof args.id === "string" && photos.has(args.id));
+    await unchanged([await resolveOrThrow(db, "image", String(args.id))]);
+    const data = z.record(z.string(), z.unknown()).parse(args.data);
+    requireAssigned(
+      Object.keys(data).every((key) => ["description", "notes"].includes(key)),
+    );
+    return;
+  }
+  if (action === "suggestions.research" || action === "machinery.decide") {
+    requireAssigned(
+      args.entity === "image" &&
+        typeof args.id === "string" &&
+        photos.has(args.id) &&
+        (!args.run || args.run === runCode),
+    );
+    await unchanged([await resolveOrThrow(db, "image", String(args.id))]);
+    return;
+  }
+  throw notAssigned();
+}
+
+async function checkProductMerge(
+  db: Database,
+  sourceId: EmailId,
+  lines: {
+    id: string;
+    product: ProductId | null;
+    productCode: string | null;
+  }[],
+  args: AgentToolArguments,
+  unchanged: (ids: string[]) => Promise<void>,
+  claimed: z.output<typeof mailClaim>["email"],
+) {
+  const q = getDb(db);
+  requireProof(args.entity === "product");
+  const { keepId, mergeIds } = z
+    .strictObject({
+      keepId: z.string(),
+      mergeIds: z.array(z.string()).length(1),
+    })
+    .parse(args.data);
+  const keep = lines.find((row) => row.productCode === keepId)?.product;
+  const retire = lines.find((row) => row.productCode === mergeIds[0])?.product;
+  if (!keep || !retire || keep === retire) throw noProof();
+  await unchanged([keep, retire]);
+  const impacts = await previewMergeProducts(db, {
+    keepId: keep,
+    mergeIds: [retire],
+  });
+  requireAssigned(
+    !impacts.blockers.length &&
+      impacts.changes.every(
+        (change) =>
+          change.edgeKey === "Expense.productId" ||
+          change.edgeKey === "EntityExternalId.entityId" ||
+          change.edgeKey === "ImportSourceProduct.productId" ||
+          (!change.edgeKey &&
+            [
+              "soft-delete-merged-product",
+              "carry-product-fields",
+              "carry-product-aliases",
+              "carry-product-tags",
+              "rebuild-conversion-coverage",
+            ].includes(change.code)),
+      ),
+  );
+  const otherExpenses = await q
+    .select({ code: expense.shortcode })
+    .from(expense)
+    .where(eq(expense.productId, retire));
+  requireAssigned(
+    otherExpenses.every((row) => lines.some((line) => line.id === row.code)),
+  );
+  const claims = await loadProductIdentifierClaims(db, retire);
+  const keys = await q
+    .select()
+    .from(entityExternalId)
+    .where(
+      and(
+        eq(entityExternalId.entityId, keep),
+        isNull(entityExternalId.deletedAt),
+      ),
+    );
+  const acceptedOrders = await readEmailAcceptedSourceOrders(db, sourceId);
+  const originals = await q
+    .select({ observation: importSourceOrder.acceptedObservationId })
+    .from(importSourceProduct)
+    .innerJoin(
+      importSourceOrder,
+      eq(importSourceOrder.id, importSourceProduct.sourceOrderId),
+    )
+    .where(eq(importSourceProduct.productId, retire));
+  requireAssigned(
+    originals.every((original) =>
+      acceptedOrders.some(
+        (order) => order.sourceOrderId === original.observation,
+      ),
+    ),
+  );
+  const matched = claims.some(
+    (claim) =>
+      claim.exactVariant &&
+      acceptedOrders.some(
+        (order) =>
+          !order.purchaseDeleted && order.sourceOrderId === claim.sourceOrderId,
+      ) &&
+      keys.some(
+        (key) =>
+          key.source === claim.source &&
+          key.kind === claim.kind &&
+          key.externalId === claim.value,
+      ),
+  );
+  if (!matched)
+    throw new PiEvidenceHold(
+      claimed,
+      "identity_ambiguity",
+      "The claimed Products lack a shared, verified variant identifier. Review the possible duplicate.",
+    );
+  const subject = recordSubject("product", retire);
+  const [choice] = await q
+    .select({ id: decision.id })
+    .from(decision)
+    .where(
+      sql`${decision.actorKind} = ${decisionActorKind.enum.member} AND (${decision.subject} = ${subject} OR ${decision.other} = ${subject})`,
+    )
+    .limit(1);
+  if (choice)
+    throw new PiEvidenceHold(
+      claimed,
+      "identity_ambiguity",
+      "The absorbed Product has a member decision. Review the possible duplicate.",
+    );
+  return;
+}
+
+async function checkSettlement(
+  db: Database,
+  source: { id: EmailId; shortcode: string },
+  action: string,
+  args: AgentToolArguments,
+  unchanged: (ids: string[]) => Promise<void>,
+  claimed: z.output<typeof mailClaim>["email"],
+) {
+  const q = getDb(db);
+  const parsed = z.object({ transactionId: z.string() }).parse(args);
+  const txId = await resolveLiveShortcode(
+    db,
+    parsed.transactionId,
+    "financialTransaction",
+  );
+  if (!txId) throw noProof();
+  const proven = await provenEmailSettlement(db, source.id, txId);
+  if (!proven) {
+    const orders = await readEmailAcceptedSourceOrders(db, source.id);
+    if (orders.some((order) => !order.purchaseDeleted))
+      throw new PiEvidenceHold(
+        claimed,
+        "member_decision",
+        "The accepted order and bank evidence do not prove a unique settlement. Review the conflict.",
+      );
+    throw noProof();
+  }
+  await unchanged([txId, source.id]);
+  if (action === "finance.allocate_settlement") {
+    const input = financialSettlementAllocationInput.parse(args);
+    const [allocation] = input.allocations;
+    const [posting] = await q
+      .select({ amount: financialTransaction.amount })
+      .from(financialTransaction)
+      .where(eq(financialTransaction.id, txId));
+    requireProof(
+      input.priorAllocations.length === 0 &&
+        !input.acknowledgeConflicts &&
+        input.allocations.length === 1 &&
+        !!allocation &&
+        allocation.purchaseId === proven.purchaseId &&
+        allocation.confirmsMerchant === false &&
+        posting?.amount === BigInt(Math.round(allocation.amount * 100)),
+    );
+  } else
+    requireProof(
+      !args.advice && (!args.emailId || args.emailId === source.shortcode),
+    );
+  return;
+}
+
+function checkPreparedSource(
+  args: AgentToolArguments,
+  claimed: z.output<typeof mailClaim>["email"],
+  externalKey: string,
+  vendor: { id: string; name: string } | null | undefined,
+  orderKeys: readonly string[],
+  checkPackages: (packets: readonly RetainedShipmentEvidence[]) => void,
+  verifyLine: (line: ExtractedPurchaseLine) => void,
+  permittedOrderTarget: (code: string) => boolean,
+) {
+  const input = preparePurchaseImportInput.parse(args);
+  for (const order of input.orders) {
+    requireAssigned(
+      order.source.kind === "mail_message" &&
+        order.source.externalKey === externalKey &&
+        order.source.checksum === claimed.checksum &&
+        order.evidenceChecksum === claimed.checksum,
+    );
+    if (order.targetPurchaseId)
+      requireProof(permittedOrderTarget(order.targetPurchaseId));
+    requireProof(!order.vendorId || order.vendorId === vendor?.id);
+    if (order.vendor)
+      requireProof(
+        order.vendor.name === vendor?.name &&
+          !order.vendor.distinctFrom?.length &&
+          !order.vendor.website &&
+          !order.vendor.sources?.length,
+      );
+    const candidate = order.extraction.candidate;
+    if (candidate?.orderId)
+      requireProof(orderKeys.includes(normalizeOrderKey(candidate.orderId)));
+    for (const line of candidate?.lines ?? []) verifyLine(line);
+    checkPackages(candidate?.shipments ?? []);
+    requireAssigned(
+      !order.distinctFromPurchases?.length &&
+        !order.purchaser &&
+        !order.via &&
+        !order.primaryDocumentImageId &&
+        !order.screenshotImageId,
+    );
+  }
+  return;
+}
+
+async function checkCommit(
+  db: Database,
+  id: RunId,
+  args: AgentToolArguments,
+  claimed: z.output<typeof mailClaim>["email"],
+  externalKey: string,
+  candidateProducts: ReadonlySet<string>,
+  senderVendor: string | undefined,
+  verifyLine: (line: ExtractedPurchaseLine) => void,
+  permittedOrderTarget: (code: string) => boolean,
+) {
+  const q = getDb(db);
+  const input = commitPurchaseImportInput.parse(args);
+  requireAssigned(!input.defaultProjectId);
+  const rows = await q
+    .select({
+      stableOrderId: importPreparedOrder.stableOrderId,
+      stableLineId: importPreparedLine.stableLineId,
+      line: importPreparedLine.line,
+      vendorId: vendor.id,
+      vendorCode: vendor.shortcode,
+      key: importPreparedOrder.sourceExternalKey,
+      checksum: importPreparedOrder.sourceChecksum,
+      target: purchase.shortcode,
+    })
+    .from(importPreparedOrder)
+    .leftJoin(
+      importPreparedLine,
+      eq(importPreparedLine.preparedOrderId, importPreparedOrder.id),
+    )
+    .leftJoin(vendor, eq(vendor.id, importPreparedOrder.vendorId))
+    .leftJoin(purchase, eq(purchase.id, importPreparedOrder.targetPurchaseId))
+    .where(
+      and(
+        eq(importPreparedOrder.runId, id),
+        eq(importPreparedOrder.prepareOperationId, input.prepareOperationId),
+      ),
+    );
+  requireAssigned(
+    rows.length > 0 &&
+      rows.every(
+        (row) =>
+          row.key === externalKey &&
+          row.checksum === claimed.checksum &&
+          (!row.target || permittedOrderTarget(row.target)),
+      ),
+  );
+  const lineKey = (order: string, line: string) =>
+    JSON.stringify([order, line]);
+  const choices = new Map(
+    input.resolutions.map((r) => [
+      lineKey(r.stableOrderId, r.stableLineId),
+      r.resolution,
+    ]),
+  );
+  const keyed = [];
+  for (const row of rows) {
+    if (!row.stableLineId) continue;
+    const line = extractedPurchaseLine.parse(row.line);
+    verifyLine(line);
+    const key = lineKey(row.stableOrderId, row.stableLineId);
+    const choice = choices.get(key);
+    choices.delete(key);
+    if (choice?.kind === "new") requireProof(!choice.distinctFrom?.length);
+    if (line.sku || line.productUrl) {
+      if (!row.vendorId || row.vendorCode !== senderVendor) throw noProof();
+      if (choice?.kind === "existing")
+        keyed.push({
+          vendorId: row.vendorId,
+          line,
+          productId: choice.productId,
+        });
+    } else if (choice?.kind === "existing")
+      requireProof(candidateProducts.has(choice.productId));
+  }
+  requireAssigned(choices.size === 0);
+  const first = keyed[0];
+  if (!first) return;
+  // All keyed lines belong to the one sender-proven Vendor checked above.
+  const [issuer] = await lookupProductIdentifierSources(db, [
+    { vendorId: first.vendorId },
+  ]);
+  if (!issuer?.source) throw noProof();
+  const source = issuer.source;
+  const targets = keyed.map(({ line, productId }) => ({
+    pairs: lineIdentifierRequests(source, line),
+    productId,
+  }));
+  const hits = await findProductsByExternalIds(
+    db,
+    targets.flatMap(({ pairs }) => pairs),
+  );
+  for (const { pairs, productId } of targets) {
+    const eligible = new Set(
+      pairs.flatMap((pair) =>
+        (hits.get(externalIdKey(pair)) ?? []).map((hit) => hit.shortcode),
+      ),
+    );
+    requireProof(eligible.size === 1 && eligible.has(productId));
+  }
+  return;
+}
+
+/** A package may reach an existing Shipment by its tracking key even without a supplied id. */
+function verifyClaimedPackages(
+  packets: readonly RetainedShipmentEvidence[],
+  keys: readonly { number: string }[],
+) {
+  const hasNumber = (number: string) =>
+    keys.some((key) => key.number === trackingIdentityNumber(number));
+  for (const packet of packets) {
+    requireProof(
+      !packet.shipmentId &&
+        !packet.carrierId &&
+        !!packet.trackingNumber &&
+        hasNumber(packet.trackingNumber),
+    );
+    requireProof(
+      packet.extraTrackingNumbers.every(
+        (ref) => !ref.carrierId && hasNumber(ref.trackingNumber),
+      ),
+    );
+    requireProof(
+      packet.observations.every(
+        (ref) =>
+          !ref.carrierId &&
+          (!ref.trackingNumber || hasNumber(ref.trackingNumber)),
+      ),
+    );
+    requireProof(
+      (packet.carrierClaims ?? []).every((ref) =>
+        hasNumber(ref.trackingNumber),
+      ),
+    );
+  }
+}
+
+function checkMailDisposition(
+  args: AgentToolArguments,
+  claimed: z.output<typeof mailClaim>["email"],
+  permittedOrderTarget: (code: string) => boolean,
+  checkPackages: (packets: readonly RetainedShipmentEvidence[]) => void,
+) {
+  const input = mailResolveInput.parse(args);
+  requireAssigned(
+    input.mailboxId === claimed.mailboxId &&
+      input.messageId === claimed.messageId &&
+      input.checksum === claimed.checksum,
+  );
+  if (input.disposition.kind === "linked") {
+    for (const packet of input.disposition.shipments ?? [])
+      checkPackages(packet.shipments);
+    requireProof(
+      input.disposition.purchaseIds.every(permittedOrderTarget) &&
+        !input.disposition.settlement &&
+        !input.disposition.via &&
+        !input.disposition.purchaser,
+    );
+  }
+  if (input.disposition.kind === "financial") {
+    requireProof(!input.disposition.review);
+    // The financial writer re-reads the bank notice and proves account and posting.
+  }
+  return;
+}

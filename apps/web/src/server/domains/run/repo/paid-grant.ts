@@ -5,6 +5,7 @@ import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { run, runControlEvent } from "~/server/db/schema";
+import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 
 import { loadRunController } from "./control-scope";
 
@@ -17,6 +18,7 @@ export async function recordPaidGrant(
   actor: ActorContext,
   input: { runId: RunId; paidOverBudgetUsd?: number },
 ) {
+  requireMemberControl(actor);
   const controller = await loadRunController(db, actor);
   if (!controller)
     throw new Error("Only a household member can allow paid AI for a Run.");
