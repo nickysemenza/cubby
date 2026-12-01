@@ -135,18 +135,30 @@ export async function readRunPasses(
 ): Promise<Map<string, RunPassState>> {
   if (!runIds.length) return new Map();
   const result = await repositoryQueries(db).execute<PassRow>(sql`
+    WITH selected AS MATERIALIZED (
+      SELECT name, key, cursor, "availableAt", "waitCause", attempts, "maxAttempts",
+        "transientFailures", "lastError", "claimDeadline", "updatedAt", "doneAt",
+        "cancelledAt", "claimToken"
+      FROM "Pass"
+      WHERE name = ANY(${textArrayParam(RUN_PASSES)}) AND key = ANY(${textArrayParam(runIds)})
+    ), medians AS MATERIALIZED (
+      SELECT history.name,
+        CASE WHEN count(*) >= 3 THEN percentile_cont(0.5) WITHIN GROUP (ORDER BY (sample->>'ms')::float8) END AS "medianPageMs"
+      FROM (SELECT DISTINCT name FROM selected) names
+      JOIN "Pass" history USING (name)
+      CROSS JOIN LATERAL jsonb_array_elements(history."durationHistory") sample
+      WHERE (sample->>'at')::timestamptz > now() - interval '7 days'
+      GROUP BY history.name
+    )
     SELECT name, key AS "runId", cursor, ${iso("availableAt")} AS "availableAt", "waitCause",
       attempts, "maxAttempts", "transientFailures", "lastError",
-      (SELECT CASE WHEN count(*) >= 3 THEN percentile_cont(0.5) WITHIN GROUP (ORDER BY (sample->>'ms')::float8) END
-        FROM "Pass" history CROSS JOIN LATERAL jsonb_array_elements(history."durationHistory") sample
-        WHERE history.name = "Pass".name AND (sample->>'at')::timestamptz > now() - interval '7 days') AS "medianPageMs",
+      "medianPageMs",
       CASE WHEN "claimDeadline" IS NULL THEN NULL ELSE ${iso("claimDeadline")} END AS "claimDeadline",
       ${iso("updatedAt")} AS "updatedAt",
       "doneAt" IS NOT NULL AS done, "cancelledAt" IS NOT NULL AS cancelled,
       ("claimToken" IS NOT NULL AND "claimDeadline" > now()) AS working,
       "availableAt" <= now() AS due
-    FROM "Pass"
-    WHERE name = ANY(${textArrayParam(RUN_PASSES)}) AND key = ANY(${textArrayParam(runIds)})`);
+    FROM selected LEFT JOIN medians USING (name)`);
   return new Map(
     result.rows.map((row) => {
       const cursor = runPassCursor.safeParse(row.cursor).data;
