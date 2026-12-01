@@ -15,8 +15,6 @@ import {
 import { DurableObject } from "cloudflare:workers";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 
-import { readDurableStorageStats } from "~/server/durable-storage-stats";
-
 import { migrateUsdaRelease } from "../repo/migrate";
 import type { UsdaReleaseRpc } from "./rpc";
 
@@ -31,11 +29,6 @@ export class UsdaReleaseDurableObject
   extends DurableObject<Env>
   implements UsdaReleaseRpc
 {
-  /** Read-only storage census for the storage page; never starts work. */
-  storageStats() {
-    return readDurableStorageStats(this.ctx.storage);
-  }
-
   private readonly release: ReleaseId;
   private readonly store: UsdaReleaseStore;
   private alarmRunning = false;

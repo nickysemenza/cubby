@@ -23,7 +23,6 @@ import { z } from "zod";
 
 import { doorbellRing, type DatabaseChanges } from "~/lib/doorbell";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
-import { readDurableStorageStats } from "~/server/durable-storage-stats";
 import {
   acceptDoorbell,
   refuseDoorbellMessage,
@@ -58,11 +57,6 @@ export class DatabaseFreshnessDurableObject
   extends DurableObject<Env>
   implements DatabaseFreshnessRpc
 {
-  /** Read-only storage census for the storage page; never starts work. */
-  storageStats() {
-    return readDurableStorageStats(this.ctx.storage, { kv: true });
-  }
-
   private async storedSchedule(): Promise<StoredSchedule> {
     return (
       (await this.ctx.storage.get<StoredSchedule>("work-schedule")) ?? {

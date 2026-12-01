@@ -8,7 +8,6 @@ import { moneyToMinor, nullableMinorToMoney } from "@cubby/shared";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { eq, inArray, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
-import { promoteHistoricalAcceptedOrders } from "tooling/historical-accepted-orders";
 import { withTestDb } from "tooling/test-setup";
 import { beforeAll, describe, expect, it } from "vitest";
 
@@ -47,10 +46,7 @@ import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { mergeProducts } from "~/server/domains/product/repo/merge";
 import { loadProductIdentifierClaims } from "~/server/domains/product/repo/product-identity-claims";
-import {
-  acceptedOrderLinesSql,
-  acceptedOrders,
-} from "~/server/domains/purchase-import/repo/accepted-order-read";
+import { acceptedOrderLinesSql } from "~/server/domains/purchase-import/repo/accepted-order-read";
 import {
   appendOrderEvidence,
   mailOwnerUserIdSql,
@@ -61,11 +57,8 @@ import { publishRunFinding } from "~/server/domains/run/repo/run-finding";
 import { mergeVendors } from "~/server/domains/vendor/repo/vendor";
 import { readRecordWorkQueue } from "~/server/domains/work/service/work-queue-read";
 import {
-  createInventoryFixture,
-  createLocationFixture,
   createProductFixture,
   createProductIdentityFixture,
-  makeLocationInput,
   makeProductInput,
   dollarExpenseColumns,
 } from "~/server/testing/repo.fixtures";
@@ -3376,158 +3369,5 @@ describe("reviewed accepted source Product association", () => {
     expect((await w.snapshot()).expenses[0]?.productId).toBe(
       w.photographed.entityId,
     );
-  });
-
-  // The deployment transform preserves the real ledger and stock, skips
-  // unverifiable originals and converges without changing accepted snapshots.
-  it("deployment transform promotes only verifiable originals without changing money or stock and repeats with zero promotions", async () => {
-    const { vendor: seller } = await memberImportWorld(ctx.db, ctx.actor, {
-      vendor: { name: "Synthetic historical workshop" },
-    });
-    await memberImport(ctx.db, ctx.actor, {
-      key: "synthetic-historical-transform",
-      orders: ["known", "unknown"].map((key) => ({
-        stableOrderId: key,
-        vendorId: seller.shortcode,
-        source: {
-          kind: "vendor_export",
-          externalKey: `synthetic:historical:${key}`,
-          checksum: (key === "known" ? "a" : "b").repeat(64),
-        },
-        extraction: {
-          status: "ready",
-          candidate: {
-            orderId: `SYNTHETIC-${key}`,
-            orderedAt: "2026-09-01T18:00:00Z",
-            merchant: seller.name,
-            currency: "USD",
-            printedGrandTotal: 40,
-            lines: [
-              {
-                title: "Workshop admission",
-                amount: 40,
-                lineKind: "principal",
-              },
-            ],
-            payments: [{ amount: 40, chargedAt: "2026-09-01T18:00:00Z" }],
-            allShipmentsDelivered: false,
-          },
-        },
-      })),
-    });
-    const database = getDb(ctx.db);
-    // The transform consumes retained predecessor associations, while current
-    // imports publish observations. Seed that stored predecessor explicitly.
-    const originals = await database.select().from(acceptedOrders);
-    for (const original of originals) {
-      if (!original.ledgerPartyId || !original.purchaseId || !original.runId)
-        throw new Error("Synthetic predecessor source ownership is missing");
-      const [claim] = await database
-        .insert(importSourceClaim)
-        .values({
-          ledgerPartyId: original.ledgerPartyId,
-          kind: original.sourceKind,
-          externalKey: original.sourceExternalKey,
-          checksum: original.checksum,
-          firstRunId: original.runId,
-          lastRunId: original.runId,
-        })
-        .returning();
-      if (!claim)
-        throw new Error("Synthetic predecessor source claim is missing");
-      const observation = await withTransaction(ctx.db, (tx) =>
-        recordSourceOrderObservation(
-          tx,
-          {
-            sourceClaimId: claim.id,
-            purchaseId: original.purchaseId,
-            orderKey: original.orderKey,
-          },
-          {
-            runId: original.runId,
-            vendorId: original.vendorId,
-            source: {
-              kind: importSourceKind.parse(original.sourceKind),
-              externalKey: original.sourceExternalKey,
-              checksum: original.checksum,
-            },
-            extraction: original.extraction,
-            primaryDocumentImageId: original.primaryDocumentImageId,
-            screenshotImageId: original.screenshotImageId,
-          },
-        ),
-      );
-      await database.insert(importSourceOrder).values({
-        sourceClaimId: claim.id,
-        orderKey: original.orderKey,
-        purchaseId: original.purchaseId,
-        checksum: original.checksum,
-        outputFingerprint: "2".repeat(64),
-        acceptedObservationId: observation.id,
-        originalOrder: {
-          checksum: original.checksum,
-          extraction: original.extraction,
-        },
-      });
-    }
-    const orders = await database.select().from(importSourceOrder);
-    const known = orders.find((row) => row.checksum === "a".repeat(64));
-    const unknown = orders.find((row) => row.checksum === "b".repeat(64));
-    if (!known || !unknown)
-      throw new Error("Synthetic accepted orders unavailable");
-    await database
-      .update(importSourceOrder)
-      .set({ acceptedObservationId: null })
-      .where(eq(importSourceOrder.id, known.id));
-    await database
-      .update(importSourceOrder)
-      .set({ acceptedObservationId: null, originalOrder: null })
-      .where(eq(importSourceOrder.id, unknown.id));
-    const sku = await createProductIdentityFixture(
-      ctx.db,
-      makeProductInput({ name: "Synthetic retained stock" }),
-      ctx.actor,
-    );
-    const shelf = await createLocationFixture(
-      ctx.db,
-      makeLocationInput({ name: "Synthetic shelf", type: "shelf" }),
-      ctx.actor,
-    );
-    await createInventoryFixture(
-      ctx.db,
-      {
-        productId: sku.id,
-        locationId: shelf.id,
-        amount: { value: 3, unit: "each" },
-      },
-      ctx.actor,
-    );
-    const stock = await database.select().from(inventoryEntry);
-    expect(await promoteHistoricalAcceptedOrders(ctx.db)).toMatchObject({
-      scanned: 2,
-      promoted: 1,
-      alreadyKnown: 0,
-      unknown: 1,
-      refused: 0,
-      financialUnchanged: true,
-    });
-    const [accepted] = await database
-      .select()
-      .from(importSourceOrder)
-      .where(eq(importSourceOrder.id, known.id));
-    expect(accepted).toMatchObject({
-      originalOrder: known.originalOrder,
-      checksum: known.checksum,
-      outputFingerprint: known.outputFingerprint,
-      acceptedObservationId: known.acceptedObservationId,
-    });
-    expect(await database.select().from(inventoryEntry)).toEqual(stock);
-    expect(await promoteHistoricalAcceptedOrders(ctx.db)).toMatchObject({
-      scanned: 2,
-      promoted: 0,
-      alreadyKnown: 1,
-      unknown: 1,
-      financialUnchanged: true,
-    });
   });
 });

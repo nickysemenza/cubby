@@ -42,18 +42,6 @@ export const fieldExplanationInput = entityRefSchema.extend({
   surface: z.enum(["list", "detail", "summary"]).default("detail"),
 });
 
-/**
- * Names an owed value slot, not an attempt, so re-marked work stays the same
- * link. It never carries a ticket, lease, displayed result or diagnostic.
- */
-export const fieldRefreshLocator = fieldExplanationInput.pick({
-  entityKind: true,
-  entityId: true,
-  field: true,
-  surface: true,
-  scope: true,
-});
-
 export const qualityBreakdown = z.object({
   /** Shipped native builds decode these keys; only `status` and `summary` carry meaning. */
   score: z.number().nullable(),

@@ -10,34 +10,25 @@ import type { CalendarFeedDurableObjectRpc } from "./domains/calendar/operations
 import type { ImageProcessingCompanionRpc } from "./domains/image-processing/operations/rpc";
 import type { PurchaseImportRunAgentRpc } from "./domains/purchase-agent/service/environment";
 import type { UsdaReleaseRpc } from "./domains/usda-release/operations/rpc";
-import type { DurableStorageStatsRpc } from "./durable-storage-rpc";
 
 export type AiResponseCacheDurableObject = AiResponseCacheRpc &
-  DurableStorageStatsRpc &
   Rpc.DurableObjectBranded;
 export type ChatGptPlanDurableObject = ChatGptPlanRpc &
-  DurableStorageStatsRpc &
   Rpc.DurableObjectBranded;
 
 export type CalendarFeedDurableObject = CalendarFeedDurableObjectRpc &
-  DurableStorageStatsRpc &
   Rpc.DurableObjectBranded;
 export type DatabaseFreshnessDurableObject = DatabaseFreshnessRpc &
-  DurableStorageStatsRpc &
   Rpc.DurableObjectBranded;
 export type ImageProcessingDurableObject = ImageProcessingCompanionRpc &
-  DurableStorageStatsRpc &
   Rpc.DurableObjectBranded;
 export type PurchaseImportRunAgent = PurchaseImportRunAgentRpc &
-  DurableStorageStatsRpc &
   Rpc.DurableObjectBranded;
 export type UsdaReleaseDurableObject = UsdaReleaseRpc &
-  DurableStorageStatsRpc &
   Rpc.DurableObjectBranded;
 
 export type AiGatewayEgressDurableObject =
   import("./ai/gateway-egress-contract").AiGatewayEgressRpc &
-    DurableStorageStatsRpc &
     Rpc.DurableObjectBranded;
 
 export interface WorkerRpc {

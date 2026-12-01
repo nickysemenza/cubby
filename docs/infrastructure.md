@@ -268,8 +268,6 @@ Watch for the margin running out:
   `waitCause = 'provider_capacity'`, alongside its claim deadline, attempts and
   raw error in the Run's machinery panel. Live `claimPartition` rows across
   Pass and Ask show slot occupancy.
-- Table, index and dead-row growth, unused indexes and the slowest statements
-  on Work → Storage (`/work/storage`), beside each Durable Object's file size.
 
 Raise `max_concurrency` only with the origin cap, and only after measuring pool
 waits.
@@ -327,17 +325,17 @@ cf workers secrets update NAME --worker cubby
 cf workers secrets list --worker cubby
 ```
 
-| Name                   | Storage                        | Purpose                                                                                                                                                                                                                                             |
-| ---------------------- | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `BETTER_AUTH_SECRET`   | `cubby` Worker secret          | Better Auth signing/encryption                                                                                                                                                                                                                      |
-| `R2_ACCESS_KEY_ID`     | `cubby` Worker secret          | Main R2 S3 credential                                                                                                                                                                                                                               |
-| `R2_SECRET_ACCESS_KEY` | `cubby` Worker secret          | Main R2 S3 credential                                                                                                                                                                                                                               |
-| `GOOGLE_CLIENT_SECRET` | `cubby` Worker secret          | Google OAuth confidential credential                                                                                                                                                                                                                |
-| `GOOGLE_CLIENT_ID`     | Checked-in Worker `vars` value | Public Google OAuth client identifier                                                                                                                                                                                                               |
-| `APNS_KEY_ID`          | `cubby` Worker secret          | APNs token-auth key id (Live Activities, import alerts and background result alerts)                                                                                                                                                                |
-| `APNS_TEAM_ID`         | `cubby` Worker secret          | Apple Developer team id that owns the APNs key                                                                                                                                                                                                      |
-| `APNS_PRIVATE_KEY`     | `cubby` Worker secret          | APNs `.p8` PKCS8 PEM; absent = pushes recorded unsent                                                                                                                                                                                               |
-| `AI_GATEWAY_API_KEY`   | Worker/local secret            | Cloudflare API token: authenticated REST inference, including named subscriber BYOK and paid third-party passthrough; Workers Observability reads; Account Analytics Read for `/work/storage` R2 sizes and Queue backlog (Queues Read names queues) |
+| Name                   | Storage                        | Purpose                                                                                                                                           |
+| ---------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `BETTER_AUTH_SECRET`   | `cubby` Worker secret          | Better Auth signing/encryption                                                                                                                    |
+| `R2_ACCESS_KEY_ID`     | `cubby` Worker secret          | Main R2 S3 credential                                                                                                                             |
+| `R2_SECRET_ACCESS_KEY` | `cubby` Worker secret          | Main R2 S3 credential                                                                                                                             |
+| `GOOGLE_CLIENT_SECRET` | `cubby` Worker secret          | Google OAuth confidential credential                                                                                                              |
+| `GOOGLE_CLIENT_ID`     | Checked-in Worker `vars` value | Public Google OAuth client identifier                                                                                                             |
+| `APNS_KEY_ID`          | `cubby` Worker secret          | APNs token-auth key id (Live Activities, import alerts and background result alerts)                                                              |
+| `APNS_TEAM_ID`         | `cubby` Worker secret          | Apple Developer team id that owns the APNs key                                                                                                    |
+| `APNS_PRIVATE_KEY`     | `cubby` Worker secret          | APNs `.p8` PKCS8 PEM; absent = pushes recorded unsent                                                                                             |
+| `AI_GATEWAY_API_KEY`   | Worker/local secret            | Cloudflare API token: authenticated REST inference, including named subscriber BYOK and paid third-party passthrough; Workers Observability reads |
 
 OAuth client IDs, Cloudflare account IDs, resource IDs, public origins, and
 Sentry DSNs are identifiers, not credentials. They may be committed. OAuth

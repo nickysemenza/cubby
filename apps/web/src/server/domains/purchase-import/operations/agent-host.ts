@@ -44,7 +44,6 @@ import type {
   PurchaseCoordinatorClaim,
   PurchaseImportRunAgentRpc,
 } from "~/server/domains/purchase-agent/service/environment";
-import { readDurableStorageStats } from "~/server/durable-storage-stats";
 import {
   assertNotInMaintenance,
   isMaintenanceMode,
@@ -191,11 +190,6 @@ class PurchaseImportRunAgentHost
   extends DurableObject<Env>
   implements PurchaseImportRunAgentRpc
 {
-  /** Read-only storage census for the storage page; never starts work. */
-  storageStats() {
-    return readDurableStorageStats(this.ctx.storage);
-  }
-
   private agent: Promise<RunAgent> | undefined;
   private disposalAttempted = false;
   private retiring = false;

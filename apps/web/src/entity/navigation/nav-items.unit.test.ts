@@ -29,29 +29,20 @@ const authenticatedRoutes = [
     ),
   ),
 ];
-// These routes are contextual, global controls, account pages or redirects from moved paths.
+// These routes are contextual controls or account pages.
 const contextualRoutes = new Set([
   "/connections",
   "/search",
   "/settings",
   "/account",
-  "/jobs",
   "/finance",
-  "/activity",
-  "/automatic-decisions",
-  "/background-work",
   "/cash-flow",
   "/expenses",
   "/garden-entries",
   "/garden-workbench",
-  "/history",
   "/household-contribution",
   "/plantings",
   "/plants",
-  "/suggestions",
-  "/work-queue",
-  "/work/agent-backlog",
-  "/work/missing-facts",
 ]);
 const hubRoutes = HUBS.flatMap((hub) => hub.tabs.map((tab) => String(tab.to)));
 

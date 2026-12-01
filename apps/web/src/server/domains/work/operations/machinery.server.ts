@@ -21,15 +21,7 @@ import { runBackgroundWorkNow } from "~/server/domains/work/repo/background-work
  * offers it or when it addresses a field of the record itself.
  */
 import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
-import {
-  countPostgresTable,
-  readPostgresStorage,
-} from "~/server/domains/work/repo/storage-inventory";
 import { readRecordGaps } from "~/server/domains/work/service/record-gaps";
-import {
-  readCloudStorage,
-  readDurableObjectStorage,
-} from "~/server/domains/work/service/storage-inventory";
 import {
   readMemberAgentEmailRecords,
   readMemberWorkRecords,
@@ -506,12 +498,6 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
     readBackgroundWork(context.db, context.actorContext, input),
   runNow: (context, input) =>
     runBackgroundWorkNow(context.db, context.actorContext, input.itemId),
-  storagePostgres: (context) => readPostgresStorage(context.db),
-  storageExactCount: async (context, input) => ({
-    rows: await countPostgresTable(context.db, input.table),
-  }),
-  storageDurableObjects: (context) => readDurableObjectStorage(context.db),
-  storageCloud: () => readCloudStorage(),
   workSchedule: async () =>
     (await import("~/server/kernel/work-schedule")).readWorkSchedule(),
   updateWorkSchedule: async (context, input) => {

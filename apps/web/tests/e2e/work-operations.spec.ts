@@ -191,27 +191,15 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
     page.getByRole("button", { name: "Stop automatic AI work" }),
   ).toBeVisible();
 
-  // Links into the retired views still land on their new owners.
-  await page.goto("/activity?tab=history");
-  await expect(page).toHaveURL(/\/work\/history/);
+  await page.goto("/JOB-SYNTH12345");
+  await expect(page).toHaveURL(/\/work\?from=jobs/);
   await expect(
-    page.getByRole("heading", { name: "Run history", exact: true }),
+    page.getByText(
+      "Open a record's machinery to inspect its scopes, Asks and Passes.",
+    ),
   ).toBeVisible();
-  await page.goto("/activity?tab=now");
-  await expect(page.getByTestId("work-health")).toBeVisible();
-  // So do links to the retired Jobs pages and codes.
-  for (const retired of ["/jobs", "/jobs/JOB-SYNTH12345", "/JOB-SYNTH12345"]) {
-    await page.goto(retired);
-    await expect(page).toHaveURL(/\/work\?from=jobs/);
-    await expect(
-      page.getByText(
-        "Open a record's machinery to inspect its scopes, Asks and Passes.",
-      ),
-    ).toBeVisible();
-  }
-  await page.goto("/activity?tab=maintenance");
-  await expect(page).toHaveURL(/\/settings#maintenance/);
 
+  await gotoAuthenticatedPage(page, "/settings#maintenance");
   await expect(
     page.getByRole("heading", { name: "Daily maintenance", exact: true }),
   ).toBeVisible();

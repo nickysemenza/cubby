@@ -26,13 +26,11 @@ with its executor, family, owner and reason facets, its Agent view of
 work), Changes by Cubby (`/work/suggestions`: Suggestions Cubby applied) and
 History (`/work/history`: Run outcomes and recorded changes). Pending review is
 Today's Needs you: `/work/queue?view=human` and a `/work/suggestions` link that
-carries a review scope redirect there with that scope. `/work/agent-backlog` and `/work/missing-facts`
-redirect to those views. Agent work never counts toward the sidebar badge or Home, and members keep every
-action on its items. Maintenance lives at Settings → Maintenance.
-Old `/activity?tab=…` links redirect to those owners; a `refresh=` locator opens the
-value's record and a `runId=` filter opens that Run. Old `/jobs` links and `JOB-` codes
-open Work, or the Run when the link named one. List
-counts, detail and inspector suggestion review stay in place.
+carries a review scope there with that scope. Agent work never counts toward
+the sidebar badge or Home, and members keep every action on its items.
+Maintenance lives at Settings → Maintenance. `JOB-` codes open Work, or the
+Run when the link named one. List counts, detail and inspector suggestion
+review stay in place.
 These views do not persist lanes, assignments or another work ledger. A record
 can appear in more than one view when it has different actionable work.
 The filtered browser `/work/queue` list discloses incomplete Project, diagnostic
