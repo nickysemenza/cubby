@@ -857,14 +857,15 @@ including Cubby's routine work, is in the panel.
 Needs you is the set of gaps whose actor is a member, read one row per
 cluster: the same entity, scope kind, gap and offered action templates
 (channel, kind, field and label, without the item's own subject or value). A
-member answers a cluster once (`machinery.decideCluster`): each item's own
-matching action applies, and the answer is kept as a precedent Decision
-(subject `precedent:<cluster>`) that the routine `needs-you.decide` Pass applies
-to later items whose action the kernel writes itself. Merges, rejections,
-identity answers, Drift approvals and picks among more than two actions are
-never precedents; a cluster's Drift approval names the exact proposal hashes
-the member saw, and each is re-verified when it applies. Releasing the
-precedent stops it. The same read with actor `agent` lists the
+member selects up to 50 displayed records in a cluster
+(`machinery.decideCluster`). In one transaction the writer checks each
+displayed question and its offered answers, then applies the selected action
+to each record. A member can explicitly retain an eligible answer as a
+precedent Decision (subject `precedent:<cluster>`); the routine
+`needs-you.decide` Pass applies it to later eligible items until released.
+Merges, rejections, identity decisions, Drift approvals and picks among more
+than two actions are ineligible. Drift approvals verify each record's proposal
+hash individually. The same read with actor `agent` lists the
 research Cubby routes out of Needs you. A Run is the set of
 facts and asks that carry its `runId`; its page summarizes those scopes and
 offers the same retry and abandon decisions for an unknown Ask as other
