@@ -34,7 +34,9 @@ need not match the Worker's prompt: better answers come before comparability.
 ## Consequences
 
 Decision-tier choice Asks (Jev and Clef) stay on Workers AI, since their
-calibrated probabilities are the answer. Settling purchases or mail is a money
-write, so a Member session does it only when the member authorizes it. It
-partitions work by Email, and every commit carries a stable operation id so a
-retry does not duplicate it.
+calibrated probabilities are the answer. A Member session may book a uniquely supported
+outcome under the household's standing booking authority. It preserves explicit
+member decisions and asks for private intent when evidence cannot determine an
+allocation. It partitions writes by the affected order or settlement, including
+all related Emails. A stable operation id and a receipt identify each commit
+across retries.
