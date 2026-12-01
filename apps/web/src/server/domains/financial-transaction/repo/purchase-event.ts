@@ -2254,7 +2254,7 @@ export function createPurchaseEvent({
   return defineReconciler<ChargeRoutingInput | PaymentMatchInput>({
     scope: purchaseEvent.scope,
     lane: purchaseEvent.lane,
-    version: 24,
+    version: 25,
     drift: {
       provesInsert: provenOrderSettlement,
       async provesCorrections(tx, corrections) {

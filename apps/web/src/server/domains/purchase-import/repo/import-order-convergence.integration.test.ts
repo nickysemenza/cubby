@@ -1040,6 +1040,22 @@ describe("import order convergence", { timeout: 30_000 }, () => {
 
     // A release keeps a solely accepted order it cannot read and the payment
     // whose evidence names that order; nothing else it cannot read.
+    const [claim] = await q.select().from(schema.importSourceClaim).limit(1);
+    if (!claim) throw new Error("Synthetic source claim is missing");
+    await q
+      .update(schema.sourceOrderObservation)
+      .set({ sourceClaimId: claim.id, purchaseId: purchase.id })
+      .where(eq(schema.sourceOrderObservation.id, capture.id));
+    const [legacy] = await q
+      .insert(schema.purchasePaymentEvidence)
+      .values({
+        purchaseId: purchase.id,
+        sourceClaimId: claim.id,
+        amountMinor: charge.amount,
+        evidenceIndex: 42,
+      })
+      .returning({ id: schema.purchasePaymentEvidence.id });
+    if (!legacy) throw new Error("Synthetic legacy payment is missing");
     const [payment, unrelated] = await q
       .insert(schema.purchasePaymentEvidence)
       .values(
@@ -1062,6 +1078,7 @@ describe("import order convergence", { timeout: 30_000 }, () => {
     const accepted = [
       baseline("orderObservation", capture.id, scope.key),
       baseline("retainedPayment", payment.id, bank),
+      baseline("retainedPayment", legacy.id, bank),
     ];
     const strangers = [
       baseline("retainedPayment", unrelated.id, bank),

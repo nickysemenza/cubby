@@ -1084,7 +1084,7 @@ computation hides the baseline. A purchase event keeps its accepted order when
 no other binding names that order and the computation could not read it: it
 holds no evidence against the order. It keeps an accepted payment only when
 no other binding names the payment and its retained evidence names such an
-order. Every other accepted binding releases as before. The reads of those
+order. A payment names its order by observation ID, or by a source claim and Purchase pair identifying exactly one observation. Every other accepted binding releases as before. The reads of those
 facts are tracked, so another binding of the order wakes the scope. A release
 therefore proposes no change for an order reachable only through its
 baseline, and the scope keeps its Evidence waits. While another binding names
