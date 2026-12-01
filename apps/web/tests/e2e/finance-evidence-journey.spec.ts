@@ -156,6 +156,9 @@ test("source evidence uses generic records while provider facts remain immutable
     page.getByRole("button", { name: /Edit Transaction import/i }),
   ).toHaveCount(0);
   await expect(
-    page.getByText(description, { exact: true }).first(),
+    page
+      .getByText(description, { exact: true })
+      .filter({ visible: true })
+      .first(),
   ).toBeVisible();
 });

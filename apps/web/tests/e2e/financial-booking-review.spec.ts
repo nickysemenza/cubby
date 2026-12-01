@@ -60,7 +60,7 @@ test("reviews spending in the browser with stale and replay guards", async ({
   await gotoAuthenticatedPage(
     page,
     `/financial-transactions/${transactionId}`,
-    page.getByRole("region", { name: "Facts", exact: true }),
+    page.getByRole("region", { name: "Properties", exact: true }),
   );
   await showAllFacts(page);
   await selectComboboxItem(

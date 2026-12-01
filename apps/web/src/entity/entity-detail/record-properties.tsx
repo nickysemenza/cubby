@@ -211,7 +211,7 @@ export function RecordProperties<E extends GenericDetailEntity>({
 }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const host = useRef<HTMLDivElement>(null);
+  const host = useRef<HTMLElement>(null);
   const [all, setAll] = useState(false);
   const systemGroup = useOpenForHash<HTMLDivElement>();
   useEffect(() => {
@@ -249,7 +249,12 @@ export function RecordProperties<E extends GenericDetailEntity>({
     </div>
   );
   return (
-    <div ref={host} data-record-properties className="contents">
+    <section
+      ref={host}
+      aria-label="Properties"
+      data-record-properties
+      className="contents"
+    >
       {cover?.length ? (
         <a
           href="#images"
@@ -326,6 +331,6 @@ export function RecordProperties<E extends GenericDetailEntity>({
           <LastChanged entity={entity} id={record.id} />
         ) : null}
       </div>
-    </div>
+    </section>
   );
 }

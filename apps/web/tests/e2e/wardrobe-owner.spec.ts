@@ -55,7 +55,7 @@ test("wardrobe lists only the owner's entries and follows explicit ownership edi
   await gotoAuthenticatedPage(
     page,
     `/inventory/${entry.id}`,
-    page.getByRole("region", { name: "Facts", exact: true }),
+    page.getByRole("region", { name: "Properties", exact: true }),
   );
   await showAllFacts(page);
   await page
