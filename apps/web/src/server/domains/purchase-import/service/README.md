@@ -16,7 +16,9 @@ splits purchase work in two (vocabulary: [terminology](../../../../../../../docs
 Both use the same public tools. Cubby owns ownership, retained-Email checksums,
 replay, identifier collisions, money conservation, stock neutrality and safe
 writes; the caller owns research and judgment. An absent caller leaves work
-pending: nothing here starts Product research.
+pending: nothing here starts Product research. An Expense that expects a Product
+appears in Research and Agent work until its Product is linked or the gap is
+waived. The import Run can complete while the line needs research.
 
 ## Mail import, end to end
 

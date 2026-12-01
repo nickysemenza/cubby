@@ -5,7 +5,6 @@ import { ledgerSourceClaimInput } from "@cubby/schemas/ledger-transfer";
 import { importWriterInput } from "@cubby/schemas/purchase-import";
 import { importSourceKind } from "@cubby/schemas/purchase-import";
 import { moneyToMinor, nullableMinorToMoney } from "@cubby/shared";
-import { sha256Hex } from "@cubby/shared/sha256";
 import { eq, inArray, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { withTestDb } from "tooling/test-setup";
@@ -53,9 +52,9 @@ import {
 } from "~/server/domains/purchase-import/repo/order-evidence";
 import { startImportRunFixture } from "~/server/domains/purchase-import/service/import-run.fixtures";
 import { mergePurchases } from "~/server/domains/purchase/repo/purchase";
-import { publishRunFinding } from "~/server/domains/run/repo/run-finding";
 import { mergeVendors } from "~/server/domains/vendor/repo/vendor";
 import { readRecordWorkQueue } from "~/server/domains/work/service/work-queue-read";
+import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";
 import {
   createProductFixture,
   createProductIdentityFixture,
@@ -448,174 +447,41 @@ describe("reviewed accepted source Product association", () => {
     };
   }
 
-  it("settles a legacy source-wide finding only after every principal line has a live Product", async () => {
+  it("keeps each unfilled line visible on its Purchase and Run after a sibling is linked", async () => {
     const w = await world(false, true, true);
-    const [fact] = await w.db.select().from(sourceOrderObservation);
-    if (
-      !fact?.ledgerPartyId ||
-      !w.item.purchaseId ||
-      !w.retainedItem ||
-      !w.retainedProduct
-    )
-      throw new Error("Synthetic retained source missing");
-    const finding = await publishRunFinding(ctx.db, {
-      runId: fact.runId,
-      ledgerPartyId: fact.ledgerPartyId,
-      entityKind: "purchase",
-      entityId: w.item.purchaseId,
-      kind: "product_unresolved",
-      summary: "Synthetic source needs Product review",
-      proposedFix: null,
-      evidenceFingerprint: await sha256Hex(
-        JSON.stringify({
-          source: {
-            kind: fact.sourceKind,
-            externalKey: fact.sourceExternalKey,
-            checksum: fact.checksum,
-          },
-          kind: "product_unresolved",
-          purchaseId: w.item.purchaseId,
-          proposedFix: null,
-        }),
-      ),
-    });
-    await w.commit();
-    let [row] = await w.db
-      .select()
-      .from(runFinding)
-      .where(eq(runFinding.id, finding.id));
-    expect(row?.status).toBe("open");
-    const second = {
-      sourceOrderId: w.association.id,
-      resolution: {
-        kind: "attach_only" as const,
-        lines: [
-          {
-            lineIndex: 1,
-            expenseId: parseShortcodeFor("expense", w.retainedItem.shortcode),
-            productId: w.retainedProduct.id,
-          },
-        ],
-      },
+    const [source] = await w.db.select().from(sourceOrderObservation);
+    if (!source?.runId || !w.item.purchaseId || !w.retainedItem)
+      throw new Error("Synthetic accepted lines missing");
+    const orderId = w.item.purchaseId;
+    const runId = source.runId;
+    const gaps = async () => {
+      const [order, run] = await Promise.all([
+        loadDataQualities(ctx.db, "purchase", [orderId], "live"),
+        loadDataQualities(ctx.db, "run", [runId], "live"),
+      ]);
+      return [order.get(orderId), run.get(runId)].map((quality) =>
+        quality?.relatedGaps
+          .filter((gap) => gap.check === "expense_product_resolution")
+          .map((gap) => gap.targetId)
+          .sort(),
+      );
     };
-    await commitAcceptedSourceOrderReconciliation(ctx.db, second, ctx.actor);
-    await commitAcceptedSourceOrderReconciliation(ctx.db, second, ctx.actor);
-    [row] = await w.db
-      .select()
-      .from(runFinding)
-      .where(eq(runFinding.id, finding.id));
-    expect(row?.status).toBe("applied");
-    const count = await w.db.execute<{ n: number }>(
-      sql`SELECT jsonb_array_length(resolutions)::int AS n FROM "RunFinding" WHERE id=${finding.id}`,
-    );
-    expect(count.rows[0]?.n).toBe(1);
-  });
-
-  it("settles only the replacement finding for the reviewed Expense", async () => {
-    const w = await world(false, true, true);
-    const [fact] = await w.db.select().from(sourceOrderObservation);
-    if (!fact?.ledgerPartyId || !w.item.purchaseId || !w.retainedItem)
-      throw new Error("Synthetic retained source missing");
-    const ledgerPartyId = fact.ledgerPartyId;
-    const purchaseId = w.item.purchaseId;
-    const publish = (expenseId: string) =>
-      publishRunFinding(ctx.db, {
-        runId: fact.runId,
-        ledgerPartyId,
-        entityKind: "purchase",
-        entityId: purchaseId,
-        kind: "product_unresolved",
-        summary:
-          "Product resolution is required for “Synthetic household item”: Product review is required.",
-        proposedFix: null,
-        evidenceFingerprint: `replacement:${expenseId}`,
-      });
-    const selected = await publish(w.item.id);
-    const other = await publish(w.retainedItem.id);
+    // The fixture imports these lines as expense-only. Reclassify both as goods.
+    expect(await gaps()).toEqual([[], []]);
+    for (const line of [w.item, w.retainedItem])
+      await updatePurchaseEventWhere(
+        ctx.db,
+        "expense",
+        { costType: "tools" },
+        eq(expense.id, line.id),
+      );
+    const both = [w.item.shortcode, w.retainedItem.shortcode].sort();
+    expect(await gaps()).toEqual([both, both]);
     await w.commit();
-    await w.commit();
-    const rows = await w.db.select().from(runFinding);
-    expect(rows.find((row) => row.id === selected.id)?.status).toBe("applied");
-    expect(rows.find((row) => row.id === other.id)?.status).toBe("open");
-    const count = await w.db.execute<{ n: number }>(
-      sql`SELECT jsonb_array_length(resolutions)::int AS n FROM "RunFinding" WHERE id=${selected.id}`,
-    );
-    expect(count.rows[0]?.n).toBe(1);
-  });
-
-  it("settles a scoped missing Product effect without settling other questions", async () => {
-    const w = await world(false, true, true);
-    const [fact] = await w.db.select().from(sourceOrderObservation);
-    if (!fact?.ledgerPartyId || !w.item.purchaseId || !w.retainedItem)
-      throw new Error("Synthetic retained source missing");
-    const publish = (
-      entityKind: "purchase" | "expense",
-      entityId: string,
-      fingerprint: string,
-    ) =>
-      publishRunFinding(ctx.db, {
-        runId: fact.runId,
-        ledgerPartyId: fact.ledgerPartyId!,
-        entityKind,
-        entityId,
-        kind: "product_unresolved",
-        summary: "Synthetic Product question",
-        proposedFix: null,
-        evidenceFingerprint: fingerprint,
-      });
-    const selected = await publish(
-      "expense",
-      w.item.id,
-      "audit:missing-product:selected",
-    );
-    const other = await publish(
-      "expense",
-      w.retainedItem.id,
-      "audit:missing-product:other",
-    );
-    const quantity = await publish(
-      "purchase",
-      w.item.purchaseId,
-      "audit-quantity",
-    );
-    await w.commit();
-    await w.commit();
-    const rows = await w.db.select().from(runFinding);
-    expect(rows.find((row) => row.id === selected.id)?.status).toBe("applied");
-    expect(rows.find((row) => row.id === other.id)?.status).toBe("open");
-    expect(rows.find((row) => row.id === quantity.id)?.status).toBe("open");
-    const count = await w.db.execute<{ n: number }>(
-      sql`SELECT jsonb_array_length(resolutions)::int AS n FROM "RunFinding" WHERE id=${selected.id}`,
-    );
-    expect(count.rows[0]?.n).toBe(1);
-  });
-
-  it("settles the scoped effect when a member edits the Expense Product", async () => {
-    const w = await world(false, true, true);
-    const [fact] = await w.db.select().from(sourceOrderObservation);
-    if (!fact?.ledgerPartyId || !w.item.purchaseId)
-      throw new Error("Synthetic retained source missing");
-    const finding = await publishRunFinding(ctx.db, {
-      runId: fact.runId,
-      ledgerPartyId: fact.ledgerPartyId,
-      entityKind: "expense",
-      entityId: w.item.id,
-      kind: "product_unresolved",
-      summary: "The item has no Product.",
-      proposedFix: null,
-      evidenceFingerprint: "audit:missing-product:edit",
-    });
-    await updateExpense(
-      ctx.db,
-      parseShortcodeFor("expense", w.item.shortcode),
-      { productId: w.photographed.id },
-      ctx.actor,
-    );
-    const [row] = await w.db
-      .select()
-      .from(runFinding)
-      .where(eq(runFinding.id, finding.id));
-    expect(row?.status).toBe("applied");
+    expect(await gaps()).toEqual([
+      [w.retainedItem.shortcode],
+      [w.retainedItem.shortcode],
+    ]);
   });
 
   it.each(["existing", "new"] as const)(

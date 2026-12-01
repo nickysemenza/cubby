@@ -55,6 +55,9 @@ export const purchaseChecks = defineStoredEntityChecks({
   rulesVersion: PURCHASE_QUALITY_RULES_VERSION,
   load: loadPurchaseQualityRecords,
   related: {
+    expense: (t, expenseId) => sql`EXISTS (
+      SELECT 1 FROM "Expense" line WHERE line.id = ${expenseId} AND line."purchaseId" = ${t.id} AND ${notDeleted("line")}
+    )`,
     product: (t, productId) => sql`EXISTS (
       SELECT 1 FROM "Expense" dq_pe
       WHERE dq_pe."purchaseId" = ${t.id}

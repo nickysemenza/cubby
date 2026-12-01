@@ -2654,7 +2654,7 @@ export const { definition, readSchemas } = defineEntityModel({
         },
       ],
       exceptions: true,
-      related: ["product"],
+      related: ["product", "expense"],
       checks: [
         {
           id: "purchase_vendor_account",

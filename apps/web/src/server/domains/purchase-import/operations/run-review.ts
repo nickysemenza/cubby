@@ -24,13 +24,11 @@ import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
 import { sha256Hex } from "@cubby/shared/sha256";
 import {
   and,
-  desc,
   eq,
   inArray,
   isNotNull,
   isNull,
   lt,
-  like,
   ne,
   notInArray,
   or,
@@ -49,14 +47,10 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   purchase,
-  expense,
-  auditLog,
-  product,
   ledgerParty,
   photoGroupProposal,
   run as runTable,
   runOperation,
-  runFinding,
   photoRunImage,
 } from "~/server/db/schema";
 import { emitEmailRunAssignment } from "~/server/domains/purchase-import/repo/mail-run-kernel";
@@ -73,7 +67,6 @@ import {
 } from "~/server/domains/run/repo/run-finding";
 import { failOperationsForRun } from "~/server/domains/run/repo/run-operation";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { householdWrite } from "~/server/kernel/api";
 
 import {
   loadPurchaseAuditBatch,
@@ -593,19 +586,6 @@ export async function auditImportBatch(
             fix.purchaseId === finding.targetPurchaseId;
       return {
         ...finding,
-        missingProductExpenseId:
-          finding.kind === "product_unresolved" &&
-          !fix &&
-          target?.expenses.some(
-            (row) =>
-              row.id === finding.missingProductExpenseId &&
-              row.lineKind === "principal" &&
-              row.lineBasis === "item_line" &&
-              row.costType !== "services" &&
-              row.product === null,
-          )
-            ? finding.missingProductExpenseId
-            : null,
         proposedFix:
           writablePurchases.has(finding.targetPurchaseId) && matchesTarget
             ? fix
@@ -622,104 +602,17 @@ export async function auditImportBatch(
         allocationExpenseIds.has(parseEntityId("expense", relinkExpenseId)))
     )
       continue;
-    const { missingProductExpenseId: scopedExpenseId, ...judgment } = finding;
-    const missingProductExpenseId = scopedExpenseId ?? null;
-    const hash = await sha256Hex(JSON.stringify(judgment));
-    const evidenceFingerprint = missingProductExpenseId
-      ? `audit:missing-product:${hash}`
-      : hash;
-    const publication = {
-      runId: runId,
+    const inserted = await publishRunFinding(db, {
+      runId,
       ledgerPartyId: scope.ledgerPartyId,
-      entityKind:
-        relinkExpenseId || missingProductExpenseId
-          ? ("expense" as const)
-          : ("purchase" as const),
-      entityId:
-        relinkExpenseId ?? missingProductExpenseId ?? finding.targetPurchaseId,
+      entityKind: relinkExpenseId ? "expense" : "purchase",
+      entityId: relinkExpenseId ?? finding.targetPurchaseId,
       kind: finding.kind,
       summary: finding.summary,
-      proposedFix: proposedFix,
-      evidenceFingerprint,
+      proposedFix,
+      evidenceFingerprint: await sha256Hex(JSON.stringify(finding)),
       probability: finding.probability,
-    };
-    const inserted = missingProductExpenseId
-      ? await householdWrite(db, async (database) => {
-          const [current] = await getDb(database)
-            .select({ id: expense.id })
-            .from(expense)
-            .leftJoin(
-              product,
-              and(eq(product.id, expense.productId), notDeleted(product)),
-            )
-            .where(
-              and(
-                eq(expense.id, missingProductExpenseId),
-                eq(expense.purchaseId, finding.targetPurchaseId),
-                eq(expense.lineKind, "principal"),
-                eq(expense.lineBasis, "item_line"),
-                or(isNull(expense.costType), ne(expense.costType, "services")),
-                isNull(product.id),
-                notDeleted(expense),
-              ),
-            );
-          if (!current) return null;
-          const [previous] = await getDb(database)
-            .select({
-              id: runFinding.id,
-              status: runFinding.status,
-              active: runFinding.active,
-              evidenceFingerprint: runFinding.evidenceFingerprint,
-            })
-            .from(runFinding)
-            .where(
-              and(
-                eq(runFinding.ledgerPartyId, scope.ledgerPartyId),
-                eq(runFinding.entityKind, "expense"),
-                eq(runFinding.entityId, missingProductExpenseId),
-                eq(runFinding.kind, "product_unresolved"),
-                isNull(runFinding.proposedFix),
-                like(runFinding.evidenceFingerprint, "audit:missing-product:%"),
-              ),
-            )
-            .orderBy(desc(runFinding.createdAt), desc(runFinding.id))
-            .limit(1)
-            .for("update");
-          const [productEdit] = await getDb(database)
-            .select({ id: auditLog.id })
-            .from(auditLog)
-            .where(
-              and(
-                eq(auditLog.entityKind, "expense"),
-                eq(auditLog.entityId, missingProductExpenseId),
-                sql`${auditLog.changes} ? 'productId'`,
-              ),
-            )
-            .orderBy(desc(auditLog.createdAt), desc(auditLog.id))
-            .limit(1);
-          const currentFingerprint = `audit:missing-product:state:${productEdit?.id ?? "initial"}`;
-          if (
-            previous &&
-            (!previous.active ||
-              previous.status === "pending" ||
-              (previous.status !== "applied" &&
-                (!previous.evidenceFingerprint.startsWith(
-                  "audit:missing-product:state:",
-                ) ||
-                  previous.evidenceFingerprint === currentFingerprint)))
-          )
-            return {
-              id: previous.id,
-              created: false,
-              open: previous.active && previous.status === "pending",
-            };
-          return publishRunFinding(database, {
-            ...publication,
-            evidenceFingerprint: currentFingerprint,
-          });
-        })
-      : await publishRunFinding(db, publication);
-    if (!inserted) continue;
+    });
     if (!inserted.created) continue;
     stored += 1;
     if (finding.probability >= 0.95 && proposedFix?.kind === "relink_product") {

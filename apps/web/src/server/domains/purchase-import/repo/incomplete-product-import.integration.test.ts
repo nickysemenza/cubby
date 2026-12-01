@@ -1123,7 +1123,7 @@ describe("incomplete itemized purchase identity", () => {
       .select()
       .from(runFinding)
       .where(eq(runFinding.entityId, saved.id));
-    expect(findings).toMatchObject([{ kind: "product_unresolved" }]);
+    expect(findings).toEqual([]);
     const [capture] = await getDb(ctx.db)
       .select()
       .from(acceptedOrders)

@@ -7,6 +7,7 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { photoRunImage, run, runOperation } from "~/server/db/retained-tables";
+import { acceptedOrderLinesForObservationsSql } from "~/server/domains/purchase-import/repo/accepted-order-read";
 import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
 import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
@@ -23,6 +24,13 @@ export const runChecks = defineStoredEntityChecks({
   table: run,
   rulesVersion: RUN_QUALITY_RULES_VERSION,
   load: loadRunQualityRecords,
+  related: {
+    expense: (t, expenseId) => sql`EXISTS (
+      SELECT 1 FROM ${acceptedOrderLinesForObservationsSql(sql`observation."runId"=${t.id}`)} line
+      JOIN "Expense" bound ON bound.id=line."expenseId" AND bound."purchaseId"=line."purchaseId"
+      WHERE bound.id=${expenseId} AND ${notDeleted("bound")}
+    )`,
+  },
   checks: {
     run_display_image: qualityCheck.hasImage,
     run_attribution: qualityCheck.required("actorName"),

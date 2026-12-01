@@ -78,6 +78,7 @@ export const acceptedOrdersBoundToSql = (
 
 const acceptedOrderLinesFrom = (acceptedOrdersSql: SQL) => sql`(
  SELECT accepted.id AS "sourceOrderId", accepted."boundPurchaseId"::uuid AS "purchaseId",
+   coalesce(binding->>'stableLineId',binding->>'lineIndex') AS "lineKey",
    (binding->>'lineIndex')::int AS "lineIndex", (binding->>'productId')::uuid AS "productId",
    CASE WHEN choice.kind=${sqlEnumConstant(decisionKind, decisionKind.enum.none)} THEN owned."entityId"::uuid
      WHEN choice.kind=${sqlEnumConstant(decisionKind, decisionKind.enum.set)} AND jsonb_typeof(choice.value)='string' THEN (choice.value#>>'{}')::uuid
@@ -110,6 +111,10 @@ const acceptedOrderLinesFrom = (acceptedOrdersSql: SQL) => sql`(
 export const acceptedOrderLinesSql = acceptedOrderLinesFrom(
   acceptedOrderPurchasesSql,
 );
+
+/** Restrict observations before expanding their accepted Expense bindings. */
+export const acceptedOrderLinesForObservationsSql = (observations: SQL) =>
+  acceptedOrderLinesFrom(acceptedOrderProjection(observations));
 
 /** Accepted lines for reads keyed by Purchase; see `acceptedOrdersBoundToSql`. */
 export const acceptedOrderLinesBoundToSql = (bound: (purchaseId: SQL) => SQL) =>

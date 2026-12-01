@@ -563,7 +563,7 @@ describe("MCP catalog", () => {
       ledgerPartyId: party.id,
       entityKind: "expense",
       entityId: expenseId,
-      kind: "product_unresolved",
+      kind: "wrong_product",
       summary: "Synthetic reviewed Product identity",
       evidenceFingerprint: "synthetic-product-fingerprint",
       proposedFix: {

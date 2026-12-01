@@ -1,6 +1,5 @@
 import { auditEntitySchema } from "@cubby/schemas/audit";
 import type { ActorContext } from "@cubby/schemas/context";
-import type { LedgerPartyId } from "@cubby/schemas/identifiers";
 import type { RunId } from "@cubby/schemas/identifiers";
 import {
   parseEntityId,
@@ -67,7 +66,6 @@ import {
   updateRunFinding,
   publishRunFinding,
   resolveRunFindingRow,
-  settleMissingProductFindings,
   runFindingColumns,
   runFindingStatus,
   runFindingStatusSql,
@@ -252,7 +250,6 @@ async function applyFix(
   >,
   actor: ActorContext,
   ledgerPartyId: string,
-  runId: RunId | null,
 ) {
   if (fix.kind === "reconcile_source_order") {
     await commitSourceOrderReconciliation(
@@ -291,13 +288,6 @@ async function applyFix(
     );
     if (!updated) throw new Error("The proposed Expense no longer exists.");
     await validateProductPolicy(tx, { expenseIds: [expenseId] });
-    if (actor.channel !== "system")
-      await settleMissingProductFindings(tx, {
-        expenseId,
-        actorUserId: actor.userId,
-        ledgerPartyId: parseEntityId("ledgerParty", ledgerPartyId),
-        metadata: { kind: "finding_product_identity" },
-      });
     await logAuditEntries(tx, actor, [
       {
         entityKind: "expense",
@@ -356,10 +346,7 @@ async function applyFix(
     return;
   }
 
-  await applyAggregateReplacement(tx, fix, actor, targetPurchase, {
-    ledgerPartyId: parseEntityId("ledgerParty", ledgerPartyId),
-    runId,
-  });
+  await applyAggregateReplacement(tx, fix, actor, targetPurchase);
 }
 
 async function applyAggregateReplacement(
@@ -370,7 +357,6 @@ async function applyAggregateReplacement(
     typeof purchase.$inferSelect,
     "id" | "date" | "displayLabel" | "vendorId"
   >,
-  source: { ledgerPartyId: LedgerPartyId; runId: RunId | null },
 ) {
   const purchaseId = targetPurchase.id;
   if (fix.lines.length === 0)
@@ -463,19 +449,6 @@ async function applyAggregateReplacement(
         })),
       );
     await validateExpenseInheritance(tx, row);
-    // Goods left unresolved keep their finding, as the writer files it, so
-    // a later delivery still asks to receive them.
-    if (identity.lineKind === "principal" && identity.unresolvedReason)
-      await publishRunFinding(tx, {
-        runId: source.runId,
-        ledgerPartyId: source.ledgerPartyId,
-        entityKind: "purchase",
-        entityId: purchaseId,
-        kind: "product_unresolved",
-        summary: `Product resolution is required for “${line.title}”: ${identity.unresolvedReason}`,
-        proposedFix: null,
-        evidenceFingerprint: `replacement:${row.id}`,
-      });
     audit.push({
       entityKind: "expense" as const,
       entityId: row.id,
@@ -691,7 +664,7 @@ export async function resolveRunFinding(
         // A refused source wrote no accepted record; its proposal cannot apply.
         if (fix.kind !== "reconcile_source_order")
           await assertRunProvenance(tx, finding);
-        await applyFix(tx, fix, actor, finding.ledgerPartyId, finding.runId);
+        await applyFix(tx, fix, actor, finding.ledgerPartyId);
       }
     }
     if (question) {

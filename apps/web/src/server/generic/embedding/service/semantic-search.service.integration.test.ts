@@ -527,19 +527,15 @@ describe("semantic search background tasks", () => {
   });
 
   it("coalesces duplicate source admissions into one refresh item each", async () => {
-    const products = await Promise.all(
-      Array.from({ length: 10 }, (_, index) =>
-        createProduct(
-          ctx.db,
-          makeProductInput({ name: `Synthetic batch product ${index}` }),
-          ctx.actor,
-        ),
-      ),
-    );
-    const refs: SearchableEntityRef[] = products.map((product) => ({
-      entityKind: "product",
-      entityId: product.entityId,
-    }));
+    const refs: SearchableEntityRef[] = [];
+    for (let index = 0; index < 10; index++) {
+      const product = await createProduct(
+        ctx.db,
+        makeProductInput({ name: `Synthetic batch product ${index}` }),
+        ctx.actor,
+      );
+      refs.push({ entityKind: "product", entityId: product.entityId });
+    }
     const first = refs[0];
     if (!first) throw new Error("Missing synthetic ref");
     const calls: string[][] = [];

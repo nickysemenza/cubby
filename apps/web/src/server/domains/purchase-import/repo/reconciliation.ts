@@ -905,12 +905,6 @@ export async function commitSourceOrderReconciliation(
       ),
     )
     .orderBy(decision.field, desc(decision.at), desc(decision.id));
-  const unresolvedItems: {
-    expenseId: string;
-    lineIndex: number;
-    title: string;
-    reason: string;
-  }[] = [];
   const decisions: import("~/server/kernel/api").DecisionInput[] = [
     {
       channel: "assignment",
@@ -1013,33 +1007,6 @@ export async function commitSourceOrderReconciliation(
     const expenseId =
       existing?.id ?? recordIdentity(scope, "Expense", naturalKey);
     lineExpenses.set(entry.binding.lineIndex, expenseId);
-    const previousLine = prior.productBindings.find(
-      (row) => row.lineIndex === entry.binding.lineIndex,
-    );
-    const originalChoice =
-      priorChoices.find((row) => row.field === `line:${stableLine}`) ??
-      priorChoices.find(
-        (row) =>
-          row.field ===
-          `line:${previousLine?.stableLineId ?? entry.binding.lineIndex}`,
-      );
-    const originalValue = originalChoice?.value;
-    if (
-      action.finding &&
-      originalValue &&
-      typeof originalValue === "object" &&
-      !Array.isArray(originalValue) &&
-      originalValue.kind === "unresolved"
-    )
-      unresolvedItems.push({
-        expenseId,
-        lineIndex: entry.binding.lineIndex,
-        title: entry.line.title,
-        reason:
-          typeof originalValue.reason === "string"
-            ? originalValue.reason
-            : "The exact Product identity needs review.",
-      });
     assign(
       `purchaseEvent:${key}`,
       `line-record:${stableLine}`,
@@ -1287,24 +1254,6 @@ export async function commitSourceOrderReconciliation(
         discovers: [scope],
       });
     }
-    const { publishRunFinding } =
-      await import("~/server/domains/run/repo/run-finding");
-    for (const item of unresolvedItems)
-      await publishRunFinding(tx, {
-        runId: prior.runId,
-        ledgerPartyId: ownerId,
-        entityKind: "purchase",
-        entityId: target.id,
-        kind: "product_unresolved",
-        summary: `Product resolution is required for “${item.title}”: ${item.reason}`,
-        proposedFix: null,
-        evidenceFingerprint: await reconciliationFingerprint({
-          observationId: head.id,
-          expenseId: item.expenseId,
-          lineIndex: item.lineIndex,
-          reason: item.reason,
-        }),
-      });
   }
   return outcomes;
 }

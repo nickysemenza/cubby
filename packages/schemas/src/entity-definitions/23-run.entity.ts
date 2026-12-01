@@ -3215,6 +3215,7 @@ export const { definition, readSchemas } = defineEntityModel({
     // The run service and import writers own every write.
     lifecycle: "readOnly",
     dataQuality: {
+      related: ["expense"],
       listHidden: true,
       // Rows the stored evaluator reads beyond its own row (ADR 0021).
       inputs: [
