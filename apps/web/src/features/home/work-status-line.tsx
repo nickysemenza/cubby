@@ -28,7 +28,7 @@ export function WorkStatusLine() {
     ),
     refetchInterval: false,
   });
-  const runs = running.data?.meta.totalCount ?? 0;
+  const runs = running.data?.meta.totalCount;
   const stuck = status.data?.stuckCount ?? 0;
   const health = status.isError
     ? "status unknown"
@@ -41,17 +41,28 @@ export function WorkStatusLine() {
           : "healthy";
   if (health === null) return <span aria-hidden>&nbsp;</span>;
   return (
-    <Link
-      to="/work"
-      className="inline-flex items-center gap-1.5 rounded-sm outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
-    >
-      <span
-        aria-hidden
-        className={`size-1.5 rounded-full ${stuck > 0 || status.isError ? "bg-warning-ink" : "bg-info"}`}
-      />
-      {runs > 0
-        ? `${countLabel(runs, "Run", { formatted: true })} running · ${health}`
-        : `Work is ${health}`}
-    </Link>
+    <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1">
+      <Link
+        to="/work"
+        className="inline-flex items-center gap-1.5 rounded-sm outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <span
+          aria-hidden
+          className={`size-1.5 rounded-full ${stuck > 0 || status.isError ? "bg-warning-ink" : "bg-info"}`}
+        />
+        {runs !== undefined && runs > 0
+          ? `${countLabel(runs, "Run", { formatted: true })} running · ${health}`
+          : running.isError
+            ? `Run count unavailable · ${health}`
+            : `Work is ${health}`}
+      </Link>
+      <Link
+        to="/work/queue"
+        search={{ view: "agent" }}
+        className="rounded-sm hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        Agent work
+      </Link>
+    </span>
   );
 }

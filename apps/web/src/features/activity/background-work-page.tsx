@@ -30,8 +30,8 @@ import {
 const PAGE_SIZE = 50;
 const STATES = ["active", "eligible", "waiting"] as const;
 const STATE_LABELS = {
-  active: "Active",
-  eligible: "Eligible",
+  active: "Claimed",
+  eligible: "Ready",
   waiting: "Waiting",
 };
 // The household zone is Pacific, the schedule's declared zone.
@@ -750,6 +750,25 @@ export function BackgroundWorkPage() {
               <p className="text-muted-foreground">
                 Manual work and time-sensitive deliveries run when needed.
                 Eligibility gives the earliest opportunity to start.
+              </p>
+              <p className="text-muted-foreground">
+                Claimed means a live worker lease. This snapshot contains open
+                work; completed Runs appear in{" "}
+                <Link to="/work/history" className="underline">
+                  History
+                </Link>
+                .
+              </p>
+              <p className="text-muted-foreground">
+                Member-session research is listed in{" "}
+                <Link
+                  to="/work/queue"
+                  search={{ view: "agent" }}
+                  className="underline"
+                >
+                  Agent work
+                </Link>
+                , separate from this background snapshot.
               </p>
             </Section>
             {runResult ? <output>{runResult}</output> : null}

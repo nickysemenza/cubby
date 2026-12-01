@@ -15,6 +15,7 @@ import type { ReactNode } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { isBrowserRoutedEntity } from "~/entity/entities";
+import { MemberSessionAction } from "~/entity/machinery/member-session-action";
 import { machinery as machineryApi } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { formatInstant } from "~/lib/date-format";
 import { MachineryPanel } from "~/ui/derived/machinery-panel";
@@ -195,6 +196,9 @@ function MachineryHeader({
       <p className="font-medium text-foreground-strong">
         {machineryStageText(read)}
       </p>
+      {first?.actor === "agent" ? (
+        <MemberSessionAction record={target.id} />
+      ) : null}
       <p className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-muted-foreground">
         {/* The stage line already names the first gap; this line adds only
             when it started and its one action. */}
