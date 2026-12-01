@@ -96,6 +96,7 @@ const importGap: WorkSource = {
           OR EXISTS (
             SELECT 1 FROM "RunOperation" question
             WHERE question.kind = 'target_outcome'
+              AND question.result->'mailOutcome' IS NOT NULL
               AND question.state = ${runStatus.enum.completed}
               AND question.result #>> '{target,entityId}' = "Email".id::text
               AND question.result #>> '{mailOutcome,checksum}' = "Email".checksum
