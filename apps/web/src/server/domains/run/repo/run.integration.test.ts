@@ -123,9 +123,8 @@ describe("listRuns", () => {
   const ctx = withTestDb();
 
   it("keeps the display name of a historical charge search", async () => {
-    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    await memberImportWorld(ctx.db, ctx.actor);
     await ensureRun(ctx.db, ctx.actor, {
-      ledgerPartyId: party.id,
       purpose: "account_sync",
       trigger: "manual",
       execution: false,
