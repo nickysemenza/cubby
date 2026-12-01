@@ -134,7 +134,7 @@ purchaser answers with the member.
 
 A connector that lists none of the `member_session` actions predates them:
 reconnect the Cubby connector. Until then, the same member can call the same
-operations through [`cubby call`](../../../docs/development.md#local-scripting)
+operations through `cubby call`
 under their HTTP names (`run.memberSessionStart`, `run.memberSessionRead`,
 `run.memberSessionHeartbeat`, `run.memberSessionComplete`, `run.lifecycle`)
 from a CLI built after they were added.
