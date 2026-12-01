@@ -165,7 +165,7 @@ const declare = (fields: readonly RelationFilter[]) =>
   });
 
 /** Each page family owns its filters, codec, sorts and SQL descriptors. */
-export const suggestionRelationLists = {
+const suggestionRelationLists = {
   all: declare(filters.all),
   field: declare(filters.field),
 

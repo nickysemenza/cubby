@@ -15,6 +15,10 @@ import * as React from "react";
 import { z } from "zod";
 
 import {
+  EntityEditDialog,
+  type EntityEditDialogRequest,
+} from "~/entity/editing/entity-edit-dialog";
+import {
   EntityIcon,
   entities,
   entityDetailParams,
@@ -69,6 +73,8 @@ import {
 import { parsePastedShortcode } from "./pasted-shortcode";
 import { quickActions } from "./quick-actions";
 import type { QuickAction } from "./quick-actions";
+import { parseQuickAdd } from "./quick-add";
+import { QuickAddDraftGroup, QuickAddExamples } from "./quick-add-draft";
 import { parseCommandSearchScope } from "./search-scope";
 import { useConversionAnswer } from "./use-conversion-answer";
 import { useGlobalSearch } from "./use-global-search";
@@ -165,6 +171,10 @@ export function GlobalCommandMenu({
     null,
   );
   const searchInputRef = React.useRef<HTMLInputElement>(null);
+  // A quick-add draft's editor outlives the palette: the palette closes and
+  // the member confirms (or cancels) the seeded draft there.
+  const [draftEditor, setDraftEditor] =
+    React.useState<EntityEditDialogRequest | null>(null);
   const navigate = useNavigate();
   const { isDevtoolsVisible } = useDebug();
 
@@ -264,7 +274,8 @@ export function GlobalCommandMenu({
 
   // Determine what to show based on search state
   const hasSearch = search.length > 0;
-  const pages = searchScope ? [] : matchingPages(search);
+  const quickAdd = searchScope ? null : parseQuickAdd(search);
+  const pages = searchScope || quickAdd ? [] : matchingPages(search);
   const hasResults = (results?.length ?? 0) > 0;
   const scopeLabel = searchScope ? entities[searchScope].pluralLabel : null;
 
@@ -293,137 +304,173 @@ export function GlobalCommandMenu({
     navigateToShortcode(target);
   };
 
+  const openDraftEditor = (request: EntityEditDialogRequest) => {
+    setOpen(false);
+    setDraftEditor(request);
+  };
+
+  const findWhere = (term: string) => {
+    setSearchScope("inventory");
+    setSearch(term);
+    searchInputRef.current?.focus();
+  };
+
+  const fillSearch = (text: string) => {
+    setSearch(text);
+    searchInputRef.current?.focus();
+  };
+
   const clearSearchScope = () => {
     setSearchScope(null);
     searchInputRef.current?.focus();
   };
 
   return (
-    <EntityPaletteActionsHost
-      entity={
-        parsedShortcode && isBrowserRoutedEntity(parsedShortcode.type)
-          ? parsedShortcode.type
-          : null
-      }
-    >
-      {(entityActions) => (
-        <CommandDialog
-          open={open}
-          onOpenChange={setOpen}
-          shouldFilter={false}
-          className="sm:max-w-2xl"
-        >
-          <CommandMenuInput
-            clearSearchScope={clearSearchScope}
-            onDisclose={discloseSelectedFamily}
-            onPaste={handleSearchPaste}
-            onSearchChange={handleSearchChange}
-            search={search}
-            searchInputRef={searchInputRef}
-            searchScope={searchScope}
-            scopeLabel={scopeLabel}
-          />
-          <CommandList className="max-h-96">
-            <>
-              {/* Inline unit conversion — "250 g flour in cups" */}
-              {conversion && (
-                <CommandGroup heading="Conversion">
-                  <CommandItem
-                    value={`conversion-${search}`}
-                    onSelect={() =>
-                      goToEntity("ingredient", conversion.ingredientShortcode)
-                    }
-                    className="flex items-center gap-2"
-                  >
-                    <EqualsIcon className="size-4 shrink-0 text-primary" />
-                    <span className="truncate font-mono text-sm font-semibold tabular-nums">
-                      {conversion.input} {conversion.ingredientName} ={" "}
-                      {conversion.result}
-                    </span>
-                    {conversion.cost && (
-                      <span className="ml-auto shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
-                        ≈ {conversion.cost}
+    <>
+      <EntityPaletteActionsHost
+        entity={
+          parsedShortcode && isBrowserRoutedEntity(parsedShortcode.type)
+            ? parsedShortcode.type
+            : null
+        }
+      >
+        {(entityActions) => (
+          <CommandDialog
+            open={open}
+            onOpenChange={setOpen}
+            shouldFilter={false}
+            className="sm:max-w-2xl"
+          >
+            <CommandMenuInput
+              clearSearchScope={clearSearchScope}
+              onDisclose={discloseSelectedFamily}
+              onPaste={handleSearchPaste}
+              onSearchChange={handleSearchChange}
+              search={search}
+              searchInputRef={searchInputRef}
+              searchScope={searchScope}
+              scopeLabel={scopeLabel}
+            />
+            <CommandList className="max-h-96">
+              <>
+                {quickAdd && (
+                  <QuickAddDraftGroup
+                    draft={quickAdd}
+                    onOpenEditor={openDraftEditor}
+                    onFindWhere={findWhere}
+                  />
+                )}
+
+                {/* Inline unit conversion — "250 g flour in cups" */}
+                {conversion && (
+                  <CommandGroup heading="Conversion">
+                    <CommandItem
+                      value={`conversion-${search}`}
+                      onSelect={() =>
+                        goToEntity("ingredient", conversion.ingredientShortcode)
+                      }
+                      className="flex items-center gap-2"
+                    >
+                      <EqualsIcon className="size-4 shrink-0 text-primary" />
+                      <span className="truncate font-mono text-sm font-semibold tabular-nums">
+                        {conversion.input} {conversion.ingredientName} ={" "}
+                        {conversion.result}
                       </span>
-                    )}
-                  </CommandItem>
-                </CommandGroup>
-              )}
+                      {conversion.cost && (
+                        <span className="ml-auto shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
+                          ≈ {conversion.cost}
+                        </span>
+                      )}
+                    </CommandItem>
+                  </CommandGroup>
+                )}
 
-              {/* Loading state — first results only; refetches keep the
+                {/* Loading state — first results only; refetches keep the
                 previous list rendered (dimmed) instead of blanking it */}
-              {isLoading && (
-                <Row align="center" justify="center" className="py-6">
-                  <Spinner className="text-muted-foreground" />
-                </Row>
-              )}
+                {isLoading && (
+                  <Row align="center" justify="center" className="py-6">
+                    <Spinner className="text-muted-foreground" />
+                  </Row>
+                )}
 
-              {/* Empty state */}
-              {isEmpty &&
-                pages.length === 0 &&
-                !isLoading &&
-                !parsedShortcode && (
+                {/* Empty state */}
+                {isEmpty &&
+                  pages.length === 0 &&
+                  !isLoading &&
+                  !parsedShortcode && (
+                    <output className="block py-6 text-center text-xs/relaxed text-muted-foreground">
+                      {scopeLabel
+                        ? `No ${scopeLabel.toLocaleLowerCase()} matched “${search}”.`
+                        : "Nothing matched — try another word."}
+                    </output>
+                  )}
+
+                {searchScope && !hasSearch && (
                   <output className="block py-6 text-center text-xs/relaxed text-muted-foreground">
-                    {scopeLabel
-                      ? `No ${scopeLabel.toLocaleLowerCase()} matched “${search}”.`
-                      : "Nothing matched — try another word."}
+                    Type to search {scopeLabel}.
                   </output>
                 )}
 
-              {searchScope && !hasSearch && (
-                <output className="block py-6 text-center text-xs/relaxed text-muted-foreground">
-                  Type to search {scopeLabel}.
-                </output>
-              )}
+                <ShortcodeCommandItems
+                  actions={entityActions}
+                  name={shortcodeName}
+                  onClose={() => setOpen(false)}
+                  onGoToShortcode={goToShortcode}
+                  parsedShortcode={parsedShortcode}
+                />
 
-              <ShortcodeCommandItems
-                actions={entityActions}
-                name={shortcodeName}
-                onClose={() => setOpen(false)}
-                onGoToShortcode={goToShortcode}
-                parsedShortcode={parsedShortcode}
-              />
+                <SearchResults
+                  error={error}
+                  families={families}
+                  hasResults={hasResults}
+                  isDevtoolsVisible={isDevtoolsVisible}
+                  isLoading={isLoading}
+                  navigate={navigate}
+                  onClose={() => setOpen(false)}
+                  onSelectResult={goToSearchResult}
+                  results={results}
+                  retry={retry}
+                  search={search}
+                  searchScope={searchScope}
+                  scopeLabel={scopeLabel}
+                />
 
-              <SearchResults
-                error={error}
-                families={families}
-                hasResults={hasResults}
-                isDevtoolsVisible={isDevtoolsVisible}
-                isLoading={isLoading}
-                navigate={navigate}
-                onClose={() => setOpen(false)}
-                onSelectResult={goToSearchResult}
-                results={results}
-                retry={retry}
-                search={search}
-                searchScope={searchScope}
-                scopeLabel={scopeLabel}
-              />
+                <MatchingQuickActions
+                  actions={filteredActions}
+                  hasResults={hasResults}
+                  hasSearch={hasSearch}
+                  isLoading={isLoading}
+                  onGoToPage={goToPage}
+                />
 
-              <MatchingQuickActions
-                actions={filteredActions}
-                hasResults={hasResults}
-                hasSearch={hasSearch}
-                isLoading={isLoading}
-                onGoToPage={goToPage}
-              />
+                <MatchingPages pages={pages} onGoToPage={goToPage} />
 
-              <MatchingPages pages={pages} onGoToPage={goToPage} />
-
-              <DefaultCommandMenu
-                recentPages={recentPages}
-                filteredActions={filteredActions}
-                hasSearch={hasSearch}
-                isLoading={isLoading}
-                navigate={navigate}
-                onClose={() => setOpen(false)}
-                onGoToPage={goToPage}
-                searchScope={searchScope}
-              />
-            </>
-          </CommandList>
-        </CommandDialog>
-      )}
-    </EntityPaletteActionsHost>
+                <DefaultCommandMenu
+                  onFill={fillSearch}
+                  recentPages={recentPages}
+                  filteredActions={filteredActions}
+                  hasSearch={hasSearch}
+                  isLoading={isLoading}
+                  navigate={navigate}
+                  onClose={() => setOpen(false)}
+                  onGoToPage={goToPage}
+                  searchScope={searchScope}
+                />
+              </>
+            </CommandList>
+          </CommandDialog>
+        )}
+      </EntityPaletteActionsHost>
+      {draftEditor ? (
+        <EntityEditDialog
+          open
+          onOpenChange={(next) => {
+            if (!next) setDraftEditor(null);
+          }}
+          request={draftEditor}
+        />
+      ) : null}
+    </>
   );
 }
 
@@ -453,9 +500,7 @@ function CommandMenuInput({
   return (
     <CommandInput
       ref={searchInputRef}
-      placeholder={
-        scopeLabel ? `Search ${scopeLabel}…` : "Search or jump to a page…"
-      }
+      placeholder={scopeLabel ? `Search ${scopeLabel}…` : "Search, go, or add…"}
       value={search}
       onValueChange={onSearchChange}
       onPaste={onPaste}
@@ -843,6 +888,7 @@ function SearchEntityResultItem({
 }
 
 function DefaultCommandMenu({
+  onFill,
   filteredActions,
   hasSearch,
   isLoading,
@@ -857,6 +903,7 @@ function DefaultCommandMenu({
   isLoading: boolean;
   navigate: CommandMenuNavigate;
   onClose: () => void;
+  onFill: (text: string) => void;
   onGoToPage: GoToPage;
   recentPages: readonly string[];
   searchScope: SearchableEntity | null;
@@ -886,6 +933,8 @@ function DefaultCommandMenu({
           <CommandSeparator />
         </>
       )}
+      <QuickAddExamples onFill={onFill} />
+      <CommandSeparator />
       <QuickActionItems actions={filteredActions} onGoToPage={onGoToPage} />
       <CommandSeparator />
       <CommandGroup heading="Go to">

@@ -32,17 +32,20 @@ import {
 import {
   createEntityFixture,
   createEvidenceHarnessContext,
+  ensureMemberParty,
 } from "./fixtures/core";
 
 /** Keep a scenario's generation independent of earlier imports in its worker database. */
 
-const suggestionsTable = (page: Page) =>
-  page.getByRole("table", { name: "Suggestions" });
+const needsYou = (page: Page) =>
+  page.getByRole("region", { name: "Needs you" });
 
 test("reviews a field suggestion for a named record", async ({
   page,
 }, testInfo) => {
   const { db, actor } = await createEvidenceHarnessContext(page);
+  // Today's Needs you is read by a linked household member.
+  await ensureMemberParty(page, uniqueName(testInfo, "Synthetic member"));
   const categoryName = uniqueName(testInfo, "Suggested category");
   const category = await createEntityFixture(page, "productCategory", {
     name: categoryName,
@@ -109,16 +112,22 @@ test("reviews a field suggestion for a named record", async ({
     page,
     `/work/suggestions?record=product:${item.id}`,
   );
-  const rows = suggestionsTable(page).getByRole("row");
-  const field = rows
-    .filter({ hasText: "Field" })
-    .filter({ hasText: "Category" });
+  // The moved review link lands on Today, scoped to the record.
+  await expect(page).toHaveURL(/\/\?record=product/);
+  const field = needsYou(page)
+    .getByRole("list", { name: "Needs you" })
+    .getByRole("listitem");
   await expect(field).toHaveCount(1);
-  const recordLink = field.getByRole("link", { name: productName });
-  await expect(recordLink).toBeVisible();
+  await page.keyboard.press("j");
+  await expect(field.getByRole("button")).toHaveAttribute(
+    "aria-current",
+    "true",
+  );
+  const card = needsYou(page).getByRole("article");
+  await expect(card.getByRole("link", { name: productName })).toBeVisible();
   // The proposed category retains its full-path record label.
   await expect(
-    field.locator(`a[href="/product-categories/${category.id}"]`).first(),
+    card.locator(`a[href="/product-categories/${category.id}"]`).first(),
   ).toContainText(categoryName);
 
   expect(
@@ -132,9 +141,7 @@ test("reviews a field suggestion for a named record", async ({
   const reviewed = page.waitForResponse((response) =>
     dispatchesOperation(response.request(), "suggestion.reviewBatch"),
   );
-  await field
-    .getByRole("button", { name: new RegExp(`^Use ${categoryName}`) })
-    .click();
+  await page.keyboard.press("y");
   expect(
     await operationResult(
       await reviewed,
@@ -142,6 +149,8 @@ test("reviews a field suggestion for a named record", async ({
       suggestionReviewBatchOut,
     ),
   ).toMatchObject([{ ok: true, status: "waiting" }]);
+  // The answered row leaves the list.
+  await expect(field).toHaveCount(0);
   // The offline profile drops queue wakes; drive the committed decision's scope.
   await reconcileNow(db, [{ kind: "fields", key: `product:${itemId}` }]);
   await expect

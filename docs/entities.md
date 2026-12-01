@@ -2915,6 +2915,26 @@ and loads gap text and offered actions for the winning scopes on the page.
 Other member work links to its owning record. `machinery.needsYou` pages this
 population with `limit` and `offset`; the MCP adapter exposes `pageSize` and an
 opaque continuation `cursor`.
+`today.needsYou` (browser and native, signed-in member only) is Today's one flat
+Needs you list, composed from existing reads and storing nothing. It reads the
+Review view of the work queue behind the member fence, so a private diagnostic
+(a duplicate claim) reaches only the member who owns every referenced record
+before any count. Booking, statement-match, posting-window and duplicate-claim
+reasons become their own kinds. The other Review records join the kernel's member
+gaps as `machinery.needsYou` supplements, one Member hold row per cluster. Pending
+Suggestions are listed one row per Suggestion, Product pairs as merges and
+transfer pairs from the reconciler. Overdue Tasks and one shelf triage link card
+over the Product `unlocated` view complete it. Rows sort by tier (overdue and
+posting-window evidence, then money, then other), then oldest `since`, ties on the
+stable row id. `counts` cover every kind before the kind filter and paging, and
+the cursor is the last row's sort key. Each source is capped: the work queue at
+its 100-row page (its kind counts cover those rows), 100 clusters, and 200
+Suggestions and Tasks, with Suggestion and Task counts taken from their full
+counts. Rows only describe work: `source` names the record that the existing
+command uses (`suggestion.review` with the row's fingerprint, the Task's
+`entity.mutate` status update, `machinery.decideCluster`), and `accept` is offered
+only for a plain field Suggestion and an overdue Task. Money and identity kinds
+open their existing editor.
 Record machinery holds the complete inputs and actions. A record with no scope
 memberships reads null and retains its declared state badge. Declared needs, header
 facts and open quality checks remain visible alongside machinery.
@@ -3660,13 +3680,14 @@ The review implementation and wire use Suggestion names (`suggestionId`, `sugges
 `targetSuggestionId`). Immutable publication keys and receipt kinds keep their original spelling so
 retries and existing decisions keep their identity.
 
-The `/work/suggestions` page lists what needs a member from fields (Disagreements and `apply: "review"`
+`suggestions.list` reads what needs a member from fields (Disagreements and `apply: "review"`
 fields, through the field family's `disposition` column; guesses are listed only when asked for with
 `disposition: ["guess"]`), statement transactions, connections
-and recommendations, Product pairs and transfer pairs on one server-filtered table (`suggestions.list`
-over the family registry): family chips with counts, each family's columns, inline evidence, keyboard
-review (↑/↓, →, A, D), a confirmed "Accept N clean" that re-lists before each chunk, bulk Dismiss and
-Never suggest (no bulk Wrong), and Find suggestions, which estimates and starts a Sweep. Each family
+and recommendations, Product pairs and transfer pairs over the family registry. Members answer them
+one at a time in Today's Needs you (`today.needsYou`) and in a record's Needs you bar, whose
+`RecordProposals` keeps a confirmed "Accept N clean" that re-lists before each chunk.
+`/work/suggestions` is the "Changes by Cubby" history and Find suggestions, which estimates and starts
+a Sweep. Each family
 owns presentation, affected-record discovery and review commands in one typed declaration; generic
 readers compose the same static declarations. The registry exposes live accessors because family
 implementations depend on generic review, and eager values could capture an unfinished circular
@@ -3677,7 +3698,7 @@ suppression, unchanged and replacement policies. Field and connection families r
 Decisions. Field review commits the Decision and any authored-field write, then returns `waiting` while the dirty scope reworks its gaps. The row says "Cubby is reworking this"; preparing model questions belongs to the background runner. Photo-import review stays with its Run and uses Decisions for approved fields and rejected
 candidates.
 
-The page's `family`, `record` (`<kind>:<CODE>`) and `runId` params scope the queue. Every
+Today's `kind`, `record` (`<kind>:<CODE>`), `run` and `sweep` params scope Needs you. Every
 multiselect, including Clean, offers **is / is not** through the shared filter editor with `__not__:`
 state and `<column>Exclude` URL parameters; quick pickers edit included values while keeping
 exclusions. Each family declares filters, sorts and account × month grouping with

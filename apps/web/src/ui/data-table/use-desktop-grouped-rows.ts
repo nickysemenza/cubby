@@ -35,7 +35,9 @@ type DesktopGroupItem =
       occurrenceKey?: string;
     }
   /** An expanded row's full-width detail (`RTable`'s `renderRowDetail`). */
-  | { kind: "detail"; rowIndex: number; occurrenceKey?: string };
+  | { kind: "detail"; rowIndex: number; occurrenceKey?: string }
+  /** A section's add row, directly under its open header. */
+  | { kind: "add"; key: string; content: ReactNode };
 
 /**
  * The table's rows interleaved with section headers and expanded row details
@@ -74,6 +76,15 @@ export function useDesktopGroupedRows<TItem extends RowData>(
             actions: section.actions,
             columnTotals: section.columnTotals,
           },
+          ...(section.addRow && !section.collapsed
+            ? [
+                {
+                  kind: "add" as const,
+                  key: section.key,
+                  content: section.addRow,
+                },
+              ]
+            : []),
           ...section.items.map(({ rowIndex }, groupRowIndex) => ({
             kind: "row" as const,
             rowIndex,

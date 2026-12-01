@@ -1,0 +1,306 @@
+import {
+  locationShortcode,
+  productShortcode,
+} from "@cubby/schemas/identifiers";
+import type { SearchableEntity } from "@cubby/schemas/search";
+import { useDebouncedValue } from "@tanstack/react-pacer";
+import { useQuery } from "@tanstack/react-query";
+import type { ReactNode } from "react";
+
+import {
+  inventoryCaptureRequest,
+  mealCaptureRequest,
+  taskCaptureRequest,
+} from "~/entity/editing/editor-requests";
+import type { EntityEditDialogRequest } from "~/entity/editing/entity-edit-dialog";
+import { EntityIcon } from "~/entity/entities";
+import { search } from "~/integrations/tanstack-query/generated/domains/search.gen";
+import { householdLocalDate } from "~/lib/household-date";
+import { CommandGroup, CommandItem } from "~/ui/primitives/command";
+
+import { QUICK_ADD_EXAMPLES, type QuickAddDraft } from "./quick-add";
+
+const RESOLVE_DEBOUNCE_MS = 150;
+
+interface ResolvedRecord {
+  id: string;
+  title: string;
+}
+
+/** `undefined` while the lookup runs; `null` when nothing matches. */
+type Resolution = ResolvedRecord | null | undefined;
+
+/** The top lexical match for a name, read through the palette's search. */
+function useTopMatch(term: string | null, entityKind: SearchableEntity) {
+  const [query] = useDebouncedValue(term?.trim() ?? "", {
+    wait: RESOLVE_DEBOUNCE_MS,
+  });
+  const enabled = query.length > 0;
+  const result = useQuery({
+    ...search.grouped.queryOptions({
+      query: enabled ? query : "inactive-quick-add",
+      entityKinds: [entityKind],
+      limit: 1,
+    }),
+    enabled,
+    staleTime: 30_000,
+  });
+  if (!term?.trim()) return null;
+  if (!enabled || result.isPending) return undefined;
+  const primary = result.data?.[0]?.primary;
+  return primary && primary.entityKind === entityKind
+    ? { id: primary.id, title: primary.title }
+    : null;
+}
+
+function useQuickAddResolution(draft: QuickAddDraft) {
+  const productTerm =
+    draft.verb === "add"
+      ? draft.thing
+      : draft.verb === "buy"
+        ? draft.item
+        : null;
+  const placeTerm = draft.verb === "add" ? draft.place : null;
+  return {
+    product: useTopMatch(productTerm, "product"),
+    location: useTopMatch(placeTerm, "location"),
+  };
+}
+
+const capitalize = (text: string) =>
+  text.charAt(0).toLocaleUpperCase() + text.slice(1);
+
+/**
+ * The existing editor request a draft opens. Only fields the parser or the
+ * lookup resolved are seeded; the editor validates everything else, and the
+ * member confirms the write there.
+ */
+function quickAddRequest(
+  draft: Exclude<QuickAddDraft, { verb: "where" }>,
+  resolution: { product: Resolution; location: Resolution },
+): EntityEditDialogRequest {
+  const product = productShortcode.safeParse(resolution.product?.id);
+  switch (draft.verb) {
+    case "add": {
+      const location = locationShortcode.safeParse(resolution.location?.id);
+      return inventoryCaptureRequest({
+        productId: product.success ? product.data : undefined,
+        locationId: location.success ? location.data : undefined,
+        amount: draft.amount,
+      });
+    }
+    case "buy":
+      // The shopping list is derived from planned meals; a one-off purchase
+      // is a Task about the Product.
+      return taskCaptureRequest({
+        name: `Buy ${resolution.product?.title ?? draft.item}`,
+        subjectProductId: product.success ? product.data : undefined,
+      });
+    case "log":
+      return mealCaptureRequest({
+        date: householdLocalDate(),
+        name: draft.text,
+        mealType: draft.mealType ?? undefined,
+      });
+    case "task":
+      return taskCaptureRequest({ name: capitalize(draft.title) });
+  }
+}
+
+function ResolvedValue({
+  value,
+  term,
+  noun,
+}: {
+  value: Resolution;
+  term: string;
+  noun: string;
+}) {
+  if (value === undefined)
+    return <span className="text-muted-foreground">Looking up “{term}”…</span>;
+  if (value === null)
+    return (
+      <span className="text-muted-foreground">
+        No {noun} matches “{term}”; pick one in the editor
+      </span>
+    );
+  return (
+    <span>
+      {value.title}{" "}
+      <span className="font-mono text-xs text-muted-foreground">
+        {value.id}
+      </span>
+    </span>
+  );
+}
+
+function draftRows(
+  draft: Exclude<QuickAddDraft, { verb: "where" }>,
+  resolution: { product: Resolution; location: Resolution },
+): { label: string; value: ReactNode }[] {
+  switch (draft.verb) {
+    case "add":
+      return [
+        {
+          label: "Product",
+          value: (
+            <ResolvedValue
+              value={resolution.product}
+              term={draft.thing}
+              noun="product"
+            />
+          ),
+        },
+        {
+          label: "Amount",
+          value: `${draft.amount.value} ${draft.amount.unit}`,
+        },
+        {
+          label: "Place",
+          value: draft.place ? (
+            <ResolvedValue
+              value={resolution.location}
+              term={draft.place}
+              noun="place"
+            />
+          ) : (
+            <span className="text-muted-foreground">
+              Type → and a place, or pick one in the editor
+            </span>
+          ),
+        },
+      ];
+    case "buy":
+      return [
+        {
+          label: "Product",
+          value: (
+            <ResolvedValue
+              value={resolution.product}
+              term={draft.item}
+              noun="product"
+            />
+          ),
+        },
+        {
+          label: "Stock",
+          value: (
+            <span className="text-muted-foreground">
+              Not touched. Buying is not receiving.
+            </span>
+          ),
+        },
+      ];
+    case "log":
+      return [
+        {
+          label: "Meal",
+          value: draft.mealType ? capitalize(draft.mealType) : "Meal",
+        },
+        { label: "Food", value: draft.text },
+        { label: "Date", value: "Today" },
+      ];
+    case "task":
+      return [{ label: "Title", value: capitalize(draft.title) }];
+  }
+}
+
+const DRAFT_ENTITY = {
+  add: "inventory",
+  buy: "task",
+  log: "meal",
+  task: "task",
+} as const;
+
+const DRAFT_KIND = {
+  add: "Inventory",
+  buy: "Task",
+  log: "Meal",
+  task: "Task",
+} as const;
+
+/**
+ * The palette's quick-add draft: what the verb will create, with resolved
+ * records shown, ahead of ordinary search. Selecting it opens the existing
+ * editor; `where's` narrows the palette to Inventory instead.
+ */
+export function QuickAddDraftGroup({
+  draft,
+  onOpenEditor,
+  onFindWhere,
+}: {
+  draft: QuickAddDraft;
+  onOpenEditor: (request: EntityEditDialogRequest) => void;
+  onFindWhere: (term: string) => void;
+}) {
+  const resolution = useQuickAddResolution(draft);
+  if (draft.verb === "where")
+    return (
+      <CommandGroup heading="Where">
+        <CommandItem
+          value={`quick-add where ${draft.term}`}
+          onSelect={() => onFindWhere(draft.term)}
+        >
+          <EntityIcon entity="inventory" className="size-4" />
+          <span>
+            Find where <b className="font-medium">{draft.term}</b> is
+          </span>
+          <span className="ml-auto text-xs text-muted-foreground">
+            Searches Inventory
+          </span>
+        </CommandItem>
+      </CommandGroup>
+    );
+  const pending =
+    resolution.product === undefined || resolution.location === undefined;
+  return (
+    <CommandGroup heading="Quick add · draft">
+      <CommandItem
+        value={`quick-add ${draft.verb}`}
+        disabled={pending}
+        onSelect={() => onOpenEditor(quickAddRequest(draft, resolution))}
+        className="flex-col items-stretch gap-1.5 py-2"
+      >
+        <span className="flex items-center gap-2">
+          <EntityIcon entity={DRAFT_ENTITY[draft.verb]} className="size-4" />
+          <span className="font-medium">New {DRAFT_KIND[draft.verb]}</span>
+          <span className="ml-auto text-xs text-muted-foreground">
+            ↵ opens the editor · nothing is saved until you confirm
+          </span>
+        </span>
+        <dl className="grid grid-cols-[5rem_minmax(0,1fr)] gap-x-3 gap-y-0.5 ps-6 text-xs">
+          {draftRows(draft, resolution).map((row) => (
+            <div key={row.label} className="contents">
+              <dt className="text-muted-foreground">{row.label}</dt>
+              <dd className="min-w-0 truncate">{row.value}</dd>
+            </div>
+          ))}
+        </dl>
+      </CommandItem>
+    </CommandGroup>
+  );
+}
+
+/** The empty palette's verb examples; selecting one fills the input. */
+export function QuickAddExamples({
+  onFill,
+}: {
+  onFill: (text: string) => void;
+}) {
+  return (
+    <CommandGroup heading="Quick add · always shows a draft first">
+      {QUICK_ADD_EXAMPLES.map((example) => (
+        <CommandItem
+          key={example.verb}
+          value={`quick-add example ${example.verb}`}
+          onSelect={() => onFill(example.text)}
+        >
+          <span className="font-mono text-xs">{example.text}</span>
+          <span className="ml-auto text-xs text-muted-foreground">
+            {example.label}
+          </span>
+        </CommandItem>
+      ))}
+    </CommandGroup>
+  );
+}

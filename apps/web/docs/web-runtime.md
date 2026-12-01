@@ -563,6 +563,14 @@ Skullet boxes supply placeholders without rendering hidden data readers.
   Batch commands read a batch's unfinished member codes through that scope
   (at most 50) and run the command once per member. Needs-you and
   member-started rows never fold into a batch.
+- A grouped desktop list draws an add row under each open section header
+  when every value on the section's path is an exact seed for the entity's
+  `capture` create intent: a declared option of a column choice, or the target
+  shortcode of a one-hop outgoing record choice whose edge field the intent
+  writes. Dated, bucketed, levelled, multi-valued, derived and "No value"
+  sections get none, and so do entities without a dialog create. The row opens
+  the existing capture editor seeded from the server's group path
+  (`groupCaptureRequest`); it adds no read and writes nothing itself.
 - Desktop virtualization keeps four extra items beyond each edge. An open inline
   editor keeps its row mounted by stable occurrence key through save, cancel and
   focus restoration, and draft and focus survive scrolling away, without

@@ -73,6 +73,7 @@ import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 
 import { EntityShelf } from "./entity-shelf";
+import { useGroupAddRows } from "./group-add-row";
 import { GroupLabelsProvider } from "./group-value-label";
 import {
   groupBySearchValue,
@@ -619,6 +620,19 @@ function ServerListBody({
   usePageCount(list.totalCount);
   useRememberRecordSequence(entity, list.data, list.totalCount);
   const [chipsTarget, setChipsTarget] = useState<HTMLDivElement | null>(null);
+  const groupAdd = useGroupAddRows({
+    entity,
+    grouping: entityMetadata(queryClient, entity).listFields.grouping,
+    groupBy: list.groupSummary?.groupBy,
+  });
+  const workbench = useMemo(() => {
+    const groupConfig = list.workbench.groupConfig;
+    if (!groupAdd.addRow || !groupConfig) return list.workbench;
+    return {
+      ...list.workbench,
+      groupConfig: { ...groupConfig, addRow: groupAdd.addRow },
+    };
+  }, [groupAdd.addRow, list.workbench]);
   // The module's hook or a no-op: one call per render either way.
   const useWorkbenchProps = parts.useWorkbench ?? useNoWorkbenchProps;
   const workbenchProps = useWorkbenchProps(list);
@@ -712,7 +726,7 @@ function ServerListBody({
           )}
           {renderedView === "table" && (
             <ListWorkbench
-              model={list.workbench}
+              model={workbench}
               ariaLabel={`${entities[entity].pluralLabel} table`}
               onRowClick={onRowClick}
               onRowHover={onRowHover}
@@ -856,6 +870,7 @@ function ServerListBody({
         </Stack>
       </div>
       {sweep.dialog}
+      {groupAdd.dialog}
       <PreviewSheet />
       {renderedView !== "table" && list.workbench.deleteDialog}
       {parts.below?.(list)}

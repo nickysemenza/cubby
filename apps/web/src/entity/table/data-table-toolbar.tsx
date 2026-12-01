@@ -4,6 +4,7 @@ import { BookmarkIcon } from "@phosphor-icons/react/dist/csr/Bookmark";
 import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
 import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
 import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
+import { LinkIcon } from "@phosphor-icons/react/dist/csr/Link";
 import { RowsIcon } from "@phosphor-icons/react/dist/csr/Rows";
 import { SortAscendingIcon } from "@phosphor-icons/react/dist/csr/SortAscending";
 import { SortDescendingIcon } from "@phosphor-icons/react/dist/csr/SortDescending";
@@ -16,6 +17,7 @@ import { createPortal } from "react-dom";
 import { viewsForEntity } from "~/entity/model/view-manifest";
 import { usePageWorkbenchTarget } from "~/entity/page/page";
 import { defaultSortFor } from "~/entity/sortable-fields";
+import { copyTextWithToast } from "~/lib/clipboard";
 import {
   ColumnEntityMark,
   ListFieldTypeMark,
@@ -159,6 +161,26 @@ function ActionsMenu<TData extends RowData>({
         )}
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+/**
+ * Copies the page URL: the list's view state (view, filters, sort, grouping)
+ * lives in its search params. Views are declared; members save none.
+ */
+function CopyViewLink() {
+  return (
+    <Button
+      variant="ghost"
+      size="sm"
+      className="h-(--input-height) shrink-0 text-sm"
+      onClick={() =>
+        void copyTextWithToast(window.location.href, "Link copied")
+      }
+    >
+      <LinkIcon />
+      Copy link
+    </Button>
   );
 }
 
@@ -445,6 +467,7 @@ function QueryTierFieldset<TData extends RowData>({
           />
         </div>
         {display}
+        {isPage && !isMobileFilterTier && <CopyViewLink />}
         {!isPage && !isMobileFilterTier && <GroupMenu table={table} />}
         {isPage && !isMobileFilterTier && tabsTarget
           ? createPortal(

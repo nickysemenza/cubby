@@ -79,7 +79,7 @@ export function TodayAttention() {
       title="the next tasks"
       fallback={
         <Section
-          title="Today"
+          title="Coming up"
           headingAs="h2"
           ruled
           actions={
@@ -113,7 +113,7 @@ function TodayAttentionContent() {
     : null;
   return (
     <Section
-      title="Today"
+      title="Coming up"
       headingAs="h2"
       ruled
       actions={

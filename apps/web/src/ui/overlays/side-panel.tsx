@@ -166,7 +166,7 @@ function SidePanelResizeHandle() {
       onPointerCancel={onPointerUp}
       onDoubleClick={() => setWidth(null)}
       onKeyDown={onKeyDown}
-      className="absolute inset-y-0 -start-1 z-30 hidden w-2 cursor-col-resize touch-none outline-none after:absolute after:inset-y-0 after:start-1 after:w-px after:bg-transparent after:transition-colors hover:after:bg-ring focus-visible:after:bg-ring xl:block"
+      className="absolute inset-y-0 -start-1 z-30 hidden w-2 cursor-col-resize touch-none outline-none after:absolute after:inset-y-0 after:start-1 after:w-px after:bg-transparent after:transition-colors hover:after:bg-ring focus-visible:after:bg-ring md:block"
     />
   );
 }

@@ -13,8 +13,8 @@ struct WebHandoff {
     enum Target: Equatable {
         /// A record's detail page, optionally at a declared detail section (the web hash).
         case record(key: EntityKey, id: String, section: String? = nil)
-        /// A web route (`/work/queue`), optionally with list query parameters; never a fragment.
-        case route(path: String, query: [String: String] = [:])
+        /// A web route (`/work/queue`), optionally with search parameters and a fragment.
+        case route(path: String, query: [String: String] = [:], fragment: String? = nil)
     }
 
     let baseURL: URL
@@ -32,14 +32,17 @@ struct WebHandoff {
             var components = URLComponents(url: page, resolvingAgainstBaseURL: false)
             components?.fragment = section
             return components?.url ?? page
-        case .route(let path, let query):
+        case .route(let path, let query, let fragment):
             let page = URL(string: path, relativeTo: baseURL)?.absoluteURL ?? baseURL
-            guard !query.isEmpty else { return page }
+            guard !query.isEmpty || fragment != nil else { return page }
             var components = URLComponents(url: page, resolvingAgainstBaseURL: false)
-            // Sorted so the same target always spells the same URL.
-            components?.queryItems = query.sorted { $0.key < $1.key }.map {
-                URLQueryItem(name: $0.key, value: $0.value)
+            if !query.isEmpty {
+                // Sorted so the same target always spells the same URL.
+                components?.queryItems = query.sorted { $0.key < $1.key }.map {
+                    URLQueryItem(name: $0.key, value: $0.value)
+                }
             }
+            components?.fragment = fragment
             return components?.url ?? page
         }
     }

@@ -18,8 +18,10 @@ Run; record machinery holds the complete execution and evidence details.
 The hub's other tabs are Background (`/work/background`), Queue (`/work/queue`
 with its executor, family, owner and reason facets, its Agent view of
 `executor: agent` work, newest first, and its Missing facts view of research
-work), Suggestions (`/work/suggestions`) and History (`/work/history`: Run
-outcomes and recorded changes). `/work/agent-backlog` and `/work/missing-facts`
+work), Changes by Cubby (`/work/suggestions`: Suggestions Cubby applied) and
+History (`/work/history`: Run outcomes and recorded changes). Pending review is
+Today's Needs you: `/work/queue?view=human` and a `/work/suggestions` link that
+carries a review scope redirect there with that scope. `/work/agent-backlog` and `/work/missing-facts`
 redirect to those views. Agent work never counts toward the sidebar badge or Home, and members keep every
 action on its items. Maintenance lives at Settings → Maintenance.
 Old `/activity?tab=…` links redirect to those owners; a `refresh=` locator opens the
@@ -43,8 +45,9 @@ The Work queue derives work from records, gaps, findings, execution, review
 state and Problems detectors. Each domain declares its Work sources (reasons,
 Work family, Executor, link, actions and a candidate query); the queue composes
 them explicitly and owns filtering, search, sorting, Group by, saved views,
-counts and paging. Its All, Automatic, Agent, Missing facts, Review, Waiting and Problems views
-share that one server read with record work sections, including Runs. GitHub
+counts and paging. Its All, Automatic, Agent, Missing facts, Waiting and
+Problems views share that one server read with record work sections, including
+Runs; its Review view feeds Today's Needs you and is not a browser tab. GitHub
 Issues owns delivery and remaining domain coverage.
 
 Summary is the default layout on the filtered browser queue. It ranks reasons

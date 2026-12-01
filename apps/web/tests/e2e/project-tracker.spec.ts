@@ -15,9 +15,7 @@ test("command palette search deep-links a task straight to its detail page", asy
   await gotoAuthenticatedPage(page, "/tasks");
 
   const palette = await openCommandPalette(page);
-  await palette
-    .getByPlaceholder("Search or jump to a page…")
-    .fill(`tasks:${name}`);
+  await palette.getByPlaceholder("Search, go, or add…").fill(`tasks:${name}`);
   const resultName = palette
     .locator("div.truncate.text-sm", { hasText: name })
     .first();

@@ -143,8 +143,8 @@ struct TodayModelTests {
     }
 
     @Test
-    func todayReadingOrderLeadsWithTasks() {
-        #expect(TodaySection.allCases == [.tasks, .meals, .nutrition, .views, .work])
+    func todayReadingOrderLeadsWithNeedsYou() {
+        #expect(TodaySection.allCases == [.needsYou, .tasks, .meals, .nutrition, .views, .work])
     }
 
     @Test

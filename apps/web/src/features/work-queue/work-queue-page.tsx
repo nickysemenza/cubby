@@ -324,7 +324,7 @@ function WorkRowActions({ work }: { work: QueueTableRow }) {
           variant="ghost"
           size="xs"
           nativeButton={false}
-          render={<Link to="/work/suggestions" search={suggestions} />}
+          render={<Link to="/" search={suggestions} />}
         >
           Review
         </Button>
@@ -927,13 +927,16 @@ function WorkQueue({
                 active: view === undefined,
                 onSelect: () => setView(undefined),
               },
-              ...workQueueList.views.map((tab) => ({
-                key: tab.key,
-                label: tab.label,
-                count: viewCounts?.[tab.key],
-                active: view === tab.key,
-                onSelect: () => setView(tab.key),
-              })),
+              // The member's review rows are Today's Needs you.
+              ...workQueueList.views
+                .filter((tab) => tab.key !== "human")
+                .map((tab) => ({
+                  key: tab.key,
+                  label: tab.label,
+                  count: viewCounts?.[tab.key],
+                  active: view === tab.key,
+                  onSelect: () => setView(tab.key),
+                })),
             ]}
           />,
           tabsTarget,

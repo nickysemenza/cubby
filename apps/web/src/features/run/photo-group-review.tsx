@@ -2551,11 +2551,10 @@ function PhotoProductSuggestions({
                     variant="outline"
                     render={
                       <Link
-                        to="/work/suggestions"
+                        to="/"
                         search={{
-                          family: "product_pair",
+                          kind: "product_merge",
                           record: `product:${proposal.committedProduct.id}`,
-                          candidate: candidate.id,
                         }}
                       />
                     }
