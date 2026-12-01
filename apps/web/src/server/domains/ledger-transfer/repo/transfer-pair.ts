@@ -19,6 +19,7 @@ import {
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { manualTransactionEvidence } from "~/server/domains/financial-transaction/repo/manual-evidence";
 import {
+  accountCore,
   amountDayValue,
   bookingExpenses,
   transactionAllocations,
@@ -120,7 +121,11 @@ const transferPair = defineReconciler<Input>({
       ],
       [transactionCandidates, linkedLegs],
     ),
-    source.table(financialAccount, ["ledgerPartyId", "deletedAt"]),
+    source.table(
+      financialAccount,
+      ["ledgerPartyId", "deletedAt"],
+      [accountCore],
+    ),
     source.table(ledgerParty, ["deletedAt"]),
     source.table(
       expense,
@@ -249,8 +254,9 @@ const transferPair = defineReconciler<Input>({
       scopes.map(({ scoped }, index) => {
         const transactions = legs[index]!;
         return Promise.all([
-          scoped.rows(
+          scoped.lookup(
             financialAccount,
+            accountCore,
             transactions.map((row) => row.accountId),
           ),
           scoped.lookup(

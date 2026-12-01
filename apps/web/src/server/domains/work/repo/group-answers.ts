@@ -1,7 +1,10 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { GroupAnswer } from "@cubby/schemas/kernel/stage";
-import { statementSellerKey } from "@cubby/schemas/statement-answers";
+import {
+  statementMerchantKey,
+  statementSellerKey,
+} from "@cubby/schemas/statement-answers";
 import { and, eq, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
@@ -210,7 +213,8 @@ async function answerVendor(
     website: null,
   });
   if (owners.some((row) => row.id !== target.id)) throw stale();
-  if (owners.some((row) => row.id === target.id)) return;
+  if (target.aliases.some((alias) => statementMerchantKey(alias) === key))
+    return;
   await updateVendor(db, choice, { aliases: [...target.aliases, key] }, actor);
 }
 

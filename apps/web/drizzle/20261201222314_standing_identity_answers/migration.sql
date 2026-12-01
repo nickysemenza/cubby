@@ -224,7 +224,7 @@ UPDATE "Vendor" v SET aliases = v.aliases || names.aliases
 FROM (
   SELECT p.target, array_agg(p.merchant ORDER BY p.merchant) AS aliases
   FROM merchant_promotions p JOIN "Vendor" existing ON existing.id = p.target
-  WHERE NOT EXISTS (SELECT 1 FROM unnest(array_prepend(existing.name, existing.aliases)) label
+  WHERE NOT EXISTS (SELECT 1 FROM unnest(existing.aliases) label
     WHERE lower(btrim(regexp_replace(label, '[[:space:]]+', ' ', 'g'))) = p.merchant)
   GROUP BY p.target
 ) names WHERE names.target = v.id;
@@ -242,6 +242,20 @@ UNION
 SELECT "scopeKind", "scopeKey", 'index:vendor.merchant:' ||
   lower(btrim(regexp_replace(substr(key, length('index:vendor.name:') + 1), '[[:space:]]+', ' ', 'g')))
 FROM "ScopeDep" WHERE "scopeKind" = 'purchaseEvent' AND key LIKE 'index:vendor.name:%'
+ON CONFLICT DO NOTHING;
+--> statement-breakpoint
+INSERT INTO standing_keys
+SELECT "scopeKind", "scopeKey", 'index:vendor.identityRow:' || substr(key, length('row:Vendor:') + 1)
+FROM "ScopeDep" WHERE "scopeKind" = 'purchaseEvent' AND key LIKE 'row:Vendor:%'
+ON CONFLICT DO NOTHING;
+--> statement-breakpoint
+INSERT INTO standing_keys
+SELECT "scopeKind", "scopeKey", 'index:financialAccount.statementCore:' || substr(key, length('row:FinancialAccount:') + 1)
+FROM "ScopeDep" WHERE "scopeKind" IN ('purchaseEvent', 'transferPair') AND key LIKE 'row:FinancialAccount:%'
+UNION
+SELECT 'purchaseEvent', h.booked::text, k.key
+FROM account_heads h JOIN standing_keys k ON (k.kind, k.scope) = ('bankEvent', h.scope)
+WHERE h.booked IS NOT NULL AND k.key LIKE 'index:financialAccount.statementAlias:%'
 ON CONFLICT DO NOTHING;
 --> statement-breakpoint
 -- A retained, checksum-bound purchaser question carries both explicit
@@ -324,7 +338,8 @@ DELETE FROM "ScopeDep" WHERE (
   "scopeKind" = 'bankEvent' AND (key LIKE 'column:FinancialAccount:%' OR key LIKE 'column:Decision:%'
     OR key = 'index:financialAccount.statementAlias:transfer-roster' OR key LIKE 'index:observation.acceptedDescriptor:%')
 ) OR ("scopeKind" IN ('bankEvent', 'transferPair') AND key LIKE 'column:LedgerParty:%')
-  OR ("scopeKind" = 'purchaseEvent' AND key LIKE 'index:vendor.name:%');
+  OR ("scopeKind" = 'purchaseEvent' AND (key LIKE 'index:vendor.name:%' OR key LIKE 'row:Vendor:%'))
+  OR ("scopeKind" IN ('purchaseEvent', 'transferPair') AND key LIKE 'row:FinancialAccount:%');
 --> statement-breakpoint
 INSERT INTO "ScopeDep" ("scopeKind", "scopeKey", key)
 SELECT k.kind, k.scope, k.key FROM standing_keys k

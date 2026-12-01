@@ -5,7 +5,9 @@ import {
   columnArrayParam,
   textArrayParam,
 } from "~/server/db/helpers/array-param";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
+  financialAccount,
   financialTransaction,
   sourceOccurrence,
   financialTransactionAllocation,
@@ -19,7 +21,50 @@ import {
   shipment,
   vendor,
 } from "~/server/db/schema";
+import {
+  descriptionAlias,
+  externalAlias,
+} from "~/server/domains/financial-transaction/policy/statement-account";
 import { defineReadIndex } from "~/server/kernel/api";
+
+export const accountAliases = defineReadIndex(financialAccount, {
+  name: "financialAccount.statementAlias",
+  standing: true,
+  values: (account) =>
+    account.deletedAt
+      ? []
+      : account.sourceAliases.map((alias) =>
+          alias.externalAccountId
+            ? externalAlias(alias.source, alias.externalAccountId)
+            : descriptionAlias(alias.source, alias.alias),
+        ),
+  project: () => null,
+  where: () => notDeleted(financialAccount),
+});
+
+export const accountCoreColumns = [
+  "name",
+  "identity",
+  "cardNumbers",
+  "fundingPeriods",
+  "primaryCardholderId",
+  "primaryCardholderMode",
+  "authorizedUsers",
+  "providerVendorId",
+  "ledgerPartyId",
+  "deletedAt",
+] as const;
+
+export const accountCore = defineReadIndex(financialAccount, {
+  name: "financialAccount.statementCore",
+  values: (row) => (row.deletedAt ? [] : [row.id, row.shortcode]),
+  project: (row) =>
+    JSON.stringify(accountCoreColumns.map((field) => row[field])),
+  where: (
+    values,
+  ) => sql`(${financialAccount.id}::text = ANY(${textArrayParam(values)})
+    OR ${financialAccount.shortcode} = ANY(${textArrayParam(values)})) AND ${notDeleted(financialAccount)}`,
+});
 
 /** One lookup value per transaction: its absolute amount and effective day. */
 export const amountDayValue = (amount: bigint, date: string) =>
@@ -206,6 +251,9 @@ export const vendorMerchants = defineReadIndex(vendor, {
       : [
           ...new Set([row.name, ...row.aliases].map(statementMerchantKey)),
         ].filter(Boolean),
-  project: () => null,
+  project: (row, key) =>
+    row.aliases.some((alias) => statementMerchantKey(alias) === key)
+      ? "alias"
+      : null,
   where: vendorNamesLike,
 });

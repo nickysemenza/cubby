@@ -75,6 +75,9 @@ import {
 
 import { manualTransactionEvidence } from "./manual-evidence";
 import {
+  accountAliases,
+  accountCore,
+  accountCoreColumns,
   amountDayValue,
   transactionCandidates,
   acceptedOccurrences,
@@ -153,41 +156,6 @@ const observationAmounts = defineReadIndex(sourceTransactionRecord, {
   )}::jsonb) AS v(amount bigint,date date) WHERE ${sourceTransactionRecord.statementDate}=v.date
     AND ${sourceTransactionRecord.providerAmount} IN (v.amount,-v.amount))`,
 });
-const accountAliases = defineReadIndex(financialAccount, {
-  name: "financialAccount.statementAlias",
-  standing: true,
-  values: (account) =>
-    account.deletedAt
-      ? []
-      : account.sourceAliases.map((alias) =>
-          alias.externalAccountId
-            ? externalAlias(alias.source, alias.externalAccountId)
-            : descriptionAlias(alias.source, alias.alias),
-        ),
-  project: () => null,
-  where: () => notDeleted(financialAccount),
-});
-
-const accountRosterColumns = [
-  "name",
-  "identity",
-  "cardNumbers",
-  "providerVendorId",
-  "ledgerPartyId",
-  "deletedAt",
-] as const;
-
-const accountCore = defineReadIndex(financialAccount, {
-  name: "financialAccount.statementCore",
-  values: (row) => (row.deletedAt ? [] : [row.id, row.shortcode]),
-  project: (row) =>
-    JSON.stringify(accountRosterColumns.map((field) => row[field])),
-  where: (
-    values,
-  ) => sql`(${financialAccount.id}::text = ANY(${textArrayParam(values)})
-    OR ${financialAccount.shortcode} = ANY(${textArrayParam(values)})) AND ${notDeleted(financialAccount)}`,
-});
-
 const statementCards = defineReadIndex(financialAccount, {
   name: "financialAccount.statementCard",
   values: (row) =>
@@ -733,7 +701,7 @@ export function createBankEvent({
       ),
       source.table(
         financialAccount,
-        [...accountRosterColumns, "sourceAliases"],
+        [...accountCoreColumns, "sourceAliases"],
         [accountAliases, accountCore, statementCards, transferNames],
       ),
       source.table(sourceTransactionRecord, [], [observationAmounts]),
