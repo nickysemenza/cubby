@@ -678,59 +678,59 @@ under readable ids:
 - `slot`: the one per-platform hand-written fill, rendered only where a registry provides it
   (`DetailSlotId<E>` / `ListSlotId<E>` in `entity-manifest.ts` type those registries).
 
-Sections are authored for reading; nothing derives from edit groups. The record page is one
-scrolling sheet with no tabs, and placement follows from each section's kind and `group`:
+Sections are authored for reading; nothing derives from edit groups. The web record page is one
+scrolling sheet with no tabs and nothing folds: every section is a band in declared order.
 
-- The **lead** is the first declared non-`fields` section that is non-empty (counts come from the
-  relation counts), falling back to the first. It renders open under the glance.
-- `group: "standalone"` sections render open, in declared order, between the lead and Relations
-  (Purchase money slots, the Run console slots, Product Notes, Project Schedule).
-- Other slots and timelines form the closed **Evidence** band. A section with a quality gap opens.
-- Non-lead relation sections, connected records and Similar form one **Relations** band (see
-  [Relations band](#relations-band)).
-- `fields` sections are **Properties** groups, each headed by its title and anchored by its id.
-- **Activity** follows the record.
+- `fields` sections are the **fact bands**, each a multi-column fact grid headed by its title and
+  anchored by its id; recorded prose follows as one notes band.
+- The **connection map** (`#relations`) follows the fact bands (see [Connection map](#connection-map)).
+- Every relation, timeline and slot is its own band, in declared order; a journal leads with its
+  relation. Images and Documents close the bands.
+- **Activity** (`#activity`) sits at the foot of the machinery column.
 
-Anchors are the Properties group ids, slot ids, the lead id, the bands `#evidence`, `#relations`
-and `#activity`, and `#contents`. Band ids are reserved and no section may declare one; a section
-anchor scrolls to and focuses its section, opening the band that holds it. A native handoff
-(`native-coverage.ts`) must name one of these anchors on its record, and `pnpm generate` refuses
-one that does not. A slot marked `leadsRunConsole` is listed first in the native Run console as the
-Run's next action; journal presentations keep relation-first ordering. A quality check's
-`placement: "images"` shows its result in Images. A board list view marked `webOnly` is omitted
-from Swift. Web identity and media composition follow [the web design contract](../apps/web/DESIGN.md);
-galleries remain their own section.
+`group` is the native apps' band contract (`DetailBands.swift`): `standalone` sections render open
+between Properties and Relations, and other slots and timelines form the closed **Evidence** band,
+where a section with a quality gap opens. Web reads `group` only to answer `#evidence` at the first
+`card` slot or timeline.
+
+Anchors are the declared section ids, the reserved band anchors `#evidence`, `#relations` and
+`#activity`, and `#contents` on native. Band ids are reserved and no section may declare one; an
+anchor scrolls to and focuses its band. A native handoff (`native-coverage.ts`) must name one of
+these anchors on its record, and `pnpm generate` refuses one that does not. A slot marked
+`leadsRunConsole` is listed first in the native Run console as the Run's next action; journal
+presentations keep relation-first ordering. A quality check's `placement: "images"` shows its result
+in Images. A board list view marked `webOnly` is omitted from Swift. Web identity and media
+composition follow [the web design contract](../apps/web/DESIGN.md); galleries remain their own
+section.
 
 Relation sections may declare a web `createLabel` for the scoped create action; the compiled seed
 still owns the prefilled reference. Location leads with its Inventory table, ahead of Child
-locations, which offers Add child location with the parent prefilled. Lead relation tables and the first
-remaining relation stream immediately; later relations wait for counts, keeping fragment
-destinations mounted. A loaded relation's heading carries its total (`Photos · 12`) from the first
-page's `meta.totalCount`; at zero the section collapses to one quiet row with the declared `empty`
-copy or `Title · 0`, and its create action stays reachable. Visibility and folding flags are absent
-from declarations and catalogs; pagination and show-more behavior are declaration-owned.
+locations, which offers Add child location with the parent prefilled. The first relation streams
+immediately; later relations wait for one batched graph count, keeping fragment destinations
+mounted. A loaded relation's gutter carries its total from the first page's `meta.totalCount`; at
+zero the band is a one-line ghost cell with the declared `empty` copy or "None", its create action
+reachable, and its table never mounts. Visibility and folding flags are absent from declarations
+and catalogs; pagination and show-more behavior are declaration-owned.
 
-#### Relations band
+#### Connection map
 
-Every generic detail draws one Relations band. Its groups are, in order, the non-lead declared and
-derived relation sections, the connected records from one `entity.connectedRecordsPreview` read
-(every local-path logical relationship and its inverse, including same-type relationships, plus
-curated multi-step routes), and Similar; a target already listed earlier is not repeated. A group
-shows its heading, count, money total where the target has one, its create action, up to three
-preview rows in the declared columns, and "All N →". Groups with no records collapse into one
-"Nothing in: …" line whose names keep their create actions. A List | Map toggle defaults to List;
-Map is the graph explorer. Similar is the `hasRelatedness` capability, which only Product and
-Recipe declare (`relatednessSignals`). Headings stay present while loading and after a group
-empties; curated route keys stay addressable aliases and a real section id wins over a matching
-alias. Apple draws the same groups in one Relations section and hosts Connections in the shared
-workspace; the Run evidence pilot renders only the shared Evidence band in its isolated hosted
-surface. Durable transcripts and structured logs stay available for every Run purpose;
-purchase-import predicates apply only to workflow reports. Workspace vocabulary is presentation
-metadata, separate from SQL enums.
+Every generic detail draws one connection map: a tree of the record's connected kinds from one
+`entity.connectedRecordsPreview` read (every local-path logical relationship and its inverse,
+including same-type relationships, plus curated multi-step routes). Each node is one target entity
+kind with its count, its first records, its edge label and a jump to the declared band that lists
+it; kinds with nothing linked appear once as ghost nodes on a "Not linked" line. Declared relation
+tables keep their rows in their own bands. The glance's records cells read the same counts. The
+map's gutter links the graph explorer on the Connections page. Similar is the `hasRelatedness`
+capability, which only Product and Recipe declare (`relatednessSignals`). Curated route keys stay
+addressable aliases and a real section id wins over a matching alias. Apple draws the same groups in
+one Relations section and hosts Connections in the shared workspace; the Run evidence pilot opens
+the hosted Run page at `#evidence` in its isolated hosted surface. Durable transcripts and
+structured logs stay available for every Run purpose; purchase-import predicates apply only to
+workflow reports. Workspace vocabulary is presentation metadata, separate from SQL enums.
 
 Relation tables are opt-out: every `many` relation renders a table, either a declared `relation`
 section or one the compiler derives (`generator/entities/derive.ts`, `derived: true`, the target's
-default columns). Empty derived sections stay visible and open. The derived section uses the only
+default columns). Empty derived sections stay visible as ghost cells. The derived section uses the only
 id/idMulti descriptor on the target whose `brandRef` names this entity and that no other section on
 the page uses, or among several the one over the relation's own FK column; a self-relation (a
 product's kits vs. components) matches only by FK column. When nothing resolves, generation fails
@@ -780,7 +780,7 @@ keeps one order. Entries have stable `id` and `title` and one of four kinds:
 - `records` names a declared connected view or `relation:<key>`, showing its complete count and the
   first names from the connected-records read. Web cells always show a count/link when
   populated; a relation with a matching web section links to that section's id (from an inspector it
-  opens the full record there), others to Connections. Empty lead relations keep their count/link;
+  opens the full record there), others to Connections. Empty relations keep their count/link;
   unknown or failed reads never claim an empty count.
 - `report` names an existing report owner. The cell draws the report's `figure` and `context`, which
   the server's digest builder fills beside `digest` from the report's first readable block unless

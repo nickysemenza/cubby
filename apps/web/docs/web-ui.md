@@ -576,57 +576,53 @@ never call `PageWrapper` directly. Detail bodies use `DetailSections`
   record's identity row (`RecordTitleBar`) instead of a header block. A detail
   page whose body is one form omits `workspace` and keeps the header.
 - `DetailSections` renders `RecordWorkspace`, the record sheet: the identity
-  row, the `glance` strip, the `needs` bar, then the lead and the bands beside
-  the `properties` rail. `buildDetailSections` is the one pure placement: the
-  lead is the first declared section not known to be empty (else the first);
-  of the rest a relation joins Relations, a `standalone` section stays open
-  under the lead, every other section is a closed line in Evidence, and the
-  section with the Activity id is the last band. Sections in `attention`
-  (those holding a quality gap) start open. `GenericEntityDetail` supplies the
-  parts: `RecordGlance`, `RecordNeedsBar`, `RecordProperties`, `RecordNotes`,
-  and `RecordRelations` for every relation but the lead. Open and closed
-  choices persist per entity under `recordSectionsStorageKey`
-  (`useSectionOpenState`). On a fine-pointer desktop page a closed Evidence
-  line keeps its body mounted and hidden (`EagerContentContext` admits its
-  `VisibleContent` at once) so it can report its count and digest; phones and
-  the inspector mount it only once opened. A fragment for a band
-  (`#relations`, `#evidence`, `#activity`), a section or a field opens what
-  holds it before focusing it. [DESIGN.md](../DESIGN.md#layout) owns the
-  widths and keys.
-- Properties edit in place: `EntityRecordFields` gives a scalar its
+  row, then one band column beside the machinery column. The bands are, in
+  reading order, the `glance` figures, the `needs` bar, the fact bands
+  (`factBands`: each declared `fields` section, then recorded prose), the
+  connection map (`connectionMapBand`, `#relations`), every other declared
+  section in declared order, then Images and Documents. J/K order is that
+  order. `SectionBands` draws them as flat keyed siblings on a 12-track grid;
+  `bandSpans` decides each band's span (`full`, `half` for a small band
+  paired with its small neighbour in reading order, `ghost` for a known-empty
+  band) from the counts the bands report, so a band never remounts when its
+  span changes. `GenericEntityDetail` supplies the parts: `RecordGlance`,
+  `RecordNeedsBar`, the fact bands, the map, the declared bands,
+  `RecordMachineryColumn` and the narrow pane's `RecordMachineryStrip`.
+- A band's gutter reads what its body reports: `useSectionCount`,
+  `useSectionEmpty` and `useSectionTotal` (a relation table's money total);
+  `useBand()` gives the body its ghost state and the gutter's column cue
+  slot (`data-band-cue`), where a band's table portals its column cue. A
+  relation the batched graph count proved empty is a ghost that never mounts
+  its table; a band still waiting on that count is a pending ghost. Every
+  other band mounts with the page. A fragment for a band, a field or a
+  reserved anchor scrolls to and focuses its target: `#relations` is the
+  map, `#activity` the machinery column's Activity, and `#evidence` the first
+  band whose declared `group` is `card` (`IndexedSection.anchor`).
+  [DESIGN.md](../DESIGN.md#layout) owns the widths, breakpoints and keys.
+- Facts edit in place: `EntityRecordFields` gives a scalar its
   `EditableCell` and a structured field a `RowEditor`, which opens the
   one-field `detailEditRequest` form in a popover anchored to the row
   (`EntityEditDialog` with `anchor`). The whole-record form is "Edit all" in
   the overflow, and what Edit opens on a phone.
-- A record's Activity is `AuditLogList` with `record`: change history merged
-  with the dated records `DetailActivity` passes as `extra`, behind the
-  People, Cubby and Records chips.
-- A ledger line's digest is the section's own words: `IndexedSection.digest`
-  when the page knows it, else what its mounted body reports through
-  `useSectionDigest` (relation tables: money total and first names; custom
-  slots: their state; report slots: the report's server-composed `digest`,
-  which `withDigest` in `server/generic/entity-report/repo/digest.ts` fills
-  from the first block that reads well in one line). Settings
-  sections report their current setting the same way.
-- Pages outside a record use the same parts rather than their own: the Work
-  queue's Summary is a `LedgerCard` under `RecordSectionControlsContext` with
-  `useSectionOpenState(…, eager: false)`, so a reason's embedded records table
-  mounts (and reads) only while its line is open; Today wraps each section in
-  a `HomeCard` (`record-card`) and draws one-line lists with `HomeLedgerLine`
-  (`.record-ledger-line`). The record page's H/L and J/K keys belong to
-  `RecordWorkspace`; these pages keep their own keys, and their ledger lines
-  open with Enter or a click.
-- A fact appears once: the context line's fields, state, kind, the AI summary,
-  the needs field and the prose fields Notes draws leave Properties, and an
-  embedded table omits the parent-reference column.
-- A Properties group folds absent values into one "+ N not recorded"
-  `<details>` line (`FoldedFacts`) whose body keeps the Add controls; fields
-  a declared quality check is placed on, or with required validation, stay
-  visible. The split reads only the record and declarations, never a later
-  read, so a fact never moves under its open editor. Headings and disclosure follow
-  [shared headings](../DESIGN.md#shared-headings-and-actions). An empty portaled
-  table toolbar leaves no border or spacing. Run detail owns the shared agent
-  controls, transcript and progress presentation.
+- A record's Activity is `AuditLogList` with `record` at the foot of the
+  machinery column: change history merged with the dated records
+  `DetailActivity` passes as `extra`, behind the People, Cubby and Records
+  chips.
+- Pages outside a record use the same parts rather than their own: Settings,
+  the Work queue's Summary and the analytical pages draw `IndexedSections`
+  groups of bands; Today wraps each section in a `HomeCard` (`record-card`)
+  and draws one-line lists with `HomeLedgerLine` (`.record-ledger-line`). The
+  record page's J/K keys belong to `RecordWorkspace`; these pages keep their
+  own keys.
+- A fact appears once: the context line's fields, state, kind, the AI
+  summary, the needs field and the prose fields the notes band draws leave
+  the fact bands, and an embedded table omits the parent-reference column.
+- A fact band lists every field it names; an unrecorded one keeps its row
+  with a quiet Add, so the same facts sit in the same place on every record
+  of the type. Headings follow
+  [shared headings](../DESIGN.md#shared-headings-and-actions). An empty
+  portaled table toolbar leaves no border or spacing. Run detail owns the
+  shared agent controls, transcript and progress presentation.
 
 ### Hubs
 

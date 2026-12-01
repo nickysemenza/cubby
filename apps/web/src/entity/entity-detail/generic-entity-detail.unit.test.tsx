@@ -182,7 +182,7 @@ describe("GenericEntityDetail", () => {
       { wrapper: harness.wrapper },
     );
     const titles = screen
-      .getAllByRole("heading", { level: 3 })
+      .getAllByRole("heading", { level: 2 })
       .map((heading) => heading.textContent);
     expect(titles).toEqual(expect.arrayContaining(["AI usage", "Changes"]));
     expect(titles).not.toContain("Import");
@@ -324,9 +324,9 @@ describe("GenericEntityDetail", () => {
     expect(categoryRecord.contains(categoryFilter)).toBe(false);
   });
 
-  it("lists every singular fact once in Properties", () => {
+  it("lists every singular fact once in the fact bands", () => {
     const record = recordFor("product");
-    const { container, rerender } = render(
+    const { container } = render(
       <GenericEntityDetail
         entity="product"
         record={{
@@ -344,12 +344,10 @@ describe("GenericEntityDetail", () => {
       />,
       { wrapper: harness.wrapper },
     );
-    const properties = container.querySelector<HTMLElement>(
-      "[data-record-properties]",
-    );
-    if (!properties) throw new Error("Properties must render");
+    const facts = container.querySelector<HTMLElement>("[data-record-facts]");
+    if (!facts) throw new Error("Fact bands must render");
     expect(
-      within(properties).getByText("Category", {
+      within(facts).getByText("Category", {
         selector: '[data-slot="fact-label"]',
       }),
     ).toBeInTheDocument();
@@ -366,32 +364,6 @@ describe("GenericEntityDetail", () => {
       }),
     ).toHaveLength(1);
     expect(container.querySelector("#coverage")).not.toBeNull();
-    // An empty fact folds in Properties, which keeps it fillable; one a
-    // quality check is placed on stays a row.
-    rerender(
-      <GenericEntityDetail
-        entity="product"
-        record={{
-          ...record,
-          model: null,
-          fields: {
-            ...record.fields,
-            brandId: fieldValueFixture(
-              entityFieldEnvelopeSchemas.product.detail.shape.fields.shape
-                .brandId,
-              null,
-            ),
-          },
-        }}
-        operations={operations}
-      />,
-    );
-    expect(
-      Array.from(
-        properties.querySelectorAll("[data-folded-facts]"),
-        (line) => line.textContent,
-      ).join(" "),
-    ).toMatch(/not recorded:(?!.*Brand).*Model/);
   });
 
   it("labels a book barcode as its ISBN", () => {
@@ -431,9 +403,6 @@ describe("GenericEntityDetail", () => {
       />,
       { wrapper: harness.wrapper },
     );
-    fireEvent.click(
-      screen.getByRole("button", { name: /^All \d+ properties$/ }),
-    );
     expect(screen.getByText("ISBN-13")).toBeVisible();
     expect(screen.getByText("9780306406157")).toBeVisible();
     expect(screen.queryByText("UPC", { exact: true })).not.toBeInTheDocument();
@@ -447,7 +416,7 @@ describe("GenericEntityDetail", () => {
   });
 
   it("relation section header carries the loaded count and actions", async () => {
-    // A link to a ledger line opens it in place.
+    // A fragment lands on its band.
     await harness.router.navigate({ to: "/", hash: "stocked-at" });
     const rows = [
       mock(inventoryListItem, { seed: 1 }),

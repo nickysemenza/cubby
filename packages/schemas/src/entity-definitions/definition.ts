@@ -1545,9 +1545,10 @@ const buildMetadataSchemas = () => {
     .string()
     .regex(/^[a-z][a-z0-9-]*$/u, { error: "must be a kebab-case id" });
   /**
-   * The detail band a section renders in. A `standalone` section renders open,
-   * in declared order, between the lead and Relations; a `card` slot joins
-   * the closed Evidence band. Fields and relation sections are placed by kind.
+   * The native apps' detail band for a section: a `standalone` section renders
+   * open between Properties and Relations, a `card` slot joins the closed
+   * Evidence band. Web draws every section as a band in declared order; its
+   * first `card` slot or timeline answers the `#evidence` anchor.
    */
   const sectionGroup = z
     .enum(["card", "standalone"])

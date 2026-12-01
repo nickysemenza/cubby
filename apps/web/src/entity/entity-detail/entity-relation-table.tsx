@@ -408,7 +408,7 @@ export interface RelationSummary {
 }
 
 /** Rows a loading relation shows: its known page of rows, else at most three. */
-export const relationSkeletonRows = (
+const relationSkeletonRows = (
   plan: Pick<RelationSectionPlan, "limit" | "pageSize">,
   expected?: number,
 ) =>
@@ -422,7 +422,7 @@ export const relationSkeletonRows = (
  * The streamed relation's pending state avoids constructing a table until its
  * first complete page is available.
  */
-export function RelationStaticSkeleton({ rows }: { rows: number }) {
+function RelationStaticSkeleton({ rows }: { rows: number }) {
   const columns = 4;
   return (
     <table

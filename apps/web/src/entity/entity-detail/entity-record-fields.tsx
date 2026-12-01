@@ -266,11 +266,8 @@ function useDetailFieldOverrides<E extends GenericDetailEntity>(
 }
 
 /**
- * A property group: recorded facts as rows, and the absent ones folded into
- * one "+ N not recorded" line whose body keeps their Add controls. A field a
- * declared quality check is placed on, or one its record requires, stays a
- * visible row. The split reads only the record and declarations: a fact that
- * moved between the rows and the fold would remount its open editor.
+ * A fact group: every named field as a row, an unrecorded one with its quiet
+ * Add, so the same facts keep the same place on every record of the type.
  */
 export function EntityRecordFields<E extends GenericDetailEntity>({
   entity,

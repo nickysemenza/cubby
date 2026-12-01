@@ -49,7 +49,6 @@ import { entityGraph } from "~/integrations/tanstack-query/generated/domains/ent
 import type { IndexedSection } from "~/ui/data-table/indexed-sections";
 import { focusFirstProperty } from "~/ui/data-table/record-workspace";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
-import { VisibleContent } from "~/ui/hooks/visible-content";
 import { Button } from "~/ui/primitives/button";
 import { FactsAddProvider } from "~/ui/records/facts";
 import { KindTag } from "~/ui/records/kind-tag";
@@ -80,8 +79,6 @@ import {
   type EntityRelationTableOperations,
   planRelationSection,
   RelationSectionActions,
-  RelationStaticSkeleton,
-  relationSkeletonRows,
 } from "./entity-relation-table";
 import { factBandIds, factBands } from "./record-facts";
 import {
@@ -307,56 +304,25 @@ function declaredSections<E extends GenericDetailEntity>(
       }
     }
   });
-  const ordered = orderSections(detail.variant, sections, built);
-  let streamedRelation = false;
-  return ordered.map((section) => {
-    const declared = sections.find((candidate) => candidate.id === section.id);
-    // Slots mount with the page so their text stays findable and deep links
-    // into slot content have a destination.
-    if (declared?.kind === "slot") return section;
-    if (declared?.kind === "relation" && !streamedRelation) {
-      streamedRelation = true;
-      return section;
-    }
-    const expected =
-      declared?.kind === "relation"
-        ? relationCount(declared.relation)
-        : undefined;
-    return {
-      ...section,
-      content: (
-        <VisibleContent
-          fallback={
-            // The skeleton reserves the table's known height, so resolving it
-            // does not move the page.
-            expected !== undefined && declared?.kind === "relation" ? (
-              <RelationStaticSkeleton
-                rows={relationSkeletonRows(
-                  planRelationSection(queryClient, entity, declared),
-                  expected,
-                )}
-              />
-            ) : (
-              <BandPending />
-            )
-          }
-        >
-          {section.content}
-        </VisibleContent>
-      ),
-    };
+  // The native Run evidence workspace opens `#evidence`: the first slot or
+  // timeline the native apps draw in their Evidence band.
+  const evidence = built.find((band) => {
+    const declared = sections.find((section) => section.id === band.id);
+    return (
+      (declared?.kind === "slot" || declared?.kind === "timeline") &&
+      declared.group !== "standalone"
+    );
   });
+  if (evidence) evidence.anchor = "evidence";
+  // Every band mounts with the page: a dossier reads, prints and searches
+  // whole. A relation the batched count proved empty never mounts.
+  return orderSections(detail.variant, sections, built);
 }
 
 /**
- * Rows per declared relation from one batched graph read, so empty relations
- * can fold without mounting a table each. Only a loaded branch is a count: an
- * unanswered key or a failed read stays unknown and its table renders.
- */
-/**
  * The graph counts local paths only, and a filter override points the table at a
  * different query, so otherwise its count can read 0 over rows the table shows.
- * Such a relation gets no count and never folds as empty.
+ * Such a relation gets no count and never draws as a ghost.
  */
 function graphCountsRelation(
   queryClient: QueryClient,

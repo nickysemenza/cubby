@@ -128,8 +128,8 @@ test("Run evidence uses native bearer cookies and confines the hosted experiment
   });
   await page.goto(`/${run.shortcode}?nativeWorkspace=run-evidence#evidence`);
   await expect(page.locator("[data-native-workspace]")).toBeVisible();
-  // The pilot opens the Run's own detail at its Evidence group.
-  const evidence = page.locator("#evidence");
+  // The pilot opens the Run's own detail at its first evidence band.
+  const evidence = page.locator('[data-anchor="evidence"]');
   await expect(evidence).toBeInViewport();
   await expect(page.locator('[data-app-shell="authenticated"]')).toHaveCount(0);
   await expect
@@ -140,7 +140,7 @@ test("Run evidence uses native bearer cookies and confines the hosted experiment
   const pilotURL = page.url();
   const runsLink = page.getByRole("link", { name: "Runs", exact: true });
   await expect(runsLink).toHaveCount(0);
-  // The pilot's link is the one in Evidence.
+  // The pilot's link is the one in that band.
   const productLink = evidence.locator(`a[href^="/products/${product.id}"]`);
   await expect(productLink).toContainText("Workspace drill");
   await expect(productLink).toBeVisible();
@@ -185,7 +185,7 @@ test("Run evidence uses native bearer cookies and confines the hosted experiment
     "run-evidence",
   );
   await expect(page.locator("[data-native-workspace]")).toBeVisible();
-  await expect(page.locator("[data-detail-group]").first()).toBeVisible();
+  await expect(page.locator("[data-detail-section]").first()).toBeVisible();
   // The pilot flag cannot turn an ordinary record into a hosted workspace.
   await page.goto(`/${product.id}?nativeWorkspace=run-evidence`);
   await expect(

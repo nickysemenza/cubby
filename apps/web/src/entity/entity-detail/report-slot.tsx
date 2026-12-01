@@ -33,7 +33,6 @@ import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
 import { buttonVariants } from "~/ui/primitives/button";
 import { Button } from "~/ui/primitives/button";
-import { Skeleton } from "~/ui/primitives/skeleton";
 import { KeyNumbers } from "~/ui/records/key-numbers";
 import { Description } from "~/ui/text/description";
 import { EnumPill } from "~/ui/text/enum-pill";
@@ -46,10 +45,19 @@ import { ReportVerb, ReportRefLink } from "./records-ledger";
 
 type RecordReportInput = Omit<EntityReportInput, "scope"> & { id: string };
 
+/** A report on its way: one quiet line in its band, never a grey box. */
+function ReportPending() {
+  return (
+    <output className="flex h-(--table-row-height) items-center text-xs text-muted-foreground">
+      Loading…
+    </output>
+  );
+}
+
 /** Collection reports use the same blocks and cursor protocol as record reports. */
 export function CollectionReportSlot(input: EntityReportInput) {
   const query = useInfiniteQuery(cursorQueryOptions(entityReport.get, input));
-  if (query.isPending) return <Skeleton className="h-16 w-full" />;
+  if (query.isPending) return <ReportPending />;
   if (query.isError)
     return (
       <ErrorDisplay
@@ -610,7 +618,7 @@ export function EntityReportSlot({
           ))
         : null}
       {query.isPending ? (
-        <Skeleton className="h-16 w-full" />
+        <ReportPending />
       ) : query.isError ? (
         <ErrorDisplay
           error={query.error}
