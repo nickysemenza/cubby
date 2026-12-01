@@ -1412,6 +1412,14 @@ An older source-wide Product finding closes only when its retained source
 fingerprint matches and every principal line has a distinct current Expense
 with a live Product; one linked line cannot settle another line's question.
 
+Creating a Product for an accepted line reads the line and its candidates from
+the one preparation of the same owner, source, checksum and Vendor whose
+extraction equals the accepted extraction. When none is equal, a single
+preparation that differs only in `orderedAt` serves instead: a sender that
+prints no order date leaves each extraction its own receipt-derived time. The
+accepted order time and Purchase date stay as recorded. Any other difference,
+or more than one candidate preparation, is refused.
+
 Pricing a foreign item through ordinary Expense update is refused. This
 protection follows its retained source binding even if its Purchase or
 classification changes; coverage separately requires the current Purchase and
@@ -1461,6 +1469,32 @@ line is added and no line mapping is asked. The header, payment evidence and
 settlement still follow the source, so a missing bank charge or unexplained
 settlement remains its own gap. An unequal total, a second source, a recorded
 aggregate or any line decision keeps the source-correspondence question.
+
+### Priced sources that restate recorded items
+
+A priced USD source that reaches a Purchase already holding priced item lines
+under other titles restates them when it is the order's only source, the
+Purchase has no aggregate Expense, no line decision is recorded and every
+source line has exactly one recorded counterpart:
+
+- An item line and its recorded line share the amount, the source's date, one
+  live Product and the quantity, and no other line on either side has that
+  amount.
+- A non-zero shipping, tax, fee or discount line is the only line of its kind
+  on both sides, with the same amount and date; its recorded line holds no
+  Product or quantity.
+- A zero adjustment, such as free shipping, needs no recorded line and adds
+  none. A zero-cost item is an acquisition and must match like any other item.
+
+The recorded lines then stay as they are, with their identity, titles, costs,
+Products, quantities, attribution and stock; nothing is inserted, repriced or
+retitled, and the header, payment evidence and settlement follow the source as
+for a total-only confirmation. An equal amount alone proves nothing: a missing
+or different Product, an absent or different quantity, another date, a repeated
+amount or adjustment kind, an unmatched line on either side, a second source, a
+recorded aggregate or any line decision keeps the source-correspondence
+question. The proof is read from current records on every pass, so a later
+source revision or record edit that breaks it asks the question again.
 
 ### Purchases waiting for order details
 
@@ -1583,6 +1617,12 @@ FinancialTransaction; selected transaction columns become assignments. Purchaser
 Vendor, category and booking choices become purchase-event decisions. Ambiguous
 identity requires an explicit same or distinct decision. A missing order leaves
 a waiting gap with an explicit book action.
+
+A reviewed USD order replacement with unchanged spend refreshes its owning
+scope if it waited for line correspondence. The refresh follows the accepted
+Expenses and source association. A single unchanged whole allocation of a
+posted charge equal to the order total satisfies the bank charge requirement,
+including when the receipt supplies no payment line.
 
 Retained baseline bindings accept existing FinancialTransactions, Purchases,
 Expenses, allocations and attributions. Derivation that disagrees reports drift

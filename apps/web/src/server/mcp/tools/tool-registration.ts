@@ -950,14 +950,25 @@ export function registerMcpTools(
   descriptions: Readonly<Record<string, { description: string }>>,
   runtime: McpToolRegistrationRuntime = {},
 ): void {
-  for (const tool of compileTools(bindings, descriptions))
-    registerCompiledTool(server, tool, runtime);
+  const tools = compileTools(bindings, descriptions);
+  for (const tool of tools) {
+    const siblingName = tool.name.endsWith("_read")
+      ? tool.name.slice(0, -"_read".length)
+      : `${tool.name}_read`;
+    registerCompiledTool(
+      server,
+      tool,
+      runtime,
+      tools.find((candidate) => candidate.name === siblingName),
+    );
+  }
 }
 
 function registerCompiledTool(
   server: McpServer,
   tool: CompiledTool,
   runtime: McpToolRegistrationRuntime,
+  sibling?: CompiledTool,
 ): void {
   const actionNames = [...tool.actions.keys()];
   const actionOf = (params: ToolArguments) => {
@@ -1133,15 +1144,20 @@ function registerCompiledTool(
     input: z.looseObject({}).optional(),
   });
   const registeredCallback = tool.compact
-    ? withProgressiveDisclosure(callback, tool, async (extra) => {
-        const principal = principalInExtra(extra);
-        if (!principal?.delegation) return undefined;
-        const { allowed } = await purchaseAgentRunActions(
-          principal.context.db,
-          principal.delegation.runId,
-        );
-        return new Set(allowed);
-      })
+    ? withProgressiveDisclosure(
+        callback,
+        tool,
+        async (extra) => {
+          const principal = principalInExtra(extra);
+          if (!principal?.delegation) return undefined;
+          const { allowed } = await purchaseAgentRunActions(
+            principal.context.db,
+            principal.delegation.runId,
+          );
+          return new Set(allowed);
+        },
+        sibling,
+      )
     : callback;
   server.registerTool(
     tool.name,

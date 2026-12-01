@@ -16,7 +16,10 @@ import {
   recordPurchaseValue,
   retainPurchaseValue,
 } from "~/server/domains/financial-transaction/repo/purchase-record";
-import { planLineMatch } from "~/server/domains/purchase-import/policy/accepted-source";
+import {
+  planLineMatch,
+  restatesRecordedLines,
+} from "~/server/domains/purchase-import/policy/accepted-source";
 import {
   lineTitleKey,
   sameLineTitle,
@@ -1093,20 +1096,37 @@ export function reconcileOrderPurchase(
       accepted.totalMinor !== null &&
       recordedTotal !== null &&
       accepted.totalMinor === recordedTotal;
-    // The only source prints a total and no item prices, and the recorded
-    // priced items already sum to it: the source restates them, so they stay
-    // as recorded and settlement continues. A recorded aggregate, a second
-    // source or any line decision keeps the mapping question.
+    // The only source restates the recorded priced items, so they stay as
+    // recorded and settlement continues: it prints a total equal to their sum
+    // and no item prices, or each of its priced lines is provably one recorded
+    // line. A recorded aggregate, a second source or any line decision keeps
+    // the mapping question.
+    const product = (id: string | null) =>
+      id ? c.reference("product", id) : null;
     recordedItemization =
       sameTotal &&
-      accepted.policy.unpricedItemization &&
       ownOrders.length === 1 &&
       !!existingPurchase &&
       !recordedLump &&
       ![...scopeChoices.keys()].some(
         (field) =>
           field.startsWith("line:") || field.startsWith("line-record:"),
-      );
+      ) &&
+      (accepted.policy.unpricedItemization ||
+        (!accepted.policy.unpriced &&
+          restatesRecordedLines(
+            accepted.lines.map((line) => ({
+              ...line,
+              productId: line.binding?.createProduct
+                ? null
+                : product(line.productId),
+            })),
+            currentLines.map((row) => ({
+              ...row,
+              productId: product(row.productId),
+            })),
+            accepted.date,
+          )));
     if (!recordedItemization) {
       if (sameTotal)
         c.gap.evidence(
@@ -1711,7 +1731,32 @@ export function reconcileOrderPurchase(
   for (const key of c.existing(bookingVendors))
     c.retire(bookingVendors, key, "keep");
   if (existingPurchase) publishHeader(true);
-  if (!matched.size) c.gap.evidence("the bank charge", sourceActor("the bank"));
+  const recordedAllocations = input.allocations.filter(
+    (row) => !row.deletedAt && row.purchaseId === purchaseId,
+  );
+  const [settlement] = recordedAllocations;
+  const [plannedSettlement] = manualAllocations;
+  const hasRecordedCharge =
+    recordedAllocations.length === 1 &&
+    manualAllocations.length === 1 &&
+    plannedSettlement &&
+    settlement?.amountMinor === accepted.totalMinor &&
+    c.recordId(allocationRecords, plannedSettlement.naturalKey) ===
+      settlement.id &&
+    plannedSettlement.values.purchaseId === settlement.purchaseId &&
+    plannedSettlement.values.transactionId === settlement.transactionId &&
+    plannedSettlement.values.amountMinor === settlement.amountMinor &&
+    input.transactions.some(
+      (row) =>
+        row.id === settlement.transactionId &&
+        !row.deletedAt &&
+        row.kind === "purchase" &&
+        row.status === "posted" &&
+        row.ledgerTransferId === null &&
+        row.amount === settlement.amountMinor,
+    );
+  if (!matched.size && !hasRecordedCharge)
+    c.gap.evidence("the bank charge", sourceActor("the bank"));
   if (manualSeeds.length)
     keepUnchangedManualOrderBindings(input, c, manualSeeds);
   if (retained.length) keepAcceptedManualBindings(input, c, retained);

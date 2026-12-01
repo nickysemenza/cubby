@@ -950,10 +950,18 @@ export function versionSweepPass(registry: () => KernelRegistry): Pass {
           const page = await sweepPage(
             db,
             current,
+            // A proposal stored under older rules holds its scope's gaps for
+            // whoever they name, so it is revisited with the member gaps.
             (reconciler) => sql`${stale(reconciler)}
               AND s."mergedIntoKey" IS NULL
-              AND s.gaps @> '[{"actor":"you"}]'::jsonb
-              AND jsonb_path_exists(s.gaps, ${MEMBER_WORK_GAP_PATH}::jsonpath)`,
+              AND s."scopeKey" IN (
+                SELECT m."scopeKey" FROM "ScopeState" m
+                WHERE m."scopeKind" = ${reconciler.scope}
+                  AND m.gaps @> '[{"actor":"you"}]'::jsonb
+                  AND jsonb_path_exists(m.gaps, ${MEMBER_WORK_GAP_PATH}::jsonpath)
+                UNION ALL
+                SELECT p."scopeKey" FROM "Drift" p
+                WHERE p."scopeKind" = ${reconciler.scope})`,
             position.at,
           );
           if (page)

@@ -2123,6 +2123,22 @@ describe("reviewed accepted source Product association", () => {
         },
       ],
     };
+    // A preparation that extracted another order time is the same original;
+    // one that also disagrees on any other field is not.
+    const differing = (path: string, value: string) =>
+      w.db.update(importPreparedOrder).set({
+        extraction: sql`jsonb_set(${importPreparedOrder.extraction}, ${path}, ${value}::jsonb)`,
+      });
+    await differing("{candidate,orderedAt}", '"2026-09-03"');
+    await differing("{candidate,merchant}", '"Synthetic other retailer"');
+    await expect(
+      prepareSourceOrderReconciliation(
+        ctx.db,
+        { sourceOrderId: w.association.id, resolution },
+        ctx.actor,
+      ),
+    ).rejects.toThrow(/preparation is missing, changed or ambiguous/);
+    await differing("{candidate,merchant}", '"Synthetic photo retailer"');
     const review = await prepareSourceOrderReconciliation(
       ctx.db,
       { sourceOrderId: w.association.id, resolution },
@@ -2480,9 +2496,9 @@ describe("reviewed accepted source Product association", () => {
     const transaction = await seedBankTransaction(ctx.db, {
       accountId: account.id,
       kind: "purchase",
-      status: "posted",
+      status: "pending",
       amount: moneyToMinor(40),
-      postedDate: "2026-09-02",
+      transactionDate: "2026-09-02",
       merchant: "Synthetic retailer",
     });
     await insertPurchaseEventRows(ctx.db, "FinancialTransactionAllocation", {
@@ -2549,8 +2565,11 @@ describe("reviewed accepted source Product association", () => {
       bindings: await w.db.select().from(importSourceProduct),
       emails: await w.db.select().from(emailTable),
     });
-    // An optional preview, then unrelated Email metadata changes.
-    await w.prepare();
+    // An optional preview, then unrelated Email metadata changes. A pending
+    // charge has no posted date, and the preview reports that as missing.
+    expect((await w.prepare()).allocations).toEqual([
+      { transactionId: transaction.shortcode, amount: 40, postedDate: null },
+    ]);
     await w.db
       .update(emailTable)
       .set({ status: "completed" })

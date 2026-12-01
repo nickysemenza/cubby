@@ -3574,7 +3574,8 @@ a form-mode `FieldSuggestionProvider` skips prune targets by default (list and d
 The fields scope retains a prune Answer as the proposed remaining array and exposes
 a decision gap, including for a person-held array. Acceptance verifies and writes that array through the authored
 field writer, recording the assignment Decision. A prune proposal never applies
-automatically.
+automatically. A prune target has no precedents: its question reads only its own entries and basis,
+so deciding one record's proposal leaves every other record's proposal current.
 
 Suggestion inference selects only the union of its declared basis and target read paths through the
 canonical detail reader, keeping envelopes and reading effective values through those paths

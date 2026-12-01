@@ -27,6 +27,7 @@ import {
 import { type TestDbContext, withTestDb } from "tooling/test-setup";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
+import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import type { Database } from "~/server/db";
 import { drizzleSchema as schema } from "~/server/db/drizzle-schema";
 import { getDb } from "~/server/db/helpers/core";
@@ -936,9 +937,60 @@ describe("import order convergence", { timeout: 30_000 }, () => {
       basis: "proven",
     });
 
+    const mapping = "how the new source corresponds to recorded item spending";
+    // A priced source under another title restates the recorded item only
+    // when amount, kind, Product, quantity and date all agree.
+    const product = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic recorded shirt",
+      brandId: purchase.vendorId,
+    });
+    await withKernelApply(null, async () =>
+      q
+        .update(schema.expense)
+        .set({ productId: product.id, productQuantity: 1 })
+        .where(eq(schema.expense.id, aggregate.id)),
+    );
+    const [item] = capture.extraction.candidate.lines;
+    const printPriced = (
+      quantity: number,
+      productId: typeof product.id | null,
+    ) =>
+      q
+        .update(schema.sourceOrderObservation)
+        .set({
+          productBindings: [{ lineIndex: 0, productId }],
+          extraction: {
+            ...capture.extraction,
+            candidate: {
+              ...capture.extraction.candidate!,
+              orderedAt: purchase.date,
+              lines: [
+                { ...item!, title: "Synthetic retitled shirt", quantity },
+                {
+                  ...item!,
+                  title: "Shipping",
+                  lineKind: "shipping",
+                  amount: 0,
+                },
+              ],
+            },
+          },
+        })
+        .where(eq(schema.sourceOrderObservation.id, capture.id));
+    await printPriced(1, product.id);
+    const proven = await plan();
+    expect(proven.gaps).not.toContain(mapping);
+    expect(proven).toMatchObject({ inserts: [], removals: [] });
+    expect(proven.updates.map((row) => row.target.name)).not.toContain(
+      "Expense",
+    );
+    await printPriced(2, product.id);
+    expect((await plan()).gaps).toContain(mapping);
+    await printPriced(1, null);
+    expect((await plan()).gaps).toContain(mapping);
+
     // A total-only confirmation restates recorded priced items only when its
     // printed total equals their sum and no line decision says otherwise.
-    const mapping = "how the new source corresponds to recorded item spending";
     const printUnpriced = (printedGrandTotal: number) =>
       q
         .update(schema.sourceOrderObservation)

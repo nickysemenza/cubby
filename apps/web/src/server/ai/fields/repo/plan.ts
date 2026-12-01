@@ -124,7 +124,13 @@ function planFor(entity: ShortcodeEntity): EntityFieldsPlan | null {
             : null,
         reference: reference(field.key),
         basis,
-        parents: basis.filter((key) => reference(key) !== null),
+        // A prune question judges only its own entries against its own basis.
+        // With parents, one accepted prune would rerun every record of the
+        // entity and re-ask each sibling's unchanged proposal under a new Ask.
+        parents:
+          suggest.mode === "prune"
+            ? []
+            : basis.filter((key) => reference(key) !== null),
       },
     ];
   });
