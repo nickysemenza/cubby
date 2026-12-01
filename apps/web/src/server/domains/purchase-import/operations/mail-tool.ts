@@ -369,17 +369,36 @@ async function resolveReceiptRun(
   execution: NonNullable<MailResolveInput["_runExecution"]>,
   create: boolean,
 ): Promise<{ id: RunId; shortcode: string; purpose: string } | null> {
-  const runId = actor.runId
-    ? actor.runId
-    : execution.run
-      ? (
-          await loadImportScope(
-            db,
-            await resolveOrThrow(db, "run", execution.run),
-            actor,
-          )
-        ).runId
-      : null;
+  let runId = actor.runId ?? null;
+  if (!runId && execution.run) {
+    const namedRunId = await resolveOrThrow(db, "run", execution.run);
+    const [namedRun] = await getDb(db)
+      .select({
+        purpose: runTable.purpose,
+        actorUserId: runTable.actorUserId,
+        status: runTable.status,
+        retiredAt: runTable.retiredAt,
+      })
+      .from(runTable)
+      .where(eq(runTable.id, namedRunId))
+      .limit(1);
+    if (namedRun?.purpose === "file_import") {
+      // Keep the existing import ownership and membership checks unchanged.
+      runId = (await loadImportScope(db, namedRunId, actor)).runId;
+    } else if (
+      namedRun?.purpose === "member_session" &&
+      namedRun.actorUserId === actor.userId &&
+      ["running", "completed"].includes(namedRun.status) &&
+      namedRun.retiredAt === null
+    ) {
+      runId = namedRunId;
+    } else {
+      throw createAppError(
+        "MAIL_REQUEST_REFUSED",
+        "A member's mail_resolve names only an owned active Member session or the file_import Run its preparation returned.",
+      );
+    }
+  }
   const clientKey = `mail-resolve:${actor.userId}:${execution.operationId}`;
   const id =
     runId ??
@@ -402,15 +421,27 @@ async function resolveReceiptRun(
     .select({
       shortcode: runTable.shortcode,
       purpose: runTable.purpose,
+      actorUserId: runTable.actorUserId,
+      status: runTable.status,
+      retiredAt: runTable.retiredAt,
     })
     .from(runTable)
     .where(eq(runTable.id, id))
     .limit(1);
   if (!row) return null;
-  if (!actor.runId && row.purpose !== "file_import")
+  if (
+    !actor.runId &&
+    row.purpose !== "file_import" &&
+    !(
+      row.purpose === "member_session" &&
+      row.actorUserId === actor.userId &&
+      ["running", "completed"].includes(row.status) &&
+      row.retiredAt === null
+    )
+  )
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
-      "A member's mail_resolve names only the file_import Run its preparation returned.",
+      "A member's mail_resolve names only an owned active Member session or the file_import Run its preparation returned.",
     );
   return { id, shortcode: row.shortcode, purpose: row.purpose };
 }
@@ -974,6 +1005,8 @@ export async function settleMail(
     importRunId: RunId | null;
     /** A member's receipt Run, which records the outcome when no Mail import Run holds it. */
     receiptRunId?: RunId | null;
+    /** Route the target outcome to this Run, even when it preserves import membership. */
+    memberSessionReceipt?: boolean;
     /** A replay may repair an unfinished Email but does not replace its completed receipt. */
     replayedImport?: boolean;
     /** A resolution's Evidence wait must name what it proves (`mail_resolve`). */
@@ -1060,12 +1093,13 @@ export async function settleMail(
       input.replayedImport && originalEmail.status === "completed"
         ? null
         : input.receiptRunId;
+    const membershipRunId = input.importRunId ?? receiptRunId;
     if (
       input.judgment?.kind === "imported" &&
-      receiptRunId &&
+      membershipRunId &&
       !originalEmail.runId
     )
-      settled.runId = receiptRunId;
+      settled.runId = membershipRunId;
     if (input.classification) {
       settled.classification = input.classification;
       settled.classificationStage = "resolution";
@@ -1103,7 +1137,9 @@ export async function settleMail(
       identity,
     ).then((ids) => ids.map((id) => ({ id })));
     const outcomes: string[] = [];
-    const outcomeRunId = input.importRunId ?? receiptRunId ?? null;
+    const outcomeRunId = input.memberSessionReceipt
+      ? receiptRunId
+      : (input.importRunId ?? receiptRunId ?? null);
     if (outcomeRunId && input.mail.id) {
       if (settledEmails.length !== 1)
         throw createAppError(
@@ -1588,6 +1624,10 @@ export async function resolveMail(
     tdb: Database,
     receipt: { id: RunId } | null,
   ) => {
+    const receiptMetadata = {
+      receiptRunId: receipt?.id,
+      memberSessionReceipt: receipt?.purpose === "member_session",
+    };
     if (disposition.kind === "unrelated") {
       const disposed = await disposedUnrelatedMail(tdb, input, actor);
       if (disposed) {
@@ -1598,6 +1638,7 @@ export async function resolveMail(
             {
               mail: disposed,
               importRunId: null,
+              ...receiptMetadata,
               status: "completed",
               classification: "unrelated",
               detail: `unrelated: ${disposition.reason}`,
@@ -1821,7 +1862,7 @@ export async function resolveMail(
         {
           mail,
           importRunId,
-          receiptRunId: receipt?.id,
+          ...receiptMetadata,
           status: "completed",
           detail: `linked:${disposition.event}`,
           ruleRevision: rule?.revision,
@@ -1880,7 +1921,7 @@ export async function resolveMail(
         {
           mail,
           importRunId,
-          receiptRunId: receipt?.id,
+          ...receiptMetadata,
           status: "completed",
           detail: `financial:${disposition.transactionId}`,
         },
@@ -1895,7 +1936,7 @@ export async function resolveMail(
         {
           mail,
           importRunId,
-          receiptRunId: receipt?.id,
+          ...receiptMetadata,
           namedWait: true,
           status: "unsettled",
           detail: disposition.reason,
@@ -1913,7 +1954,7 @@ export async function resolveMail(
       {
         mail,
         importRunId,
-        receiptRunId: receipt?.id,
+        ...receiptMetadata,
         status: "completed",
         classification: "unrelated",
         detail: `unrelated: ${disposition.reason}`,
@@ -1946,7 +1987,7 @@ export async function resolveMail(
         actor,
         receipt.id,
         "email",
-        parseEntityId("email", mail.id),
+        parseEntityId("email", mail.emailId),
       );
     }
     const written = await writeResolution(tdb, receipt);
