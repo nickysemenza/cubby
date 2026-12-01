@@ -1,5 +1,6 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { entitySchema } from "@cubby/schemas/entity";
+import { financialTransactionKind } from "@cubby/schemas/financial-transaction-fields";
 import {
   sourceOccurrenceIdentityKind,
   sourceOccurrenceReviewState,
@@ -70,6 +71,7 @@ export async function verifySessionStatement(
       AND o."replacementObservationId" IS NULL AND o.disposition=${sourceTransactionRecordDisposition.enum.open} AND o."reviewState"=${sourceOccurrenceReviewState.enum.ready}
       AND ${notDeleted("r")} AND r."occurrenceId"=o.id
       AND holder."userId"=${actor.userId} AND f."ledgerTransferId" IS NULL
+      AND f.kind=${financialTransactionKind.enum.purchase}
       AND r."providerAccountId"=${row.providerAccountId} AND r."statementDate"=${row.statementDate}::date
       AND prior."dateKind"=${input.import.dateKind}
       AND (${row.providerStatus}=${sourceTransactionRecordProviderStatus.enum.posted} OR r."providerStatus" IS NULL OR r."providerStatus"=${sourceTransactionRecordProviderStatus.enum.pending})

@@ -1,3 +1,4 @@
+import { financialTransactionKind } from "@cubby/schemas/financial-transaction-fields";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import { sql } from "drizzle-orm";
@@ -7,6 +8,7 @@ import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it, vi } from "vitest";
 
 import { getDb } from "~/server/db/helpers/core";
+import { withKernelApply } from "~/server/db/kernel-apply-context";
 import { setMemberLoginParty } from "~/server/domains/ledger-party/repo/member-login";
 import {
   completeMemberSessionAssignment,
@@ -115,6 +117,62 @@ describe("finance.record evidence admission", () => {
         ctx.actor,
       ),
     ).rejects.toThrow("does not verify");
+    await expect(
+      recordSourceTransactionRecords(
+        ctx.db,
+        {
+          ...input,
+          rows: [{ ...input.rows[0]!, statementDate: "2026-05-05" }],
+        },
+        ctx.actor,
+      ),
+    ).rejects.toThrow("does not verify");
+    await expect(
+      recordSourceTransactionRecords(
+        ctx.db,
+        {
+          ...input,
+          rows: [{ ...input.rows[0]!, providerTransactionId: null }],
+        },
+        ctx.actor,
+      ),
+    ).rejects.toThrow("existing provider row");
+    const other = await createRepoIdentity(ctx, "ledgerParty", {
+      name: "Synthetic other holder",
+      kind: "member",
+    });
+    const otherId = await resolveOrThrow(
+      ctx.db,
+      "ledgerParty",
+      other.output.id,
+    );
+    const holderId = await resolveOrThrow(
+      ctx.db,
+      "ledgerParty",
+      holder.output.id,
+    );
+    const setHolder = (id: string) =>
+      getDb(ctx.db).execute(
+        sql`UPDATE "FinancialAccount" SET "ledgerPartyId"=${id}::uuid WHERE id=${accountId}::uuid`,
+        "objects",
+      );
+    await setHolder(otherId);
+    await expect(
+      recordSourceTransactionRecords(ctx.db, input, ctx.actor),
+    ).rejects.toThrow("does not verify");
+    await setHolder(holderId);
+    const setKind = (kind: "purchase" | "refund") =>
+      withKernelApply(null, () =>
+        getDb(ctx.db).execute(
+          sql`UPDATE "FinancialTransaction" SET kind=${financialTransactionKind.enum[kind]} WHERE id=${chargeId}::uuid`,
+          "objects",
+        ),
+      );
+    await setKind("refund");
+    await expect(
+      recordSourceTransactionRecords(ctx.db, input, ctx.actor),
+    ).rejects.toThrow("does not verify");
+    await setKind("purchase");
     expect(
       await recordSourceTransactionRecords(ctx.db, input, ctx.actor),
     ).toMatchObject({ revised: 1 });
