@@ -1,11 +1,22 @@
+import { financialTransactionKind } from "@cubby/schemas/financial-transaction-fields";
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import { sql } from "drizzle-orm";
+import { createRepoIdentity } from "tooling/factories/repo";
 import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it, vi } from "vitest";
 
 import { getDb } from "~/server/db/helpers/core";
+import { withKernelApply } from "~/server/db/kernel-apply-context";
+import { setMemberLoginParty } from "~/server/domains/ledger-party/repo/member-login";
+import {
+  completeMemberSessionAssignment,
+  startMemberSession,
+} from "~/server/domains/run/repo/member-session";
+import { recordSourceTransactionRecords } from "~/server/domains/transaction-import/repo/source-intake";
 import * as changes from "~/server/generic/changes/repo/change";
+import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { systemPrincipal } from "~/server/http/authenticate";
 
 import { sourceTransactionRecordHandlers } from "./source-transaction-record.server";
@@ -35,6 +46,195 @@ const syntheticIntake = () =>
 
 describe("finance.record evidence admission", () => {
   const ctx = withTestDb();
+  it("retains an exact charge receipt for the assigned session and preserves its replay", async () => {
+    const holder = await createRepoIdentity(ctx, "ledgerParty", {
+      name: "Synthetic statement member",
+      kind: "member",
+    });
+    await setMemberLoginParty(
+      ctx.db,
+      ctx.actor.userId,
+      parseShortcodeFor("ledgerParty", holder.output.id),
+      ctx.actor,
+    );
+    const account = await createRepoIdentity(ctx, "financialAccount", {
+      name: "Synthetic statement card",
+      ledgerPartyId: holder.output.id,
+      identity: { kind: "credit_card", network: "visa" },
+    });
+    const charge = await createRepoIdentity(ctx, "financialTransaction", {
+      accountId: account.output.id,
+      amount: 42.5,
+      kind: "purchase",
+      status: "pending",
+      transactionDate: "2026-05-04",
+      merchant: "Synthetic Orchard",
+    });
+    const chargeId = await resolveOrThrow(
+      ctx.db,
+      "financialTransaction",
+      charge.output.id,
+    );
+    const accountId = await resolveOrThrow(
+      ctx.db,
+      "financialAccount",
+      account.output.id,
+    );
+    const raw = syntheticIntake();
+    const row = {
+      ...raw.rows[0]!,
+      providerTransactionId: "synthetic-transaction",
+      providerAccountId: "synthetic-account",
+    };
+    await recordSourceTransactionRecords(
+      ctx.db,
+      { ...raw, rows: [{ ...row, providerStatus: "pending" }] },
+      ctx.actor,
+    );
+    await getDb(ctx.db).execute(
+      sql`UPDATE "SourceOccurrence" SET "acceptedTransactionId"=${chargeId}::uuid,"accountId"=${accountId}::uuid WHERE "providerIdentity"='synthetic-transaction'`,
+      "objects",
+    );
+    const session = await startMemberSession(
+      ctx.db,
+      ctx.actor,
+      [charge.output.id],
+      async () => true,
+    );
+    const input = recordSourceTransactionRecordsInput.parse({
+      ...raw,
+      import: { ...raw.import, fingerprint: "synthetic-posted" },
+      rows: [{ ...row, providerStatus: "posted" }],
+      memberSession: { run: session.run, target: charge.output.id },
+    });
+    await expect(
+      recordSourceTransactionRecords(
+        ctx.db,
+        {
+          ...input,
+          rows: [{ ...input.rows[0]!, providerTransactionId: "unrelated" }],
+        },
+        ctx.actor,
+      ),
+    ).rejects.toThrow("does not verify");
+    await expect(
+      recordSourceTransactionRecords(
+        ctx.db,
+        {
+          ...input,
+          rows: [{ ...input.rows[0]!, statementDate: "2026-05-05" }],
+        },
+        ctx.actor,
+      ),
+    ).rejects.toThrow("does not verify");
+    await expect(
+      recordSourceTransactionRecords(
+        ctx.db,
+        {
+          ...input,
+          rows: [{ ...input.rows[0]!, providerTransactionId: null }],
+        },
+        ctx.actor,
+      ),
+    ).rejects.toThrow("existing provider row");
+    const other = await createRepoIdentity(ctx, "ledgerParty", {
+      name: "Synthetic other holder",
+      kind: "member",
+    });
+    const otherId = await resolveOrThrow(
+      ctx.db,
+      "ledgerParty",
+      other.output.id,
+    );
+    const holderId = await resolveOrThrow(
+      ctx.db,
+      "ledgerParty",
+      holder.output.id,
+    );
+    const setHolder = (id: string) =>
+      getDb(ctx.db).execute(
+        sql`UPDATE "FinancialAccount" SET "ledgerPartyId"=${id}::uuid WHERE id=${accountId}::uuid`,
+        "objects",
+      );
+    await setHolder(otherId);
+    await expect(
+      recordSourceTransactionRecords(ctx.db, input, ctx.actor),
+    ).rejects.toThrow("does not verify");
+    await setHolder(holderId);
+    const setKind = (kind: "purchase" | "refund") =>
+      withKernelApply(null, async () =>
+        getDb(ctx.db).execute(
+          sql`UPDATE "FinancialTransaction" SET kind=${financialTransactionKind.enum[kind]} WHERE id=${chargeId}::uuid`,
+          "objects",
+        ),
+      );
+    await setKind("refund");
+    await expect(
+      recordSourceTransactionRecords(ctx.db, input, ctx.actor),
+    ).rejects.toThrow("does not verify");
+    await setKind("purchase");
+    expect(
+      await recordSourceTransactionRecords(ctx.db, input, ctx.actor),
+    ).toMatchObject({ revised: 1 });
+    expect(
+      await recordSourceTransactionRecords(ctx.db, input, ctx.actor),
+    ).toMatchObject({ unchanged: 1, inserted: 0 });
+    await expect(
+      completeMemberSessionAssignment(
+        ctx.db,
+        ctx.actor,
+        session.run,
+        charge.output.id,
+        async () => true,
+      ),
+    ).rejects.toThrow("no remaining Agent work");
+    await expect(
+      completeMemberSessionAssignment(
+        ctx.db,
+        ctx.actor,
+        session.run,
+        charge.output.id,
+        async () => false,
+      ),
+    ).resolves.toEqual({ completed: true, runCompleted: true });
+    const reopened = await startMemberSession(
+      ctx.db,
+      ctx.actor,
+      [charge.output.id],
+      async () => true,
+    );
+    await expect(
+      completeMemberSessionAssignment(
+        ctx.db,
+        ctx.actor,
+        reopened.run,
+        charge.output.id,
+        async () => false,
+      ),
+    ).rejects.toThrow("matching session receipt");
+    expect(
+      await recordSourceTransactionRecords(
+        ctx.db,
+        {
+          ...input,
+          memberSession: {
+            run: reopened.run,
+            target: input.memberSession!.target,
+          },
+        },
+        ctx.actor,
+      ),
+    ).toMatchObject({ unchanged: 1 });
+    await expect(
+      completeMemberSessionAssignment(
+        ctx.db,
+        ctx.actor,
+        reopened.run,
+        charge.output.id,
+        async () => false,
+      ),
+    ).resolves.toEqual({ completed: true, runCompleted: true });
+  });
   it("rolls back captured intent with rejected operation admission without an external writer", async () => {
     const before = await getDb(ctx.db).execute(
       sql`SELECT name, key, xmin::text AS xmin FROM "Pass" ORDER BY name, key`,

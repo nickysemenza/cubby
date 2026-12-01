@@ -1974,7 +1974,7 @@ describe("statement spending review and re-import", () => {
   });
 
   it("keeps an ambiguous kernel charge unbooked until a same decision", async () => {
-    const setup = await fixture("kernel-ambiguous");
+    const setup = await fixture();
     const [seller] = await getDb(ctx.db)
       .select()
       .from(vendorTable)
@@ -2008,6 +2008,9 @@ describe("statement spending review and re-import", () => {
       .flatMap((gap) => gap.actions)
       .find((action) => action.kind === "same");
     expect(action).toBeDefined();
+    expect(
+      read.gaps.items.find((gap) => gap.actions.includes(action!))?.actor,
+    ).toBe("you");
     await decide(ctx.db, ctx.actor, [
       {
         channel: "identity",

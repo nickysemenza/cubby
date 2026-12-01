@@ -4,6 +4,8 @@ import { externalIdSource } from "./external-id";
 import { money, settledMoney } from "./money";
 import {
   financialAccountShortcode,
+  financialTransactionShortcode,
+  runShortcode,
   transactionImportShortcode,
 } from "./identifiers";
 import { numericRangeFields, plainDate } from "./base-entity";
@@ -129,6 +131,12 @@ export type SourceTransactionRecordInput = z.infer<
 
 export const recordSourceTransactionRecordsInput = z.strictObject({
   import: transactionImportInput,
+  memberSession: z
+    .strictObject({
+      run: runShortcode,
+      target: financialTransactionShortcode,
+    })
+    .optional(),
   rows: z
     .array(sourceTransactionRecordInput)
     .max(STATEMENT_ROW_RECORD_MAX_ROWS)
