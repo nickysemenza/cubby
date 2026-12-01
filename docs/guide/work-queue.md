@@ -114,7 +114,10 @@ The queue reports those incomplete Projects from the same request-local
 attention read, and displays that limitation beside its results.
 
 Pending reviewable suggestions produce one row per live record, combining their
-family reason keys and opening that record's Suggestions. Statement proposals
+family reason keys and opening that record's Suggestions. A field suggestion
+offers a proposed value for that record. An unanswered Ask that needs explicit
+permission to retry appears under its request reason in Work Overview's Needs you
+and in the record's machinery. Statement proposals
 belong to their financial account. There are no family-only suggestion rows.
 Needs you excludes optional field and connection proposals; a reason filter
 prunes those families before any suggestion evidence is read. Suggestions remain

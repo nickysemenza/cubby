@@ -1,5 +1,6 @@
 import { entitySchema } from "@cubby/schemas/entity-core";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { kernelStage } from "@cubby/schemas/kernel/stage";
 import { HOUSEHOLD_PROJECT_SHORTCODE } from "@cubby/schemas/project-fields";
 import { testUserId } from "@cubby/schemas/testing";
 import {
@@ -36,6 +37,8 @@ import {
 } from "~/server/domains/work/service/work-diagnostics";
 import { readWorkQueue as readComposedQueue } from "~/server/domains/work/service/work-queue-read";
 import { resolveFilterTokens } from "~/server/entity-kernel/filter-tokens";
+import { needsYou } from "~/server/kernel/api";
+import { askMemberGap } from "~/server/kernel/ask-gap";
 import { drainStoredDerived } from "~/server/testing/background-queue";
 import { publishAllQualityFixtures } from "~/server/testing/quality.fixtures";
 import {
@@ -1067,6 +1070,43 @@ describe("composed Work queue engine", () => {
       },
     ])
       await seedFieldSuggestion(ctx.db, record);
+    const retryProject = await createRepoEntity(ctx, "project", {
+      name: "Synthetic source uncertain field request",
+      kind: "household",
+    });
+    const retryGap = askMemberGap(
+      {
+        inputHash: "synthetic-work-unknown-answer",
+        state: "unknown",
+        attempts: 1,
+        maxAttempts: 3,
+        cancelled: false,
+        hosted: false,
+        lastError: null,
+      },
+      "Suggest a project emoji",
+    )!;
+    const retryProjectScope = `project:${retryProject.entityId}`;
+    const pendingProjectScope = `project:${pendingProject.entityId}`;
+    await getDb(ctx.db).execute(sql`
+      INSERT INTO "ScopeState" ("scopeKind", "scopeKey", version, rules, stage, gaps)
+      VALUES ('fields', ${retryProjectScope}, 1, 'synthetic', ${kernelStage.enum.stuck}, ${JSON.stringify([retryGap])}::jsonb)
+      ON CONFLICT ("scopeKind", "scopeKey") DO UPDATE SET gaps = excluded.gaps
+    `);
+    await getDb(ctx.db).execute(sql`
+      UPDATE "ScopeState" SET gaps = gaps || ${JSON.stringify([retryGap])}::jsonb
+      WHERE "scopeKind" = 'fields' AND "scopeKey" = ${pendingProjectScope}
+    `);
+    const memberWork = await needsYou(ctx.db, {
+      selected: [{ entity: "project", shortcode: retryProject.output.id }],
+    });
+    expect(memberWork.items).toMatchObject([
+      {
+        shortcode: retryProject.output.id,
+        firstGap: retryGap.input,
+        actions: retryGap.actions,
+      },
+    ]);
     const pending = async (filters: WorkQueueInput) => {
       const result = await readComposedQueue(ctx.db, {
         input: {
