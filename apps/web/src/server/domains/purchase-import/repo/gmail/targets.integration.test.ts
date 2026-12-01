@@ -11,7 +11,9 @@ import { describe, expect, it } from "vitest";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { account } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
+import { resolveVendorNames } from "~/server/domains/vendor/repo/vendor";
 
+import { readMailCoverage } from "./mail-coverage";
 import { listGmailSyncTargets } from "./targets";
 
 describe("Gmail sync targets", () => {
@@ -56,7 +58,7 @@ describe("Gmail sync targets", () => {
     });
   });
 
-  it("searches each unallocated merchant once, falling back to the cleaned descriptor", async () => {
+  it("searches each unallocated merchant once and counts purchase charges by Vendor", async () => {
     const party = await insertWithShortcode(ctx.db, "ledgerParty", {
       name: "Synthetic charge member",
       kind: "member",
@@ -74,17 +76,23 @@ describe("Gmail sync targets", () => {
       identity: { kind: "cash" },
       ledgerPartyId: party.shortcode,
     });
-    for (const [index, [merchant, rawDescription]] of [
-      ["Synthetic Market", "SQ *SYNTHETIC MARKET 0042"],
-      ["synthetic  market", null],
-      ["Other Shop", null],
+    const market = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Market",
+    });
+    const charges: [string | null, string | null, "purchase" | "fee"][] = [
+      ["Synthetic Market", "SQ *SYNTHETIC MARKET 0042", "purchase"],
+      ["synthetic  market", null, "purchase"],
+      ["Other Shop", null, "purchase"],
       // No provider merchant: the cleaned descriptor is searched instead.
-      [null, "TST* SYNTHETIC DINER #42 PORTLAND OR"],
-      [null, "SQ *12345"],
-    ].entries())
+      [null, "TST* SYNTHETIC DINER #42 PORTLAND OR", "purchase"],
+      [null, "SQ *12345", "purchase"],
+      // Searched like any unallocated row, but a fee is not a missing order.
+      ["Other Shop", null, "fee"],
+    ];
+    for (const [index, [merchant, rawDescription, kind]] of charges.entries())
       await createRepoEntity(ctx, "financialTransaction", {
         accountId: card.output.id,
-        kind: "purchase",
+        kind,
         amount: 10 + index,
         status: "posted",
         transactionDate: "2026-09-01",
@@ -105,6 +113,26 @@ describe("Gmail sync targets", () => {
       { key: "merchant:synthetic market", query: '"synthetic market"' },
       { key: "merchant:other shop", query: '"other shop"' },
       { key: "descriptor:synthetic diner", query: '"synthetic diner"' },
+    ]);
+    const report = await readMailCoverage(
+      ctx.db,
+      ctx.actor.userId,
+      resolveVendorNames,
+    );
+    expect(
+      report.rows.find((row) => row.vendorId === market.shortcode)
+        ?.unallocatedCharges,
+    ).toEqual({ count: 2, amount: 21 });
+    expect(
+      report.unmatchedMerchants.map((row) => [
+        row.merchant,
+        row.charges,
+        row.amount,
+        row.state,
+      ]),
+    ).toEqual([
+      ["synthetic diner", 1, 13, "not_started"],
+      ["Other Shop", 1, 12, "not_started"],
     ]);
   });
 

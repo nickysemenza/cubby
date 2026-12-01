@@ -53,10 +53,75 @@ export const listMemberMailboxes = (db: Database) =>
     .where(and(isNotNull(ledgerParty.userId), notDeleted(ledgerParty)))
     .orderBy(ledgerParty.name, account.accountId);
 
+/**
+ * Transactions with no Purchase allocation. Unmatched-charge mail searches and
+ * Mail coverage's charge counts read these same rows.
+ */
+export const listUnallocatedCharges = (db: Database) =>
+  getDb(db)
+    .select({
+      merchant: financialTransaction.merchant,
+      rawDescription: financialTransaction.rawDescription,
+      ledgerPartyId: financialAccount.ledgerPartyId,
+      kind: financialTransaction.kind,
+      status: financialTransaction.status,
+      amount: financialTransaction.amount,
+    })
+    .from(financialTransaction)
+    .innerJoin(
+      financialAccount,
+      and(
+        eq(financialAccount.id, financialTransaction.accountId),
+        notDeleted(financialAccount),
+      ),
+    )
+    .leftJoin(
+      financialTransactionAllocation,
+      and(
+        eq(
+          financialTransactionAllocation.transactionId,
+          financialTransaction.id,
+        ),
+        notDeleted(financialTransactionAllocation),
+      ),
+    )
+    .where(
+      and(
+        notDeleted(financialTransaction),
+        isNull(financialTransactionAllocation.id),
+        or(
+          isNotNull(financialTransaction.merchant),
+          isNotNull(financialTransaction.rawDescription),
+        ),
+      ),
+    );
+export type UnallocatedCharge = Awaited<
+  ReturnType<typeof listUnallocatedCharges>
+>[number];
+
+/**
+ * One search per distinct merchant (case- and space-insensitive): many
+ * unallocated charges share a merchant, and Gmail search ignores case. The key
+ * derives from the normalized merchant alone, so allocating one spelling never
+ * changes the query text and resets its saved coverage. A charge without a
+ * provider merchant searches its cleaned bank descriptor instead
+ * (`parseBankDescriptor`), keyed apart from merchants.
+ */
+export function chargeSearchKey(charge: {
+  merchant: string | null;
+  rawDescription: string | null;
+}): `merchant:${string}` | `descriptor:${string}` | null {
+  const merchant = charge.merchant?.trim().replace(/\s+/gu, " ").toLowerCase();
+  if (merchant) return `merchant:${merchant}`;
+  const descriptor = parseBankDescriptor(charge.rawDescription).merchant;
+  return descriptor ? `descriptor:${descriptor}` : null;
+}
+
 /** Each member mailbox with the targeted searches discovery runs in it. */
 export async function listGmailSyncTargets(
   db: Database,
   knownAttributions?: readonly SenderAttribution[],
+  knownCharges?: readonly UnallocatedCharge[],
 ): Promise<GmailSyncTarget[]> {
   const [members, vendors, charges, receiptSenders] = await Promise.all([
     listMemberMailboxes(db),
@@ -69,40 +134,7 @@ export async function listGmailSyncTargets(
       })
       .from(vendor)
       .where(and(notDeleted(vendor), isNull(vendor.systemKey))),
-    getDb(db)
-      .select({
-        merchant: financialTransaction.merchant,
-        rawDescription: financialTransaction.rawDescription,
-        ledgerPartyId: financialAccount.ledgerPartyId,
-      })
-      .from(financialTransaction)
-      .innerJoin(
-        financialAccount,
-        and(
-          eq(financialAccount.id, financialTransaction.accountId),
-          notDeleted(financialAccount),
-        ),
-      )
-      .leftJoin(
-        financialTransactionAllocation,
-        and(
-          eq(
-            financialTransactionAllocation.transactionId,
-            financialTransaction.id,
-          ),
-          notDeleted(financialTransactionAllocation),
-        ),
-      )
-      .where(
-        and(
-          notDeleted(financialTransaction),
-          isNull(financialTransactionAllocation.id),
-          or(
-            isNotNull(financialTransaction.merchant),
-            isNotNull(financialTransaction.rawDescription),
-          ),
-        ),
-      ),
+    knownCharges ?? listUnallocatedCharges(db),
     getDb(db)
       .selectDistinct({
         sender: email.sender,
@@ -121,27 +153,12 @@ export async function listGmailSyncTargets(
     attributions.map((row) => [row.sender, row.vendorId]),
   );
   const quote = (value: string) => `"${value.replaceAll('"', " ")}"`;
-  // One search per distinct merchant (case- and space-insensitive): many
-  // unallocated charges share a merchant, and Gmail search ignores case. The
-  // query derives from the normalized merchant alone, so allocating one
-  // spelling never changes the query text and resets its saved coverage.
-  // A charge without a provider merchant searches its cleaned bank
-  // descriptor instead (`parseBankDescriptor`), keyed apart from merchants.
-  const merchantQueries = (
-    rows: readonly { merchant: string | null; rawDescription: string | null }[],
-  ) =>
+  const merchantQueries = (rows: readonly UnallocatedCharge[]) =>
     [
       ...new Set(
         rows.flatMap((charge) => {
-          const merchant = charge.merchant
-            ?.trim()
-            .replace(/\s+/gu, " ")
-            .toLowerCase();
-          if (merchant) return [`merchant:${merchant}`];
-          const descriptor = parseBankDescriptor(
-            charge.rawDescription,
-          ).merchant;
-          return descriptor ? [`descriptor:${descriptor}`] : [];
+          const key = chargeSearchKey(charge);
+          return key ? [key] : [];
         }),
       ),
     ].map((key) => ({

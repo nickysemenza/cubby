@@ -61,6 +61,7 @@ import {
 } from "~/server/domains/run/repo/run-target";
 import { getRunWorkProgress } from "~/server/domains/run/repo/work-progress";
 import { assertPaidOverride } from "~/server/domains/run/service/paid-override";
+import { resolveVendorNames } from "~/server/domains/vendor/repo/vendor";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import type { AuthenticatedRequestContext } from "~/server/http/request-context";
@@ -307,7 +308,7 @@ export const runHandlers = implementOperationDomain(runContract, {
         ),
     ),
   mailCoverage: async (context) =>
-    readMailCoverage(context.db, context.auth.userId),
+    readMailCoverage(context.db, context.auth.userId, resolveVendorNames),
   mailMatchPreview: async (context, input) =>
     previewControlledMailMatches(context.db, context.actorContext, input),
   controlledMailImport: async (context, input) => {
