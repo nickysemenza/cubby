@@ -1,4 +1,5 @@
 import { connectionCandidate } from "@cubby/schemas/entity-connections";
+import { z } from "zod";
 
 import { connectionCandidateEvidence } from "~/server/db/retained-tables";
 import {
@@ -20,6 +21,14 @@ export const connectionEvidence = defineEvidence({
   discovers: (row) => [{ kind: "connections", key: row.scopeKey }],
 });
 export const connectionSubject = (key: string) => `connection/${key}`;
+const currentEmailPurchaseLink = z
+  .object({
+    systemDisposition: z.object({
+      kind: z.literal("current_email_purchase_link"),
+      candidateFingerprint: z.string(),
+    }),
+  })
+  .passthrough();
 const connectionReconciler = defineReconciler({
   scope: "connections",
   lane: "catalog",
@@ -53,13 +62,17 @@ const connectionReconciler = defineReconciler({
     const subject = connectionSubject(row.scopeKey);
     const choice = c.decision("assignment", subject, "link");
     const candidate = connectionCandidate.parse(row.candidate);
+    const alreadyLinked = currentEmailPurchaseLink.safeParse(row.basis).success;
     if (choice?.kind === "set" && choice.value === true)
       c.bind(
         { kind: connectionEvidence.kind, id: row.id },
         `${row.targetEntity}:${row.targetId}`,
         "decision",
       );
-    else if (!choice || choice.kind === "release")
+    else if (
+      (!choice || choice.kind === "release") &&
+      !(alreadyLinked && (!choice || choice.system))
+    )
       c.gap.decision(candidate.label, {
         actions: [
           {

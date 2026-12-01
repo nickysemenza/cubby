@@ -2,13 +2,14 @@ import type { ActorContext } from "@cubby/schemas/context";
 import type { EntityRef } from "@cubby/schemas/entity";
 import type { ConnectionCandidate } from "@cubby/schemas/entity-connections";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
 import { minorToDollarsSql } from "~/server/db/computed/money";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { decision } from "~/server/db/kernel-schema";
 import { email, orderMail, orderMailEvent, purchase } from "~/server/db/schema";
 import { eligibleTargets } from "~/server/domains/connection/repo/eligible-targets";
 import {
@@ -135,6 +136,28 @@ export async function captureEmailConnectionBasis(
     candidate.target.entityId,
   );
   const emailId = await resolveOrThrow(db, "email", candidate.source.entityId);
+  const [decisionRevision] = await getDb(db)
+    .select({ id: decision.id })
+    .from(decision)
+    .where(
+      and(
+        eq(decision.channel, "assignment"),
+        eq(decision.subject, `email:${emailId}`),
+        eq(decision.field, `link:${purchaseId}`),
+      ),
+    )
+    .orderBy(desc(decision.at), desc(decision.id))
+    .limit(1);
+  const makeBasis = <TSource, TTarget, TDependencies>(
+    source: TSource,
+    target: TTarget,
+    dependencies: TDependencies,
+  ) => ({
+    source,
+    target,
+    decisionRevision: decisionRevision?.id ?? null,
+    dependencies,
+  });
   const targetQuery = getDb(db)
     .select({
       id: purchase.id,
@@ -167,7 +190,7 @@ export async function captureEmailConnectionBasis(
     throw new WorkEvidenceObsoleteError(
       "Connection Email or Purchase no longer exists",
     );
-  if (!before.originalId) return { source: before, target, dependencies: null };
+  if (!before.originalId) return makeBasis(before, target, null);
   const originalQuery = getDb(db)
     .select({
       id: orderMail.id,
@@ -190,7 +213,7 @@ export async function captureEmailConnectionBasis(
     original.ledgerPartyId !== source.ledgerPartyId ||
     original.rawChecksum !== source.checksum
   )
-    return { source, target, dependencies: null };
+    return makeBasis(source, target, null);
   const readEvidence = () =>
     readEmailPurchaseEvidence(db, [parseEntityId("email", emailId)], null);
   let evidence = await readEvidence();
@@ -203,7 +226,7 @@ export async function captureEmailConnectionBasis(
     evidence.some((row) => row.kind === "accepted") ||
     pair?.state !== "suggested"
   )
-    return { source, target, dependencies: null };
+    return makeBasis(source, target, null);
   const chosen = evidence
     .filter(
       (row) =>
@@ -212,7 +235,7 @@ export async function captureEmailConnectionBasis(
         row.eventId !== null,
     )
     .sort((a, b) => (a.eventId ?? "").localeCompare(b.eventId ?? ""))[0];
-  if (!chosen?.eventId) return { source, target, dependencies: null };
+  if (!chosen?.eventId) return makeBasis(source, target, null);
   const eventQuery = getDb(db)
     .select({
       id: orderMailEvent.id,
@@ -232,7 +255,7 @@ export async function captureEmailConnectionBasis(
     )
     .limit(1);
   const [event] = lock ? await eventQuery.for("update") : await eventQuery;
-  if (!event) return { source, target, dependencies: null };
+  if (!event) return makeBasis(source, target, null);
   if (lock) evidence = await readEvidence();
   const current = foldPurchaseLinks(evidence).find(
     (row) => row.purchaseId === candidate.target.entityId,
@@ -247,27 +270,23 @@ export async function captureEmailConnectionBasis(
         row.kind === "suggested",
     )
   )
-    return { source, target, dependencies: null };
-  return {
-    source,
-    target,
-    dependencies: {
-      originalId: original.id,
+    return makeBasis(source, target, null);
+  return makeBasis(source, target, {
+    originalId: original.id,
+    eventId: event.id,
+    expectedChecksum: source.checksum,
+    choiceBasis: emailPurchaseChoiceBasis({
+      emailId,
+      purchaseId,
       eventId: event.id,
-      expectedChecksum: source.checksum,
-      choiceBasis: emailPurchaseChoiceBasis({
-        emailId,
-        purchaseId,
-        eventId: event.id,
-        decisionId: chosen.decisionId,
-      }),
-      original,
-      event,
-      evidence: evidence.sort((a, b) =>
-        JSON.stringify(a).localeCompare(JSON.stringify(b)),
-      ),
-    },
-  };
+      decisionId: chosen.decisionId,
+    }),
+    original,
+    event,
+    evidence: evidence.sort((a, b) =>
+      JSON.stringify(a).localeCompare(JSON.stringify(b)),
+    ),
+  });
 }
 
 /** The existing member writer owns link authority, ownership and checksum fences. */

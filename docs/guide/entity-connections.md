@@ -27,6 +27,10 @@ shipping and delivery Emails. Retained event matching establishes compatibility.
   and prepares at most 50 live suggestion candidates per page. Checkpoints
   advance through ranges with no matching evidence, and the household write
   gate protects pages that publish proposals (see [Jobs](../jobs.md#scopes-asks-and-passes)).
+- The Pass also revisits open Email→Purchase scopes when retrieval no longer
+  returns a candidate. It retires an old proposal only when the same current
+  event and checksum now have an automatic link; changed link decisions produce
+  a new basis and can reopen the proposal.
 - The `connection.discover` mutation (agents: `entity_graph.discover`) runs the
   same discovery for one Email or Purchase and returns its stored proposals.
   Other record kinds return their stored proposals unchanged.
