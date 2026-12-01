@@ -28,6 +28,8 @@ import {
   mailResolveInput,
   mailResolveOut,
   mailState,
+  mailboxClassification,
+  mailboxClassificationStage,
   type MailEvent,
   type MailMessageRef,
   type MailReadInput,
@@ -41,6 +43,7 @@ import { sha256Hex } from "@cubby/shared/sha256";
 import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { householdLocalDate } from "~/lib/household-date";
 import type { DecisionPort } from "~/server/ai/decision-model";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { account } from "~/server/db/auth.schema";
@@ -65,6 +68,10 @@ import {
   purchase,
   runOperation,
   run as runTable,
+  shipment,
+  shipmentObservation,
+  shipmentObservationCapture,
+  shipmentSourceCapture,
   vendorAccount,
 } from "~/server/db/schema";
 import {
@@ -153,11 +160,16 @@ import {
 import { readMailOwnerEvidence } from "../repo/mail-owner";
 import type { MailOwnerContext } from "../repo/mail-owner-types";
 import {
+  countRetainedMailAttachments,
+  extractMailKeys,
+} from "../repo/mail-rule-evidence";
+import {
   assertPurchaserBinding,
   readPurchaserProof,
 } from "../repo/purchaser-evidence";
 import { ingestGmailMessages } from "../service/gmail/ingest";
 import { prepareMailFinancialEvent } from "../service/mail-financial-event";
+import { carrierNotice, decideMailByRule } from "../service/mail-import-rule";
 import { mailJudgmentEvidence } from "../service/mail-source-judgment";
 import {
   attachmentEvidenceFingerprint,
@@ -368,6 +380,7 @@ const recordedResolve = z.object({
   messageId: z.string(),
   status: mailResolveOut.shape.status,
   disposition: mailResolveOut.shape.disposition,
+  shipmentId: mailResolveOut.shape.shipmentId,
   purchaseIds: mailResolveOut.shape.purchaseIds,
   runId: runShortcode,
 });
@@ -1565,6 +1578,104 @@ async function assertPurchaseLinkWait(
     );
 }
 
+async function assertRetainedCarrierShipment(
+  db: Database,
+  mail: RetainedMail,
+  shipmentCode: string,
+) {
+  const message = await mailboxRow(db, mail);
+  if (!message || message.status === "completed")
+    throw createAppError(
+      "MAIL_EVIDENCE_STALE",
+      "The carrier Email is already settled or unavailable.",
+    );
+  const content = mailReadContent(mail.content, {});
+  const text = [content.preheader, content.bodyText].filter(Boolean).join("\n");
+  const keys = extractMailKeys({
+    subject: mail.subject,
+    text,
+    links: content.links.map((link) => link.href),
+  });
+  const notice = decideMailByRule({
+    subject: mail.subject,
+    text,
+    classification:
+      mailboxClassification.safeParse(message.classification).data ?? null,
+    classificationStage:
+      mailboxClassificationStage.safeParse(message.classificationStage).data ??
+      null,
+    memberSelected: false,
+    senderVendorId: null,
+    retainedAttachments: await countRetainedMailAttachments(db, mail.id),
+    candidates: [],
+    orderKeys: keys.orderKeys,
+    carrierNotice: carrierNotice({
+      sender: mail.sender,
+      subject: mail.subject,
+      text,
+      notificationDay: mail.receivedAt
+        ? householdLocalDate(mail.receivedAt)
+        : null,
+    }),
+  });
+  if (
+    notice.kind !== "package_notice" ||
+    content.truncated ||
+    content.nextByteOffset !== null ||
+    keys.orderKeys.some((key) => key !== notice.notice.trackingNumber) ||
+    keys.trackingKeys.some((key) => key.number !== notice.notice.trackingNumber)
+  )
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "Settlement without a Purchase requires one complete carrier-only notice.",
+    );
+
+  await assertNoMemberMailDecisions(db, message.id);
+  await assertNoMemberDistinctForStandaloneCompletion(db, mail);
+  const [captured] = await getDb(db)
+    .select({ id: shipment.id })
+    .from(shipment)
+    .innerJoin(
+      shipmentObservation,
+      eq(shipmentObservation.shipmentId, shipment.id),
+    )
+    .innerJoin(
+      shipmentObservationCapture,
+      eq(shipmentObservationCapture.observationId, shipmentObservation.id),
+    )
+    .innerJoin(
+      shipmentSourceCapture,
+      eq(shipmentSourceCapture.id, shipmentObservationCapture.captureId),
+    )
+    .where(
+      and(
+        eq(shipment.shortcode, shipmentCode),
+        notDeleted(shipment),
+        eq(shipment.trackingNumber, notice.notice.trackingNumber),
+        isNull(shipment.purchaseId),
+        isNull(shipmentObservation.supersededById),
+        eq(shipmentSourceCapture.emailId, message.id),
+        eq(shipmentSourceCapture.checksum, mail.rawChecksum),
+      ),
+    )
+    .limit(1);
+  if (!captured)
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "This original has no current observation on that unlinked Shipment.",
+    );
+}
+
+function shipmentSettlementId(input: MailResolveInput, automatic: boolean) {
+  if (input.disposition.kind !== "shipment") return undefined;
+  if (!automatic && (!input._runExecution || !input.expected))
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "Shipment settlement requires the current Email state and a stable operation id.",
+    );
+  return input.disposition.shipmentId;
+}
+
 export async function resolveMail(
   db: Database,
   rawInput: MailResolveInput,
@@ -1585,6 +1696,8 @@ export async function resolveMail(
     !actor.runId &&
     Boolean(actor.oauthClientId || (dryRun && actor.channel === "api"));
   const execution = input._runExecution;
+  const shipmentId = shipmentSettlementId(input, Boolean(rule));
+  const ruleRevision = rule?.revision;
   const memberSession = actor.runId
     ? (
         await getDb(db)
@@ -1734,7 +1847,7 @@ export async function resolveMail(
     if (disposition.kind === "unrelated") {
       const disposed = await disposedUnrelatedMail(tdb, input, actor);
       if (disposed) {
-        await assertNoMemberDistinctForUnrelated(tdb, disposed);
+        await assertNoMemberDistinctForStandaloneCompletion(tdb, disposed);
         // A model's disposed negative is not yet the member's reviewed decision.
         if (!actor.runId)
           await settleMail(
@@ -1763,7 +1876,7 @@ export async function resolveMail(
         "This Email changed since it was read; read it again before resolving.",
       );
     if (disposition.kind === "unrelated")
-      await assertNoMemberDistinctForUnrelated(tdb, mail);
+      await assertNoMemberDistinctForStandaloneCompletion(tdb, mail);
     const importRun = await mailImportRun(tdb, actor.runId);
     if (importRun)
       await applyMailSourceAdmissions(tdb, importRun, admissions, {
@@ -1988,7 +2101,7 @@ export async function resolveMail(
           ...receiptMetadata,
           status: "completed",
           detail: `linked:${disposition.event}`,
-          ruleRevision: rule?.revision,
+          ruleRevision,
           judgment: await linkedMailJudgment(tdb, {
             purchaseIds: ids,
             event: disposition.event,
@@ -2001,6 +2114,28 @@ export async function resolveMail(
         purchaseIds: chosen.map((row) => row.shortcode),
         status: "completed" as const,
       };
+    }
+    if (disposition.kind === "shipment") {
+      await assertRetainedCarrierShipment(tdb, mail, disposition.shipmentId);
+      await settleMail(
+        tdb,
+        {
+          mail,
+          importRunId,
+          ...receiptMetadata,
+          status: "completed",
+          detail: "linked:shipment",
+          ruleRevision,
+          judgment: {
+            kind: "linked",
+            event: "shipment",
+            shipmentId: disposition.shipmentId,
+            purchases: [],
+          },
+        },
+        actor,
+      );
+      return { mail, purchaseIds: [], status: "completed" as const };
     }
     if (disposition.kind === "financial") {
       const message = await mailboxRow(tdb, mail);
@@ -2087,7 +2222,7 @@ export async function resolveMail(
         status: "completed",
         classification: "unrelated",
         detail: `unrelated: ${disposition.reason}`,
-        ruleRevision: rule?.revision,
+        ruleRevision,
       },
       actor,
     );
@@ -2128,6 +2263,7 @@ export async function resolveMail(
             messageId: written.mail.messageId,
             status: written.status,
             disposition: disposition.kind,
+            shipmentId,
             purchaseIds: written.purchaseIds,
             runId: receipt.shortcode,
           })
@@ -2164,6 +2300,7 @@ export async function resolveMail(
     ...(settled.recorded ? { runId: settled.recorded.runId } : {}),
     status: written.status,
     disposition: disposition.kind,
+    shipmentId,
     purchaseIds: written.purchaseIds,
     preview: "preview" in written ? written.preview : undefined,
     financialAssociations: (await associationsForMail(db, written.mail))
@@ -2421,7 +2558,7 @@ async function memberDistinctTargets(
   return [...new Set(rows.map((row) => row.purchaseId))];
 }
 
-async function assertNoMemberDistinctForUnrelated(
+async function assertNoMemberDistinctForStandaloneCompletion(
   db: Database | DrizzleTransaction,
   mail: Pick<RetainedMail, "emailId" | "rawChecksum">,
 ) {
@@ -2494,6 +2631,33 @@ async function exactAcceptedOrderPurchase(
  * receipt Run holds it, and an imported or linked Email never regresses to
  * unresolved or unrelated (commit alone owns dispositions it completed).
  */
+async function assertNoMemberMailDecisions(db: Database, emailId: EmailId) {
+  const { recordSubject } = await import("~/server/kernel/api");
+  // Each decision channel and slot keeps its newest judgment, including releases.
+  const judgments = await getDb(db)
+    .selectDistinctOn([decision.channel, decision.slot], {
+      actorKind: decision.actorKind,
+      kind: decision.kind,
+    })
+    .from(decision)
+    .where(eq(decision.subject, recordSubject("email", emailId)))
+    .orderBy(
+      decision.channel,
+      decision.slot,
+      desc(decision.at),
+      desc(decision.id),
+    );
+  if (
+    judgments.some(
+      (row) => row.actorKind === "member" && row.kind !== "release",
+    )
+  )
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "A member decision protects this unresolved Email.",
+    );
+}
+
 async function assertStandaloneResolvable(
   db: Database,
   input: {
@@ -2520,32 +2684,8 @@ async function assertStandaloneResolvable(
       "MAIL_EVIDENCE_STALE",
       `This Email changed since it was read: it is now ${JSON.stringify(current)}. Read it again and resolve against its current state.`,
     );
-  if (input.sessionPayment && current.status !== "completed") {
-    const { recordSubject } = await import("~/server/kernel/api");
-    // Each decision channel and slot keeps its newest judgment, including releases.
-    const judgments = await getDb(db)
-      .selectDistinctOn([decision.channel, decision.slot], {
-        actorKind: decision.actorKind,
-        kind: decision.kind,
-      })
-      .from(decision)
-      .where(eq(decision.subject, recordSubject("email", message.id)))
-      .orderBy(
-        decision.channel,
-        decision.slot,
-        desc(decision.at),
-        desc(decision.id),
-      );
-    if (
-      judgments.some(
-        (row) => row.actorKind === "member" && row.kind !== "release",
-      )
-    )
-      throw createAppError(
-        "MAIL_REQUEST_REFUSED",
-        "A member decision protects this unresolved Email. The member must review the payment link.",
-      );
-  }
+  if (input.sessionPayment && current.status !== "completed")
+    await assertNoMemberMailDecisions(db, message.id);
   if (message.runId && message.runId !== input.receiptRunId) {
     const [holder] = await getDb(db)
       .select(mailHolderColumns)

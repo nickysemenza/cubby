@@ -185,11 +185,8 @@ async function settleCarrierNotice(
             event: "shipped",
           }
         : {
-            kind: "unresolved",
-            // Nothing it prints names an order, Purchase or charge to wait
-            // on: agent work, not an Evidence wait.
-            category: "unknown",
-            reason: `Package retained as ${shipmentCode}; this ${notice.carrierName} notice names no order or Purchase.`,
+            kind: "shipment",
+            shipmentId: shipmentCode,
           },
     },
     actor,

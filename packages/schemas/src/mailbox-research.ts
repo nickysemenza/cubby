@@ -14,6 +14,7 @@ import {
   entityIdSchema,
   emailShortcode,
   purchaseShortcode,
+  shipmentShortcode,
   financialTransactionShortcode,
   financialAccountShortcode,
   ledgerPartyShortcode,
@@ -692,6 +693,14 @@ const mailResolveDisposition = z.discriminatedUnion("kind", [
       "The Email records this lifecycle event of existing Purchases. Writes no Expenses.",
     ),
   z
+    .strictObject({
+      kind: z.literal("shipment"),
+      shipmentId: shipmentShortcode,
+    })
+    .describe(
+      "A carrier-only Email has already supplied its exact retained Shipment observation. Completes the Email without a Purchase, Expense or stock write.",
+    ),
+  z
     .object({
       kind: z.literal("financial"),
       transactionId: financialTransactionShortcode,
@@ -778,7 +787,14 @@ export const mailResolveOut = mailMessageRef.extend({
   /** The Run holding this resolve's receipt, when it carried an operation id. */
   runId: runShortcode.optional(),
   status: emailStatus,
-  disposition: z.enum(["linked", "financial", "unresolved", "unrelated"]),
+  disposition: z.enum([
+    "linked",
+    "shipment",
+    "financial",
+    "unresolved",
+    "unrelated",
+  ]),
+  shipmentId: shipmentShortcode.optional(),
   purchaseIds: z.array(purchaseShortcode),
   financialAssociations: z.array(mailFinancialAssociation),
   preview: z
