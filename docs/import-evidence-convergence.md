@@ -1273,6 +1273,16 @@ and an explicit recheck. The occurrence records withdrawal and its proof
 collection. Old observations cannot reactivate it; reappearance remains held. A
 later-dated export alone never proves disappearance.
 
+Order sources have no withdrawal: no Email, receipt or vendor export proves an
+exhaustive account window, so an absent order is not evidence. A mailbox
+deletion or a deleted Email records status only, and its accepted observation
+keeps booking. A changed capture of the same source supersedes its head only
+through reconciliation review; another source's head for the order is
+unaffected, and the decision wakes every scope that read the head. A cancelled
+order is reviewed accounting work. Deleting the Purchase retires the order
+scope without recreating it; importing the order again replaces only the
+Purchase header and reuses its surviving Expenses.
+
 ### Matching
 
 Suggestions remain one per actionable charge. Matching a source observation is
