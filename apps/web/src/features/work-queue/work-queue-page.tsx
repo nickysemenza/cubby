@@ -14,6 +14,7 @@ import {
 } from "@cubby/schemas/work-queue";
 import { CURRENT_MEMBER_FILTER } from "@cubby/shared";
 import { TrayIcon } from "@phosphor-icons/react/dist/csr/Tray";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -56,10 +57,12 @@ import {
 } from "~/entity/table/use-table-state";
 import { WorkActions } from "~/entity/work-queue/work-actions";
 import { ownerLabel, OwnerPill } from "~/entity/work-queue/work-queue-display";
+import { MemberSessionPanel } from "~/features/run/member-session-panel";
 import {
   hasIncompleteWorkInputs,
   WorkInputStatus,
 } from "~/features/work-queue/work-input-status";
+import { run } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { copyShortcodes } from "~/lib/clipboard";
 import { formatCount } from "~/lib/number-format";
@@ -578,6 +581,23 @@ function WorkQueue({
     summaryOnly: layout !== "table",
   });
   const firstPage = list.pages?.[0];
+  const sessionVisibleRecords = useMemo(
+    () =>
+      [
+        ...new Set(
+          list.data.flatMap((row) => (row.recordId ? [row.recordId] : [])),
+        ),
+      ].slice(0, 100),
+    [list.data],
+  );
+  const agentView =
+    buildQueueFilters(tableState, FILTER_SPECS).view === "agent";
+  const claims = useQuery({
+    ...run.memberSessionAssignments.queryOptions({
+      records: sessionVisibleRecords,
+    }),
+    enabled: agentView && sessionVisibleRecords.length > 0,
+  });
   const reasons = firstPage?.meta.reasons ?? NO_REASONS;
   const ownerRoster = useDeferredEntityRosters(OWNER_ROSTER).owner;
   // A reason opened in place states its scope once, in its row: the columns
@@ -739,6 +759,14 @@ function WorkQueue({
   );
   const rows = table.getRowModel().rows;
   const selectedRows = table.getFilteredSelectedRowModel().rows;
+  const session = useMutation(run.memberSessionStart.mutationOptions());
+  const sessionRecords = [
+    ...new Set(
+      selectedRows.flatMap((row) =>
+        row.original.recordId ? [row.original.recordId] : [],
+      ),
+    ),
+  ];
   const [isSelectingAll, setIsSelectingAll] = useState(false);
   const selectAllMatching = useCallback(async () => {
     setIsSelectingAll(true);
@@ -918,11 +946,48 @@ function WorkQueue({
       <WorkInputStatus meta={firstPage?.meta} />
       {view === "agent" ? (
         <div className="flex flex-wrap items-center gap-3 px-3.5 pt-2 md:px-4">
-          <MemberSessionAction />
+          {session.data ? (
+            <MemberSessionPanel
+              code={session.data.run}
+              onReset={() => session.reset()}
+            />
+          ) : (
+            <>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={
+                  !sessionRecords.length ||
+                  sessionRecords.length > 20 ||
+                  session.isPending
+                }
+                onClick={() => session.mutate({ records: sessionRecords })}
+              >
+                Start Member session
+              </Button>
+              <MemberSessionAction />
+            </>
+          )}
+          {session.error ? (
+            <span role="alert" className="text-xs text-destructive">
+              {session.error.message}
+            </span>
+          ) : null}
           <p className="text-xs text-muted-foreground">
-            Open the copied prompt in Claude or Codex on a laptop. Queue rows do
-            not show session claims or completed work.
+            Select up to 20 Agent records in Records to start. The session's
+            claims expire without a heartbeat.
           </p>
+          {claims.data ? (
+            <p className="text-xs text-muted-foreground">
+              {formatCount(claims.data.claimed.length)} claimed by your sessions
+              among the first {formatCount(sessionVisibleRecords.length)} loaded
+              records. Other members' claims are not shown.
+            </p>
+          ) : claims.isError ? (
+            <p className="text-xs text-destructive">
+              Couldn't read session claims.
+            </p>
+          ) : null}
         </div>
       ) : null}
       {tabsTarget &&

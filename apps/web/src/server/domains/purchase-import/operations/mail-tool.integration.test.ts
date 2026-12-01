@@ -46,6 +46,7 @@ import {
   orderMailAttachment,
   orderMailEvent,
   run,
+  entityIdentity,
   financialAccount,
   financialTransaction,
   financialTransactionAllocation,
@@ -73,6 +74,11 @@ import {
 } from "~/server/domains/purchase-import/repo/order-evidence";
 import { settleOrderEvidence } from "~/server/domains/purchase-import/repo/settle-order-evidence";
 import { deletePurchases } from "~/server/domains/purchase/repo/purchase";
+import {
+  completeMemberSessionAssignment,
+  readMemberSession,
+  startMemberSession,
+} from "~/server/domains/run/repo/member-session";
 import { decide } from "~/server/kernel/api";
 import { HouseholdWriteBusyError } from "~/server/kernel/gate";
 import { activeEmailPurchaseDecision as orderMailCandidateDecision } from "~/server/testing/email-link.fixtures";
@@ -1509,6 +1515,89 @@ describe("public mail tool", () => {
     }
 
     const cursors = () => getDb(ctx.db).select().from(mailboxCursor);
+
+    it("records an explicitly named member-session receipt and completes the assigned Email", async () => {
+      const f = await fixture();
+      await searchMail(ctx.db, f.input, f.actor);
+      const [identity] = await getDb(ctx.db)
+        .select({ shortcode: entityIdentity.shortcode, id: emailTable.id })
+        .from(emailTable)
+        .innerJoin(entityIdentity, eq(entityIdentity.id, emailTable.id))
+        .where(eq(emailTable.messageId, "synthetic-first"))
+        .limit(1);
+      if (!identity?.shortcode)
+        throw new Error("Synthetic Email was not retained");
+
+      // The session takes over this researchable Email after the Pi search.
+      await getDb(ctx.db)
+        .update(emailTable)
+        .set({ runId: null })
+        .where(eq(emailTable.id, identity.id));
+      const session = await startMemberSession(
+        ctx.db,
+        ctx.actor,
+        [identity.shortcode],
+        async () => true,
+      );
+      const [assignment] = await getDb(ctx.db)
+        .select({
+          result: runOperation.result,
+          updatedAt: runOperation.updatedAt,
+        })
+        .from(runOperation)
+        .innerJoin(run, eq(run.id, runOperation.runId))
+        .where(eq(run.shortcode, session.run));
+      expect(assignment?.result).toMatchObject({
+        entityKind: "email",
+        entityId: identity.id,
+      });
+      const read = await readMail(
+        ctx.db,
+        { mailboxId, messageId: "synthetic-first" },
+        ctx.actor,
+      );
+      if (!read.state)
+        throw new Error("Synthetic member Email read omitted its state");
+
+      const resolveInput = {
+        mailboxId,
+        messageId: "synthetic-first",
+        checksum: read.checksum,
+        expected: read.state,
+        disposition: {
+          kind: "unrelated" as const,
+          reason: "Synthetic newsletter",
+        },
+        _runExecution: {
+          operationId: "synthetic-member-session-mail-resolve",
+          run: session.run,
+        },
+      };
+      await expect(
+        resolveMail(ctx.db, resolveInput, ctx.actor),
+      ).resolves.toMatchObject({
+        disposition: "unrelated",
+        runId: session.run,
+      });
+      expect(
+        await completeMemberSessionAssignment(
+          ctx.db,
+          ctx.actor,
+          session.run,
+          identity.shortcode,
+          async () => false,
+        ),
+      ).toMatchObject({ completed: true, runCompleted: true });
+      expect(
+        (await readMemberSession(ctx.db, ctx.actor, session.run)).assignments,
+      ).toMatchObject([{ record: identity.shortcode, state: "completed" }]);
+      await expect(
+        resolveMail(ctx.db, resolveInput, ctx.actor),
+      ).resolves.toMatchObject({
+        disposition: "unrelated",
+        runId: session.run,
+      });
+    });
 
     it("refuses a mailbox not connected to this member, also with a borrowed page token, before fetching", async () => {
       const f = await fixture();

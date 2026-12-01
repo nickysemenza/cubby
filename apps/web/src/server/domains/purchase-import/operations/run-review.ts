@@ -11,7 +11,10 @@ import {
   type RunId,
 } from "@cubby/schemas/identifiers";
 import type { AgentFailureCode } from "@cubby/schemas/purchase-agent-services";
-import { runPurpose } from "@cubby/schemas/purchase-import";
+import {
+  importOperationStatusOut,
+  runPurpose,
+} from "@cubby/schemas/purchase-import";
 import {
   runProgressEvent,
   runProgressStamp,
@@ -346,17 +349,26 @@ async function reconcileSettledRunOnce(
 
 /** The existing two-hour backstop excludes Workflow sleeps and undispatched native uploads. */
 function staleRunWhere(cutoff: Date) {
+  const sessionCutoff = new Date(cutoff.getTime() + STALE_RUN_MS - 30 * 60_000);
   return and(
     eq(runTable.status, "running"),
-    lt(runTable.updatedAt, cutoff),
+    or(
+      and(
+        eq(runTable.purpose, runPurpose.enum.member_session),
+        sql`NOT EXISTS (SELECT 1 FROM ${runOperation} WHERE ${runOperation.runId} = ${runTable.id} AND ${runOperation.kind} = 'member_session_assignment' AND ${eq(runOperation.state, importOperationStatusOut.shape.state.enum.started)} AND ${runOperation.updatedAt} >= ${sessionCutoff.toISOString()}::timestamp)`,
+      ),
+      and(
+        ne(runTable.purpose, runPurpose.enum.member_session),
+        lt(runTable.updatedAt, cutoff),
+        sql`NOT EXISTS (SELECT 1 FROM ${runOperation} WHERE ${runOperation.runId} = ${runTable.id} AND ${runOperation.startedAt} >= ${cutoff.toISOString()}::timestamp)`,
+        or(isNull(runTable.heartbeatAt), lt(runTable.heartbeatAt, cutoff)),
+      ),
+    ),
     notInArray(runTable.purpose, [...EXECUTED_RUN_PURPOSES]),
     or(
       ne(runTable.purpose, runPurpose.enum.photo_inventory),
       isNotNull(runTable.coordinatorStartedAt),
     ),
-    // Raw Date parameters use the host offset; stored timestamps are UTC wall time.
-    sql`NOT EXISTS (SELECT 1 FROM ${runOperation} WHERE ${runOperation.runId} = ${runTable.id} AND ${runOperation.startedAt} >= ${cutoff.toISOString()}::timestamp)`,
-    or(isNull(runTable.heartbeatAt), lt(runTable.heartbeatAt, cutoff)),
   );
 }
 
@@ -393,6 +405,7 @@ export async function expireStaleRuns(
   const stale = await getDb(db)
     .select({
       id: runTable.id,
+      purpose: runTable.purpose,
       generation: runTable.dispatchEventId,
       agentSessionId: runTable.agentSessionId,
     })
@@ -440,18 +453,17 @@ export async function expireStaleRuns(
               cutoff,
             );
             if (!eligible) return false;
+            const detail =
+              run.purpose === "member_session"
+                ? "Member session assignments expired"
+                : "No Run activity for two hours";
             const { failed } = await markRunFailed(transactionDb, {
               runId: run.id,
               failureCode: "agent_failed",
               dispatchEventId: run.generation,
-              detail: "No Run activity for two hours",
+              detail,
             });
-            if (failed)
-              await failOperationsForRun(
-                database,
-                run.id,
-                "No Run activity for two hours",
-              );
+            if (failed) await failOperationsForRun(database, run.id, detail);
             return failed;
           });
       if (reconciled) expired += 1;

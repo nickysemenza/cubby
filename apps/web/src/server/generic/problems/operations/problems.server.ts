@@ -86,8 +86,8 @@ export const problemsHandlers = implementOperationDomain(problemsContract, {
         definition.key,
         context.upcLookupClient,
         context.usdaClient,
+        input,
       ),
-      input,
     );
     return {
       ...projectProblemTypeSlice(slice),

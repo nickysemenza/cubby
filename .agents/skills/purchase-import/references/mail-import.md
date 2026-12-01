@@ -56,9 +56,10 @@ recovery when Code Mode is unavailable.
      what it waits for. Omitted, Cubby names the one order the Email prints;
      a wait that names nothing refuses. It reopens when that evidence arrives
      after the wait.
-   - `identity_ambiguity` (who bought it, or whether it is a likely duplicate)
-     and `member_decision` (a settlement conflict) are the only **Member
-     holds**: decisions only a member can make. After commit refuses
+   - Use `identity_ambiguity` for research that a laptop agent can continue
+     from retained sources, account evidence or a signed-in order page. Use
+     `member_decision` when only the member can resolve the remaining choice.
+     After commit refuses
      `PURCHASER_EVIDENCE_REQUIRED` `absent=ambiguous`, add `"question":
      "purchaser"`: Needs you asks which member bought it once per sender, and
      the answer, recorded for each current Email and never kept as a

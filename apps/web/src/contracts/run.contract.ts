@@ -260,6 +260,63 @@ const runControlOutput = z.object({
 export const runContract = defineContract(
   "run",
   {
+    memberSessionStart: mutation({
+      description:
+        "Start a Member session and claim the selected Agent records for a bounded lease. It does not claim provider Asks.",
+      input: z.strictObject({
+        records: z.array(z.string().min(1)).min(1).max(20),
+      }),
+      output: z.object({
+        run: runShortcode,
+        records: z.array(z.string()),
+        expiresAt: z.iso.datetime(),
+      }),
+      invalidates: ["runOnly"],
+    }),
+    memberSessionHeartbeat: mutation({
+      description:
+        "Renew the current Member session's assignments while the session is alive.",
+      input: z.strictObject({ run: runShortcode }),
+      output: z.object({
+        expiresAt: z.iso.datetime(),
+        renewed: z.number().int().nonnegative(),
+      }),
+      invalidates: ["runOnly"],
+    }),
+    memberSessionComplete: mutation({
+      description:
+        "Complete one assigned record only after a matching same-Run outcome receipt and no remaining Agent work on that record.",
+      input: z.strictObject({ run: runShortcode, record: z.string().min(1) }),
+      output: z.object({ completed: z.boolean(), runCompleted: z.boolean() }),
+      invalidates: ["runOnly"],
+    }),
+    memberSessionRead: query({
+      description:
+        "Read a Member session's assignments and receipt-backed outcomes.",
+      input: z.strictObject({ run: runShortcode }),
+      output: z.object({
+        run: runShortcode,
+        assignments: z.array(
+          z.object({
+            record: z.string(),
+            state: z.enum(["claimed", "completed", "expired", "released"]),
+            expiresAt: z.iso.datetime(),
+          }),
+        ),
+      }),
+      cache: { tags: [["run"], ["workQueue"]], profile: "live-status" },
+    }),
+    memberSessionAssignments: query({
+      description:
+        "Read active Member-session claims for a bounded set of Agent records.",
+      input: z.strictObject({ records: z.array(z.string().min(1)).max(100) }),
+      output: z.object({
+        claimed: z.array(
+          z.object({ record: z.string(), expiresAt: z.iso.datetime() }),
+        ),
+      }),
+      cache: { tags: [["run"], ["workQueue"]], profile: "live-status" },
+    }),
     mailCoverage: query({
       description:
         "Vendor-by-mailbox search coverage, local scanned/classified/retained Email counts and distinct linked Purchases, with existing Vendor Account context. Local counts are not Gmail totals; absent search identities and unknown historical match totals remain explicit.",

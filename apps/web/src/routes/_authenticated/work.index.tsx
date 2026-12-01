@@ -1,12 +1,18 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { Link, createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 
+import { ClusterRecords } from "~/entity/machinery/needs-you";
 import { Page } from "~/entity/page/page";
 import { WorkPage } from "~/features/activity/work-page";
 import { pageTitle } from "~/lib/page-title";
 
 export const Route = createFileRoute("/_authenticated/work/")({
   validateSearch: z.object({
+    cluster: z
+      .string()
+      .regex(/^[a-f0-9]{32}$/)
+      .optional()
+      .catch(undefined),
     /** Arrived from a retired Jobs link, which the page explains once. */
     from: z.literal("jobs").optional().catch(undefined),
   }),
@@ -15,10 +21,24 @@ export const Route = createFileRoute("/_authenticated/work/")({
 });
 
 function WorkRoute() {
-  const { from } = Route.useSearch();
+  const { from, cluster } = Route.useSearch();
   return (
-    <Page variant="list" title="Work" layout="full" bodyGutter="standard">
-      <WorkPage fromRetiredJobs={from === "jobs"} />
+    <Page
+      variant="list"
+      title={cluster ? "Review group" : "Work"}
+      layout="full"
+      bodyGutter="standard"
+    >
+      {cluster ? (
+        <>
+          <Link to="/work" search={{}} className="text-link hover:underline">
+            All work
+          </Link>
+          <ClusterRecords key={cluster} cluster={cluster} />
+        </>
+      ) : (
+        <WorkPage fromRetiredJobs={from === "jobs"} />
+      )}
     </Page>
   );
 }

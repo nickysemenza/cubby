@@ -94,6 +94,7 @@ const RUN_PURPOSE_POLICY = {
   account_sync: authorizesNothing,
   purchase_validation: authorizesNothing,
   product_enrichment: authorizesNothing,
+  member_session: authorizesNothing,
   // Runs that only group AI work never authorize purchase-agent writes.
   ai_refresh: authorizesNothing,
   ai_suggest: authorizesNothing,

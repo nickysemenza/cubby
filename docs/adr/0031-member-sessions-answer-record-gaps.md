@@ -17,6 +17,11 @@ evidence, and Cubby derives the field's question again from that evidence. The
 suggestion settles the gap, and any queued Ask for that gap is retired. Answers
 need not match the Worker's prompt: better answers come before comparability.
 
+An explicitly started session records selected record assignments on its Run,
+with a renewable lease. The assignment coordinates Member sessions without
+claiming provider Asks. A same-Run outcome receipt and a complete current Work
+read with no remaining Agent work are required to complete an assignment.
+
 ## Considered options
 
 - **Sessions claim queued Asks.** Rejected. Asks with an inline producer are

@@ -227,14 +227,15 @@ outcome for that checksum supplies the current judgment and routing. An agent
 inside a Run (the in-app purchase agent) cannot take member-decision actions. Queue membership never
 launches a session.
 
-The Agent view and a record waiting for an agent can copy a prompt for a
-Member session. The prompt does not start or claim work. Queue rows describe
-current gaps and findings; they do not identify a laptop session, its claim or
-completion. Run status, Run operation receipts and Background work leases
-describe their own execution, not ownership of unrelated queue rows. Showing
-session lifecycle for those rows requires a durable association between the
-session and the specific work item, including claim and outcome; no parallel
-queue is implied by the current reads.
+The Agent view can start a Member session for selected records. Its Run holds
+the assignments for a renewable 30-minute lease; another session can claim a
+record after the lease expires or the Run ends. The session supplies its Run
+when recording supported research or mail outcomes. A record is complete only
+when that Run has a matching receipt and the record has no remaining Agent
+work. Incomplete queue inputs prevent completion. A copied prompt alone does
+not claim work, and these assignments do not claim provider Asks. End session
+releases outstanding assignments; the existing stale-Run sweep closes abandoned
+sessions after their leases expire.
 
 Email relevance decided by a rule, the decision model or the relevance model is
 final. Accepted Purchase evidence or a reviewed link for the current Email
@@ -336,8 +337,9 @@ second completed-task ledger.
 ### Work entry point
 
 Work's Needs you reads public records with a member-supplied kernel gap, one row
-per cluster grouped by stage, with affected-record navigation and the offered
-action for the whole cluster. Automatic
+per cluster grouped by stage, with links to affected records. A member can select records with the same
+question and apply one offered answer to that selection. Saving an eligible
+answer for future records is a separate choice. Automatic
 recovery and ordinary waits stay in each record's machinery; stopped work
 appears under Kernel work ([execution](../jobs.md#wakes-and-progress)).
 All Work queue executor views remain available at `/work/queue`.

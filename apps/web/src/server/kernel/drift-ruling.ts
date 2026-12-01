@@ -221,6 +221,19 @@ export type ProofCorrection = {
   to: string;
 };
 
+export function isolatedInsert(computed: Computed, diff: Difference) {
+  if (
+    diff.inserts.length !== 1 ||
+    !isEmptyDifference({ ...diff, inserts: [] }) ||
+    newAttachments(computed).length ||
+    computed.missing.length ||
+    computed.desired?.disagreements.length
+  )
+    return null;
+  const row = diff.inserts[0]!;
+  return { table: row.target.name, id: row.id, values: row.values };
+}
+
 /**
  * The proofs a change corrects when it does nothing else: each replaces the
  * scope's own `proven` binding of a fact with a `proven` binding of that fact
@@ -282,6 +295,8 @@ export function driftRuling(computed: Computed, diff: Difference): DriftRuling {
   if (ownership || diff.merges.length || !fillAsks) return "hold";
   // Without a money read-back Cubby corrects only its own proofs.
   return computed.reconciler.drift?.conserved ||
+    (computed.reconciler.drift?.provesInsert &&
+      isolatedInsert(computed, diff)) ||
     proofCorrections(computed, diff)
     ? "rewrite"
     : "hold";

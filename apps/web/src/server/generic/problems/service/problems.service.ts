@@ -1146,6 +1146,7 @@ export const findEntityProblemByType = async (
   key: ProblemKey,
   upcLookupClient: UpcLookupBatchPort,
   usdaClient: UsdaFoodBatchPort,
+  page?: { pageIndex: number; pageSize: number },
 ): Promise<{
   type: ProblemKey;
   items: unknown[];
@@ -1157,6 +1158,7 @@ export const findEntityProblemByType = async (
     : undefined;
   const result = await executeProblem(db, key, {
     diagnostic: { upcLookupClient, attentionItems },
+    ...(page ? { pageIndex: page.pageIndex, sampleSize: page.pageSize } : {}),
     fields: isTrackerEntityProblemKey(key) ? ["id"] : undefined,
   });
   if (isFastEntityProblemKey(key)) {

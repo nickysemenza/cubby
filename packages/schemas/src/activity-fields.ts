@@ -171,6 +171,23 @@ export const RUN_KINDS = {
     historical: true,
     progress: "targets",
   },
+  member_session: {
+    explanation: {
+      targets: "Agent work records selected by a member for this session.",
+      exclusions:
+        "Provider Asks and member-only decisions remain with their owners.",
+      effects:
+        "Records the session's assignments and their evidence-backed outcomes.",
+      dependencies: "A connected member session and current record evidence.",
+      cost: "The session uses the member's own agent subscription.",
+      recovery:
+        "Expired assignments return to the Agent queue; inspect receipts before retrying writes.",
+    },
+    label: "Member session",
+    description: "A member's agent researching selected work.",
+    trigger: "member",
+    progress: "operations",
+  },
   photo_inventory: {
     fundingRecoverable: true,
     explanation: {

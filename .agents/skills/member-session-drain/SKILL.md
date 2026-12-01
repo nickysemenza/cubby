@@ -37,10 +37,11 @@ Leave these out of every partition; they stay with their owners:
 
 - Member work: `machinery_read.needs_you` is the member's, not the session's.
   It lists one row per cluster (same entity, gap and offered actions). When
-  the member gives an answer in the session, record it once for the whole
-  cluster with `machinery.decide_cluster` (repeat while `remaining` is above
-  zero); the answer stays a precedent Cubby applies to later records of that
-  cluster in routine windows. Never answer a cluster the member did not.
+  the member answers for selected records, send their IDs, displayed question
+  and offered actions to `machinery.decide_cluster`. Refresh a changed row
+  before applying its answer. Set `remember` only when the member explicitly
+  requests a standing precedent for an eligible answer. Approve Drift on its
+  individual record.
   `machinery_read.needs_you` with `actor: agent` lists the research Cubby
   routes to agents instead: that is session work.
 - Decision-tier choice Asks (Jev and Clef): a gap whose only work is Cubby's
@@ -102,49 +103,31 @@ For each record, read it fully (`entity_read.get`, `machinery_read.read` with
 4. Read the record back and confirm the gap closed or the suggestion is
    pending.
 
-Purchase-import Runs are a money write: work them only when the member asked
-for the drain to include them. Follow the `purchase-import` playbook path
-`purchase_import.prepare` → `purchase_import.commit` → `purchase_import.mail_resolve`,
-one stable `_runExecution.operationId` per write so a retry replays instead of
-duplicating. `mail_resolve` also names `expected`, the Email's `state` from
-`purchase_import_read.mail_read`, and as `run` the Run its batch already has
-(the `runId` its first resolve or preparation returned), so a batch keeps one
-Run; after a timeout read it back with
-`purchase_import_read.operation_status` before retrying. Partition Emails by
-order and settlement as well as by Email set, so two workers never import one
-order from two Emails. Start nothing: `purchase_import.email_import` starts
-the Pi and stays out of a drain. Hunt priced evidence in bank transactions,
-the mailbox and the member's signed-in vendor pages before leaving an
-Evidence wait (`missing_evidence` naming its `waitingOn`); a signed-in order
-page is also the purchaser evidence (`purchaser`) that binds the member's
-Vendor Account. Research an `identity_ambiguity` first when retained source,
-account access or candidate details could change which order is correct. If
-those sources do not settle it, leave the likely duplicate for the member with
-`identity_ambiguity`. Research retained source evidence for an older settlement
-conflict before the member decides. Once the evidence is exhausted, the
-settlement choice belongs to the member: resolve the Email unresolved as
-`member_decision`, or call
-`activity.resolve_run_finding` with `action: "ask_member"` and one specific
-question, so it lands in Needs you.
+For authorized Purchase work, partition by order and settlement so one worker
+owns every Email for that write target. Follow [purchase-import](../purchase-import/SKILL.md)
+for the import writer, purchaser evidence, settlement and member escalation.
+Check retained mail, the bank posting and the signed-in order page before
+declaring an evidence wait. Pi owns unattended import Runs.
 
-When an Email original is confirmed deleted, search retained and sibling mail
-for the exact order and exhaust those sources before recording
-`email_original_missing` as "searched, not available" with
-`data_exception.set_exception`, reason `unavailable`, and a free-form note
-listing the exact query and retained and sibling sources checked. This closes only that exhausted research gap;
-keep the Email and its open Evidence waits. Restoring the original or adding an
-event for the same vendor and exact order reference reopens matching research.
-Do not close or resolve a dependent wait merely because the awaited original
-was deleted.
+For researchable Agent work the member asked this session to handle, assign
+records with `run.member_session_start({ records: [shortcodes] })` and use its
+returned Run. Call `run.member_session_read({ run })` before resuming and
+`run.member_session_heartbeat({ run })` while work continues; the heartbeat
+renews unfinished assignments for 30 minutes. For a research field, pass the
+Run to `suggestions.research`. It validates the active assignment and records
+a same-Run evidence receipt only when the write is `recorded`, not when it is
+`in_progress` or `already_answered`. For Email work, use `mail_resolve` in that
+Run, a stable `_runExecution.operationId`, and `expected` from the matching
+`mail_read`. After a timeout, read the operation receipt before retrying.
+Read the record back, then call `run.member_session_complete({ run, record })`
+only when a matching same-Run completed evidence receipt exists and no Agent
+work remains. The last completed assignment closes the Run. Keep private
+settlement choices and purchaser answers with the member.
 
-For a laptop or another high-value order, use the same purchase-import lane:
-establish the order and purchaser from retained mail, the member's own
-account evidence and, when needed, the member's signed-in vendor order page.
-A public product listing does not establish what was bought or paid. Pi owns
-unattended Mail Runs and already uses its bounded, read-only Code Mode path for
-Mail reads. A Member session may do browser research and typed purchase writes;
-it does not start or retry Pi, duplicate its read orchestration, or infer a
-purchase from a listing.
+For a confirmed-deleted original, follow the [order-mail recovery procedure](../purchase-import/references/order-mail.md)
+to close exhausted research and preserve dependent waits. A laptop session
+can inspect the member's signed-in order page. Only household evidence
+establishes what was bought and paid.
 
 A worker is done when its report names its checkpoint artifact and accounts for
 every assigned record as recorded, written, excepted, handed to the member, or
