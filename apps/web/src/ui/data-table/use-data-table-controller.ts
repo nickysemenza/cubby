@@ -8,13 +8,7 @@ import { useHydrated } from "~/ui/hooks/use-hydrated";
 import { useIsMobile } from "~/ui/hooks/use-mobile";
 
 import type { InfiniteScrollControls } from "../../entity/hooks/use-infinite-table-list";
-import { priorityDroppedColumns } from "./column-kind-widths";
-import {
-  columnWidthVariables,
-  emptyColumnIds,
-  isLockedColumn,
-  resolvedTableColumnWidths,
-} from "./column-layout";
+import { columnWidthVariables, emptyColumnIds } from "./column-layout";
 import { rowDensity, type RowLines, useRowDensity } from "./density";
 import { useTableVirtualizer } from "./hooks/use-table-virtualizer";
 import { useInfinitePrefetch } from "./infinite-prefetch";
@@ -70,7 +64,7 @@ function useScrollEdges(
 
 export function useDataTableController<TItem extends RowData>({
   table,
-  foldColumns = true,
+  embedded = false,
   infiniteScroll,
   groupConfig,
   detailRowIds,
@@ -79,8 +73,8 @@ export function useDataTableController<TItem extends RowData>({
   onRowClick,
   rowLines = "single",
 }: {
-  /** Page lists fold all-empty and grouped columns away; a record's own tables keep them for reading and inline edits. */
-  foldColumns?: boolean;
+  /** A table inside a record page: always single-line rows. */
+  embedded?: boolean;
   table: ITable<TItem>;
   infiniteScroll?: InfiniteScrollControls;
   groupConfig?: GroupConfig;
@@ -101,7 +95,7 @@ export function useDataTableController<TItem extends RowData>({
   // empty/data state and mismatch SSR (CUBBY-3J / CUBBY-3). Keep showing the
   // loading row until hydrated so the first client render matches SSR.
   const hydrated = useHydrated();
-  const dConfig = useRowDensity({ lines: rowLines, embedded: !foldColumns });
+  const dConfig = useRowDensity({ lines: rowLines, embedded });
 
   const hasNextPage = infiniteScroll?.hasNextPage ?? false;
   const isFetchingNextPage = infiniteScroll?.isFetchingNextPage ?? false;
@@ -124,10 +118,9 @@ export function useDataTableController<TItem extends RowData>({
     () => new Set(),
   );
   const measuredEmptyColumns = useMemo(
-    () => (foldColumns ? emptyColumnIds(table, rows) : new Set<string>()),
+    () => emptyColumnIds(table, rows),
     // oxlint-disable-next-line react/exhaustive-deps -- fitScope and the content version stand in for the table and row state emptiness reads
     [
-      foldColumns,
       table,
       rows,
       fitScope,
@@ -164,14 +157,14 @@ export function useDataTableController<TItem extends RowData>({
       : "";
   // Painted nowhere: the empty columns, those section headers already state,
   // and those a two-line row draws on its second line.
-  const foldedColumns = useMemo<ReadonlySet<string>>(
+  const unpaintedColumns = useMemo<ReadonlySet<string>>(
     () =>
       new Set([
         ...emptyColumns,
-        ...(foldColumns && groupedKey ? groupedKey.split(",") : []),
+        ...(groupedKey ? groupedKey.split(",") : []),
         ...(secondLineKey ? secondLineKey.split(",") : []),
       ]),
-    [emptyColumns, foldColumns, groupedKey, secondLineKey],
+    [emptyColumns, groupedKey, secondLineKey],
   );
   const revealEmptyColumns = useCallback((columnIds: readonly string[]) => {
     setRevealedEmpty((previous) => new Set([...previous, ...columnIds]));
@@ -257,76 +250,16 @@ export function useDataTableController<TItem extends RowData>({
     return () => observer.disconnect();
   }, [isMobile, tableContainerRef]);
 
-  // A narrow page pane drops low-priority columns instead of truncating
-  // every column; a column the member showed in this session stays.
   const renderedWidths = useRenderedColumnWidths(
     table,
     tableContainerRef,
     fitScope,
     !isMobile && hydrated,
   );
-  const visibilityKey = JSON.stringify(table.state.columnVisibility ?? {});
   const columnSizesKey = table
     .getVisibleLeafColumns()
     .map((column) => `${column.id}:${column.getSize()}`)
     .join(",");
-  const droppedKey = useMemo(() => {
-    if (!foldColumns || isMobile) return "";
-    const defaults = table.options.meta?.defaultLayout?.columnVisibility ?? {};
-    const sized = new Set(userSizedKey ? userSizedKey.split(",") : []);
-    const columns = table
-      .getVisibleLeafColumns()
-      .filter((column) => !foldedColumns.has(column.id));
-    const { widths } = resolvedTableColumnWidths(
-      columns,
-      tableContainerWidth,
-      sized,
-      renderedWidths,
-    );
-    return [
-      ...priorityDroppedColumns(
-        columns.map((column) => {
-          return {
-            id: column.id,
-            width: widths[column.id] ?? column.getSize(),
-            // Structural and custom columns without a field keep their place.
-            priority: column.columnDef.meta?.priority ?? "essential",
-            kept:
-              isLockedColumn(column) ||
-              column.columnDef.meta?.entityColumnRole === "identity" ||
-              Boolean(column.getIsPinned()) ||
-              Boolean(column.getIsSorted()) ||
-              column.getIsFiltered() ||
-              sized.has(column.id) ||
-              defaults[column.id] === false,
-          };
-        }),
-        tableContainerWidth,
-      ),
-    ]
-      .sort()
-      .join(",");
-    // oxlint-disable-next-line react/exhaustive-deps -- scalar signatures stand in for TanStack's fresh column array
-  }, [
-    foldColumns,
-    isMobile,
-    foldedColumns,
-    tableContainerWidth,
-    renderedWidths,
-    userSizedKey,
-    visibilityKey,
-    columnSizesKey,
-    table.state.sorting,
-    table.state.columnFilters,
-    table.state.columnPinning,
-  ]);
-  const unpaintedColumns = useMemo<ReadonlySet<string>>(
-    () =>
-      droppedKey
-        ? new Set([...foldedColumns, ...droppedKey.split(",")])
-        : foldedColumns,
-    [droppedKey, foldedColumns],
-  );
 
   // Spreadsheet-style cell selection (desktop only). Maps a flat row index into
   // the virtualizer's index space before scrolling — grouped tables interleave

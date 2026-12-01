@@ -1,8 +1,7 @@
-import type { ColumnPriority } from "@cubby/schemas/entity-definitions/definition";
-
 /**
  * A table pane narrower than this steps every kinded column to its narrow
- * width and drops low-priority columns; 912px content panes are first-class.
+ * width; 912px content panes are first-class. No column leaves for width: a
+ * wider table scrolls sideways inside its pane.
  */
 const NARROW_TABLE_WIDTH = 1100;
 
@@ -86,40 +85,3 @@ export const columnUsesKindWidth = (kind: ColumnKind, narrow: boolean) =>
 /** Whether a pane is narrow; an unmeasured pane (0) draws full widths. */
 export const isNarrowTable = (availableWidth: number) =>
   availableWidth > 0 && availableWidth < NARROW_TABLE_WIDTH;
-
-type PriorityColumn = {
-  id: string;
-  width: number;
-  priority: ColumnPriority;
-  /** A locked, identity or member-revealed column never drops. */
-  kept: boolean;
-};
-
-/**
- * The columns a pane leaves out instead of truncating every column: on a
- * narrow pane every optional column, then at any width default columns from
- * the trailing end while the rest still overflow. Essential columns never
- * drop; an unmeasured pane drops nothing.
- */
-export function priorityDroppedColumns(
-  columns: readonly PriorityColumn[],
-  availableWidth: number,
-): ReadonlySet<string> {
-  const dropped = new Set<string>();
-  if (availableWidth <= 0) return dropped;
-  if (isNarrowTable(availableWidth))
-    for (const column of columns)
-      if (!column.kept && column.priority === "optional")
-        dropped.add(column.id);
-  let total = columns
-    .filter((column) => !dropped.has(column.id))
-    .reduce((sum, column) => sum + column.width, 0);
-  for (const column of [...columns].reverse()) {
-    if (total <= availableWidth) break;
-    if (column.kept || column.priority !== "default" || dropped.has(column.id))
-      continue;
-    dropped.add(column.id);
-    total -= column.width;
-  }
-  return dropped;
-}

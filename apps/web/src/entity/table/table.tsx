@@ -1098,7 +1098,9 @@ function DesktopTableView<TItem extends RowData>({
           ref={paneWrapperRef}
           data-slot="table-pane"
           className={cn(
-            "relative hidden flex-col md:flex",
+            // Inline-size containment: however wide its columns, the table
+            // scrolls inside this pane and never widens a parent track.
+            "relative hidden flex-col [contain:inline-size] md:flex",
             !embedded && "border-r border-b border-[var(--border)]",
             // The inspector hook only docks a panel where the presentation is
             // "dock"; the pane reserves its width whenever one is present.
@@ -1334,9 +1336,7 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
   const controller = useDataTableController({
     retainedItemKey: retainedRow?.key ?? null,
     table,
-    // A record's own tables can print meaning for a null bucket ("Unassigned",
-    // "No purchase/vendor") and edit in place, which hiding the column would erase.
-    foldColumns: !embedded,
+    embedded,
     infiniteScroll,
     groupConfig,
     detailRowIds: rowDetail?.openIds,

@@ -1,5 +1,4 @@
 import type { Entity, EntityRef } from "@cubby/schemas/entity";
-import type { ColumnPriority } from "@cubby/schemas/entity-definitions/definition";
 import type { EntityFieldProvenance } from "@cubby/schemas/entity-fields";
 import type { GeneratedListFieldPresentation } from "@cubby/schemas/entity-projection-types";
 import { type NumberRange } from "@cubby/shared";
@@ -169,8 +168,6 @@ export interface CubbyColumnMeta<TData = CellData> {
    * columns derive theirs from cell kind and role.
    */
   widthKind?: ColumnKind;
-  /** The field's `display.priority`: which columns leave a narrow pane first. */
-  priority?: ColumnPriority;
   /** The row's second line in two-line mode: this column hides from the grid. */
   secondLine?: boolean;
 }

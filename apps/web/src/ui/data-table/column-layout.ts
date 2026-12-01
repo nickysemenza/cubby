@@ -1,3 +1,4 @@
+import { fieldEnvelopeFor, fieldValueOf } from "@cubby/schemas/field-envelope";
 import { closestCenter, type KeyboardCoordinateGetter } from "@dnd-kit/core";
 import { arrayMove } from "@dnd-kit/sortable";
 import type {
@@ -588,6 +589,17 @@ function isEmptyValue(value: unknown) {
 }
 
 /**
+ * A stored null that the cell paints as its field's effective value (an
+ * inherited or derived Category) is not empty.
+ */
+function paintsEffectiveValue(record: unknown, columnId: string) {
+  const envelope =
+    fieldEnvelopeFor(record, columnId) ??
+    fieldEnvelopeFor(record, `${columnId}Id`);
+  return envelope !== undefined && !isEmptyValue(fieldValueOf(envelope));
+}
+
+/**
  * Columns with no value in any loaded row. They leave the painted grid so a
  * sparse roster stops spending width on blank cells, and the footer's "+N empty"
  * names them. A column the person sized, sorted, filtered or pinned stays as they
@@ -617,7 +629,10 @@ export function emptyColumnIds<TData extends RowData>(
     const blank = column.columnDef.meta?.rendersBlank;
     if (
       rows.every(
-        (row) => isEmptyValue(row.getValue(column.id)) || blank?.(row.original),
+        (row) =>
+          (isEmptyValue(row.getValue(column.id)) &&
+            !paintsEffectiveValue(row.original, column.id)) ||
+          blank?.(row.original),
       )
     )
       empty.add(column.id);
