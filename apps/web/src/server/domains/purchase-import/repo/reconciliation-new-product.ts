@@ -345,26 +345,44 @@ export async function readAcceptedPreparation(
       )
       .limit(51)
       .for("share", { of: importPreparedOrder });
-  const matchingOrders = async (
-    orders: Awaited<ReturnType<typeof readOrders>>,
-  ) => {
-    const matches = [];
-    for (const { order } of orders)
-      if (
-        (await reconciliationFingerprint(
-          importExtractionOutcome.parse(order.extraction),
-        )) === (await reconciliationFingerprint(observation.extraction))
-      )
-        matches.push(order);
-    return matches;
-  };
+  const fingerprint = (
+    outcome: typeof observation.extraction,
+    orderTime: boolean,
+  ) =>
+    reconciliationFingerprint(
+      orderTime || !outcome.candidate
+        ? outcome
+        : { ...outcome, candidate: { ...outcome.candidate, orderedAt: null } },
+    );
   // Later equivalent reviews must not make a valid original ambiguous or
   // consume its bounded lookup. Fallback history is inspected only if needed.
-  let orders = await readOrders(observation.runId);
-  let matches = await matchingOrders(orders);
-  if (!matches.length && observation.runId && !selection) {
-    orders = await readOrders(null);
-    matches = await matchingOrders(orders);
+  const scopes =
+    observation.runId && !selection
+      ? [observation.runId, null]
+      : [observation.runId];
+  let orders: Awaited<ReturnType<typeof readOrders>> = [];
+  let matches: (typeof orders)[number]["order"][] = [];
+  // A preparation serves only Product binding here: its lines and candidates
+  // are read, its order time never is. A sender that prints no order date
+  // leaves each extraction its own receipt-derived time, so when no
+  // preparation repeats the accepted extraction exactly, one that differs
+  // from it only in order time is the same original. The accepted time stays
+  // as recorded; every other field still has to match.
+  search: for (const orderTime of [true, false]) {
+    const accepted = await fingerprint(observation.extraction, orderTime);
+    for (const runId of scopes) {
+      orders = await readOrders(runId);
+      matches = [];
+      for (const { order } of orders)
+        if (
+          (await fingerprint(
+            importExtractionOutcome.parse(order.extraction),
+            orderTime,
+          )) === accepted
+        )
+          matches.push(order);
+      if (matches.length) break search;
+    }
   }
   const [order] = matches;
   if (
