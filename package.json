@@ -47,6 +47,7 @@
     "deploy:all": "pnpm run wasm && pnpm --filter @cubby/web run deploy:cf",
     "prepare": "[ ! -e .git ] || git config core.hooksPath .husky",
     "test:services:down": "node apps/web/tooling/dev-services/test-services.ts --down",
+    "do-sql": "pnpm --dir apps/web exec tsx tooling/do-sql.ts",
     "db:generate": "pnpm --filter @cubby/web db:generate",
     "db:check": "pnpm --filter @cubby/web db:check",
     "db:dev:up": "node apps/web/tooling/dev-services/dev-db.ts up",

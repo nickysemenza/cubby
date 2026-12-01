@@ -1,12 +1,13 @@
 import type { DurableObjectState } from "@cloudflare/workers-types";
 import type { ChatGptAuthorization } from "@cubby/schemas/chatgpt";
 import type { GatewayQuery } from "@cubby/shared/ai/gateway-request";
-import { DurableObject } from "cloudflare:workers";
+
+import { SqlDurableObject } from "~/server/durable-sql-object";
 
 import { ChatGptInferenceRequests, type ChatGptInferenceOptions } from "./rpc";
 import { ChatGptSession } from "./session";
 
-export class ChatGptPlanDurableObject extends DurableObject<Env> {
+export class ChatGptPlanDurableObject extends SqlDurableObject {
   private readonly session: ChatGptSession;
   private readonly requests: ChatGptInferenceRequests;
 

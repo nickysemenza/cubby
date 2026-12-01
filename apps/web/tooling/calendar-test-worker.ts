@@ -30,3 +30,6 @@ export { UsdaReleaseDurableObject } from "~/server/domains/usda-release/operatio
 
 export { AiGatewayEgressDurableObject } from "~/server/ai/gateway-egress-durable-object";
 export { PurchaseImportRunAgent } from "~/server/domains/purchase-import/operations/agent-host";
+
+export { DurableObjectSql } from "~/server/durable-sql-entrypoint";
+export { ImageProcessingDurableObject } from "~/server/domains/image-processing/operations/durable-object";

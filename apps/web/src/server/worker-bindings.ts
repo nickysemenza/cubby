@@ -1,6 +1,3 @@
-// Type-only RPC contracts keep global Worker environment inference isolated from
-// runtime implementations. ConfiguredWorkerRpc checks live config declarations;
-// config-runtime-boundary.test.ts checks the entry module's actual re-export names.
 import type { Rpc } from "@cloudflare/workers-types";
 
 import type { ChatGptPlanRpc } from "./ai/chatgpt/rpc";
@@ -10,28 +7,43 @@ import type { CalendarFeedDurableObjectRpc } from "./domains/calendar/operations
 import type { ImageProcessingCompanionRpc } from "./domains/image-processing/operations/rpc";
 import type { PurchaseImportRunAgentRpc } from "./domains/purchase-agent/service/environment";
 import type { UsdaReleaseRpc } from "./domains/usda-release/operations/rpc";
+// Type-only RPC contracts keep global Worker environment inference isolated from
+// runtime implementations. ConfiguredWorkerRpc checks live config declarations;
+// config-runtime-boundary.test.ts checks the entry module's actual re-export names.
+import type { DurableSqlRpc, DurableSqlEntrypointRpc } from "./durable-sql-rpc";
 
 export type AiResponseCacheDurableObject = AiResponseCacheRpc &
+  DurableSqlRpc &
   Rpc.DurableObjectBranded;
 export type ChatGptPlanDurableObject = ChatGptPlanRpc &
+  DurableSqlRpc &
   Rpc.DurableObjectBranded;
 
 export type CalendarFeedDurableObject = CalendarFeedDurableObjectRpc &
+  DurableSqlRpc &
   Rpc.DurableObjectBranded;
 export type DatabaseFreshnessDurableObject = DatabaseFreshnessRpc &
+  DurableSqlRpc &
   Rpc.DurableObjectBranded;
 export type ImageProcessingDurableObject = ImageProcessingCompanionRpc &
+  DurableSqlRpc &
   Rpc.DurableObjectBranded;
 export type PurchaseImportRunAgent = PurchaseImportRunAgentRpc &
+  DurableSqlRpc &
   Rpc.DurableObjectBranded;
 export type UsdaReleaseDurableObject = UsdaReleaseRpc &
+  DurableSqlRpc &
   Rpc.DurableObjectBranded;
 
 export type AiGatewayEgressDurableObject =
   import("./ai/gateway-egress-contract").AiGatewayEgressRpc &
+    DurableSqlRpc &
     Rpc.DurableObjectBranded;
 
 export interface WorkerRpc {
+  DurableObjectSql: new (
+    ...args: never[]
+  ) => DurableSqlEntrypointRpc & Rpc.WorkerEntrypointBranded;
   AiGatewayEgressDurableObject: AiGatewayEgressDurableObject;
   AiResponseCacheDurableObject: AiResponseCacheDurableObject;
   ChatGptPlanDurableObject: ChatGptPlanDurableObject;

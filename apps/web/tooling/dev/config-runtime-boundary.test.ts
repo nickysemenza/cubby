@@ -119,7 +119,7 @@ test("Cloudflare config keeps the runtime Job limits and identity loadable", asy
 
 // Inspect the thin entry's static named re-exports without executing its server
 // graph in Node or pulling implementations into the ambient Env compiler graph.
-test("configured live Durable Objects match the actual Worker re-exports", () => {
+test("configured live exports match the actual Worker re-exports", () => {
   const root = path.resolve(import.meta.dirname, "../..");
   const source = readFileSync(path.join(root, "src/cf-server.ts"), "utf8");
   const actual = [
@@ -132,7 +132,7 @@ test("configured live Durable Objects match the actual Worker re-exports", () =>
     .filter(
       ([, declaration]) =>
         !["deleted", "renamed", "transferred"].includes(
-          declaration.state ?? "",
+          "state" in declaration ? (declaration.state ?? "") : "",
         ),
     )
     .map(([name]) => name);

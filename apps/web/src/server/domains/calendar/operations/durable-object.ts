@@ -1,11 +1,11 @@
 import type { DurableObjectState } from "@cloudflare/workers-types";
 import { userId, type UserId } from "@cubby/schemas/identifiers";
 import { sha256Hex } from "@cubby/shared/sha256";
-import { DurableObject } from "cloudflare:workers";
 
 import { httpRouteTemplate } from "~/lib/http-route-template";
 import { runWithExecutionCtx, withCfEnv } from "~/server/cf-env";
 import { recordDatabaseWrite } from "~/server/db/freshness/client";
+import { SqlDurableObject } from "~/server/durable-sql-object";
 import { withInvocationTrace } from "~/server/observability/tracing";
 import { withTrace } from "~/server/observability/tracing";
 
@@ -31,7 +31,7 @@ type WriteResponse = Awaited<ReturnType<CalDavBackend["write"]>>;
 const DIRTY_DELAY_MS = 2_000;
 
 export class CalendarFeedDurableObject
-  extends DurableObject<Env>
+  extends SqlDurableObject
   implements CalendarFeedDurableObjectRpc
 {
   private readonly store: CalendarSqlStore;

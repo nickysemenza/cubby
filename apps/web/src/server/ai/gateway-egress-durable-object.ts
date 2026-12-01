@@ -16,7 +16,6 @@ import {
   workersAiRunRequest,
 } from "@cubby/shared/ai/gateway-request";
 import { scrubCredentialValues } from "@cubby/worker-tracing/scrub-error-message";
-import { DurableObject } from "cloudflare:workers";
 import { count, eq, inArray, lte, max, min, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 
@@ -27,6 +26,7 @@ import {
   gatewayEgressInput,
   type GatewayAdmission,
 } from "~/server/ai/gateway-egress-contract";
+import { SqlDurableObject } from "~/server/durable-sql-object";
 import { reportServerError } from "~/server/errors/report-error";
 
 import { initializeGatewayEgress } from "./repo/gateway-egress-initialization";
@@ -118,7 +118,7 @@ function terminalStreamError(tail: string): string | null | undefined {
 }
 
 /** One identity per gateway; subscription requests never enter this object. */
-export class AiGatewayEgressDurableObject extends DurableObject<Env> {
+export class AiGatewayEgressDurableObject extends SqlDurableObject {
   private readonly db;
 
   constructor(ctx: DurableObjectState, env: Env) {

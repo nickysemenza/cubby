@@ -120,6 +120,8 @@ before adding background scheduling, consistency or repair, [Background derived 
 - **Architecture, commands, deployment:** the relevant heading of
   [Development](docs/development.md), not the whole file; for local scripts or
   direct JSON API calls, [local scripting](docs/development.md#local-scripting).
+- **Production Durable Object SQL:** follow the [operator runbook](docs/runbooks/durable-object-sql.md)
+  before inspecting live SQLite state or applying an authorized repair.
 - **Schema, migration, locks, delete/merge, identifiers, bindings,
   repo/service boundary, WASM, or Workers:** [agent domain rules](docs/agents/domain-rules.md).
 - **React, routes, browser behavior, styling, images, tables, or web UI:**
