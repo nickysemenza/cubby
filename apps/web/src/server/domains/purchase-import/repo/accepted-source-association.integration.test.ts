@@ -2480,9 +2480,9 @@ describe("reviewed accepted source Product association", () => {
     const transaction = await seedBankTransaction(ctx.db, {
       accountId: account.id,
       kind: "purchase",
-      status: "posted",
+      status: "pending",
       amount: moneyToMinor(40),
-      postedDate: "2026-09-02",
+      transactionDate: "2026-09-02",
       merchant: "Synthetic retailer",
     });
     await insertPurchaseEventRows(ctx.db, "FinancialTransactionAllocation", {
@@ -2549,8 +2549,11 @@ describe("reviewed accepted source Product association", () => {
       bindings: await w.db.select().from(importSourceProduct),
       emails: await w.db.select().from(emailTable),
     });
-    // An optional preview, then unrelated Email metadata changes.
-    await w.prepare();
+    // An optional preview, then unrelated Email metadata changes. A pending
+    // charge has no posted date, and the preview reports that as missing.
+    expect((await w.prepare()).allocations).toEqual([
+      { transactionId: transaction.shortcode, amount: 40, postedDate: null },
+    ]);
     await w.db
       .update(emailTable)
       .set({ status: "completed" })

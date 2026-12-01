@@ -656,7 +656,8 @@ export const sourceOrderReconciliationReview = z.object({
     z.object({
       transactionId: financialTransactionShortcode,
       amount: money,
-      postedDate: plainDate,
+      // Null while the charge is pending; never substituted from another date.
+      postedDate: plainDate.nullable(),
     }),
   ),
   originalAttributions: z.array(

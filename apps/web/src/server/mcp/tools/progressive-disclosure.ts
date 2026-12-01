@@ -28,6 +28,7 @@ export function describeMcpActions(
   tool: Pick<CompiledTool, "actions" | "actionJson">,
   names: readonly string[],
   visible?: ReadonlySet<string>,
+  sibling?: Pick<CompiledTool, "name" | "actions">,
 ) {
   if (names.length === 0)
     throw new Error(
@@ -44,8 +45,14 @@ export function describeMcpActions(
           .filter((candidate) => shown(candidate.name))
           .map(shortName)
           .join(", ");
+        // A group's reads and writes are separate tools. A delegated agent
+        // learns nothing about tools its Run does not mount.
+        const moved =
+          visible === undefined && sibling?.actions.has(name)
+            ? ` It is an action of ${sibling.name}.`
+            : "";
         throw new Error(
-          `Unknown action ${JSON.stringify(name)}. Available actions: ${available}.`,
+          `Unknown action ${JSON.stringify(name)}.${moved} Available actions: ${available}.`,
         );
       }
       return {
@@ -68,6 +75,7 @@ export function withProgressiveDisclosure(
   visibleActions?: (
     extra: ToolExtra,
   ) => Promise<ReadonlySet<string> | undefined>,
+  sibling?: Pick<CompiledTool, "name" | "actions">,
 ) {
   return async (
     params: ToolArguments,
@@ -83,6 +91,7 @@ export function withProgressiveDisclosure(
             tool,
             input.actions,
             await visibleActions?.(extra),
+            sibling,
           ),
         );
         return {

@@ -16,7 +16,10 @@ shape. The `entity` and `entity_read` kernel tools keep `{action, ...fields}`;
 `entities://catalog` publishes their precise schemas. Generated tools publish a
 compact schema per action; `describe` with `input.actions` returns the selected
 actions' full input/output JSON Schema, and the server validates each request
-against the action's full Zod schema. Every input object refuses undeclared
+against the action's full Zod schema. A contract group with reads and writes
+publishes two tools, `<group>_read` and `<group>`; `describe` of an action
+that lives on the other one names that tool for a member, and reports only
+unknown to a delegated agent. Every input object refuses undeclared
 keys at any depth (`strictSchema` in `tools/tool-registration.ts`); an explicit
 catchall (`z.looseObject`) stays open, and a discriminated union keeps its
 per-variant issues. A read's top-level list of scalars (filters, `fields`)

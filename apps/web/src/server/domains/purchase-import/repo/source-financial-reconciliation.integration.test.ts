@@ -15,6 +15,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { evidenceBinding, recordKey } from "~/server/db/kernel-schema";
 import {
   expense,
   financialAccount,
@@ -34,6 +35,7 @@ import {
 } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { loadExpenseAllocations } from "~/server/domains/household-contribution/repo/allocation";
+import { decide, inspectScopes } from "~/server/kernel/api";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
 import {
   createProductIdentityFixture,
@@ -1456,6 +1458,46 @@ describe("accepted source financial reconciliation", () => {
     expect(totals.size).toBe(4);
     expect(after.payments).toEqual(initial.payments);
     expect(after.allocations).toEqual(initial.allocations);
+  });
+
+  it("recognizes a recorded whole posted charge after payment proof is unavailable", async () => {
+    const { database, initial } = await world();
+    const [allocation] = initial.allocations;
+    if (!allocation) throw new Error("Synthetic allocation missing");
+    const [owner] = await database
+      .select()
+      .from(recordKey)
+      .where(eq(recordKey.entityId, allocation.id));
+    if (!owner) throw new Error("Synthetic allocation owner missing");
+
+    const scope = { kind: owner.scopeKind, key: owner.scopeKey };
+    await decide(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "set",
+        subject: `purchaseEvent:${scope.key}`,
+        field: `record:FinancialTransactionAllocation:${owner.naturalKey}`,
+        value: {
+          table: "FinancialTransactionAllocation",
+          naturalKey: owner.naturalKey,
+          values: {
+            purchaseId: allocation.purchaseId,
+            transactionId: allocation.transactionId,
+            amountMinor: allocation.amountMinor.toString(),
+            confirmsMerchant: allocation.confirmsMerchant,
+          },
+        },
+      },
+    ]);
+    await database
+      .delete(evidenceBinding)
+      .where(eq(evidenceBinding.factKind, "retainedPayment"));
+
+    const [observed] = await inspectScopes(ctx.db, scope.kind, [scope.key]);
+    expect(observed?.desired.disagreements).toEqual([]);
+    expect(observed?.desired.gaps.map(({ input }) => input)).not.toContain(
+      "the bank charge",
+    );
   });
 
   it("retains the first competing observation when a later observation is explicitly accepted", async () => {
