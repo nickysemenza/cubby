@@ -10,7 +10,10 @@ import { sourceActor } from "@cubby/schemas/kernel/stage";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { and, sql } from "drizzle-orm";
 
-import { withDatabaseOperationPhase } from "~/server/db/db-observability";
+import {
+  withDatabaseOperationMetrics,
+  withDatabaseOperationPhase,
+} from "~/server/db/db-observability";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
 import {
   textArrayParam,
@@ -21,6 +24,7 @@ import type { RepositoryQueryClient } from "~/server/db/repository-access.bounda
 import { isShortcodeEntity } from "~/server/entity-kernel/repo/entity-identity";
 import { classifyWorkFailure } from "~/server/kernel/failure";
 import { isoText } from "~/server/kernel/sql-time";
+import { withTrace } from "~/server/observability/tracing";
 
 import type {
   AskKind,
@@ -1374,7 +1378,21 @@ export function computeBatch(
   scopes: readonly ScopeRef[],
   mode: ComputeMode,
 ): Promise<Computed[]> {
-  return withDatabaseOperationPhase("load", () =>
-    computeBatchInPhase(q, registry, reconciler, scopes, mode),
-  );
+  const load = () =>
+    withDatabaseOperationPhase("load", () =>
+      computeBatchInPhase(q, registry, reconciler, scopes, mode),
+    );
+  return withTrace("kernel.scope.load", async (span) => {
+    if (!span.isRecording) return load();
+    span.setAttributes({
+      "kernel.scope.kind": reconciler.scope,
+      "kernel.scope.count": scopes.length,
+      "kernel.scope.locked": mode.locked,
+    });
+    return withDatabaseOperationMetrics(async (metrics) => {
+      const result = await load();
+      span.setAttribute("kernel.scope.load.queries", metrics.queryCount);
+      return result;
+    });
+  });
 }

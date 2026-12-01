@@ -65,6 +65,7 @@ import {
   purchaseRecords,
   restorePurchaseValues,
 } from "~/server/domains/financial-transaction/repo/purchase-event-records";
+import { paymentBankEventKey } from "~/server/domains/purchase-import/policy/payment-keys";
 import {
   orderEvidence,
   retainedPaymentEvidence,
@@ -704,7 +705,7 @@ export function createPurchaseEvent({
         ),
       );
       const inputs = await Promise.all(
-        keys.map(async (key): Promise<readonly [string, BankInput]> => {
+        keys.map(async (key) => {
           const scoped = reads.for(key);
           const transaction = transactionRows.get(key);
           const ownManuals = manuals.get(key) ?? [];
@@ -771,12 +772,15 @@ export function createPurchaseEvent({
           // never wakes settled history.
           const booked = currentAllocations.some((row) => !row.deletedAt);
           const date = transaction?.transactionDate ?? transaction?.postedDate;
+          const orderEvents = [key, paymentBankEventKey(key)];
           const [
             candidatePurchases,
             openPurchases,
             exactPayments,
             ownedPurchases,
             bindings,
+            eventBindings,
+            storedBindings,
             accounts,
           ] = await Promise.all([
             scoped.lookup(
@@ -816,6 +820,12 @@ export function createPurchaseEvent({
                 kind: "manualEntry",
                 id: row.id,
               })),
+            }),
+            // These three binding views share a single fenced read for the batch.
+            scoped.bindings({ events: orderEvents }),
+            scoped.bindings({
+              events: orderEvents,
+              accepted: true,
             }),
             scoped.rows(
               financialAccount,
@@ -948,6 +958,7 @@ export function createPurchaseEvent({
               settlementOccurrences: [],
               manuals: ownManuals,
             } satisfies BankInput,
+            { eventBindings, storedBindings },
           ] as const;
         }),
       );
@@ -1008,7 +1019,7 @@ export function createPurchaseEvent({
       ]);
       return new Map(
         await Promise.all(
-          inputs.map(async ([key, input]) => {
+          inputs.map(async ([key, input, orderBindings]) => {
             const occurrenceOf = (owner: (typeof owners)[number]) =>
               ownedOccurrences.get(key)!.get(owner.scopeKey);
             const canonical = ownersOf([key]).flatMap((owner) => {
@@ -1057,6 +1068,7 @@ export function createPurchaseEvent({
                     ],
                   },
                   referenceIdsOf(key, "product"),
+                  orderBindings,
                 )),
                 statementHeads: [...statementHeads.values()],
                 statementOwners,
