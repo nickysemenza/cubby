@@ -1,14 +1,18 @@
 import type { EmailId } from "@cubby/schemas/identifiers";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, not, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
+import { hasTextSql } from "~/server/db/computed/text-whitespace";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
+import { databaseForTransaction } from "~/server/db/helpers/core";
 import {
   email as emailTable,
   emailClassificationObservation,
   orderMail,
 } from "~/server/db/schema";
 import { emailMemberClassificationSql } from "~/server/domains/email/repo/email-sql";
+import { writeEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
+import { clearMissingOriginalResearchForEmail } from "~/server/domains/email/repo/missing-original-disposition";
 import { retainedEmailImportContentCondition } from "~/server/domains/purchase-import/repo/email-content";
 import { reconcileDeferredEmailState } from "~/server/domains/purchase-import/repo/gmail/admitted-source";
 import { recordChange } from "~/server/generic/changes/repo/change";
@@ -39,6 +43,48 @@ export async function hasRetainedOrderMailContent(
     )
     .limit(1);
   return original !== undefined;
+}
+
+/** Fill absent body bytes for the locked, unchanged original and keep its identity. */
+export async function restoreMissingOrderMailBody(
+  db: Database,
+  input: {
+    emailId: EmailId;
+    orderMailId: string;
+    checksum: string;
+    bodyText: string | null;
+    bodyHtml: string | null;
+  },
+) {
+  return withTransaction(db, async (tx) => {
+    const [restored] = await tx
+      .update(orderMail)
+      .set({
+        content: sql`${orderMail.content} || jsonb_build_object(
+          'bodyText', ${input.bodyText}::text, 'bodyHtml', ${input.bodyHtml}::text)`,
+      })
+      .where(
+        and(
+          eq(orderMail.id, input.orderMailId),
+          eq(orderMail.rawChecksum, input.checksum),
+          not(hasTextSql(sql`${orderMail.content}->>'bodyText'`)),
+          not(hasTextSql(sql`${orderMail.content}->>'bodyHtml'`)),
+        ),
+      )
+      .returning({ id: orderMail.id });
+    if (!restored) return null;
+    await writeEmailStateWhere(
+      tx,
+      { contentClearedAt: null, searchExpiresAt: null },
+      eq(emailTable.id, input.emailId),
+    );
+    await clearMissingOriginalResearchForEmail(
+      databaseForTransaction(tx),
+      input.emailId,
+    );
+    await recordChange(tx, { kind: "source", categories: ["email"] });
+    return restored.id;
+  });
 }
 
 /** A republished original is retained again. */

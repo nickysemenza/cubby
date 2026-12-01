@@ -167,7 +167,7 @@ export const purchaseImportContract = defineContract(
     /** Scoped live Gmail search for a missing original. */
     mailSearch: mutation({
       description:
-        "Search the member's connected Gmail (Gmail search syntax; Spam and Trash are always excluded) to recover a missing original, e.g. by order number. Member searches atomically queue normal classification for new matches in resumable Runs; pending results remain uncertain until those Jobs run. Under Pi's Mail import Run matches are classified in that Run. Disabling automatic import never skips classification. Searching never advances mailbox coverage. Page with `nextPageToken`. With several connected mailboxes, pass `mailboxId`.",
+        "Search the member's connected Gmail (Gmail search syntax; Spam and Trash are always excluded) to recover a missing original, e.g. by order number. An exact same-checksum body can refill an existing related or uncertain original without changing its classification or import outcome. Member searches atomically queue normal classification for new matches in resumable Runs; pending results remain uncertain until those Jobs run. Under Pi's Mail import Run matches are classified in that Run. Disabling automatic import never skips classification. Searching never advances mailbox coverage. Page with `nextPageToken`. With several connected mailboxes, pass `mailboxId`.",
       input: mailSearchInput,
       output: mailSearchOut,
     }),
