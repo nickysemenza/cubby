@@ -1067,7 +1067,10 @@ describe("import order convergence", { timeout: 30_000 }, () => {
       baseline("retainedPayment", unrelated.id, bank),
       baseline("retainedPayment", crypto.randomUUID(), bank),
     ];
-    const bind = (rows: Omit<Binding, "scope">[], scopeKey = scope.key) =>
+    const bind = (
+      rows: Omit<Binding, "scope">[],
+      scopeKey: string = scope.key,
+    ) =>
       q.insert(evidenceBinding).values(
         rows.map(({ fact, eventKey, basis }) => ({
           scopeKind: scope.kind,
