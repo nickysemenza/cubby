@@ -858,6 +858,12 @@ number names a different package and the seller’s exact order names one
 Purchase. The notice supplies no individual package status unless it proves
 that status for the package.
 
+Member Gmail search can restore an absent body for a related or uncertain
+Email when the provider message matches the current original checksum. The
+same retained original, classification, import outcome, associations and Run
+receipts remain authoritative. Restored bodies stay available after search
+expiry. Incomplete or different provider content cannot refill the original.
+
 An unresolved `purchase_link` question names the Email's sole retained order ID
 and attributed Vendor. When the retained source has no Vendor id, a unique
 verified sender attribution can supply it; shared, disputed, excluded or

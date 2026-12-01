@@ -250,6 +250,8 @@ export async function publishGmailEvidence<T>(
     /** Extraction-preview publication is auxiliary evidence, not message handling. */
     recordHandlingReceipt?: boolean;
     observationId?: string | null;
+    /** Refill the exact body behind the same retained pointer without republishing classification. */
+    restoreOriginalChecksum?: string;
     removed?: boolean;
   },
   publish: (
@@ -362,14 +364,22 @@ export async function publishGmailEvidence<T>(
     if (emailPublicationChanged(current ?? null, input.expected))
       return decline(current ? "changed" : "removed", current ?? null);
     const txDb = databaseForTransaction(tx);
+    const restoresExactOriginal =
+      !input.runId &&
+      input.restoreOriginalChecksum !== undefined &&
+      current?.checksum === input.restoreOriginalChecksum &&
+      Boolean(current.orderMailId);
+    if (input.restoreOriginalChecksum !== undefined && !restoresExactOriginal)
+      return decline("changed", current ?? null);
     if (
       current?.classificationVersion ===
         HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION ||
-      (await deferClassificationRefresh(
-        txDb,
-        input.executionPolicy,
-        current ?? null,
-      ))
+      (!restoresExactOriginal &&
+        (await deferClassificationRefresh(
+          txDb,
+          input.executionPolicy,
+          current ?? null,
+        )))
     )
       return decline("frozen", current ?? null);
     const emails = new Set<string>();

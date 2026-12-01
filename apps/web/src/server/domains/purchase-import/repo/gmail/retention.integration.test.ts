@@ -371,6 +371,92 @@ describe("explicit member-search cache expiry", () => {
         })
       )[0]?.content.bodyText,
     ).toBe("Synthetic search body");
+    await decide(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "set",
+        subject: `email:${expiredEmail.id}`,
+        field: "classification",
+        value: "related",
+        scopes: [{ kind: "emailState", key: expiredEmail.id }],
+      },
+    ]);
+    await reconcileNow(ctx.db, [{ kind: "emailState", key: expiredEmail.id }]);
+    const [frozen] = await getDb(ctx.db)
+      .update(emailTable)
+      .set({ runId: claimRun, status: "completed" })
+      .where(eq(emailTable.id, expiredEmail.id))
+      .returning();
+    const acquisition = {
+      ledgerPartyId: party.id,
+      mailboxId: "synthetic-mailbox",
+      messageIds: ["expired-search"],
+      searchActor: ctx.actor,
+      storage,
+    };
+    await ingestGmailMessages(
+      ctx.db,
+      {
+        ...gmail,
+        getMessage: async (id) => ({
+          id,
+          payload: {
+            mimeType: "text/plain",
+            body: {
+              data: Buffer.from("Different provider revision").toString(
+                "base64url",
+              ),
+            },
+          },
+        }),
+      },
+      acquisition,
+    );
+    expect(
+      (
+        await readRetainedMail(ctx.db, {
+          ledgerPartyIds: [party.id],
+          messageId: "expired-search",
+        })
+      )[0]?.content.bodyText,
+    ).toBeNull();
+    expect(
+      (await ingestGmailMessages(ctx.db, gmail, acquisition)).orderMailIds,
+    ).toEqual([original.id]);
+    expect(
+      (await ingestGmailMessages(ctx.db, gmail, acquisition)).orderMailIds,
+    ).toEqual([]);
+    expect(
+      await disposeExpiredSearchOriginals(
+        ctx.db,
+        storage,
+        new Date("2027-01-01"),
+      ),
+    ).toBe(0);
+    const [publication] = await getDb(ctx.db)
+      .select()
+      .from(emailTable)
+      .where(eq(emailTable.id, expiredEmail.id));
+    expect(publication).toMatchObject({
+      checksum: frozen!.checksum,
+      classification: frozen!.classification,
+      classificationStage: frozen!.classificationStage,
+      classificationReason: frozen!.classificationReason,
+      status: frozen!.status,
+      runId: frozen!.runId,
+      orderMailId: original.id,
+      contentClearedAt: null,
+      searchExpiresAt: null,
+    });
+    expect(
+      (
+        await readRetainedMail(ctx.db, {
+          ledgerPartyIds: [party.id],
+          messageId: "expired-search",
+        })
+      )[0]?.content.bodyText,
+    ).toBe("Synthetic search body");
+    expect(await getDb(ctx.db).select().from(orderMailEvent)).toEqual([event]);
   });
 
   it("preserves accepted source content even after its explicit member-search expiry", async () => {

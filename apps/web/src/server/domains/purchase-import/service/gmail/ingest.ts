@@ -57,6 +57,7 @@ import {
   hasStoredClassificationForChecksum,
   hasRetainedOrderMailContent,
   readMemberClassification,
+  restoreMissingOrderMailBody,
   restoreOrderMailContent,
 } from "../../repo/gmail/ingest-state";
 import {
@@ -556,7 +557,7 @@ async function stageGmailAttachments(
 function recordUnsavedOutcome(
   outcome: GmailIngestOutcome,
   messageId: string,
-  result: Exclude<GmailAcquisitionOutcome, { kind: "saved" }>,
+  result: Exclude<GmailAcquisitionOutcome, { kind: "saved" | "restored" }>,
 ) {
   if (result.kind === "kept")
     outcome.kept.push({ messageId, reason: result.reason });
@@ -565,6 +566,7 @@ function recordUnsavedOutcome(
 
 type GmailAcquisitionOutcome =
   | { kind: "saved"; orderMailId: string }
+  | { kind: "restored"; orderMailId: string }
   | { kind: "kept"; reason: ReclassifyKeptReason }
   | {
       kind: "unrelated" | "unsettled" | "unretained" | "skipped" | "confirmed";
@@ -620,12 +622,80 @@ function memberSearchOwnership(
     // member-search match would let search expiry dispose its retained content.
     executionPolicy: (keep && prior?.executionPolicy) || executionPolicy,
     memberSearch: keep
-      ? prior?.searchOrigin === "member_search"
+      ? prior?.searchOrigin === "member_search" &&
+        prior.searchExpiresAt !== null
       : Boolean(input.searchActor),
     replay: keep
       ? (unchangedRetainedOutcome(prior) ?? { kind: "skipped" as const })
       : null,
   };
+}
+
+async function missingSearchBody(
+  db: Database,
+  input: IngestInput,
+  prior: PriorMessage,
+) {
+  if (
+    !input.searchActor ||
+    !prior?.orderMailId ||
+    prior.status === "deleted" ||
+    prior.status === "excluded" ||
+    (prior.classification !== "related" && prior.classification !== "uncertain")
+  )
+    return null;
+  const [retained] = await readRetainedMail(db, {
+    ledgerPartyIds: [prior.ledgerPartyId],
+    orderMailIds: [prior.orderMailId],
+  });
+  return retained?.rawChecksum === prior.checksum &&
+    !retained.content.bodyText?.trim() &&
+    !retained.content.bodyHtml?.trim()
+    ? retained
+    : null;
+}
+
+async function restoreSearchedOriginal(
+  db: Database,
+  input: IngestInput,
+  prior: PriorMessage,
+  identity: MessageIdentity,
+  message: GmailMessage,
+  normalized: GmailNormalizedMessage,
+  checksum: string,
+): Promise<GmailAcquisitionOutcome | null> {
+  if (
+    !prior ||
+    prior.checksum !== checksum ||
+    !gmailOriginalComplete(message, normalized) ||
+    !(normalized.mail.bodyText?.trim() || normalized.mail.bodyHtml?.trim())
+  )
+    return null;
+  const retained = await missingSearchBody(db, input, prior);
+  if (!retained) return null;
+
+  return publishGmailEvidence(
+    db,
+    {
+      ...identity,
+      executionPolicy: "classification_only",
+      expected: prior,
+      restoreOriginalChecksum: checksum,
+      recordHandlingReceipt: false,
+    },
+    async (tx) => {
+      const orderMailId = await restoreMissingOrderMailBody(tx, {
+        emailId: prior.id,
+        orderMailId: retained.id,
+        checksum,
+        bodyText: normalized.mail.bodyText,
+        bodyHtml: normalized.mail.bodyHtml,
+      });
+      return orderMailId
+        ? { kind: "restored" as const, orderMailId }
+        : { kind: "skipped" as const };
+    },
+  );
 }
 
 async function acquireEligible(
@@ -640,6 +710,16 @@ async function acquireEligible(
 ): Promise<GmailAcquisitionOutcome> {
   const normalized = normalizeMessage(identity.mailboxId, message);
   const checksum = await originalChecksum(normalized);
+  const restored = await restoreSearchedOriginal(
+    db,
+    input,
+    prior,
+    identity,
+    message,
+    normalized,
+    checksum,
+  );
+  if (restored) return restored;
   if (
     (await deferClassificationRefresh(db, executionPolicy, prior)) ||
     prior?.classificationVersion === HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION
@@ -1092,7 +1172,8 @@ export async function ingestGmailMessages(
     };
     const beforeFetch = await readEmail(db, identity);
     if (
-      (await deferClassificationRefresh(db, executionPolicy, beforeFetch)) ||
+      ((await deferClassificationRefresh(db, executionPolicy, beforeFetch)) &&
+        !(await missingSearchBody(db, input, beforeFetch))) ||
       beforeFetch?.classificationVersion ===
         HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION
     ) {
@@ -1178,7 +1259,10 @@ export async function ingestGmailMessages(
         executionPolicy,
         beforeFetch,
       );
-      if (result.kind === "saved") {
+      if (result.kind === "restored") {
+        outcome.saved.push(messageId);
+        outcome.orderMailIds.push(result.orderMailId);
+      } else if (result.kind === "saved") {
         const preview = await relatedEmailPreview(
           db,
           input,
