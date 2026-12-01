@@ -11,6 +11,7 @@ import {
   durableSqlTarget,
   type DurableSqlEntrypointRpc,
   type DurableSqlOperation,
+  type DurableSqlResult,
   type DurableSqlTarget,
 } from "../src/server/durable-sql-rpc.ts";
 
@@ -133,13 +134,13 @@ async function discover(binding: DurableSqlTarget["binding"] | undefined) {
   );
 }
 
-async function execute(target: DurableSqlTarget, op: DurableSqlOperation) {
+async function execute(
+  target: DurableSqlTarget,
+  op: DurableSqlOperation,
+): Promise<DurableSqlResult> {
   process.env.WRANGLER_LOG = "error";
-  process.env.CLOUDFLARE_ACCOUNT_ID = CF_ACCOUNT_ID;
-  const [{ startRemoteProxySession }, { Miniflare }] = await Promise.all([
-    import("wrangler"),
-    import("miniflare"),
-  ]);
+  const [{ maybeStartOrUpdateRemoteProxySession }, { Miniflare }] =
+    await Promise.all([import("wrangler"), import("miniflare")]);
   const name = "cubby-durable-sql-operator";
   const env = {
     SQL: {
@@ -149,19 +150,16 @@ async function execute(target: DurableSqlTarget, op: DurableSqlOperation) {
       dev: { remote: true },
     },
   } as const;
-  const proxy = await startRemoteProxySession(
-    {
-      SQL: {
-        type: "service",
-        service: productionWorker.name,
-        entrypoint: env.SQL.exportName,
-        remote: true,
-      },
-    },
-    { workerName: name },
-  );
+  const remote = await maybeStartOrUpdateRemoteProxySession({
+    target: "cf",
+    name,
+    account_id: CF_ACCOUNT_ID,
+    env,
+  });
+  if (!remote)
+    throw new Error("Cloudflare remote binding session unavailable.");
+  const proxy = remote.session;
   try {
-    await proxy.ready;
     const runtime = new Miniflare({
       cf: false,
       host: "127.0.0.1",
@@ -189,7 +187,8 @@ async function execute(target: DurableSqlTarget, op: DurableSqlOperation) {
       const { SQL } = await runtime.getBindings<{
         SQL: DurableSqlEntrypointRpc;
       }>();
-      return await SQL.execute(target, op);
+      // Materialize the reply while Miniflare can still resolve the RPC stub.
+      return JSON.parse(JSON.stringify(await SQL.execute(target, op)));
     } finally {
       await runtime.dispose();
     }
