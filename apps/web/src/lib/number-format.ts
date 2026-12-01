@@ -17,7 +17,6 @@ interface CachedNumberFormatOptions {
   notation?: "standard" | "compact";
   signDisplay?: "auto" | "exceptZero" | "always" | "never";
 }
-
 const numberFormatCache = new Map<string, Intl.NumberFormat>();
 
 function cachedNumberFormat(
@@ -142,17 +141,4 @@ export function formatPercent(
     maximumFractionDigits: options.maximumFractionDigits ?? 1,
     signDisplay: options.signDisplay ?? "auto",
   }).format(value);
-}
-
-/** Storage size in binary units, as Postgres prints it: "812 MB", "8.2 GB". */
-export function formatBytes(bytes: number): string {
-  const units = ["bytes", "kB", "MB", "GB", "TB"];
-  let value = bytes;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit += 1;
-  }
-  const digits = unit === 0 || value >= 100 ? 0 : 1;
-  return `${formatCount(value, digits)} ${units[unit]}`;
 }

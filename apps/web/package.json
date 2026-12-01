@@ -34,7 +34,6 @@
     "db:generate": "node ../../scripts/ensure.ts generate && drizzle-kit generate",
     "db:check": "node ../../scripts/ensure.ts generate && drizzle-kit check && node tooling/dev-services/test-services.ts -- tsx tooling/db-check.ts",
     "db:migrate": "tsx tooling/db-migrate.ts",
-    "db:promote-historical-orders": "tsx tooling/historical-accepted-orders.ts",
     "types:check": "node tooling/checks/worker-type-imports.ts --check",
     "build:cf": "tsx tooling/build-cf.ts",
     "deploy:cf": "pnpm run build:cf && node tooling/source-identity.ts > .cloudflare/source-release.json && cf deploy --prebuilt --mode production --secrets-file .cloudflare/source-release.json",

@@ -3735,8 +3735,7 @@ complete invalidation. Passive record reads never discover or publish advice. Si
 browsing stays informational; photo-import choices stay in their Run.
 
 The **Changes by Cubby** tab is the generic audit of automatic decisions, newest first, with family and
-review-status filters; `/automatic-decisions` and the older automatic-application URL redirect there,
-preserving record and audit-family scope, and Workbench bookmarks redirect to the queue or the Product
+review-status filters, and Workbench bookmarks redirect to the queue or the Product
 detail. Field rows offer Keep and "Wrong, clear it" (`suggestion.fieldAuthority`), and editing a
 value there is the correction. Email relevance, automatic Email links,
 mail-import outcomes and automatic-rule receipts enter through declarations; member-made Email link
