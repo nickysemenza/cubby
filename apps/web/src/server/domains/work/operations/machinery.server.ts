@@ -514,14 +514,18 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
     return kernel.needsYou(context.db, {
       ...input,
       additional:
-        input.actor === "agent"
-          ? (await readMemberAgentEmailRecords(context.db, memberPartyId)).map(
-              ({ entity, id, reason }) => ({
-                entity,
-                shortcode: id,
-                firstGap: reason,
-              }),
-            )
+        input.actor === "agent" || input.summary
+          ? (
+              await (
+                input.actor === "agent"
+                  ? readMemberAgentEmailRecords
+                  : readMemberWorkRecords
+              )(context.db, memberPartyId)
+            ).map(({ entity, id, reason }) => ({
+              entity,
+              shortcode: id,
+              firstGap: reason,
+            }))
           : await memberNeedsYouAdditional(context.db, memberPartyId),
     });
   },
