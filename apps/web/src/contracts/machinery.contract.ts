@@ -160,7 +160,7 @@ export const machineryContract = defineContract(
     needsYou: query({
       exposure: "capability",
       description:
-        "Records with a gap supplied by a member, one row per cluster (same entity, gap and offered actions), oldest first; each row carries its cluster's key, size and first records. With `cluster`, that cluster's records instead; with `group`, one reason and record type's; with `summary`, counts by reason and record type. With `actor: agent`, the same read over gaps an agent supplies: research Cubby routes out of Needs you.",
+        "Records with a gap supplied by a member, one row per cluster (same entity, gap and offered actions), oldest first; each row carries its cluster's key, size and first records. With `cluster`, that cluster's records instead; with `group`, one reason and record type's; with `summary`, counts by reason and record type. With `actor: agent`, includes agent-supplied kernel gaps and member-visible Email import research from the Work queue.",
       input: z.strictObject({
         limit: z.number().int().min(1).max(100).optional(),
         offset: z.number().int().nonnegative().optional(),

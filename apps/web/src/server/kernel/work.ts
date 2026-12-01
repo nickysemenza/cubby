@@ -114,7 +114,7 @@ export async function readNeedsYou(
   const memberGap = sql`jsonb_path_query_first(s.gaps, ${gapPath}::jsonpath)`;
   // Literal text keeps the containment probe on the gaps index.
   const memberActor = sql.raw(`s.gaps @> '[{"actor":"${actor}"}]'::jsonb`);
-  const additional = actor === "you" ? (options.additional ?? []) : [];
+  const additional = options.additional ?? [];
   const actionTokens = (gap: SQL) => sql`ARRAY(
     SELECT DISTINCT ref.token
     FROM jsonb_array_elements(coalesce((${gap})->'actions', '[]'::jsonb)) action
@@ -197,7 +197,7 @@ export async function readNeedsYou(
       SELECT *, 0::bigint AS ordinal, NULL::jsonb AS "extraActions" FROM eligible
       UNION ALL
       SELECT extra.item->>'entity', extra.item->>${"shortcode"}, NULL::uuid,
-        NULL::text, NULL::text, NULL::text, 3,
+        NULL::text, NULL::text, NULL::text, ${actor === "agent" ? 4 : 3},
         md5(jsonb_build_array(extra.item->>'entity', NULL, NULL, extra.item->>'firstGap', '[]'::jsonb)::text),
         extra.item->>'firstGap', extra.ordinal, coalesce(extra.item->'actions', '[]'::jsonb)
       FROM jsonb_array_elements(${JSON.stringify(additional)}::jsonb)

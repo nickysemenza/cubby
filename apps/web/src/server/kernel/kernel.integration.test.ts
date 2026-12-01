@@ -1226,6 +1226,16 @@ describe("evidence-facts kernel", () => {
         group: { entity: "vendor", firstGap: "Synthetic queue gap" },
       }),
     ).toEqual({ count: 1, clusterCount: 1, items: combined.items.slice(1) });
+    const agent = await kernel.needsYou(ctx.db, { actor: "agent", additional });
+    expect(agent.count).toBe(2);
+    expect(agent.items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          shortcode: otherSeller.shortcode,
+          stage: "waiting",
+        }),
+      ]),
+    );
   });
 
   it("coalesces declared Catalog creation across scopes and keeps each record's audit provenance", async () => {

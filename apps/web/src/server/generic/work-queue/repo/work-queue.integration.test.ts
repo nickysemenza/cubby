@@ -47,6 +47,7 @@ import {
 } from "~/server/testing/repo.fixtures";
 
 import {
+  readMemberAgentEmailRecordsWith,
   readMemberWorkRecordsWith,
   readRecordWorkQueueWith,
   readWorkQueueWith,
@@ -616,6 +617,60 @@ describe("composed Work queue engine", () => {
     ).toEqual([
       { entity: "product", id: "PRD-AAAAA", reason: "First reason" },
       { entity: "product", id: "PRD-BBBBB", reason: "Synthetic reason" },
+    ]);
+    const emailResearch = {
+      ...fakeSource(
+        "email:import-gap",
+        [
+          {
+            key: "own",
+            recordId: "EML-AAAAA",
+            reasons: ["email:import-gap"],
+            owners: [first.id],
+            executor: "agent",
+          },
+          {
+            key: "own-duplicate",
+            recordId: "EML-AAAAA",
+            reasons: ["email:import-gap"],
+            owners: [first.id],
+            executor: "agent",
+          },
+          {
+            key: "other",
+            recordId: "EML-BBBBB",
+            reasons: ["email:import-gap"],
+            owners: [second.id],
+            executor: "agent",
+          },
+          {
+            key: "human",
+            recordId: "EML-CCCCC",
+            reasons: ["email:import-gap"],
+            owners: [first.id],
+            executor: "human",
+          },
+          {
+            key: "shared",
+            recordId: "EML-DDDDD",
+            reasons: ["email:import-gap"],
+            shared: true,
+            executor: "agent",
+          },
+        ],
+        { entity: "email", executor: "dynamic" },
+      ),
+      reasons: [{ key: "email:import-gap", label: "Unresolved mail import" }],
+    };
+    expect(
+      await readMemberAgentEmailRecordsWith(
+        ctx.db,
+        { sources: [emailResearch], deferrals: [] },
+        first.id,
+      ),
+    ).toEqual([
+      { entity: "email", id: "EML-AAAAA", reason: "Synthetic reason" },
+      { entity: "email", id: "EML-DDDDD", reason: "Synthetic reason" },
     ]);
   });
 

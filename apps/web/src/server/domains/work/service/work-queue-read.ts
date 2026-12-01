@@ -1,6 +1,7 @@
 import type { Database } from "~/server/db";
 import {
   readMemberWorkRecordsWith,
+  readMemberAgentEmailRecordsWith,
   readRecordWorkQueueWith,
   readWorkQueueWith,
 } from "~/server/generic/work-queue/repo/work-queue";
@@ -18,6 +19,16 @@ export const readMemberWorkRecords = async (
   db: Database,
   memberPartyId: Parameters<typeof readMemberWorkRecordsWith>[2],
 ) => readMemberWorkRecordsWith(db, await workQueueComposition(), memberPartyId);
+
+export const readMemberAgentEmailRecords = async (
+  db: Database,
+  memberPartyId: Parameters<typeof readMemberAgentEmailRecordsWith>[2],
+) =>
+  readMemberAgentEmailRecordsWith(
+    db,
+    await workQueueComposition(),
+    memberPartyId,
+  );
 
 /** One record's rows of the same sources and routing, evaluated live. */
 export const readRecordWorkQueue = async (

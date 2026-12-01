@@ -778,6 +778,23 @@ export const readMemberWorkRecordsWith = (
     "member-records",
   );
 
+/** Member-visible Email import research, using the same source and fence as Work. */
+export const readMemberAgentEmailRecordsWith = (
+  db: Database,
+  composition: WorkQueueComposition,
+  memberPartyId: LedgerPartyId | null,
+): Promise<MemberWorkRecord[]> =>
+  queryWorkQueue(
+    db,
+    composition,
+    {
+      input: { view: "agent", entity: ["email"], reason: ["email:import-gap"] },
+      memberPartyId,
+      memberOnly: true,
+    },
+    "member-records",
+  );
+
 /** One record's rows of the same projection; each source scopes itself to
  * the record, so this never plans the whole queue. */
 export async function readRecordWorkQueueWith(

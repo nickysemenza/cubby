@@ -27,7 +27,10 @@ import {
   readCloudStorage,
   readDurableObjectStorage,
 } from "~/server/domains/work/service/storage-inventory";
-import { readMemberWorkRecords } from "~/server/domains/work/service/work-queue-read";
+import {
+  readMemberAgentEmailRecords,
+  readMemberWorkRecords,
+} from "~/server/domains/work/service/work-queue-read";
 import { createAppError } from "~/server/errors/app-error";
 import { authoredFieldWriter } from "~/server/generic/machinery/repo/field-decisions";
 import { buildCrudServices } from "~/server/http/request-context";
@@ -436,7 +439,13 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
       ...input,
       additional:
         input.actor === "agent"
-          ? []
+          ? (await readMemberAgentEmailRecords(context.db, memberPartyId)).map(
+              ({ entity, id, reason }) => ({
+                entity,
+                shortcode: id,
+                firstGap: reason,
+              }),
+            )
           : await memberNeedsYouAdditional(context.db, memberPartyId),
     });
   },
