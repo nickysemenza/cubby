@@ -1090,7 +1090,28 @@ export function reconcileOrderPurchase(
       const storedProduct = quantityPrior?.productId
         ? c.reference("product", quantityPrior.productId)
         : null;
-      // Replaying an accepted association does not infer a new quantity.
+      // Old receipt quantities do not reopen a stock value accepted afterwards.
+      const keepsAcceptedQuantity =
+        quantityPrior?.productQuantity === null &&
+        quantityPrior.lineBasis === "item_line" &&
+        quantityPrior.cost === line.amountMinor &&
+        quantityPrior.purchaseId === purchaseId &&
+        c.recordId(expenseRecords, key) === quantityPrior.id &&
+        sourceProduct &&
+        sourceProduct === storedProduct &&
+        !order.refund &&
+        manualSeeds.some(
+          (seed) =>
+            seed.target === expenseRecords &&
+            seed.naturalKey === key &&
+            seed.baseline &&
+            seed.values.productQuantity === null &&
+            input.manuals.some(
+              (row) =>
+                row.id === seed.fact &&
+                order.observation.createdAt <= row.createdAt,
+            ),
+        );
       const carriedQuantity =
         quantityPrior && sourceProduct && sourceProduct === storedProduct
           ? quantityPrior.productQuantity
@@ -1135,7 +1156,8 @@ export function reconcileOrderPurchase(
           notes: prior?.notes ?? carried?.notes ?? null,
           productId: linkedProductId,
           productQuantity:
-            productId || lumpChoices.has("productId")
+            !keepsAcceptedQuantity &&
+            (productId || lumpChoices.has("productId"))
               ? (line.quantity ?? carriedQuantity)
               : null,
           url: line.productUrl ?? prior?.url ?? null,
