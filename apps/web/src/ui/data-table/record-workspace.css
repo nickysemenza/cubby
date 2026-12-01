@@ -1,20 +1,25 @@
 /*
-  Record cards: a record page, the inspector and the Settings and Account
-  pages draw white cards on the cool grey page canvas. Every width below is
-  the record pane's (the `record` container), never the viewport's.
+  Records as dossiers. A record page, the inspector, Settings, Account and the
+  analytical pages draw bands: one shared left gutter (title, count, total,
+  path, actions, a table's column cue) beside content on one left edge. Every
+  width below is the record pane's (the `record` container), never the
+  viewport's.
 
-  A record is one sheet: the identity row, the glance strip, the Needs you bar,
-  then the main card (lead, standalone sections, notes, Relations, Evidence,
-  Activity) beside the Properties rail. The stack is the base: phones, coarse
-  pointers, the inspector and narrow panes read the rail as a card after the
-  lead. A pane of 62rem or more puts the rail beside the main card.
+  A record is one sheet: the identity row, then the bands on a 12-track grid
+  beside the pinned machinery column. Under 47.5rem of pane (the inspector, a
+  phone) the bands stack, gutters become inline headings and the machinery
+  follows the facts.
 */
 :root {
   --record-card-gap: 0.875rem;
   --record-card-pad: 1rem;
-  --record-rail-width: 20rem;
-  --record-band-gap: 1.5rem;
   --record-sticky-height: 1.75rem;
+  --record-band-gutter: 6.5rem;
+  --record-band-pad: 0.625rem;
+  --record-sheet-pad: 1rem;
+  --record-machinery-width: 17.5rem;
+  --record-ghost-height: 1.75rem;
+  --record-machinery-surface: var(--sidebar);
 }
 .record-workspace {
   min-width: 0;
@@ -59,7 +64,7 @@
   padding-inline: 0.25rem;
 }
 
-/* The glance: one card, its cells ruled by the strip's own hairlines. */
+/* The glance: one strip, its cells ruled by the strip's own hairlines. */
 .record-glance {
   overflow: hidden;
   padding: 0;
@@ -70,110 +75,315 @@
   padding-block: 0.5rem;
 }
 
-/* "Jump to" stands in for the sticky line where the pane is a single stack. */
-.record-jump {
-  display: none;
-}
-@container record (max-width: 40rem) {
-  .record-jump {
-    display: block;
-  }
-  .record-jump:empty {
-    display: none;
-  }
-}
-
-.record-columns {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: var(--record-card-gap);
-}
-.record-main {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: var(--record-band-gap);
-}
-/* Bands share the main card: space and one hairline between them. */
-.record-band {
-  min-width: 0;
-  scroll-margin-top: calc(
-    var(--app-chrome-top) + var(--record-sticky-height) + 0.75rem
-  );
-}
-.record-band:focus {
-  outline: none;
-}
-.record-band + .record-band {
-  border-top: 1px solid var(--hairline-soft);
-  padding-top: var(--record-band-gap);
-}
-.record-band > [data-slot="section-heading"] :is(h2),
-.record-band
-  > [data-detail-section]
-  > [data-slot="section-heading"]
-  :is(h2, h3),
-.record-band
-  > [data-detail-section]
-  > div
-  > [data-slot="section-heading"]
-  :is(h2, h3) {
-  font-size: var(--text-lg);
-  line-height: var(--text-lg--line-height);
-}
-.record-main [data-detail-section],
-.record-rail [data-rail-section] {
-  scroll-margin-top: calc(
-    var(--app-chrome-top) + var(--record-sticky-height) + 0.75rem
-  );
-}
-
-/* Prose reads at a book measure, never the card's width. */
+/* Prose reads at a book measure, never the band's width. */
 .record-prose {
   max-width: 68ch;
   text-wrap: pretty;
 }
 
-/* Properties: every singular fact as label and value on one value edge. */
-.record-rail {
-  --fact-row-height: 1.5rem;
+/* The sheet: bands beside the machinery column, one card. */
+.record-sheet {
   display: flex;
+  min-width: 0;
   flex-direction: column;
-  gap: 1rem;
-  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  background: var(--card);
+}
+.record-bands {
+  display: contents;
+}
+.record-bands > * {
+  min-width: 0;
+  padding-inline: var(--record-sheet-pad);
+}
+/* Figures and Needs you sit flush in the sheet, ruled under. */
+.record-figures,
+.record-needs-slot {
+  padding-inline: 0;
+  border-bottom: 1px solid var(--hairline-soft);
+}
+.record-figures .record-card,
+.record-needs-slot .record-card {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.record-needs-slot .record-card {
+  padding-inline: var(--record-sheet-pad);
+}
+
+/* One band: gutter and content. */
+.record-band {
+  min-width: 0;
+  padding-block: var(--record-band-pad);
+  border-top: 1px solid var(--hairline-soft);
   scroll-margin-top: calc(
     var(--app-chrome-top) + var(--record-sticky-height) + 0.75rem
   );
 }
-.record-rail:focus {
+.record-figures + .record-band,
+.record-needs-slot + .record-band {
+  border-top: 0;
+}
+.record-band:focus {
   outline: none;
 }
-.record-rail-cover {
-  display: block;
-  overflow: hidden;
-  aspect-ratio: 4 / 3;
-  border-radius: 0.5rem;
-  background: var(--muted);
-  box-shadow: inset 0 0 0 1px
-    color-mix(in srgb, var(--foreground) 8%, transparent);
-  position: relative;
+.record-band:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
 }
-.record-rail-group {
+.record-band-gutter {
+  display: flex;
   min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 0.5rem;
+  row-gap: 0.125rem;
+  padding-bottom: 0.375rem;
+  font-size: var(--text-xs);
+  line-height: 1rem;
+  color: var(--muted-foreground);
 }
-.record-rail-group:focus {
+.record-band-title {
+  min-width: 0;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  line-height: 1.25rem;
+  color: var(--foreground-strong);
+  overflow-wrap: anywhere;
+}
+.record-band-count,
+.record-band-total {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.record-band-count:empty {
+  display: none;
+}
+.record-band-total {
+  font-weight: 600;
+  color: var(--foreground-strong);
+}
+.record-band-share {
+  width: 100%;
+}
+.record-band-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.125rem 0.5rem;
+  margin-inline-start: auto;
+}
+/* Gutter commands read as quiet links, never as buttons on a toolbar. */
+.record-band-actions [data-slot="button"] {
+  height: auto;
+  min-height: 0;
+  gap: 0.25rem;
+  padding: 0.125rem 0;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+.record-band-actions [data-slot="button"]:hover {
+  background: transparent;
+  color: var(--foreground);
+}
+.record-band-actions [data-slot="button"] svg {
+  width: 0.75rem;
+  height: 0.75rem;
+}
+.record-band-cue:empty {
+  display: none;
+}
+.record-band-caption {
+  margin-bottom: 0.25rem;
+  font-size: var(--text-xs);
+  line-height: 1.125rem;
+  color: var(--muted-foreground);
+}
+.record-band-body {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--section-body-gap);
+}
+.record-band-body[hidden] {
+  display: none;
+}
+/* A band without a title of its own spans the gutter too. */
+.record-band[data-band="bare"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* A ghost: an empty band as one dashed line holding its title and commands. */
+.record-band:is([data-band="ghost"], [data-band="pending"]) {
+  align-self: start;
+  border-top: 0;
+  padding-block: 0.25rem;
+}
+.record-band:is([data-band="ghost"], [data-band="pending"])
+  > .record-band-gutter {
+  min-height: var(--record-ghost-height);
+  flex-wrap: nowrap;
+  align-items: center;
+  border: 1px dashed var(--border);
+  border-radius: 0.25rem;
+  padding: 0 0.5rem;
+}
+.record-band:is([data-band="ghost"], [data-band="pending"]) .record-band-title {
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--foreground);
+}
+.record-band[data-band="pending"] > .record-band-gutter {
+  border-style: dotted;
+}
+
+/* The machinery column: Cubby's own reading of the record. */
+.record-machinery {
+  min-width: 0;
+  border-top: 1px solid var(--border);
+  background: var(--record-machinery-surface);
+  padding: 0.75rem var(--record-sheet-pad);
+  font-size: var(--text-xs);
+  line-height: 1.125rem;
+}
+.record-machinery:focus {
   outline: none;
 }
-.record-rail-foot {
-  display: grid;
-  gap: 0.125rem;
-  border-top: 1px solid var(--border);
-  padding-top: 0.5rem;
+/* The narrow pane's status line, first. */
+.record-strip {
+  min-width: 0;
+  border-bottom: 1px solid var(--border);
+  background: var(--record-machinery-surface);
+  padding: 0.375rem var(--record-sheet-pad);
+  font-size: var(--text-xs);
+  line-height: 1rem;
 }
-/* A stacked rail shows its first group until the member asks for the rest. */
-.record-rail [data-properties-more][hidden] {
+.record-strip:empty {
   display: none;
+}
+.record-footer {
+  border-top: 1px solid var(--hairline-soft);
+  padding-block: var(--record-band-pad);
+}
+
+/* Wide pane: the gutter beside the content, the machinery pinned beside the
+   bands. */
+@container record (min-width: 47.5rem) {
+  .record-sheet[data-machinery] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) var(--record-machinery-width);
+    align-items: start;
+  }
+  .record-bands {
+    display: grid;
+    min-width: 0;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    column-gap: 1.25rem;
+    padding-inline: var(--record-sheet-pad);
+    align-content: start;
+  }
+  .record-bands > * {
+    grid-column: 1 / -1;
+    padding-inline: 0;
+  }
+  .record-figures,
+  .record-needs-slot {
+    margin-inline: calc(-1 * var(--record-sheet-pad));
+  }
+  .record-band:not([data-band="ghost"], [data-band="pending"]) {
+    display: grid;
+    grid-template-columns: var(--record-band-gutter) minmax(0, 1fr);
+    column-gap: 1rem;
+  }
+  .record-band:not([data-band="ghost"], [data-band="pending"])
+    > .record-band-gutter {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: flex-start;
+    align-content: start;
+    padding-bottom: 0;
+  }
+  .record-band:not([data-band="ghost"], [data-band="pending"])
+    .record-band-actions {
+    flex-direction: column;
+    align-items: flex-start;
+    margin-inline-start: 0;
+    margin-top: 0.25rem;
+  }
+  .record-band[data-band="bare"] > .record-band-body {
+    grid-column: 1 / -1;
+  }
+  .record-bands > [data-span="ghost"] {
+    grid-column: span 6;
+  }
+  .record-strip {
+    display: none;
+  }
+  .record-machinery {
+    position: sticky;
+    top: calc(var(--app-chrome-top) + var(--record-sticky-height));
+    max-height: calc(
+      100dvh - var(--app-chrome-top) - var(--record-sticky-height)
+    );
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border-top: 0;
+    border-inline-start: 1px solid var(--border);
+    border-start-end-radius: 0.75rem;
+  }
+}
+/* A pane wide enough to read two bands side by side pairs the small ones. */
+@container record (min-width: 64rem) {
+  .record-bands > [data-span="half"] {
+    grid-column: span 6;
+  }
+  .record-bands > [data-span="ghost"] {
+    grid-column: span 4;
+  }
+}
+
+/* Grouped bands on Settings, Account and the analytical pages. */
+.record-band-groups {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--record-card-gap);
+}
+.record-band-group {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  background: var(--card);
+  scroll-margin-top: calc(var(--app-chrome-top) + 1rem);
+}
+.record-band-group:focus {
+  outline: none;
+}
+.record-band-group-title {
+  padding: 0.625rem var(--record-sheet-pad) 0;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+}
+.record-band-group .record-bands {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  column-gap: 1.25rem;
+  padding-inline: var(--record-sheet-pad);
+}
+.record-band-group .record-bands > * {
+  grid-column: 1 / -1;
+  padding-inline: 0;
+}
+.record-band-group .record-band:first-child {
+  border-top: 0;
 }
 
 /* The line that stands for the title once it scrolls away. It takes no room
@@ -192,11 +402,12 @@
   display: flex;
   height: var(--record-sticky-height);
   align-items: center;
-  gap: 0.125rem;
+  gap: 0.5rem;
   overflow: hidden;
   border-bottom: 1px solid var(--border);
   background: var(--card);
   padding-inline: var(--record-card-gap);
+  font-size: var(--text-sm);
   white-space: nowrap;
   visibility: hidden;
   opacity: 0;
@@ -219,34 +430,16 @@
   flex: 0 1 auto;
   align-items: center;
   gap: 0.5rem;
-  margin-inline-end: 0.5rem;
   border-inline-end: 1px solid var(--border);
   padding-inline-end: 0.75rem;
   font-weight: 600;
   color: var(--foreground-strong);
 }
-.record-anchor {
-  display: inline-flex;
-  height: 1.375rem;
-  flex: none;
-  align-items: center;
-  gap: 0.3125rem;
-  border-radius: 0.375rem;
-  padding-inline: 0.5rem;
-  font-size: var(--text-sm);
-  font-weight: 500;
+.record-sticky-current {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--muted-foreground);
-  outline: none;
-}
-.record-anchor:hover {
-  color: var(--foreground);
-}
-.record-anchor:focus-visible {
-  box-shadow: 0 0 0 2px var(--ring);
-}
-.record-anchor[aria-current] {
-  background: var(--row-current);
-  color: var(--foreground-strong);
 }
 @container record (max-width: 40rem) {
   .record-sticky {
@@ -260,58 +453,27 @@
   box-shadow: inset 2px 0 0 var(--link);
 }
 
-/* Ledger rows: chevron, name, one-line digest, count. */
-.record-ledger {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-}
-.record-ledger-row {
-  min-width: 0;
-  border-top: 1px solid var(--hairline-soft);
-}
-.record-ledger-row:first-child {
-  border-top: 0;
-}
-.record-ledger-head {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 0.5rem;
-}
-.record-ledger-trigger,
+/* A ledger line (Today's months, locations and views): name, digest and
+   figure. Its tracks share the card's width, so a narrow card keeps the
+   digest readable. */
 .record-ledger-line {
   display: grid;
   width: 100%;
   min-width: 0;
   min-height: 2.75rem;
-  grid-template-columns: 0.75rem minmax(6rem, 11rem) minmax(0, 1fr) auto;
+  grid-template-columns: minmax(3rem, 2fr) minmax(0, 3fr) auto;
   padding-block: 0.25rem;
   align-items: center;
   column-gap: 0.625rem;
-  border-radius: 0.25rem;
+  border-top: 1px solid var(--hairline-soft);
   padding-inline: 0.125rem;
   text-align: start;
   font-size: var(--text-base);
   line-height: var(--text-base--line-height);
   outline: none;
 }
-/* A ledger line with nothing to open (Today's months, locations and views):
-   the same name, digest and figure, with no chevron. Its tracks share the
-   card's width, so a narrow card keeps the digest readable. */
-.record-ledger-line {
-  grid-template-columns: minmax(3rem, 2fr) minmax(0, 3fr) auto;
-  border-top: 1px solid var(--hairline-soft);
-  border-radius: 0;
-}
 .record-ledger-line:first-child {
   border-top: 0;
-}
-.record-ledger-trigger:hover {
-  background: var(--row-hover);
-}
-.record-ledger-trigger:focus-visible {
-  box-shadow: 0 0 0 2px var(--ring);
 }
 .record-ledger-name {
   min-width: 0;
@@ -332,42 +494,6 @@
   font-variant-numeric: tabular-nums;
   color: var(--muted-foreground);
 }
-.record-ledger-actions {
-  display: flex;
-  flex: none;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
-  font-size: var(--text-xs);
-  color: var(--muted-foreground);
-}
-.record-ledger-body {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: var(--section-body-gap);
-  padding: 0.25rem 0 0.75rem;
-}
-.record-ledger [data-folded-sections] {
-  border-top: 1px solid var(--hairline-soft);
-  padding-top: 0.5rem;
-}
-.record-ledger [data-folded-sections]:first-child {
-  border-top: 0;
-}
-/* A narrow card drops the digest under the name. */
-@container record (max-width: 30rem) {
-  .record-ledger-trigger {
-    grid-template-columns: 0.75rem minmax(0, 1fr) auto;
-    row-gap: 0;
-    padding-block: 0.375rem;
-  }
-  .record-ledger-digest {
-    grid-row: 2;
-    grid-column: 2 / -1;
-    white-space: normal;
-  }
-}
 
 /* The hint line names the keys; only a fine-pointer page has them. */
 .record-hints {
@@ -381,86 +507,15 @@
   gap: 0;
   padding: 0;
 }
-:root[data-hosted-workspace] .record-card {
+:root[data-hosted-workspace] :is(.record-card, .record-sheet) {
   border: 0;
   border-radius: 0;
+}
+:root[data-hosted-workspace] .record-card {
   padding: 0.5rem;
 }
 :root[data-hosted-workspace] .record-title {
   padding: 0.5rem;
-}
-:root[data-hosted-workspace] .record-columns {
-  gap: 0;
-}
-:root[data-hosted-workspace] .record-rail {
-  border-top: 1px solid var(--border);
-}
-
-@container record (min-width: 62rem) {
-  .record-columns[data-rail] {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) var(--record-rail-width);
-    grid-template-rows: auto 1fr;
-    align-items: start;
-    column-gap: var(--record-card-gap);
-    row-gap: 0;
-  }
-  .record-columns[data-rail] > .record-main {
-    grid-column: 1;
-  }
-  /* Beside the rail the lead and the bands under it read as one card. */
-  .record-lead[data-joined] {
-    border-bottom: 0;
-    border-end-start-radius: 0;
-    border-end-end-radius: 0;
-    padding-bottom: var(--record-band-gap);
-  }
-  .record-rest[data-joined] {
-    border-top: 0;
-    border-start-start-radius: 0;
-    border-start-end-radius: 0;
-    padding-top: 0;
-  }
-  .record-rest[data-joined] > .record-band:first-child {
-    border-top: 1px solid var(--hairline-soft);
-    padding-top: var(--record-band-gap);
-  }
-  .record-columns[data-rail] > .record-rail {
-    position: sticky;
-    top: calc(
-      var(--app-chrome-top) + var(--record-sticky-height) +
-        var(--record-card-gap)
-    );
-    grid-column: 2;
-    grid-row: 1 / span 2;
-    max-height: calc(
-      100dvh - var(--app-chrome-top) - var(--record-sticky-height) - 3rem
-    );
-    overflow-y: auto;
-    overscroll-behavior: contain;
-  }
-  .record-anchor[data-stacked-only] {
-    display: none;
-  }
-  .record-rail [data-properties-more][hidden] {
-    display: block;
-  }
-  .record-rail [data-properties-toggle] {
-    display: none;
-  }
-}
-/* Stacked without a rail beside them, the lead and the rest are one card
-   when nothing sits between them. */
-.record-columns:not([data-rail]) > .record-lead[data-joined] {
-  border-bottom: 0;
-  border-end-start-radius: 0;
-  border-end-end-radius: 0;
-  margin-bottom: calc(-1 * var(--record-card-gap));
-}
-.record-columns:not([data-rail]) > .record-rest[data-joined] {
-  border-top: 0;
-  border-start-start-radius: 0;
-  border-start-end-radius: 0;
 }
 
 @media (min-width: 48rem) and (hover: hover) and (pointer: fine) {
@@ -472,19 +527,15 @@
     line-height: 1.25rem;
   }
   :root:not([data-hosted-workspace]) .record-workspace {
-    font-size: var(--text-base);
-    line-height: var(--text-base--line-height);
+    font-size: var(--text-sm);
+    line-height: var(--text-sm--line-height);
   }
   :root:not([data-hosted-workspace]) [data-record-page] .record-workspace {
     --record-card-gap: 0.875rem;
     padding: 0.75rem 1rem 0;
   }
-  :root:not([data-hosted-workspace])
-    :is(.record-ledger-trigger, .record-ledger-line) {
+  :root:not([data-hosted-workspace]) .record-ledger-line {
     min-height: 2.25rem;
-  }
-  :root:not([data-hosted-workspace]) .record-band .record-ledger-trigger {
-    min-height: 1.625rem;
   }
   :root:not([data-hosted-workspace]) [data-record-page] .record-hints {
     position: sticky;

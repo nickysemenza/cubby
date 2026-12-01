@@ -4,7 +4,11 @@ import { entityRoster } from "@cubby/schemas/entity-roster";
 import { embeddableEntitySchema } from "@cubby/schemas/search";
 import { ArrowRightIcon } from "@phosphor-icons/react/dist/csr/ArrowRight";
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  type QueryClient,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
   Fragment,
@@ -27,6 +31,7 @@ import { supportsEntityGraph } from "~/entity/relationships/entity-relations";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { formatCount, formatCurrency } from "~/lib/number-format";
 import { Picker } from "~/ui/combobox/picker";
+import type { IndexedSection } from "~/ui/data-table/indexed-sections";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { Button } from "~/ui/primitives/button";
 import { Skeleton } from "~/ui/primitives/skeleton";
@@ -492,4 +497,35 @@ function EmptyRelationName({
       {dialog}
     </span>
   );
+}
+
+/**
+ * The record's connection map as its band; null for an entity without a
+ * graph. Placeholder until the connection map replaces the groups above.
+ */
+export function connectionMapBand(
+  _queryClient: QueryClient,
+  {
+    entity,
+    recordId,
+    relations,
+  }: {
+    entity: GenericDetailEntity;
+    recordId: string;
+    relations: readonly RecordRelationSection[];
+  },
+): IndexedSection | null {
+  if (!supportsEntityGraph(entity)) return null;
+  return {
+    id: "connections",
+    title: "Connections",
+    content: (
+      <RecordRelations
+        entity={entity}
+        recordId={recordId}
+        relations={[]}
+        listedRelations={relations.map((section) => section.relation)}
+      />
+    ),
+  };
 }

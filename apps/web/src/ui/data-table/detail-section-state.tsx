@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect } from "react";
 
-/** Loaded row counts inform headings and empty state; pending reads report
- * undefined. Reporting outside a section is a safe no-op. */
+/** Loaded row counts inform the band's gutter and its ghost state; pending
+ * reads report undefined. Reporting outside a band is a safe no-op. */
 export const SectionCountContext = createContext<
   ((count: number | undefined) => void) | null
 >(null);
@@ -14,7 +14,8 @@ export function useSectionCount(count: number | undefined) {
   }, [setCount, count]);
 }
 
-/** A resolved empty body stays reachable; loading and errors must report false. */
+/** A resolved empty body turns its band into a ghost cell; loading and errors
+ * must report false. */
 export const SectionEmptyContext = createContext<
   ((empty: boolean) => void) | null
 >(null);
@@ -27,24 +28,23 @@ export function useSectionEmpty(empty: boolean) {
 }
 
 /**
- * One line that stands for a section's body while it is closed: what it holds
- * in words ("2 mailboxes connected", "Matched · $42.99"). Pending reads report
- * undefined, so the row keeps its declared digest. Outside a section it is a
- * safe no-op.
+ * The band's total under its count in the gutter ("$24.00"): money this
+ * record owns. Pending reads report undefined. Outside a band it is a safe
+ * no-op.
  */
-export const SectionDigestContext = createContext<
-  ((digest: string | undefined) => void) | null
+export const SectionTotalContext = createContext<
+  ((total: string | undefined) => void) | null
 >(null);
-export function useSectionDigest(digest: string | undefined) {
-  const report = useContext(SectionDigestContext);
+export function useSectionTotal(total: string | undefined) {
+  const report = useContext(SectionTotalContext);
   useEffect(() => {
-    report?.(digest || undefined);
+    report?.(total || undefined);
     return () => report?.(undefined);
-  }, [report, digest]);
+  }, [report, total]);
 }
 
-/** What the section index shows for one section: list sections carry a row
- * count (0 included); other sections only report emptiness. */
+/** What a band reports to its page: list bands carry a row count (0
+ * included); other bands only report emptiness. */
 export interface SectionIndexState {
   empty: boolean;
   count: number | undefined;
@@ -52,4 +52,16 @@ export interface SectionIndexState {
 export const SectionIndexRegistryContext = createContext<
   ((id: string, state: SectionIndexState | undefined) => void) | null
 >(null);
-export const ContinuousDetailContext = createContext(false);
+
+/** The band a component renders in: its state and its gutter's cue slot. */
+export interface BandState {
+  empty: boolean;
+  count: number | undefined;
+  /**
+   * The gutter element that holds a table's column cue ("+N empty", "+N
+   * columns ›"); a band's table portals its cue here. Null outside a band.
+   */
+  cue: HTMLElement | null;
+}
+export const BandContext = createContext<BandState | null>(null);
+export const useBand = () => useContext(BandContext);

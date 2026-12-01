@@ -10,12 +10,6 @@ import { absorbedRecordNotice } from "@cubby/schemas/field-envelope-presentation
 import { imageOut, partitionEntityFiles } from "@cubby/schemas/image";
 import { publicImageUrl } from "@cubby/schemas/image-summary";
 import { parseShortcode } from "@cubby/shared";
-import { ClockIcon } from "@phosphor-icons/react/dist/csr/Clock";
-import { FileTextIcon } from "@phosphor-icons/react/dist/csr/FileText";
-import { ImageIcon } from "@phosphor-icons/react/dist/csr/Image";
-import { InfoIcon } from "@phosphor-icons/react/dist/csr/Info";
-import { LinkIcon } from "@phosphor-icons/react/dist/csr/Link";
-import { PuzzlePieceIcon } from "@phosphor-icons/react/dist/csr/PuzzlePiece";
 import {
   useQuery,
   useQueryClient,
@@ -35,7 +29,6 @@ import {
   type EntityEditDialogRequest,
 } from "~/entity/editing/entity-edit-dialog";
 import type { EditableEntity } from "~/entity/editing/types";
-import { entities, isBrowserRoutedEntity } from "~/entity/entities";
 import { isGeneratedBrowserCrudEntity } from "~/entity/entity-contracts";
 import {
   entityDisplayImageKey,
@@ -49,22 +42,17 @@ import {
   type ImageChainQueryOptions,
 } from "~/entity/fields/explanation/image-chain";
 import { WhyValue } from "~/entity/fields/explanation/why-value";
-import {
-  MachineryStateFallback,
-  RecordMachineryHeader,
-} from "~/entity/machinery/record-machinery";
 import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
 import type { DetailHeroActions } from "~/entity/page/entity-page-header";
 import { Page } from "~/entity/page/page";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
+import type { IndexedSection } from "~/ui/data-table/indexed-sections";
 import { focusFirstProperty } from "~/ui/data-table/record-workspace";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
 import { VisibleContent } from "~/ui/hooks/visible-content";
 import { Button } from "~/ui/primitives/button";
-import { Skeleton } from "~/ui/primitives/skeleton";
 import { FactsAddProvider } from "~/ui/records/facts";
 import { KindTag } from "~/ui/records/kind-tag";
-import { StateBadge } from "~/ui/records/state-badge";
 import { Badge } from "~/ui/reui/badge";
 
 import { DocumentViewerList } from "../../ui/media/document-viewer-list";
@@ -76,18 +64,12 @@ import {
 import { EntityActionButtons } from "../actions/entity-actions";
 import EntityImageList from "../components/entity-image-list";
 import { supportsEntityGraph } from "../relationships/entity-relations";
-import {
-  buildDetailSections,
-  type DetailSection,
-  DetailSections,
-  recordSectionsStorageKey,
-} from "../table/detail-page";
+import { DetailSections } from "../table/detail-page";
 import {
   EntityTimeline,
   type EntityTimelineOperations,
 } from "../timeline/entity-timeline";
 import { DetailActionProvider, DetailActionTarget } from "./detail-action-bar";
-import { DetailActivity } from "./detail-activity";
 import { detailEditOverrideFor } from "./detail-edit-overrides";
 import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";
 import { detailSlotsFor } from "./detail-slots";
@@ -101,6 +83,7 @@ import {
   RelationStaticSkeleton,
   relationSkeletonRows,
 } from "./entity-relation-table";
+import { factBandIds, factBands } from "./record-facts";
 import {
   aiSummaryOf,
   RecordAiSummary,
@@ -108,19 +91,13 @@ import {
   recordKindOf,
   recordStateOf,
 } from "./record-header";
-import { RecordNotes, RecordProperties } from "./record-properties";
 import {
-  QualitySectionChecks,
-  RecordQualityProvider,
-  useQualityCheckSections,
-  useQualityGapSections,
-} from "./record-quality";
-import { RecordRelations } from "./record-relations";
-import {
-  declaredNeedsOf,
-  RecordGlance,
-  RecordNeedsBar,
-} from "./record-signals";
+  RecordMachineryColumn,
+  RecordMachineryStrip,
+} from "./record-machinery-column";
+import { QualitySectionChecks, RecordQualityProvider } from "./record-quality";
+import { connectionMapBand } from "./record-relations";
+import { RecordGlance, RecordNeedsBar } from "./record-signals";
 
 /** A fine-pointer desktop edits properties in place; a phone opens the form. */
 const FINE_DESKTOP =
@@ -147,30 +124,14 @@ const presentationOf = (
 ): CompiledEntityPresentation & { singular: string } =>
   entityMetadata(queryClient, entity).summary;
 
-const sectionIcon = (kind: DeclaredSection["kind"]) => {
-  switch (kind) {
-    case "fields":
-      return InfoIcon;
-    case "relation":
-      return LinkIcon;
-    case "timeline":
-      return ClockIcon;
-    case "slot":
-      return PuzzlePieceIcon;
-  }
-};
-
 /**
- * Beside the title: the kind tag, then the state once. An entity with a
- * machinery capability states it in the machinery header's stage line; any
- * other draws its declared `presentation.state` as `StateBadge`, or keeps its
- * declared hero chip.
+ * Beside the title: the kind tag, and the declared hero chip when the record
+ * has no state. The state itself leads the machinery column.
  */
 function headerStatus<E extends GenericDetailEntity>(
   queryClient: QueryClient,
   entity: E,
   record: DetailRecordOf<E>,
-  id: string,
 ) {
   const kind = recordKindOf(queryClient, entity, record);
   const state = recordStateOf(queryClient, entity, record);
@@ -184,46 +145,30 @@ function headerStatus<E extends GenericDetailEntity>(
   const chip = chipField
     ? heroChipLabel(queryClient, entity, record, chipField)
     : null;
-  if (!kind && !state && chip === null) return undefined;
+  if (!kind && chip === null) return undefined;
   return (
     <>
       {kind ? <KindTag option={kind} /> : null}
-      <MachineryStateFallback entity={entity} id={id}>
-        {state ? (
-          <StateBadge
-            size="header"
-            option={state.option}
-            phase={state.phase}
-            reason={
-              // The Needs you bar already says it.
-              declaredNeedsOf(queryClient, entity, record).some(
-                (item) =>
-                  item.title === state.reason || item.subtitle === state.reason,
-              )
-                ? null
-                : state.reason
-            }
-            wait={state.wait}
-            stalled={state.stalled}
-          />
-        ) : chip !== null ? (
-          <Badge variant="secondary">{chip}</Badge>
-        ) : null}
-      </MachineryStateFallback>
+      {chip !== null ? <Badge variant="secondary">{chip}</Badge> : null}
     </>
   );
 }
 
-function SlotFallback() {
-  return <Skeleton className="h-16 w-full" />;
+/** A band's content on its way: one quiet line, never a grey box. */
+function BandPending() {
+  return (
+    <output className="flex h-(--table-row-height) items-center text-xs text-muted-foreground">
+      Loading…
+    </output>
+  );
 }
 
 /** The journal variant leads with its relation; the record's own fields follow. */
 function orderSections(
   variant: CompiledEntityPresentation["detail"]["variant"],
   declared: readonly DeclaredSection[],
-  built: DetailSection[],
-): DetailSection[] {
+  built: IndexedSection[],
+): IndexedSection[] {
   if (variant !== "journal") return built;
   const kindOf = new Map(declared.map((section) => [section.id, section.kind]));
   const relations = built.filter(
@@ -248,29 +193,20 @@ function declaredSections<E extends GenericDetailEntity>(
   record: DetailRecordOf<E>,
   bag: DetailRecordBag,
   operations: GenericEntityDetailOperations,
-  placement: {
-    omitTitle: boolean;
-    relationCount?: (relation: string) => number | undefined;
-  } = { omitTitle: false },
-): DetailSection[] {
+  relationCount: (relation: string) => number | undefined,
+): IndexedSection[] {
   const { detail, singular } = presentationOf(queryClient, entity);
   const slots = detailSlotsFor(entity);
   const unsummarized = (keys: readonly string[]) =>
     detailSectionFields(queryClient, entity, record, keys, {
-      omitTitle: placement.omitTitle,
+      omitTitle: true,
     });
   const sections = detail.sections.filter((section) =>
     onDetailSurface(section, "web"),
   );
-  const built = sections.flatMap((section): DetailSection[] => {
-    const base = {
-      id: section.id,
-      group: section.group,
-      icon: sectionIcon(section.kind),
-      relation: section.kind === "relation",
-    };
+  const built = sections.flatMap((section): IndexedSection[] => {
     switch (section.kind) {
-      // Singular facts live in the Properties rail, never in a section.
+      // Singular facts are the fact bands.
       case "fields":
         return [];
       case "relation": {
@@ -283,13 +219,9 @@ function declaredSections<E extends GenericDetailEntity>(
             : undefined);
         return [
           {
-            ...base,
-            // The index leads a relation with the records it lists.
-            icon: isBrowserRoutedEntity(plan.target)
-              ? entities[plan.target].phosphorIcon
-              : base.icon,
+            id: section.id,
             title: section.title,
-            overflowVisible: true,
+            pairs: "one-row",
             headerAction: (
               <RelationSectionActions
                 plan={plan}
@@ -311,7 +243,7 @@ function declaredSections<E extends GenericDetailEntity>(
                   plan={plan}
                   recordId={bag.id}
                   title={section.title}
-                  expectedRows={placement.relationCount?.(section.relation)}
+                  expectedRows={relationCount(section.relation)}
                   operations={operations.list}
                   emptyLabel={
                     section.empty ??
@@ -330,7 +262,7 @@ function declaredSections<E extends GenericDetailEntity>(
         // with `capabilities.timeline`.
         return [
           {
-            ...base,
+            id: section.id,
             title: section.title,
             content: (
               <EntityTimeline
@@ -353,10 +285,9 @@ function declaredSections<E extends GenericDetailEntity>(
         // SAFETY: the slot is this entity's own (see above).
         return [
           {
-            ...base,
+            id: section.id,
             title,
             bare: section.title === null,
-            collapsed: slot.collapsed,
             headerAction: section.explanationField ? (
               <WhyValue
                 entity={entity}
@@ -367,7 +298,7 @@ function declaredSections<E extends GenericDetailEntity>(
               />
             ) : undefined,
             content: (
-              <Suspense fallback={<SlotFallback />}>
+              <Suspense fallback={<BandPending />}>
                 <Slot record={record as never} />
               </Suspense>
             ),
@@ -389,7 +320,7 @@ function declaredSections<E extends GenericDetailEntity>(
     }
     const expected =
       declared?.kind === "relation"
-        ? placement.relationCount?.(declared.relation)
+        ? relationCount(declared.relation)
         : undefined;
     return {
       ...section,
@@ -406,7 +337,7 @@ function declaredSections<E extends GenericDetailEntity>(
                 )}
               />
             ) : (
-              <SlotFallback />
+              <BandPending />
             )
           }
         >
@@ -556,9 +487,9 @@ export function GenericEntityDetail<E extends GenericDetailEntity>(
 }
 
 /**
- * The record's sections in reading order, with the generic sections every
- * record carries (Activity, Images, Documents), each knowing its batched count
- * and wrapped with the quality results its evidence owns.
+ * The record's declared bands in reading order, then the generic Images and
+ * Documents every record carries, each knowing its batched count and carrying
+ * the quality results its evidence owns.
  */
 function useRecordSections<E extends GenericDetailEntity>(
   entity: E,
@@ -588,30 +519,18 @@ function useRecordSections<E extends GenericDetailEntity>(
     record,
     bag,
     operations,
-    { omitTitle: true, relationCount: relationCounts.count },
+    relationCounts.count,
   );
-  // Change history plus declared dated relations, merged into one timeline.
-  const timeline =
-    entityMetadata(queryClient, entity).descriptor.auditable ||
-    detail.activityRelations.length > 0;
-  if (timeline)
-    sections.push({
-      id: "history",
-      title: "Activity",
-      icon: ClockIcon,
-      group: "card",
-      declared: false,
-      content: <DetailActivity entity={entity} id={bag.id} />,
-    });
-
-  const imageDigest = images.length
-    ? images
-        .slice(0, 3)
-        .map((image) => image.filename)
-        .join(" · ")
-    : undefined;
+  const imageChain = (
+    <RecordImageChain
+      entity={entity}
+      id={bag.id}
+      explain={operations.imageChain}
+    />
+  );
   // Derived from capabilities, never declared: a gallery's photos edit
-  // inline; a cover/logo shows what is attached; documents get a viewer.
+  // inline, so its band keeps its own Add while empty; a cover or logo shows
+  // what is attached; documents get a viewer.
   if (isGalleryEntity(entity) && isGeneratedBrowserCrudEntity(entity)) {
     const { EntityPhotosSection } = featureRegistry().components;
     // SAFETY: `isGalleryEntity` proves the entity stores a gallery, and a
@@ -620,18 +539,10 @@ function useRecordSections<E extends GenericDetailEntity>(
     sections.push({
       id: "images",
       title: "Images",
-      count: images.length,
-      digest: imageDigest,
-      icon: ImageIcon,
-      group: "card",
-      declared: false,
+      count: images.length > 0 ? images.length : undefined,
       content: (
         <>
-          <RecordImageChain
-            entity={entity}
-            id={bag.id}
-            explain={operations.imageChain}
-          />
+          {imageChain}
           <EntityPhotosSection
             entity={entity as never}
             id={bag.id as never}
@@ -644,18 +555,10 @@ function useRecordSections<E extends GenericDetailEntity>(
     sections.push({
       id: "images",
       title: "Images",
-      count: images.length,
-      digest: imageDigest,
-      icon: ImageIcon,
-      group: "card",
-      declared: false,
+      knownCount: images.length,
       content: (
         <>
-          <RecordImageChain
-            entity={entity}
-            id={bag.id}
-            explain={operations.imageChain}
-          />
+          {imageChain}
           <EntityImageList images={images} />
         </>
       ),
@@ -664,15 +567,8 @@ function useRecordSections<E extends GenericDetailEntity>(
   sections.push({
     id: "documents",
     title: "Documents",
-    count: documents.length,
-    digest: documents.map((document) => document.filename).join(" · "),
-    icon: FileTextIcon,
-    group: "card",
-    declared: false,
-    content:
-      documents.length > 0 ? (
-        <DocumentViewerList documents={documents} />
-      ) : null,
+    knownCount: documents.length,
+    content: <DocumentViewerList documents={documents} />,
   });
   const relationOf = new Map(
     detail.sections.flatMap((section) =>
@@ -682,34 +578,23 @@ function useRecordSections<E extends GenericDetailEntity>(
   // Match declaredSections: the first relation streams immediately, so a
   // fragment naming it has a mounted destination before counts load.
   const firstRelation = sections.find((section) => relationOf.has(section.id));
-  const withQualityChecks = (section: DetailSection): DetailSection => ({
-    ...section,
-    content: (
-      <>
-        <QualitySectionChecks section={section.id} />
-        {detail.sections.some((declared) => declared.id === section.id) ? (
-          section.content
-        ) : (
-          <VisibleContent fallback={<SlotFallback />}>
-            {section.content}
-          </VisibleContent>
-        )}
-      </>
-    ),
-  });
-  const placed = sections.map((section): DetailSection => {
+  const placed = sections.map((section): IndexedSection => {
     const relation = relationOf.get(section.id);
     const count = relation && relationCounts.count(relation);
-    return withQualityChecks({
+    return {
       ...section,
-      foldWhenEmpty: true,
-      knownCount: typeof count === "number" ? count : undefined,
-      knownEmpty: count === 0,
-      countPending:
+      knownCount: typeof count === "number" ? count : section.knownCount,
+      pending:
         relation !== undefined &&
         section !== firstRelation &&
         relationCounts.pending,
-    });
+      content: (
+        <>
+          <QualitySectionChecks section={section.id} />
+          {section.content}
+        </>
+      ),
+    };
   });
   const renderedFields = [
     ...railFieldKeys(queryClient, entity, record),
@@ -725,46 +610,21 @@ function useRecordSections<E extends GenericDetailEntity>(
         : [],
     ),
   ];
-  // A field section's own checks draw in its Properties group.
-  const factSections = detail.sections.flatMap((section) =>
-    section.kind === "fields" && onDetailSurface(section, "web")
-      ? [section.id]
-      : [],
-  );
   return {
     sections: placed,
-    renderedSections: [...factSections, ...placed.map((section) => section.id)],
+    renderedSections: [
+      ...factBandIds(queryClient, entity, record),
+      ...placed.map((section) => section.id),
+    ],
     renderedFields,
-    relationCount: relationCounts.count,
   };
 }
 
 /**
- * Sections holding a quality gap start open; a section owning a quality
- * result never folds as empty, so a failing check keeps its result beside its
- * evidence.
- */
-function DetailBody({
-  sections,
-  ...props
-}: Parameters<typeof DetailSections>[0]) {
-  const owning = new Set<string>(useQualityCheckSections());
-  const attention = useQualityGapSections();
-  return (
-    <DetailSections
-      {...props}
-      attention={attention}
-      sections={sections.map((section) =>
-        owning.has(section.id) ? { ...section, foldWhenEmpty: false } : section,
-      )}
-    />
-  );
-}
-
-/**
- * A record's sheet below its identity row: the glance, the Needs you bar, the
- * lead and the bands beside the Properties rail. The full page and the
- * inspector draw the same body; the pane's width alone decides its layout.
+ * A record's sheet below its identity row: the figures, Needs you, the fact
+ * bands, the connection map and every declared band, beside the machinery
+ * column. The full page and the inspector draw the same body; the pane's
+ * width alone decides its layout.
  */
 export function RecordDetailBody<E extends GenericDetailEntity>({
   entity,
@@ -781,25 +641,26 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
   onEdit: (() => void) | null;
   /** The record's cover, title and state on the page's sticky line. */
   compact?: ReactNode;
-  /** False beside a list: no page identity, history or keys. */
+  /** False beside a list: no page identity or keys. */
   page?: boolean;
 }) {
   const queryClient = useQueryClient();
-  const { sections, renderedSections, renderedFields, relationCount } =
-    useRecordSections(entity, record, operations);
-  const bag = detailRecordSchema.parse(record);
-  const { images } = detailFiles(entity, record, bag);
-  // The lead lists its own records; every other relation is a group in the
-  // Relations band, so it is not also a section.
-  const leadId = buildDetailSections(sections).lead?.id;
-  const { detail } = presentationOf(queryClient, entity);
-  const relationSections = detail.sections.flatMap((section) =>
-    section.kind === "relation" && onDetailSurface(section, "web")
-      ? [section]
-      : [],
+  const { sections, renderedSections, renderedFields } = useRecordSections(
+    entity,
+    record,
+    operations,
   );
-  const banded = relationSections.filter((section) => section.id !== leadId);
-  const bandedIds = new Set(banded.map((section) => section.id));
+  const bag = detailRecordSchema.parse(record);
+  const { detail } = presentationOf(queryClient, entity);
+  const map = connectionMapBand(queryClient, {
+    entity,
+    recordId: bag.id,
+    relations: detail.sections.flatMap((section) =>
+      section.kind === "relation" && onDetailSurface(section, "web")
+        ? [section]
+        : [],
+    ),
+  });
   return (
     <FactsAddProvider onAdd={onEdit}>
       <RecordQualityProvider
@@ -808,11 +669,12 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
         renderedSections={renderedSections}
         visibleFields={renderedFields}
       >
-        <DetailBody
-          sections={sections.filter((section) => !bandedIds.has(section.id))}
+        <DetailSections
+          facts={factBands(queryClient, entity, record)}
+          sections={map ? [map, ...sections] : sections}
           rawData={record}
           compact={compact}
-          glance={<RecordGlance entity={entity} record={record} />}
+          figures={<RecordGlance entity={entity} record={record} />}
           needs={
             <RecordNeedsBar
               entity={entity}
@@ -825,27 +687,8 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
               }
             />
           }
-          properties={
-            <RecordProperties
-              entity={entity}
-              record={record}
-              cover={isGalleryEntity(entity) ? images : undefined}
-            />
-          }
-          notes={<RecordNotes entity={entity} record={record} />}
-          relations={
-            <RecordRelations
-              entity={entity}
-              recordId={bag.id}
-              relations={banded}
-              listedRelations={relationSections
-                .filter((section) => section.id === leadId)
-                .map((section) => section.relation)}
-              relationCount={relationCount}
-              operations={{ list: operations.list }}
-            />
-          }
-          storageKey={recordSectionsStorageKey(entity)}
+          machinery={<RecordMachineryColumn entity={entity} record={record} />}
+          strip={<RecordMachineryStrip entity={entity} record={record} />}
           page={page}
         />
       </RecordQualityProvider>
@@ -868,7 +711,7 @@ function FullEntityDetail<E extends GenericDetailEntity>({
   const bag = detailRecordSchema.parse(record);
   const title =
     readRecordField(record, titleField, z.string().catch("")) || bag.id;
-  const status = headerStatus(queryClient, entity, record, bag.id);
+  const status = headerStatus(queryClient, entity, record);
   const summary = aiSummaryOf(queryClient, entity, record);
   // A hosted native workspace confines navigation to this record; list links
   // in the trail would be dead there.
@@ -1008,9 +851,6 @@ function FullEntityDetail<E extends GenericDetailEntity>({
                 <EntityRefLink entity={entity} id={bag.id} name={title} />
               </p>
             ) : null}
-            <div className="basis-full empty:hidden">
-              <RecordMachineryHeader entity={entity} id={bag.id} />
-            </div>
             {summary ? (
               <div className="basis-full">
                 <RecordAiSummary

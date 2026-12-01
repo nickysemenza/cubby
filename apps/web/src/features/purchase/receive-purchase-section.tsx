@@ -1,5 +1,4 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import { countLabel } from "@cubby/shared/pluralize";
 import { useQuery } from "@tanstack/react-query";
 import { useState, type FC } from "react";
 
@@ -8,10 +7,7 @@ import type { ListRowOf } from "~/entity/display/list-renderer-types";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { entityListFor } from "~/entity/entity-list";
 import { ReceiveExpenseDialog } from "~/features/expense/receive-expense-dialog";
-import {
-  useSectionDigest,
-  useSectionEmpty,
-} from "~/ui/data-table/detail-section-state";
+import { useSectionEmpty } from "~/ui/data-table/detail-section-state";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
 import { Description } from "~/ui/text/description";
@@ -39,11 +35,6 @@ export const PurchaseReceiving: DetailSlotComponent<"purchase"> = ({
     fieldValueOf(line.fields.productId),
   );
   useSectionEmpty(lines.isSuccess && receivable?.length === 0);
-  useSectionDigest(
-    receivable?.length
-      ? `${countLabel(receivable.length, "Product line")} to receive`
-      : undefined,
-  );
   if (lines.isPending) return <StatusText>Loading lines…</StatusText>;
   if (lines.isError)
     return <StatusText tone="destructive">{lines.error.message}</StatusText>;

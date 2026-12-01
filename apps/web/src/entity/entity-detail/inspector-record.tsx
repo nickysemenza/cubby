@@ -16,7 +16,6 @@ import {
 import type { EditableEntity } from "~/entity/editing/types";
 import { isGeneratedBrowserCrudEntity } from "~/entity/entity-contracts";
 import { entityDetailFor } from "~/entity/entity-detail";
-import { RecordMachineryHeader } from "~/entity/machinery/record-machinery";
 import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
 import { PreviewQuery } from "~/entity/preview/preview-query";
 import { Button } from "~/ui/primitives/button";
@@ -92,9 +91,6 @@ function ResolvedInspectorRecord<E extends GenericDetailEntity>({
             editSlot,
           )
         : null}
-      <div className="px-2 empty:hidden">
-        <RecordMachineryHeader entity={entity} id={record.id} />
-      </div>
       {/* The record page's sheet at the panel's width. */}
       <RecordDetailBody
         entity={entity}

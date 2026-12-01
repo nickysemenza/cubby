@@ -43,7 +43,6 @@ import {
   type TimingResponse,
 } from "~/lib/perf/timing.contract";
 import type { ComboboxItem } from "~/ui/combobox/combobox-types";
-import { useSectionDigest } from "~/ui/data-table/detail-section-state";
 import { IndexedSections } from "~/ui/data-table/indexed-sections";
 import { showErrorToast } from "~/ui/feedback/error-details";
 import { Disclosure } from "~/ui/layout/disclosure";
@@ -202,12 +201,6 @@ export function SettingsPage({
 
 function MemberLoginsSettings() {
   const roster = useQuery(ledgerParty.memberLogins.queryOptions(null));
-  const users = roster.data?.users ?? [];
-  useSectionDigest(
-    roster.data === undefined
-      ? undefined
-      : `${users.filter((user) => user.ledgerParty).length} of ${users.length} logins linked to a member`,
-  );
   const update = useMutation(
     ledgerParty.setMemberLogin.mutationOptions({
       onSuccess: () => toast.success("Member login updated"),
@@ -327,13 +320,6 @@ function GmailAccessSettings() {
     (account) => account.providerId === "google",
   );
   const connected = hasGmailReadonlyScope(googleAccount?.scopes);
-  useSectionDigest(
-    accounts.data === undefined
-      ? undefined
-      : connected
-        ? "Gmail connected"
-        : "Gmail not connected",
-  );
   const [busy, setBusy] = useState(false);
 
   const connect = async () => {

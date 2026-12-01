@@ -47,16 +47,17 @@ import {
 } from "~/entity/relationships/connection-paths";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { entityList } from "~/integrations/tanstack-query/generated/domains/entityList.gen";
-import { formatCount, formatCurrency } from "~/lib/number-format";
+import { formatCurrency } from "~/lib/number-format";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { QuerySection } from "~/ui/feedback/query-section";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/text/description";
 
 import {
+  useBand,
   useSectionCount,
-  useSectionDigest,
   useSectionEmpty,
+  useSectionTotal,
 } from "../../ui/data-table/detail-section-state";
 import {
   createCubbyColumnHelper,
@@ -65,7 +66,6 @@ import {
 } from "../../ui/data-table/table-features";
 import { type BaseListRow, useEntityList } from "../hooks/use-entity-list";
 import { useEntityFieldSave } from "../hooks/use-update-mutation";
-import { readPathValue } from "../read-path";
 import { ListQueryProvider } from "../table/list-query-context";
 import { ListWorkbench } from "../table/list-workbench";
 import type { ListQueryOptionsFn } from "../table/use-paginated-table-core";
@@ -212,6 +212,8 @@ export function RelationSectionActions({
   // Header labels must not admit the target's full metadata before its table.
   const { singular } = entityRoster[plan.target];
   const { setCreating, dialog } = useRelationCreateDialog(plan, recordId);
+  // A ghost band offers Add alone: there is nothing to open.
+  const ghost = useBand()?.empty === true;
 
   return (
     <div className="flex items-center gap-1">
@@ -226,25 +228,27 @@ export function RelationSectionActions({
           {createLabel ?? "Add"}
         </Button>
       ) : null}
-      <Button
-        variant="ghost"
-        size="sm"
-        nativeButton={false}
-        render={
-          <Link
-            to="/connections"
-            search={{
-              source: plan.source,
-              id: recordId,
-              view: `relation:${plan.relation}`,
-            }}
-            aria-label={`Open all ${title.toLocaleLowerCase()}`}
-          />
-        }
-      >
-        Open all
-        <ArrowUpRightIcon />
-      </Button>
+      {ghost ? null : (
+        <Button
+          variant="ghost"
+          size="sm"
+          nativeButton={false}
+          render={
+            <Link
+              to="/connections"
+              search={{
+                source: plan.source,
+                id: recordId,
+                view: `relation:${plan.relation}`,
+              }}
+              aria-label={`Open all ${title.toLocaleLowerCase()}`}
+            />
+          }
+        >
+          Open all
+          <ArrowUpRightIcon />
+        </Button>
+      )}
       {dialog}
     </div>
   );
@@ -340,8 +344,6 @@ function RelationLoadingSkeleton<TItem extends RowData>({
 
 type RelationRow = BaseListRow;
 
-const DIGEST_NAMES = 3;
-
 /** The server's sum of the table's first summed money column. */
 function relationMoneyTotal(table: CubbyTable<RelationRow>) {
   const sums = table.options.meta?.serverTotals?.sums;
@@ -355,30 +357,6 @@ function relationMoneyTotal(table: CubbyTable<RelationRow>) {
   return money ? sums?.[money.id] : undefined;
 }
 
-/**
- * A relation in one line while its section is closed: its money total and
- * the first few names.
- */
-function relationDigest(
-  queryClient: QueryClient,
-  target: BrowserRoutedEntity,
-  table: CubbyTable<RelationRow>,
-  count: number | undefined,
-) {
-  const total = relationMoneyTotal(table);
-  const { titleField } = entityMetadata(queryClient, target).summary;
-  const rows = table.getCoreRowModel().rows;
-  const names = rows.slice(0, DIGEST_NAMES).flatMap((row) => {
-    const name = readPathValue(row.original, titleField);
-    return typeof name === "string" && name !== "" ? [name] : [];
-  });
-  const rest = (count ?? rows.length) - names.length;
-  const more = rest > 0 ? ` +${formatCount(rest)}` : "";
-  return [
-    ...(total !== undefined ? [formatCurrency(total)] : []),
-    ...(names.length ? [`${names.join(", ")}${more}`] : []),
-  ].join(" · ");
-}
 /** One descriptor key → the record's shortcode; the target's schema parses it. */
 type RelationFilters = Partial<Record<string, string | boolean>>;
 
@@ -724,15 +702,10 @@ function LiveEntityRelationTable({
     if (!filtered && unfilteredCount !== undefined)
       onSummary?.({ count: unfilteredCount, total: moneyTotal });
   }, [filtered, moneyTotal, onSummary, unfilteredCount]);
-  useSectionDigest(
-    filtered || list.workbench.isLoading
+  useSectionTotal(
+    filtered || moneyTotal === undefined
       ? undefined
-      : relationDigest(
-          queryClient,
-          target,
-          list.workbench.table,
-          unfilteredCount,
-        ),
+      : formatCurrency(moneyTotal),
   );
 
   if (list.workbench.error && list.data.length === 0) {

@@ -132,42 +132,6 @@ export function AddFactValue({
   );
 }
 
-/**
- * A group's unrecorded facts as one quiet line, "+ N not recorded", that
- * expands to `children` (the same fact rows, with their Add controls). The
- * line names the facts for assistive tech and on hover; the body stays mounted
- * so find-in-page reaches it.
- */
-export function FoldedFacts({
-  labels,
-  children,
-}: {
-  labels: readonly string[];
-  children: ReactNode;
-}) {
-  if (labels.length === 0) return null;
-  return (
-    <details data-folded-facts className="group/folded min-w-0">
-      <summary
-        title={labels.join(", ")}
-        className="flex min-h-(--fact-row-height) w-fit cursor-default list-none items-center gap-1 rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11 [&::-webkit-details-marker]:hidden"
-      >
-        <span aria-hidden className="group-open/folded:hidden">
-          +
-        </span>
-        <span aria-hidden className="hidden group-open/folded:inline">
-          −
-        </span>
-        <span>
-          {labels.length} not recorded
-          <span className="sr-only">: {labels.join(", ")}</span>
-        </span>
-      </summary>
-      <div>{children}</div>
-    </details>
-  );
-}
-
 type FactsProps = {
   facts: readonly Fact[];
   /**

@@ -24,12 +24,10 @@ import { useEntityFieldSave } from "~/entity/hooks/use-update-mutation";
 import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
 import { isReferencePickerEntity } from "~/ui/combobox/reference-picker-entities";
 import { Button } from "~/ui/primitives/button";
-import { FoldedFacts } from "~/ui/records/facts";
 
 import { readPathValue } from "../read-path";
 import { detailEditOverrideFor } from "./detail-edit-overrides";
 import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";
-import { qualityCheckedFields } from "./record-quality";
 
 type Field = EntityFieldModel["fields"][number];
 
@@ -286,47 +284,18 @@ export function EntityRecordFields<E extends GenericDetailEntity>({
   /** The heading above: a lone prose field needn't say its name twice. */
   sectionTitle?: string;
 }) {
-  const queryClient = useQueryClient();
   const overrides = useDetailFieldOverrides(entity, record, fields);
-  const checked = qualityCheckedFields(entity);
-  const model: readonly Field[] = entityMetadata(queryClient, entity).fields
-    .fields;
-  const folded = fields.flatMap((key) => {
-    const field = model.find((candidate) => candidate.key === key);
-    if (
-      !field ||
-      fieldRecorded(entity, record, field) ||
-      field.requiredOnCreate ||
-      checked.has(key)
-    )
-      return [];
-    return [field];
-  });
-  const foldedKeys = new Set(folded.map((field) => field.key));
-  const shown = fields.filter((key) => !foldedKeys.has(key));
-  const pick = (keys: readonly string[]) =>
-    Object.fromEntries(
-      Object.entries(overrides).filter(([key]) => keys.includes(key)),
-    );
   return (
     <div data-facts-group className="grid min-w-0 gap-1">
-      {shown.length > 0 ? (
+      {fields.length > 0 ? (
         <EntityBasicInfo
           entity={entity}
-          fields={shown}
+          fields={fields}
           record={record}
-          overrides={pick(shown)}
+          overrides={overrides}
           sectionTitle={sectionTitle}
         />
       ) : null}
-      <FoldedFacts labels={folded.map((field) => field.label)}>
-        <EntityBasicInfo
-          entity={entity}
-          fields={[...foldedKeys]}
-          record={record}
-          overrides={pick([...foldedKeys])}
-        />
-      </FoldedFacts>
     </div>
   );
 }
