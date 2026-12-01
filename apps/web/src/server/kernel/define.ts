@@ -393,6 +393,8 @@ export type DecisionInForce = {
   /** A veto channel's vetoed values in force. */
   readonly values: readonly Json[];
   readonly at: Date;
+  /** Cubby's own automation wrote it; member and agent choices are not. */
+  readonly system?: boolean;
 };
 
 export type GapOptions = {
@@ -570,6 +572,7 @@ export type DesiredRecord = {
   readonly naturalKey: string;
   readonly values: Readonly<ColumnValues>;
   readonly provenance: Readonly<Record<string, string>>;
+  readonly revives?: boolean;
   /** A member-authored creation cannot be absorbed by an automatic proof. */
   readonly authored?: boolean;
 };

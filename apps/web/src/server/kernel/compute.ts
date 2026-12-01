@@ -149,6 +149,8 @@ type DecisionRow = {
   kind: string;
   value: Json | null;
   at: string;
+  /** Absent rows are treated as a member's, the protective reading. */
+  actorKind?: string;
 };
 
 type Tracked = {
@@ -653,7 +655,7 @@ async function loadDecisions(
   // the microsecond column.
   const inForce = sql`
     SELECT DISTINCT ON (d.subject, d.channel, d.slot)
-      d.id, d.channel, d.subject, d.slot, d.other, d.kind, d.value,
+      d.id, d.channel, d.subject, d.slot, d.other, d.kind, d.value, d."actorKind",
       ${isoText(sql`d.at`)} AS "atText"
     FROM "Decision" d
     WHERE d.subject = ANY(${textArrayParam(subjects)}) OR d.other = ANY(${textArrayParam(subjects)})
@@ -804,6 +806,7 @@ function createPure(
   },
 ): Pure {
   const records: DesiredRecord[] = [];
+  const revivals = new Set<string>();
   const attachments: {
     target: ColumnRef;
     naturalKey: string;
@@ -861,10 +864,27 @@ function createPure(
       owned?.entityId ??
       shared?.id ??
       recordIdentity(state.scope, declared.name, naturalKey);
+    // A derivation retirement leaves this scope's own identity a tombstone
+    // with no RecordKey; declaring it again revives it. A member's rejection
+    // keeps its RecordKey, so it never reaches here.
+    const tombstone = state.entityReferences.get(id);
+    const revived =
+      !owned &&
+      !shared &&
+      !!tombstone?.deletedAt &&
+      !tombstone.mergedIntoId &&
+      tombstone.kind === declared.entity;
+    if (revived) {
+      revivals.add(id);
+      const reference = { ...tombstone, deletedAt: null };
+      state.entityReferences.set(id, reference);
+      if (tombstone.shortcode)
+        state.entityReferences.set(tombstone.shortcode, reference);
+    }
     const existingCode =
       typeof owned?.stored?.shortcode === "string"
         ? owned.stored.shortcode
-        : (shared?.shortcode ?? null);
+        : (shared?.shortcode ?? (revived ? tombstone.shortcode : null));
     const code =
       existingCode ??
       (declared.entity && isShortcodeEntity(declared.entity)
@@ -948,6 +968,7 @@ function createPure(
       value: row.value,
       values: [],
       at: new Date(row.at),
+      system: row.actorKind === "system",
     };
   };
 
@@ -999,6 +1020,7 @@ function createPure(
                 value: row.value,
                 values: [],
                 at: new Date(row.at),
+                system: row.actorKind === "system",
               },
             ] as const,
           ];
@@ -1161,6 +1183,7 @@ function createPure(
       }
       records.push({
         id,
+        ...(revivals.has(id) ? { revives: true } : {}),
         shortcode,
         target: declared,
         naturalKey,

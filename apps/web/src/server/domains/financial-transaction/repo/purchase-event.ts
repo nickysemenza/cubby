@@ -26,6 +26,10 @@ import {
   ledgerParty,
   purchase,
   purchasePaymentEvidence,
+  entityAttachment,
+  entityExternalId,
+  entityLink,
+  shipment,
   sourceOccurrence,
   sourceOrderObservation,
   sourceTransactionRecord,
@@ -91,6 +95,10 @@ import {
   transactionAllocations,
   purchaseAllocations,
   purchaseExpenses,
+  bookingAttachments,
+  bookingExternalIds,
+  bookingLinks,
+  purchaseShipments,
   unlinkedProductExpenses,
   expenseAttributions,
   vendorPurchases,
@@ -190,6 +198,22 @@ const tableReads = [
     [vendorNames],
   ),
   source.table(spendingCategory, ["deletedAt"]),
+  source.table(
+    entityAttachment,
+    ["entityId", "deletedAt"],
+    [bookingAttachments],
+  ),
+  source.table(
+    entityExternalId,
+    ["entityId", "deletedAt"],
+    [bookingExternalIds],
+  ),
+  source.table(
+    entityLink,
+    ["fromEntityId", "toEntityId", "deletedAt"],
+    [bookingLinks],
+  ),
+  source.table(shipment, ["purchaseId", "deletedAt"], [purchaseShipments]),
   source.table(
     purchasePaymentEvidence,
     ["purchaseId", "amountMinor", "chargedAt"],
@@ -2222,7 +2246,7 @@ export function createPurchaseEvent({
   return defineReconciler<ChargeRoutingInput | PaymentMatchInput>({
     scope: purchaseEvent.scope,
     lane: purchaseEvent.lane,
-    version: 22,
+    version: 23,
     drift: {
       provesInsert: provenOrderSettlement,
       async provesCorrections(tx, corrections) {

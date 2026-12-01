@@ -124,7 +124,7 @@ import {
   HouseholdWriteBusyError,
   type WriteMode,
 } from "./gate";
-import { mergeRecords, removeRecords } from "./identity";
+import { mergeRecords, removeRecords, reviveRetiredRecords } from "./identity";
 import { identityKeys } from "./identity-keys";
 import {
   membershipKeys,
@@ -1525,7 +1525,32 @@ async function applyBatch(
     () =>
       withDatabaseOperationPhase("apply", async () => {
         const now = new Date();
-        const identities = combined.inserts.flatMap((entry) =>
+        const revivals = new Set(
+          plans.flatMap(({ computed }) =>
+            computed.desired!.records.flatMap((record) =>
+              record.revives ? [record.id] : [],
+            ),
+          ),
+        );
+        const revived = await reviveRetiredRecords(
+          tx,
+          combined.inserts.filter(
+            ({ target, id }) =>
+              !target.entity ||
+              !isShortcodeEntity(target.entity) ||
+              revivals.has(id),
+          ),
+        );
+        for (const entry of combined.inserts)
+          if (revived.has(entry.id))
+            touch(entry.target, {
+              ...entry.values,
+              [identityProperty(entry.target.table)]: entry.id,
+            });
+        const inserts = combined.inserts.filter(
+          (entry) => !revived.has(entry.id),
+        );
+        const identities = inserts.flatMap((entry) =>
           entry.target.entity && isShortcodeEntity(entry.target.entity)
             ? [
                 {
@@ -1548,7 +1573,7 @@ async function applyBatch(
           })),
         ))
           changed.add(key);
-        for (const group of orderedInserts(combined.inserts)) {
+        for (const group of orderedInserts(inserts)) {
           const rows = group.map((entry) => ({
             ...entry.values,
             [identityProperty(entry.target.table)]: entry.id,

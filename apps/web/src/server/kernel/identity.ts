@@ -185,6 +185,64 @@ export function policyRemoval<E extends "financialTransaction" | "vendor">(
  * Returns the rows the fallback removed, as they were before, so a caller
  * outside an apply can raise their keys.
  */
+/**
+ * A derivation retirement removes a record without a member rejection, and
+ * its deterministic identity stays a tombstone. When evidence returns, the
+ * scope publishes that identity again: the tombstone revives with the
+ * declared values. A rejected or merged record never reaches an insert.
+ */
+export async function reviveRetiredRecords(
+  tx: Database,
+  inserts: readonly { target: ColumnRef; id: string; values: ColumnValues }[],
+): Promise<Set<string>> {
+  const revived = new Set<string>();
+  const q = repositoryQueries(tx);
+  const byTable = new Map<string, typeof inserts>();
+  for (const entry of inserts)
+    byTable.set(entry.target.name, [
+      ...(byTable.get(entry.target.name) ?? []),
+      entry,
+    ]);
+  for (const group of byTable.values()) {
+    const { table, entity } = group[0]!.target;
+    const deletedAt = getTableColumns(table).deletedAt;
+    if (!deletedAt) continue;
+    const tombstones = await q
+      .select({ id: sql<string>`${idColumn(table)}::text` })
+      .from(table)
+      .where(
+        and(
+          inArray(
+            idColumn(table),
+            group.map((entry) => entry.id),
+          ),
+          sql`${deletedAt} IS NOT NULL`,
+        ),
+      );
+    for (const { id } of tombstones) {
+      const { shortcode: _kept, ...values } = group.find(
+        (entry) => entry.id === id,
+      )!.values;
+      await q
+        .update(table)
+        .set({ ...values, deletedAt: null })
+        .where(eq(idColumn(table), id));
+      revived.add(id);
+    }
+    if (entity && tombstones.length)
+      await q
+        .update(entityIdentity)
+        .set({ deletedAt: null })
+        .where(
+          inArray(
+            entityIdentity.id,
+            tombstones.map((row) => row.id),
+          ),
+        );
+  }
+  return revived;
+}
+
 export async function removeRecords(
   tx: Database,
   target: ColumnRef,

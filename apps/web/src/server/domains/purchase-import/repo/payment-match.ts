@@ -48,6 +48,7 @@ import {
   vendorMerchants,
 } from "~/server/domains/financial-transaction/repo/money-read-indexes";
 import { combinedChargeAllocations } from "~/server/domains/purchase-import/policy/combined-charge";
+import { supersededByCancellation } from "~/server/domains/purchase-import/policy/order-cancellation";
 import { normalizeOrderKey } from "~/server/domains/purchase-import/policy/order-identity";
 import {
   paymentBankEventKey,
@@ -171,6 +172,27 @@ export function acceptedOrderHeads(orders: readonly Order[], c: Pure) {
         : replacement.sourceExternalKey === row.sourceExternalKey)
     );
   });
+}
+
+/**
+ * A merchant cancellation may reprint the original payment; it proves no
+ * charge and never revises one. The order scope reads it by event key. A
+ * capture it restates stops planning while another capture stands.
+ */
+function plannedHeads(orders: readonly Order[], c: Pure) {
+  const accepted = acceptedOrderHeads(orders, c);
+  const cancelled = (head: Order) =>
+    head.extraction.candidate?.sourceEvent === "cancelled";
+  const superseded = new Set<Order>();
+  for (const event of new Set(accepted.map(orderEventKey))) {
+    const same = accepted.filter((head) => orderEventKey(head) === event);
+    for (const head of supersededByCancellation(
+      same.filter((head) => !cancelled(head)),
+      same.filter(cancelled),
+    ))
+      superseded.add(head);
+  }
+  return accepted.filter((head) => !cancelled(head) && !superseded.has(head));
 }
 
 const paymentSetKey = (order: Order) =>
@@ -1293,7 +1315,7 @@ export const paymentMatching: Pick<
   reconcile(input, c) {
     const paymentsFor: PaymentsFor = (order) =>
       input.paymentsByOrder.get(order.id) ?? [];
-    const heads = acceptedOrderHeads(input.orders, c);
+    const heads = plannedHeads(input.orders, c);
     const headsByPaymentSet = new Map<string, Order[]>();
     const events = new Map<string, Order>();
     const { keysByEvent, provenOwners } = orderPaymentRoutes(
@@ -1310,6 +1332,32 @@ export const paymentMatching: Pick<
     // Decisions and references are fixed within this scope's reconcile round.
     // Reuse plans only within that round so later evidence still re-plans.
     const choicesFor = paymentChoices(input, c, paymentsFor);
+    // Captures of one order from one source kind that disagree on its
+    // payments are the merchant's revisions. The one capture a bank movement
+    // completely matches is the corroborated head in either arrival order.
+    // Otherwise, and across source kinds, the disagreement stays review.
+    for (const [key, group] of headsByPaymentSet) {
+      if (
+        group.length < 2 ||
+        key.endsWith(":refund") ||
+        new Set(group.map((head) => head.sourceKind)).size > 1
+      )
+        continue;
+      if (
+        planOrder(input, group[0]!, paymentsFor, group, choicesFor).kind !==
+        "conflicting"
+      )
+        continue;
+      const corroborated = group.filter((head) => {
+        const plan = planOrder(input, head, paymentsFor, [head], choicesFor);
+        return (
+          plan.kind === "planned" && !plan.partial && !!plan.matches?.length
+        );
+      });
+      if (corroborated.length !== 1) continue;
+      headsByPaymentSet.set(key, corroborated);
+      events.set(key, corroborated[0]!);
+    }
     const plans = new Map<string, ReturnType<typeof planOrder>>();
     const planFor = (order: Order) => {
       const existing = plans.get(order.id);
