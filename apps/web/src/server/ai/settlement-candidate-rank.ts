@@ -62,8 +62,9 @@ export const settlementSelectionSpec: AiSelectionSpec<TiedCandidate> = {
   renderLine: ({ transaction, conflicts }) =>
     [
       `${transaction.kind} ${money(transaction.amount)}`,
-      `posted ${transaction.postedDate ?? "pending"}`,
-      `transacted ${transaction.transactionDate}`,
+      `status ${transaction.status}`,
+      `posting date ${transaction.postedDate ?? "unknown"}`,
+      `transaction date ${transaction.transactionDate ?? "unknown"}`,
       `merchant "${transaction.merchant ?? transaction.displayName}"`,
       `account "${transaction.accountName ?? "unknown"}"`,
       `accepted allocations: ${transaction.allocations?.map((allocation) => `${allocation.purchaseId} ${money(allocation.amount)}`).join(", ") || "none"}`,

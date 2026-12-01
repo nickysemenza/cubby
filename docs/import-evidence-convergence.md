@@ -195,9 +195,12 @@ day explicitly marked as posted or transaction populates that date field only.
 Provider status describes posting state independently of the day it reports.
 A posted Financial Transaction needs at least one recorded date.
 An untyped statement day supplies the initial ledger date. A match to either
-recorded date keeps both fields. A different untyped day calls for dated evidence
-before replacing a recorded date. Reconciliation preserves the other recorded
-date and applies explicit date assignments last. The `purchaseEvent`
+recorded date keeps both fields. An untyped revision of a previously recorded
+day can update independent facts while the date waits for evidence of its role.
+An explicit date assignment keeps its authority. Attach and supersede copy the
+posting date only from a dated posting source. Chronological settlement views
+use the posting date when present and otherwise the transaction date. Posting
+date filters still select the actual posting date. The `purchaseEvent`
 reconciler owns one bank event's Purchases, Expenses, allocations and attributions.
 It composes spending prerequisites, candidates, blockers, recorded splits, Vendor
 selection, category selection and `statementBookingRows`; exact minor-unit

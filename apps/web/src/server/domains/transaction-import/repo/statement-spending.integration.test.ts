@@ -57,7 +57,10 @@ import {
 import { updateExpense } from "~/server/domains/expense/repo/crud";
 import { updateFinancialAccount } from "~/server/domains/financial-account/repo/financial-account";
 import { seedBankTransaction } from "~/server/domains/financial-transaction/repo/bank.fixtures";
-import { updateFinancialTransaction } from "~/server/domains/financial-transaction/repo/financial-transaction";
+import {
+  financialTransactionScaffold,
+  updateFinancialTransaction,
+} from "~/server/domains/financial-transaction/repo/financial-transaction";
 import { manualTransactionEvidence } from "~/server/domains/financial-transaction/repo/manual-evidence";
 import { expenseRecords } from "~/server/domains/financial-transaction/repo/purchase-event-records";
 import {
@@ -82,6 +85,7 @@ import { productionKernel } from "~/server/kernel/kernel";
 import { runOnePass } from "~/server/kernel/pass";
 import { createReads, KeyLedger } from "~/server/kernel/reads";
 import { withWorkScheduleReader } from "~/server/kernel/work-schedule-context";
+import { updateThroughKernel } from "~/server/testing/entity-kernel";
 
 import { recordSourceTransactionRecords } from "./source-transaction-record";
 import { acceptStatementHistory, CLASSIFY_HISTORY } from "./statement-history";
@@ -98,6 +102,7 @@ describe("statement spending review and re-import", () => {
     knownVendor = true,
     rawDescription = "SYNTHETIC ORCHARD",
     dateKind: "posted" | "transaction" | "unknown" = "posted",
+    providerStatus: "posted" | "pending" = "posted",
   ) {
     const owner = await createRepoIdentity(ctx, "ledgerParty", {
       name: "Synthetic statement member",
@@ -152,7 +157,7 @@ describe("statement spending review and re-import", () => {
                 },
               }
             : {}),
-          providerStatus: "posted",
+          providerStatus,
           providerNotes: null,
           rowPosition: 1,
         },
@@ -318,6 +323,189 @@ describe("statement spending review and re-import", () => {
       expect((await transactions())[0]).toMatchObject(independentDates);
       await expectFixedPoint();
       expect(await transactions()).toEqual(withIndependentDates);
+    },
+  );
+
+  it("updates independently proven bank facts when an untyped revision conflicts with recorded dates", async () => {
+    const setup = await fixture(
+      "synthetic-untyped-revision",
+      "member",
+      42.5,
+      true,
+      undefined,
+      "unknown",
+      "pending",
+    );
+    const [original] = await getDb(ctx.db)
+      .select()
+      .from(sourceTransactionRecord);
+    const request = statementDecisionInput.parse({
+      observationId: original!.shortcode,
+      accountId: setup.account.output.id,
+      application: { action: "create", kindOverride: "purchase" },
+    });
+    const initial = await decideStatement(ctx.db, ctx.actor, request);
+    const [first] = (await ledgerRows()).transactions;
+    const transactionId = parseShortcodeFor(
+      "financialTransaction",
+      first!.shortcode,
+    );
+    const scope = { kind: "bankEvent", key: original!.occurrenceId };
+    await updateFinancialTransaction(
+      ctx.db,
+      transactionId,
+      { transactionDate: "2026-05-02" },
+      ctx.actor,
+    );
+    const [memberEdited] = await reconcileNow(ctx.db, [scope]);
+    expect(memberEdited?.gaps).toEqual([]);
+    expect((await ledgerRows()).transactions[0]).toMatchObject({
+      id: first!.id,
+      transactionDate: "2026-05-02",
+      postedDate: null,
+    });
+    await updateFinancialTransaction(
+      ctx.db,
+      transactionId,
+      { transactionDate: original!.statementDate },
+      ctx.actor,
+    );
+    await decide(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "release",
+        subject: `financialTransaction:${first!.id}`,
+        field: "transactionDate",
+        scopes: [scope],
+      },
+    ]);
+    await recordSourceTransactionRecords(
+      ctx.db,
+      {
+        ...setup.input,
+        import: {
+          ...setup.input.import,
+          fingerprint: "synthetic-untyped-revised-day",
+        },
+        rows: setup.input.rows.map((row) => ({
+          ...row,
+          providerAmount: -43,
+          providerStatus: "posted" as const,
+          statementDate: "2026-05-05",
+          merchant: "Synthetic Orchard Revised",
+        })),
+      },
+      ctx.actor,
+    );
+    const revision = (
+      await getDb(ctx.db).select().from(sourceTransactionRecord)
+    ).find((row) => row.id !== original!.id)!;
+    await updateThroughKernel(
+      ctx.db,
+      ctx.actor,
+      "sourceTransactionRecord",
+      parseShortcodeFor("sourceTransactionRecord", original!.shortcode),
+      {
+        supersededByRowId: parseShortcodeFor(
+          "sourceTransactionRecord",
+          revision.shortcode,
+        ),
+      },
+    );
+    const [reconciled] = await reconcileNow(ctx.db, [scope]);
+    expect(reconciled?.gaps).toContainEqual(
+      expect.objectContaining({
+        input:
+          "Whether the revised statement day is a transaction or posting date",
+      }),
+    );
+    expect((await ledgerRows()).transactions[0]).toMatchObject({
+      id: first!.id,
+      amount: 4300n,
+      status: "posted",
+      merchant: "Synthetic Orchard Revised",
+      transactionDate: "2026-05-04",
+      postedDate: null,
+    });
+    expect(initial.transactionId).toBe(transactionId);
+    await expectFixedPoint();
+    const later = await createRepoIdentity(ctx, "financialTransaction", {
+      accountId: setup.account.output.id,
+      amount: 30,
+      kind: "purchase",
+      status: "posted",
+      postedDate: "2026-05-07",
+    });
+    const statementList = {
+      pagination: { pageIndex: 0, pageSize: 10 },
+      filters: { accountId: setup.account.output.id },
+      sorts: [
+        { orderBy: "effectiveDate" as const, direction: "desc" as const },
+      ],
+    };
+    const chronological = await financialTransactionScaffold.read(
+      ctx.db,
+      statementList,
+    );
+    expect(chronological.data.map((row) => row.id)).toEqual([
+      later.output.id,
+      transactionId,
+    ]);
+    const byPostingDay = await financialTransactionScaffold.read(ctx.db, {
+      ...statementList,
+      filters: { ...statementList.filters, postedDateFrom: "2026-05-01" },
+    });
+    expect(byPostingDay.data.map((row) => row.id)).toEqual([later.output.id]);
+  });
+
+  it.each(["attach", "supersede"] as const)(
+    "keeps a known target posting date on public %s without posting evidence",
+    async (action) => {
+      const setup = await fixture(
+        "synthetic-no-posting-day",
+        "member",
+        42.5,
+        true,
+        undefined,
+        "transaction",
+      );
+      const [observation] = await getDb(ctx.db)
+        .select()
+        .from(sourceTransactionRecord);
+      const target = await createRepoIdentity(ctx, "financialTransaction", {
+        accountId: setup.account.output.id,
+        amount: 42.5,
+        kind: "purchase",
+        status: "posted",
+        transactionDate: "2026-05-04",
+        postedDate: "2026-05-06",
+        merchant: "Synthetic Orchard",
+      });
+      const request = statementDecisionInput.parse({
+        observationId: observation!.shortcode,
+        accountId: setup.account.output.id,
+        application: {
+          action,
+          transactionId: target.output.id,
+          fields: ["postedDate"],
+        },
+      });
+      expect(
+        (await decideStatement(ctx.db, ctx.actor, request)).transactionId,
+      ).toBe(target.output.id);
+      expect(
+        (await ledgerRows()).transactions.filter((row) => !row.deletedAt),
+      ).toEqual([
+        expect.objectContaining({
+          shortcode: target.output.id,
+          amount: 4250n,
+          postedDate: "2026-05-06",
+        }),
+      ]);
+      expect(
+        (await decideStatement(ctx.db, ctx.actor, request)).transactionId,
+      ).toBe(target.output.id);
+      await expectFixedPoint();
     },
   );
 

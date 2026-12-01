@@ -294,6 +294,7 @@ export function createBankEvent({
     manual,
     resolved,
     kindAssigned,
+    dateAssigned,
     historical,
     acceptedAccountOnly,
     bulk,
@@ -306,6 +307,7 @@ export function createBankEvent({
     manual: FinancialTransactionCreateInput | null;
     resolved: Account;
     kindAssigned: boolean;
+    dateAssigned: boolean;
     historical: boolean;
     bulk: boolean;
     acceptedAccountOnly: boolean;
@@ -353,18 +355,23 @@ export function createBankEvent({
       dateKind === "unknown" &&
       (retainedDates.transactionDate !== null ||
         retainedDates.postedDate !== null);
-    if (
-      untypedWithRecordedDate &&
-      day !== retainedDates.transactionDate &&
-      day !== retainedDates.postedDate
-    ) {
-      if (!acceptedAccountOnly)
-        c.gap.evidence(
-          "Whether the revised statement day is a transaction or posting date",
-          "agent",
-        );
-      return null;
-    }
+    const matchesRetainedDay =
+      day === retainedDates.transactionDate || day === retainedDates.postedDate;
+    const priorObservation =
+      untypedWithRecordedDate && !matchesRetainedDay && !dateAssigned
+        ? input.observations
+            .filter((prior) => prior.createdAt < observation.createdAt)
+            .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())[0]
+        : undefined;
+    const untypedDateRevision =
+      priorObservation &&
+      (priorObservation.statementDate === retainedDates.transactionDate ||
+        priorObservation.statementDate === retainedDates.postedDate);
+    if (untypedDateRevision && !acceptedAccountOnly)
+      c.gap.evidence(
+        "Whether the revised statement day is a transaction or posting date",
+        "agent",
+      );
     const transactionDate =
       dateKind === "posted" || untypedWithRecordedDate
         ? retainedDates.transactionDate
@@ -392,7 +399,8 @@ export function createBankEvent({
       dateKind === "posted"
         ? accepted?.postedDate === day
         : accepted?.transactionDate === day ||
-          (dateKind === "unknown" && accepted?.postedDate === day);
+          (dateKind === "unknown" &&
+            (accepted?.postedDate === day || dateAssigned));
     if (
       accepted &&
       observation &&
@@ -1250,6 +1258,10 @@ export function createBankEvent({
         postedDate:
           typeof stored?.postedDate === "string" ? stored.postedDate : null,
       };
+      const dateAssigned = ["transactionDate", "postedDate"].some((field) => {
+        const choice = assigned(field);
+        return choice?.kind === "set" || choice?.kind === "none";
+      });
       const derive = (resolved: Account, acceptedAccountOnly: boolean) =>
         deriveBankValues({
           input,
@@ -1257,6 +1269,7 @@ export function createBankEvent({
           manual,
           resolved,
           kindAssigned: assigned("kind") !== null,
+          dateAssigned,
           bulk,
           historical: !existing && !owner?.acceptedTransactionId && !acceptance,
           acceptedAccountOnly,

@@ -388,7 +388,7 @@ export const { definition, readSchemas } = defineEntityModel(
             label: "Not linked to a purchase",
             description: "Settlement evidence with no order attached",
             filters: [{ id: "purchasePresence", value: "none" }],
-            sort: [{ id: "postedDate", desc: true }],
+            sort: [{ id: "effectiveDate", desc: true }],
           },
         ],
       },
@@ -1416,6 +1416,7 @@ export const { definition, readSchemas } = defineEntityModel(
       derived: {
         sourceTransactionRecordId: { via: "acceptedSourceRecords.record" },
         merchant: { type: "text" },
+        effectiveDate: { type: "date" },
         // Allocated to a live Purchase (not the mirror column, which is NULL
         // for a transaction split across two purchases).
         purchase: { via: "purchase" },
@@ -1443,6 +1444,7 @@ export const { definition, readSchemas } = defineEntityModel(
       },
       sort: {
         fields: [
+          "effectiveDate",
           "transactionDate",
           "postedDate",
           "amount",

@@ -149,6 +149,7 @@ export const financialTransactionScaffold = listScaffold(
     derived: {
       // An unnamed merchant leads a descending list.
       merchant: { sql: sql`${financialTransaction.merchant}`, nulls: "high" },
+      effectiveDate: sql`coalesce(${financialTransaction.postedDate}, ${financialTransaction.transactionDate})`,
       itemization: sql`${financialTransactionItemizationSql('"FinancialTransaction"."id"')}`,
       // Live: an integrity defect must surface without waiting for a quality refresh.
       allocationIntegrity: sql`CASE WHEN ${allocationIntegrityDefectSql(quotedTable(financialTransaction))} THEN ${financialTransactionAllocationIntegrity.enum.defect}::text END`,
