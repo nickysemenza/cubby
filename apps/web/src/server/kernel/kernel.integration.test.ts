@@ -6169,6 +6169,66 @@ describe("evidence-facts kernel", () => {
       expect((await dirty()).rows).toEqual([]);
     });
 
+    it("replaces a stored Drift's retired agent wait before the sweep resumes its scan checkpoint", async () => {
+      await startFirst();
+      await addBaseline();
+      await seedOldDrift();
+      const q = repositoryQueries(ctx.db);
+      const bindings = await q.select().from(evidenceBinding);
+      await q
+        .update(scopeState)
+        .set({
+          gaps: [
+            {
+              kind: "evidence",
+              input: "Synthetic mapping the rules no longer ask for",
+              actor: "agent",
+              since: null,
+              until: null,
+              inputHash: null,
+              actions: [],
+            },
+            {
+              ...heldBaselineGap(scope, "synthetic-old-proposal"),
+              actions: [],
+            },
+          ],
+        })
+        .where(eq(scopeState.scopeKey, scope.key));
+      const next = build({
+        version: 2,
+        retireAsk: true,
+        independentGap: true,
+        emit: true,
+      });
+      const sweep = versionSweepPass(() => next.registry);
+      await startPass(ctx.db, sweep, {
+        cursor: {
+          phase: "all",
+          at: { kind: scope.kind, after: "ZZZ" },
+          rules: "old",
+        },
+      });
+      const sweepOnly = {
+        ...next.registry,
+        passes: new Map([[sweep.name, sweep]]),
+      };
+      while (await runOnePass(ctx.db, sweepOnly));
+      expect((await dirty()).rows).toContainEqual({ key: scope.key });
+      await settle(next);
+      expect(await proposal()).toBeUndefined();
+      expect(await state()).toMatchObject({
+        version: 2,
+        gaps: [
+          { input: "Synthetic bank evidence is still owed", actor: "agent" },
+          { input: "Synthetic separate review remains owed", actor: "you" },
+        ],
+      });
+      expect((await state())?.gaps).toHaveLength(2);
+      expect(await filed()).toEqual([]);
+      expect(await q.select().from(evidenceBinding)).toEqual(bindings);
+    });
+
     it("keeps every deferral through a shared table write and lifts only the scope with a new observation", async () => {
       const seller = await insertWithShortcode(ctx.db, "vendor", {
         name: "Synthetic shared vendor",
