@@ -348,11 +348,25 @@ export function createBankEvent({
     const day = observation?.statementDate;
     // Untyped days keep a single legacy ledger date. Known days establish only
     // their own field; later statements cannot erase the other day's evidence.
-    const retainsExistingLedgerDay =
+    const untypedWithRecordedDate =
+      observation &&
       dateKind === "unknown" &&
-      day === (retainedDates.transactionDate ?? retainedDates.postedDate);
+      (retainedDates.transactionDate !== null ||
+        retainedDates.postedDate !== null);
+    if (
+      untypedWithRecordedDate &&
+      day !== retainedDates.transactionDate &&
+      day !== retainedDates.postedDate
+    ) {
+      if (!acceptedAccountOnly)
+        c.gap.evidence(
+          "Whether the revised statement day is a transaction or posting date",
+          "agent",
+        );
+      return null;
+    }
     const transactionDate =
-      dateKind === "posted" || retainsExistingLedgerDay
+      dateKind === "posted" || untypedWithRecordedDate
         ? retainedDates.transactionDate
         : (day ?? null);
     const postedDate =
@@ -374,18 +388,18 @@ export function createBankEvent({
       itemizationExpectation: manual?.itemizationExpectation ?? null,
     };
     const accepted = input.accepted;
-    const acceptedStatementDay =
+    const matchesAcceptedDay =
       dateKind === "posted"
-        ? accepted?.postedDate
-        : (accepted?.transactionDate ??
-          (dateKind === "unknown" ? accepted?.postedDate : null));
+        ? accepted?.postedDate === day
+        : accepted?.transactionDate === day ||
+          (dateKind === "unknown" && accepted?.postedDate === day);
     if (
       accepted &&
       observation &&
       !accepted.deletedAt &&
       accepted.accountId === resolved.id &&
       accepted.amount === amount &&
-      acceptedStatementDay === day &&
+      matchesAcceptedDay &&
       accepted.status === (observation.providerStatus ?? "observed") &&
       accepted.merchant === observation.merchant &&
       accepted.rawDescription === observation.rawDescription &&

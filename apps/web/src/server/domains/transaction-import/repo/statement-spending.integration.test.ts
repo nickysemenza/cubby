@@ -278,24 +278,46 @@ describe("statement spending review and re-import", () => {
       });
 
       const additionalDate = "2026-05-06";
+      const independentDates =
+        dateKind === "transaction"
+          ? { transactionDate, postedDate: additionalDate }
+          : { transactionDate: additionalDate, postedDate: "2026-05-04" };
       const edited = await updateFinancialTransaction(
         ctx.db,
         transactionCode,
-        dateKind === "posted"
-          ? { transactionDate: additionalDate }
-          : { postedDate: additionalDate },
+        independentDates,
         ctx.actor,
       );
       expect(edited.output).toMatchObject({
         status: "posted",
         amount: 42.5,
-        transactionDate:
-          dateKind === "posted" ? additionalDate : transactionDate,
-        postedDate: dateKind === "posted" ? postedDate : additionalDate,
+        ...independentDates,
       });
-      const independentDates = await transactions();
+      const withIndependentDates = await transactions();
+      const scope = { kind: "bankEvent", key: observation!.occurrenceId };
+      if (dateKind === "unknown") {
+        await decide(ctx.db, ctx.actor, [
+          {
+            channel: "assignment",
+            kind: "release",
+            subject: `financialTransaction:${before[0]!.id}`,
+            field: "transactionDate",
+            scopes: [scope],
+          },
+          {
+            channel: "assignment",
+            kind: "release",
+            subject: `financialTransaction:${before[0]!.id}`,
+            field: "postedDate",
+            scopes: [scope],
+          },
+        ]);
+      }
+      const [reconciled] = await reconcileNow(ctx.db, [scope]);
+      expect(reconciled?.gaps).toEqual([]);
+      expect((await transactions())[0]).toMatchObject(independentDates);
       await expectFixedPoint();
-      expect(await transactions()).toEqual(independentDates);
+      expect(await transactions()).toEqual(withIndependentDates);
     },
   );
 
