@@ -6,7 +6,12 @@ import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
-import { expense, productCategory, purchase } from "~/server/db/schema";
+import {
+  expense,
+  productCategory,
+  purchase,
+  runFinding,
+} from "~/server/db/schema";
 import { discardProductUnits } from "~/server/domains/product/repo/discard";
 import { resolveRunFinding } from "~/server/domains/purchase-import/repo/findings";
 import {
@@ -231,6 +236,55 @@ describe("not_allowed product expectation", () => {
         ctx.actor,
       ),
     ).rejects.toThrow(/does not allow/i);
+  });
+
+  it("settles a separate missing Product finding when applying a relink", async () => {
+    const { groceries, purchaseIn, product } = await seed();
+    const order = await purchaseIn(groceries);
+    const item = await insertWithShortcode(ctx.db, "expense", {
+      purchaseId: order.id,
+      name: "Synthetic grocery",
+      cost: 100n,
+      date: "2026-09-21",
+      lineKind: "principal",
+      costType: "materials",
+    });
+    const party = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic owner",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const shared = {
+      ledgerPartyId: party.id,
+      entityKind: "expense" as const,
+      entityId: item.id,
+      kind: "product_unresolved" as const,
+    };
+    const missing = await seedRunFinding(ctx.db, {
+      ...shared,
+      summary: "The item has no Product.",
+      proposedFix: null,
+      evidenceFingerprint: "audit:missing-product:synthetic",
+    });
+    const relink = await seedRunFinding(ctx.db, {
+      ...shared,
+      summary: "Link this Product.",
+      proposedFix: {
+        kind: "relink_product" as const,
+        expenseId: item.id,
+        productId: product.id,
+      },
+      evidenceFingerprint: "synthetic-relink",
+    });
+    if (!missing || !relink) throw new Error("Synthetic findings missing");
+    await resolveRunFinding(
+      ctx.db,
+      { id: relink.id, action: "apply" },
+      ctx.actor,
+    );
+    const rows = await getDb(ctx.db).select().from(runFinding);
+    expect(rows.find((row) => row.id === missing.id)?.status).toBe("applied");
+    expect(rows.find((row) => row.id === relink.id)?.status).toBe("applied");
   });
 
   it("refuses applying an import finding that relinks a Product onto a restaurant meal", async () => {

@@ -66,6 +66,7 @@ import { findingHasExpired } from "~/server/domains/run/repo/finding-expiry";
 import {
   publishRunFinding,
   resolveRunFindingRow,
+  settleMissingProductFindings,
   runFindingColumns,
   runFindingStatus,
   runFindingStatusSql,
@@ -286,6 +287,13 @@ async function applyFix(
     );
     if (!updated) throw new Error("The proposed Expense no longer exists.");
     await validateProductPolicy(tx, { expenseIds: [expenseId] });
+    if (actor.channel !== "system")
+      await settleMissingProductFindings(tx, {
+        expenseId,
+        actorUserId: actor.userId,
+        ledgerPartyId: parseEntityId("ledgerParty", ledgerPartyId),
+        metadata: { kind: "finding_product_identity" },
+      });
     await logAuditEntries(tx, actor, [
       {
         entityKind: "expense",
