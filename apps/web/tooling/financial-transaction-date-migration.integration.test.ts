@@ -7,7 +7,7 @@ import { withMigrationDatabase } from "./test-database-lease";
 it("preserves independently recorded dates and accepts a transaction-only posted date", async () => {
   await withMigrationDatabase(async (client) => {
     const db = drizzle({ client, paramsInErrors: true });
-    await migrateDatabase(db, { through: "20261201045409_cynical_menace" });
+    await migrateDatabase(db, { through: "20261201083902_brown_solo" });
     const register = async (
       kind: "financialAccount" | "financialTransaction",
       shortcode: string,
@@ -46,12 +46,26 @@ it("preserves independently recorded dates and accepts a transaction-only posted
         `SELECT * FROM "FinancialTransaction" WHERE shortcode='FTX-SYDATED'`,
       );
     const before = await retained();
+    const emailDecisionCheck = () =>
+      client.query<{ definition: string }>(
+        `SELECT pg_get_constraintdef(oid) AS definition FROM pg_constraint
+         WHERE conrelid = '"EmailPurchaseDecision"'::regclass
+           AND conname = 'EmailPurchaseDecision_decision_check'`,
+      );
+    const emailDecisionBefore = await emailDecisionCheck();
+    expect(emailDecisionBefore.rows[0]?.definition).toContain("'distinct'");
+    await expect(insert("FTX-SYOLD", "2026-01-04", null)).rejects.toMatchObject(
+      {
+        constraint: "FinancialTransaction_posted_date_check",
+      },
+    );
 
     await migrateDatabase(db, {
-      through: "20261201105228_financial_transaction_either_date",
+      through: "20261201111054_financial_transaction_either_date",
     });
 
     expect((await retained()).rows).toEqual(before.rows);
+    expect((await emailDecisionCheck()).rows).toEqual(emailDecisionBefore.rows);
     await expect(insert("FTX-SYTX", "2026-01-04", null)).resolves.toMatchObject(
       { rowCount: 1 },
     );
