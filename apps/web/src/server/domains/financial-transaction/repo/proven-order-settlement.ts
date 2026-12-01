@@ -91,7 +91,9 @@ export const provenOrderSettlement: NonNullable<
       AND statement."providerAmountMinor" = -charge."amountMinor"
       AND statement."statementDate" IN (charge."transactionDate", charge."postedDate")
     CROSS JOIN LATERAL (
-      SELECT left(original.extraction->'candidate'->>'orderedAt', 10)::date AS ordered
+      SELECT CASE WHEN day ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+        AND pg_input_is_valid(day, ${"date"}) THEN day::date END AS ordered
+      FROM (SELECT left(original.extraction->'candidate'->>'orderedAt', 10) AS day) input
     ) placed
     CROSS JOIN LATERAL (
       SELECT lower(regexp_replace(btrim(coalesce(charge.merchant, charge."rawDescription", '')),
@@ -100,6 +102,14 @@ export const provenOrderSettlement: NonNullable<
     WHERE charge.id = ${transactionId}::uuid AND charge.status = ${financialTransactionStatus.enum.posted}
       AND charge.kind = ${financialTransactionKind.enum.purchase} AND ${notDeleted("charge")}
       AND charge."ledgerTransferId" IS NULL AND charge."amountMinor" = ${amountMinor}
+      AND account."ledgerPartyId" = coalesce((SELECT vendor_account."ledgerPartyId"
+        FROM (SELECT d.kind, d.value FROM "Decision" d
+          WHERE d.channel = ${decisionChannel.enum.assignment}
+            AND d.subject = 'purchaseEvent:' || ${scope.key} AND d.slot = 'vendorAccountId'
+          ORDER BY d.at DESC, d.id DESC LIMIT 1) choice
+        JOIN "VendorAccount" vendor_account ON vendor_account.id::text = lower(choice.value #>> '{}')
+          AND ${notDeleted("vendor_account")}
+        WHERE choice.kind = ${decisionKind.enum.set}), original."ledgerPartyId")
       AND bank_merchant.name <> ''
       AND EXISTS (SELECT 1 FROM unnest(array_prepend(merchant.name, merchant.aliases)) alias
         WHERE lower(regexp_replace(btrim(alias), '[[:space:]]+', ' ', 'g')) = bank_merchant.name)

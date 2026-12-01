@@ -955,7 +955,7 @@ The proposed effects determine who acts (`kernel/drift-ruling.ts`):
   current Decision holds, roll it back.
   Cubby can also approve one isolated settlement allocation when the current
   order payment and posted statement source independently prove the same
-  whole charge. The order owner checks exclusivity, current evidence and
+  whole charge and the charge account belongs to the identified purchaser. The order owner checks exclusivity, current evidence and
   recorded Expense totals in the approval transaction. It verifies the
   new allocation and preserves the original charge and all existing
   Purchase, Expense, stock and allocation facts.
