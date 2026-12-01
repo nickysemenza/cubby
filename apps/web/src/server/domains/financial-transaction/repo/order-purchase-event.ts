@@ -1512,7 +1512,32 @@ export function reconcileOrderPurchase(
   for (const key of c.existing(bookingVendors))
     c.retire(bookingVendors, key, "keep");
   if (existingPurchase) publishHeader(true);
-  if (!matched.size) c.gap.evidence("the bank charge", sourceActor("the bank"));
+  const recordedAllocations = input.allocations.filter(
+    (row) => !row.deletedAt && row.purchaseId === purchaseId,
+  );
+  const [settlement] = recordedAllocations;
+  const [plannedSettlement] = manualAllocations;
+  const hasRecordedCharge =
+    recordedAllocations.length === 1 &&
+    manualAllocations.length === 1 &&
+    plannedSettlement &&
+    settlement?.amountMinor === accepted.totalMinor &&
+    c.recordId(allocationRecords, plannedSettlement.naturalKey) ===
+      settlement.id &&
+    plannedSettlement.values.purchaseId === settlement.purchaseId &&
+    plannedSettlement.values.transactionId === settlement.transactionId &&
+    plannedSettlement.values.amountMinor === settlement.amountMinor &&
+    input.transactions.some(
+      (row) =>
+        row.id === settlement.transactionId &&
+        !row.deletedAt &&
+        row.kind === "purchase" &&
+        row.status === "posted" &&
+        row.ledgerTransferId === null &&
+        row.amount === settlement.amountMinor,
+    );
+  if (!matched.size && !hasRecordedCharge)
+    c.gap.evidence("the bank charge", sourceActor("the bank"));
   if (manualSeeds.length)
     keepUnchangedManualOrderBindings(input, c, manualSeeds);
   if (retained.length) keepAcceptedManualBindings(input, c, retained);
