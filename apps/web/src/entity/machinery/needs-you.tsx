@@ -6,9 +6,17 @@ import { useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { entityLabel, entityPluralLabel } from "~/entity/entities";
-import { useMachineryActions } from "~/entity/machinery/record-machinery";
+import {
+  RecordMachineryHeader,
+  useMachineryActions,
+} from "~/entity/machinery/record-machinery";
+import { Picker } from "~/entity/picker/picker";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { formatCount } from "~/lib/number-format";
+import {
+  StaticTable,
+  type StaticTableColumn,
+} from "~/ui/data-table/static-table";
 import { EmptyState } from "~/ui/feedback/empty-state";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { Disclosure } from "~/ui/layout/disclosure";
@@ -16,6 +24,7 @@ import { Row } from "~/ui/layout/row";
 import { Section } from "~/ui/layout/section";
 import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
+import { Checkbox } from "~/ui/primitives/checkbox";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { RecordPillHost } from "~/ui/records/record-pill";
 
@@ -44,28 +53,37 @@ function kindCount(group: GapGroup, entity: Entity | undefined) {
 function NeedsYouCluster({
   entity,
   item,
+  individual = false,
+  onRefresh,
 }: {
   entity: Entity;
   item: NeedsYouItem;
+  individual?: boolean;
+  onRefresh?: () => void;
 }) {
   const actions = useMachineryActions({ entity, id: item.shortcode });
-  const cluster = useMutation(machinery.decideCluster.mutationOptions());
-  const offered = item.actions.length <= 2 ? item.actions : [];
-  // A Drift approval approves one exact proposal: never a whole cluster. A
-  // purchaser answer always goes through the cluster, which offers it.
+  const decision = useMutation(machinery.decide.mutationOptions());
+  const [choice, setChoice] = useState("");
+  const offered = individual || item.actions.length <= 2 ? item.actions : [];
+  // A Drift approval approves one exact proposal: never a whole cluster.
   const many =
-    (item.cluster.count > 1 ||
-      offered.some((action) => action.field === "purchaser")) &&
+    !individual &&
+    item.cluster.count > 1 &&
     !offered.some((action) => action.field === "approval");
-  const decided = many
-    ? cluster.isSuccess && cluster.data.applied > 0
-    : actions.decided;
-  const error = many ? cluster.error : actions.error;
+  const inline =
+    !many &&
+    offered.length > 0 &&
+    offered.every((action) => action.field !== "approval");
+  const decided = inline ? decision.isSuccess : actions.decided;
+  const error = inline ? decision.error : actions.error;
+  const Wrapper = individual ? "div" : "li";
   return (
-    <li className="py-1">
+    <Wrapper className="py-1">
       <Row wrap align="center" gap="sm" className="min-h-8 gap-y-1">
-        <EntityRefLink entity={entity} id={item.shortcode} />
-        {item.cluster.count > 1 ? (
+        {!individual ? (
+          <EntityRefLink entity={entity} id={item.shortcode} />
+        ) : null}
+        {!individual && item.cluster.count > 1 ? (
           <span className="text-xs text-muted-foreground tabular-nums">
             and {formatCount(item.cluster.count - 1)} more
           </span>
@@ -75,39 +93,86 @@ function NeedsYouCluster({
             {kernelStageLabel(item.stage)}
           </span>
         ) : null}
-        {!decided
-          ? offered.map((action) => (
-              <Button
-                key={`${action.channel}:${action.kind}:${action.label}`}
-                size="xs"
-                variant="outline"
-                disabled={actions.pending || cluster.isPending}
-                onClick={() =>
-                  many
-                    ? cluster.mutate({
-                        cluster: item.cluster.key,
-                        action: {
-                          channel: action.channel,
-                          kind: action.kind,
-                          field: action.field,
-                          label: action.label,
-                        },
-                      })
-                    : actions.act(action)
-                }
-              >
-                {many && item.cluster.count > 1
-                  ? `${action.label} · all ${formatCount(item.cluster.count)}`
-                  : action.label}
-              </Button>
-            ))
-          : null}
+        {!decided && inline ? (
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              const action = offered[Number(choice)];
+              if (choice === "" || !action) return;
+              const form = event.currentTarget;
+              decision.mutate(
+                {
+                  entity,
+                  id: item.shortcode,
+                  decisions: [
+                    {
+                      channel: action.channel,
+                      kind: action.kind,
+                      subject: action.subject,
+                      field: action.field,
+                      ...(action.value === undefined
+                        ? {}
+                        : { value: action.value }),
+                    },
+                  ],
+                  basis: {
+                    input: item.firstGap,
+                    since: item.since,
+                    actions: item.actions,
+                  },
+                },
+                {
+                  onSuccess: () => {
+                    form
+                      .closest(individual ? "tr" : "li")
+                      ?.nextElementSibling?.querySelector<HTMLElement>("button")
+                      ?.focus();
+                  },
+                  onError: () => {
+                    setChoice("");
+                    onRefresh?.();
+                  },
+                },
+              );
+            }}
+            className="inline-flex items-center gap-2"
+          >
+            <Picker
+              mode="choose"
+              compact
+              label={`Answer for ${item.shortcode}`}
+              placeholder="Choose an answer"
+              value={choice}
+              onValueChange={(value) => setChoice(value ?? "")}
+              options={offered.map((action, index) => ({
+                value: String(index),
+                label: action.label,
+              }))}
+            />
+            <Button
+              type="submit"
+              size="xs"
+              variant="outline"
+              disabled={choice === "" || decision.isPending}
+            >
+              Apply
+            </Button>
+          </form>
+        ) : !decided && !many ? (
+          offered.map((action) => (
+            <Button
+              key={`${action.channel}:${action.kind}:${action.label}`}
+              size="xs"
+              variant="outline"
+              disabled={actions.pending}
+              onClick={() => actions.act(action)}
+            >
+              {action.label}
+            </Button>
+          ))
+        ) : null}
         <output className="text-xs text-muted-foreground">
-          {decided
-            ? many
-              ? `Answered ${formatCount(cluster.data?.applied ?? 0)}`
-              : actions.notice
-            : null}
+          {decided ? (inline ? "Answered" : actions.notice) : null}
         </output>
       </Row>
       {error ? (
@@ -115,13 +180,266 @@ function NeedsYouCluster({
           error={error}
           title="this decision"
           onRetry={
-            many
-              ? () => cluster.variables && cluster.mutate(cluster.variables)
+            inline
+              ? () => {
+                  decision.reset();
+                  onRefresh?.();
+                }
               : actions.retry
           }
         />
       ) : null}
-    </li>
+      {!individual && item.cluster.count > 1 ? (
+        <Disclosure summary="Review individual records">
+          <ClusterRecords entity={entity} cluster={item.cluster.key} />
+        </Disclosure>
+      ) : null}
+    </Wrapper>
+  );
+}
+
+function ClusterRecords({
+  entity,
+  cluster,
+}: {
+  entity: Entity;
+  cluster: string;
+}) {
+  const [offset, setOffset] = useState(0);
+  const [selected, setSelected] = useState<NeedsYouItem[]>([]);
+  const [choice, setChoice] = useState("");
+  const [remember, setRemember] = useState(false);
+  const bulk = useMutation(machinery.decideCluster.mutationOptions());
+  const read = useQuery(
+    machinery.needsYou.queryOptions({ cluster, limit: PAGE_SIZE, offset }),
+  );
+  if (read.isPending)
+    return <Skeleton aria-label="Loading records" className="h-7 w-full" />;
+  if (read.isError)
+    return (
+      <ErrorDisplay
+        error={read.error}
+        title="these records"
+        onRetry={() => void read.refetch()}
+      />
+    );
+  const chosen = selected;
+  const options =
+    (chosen[0]?.actions.length ?? 0) <= 2
+      ? (chosen[0]?.actions ?? []).filter(
+          (action) => action.field !== "approval",
+        )
+      : [];
+  const action = choice === "" ? undefined : options[Number(choice)];
+  const compatible =
+    action &&
+    chosen.every(
+      (item) =>
+        item.actions.length <= 2 &&
+        item.actions.some(
+          (candidate) =>
+            candidate.channel === action.channel &&
+            candidate.kind === action.kind &&
+            candidate.field === action.field &&
+            candidate.label === action.label,
+        ),
+    );
+  const canRemember =
+    action &&
+    (action.channel === "assignment" || action.channel === "veto") &&
+    action.field !== "purchaser" &&
+    action.field !== "approval";
+  return (
+    <Stack gap="xs">
+      {chosen.length ? (
+        <form
+          className="flex flex-wrap items-center gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (choice === "" || !action || !compatible) return;
+            bulk.mutate(
+              {
+                cluster,
+                offset,
+                action: {
+                  channel: action.channel,
+                  kind: action.kind,
+                  field: action.field,
+                  label: action.label,
+                },
+                selected: chosen.map((item) => ({
+                  entity,
+                  id: item.shortcode,
+                  basis: {
+                    input: item.firstGap,
+                    since: item.since,
+                    actions: item.actions,
+                  },
+                })),
+                remember: Boolean(canRemember && remember),
+              },
+              {
+                onSuccess: () => {
+                  setSelected([]);
+                  setChoice("");
+                  setRemember(false);
+                  void read.refetch();
+                },
+                onError: () => {
+                  setSelected([]);
+                  setChoice("");
+                  setRemember(false);
+                  void read.refetch();
+                },
+              },
+            );
+          }}
+        >
+          <span className="text-xs">
+            {formatCount(chosen.length)} selected on this page
+          </span>
+          <Picker
+            mode="choose"
+            compact
+            label="Answer selected records"
+            placeholder="Choose an answer"
+            value={choice}
+            onValueChange={(value) => setChoice(value ?? "")}
+            options={options.map((item, index) => ({
+              value: String(index),
+              label: item.label,
+            }))}
+          />
+          {canRemember ? (
+            <label className="inline-flex items-center gap-2 text-xs">
+              <Checkbox checked={remember} onCheckedChange={setRemember} />{" "}
+              Apply this answer to future matching records
+            </label>
+          ) : null}
+          <Button
+            type="submit"
+            size="xs"
+            variant="outline"
+            disabled={!compatible || bulk.isPending}
+          >
+            Apply to selected
+          </Button>
+        </form>
+      ) : null}
+      {bulk.error ? (
+        <ErrorDisplay
+          error={bulk.error}
+          title="selected decisions"
+          onRetry={() => {
+            bulk.reset();
+            void read.refetch();
+          }}
+        />
+      ) : null}
+      <StaticTable
+        aria-label="Individual decisions"
+        rows={read.data.items}
+        rowKey={(item) => item.shortcode}
+        columns={
+          [
+            {
+              id: "select",
+              header: "Select",
+              cell: (item) => (
+                <Checkbox
+                  aria-label={`Select ${item.shortcode}`}
+                  checked={selected.some(
+                    (row) => row.shortcode === item.shortcode,
+                  )}
+                  onCheckedChange={(checked) => {
+                    setSelected((previous) =>
+                      checked
+                        ? [...previous, item]
+                        : previous.filter(
+                            (row) => row.shortcode !== item.shortcode,
+                          ),
+                    );
+                    setChoice("");
+                    setRemember(false);
+                  }}
+                />
+              ),
+            },
+            {
+              id: "record",
+              header: "Record",
+              rowHeader: true,
+              cell: (item) => (
+                <EntityRefLink entity={entity} id={item.shortcode} />
+              ),
+            },
+            {
+              id: "reason",
+              header: "Evidence / reason",
+              cellClassName: "whitespace-normal",
+              cell: (item) => item.firstGap,
+            },
+            {
+              id: "effect",
+              header: "Effect",
+              cellClassName: "whitespace-normal",
+              cell: (item) => (
+                <Disclosure summary="Inspect evidence and effects">
+                  <RecordMachineryHeader entity={entity} id={item.shortcode} />
+                </Disclosure>
+              ),
+            },
+            {
+              id: "answer",
+              header: "Answer",
+              cell: (item) => (
+                <NeedsYouCluster
+                  entity={entity}
+                  item={item}
+                  individual
+                  onRefresh={() => void read.refetch()}
+                />
+              ),
+            },
+          ] satisfies StaticTableColumn<NeedsYouItem>[]
+        }
+      />
+      {read.data.count > PAGE_SIZE ? (
+        <Row gap="sm" align="center">
+          <span className="text-xs text-muted-foreground">
+            Records {formatCount(offset + 1)}–
+            {formatCount(offset + read.data.items.length)} of{" "}
+            {formatCount(read.data.count)}
+          </span>
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={offset === 0}
+            onClick={() => {
+              setSelected([]);
+              setChoice("");
+              setRemember(false);
+              setOffset(Math.max(0, offset - PAGE_SIZE));
+            }}
+          >
+            Previous
+          </Button>
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={offset + read.data.items.length >= read.data.count}
+            onClick={() => {
+              setSelected([]);
+              setChoice("");
+              setRemember(false);
+              setOffset(offset + PAGE_SIZE);
+            }}
+          >
+            Next
+          </Button>
+        </Row>
+      ) : null}
+    </Stack>
   );
 }
 
@@ -174,7 +492,7 @@ function GapRecords({ group, entity }: { group: GapGroup; entity?: Entity }) {
         <Row wrap align="center" gap="sm">
           {items.length > 0 ? (
             <p className="text-xs text-muted-foreground tabular-nums">
-              Records {formatCount(offset + 1)}–
+              Groups {formatCount(offset + 1)}–
               {formatCount(offset + items.length)} of {formatCount(count)}
             </p>
           ) : null}

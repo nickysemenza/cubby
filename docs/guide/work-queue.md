@@ -6,11 +6,13 @@ health verdict and stuck records, followed by Needs you grouped by stage.
 Needs you reads public records with a member-supplied kernel gap, one row per
 cluster (same entity, gap and offered actions) with its size and first records.
 Home, Work, sidebar and MCP read that population directly; each row links its
-oldest record and carries the offered actions, and an action on a cluster of
-several answers every record once (`machinery.decideCluster`) and is kept as a
-precedent Cubby applies to later records of the cluster. Approving a change to
+oldest record and carries the offered actions. A cluster opens its individual
+records; a bulk answer applies only to explicitly selected records on that page.
+Eligible answers can also be saved as a precedent for later matching records.
+Approving a change to
 accepted records is per record: it approves the exact proposal shown and is
-never a precedent. Needs you holds only
+never a precedent. Individual kernel questions offer an inline answer; the
+write checks the displayed question and actions against the current gap. Needs you holds only
 Member holds. A row explains the choice, the evidence and the effect of the
 answer. Supporting research and evidence waits appear in Queue. See
 [Hands-off resolution](../adr/0029-evidence-facts-and-reconcilers.md#hands-off-resolution).

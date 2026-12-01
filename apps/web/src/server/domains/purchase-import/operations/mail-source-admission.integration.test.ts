@@ -35,6 +35,7 @@ import {
 import { testUserId } from "@cubby/schemas/testing";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { and, eq } from "drizzle-orm";
+import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it, vi } from "vitest";
 
@@ -56,6 +57,8 @@ import { createPurchaseEventRecord } from "~/server/domains/financial-transactio
 import type { RetainedMail } from "~/server/domains/mail/repo/retained-mail";
 import { setMailImport } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import { admitSupportingMailSource } from "~/server/domains/purchase-import/repo/mail-run-membership";
+import { machineryHandlers } from "~/server/domains/work/operations/machinery.server";
+import { systemPrincipal } from "~/server/http/authenticate";
 
 import { commitPurchaseImport, preparePurchaseImport } from "./import-orders";
 import { readMail, resolveMail } from "./mail-tool";
@@ -587,8 +590,93 @@ describe("Mail import source admission", () => {
     const mine = offered.find((action) => action.label.endsWith(party.name))!;
     const { rememberable } = await import("~/server/kernel/precedent");
     expect(rememberable(mine)).toBe(false);
-    const { applyGapAction } = await import("~/server/kernel/api");
-    await applyGapAction(ctx.db, ctx.actor, mine);
+    await resolveMail(
+      ctx.db,
+      {
+        mailboxId,
+        messageId: answered.messageId,
+        checksum: answered.rawChecksum,
+        disposition: {
+          kind: "unresolved",
+          category: "identity_ambiguity",
+          question: "purchaser",
+          reason: "Synthetic purchaser question",
+        },
+      },
+      actor,
+    );
+    const request = {
+      principal: systemPrincipal({
+        ...buildKernelContext(ctx.db, ctx.actor.userId),
+        actorContext: ctx.actor,
+      }),
+      headers: new Headers(),
+      signal: new AbortController().signal,
+    };
+    const page = await machineryHandlers.operations.needsYou({
+      data: {},
+      request,
+    });
+    if (!page.ok) throw new Error(page.error.message);
+    const question = page.data.items.find(
+      (item) => item.shortcode === row!.shortcode,
+    );
+    if (!question) throw new Error("Purchaser question not found");
+    const { label: _label, ...selected } = mine;
+    const basis = {
+      input: question.firstGap,
+      since: question.since,
+      actions: question.actions,
+    };
+    expect(
+      await machineryHandlers.operations.decide({
+        data: {
+          entity: "email",
+          id: row!.shortcode,
+          decisions: [selected],
+          basis: { ...basis, input: "Changed question" },
+        },
+        request,
+      }),
+    ).toMatchObject({ ok: false });
+    const clusterInput = {
+      cluster: question.cluster.key,
+      offset: 0,
+      selected: [{ entity: "email" as const, id: row!.shortcode, basis }],
+      action: {
+        channel: mine.channel,
+        kind: mine.kind,
+        field: mine.field,
+        label: mine.label,
+      },
+      remember: false,
+    };
+    expect(
+      await machineryHandlers.operations.decideCluster({
+        data: {
+          ...clusterInput,
+          selected: [
+            {
+              ...clusterInput.selected[0]!,
+              basis: { ...basis, input: "Changed question" },
+            },
+          ],
+        },
+        request,
+      }),
+    ).toMatchObject({ ok: false });
+    expect(
+      await machineryHandlers.operations.decideCluster({
+        data: { ...clusterInput, remember: true },
+        request,
+      }),
+    ).toMatchObject({ ok: false });
+    expect(
+      await machineryHandlers.operations.decideCluster({
+        data: clusterInput,
+        request,
+      }),
+    ).toMatchObject({ ok: true });
     await commit("after", answered, "SYN-31");
     expect(
       await getDb(ctx.db)

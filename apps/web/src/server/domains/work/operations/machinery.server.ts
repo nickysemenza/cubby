@@ -5,6 +5,7 @@ import { MACHINERY_DRIFT_ADVANCED_NOTE } from "@cubby/schemas/field-envelope-pre
 import { ENTITY_NOT_FOUND_REASON } from "@cubby/schemas/identifiers";
 import type { MachineryCapability } from "@cubby/schemas/kernel/capability";
 import type { Machinery } from "@cubby/schemas/kernel/machinery";
+import { isEqual } from "es-toolkit";
 import { z } from "zod";
 
 import { machineryContract } from "~/contracts/machinery.contract";
@@ -90,8 +91,7 @@ function admitted(
         action.kind === decision.kind &&
         action.subject === target &&
         action.field === (decision.field ?? null) &&
-        JSON.stringify(action.value ?? null) ===
-          JSON.stringify(decision.value ?? null),
+        isEqual(action.value ?? null, decision.value ?? null),
     ),
   );
 }
@@ -126,6 +126,11 @@ async function decideForRecord(
       decision.field === "approval" && decision.subject?.startsWith("drift:"),
   );
   if (approval && input.decisions.length === 1) {
+    if (input.basis)
+      throw createAppError(
+        "MACHINERY_DECISION_NOT_OFFERED",
+        "Approve the current proposal from its record.",
+      );
     const { applyGapAction } = await import("~/server/kernel/api");
     const outcome = await applyGapAction(db, viewer, {
       channel: approval.channel,
@@ -140,8 +145,41 @@ async function decideForRecord(
       ...(outcome === "advanced" && { notice: MACHINERY_DRIFT_ADVANCED_NOTE }),
     };
   }
-  const decisions = await householdWrite(db, (tx) =>
-    decide(
+  const decisions = await householdWrite(db, async (tx) => {
+    if (input.basis) {
+      const current = await machinery(tx, viewer, {
+        entity: input.entity,
+        id: record.id,
+      });
+      const matches = current.gaps.items.some(
+        (gap) =>
+          gap.input === input.basis?.input &&
+          gap.since === input.basis.since &&
+          isEqual(gap.actions, input.basis.actions),
+      );
+      if (!matches)
+        throw createAppError(
+          "MACHINERY_DECISION_NOT_OFFERED",
+          "The question changed. Refresh it before answering.",
+        );
+      for (const decision of input.decisions) {
+        if (
+          !input.basis.actions.some(
+            (action) =>
+              action.channel === decision.channel &&
+              action.kind === decision.kind &&
+              action.subject === decision.subject &&
+              action.field === (decision.field ?? null) &&
+              isEqual(action.value ?? null, decision.value ?? null),
+          )
+        )
+          throw createAppError(
+            "MACHINERY_DECISION_NOT_OFFERED",
+            "This answer is not offered by the displayed question.",
+          );
+      }
+    }
+    return decide(
       tx,
       viewer,
       input.decisions.map((decision) => ({
@@ -158,8 +196,8 @@ async function decideForRecord(
           actorContext: viewer,
         }),
       },
-    ),
-  );
+    );
+  });
   return { decisions };
 }
 
@@ -222,6 +260,56 @@ async function memberNeedsYouAdditional(
   }));
 }
 
+async function decidePurchaser(
+  db: Database,
+  viewer: ActorContext,
+  memberPartyId: Parameters<typeof readMemberWorkRecords>[1],
+  input: DecideInput,
+) {
+  const selected = input.decisions[0];
+  if (!input.basis || !selected?.subject)
+    throw createAppError(
+      "MACHINERY_DECISION_NOT_OFFERED",
+      "The answer has no displayed question or subject.",
+    );
+  const subject = selected.subject;
+  const kernel = await import("~/server/kernel/api");
+  const decisions = await kernel.householdWrite(db, async (tx) => {
+    const current = (await memberNeedsYouAdditional(tx, memberPartyId)).find(
+      (row) =>
+        row.entity === input.entity &&
+        row.shortcode === input.id &&
+        row.firstGap === input.basis?.input,
+    );
+    if (
+      !current ||
+      !isEqual(current.actions ?? [], input.basis?.actions) ||
+      input.basis?.since !== null ||
+      !current.actions?.some(
+        (action) =>
+          action.channel === selected.channel &&
+          action.kind === selected.kind &&
+          action.subject === subject &&
+          action.field === selected.field &&
+          isEqual(action.value ?? null, selected.value ?? null),
+      )
+    )
+      throw createAppError(
+        "MACHINERY_DECISION_NOT_OFFERED",
+        "The question changed. Refresh it before answering.",
+      );
+    return kernel.decide(tx, viewer, [
+      {
+        ...selected,
+        subject,
+        field: selected.field ?? null,
+        value: selected.value ?? null,
+      },
+    ]);
+  });
+  return { decisions };
+}
+
 async function decideCluster(
   db: Database,
   viewer: ActorContext,
@@ -229,64 +317,85 @@ async function decideCluster(
   input: z.output<typeof machineryContract.ops.decideCluster.input>,
 ) {
   const kernel = await import("~/server/kernel/api");
-  const { clusterAction, isDriftApproval, rememberable } =
+  const { clusterAction, rememberable } =
     await import("~/server/kernel/precedent");
-  // A Drift approval applies only to the exact proposals the member saw;
-  // approveDrift re-verifies each hash against the current proposal.
-  const shown = isDriftApproval(input.action)
-    ? new Set(input.proposalHashes ?? [])
-    : null;
-  if (shown && !shown.size)
+  if (input.action.field === "approval")
     throw createAppError(
       "MACHINERY_DECISION_NOT_OFFERED",
-      "Approving changes for a cluster needs the proposal hashes shown",
+      "Approve each proposal from its record.",
     );
-  const page = await kernel.needsYou(db, {
-    cluster: input.cluster,
-    limit: CLUSTER_PAGE,
-    additional: await memberNeedsYouAdditional(db, memberPartyId),
-  });
-  const counts = {
-    applied: 0,
-    advanced: 0,
-    stale: 0,
-    busy: 0,
-    missing: 0,
-    skipped: 0,
-  };
-  const writers = (tx: Database) => ({
-    field: authoredFieldWriter({
-      ...buildCrudServices(tx),
-      db: tx,
-      actorContext: viewer,
-    }),
-  });
-  let offered = false;
-  for (const item of page.items) {
-    const action = clusterAction(item.actions, input.action);
-    const proposalHash = z
-      .object({ proposalHash: z.string() })
-      .safeParse(action?.value).data?.proposalHash;
-    if (!action || (shown && (!proposalHash || !shown.has(proposalHash)))) {
-      counts.skipped += 1;
-      continue;
+  if (input.remember && !rememberable(input.action))
+    throw createAppError(
+      "MACHINERY_DECISION_NOT_OFFERED",
+      "This answer cannot be saved for future records.",
+    );
+  if (
+    new Set(input.selected.map((row) => `${row.entity}:${row.id}`)).size !==
+    input.selected.length
+  )
+    throw createAppError(
+      "MACHINERY_DECISION_NOT_OFFERED",
+      "Select each record once.",
+    );
+  return kernel.householdWrite(db, async (tx) => {
+    const page = await kernel.needsYou(tx, {
+      cluster: input.cluster,
+      limit: CLUSTER_PAGE,
+      offset: input.offset,
+      additional: await memberNeedsYouAdditional(tx, memberPartyId),
+    });
+    const selected = input.selected.map((row) => {
+      const current = page.items.find(
+        (item) => item.entity === row.entity && item.shortcode === row.id,
+      );
+      const action = clusterAction(row.basis.actions, input.action);
+      if (
+        !current ||
+        current.firstGap !== row.basis.input ||
+        current.since !== row.basis.since ||
+        !isEqual(current.actions, row.basis.actions) ||
+        !action
+      )
+        throw createAppError(
+          "MACHINERY_DECISION_NOT_OFFERED",
+          "The selection changed. Refresh it before answering.",
+        );
+      return { row, action };
+    });
+    let applied = 0;
+    for (const { row, action } of selected) {
+      const decision = {
+        channel: action.channel,
+        kind: action.kind,
+        subject: action.subject,
+        field: action.field,
+        ...(action.value === undefined ? {} : { value: action.value }),
+      };
+      const args = {
+        entity: row.entity,
+        id: row.id,
+        decisions: [decision],
+        basis: row.basis,
+      };
+      if (row.entity === "email" && action.field === "purchaser")
+        await decidePurchaser(tx, viewer, memberPartyId, args);
+      else await decideForRecord(tx, viewer, args);
+      applied++;
     }
-    offered = true;
-    counts[await kernel.applyGapAction(db, viewer, action, writers)] += 1;
-  }
-  if (page.items.length && !offered)
-    throw createAppError(
-      "MACHINERY_DECISION_NOT_OFFERED",
-      "This cluster offers no single action matching that answer",
-    );
-  const remembered = input.remember && rememberable(input.action);
-  if (remembered)
-    await kernel.recordPrecedent(db, viewer, input.cluster, input.action);
-  return {
-    ...counts,
-    remaining: Math.max(0, page.count - counts.applied - counts.advanced),
-    precedent: remembered ? `precedent:${input.cluster}` : null,
-  };
+    const remembered = input.remember && rememberable(input.action);
+    if (remembered)
+      await kernel.recordPrecedent(tx, viewer, input.cluster, input.action);
+    return {
+      applied,
+      advanced: 0,
+      stale: 0,
+      busy: 0,
+      missing: 0,
+      skipped: 0,
+      remaining: Math.max(0, page.count - applied),
+      precedent: remembered ? `precedent:${input.cluster}` : null,
+    };
+  });
 }
 
 export const machineryHandlers = implementOperationDomain(machineryContract, {
@@ -349,8 +458,25 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
         : null,
     };
   },
-  decide: (context, input) =>
-    decideForRecord(context.db, context.actorContext, input),
+  decide: async (context, input) => {
+    if (
+      input.basis &&
+      input.entity === "email" &&
+      input.decisions.length === 1 &&
+      input.decisions[0]?.field === "purchaser"
+    ) {
+      const party = context.actorContext.runId
+        ? null
+        : await context.currentParty();
+      if (!party)
+        throw createAppError(
+          "HOUSEHOLD_MEMBER_REQUIRED",
+          "A household member must answer this question.",
+        );
+      return decidePurchaser(context.db, context.actorContext, party.id, input);
+    }
+    return decideForRecord(context.db, context.actorContext, input);
+  },
   approveDrift: (context, input) =>
     approveForRecord(context.db, context.actorContext, input),
   decideCluster: async (context, input) => {

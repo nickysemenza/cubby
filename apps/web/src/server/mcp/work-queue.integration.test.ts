@@ -3,6 +3,7 @@ import { backgroundWork } from "@cubby/schemas/kernel/background-work";
 import { needsYouPage } from "@cubby/schemas/kernel/work";
 import { testUserId } from "@cubby/schemas/testing";
 import { eq, sql } from "drizzle-orm";
+import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -20,7 +21,9 @@ import {
 } from "~/server/db/repository-access.boundary";
 import { run } from "~/server/db/schema";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
+import { machineryHandlers } from "~/server/domains/work/operations/machinery.server";
 import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
+import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
 import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
 import { createMcpServer } from "~/server/mcp/server";
@@ -55,11 +58,12 @@ describe("machinery.needsYou MCP read", () => {
         inputHash: null,
         actions: [
           {
-            channel: "assignment" as const,
-            kind: "none" as const,
+            channel: "veto" as const,
+            kind: "veto" as const,
             subject: `product:${product.entityId}`,
             field: "description",
-            label: "Leave empty",
+            value: "Synthetic suggestion",
+            label: "Dismiss suggestion",
           },
         ],
       };
@@ -111,13 +115,40 @@ describe("machinery.needsYou MCP read", () => {
         shortcode: products[0]?.id,
         stage: "needs_you",
         firstGap: "Synthetic choice 0",
-        actions: [expect.objectContaining({ label: "Leave empty" })],
+        actions: [expect.objectContaining({ label: "Dismiss suggestion" })],
       }),
     ]);
     expect(second.items.map((item) => item.shortcode)).toEqual([
       products[1]?.id,
     ]);
     expect((await read(second.nextCursor ?? "")).items).toEqual([]);
+    const shown = first.items[0];
+    const action = shown?.actions[0];
+    if (!shown || !action)
+      throw new Error("Expected a displayed Product question");
+    const request = {
+      principal: systemPrincipal({
+        ...buildKernelContext(ctx.db, ctx.actor.userId),
+        actorContext: ctx.actor,
+      }),
+      headers: new Headers(),
+      signal: new AbortController().signal,
+    };
+    const { label: _label, ...decision } = action;
+    const result = await machineryHandlers.operations.decide({
+      data: {
+        entity: shown.entity,
+        id: shown.shortcode,
+        decisions: [decision],
+        basis: {
+          input: shown.firstGap,
+          since: shown.since,
+          actions: shown.actions,
+        },
+      },
+      request,
+    });
+    if (!result.ok) throw new Error(result.error.message);
   });
 });
 

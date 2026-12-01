@@ -966,9 +966,25 @@ describe("scheduled Gmail discovery", () => {
         );
         if (!action) throw new Error("Unknown Ask decision was not offered");
         const { label: _label, ...decision } = action;
+        if (!failedGap) throw new Error("Unknown Ask gap was not found");
+        const basis = {
+          input: failedGap.input,
+          since: failedGap.since,
+          actions: failedGap.actions,
+        };
         expect(
           await machineryHandlers.operations.decide({
-            data: { ...failedRecord, decisions: [decision] },
+            data: {
+              ...failedRecord,
+              decisions: [decision],
+              basis: { ...basis, input: "Changed question" },
+            },
+            request,
+          }),
+        ).toMatchObject({ ok: false });
+        expect(
+          await machineryHandlers.operations.decide({
+            data: { ...failedRecord, decisions: [decision], basis },
             request,
           }),
         ).toMatchObject({ ok: true });
