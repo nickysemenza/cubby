@@ -117,7 +117,6 @@ export function importExtractedOrderTool(
       maxLines: 10_000,
     },
     execute: async (raw, api, context) => {
-      const args = extractedOrderInput.parse(raw);
       const finish = (
         value: z.infer<typeof output>,
         diagnostics?: NestedToolExecutionResult["diagnostics"],
@@ -128,6 +127,15 @@ export function importExtractedOrderTool(
           value.kind === "operation_error" || value.kind === "writer_refusal",
         diagnostics,
       });
+      const parsed = extractedOrderInput.safeParse(raw);
+      if (!parsed.success)
+        return finish({
+          kind: "incomplete",
+          reason: parsed.error.issues
+            .map(({ path, message }) => `${path.join(".")}: ${message}`)
+            .join("\n"),
+        });
+      const args = parsed.data;
       const claimed = ordinaryEvidence();
       if (
         !claimed ||

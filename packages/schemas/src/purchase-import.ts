@@ -293,6 +293,7 @@ export const importExtractionAgentInput = z
   .object({
     status: z.enum(["ready", "needs_review", "unreadable"]),
     candidate: extractedOrderCandidate
+      .extend({ sourceReferences: orderSourceReferences })
       .optional()
       .describe("Required unless status is unreadable and nothing was read."),
     reason: importExtractionReviewReason

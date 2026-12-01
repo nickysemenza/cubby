@@ -379,7 +379,7 @@ outcome. Generation response hooks only account for submissions; they never
 publish dispositions.
 
 **`import_extracted_order`** handles complete, admitted, attachment-free
-Email. Ordinary candidates keep literal source excerpts for identifiers, dates,
+Email. The agent tool requires each submitted candidate to carry literal source excerpts for identifiers, dates,
 totals, lines and payments; the tool checks their coverage and occurrence in
 the current complete compact original before preparation. Excerpts establish
 traceability; the writers still own money and identity validation. It
