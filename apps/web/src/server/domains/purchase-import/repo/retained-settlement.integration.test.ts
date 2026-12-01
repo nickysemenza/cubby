@@ -32,6 +32,7 @@ import {
   orderEventKey,
   paymentAmountKey,
 } from "~/server/domains/purchase-import/repo/order-evidence";
+import { orderProofDependencies } from "~/server/domains/purchase-import/repo/payment-match";
 import { decide, reconcileNow, recordSubject } from "~/server/kernel/api";
 
 import { startImportRunFixture } from "../service/import-run.fixtures";
@@ -659,6 +660,66 @@ describe("settlement from retained order evidence", () => {
         .from(evidenceBinding)
         .where(eq(evidenceBinding.factKind, "retainedPayment")),
     ).not.toContainEqual({ event: `bank:${matching.id}` });
+  });
+
+  it("proves a corrected Order proof from the retained order reference and the bank's own posting", async () => {
+    const setup = await world();
+    const run = await startImportRunFixture(ctx.db, setup.run);
+    const posted = await charge(setup.card.id, {
+      amount: 41,
+      postedDate: "2026-09-02",
+    });
+    const observation = await syntheticOrder(
+      setup,
+      run,
+      "SYNTHETIC-PROOF",
+      41,
+      "e",
+    );
+    const retained = await insertWithShortcode(ctx.db, "purchase", {
+      date: "2026-09-01",
+      vendorId: setup.vendor.id,
+      orderId: "SYNTHETIC-PROOF",
+    });
+    const sibling = await insertWithShortcode(ctx.db, "purchase", {
+      date: "2026-09-01",
+      vendorId: setup.vendor.id,
+      orderId: "SYNTHETIC-SIBLING",
+    });
+    // The retained Purchase is the posting's own purchase event.
+    const owner = (id: string) =>
+      and(eq(recordKey.entity, "purchase"), eq(recordKey.entityId, id));
+    await getDb(ctx.db)
+      .update(recordKey)
+      .set({ scopeKey: posted.id })
+      .where(owner(retained.id));
+    const [siblingKey] = await getDb(ctx.db)
+      .select()
+      .from(recordKey)
+      .where(owner(sibling.id));
+    const needs = async (to: string) =>
+      (
+        await orderProofDependencies(getDb(ctx.db), [
+          { fact: { kind: "orderObservation", id: observation.id }, to },
+        ])
+      ).get(observation.id);
+
+    expect(await needs(posted.id)).toEqual([]);
+    // The sibling Purchase retains another reference and has no posting.
+    expect(await needs(siblingKey!.scopeKey)).toEqual(["orderRef", "posting"]);
+
+    await decide(ctx.db, ctx.actor, [
+      {
+        channel: "identity",
+        kind: "distinct",
+        subject: orderEventKey(observation),
+        field: recordSubject("financialTransaction", posted.id),
+      },
+    ]);
+    expect(await needs(posted.id)).toEqual(["decision"]);
+
+    await charge(setup.card.id, { amount: 41, postedDate: "2026-09-03" });
+    expect(await needs(posted.id)).toEqual(["decision", "exclusive"]);
   });
 
   async function syntheticOrder(

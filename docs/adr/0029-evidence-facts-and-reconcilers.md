@@ -953,6 +953,18 @@ The proposed effects determine who acts (`kernel/drift-ruling.ts`):
   and every bank allocation by id with its transaction and amount). Unequal reads, including
   a split or replaced Expense, or a removed or rewritten record a member's
   current Decision holds, roll it back.
+  Without a money read-back, Cubby approves only a correction of the scope's
+  own proofs: the baseline-released change replaces `proven` bindings the
+  scope holds with `proven` bindings of the same facts and has no record,
+  ownership, baseline, decision-binding or ask effect. Each fact needs a decision binding on the exact
+  destination from a scope with no pending dirtiness or Drift, verified
+  inside the approval transaction, or independent proof from the scope owner
+  when no decision binding exists. Order proof requires a current vendor order
+  reference on one destination Purchase and an exclusive matching posted charge
+  in the posting window on the purchaser’s account or solely held card. Both
+  checks preserve any conflicting member choice. A cutover baseline can share the
+  allocation that produced the proposed proof. The Decision cites that rule and the
+  proposal's downstream work runs as approved.
 - **Member hold.** Anything else, including a rewrite Cubby tried and rolled
   back, and every ownership write (attaching an existing record, a
   rejection) or merge. The proposal names ownership writes so an approval
@@ -997,7 +1009,9 @@ Drifts inside routine windows. Both baseline views must have no record,
 ownership, attachment or effective binding change and no disagreement, and
 their exact downstream targets must be covered. Missing Asks follow the
 no-change deferral rule. The scope must pass the dirty and revision fences
-and retain its recorded evidence basis.
+and retain its recorded evidence basis. The Pass also hands a stored Member
+hold to Cubby's check when its recomputed proposal is a proof correction the
+accepted bindings corroborate at that time.
 
 When independent Evidence waits remain, the stored proposal may only release
 baseline snapshots or order bindings. Each released order must resolve to the

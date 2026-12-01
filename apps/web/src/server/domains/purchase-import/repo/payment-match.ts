@@ -1,17 +1,31 @@
+import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import { cardLastFoursOn } from "@cubby/schemas/financial-account";
+import { financialAccountIdentityKind } from "@cubby/schemas/financial-account-fields";
+import {
+  financialTransactionKind,
+  financialTransactionStatus,
+} from "@cubby/schemas/financial-transaction";
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import { decisionChannel } from "@cubby/schemas/kernel/stage";
+import {
+  decisionActorKind,
+  decisionChannel,
+  decisionKind,
+} from "@cubby/schemas/kernel/stage";
+import { ledgerPartyKind } from "@cubby/schemas/ledger-party";
 import { mailEvent } from "@cubby/schemas/mailbox-research";
 import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 import { moneyToMinor } from "@cubby/shared";
-import { sql } from "drizzle-orm";
+import { inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { textArrayParam } from "~/server/db/helpers/array-param";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { canonicalUuids, uuidArrayParam } from "~/server/db/helpers/query";
 import { requestedRows } from "~/server/db/helpers/requested";
 import { decision, manualEntry, recordKey } from "~/server/db/kernel-schema";
+import type { RepositoryQueryClient } from "~/server/db/repository-access.boundary";
 import {
   email,
   financialAccount,
@@ -23,7 +37,9 @@ import {
   vendorAccount,
 } from "~/server/db/schema";
 import { originalEvents } from "~/server/domains/email/repo/email-read-indexes";
+import { soleCardAccessSql } from "~/server/domains/financial-account/repo/purchaser";
 import { allocationSetViolation } from "~/server/domains/financial-transaction/policy/allocation-set";
+import { POSTING_WINDOW_DAYS } from "~/server/domains/financial-transaction/policy/settlement-window";
 import {
   amountPayments,
   orderPayments,
@@ -41,7 +57,9 @@ import {
 } from "~/server/domains/purchase-import/policy/payment-keys";
 import {
   completePaymentMatches,
+  orderProofGaps,
   type ChargeMatchRead,
+  type OrderProofDependency,
 } from "~/server/domains/purchase-import/policy/payment-match";
 import {
   anchorPayments,
@@ -1543,3 +1561,221 @@ export const paymentMatching: Pick<
     return c.done();
   },
 };
+
+const orderProofRow = z.object({
+  id: z.string(),
+  head: z.boolean(),
+  purchaser: z.string(),
+  purchases: z.array(z.object({ orderId: z.string(), event: z.string() })),
+  posting: z
+    .object({
+      amountMinor: z.string().transform((value) => BigInt(value)),
+      posted: z.boolean(),
+      date: z.string().nullable(),
+      purchaser: z.string().nullable(),
+      merchantVendors: z.array(z.string()),
+      allocatedElsewhere: z.boolean(),
+      rivalPostings: z.number(),
+      rivalOrders: z.number(),
+    })
+    .nullable(),
+  overridden: z.boolean(),
+});
+
+/**
+ * What each corrected proof still needs before current evidence proves its
+ * destination, by fact id; an empty list is proven. Only an Order
+ * observation moving to a bank event can be proven here. The accepted
+ * binding and the stored allocation prove nothing: each fact is read against
+ * the vendor order reference its destination Purchase retains and the bank's
+ * own posting, on the caller's transaction.
+ */
+export async function orderProofDependencies(
+  q: Pick<RepositoryQueryClient, "execute" | "select">,
+  corrections: readonly { fact: { kind: string; id: string }; to: string }[],
+): Promise<Map<string, OrderProofDependency[]>> {
+  const result = new Map<string, OrderProofDependency[]>(
+    corrections.map(({ fact }) => [fact.id, ["source"]]),
+  );
+  const destinations = new Map(
+    corrections.flatMap(({ fact, to }) =>
+      fact.kind === orderEvidence.kind ? [[fact.id, to] as const] : [],
+    ),
+  );
+  const orders = destinations.size
+    ? await q
+        .select()
+        .from(sourceOrderObservation)
+        .where(
+          inArray(
+            sourceOrderObservation.id,
+            canonicalUuids([...destinations.keys()]),
+          ),
+        )
+    : [];
+  if (!orders.length) return result;
+  const facts = orders.map((order) => {
+    const candidate = order.extraction.candidate;
+    return {
+      id: order.id,
+      destination: destinations.get(order.id)!,
+      event: orderEventKey(order),
+      printed: candidate?.orderId ?? "",
+      ordered: candidate?.orderedAt?.slice(0, 10) ?? null,
+    };
+  });
+  const day = sql.raw(String(POSTING_WINDOW_DAYS));
+  const purchaseEntity = "purchase" satisfies ShortcodeEntity;
+  const kinds = financialTransactionKind.enum;
+  const statuses = financialTransactionStatus.enum;
+  const charge = sql.join([sql`${kinds.purchase}`, sql`${kinds.fee}`], sql`, `);
+  const recorded = sql.join(
+    [statuses.observed, statuses.pending, statuses.posted].map(
+      (status) => sql`${status}`,
+    ),
+    sql`, `,
+  );
+  const date = (value: ReturnType<typeof sql>) =>
+    sql`CASE WHEN ${value} ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' THEN left(${value}, 10)::date END`;
+  const destinationPurchase = (purchaseId: ReturnType<typeof sql>) =>
+    sql`EXISTS (SELECT 1 FROM "RecordKey" k
+      WHERE k.entity = ${purchaseEntity} AND k."entityId" = ${purchaseId}
+        AND k."scopeKind" = 'purchaseEvent' AND k."scopeKey" = c.destination
+        AND k."rejectedAt" IS NULL AND k."mergedAt" IS NULL)`;
+  const namesAnotherPurchase = sql`d.kind = ${decisionKind.enum.set} AND NOT EXISTS (
+    SELECT 1 FROM "Purchase" p
+    WHERE (p.id::text = lower(d.value #>> '{}') OR p.shortcode = upper(d.value #>> '{}'))
+      AND ${notDeleted("p")} AND ${destinationPurchase(sql`p.id`)})`;
+  const rows = await q.execute(sql`
+    SELECT c.id,
+      NOT EXISTS (SELECT 1 FROM "SourceOrderObservation" r
+        WHERE r."ledgerPartyId" = o."ledgerPartyId" AND r."orderKey" = o."orderKey"
+          AND (r."createdAt", r.id) > (o."createdAt", o.id))
+      AND NOT EXISTS (SELECT 1 FROM "Decision" d
+        WHERE d.channel = ${decisionChannel.enum.assignment} AND d.subject = c.event
+          AND d.kind = ${decisionKind.enum.set} AND d.field LIKE 'source-head:%'
+          AND d.value->'supersedes' ? c.id) AS head,
+      coalesce((SELECT account."ledgerPartyId"
+        FROM (SELECT d.kind, d.value FROM "Decision" d
+          WHERE d.channel = ${decisionChannel.enum.assignment}
+            AND d.subject = 'purchaseEvent:' || c.event AND d.slot = 'vendorAccountId'
+          ORDER BY d.at DESC, d.id DESC LIMIT 1) choice
+        JOIN "VendorAccount" account ON account.id::text = lower(choice.value #>> '{}')
+          AND ${notDeleted("account")}
+        WHERE choice.kind = ${decisionKind.enum.set}), o."ledgerPartyId") AS purchaser,
+      (SELECT coalesce(jsonb_agg(jsonb_build_object('orderId', p."orderId", 'event', k."scopeKey")), '[]'::jsonb)
+        FROM "Purchase" p
+        JOIN "RecordKey" k ON k.entity = ${purchaseEntity} AND k."entityId" = p.id
+          AND k."scopeKind" = 'purchaseEvent' AND k."rejectedAt" IS NULL AND k."mergedAt" IS NULL
+        WHERE ${notDeleted("p")} AND p."vendorId" = o."vendorId"
+          AND strpos(upper(c.printed), upper(btrim(p."orderId", ' #'))) > 0) AS purchases,
+      CASE WHEN t.id IS NOT NULL THEN jsonb_build_object(
+        'amountMinor', t."amountMinor"::text,
+        'posted', t.status = ${financialTransactionStatus.enum.posted},
+        'date', t.date::text,
+        'purchaser', CASE
+          WHEN t.owner_kind = ${ledgerPartyKind.enum.member} THEN t.owner
+          WHEN t.owner_kind = ${ledgerPartyKind.enum.household} AND t.account_kind = ${financialAccountIdentityKind.enum.credit_card}
+            AND ${soleCardAccessSql(sql`t."authorizedUsers"`, sql`c.ordered`)}
+            AND ${soleCardAccessSql(sql`t."authorizedUsers"`, sql`t.date`)}
+            THEN t.holder END,
+        'merchantVendors', (SELECT coalesce(jsonb_agg(v.id), '[]'::jsonb) FROM "Vendor" v
+          WHERE ${notDeleted("v")} AND btrim(coalesce(t.merchant, '')) <> ''
+            AND EXISTS (SELECT 1 FROM unnest(array_prepend(v.name, v.aliases)) alias
+              WHERE lower(regexp_replace(btrim(alias), '\\s+', ' ', 'g'))
+                = lower(regexp_replace(btrim(t.merchant), '\\s+', ' ', 'g')))),
+        'allocatedElsewhere', EXISTS (SELECT 1 FROM "FinancialTransactionAllocation" allocation
+          WHERE allocation."transactionId" = t.id AND ${notDeleted("allocation")}
+            AND NOT ${destinationPurchase(sql`allocation."purchaseId"`)}),
+        'rivalPostings', (SELECT count(*)::int FROM "FinancialTransaction" r
+          WHERE r."amountMinor" = t."amountMinor" AND r.id <> t.id AND ${notDeleted("r")}
+            AND r.kind IN (${charge}) AND r.status IN (${recorded})
+            AND coalesce(r."transactionDate", r."postedDate")
+              BETWEEN least(c.ordered, t.date) - ${day} AND greatest(c.ordered, t.date) + ${day}),
+        'rivalOrders', (SELECT count(DISTINCT (r."ledgerPartyId", r."orderKey"))::int
+          FROM "SourceOrderObservation" r
+          CROSS JOIN LATERAL (SELECT ${date(sql`r.extraction->'candidate'->>'orderedAt'`)} AS ordered) placed
+          WHERE (r."ledgerPartyId", r."orderKey") <> (o."ledgerPartyId", o."orderKey")
+            AND round((r.extraction->'candidate'->>'printedGrandTotal')::numeric * 100) = t."amountMinor"
+            AND (placed.ordered IS NULL OR placed.ordered
+              BETWEEN least(c.ordered, t.date) - ${day} AND greatest(c.ordered, t.date) + ${day}))
+      ) END AS posting,
+      EXISTS (SELECT 1 FROM (
+          SELECT DISTINCT ON (d.subject, d.channel, d.slot) d.*
+          FROM "Decision" d
+          WHERE (d.channel = ${decisionChannel.enum.identity}
+              AND (d.subject = c.event OR d.other = c.event))
+            OR (d.channel = ${decisionChannel.enum.assignment} AND d.slot = 'purchaseId'
+              AND d.subject IN (c.event, 'purchaseEvent:' || c.event))
+          ORDER BY d.subject, d.channel, d.slot, d.at DESC, d.id DESC) d
+        WHERE CASE
+          WHEN d.channel = ${decisionChannel.enum.assignment} THEN ${namesAnotherPurchase}
+          WHEN c.posting IN (d.subject, d.other) THEN d.kind = ${decisionKind.enum.distinct}
+          ELSE d.kind = ${decisionKind.enum.same} AND (d.subject LIKE ${recordSubject("financialTransaction", "%")}
+            OR d.other LIKE ${recordSubject("financialTransaction", "%")}) END)
+      OR EXISTS (SELECT 1 FROM "Decision" d
+        WHERE d.channel = ${decisionChannel.enum.assignment} AND d.slot = 'purchaseId'
+          AND d."actorKind" <> ${decisionActorKind.enum.system} AND ${namesAnotherPurchase}
+          AND (d.subject = 'email:' || o."emailId" OR d.subject IN (
+            SELECT 'emailEvent:' || event.id FROM "Email" mail
+            JOIN "OrderMailEvent" event ON event."orderMailId" = mail."orderMailId"
+            WHERE mail.id = o."emailId" AND ${notDeleted("mail")}))) AS overridden
+    FROM (SELECT f.id, f.destination, f.event, f.printed, f.ordered::date AS ordered,
+        ${recordSubject("financialTransaction", "")} || f.destination AS posting
+      FROM jsonb_to_recordset(${JSON.stringify(facts)}::jsonb)
+        AS f(id text, destination text, event text, printed text, ordered text)) c
+    JOIN "SourceOrderObservation" o ON o.id = c.id::uuid
+    LEFT JOIN LATERAL (
+      SELECT t.id, t."amountMinor", t.status, t.merchant,
+        coalesce(t."transactionDate", t."postedDate") AS date,
+        account."authorizedUsers", account.identity->>'kind' AS account_kind,
+        owner.id AS owner, owner.kind AS owner_kind, holder.id AS holder
+      FROM "FinancialTransaction" t
+      JOIN "FinancialAccount" account ON account.id = t."accountId" AND ${notDeleted("account")}
+      LEFT JOIN "LedgerParty" owner ON owner.id = account."ledgerPartyId" AND ${notDeleted("owner")}
+      LEFT JOIN "LedgerParty" holder
+        ON holder.id = ${effectiveFieldSql("financialAccount", "primaryCardholderId", "account")}
+        AND ${notDeleted("holder")} AND holder.kind = ${ledgerPartyKind.enum.member}
+      WHERE t.id = CASE WHEN c.destination ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+          THEN c.destination::uuid END
+        AND ${notDeleted("t")} AND t.kind IN (${charge}) AND t."amountMinor" > 0
+    ) t ON true`);
+  const reads = new Map(
+    z
+      .array(orderProofRow)
+      .parse(rows.rows)
+      .map((row) => [row.id, row]),
+  );
+  for (const order of orders) {
+    const read = reads.get(order.id);
+    if (!read) continue;
+    const candidate = order.extraction.candidate;
+    const orderRef = candidate?.orderId
+      ? normalizeOrderKey(candidate.orderId)
+      : null;
+    result.set(
+      order.id,
+      orderProofGaps(
+        {
+          ...read,
+          orderRef,
+          totalMinor:
+            candidate?.printedGrandTotal == null
+              ? null
+              : moneyToMinor(candidate.printedGrandTotal),
+          usd: candidate?.currency === "USD",
+          refund: candidate?.sourceEvent === "refunded",
+          orderedOn: candidate?.orderedAt?.slice(0, 10) ?? null,
+          vendorId: order.vendorId,
+          refEvents: read.purchases.flatMap((purchase) =>
+            orderRef && normalizeOrderKey(purchase.orderId) === orderRef
+              ? [purchase.event]
+              : [],
+          ),
+        },
+        destinations.get(order.id)!,
+      ),
+    );
+  }
+  return result;
+}

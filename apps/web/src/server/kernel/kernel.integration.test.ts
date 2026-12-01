@@ -21,6 +21,7 @@ import { withKernelApply } from "~/server/db/kernel-apply-context";
 import {
   answer,
   ask as askTable,
+  decision,
   manualEntry,
   evidenceBinding,
   drift,
@@ -4215,6 +4216,7 @@ describe("evidence-facts kernel", () => {
     "revisits a stale member hold before resuming a %s sweep checkpoint",
     async (format) => {
       const scopeKind = "fixture.sweepPriority";
+      const visited: string[] = [];
       const module = (version: number) =>
         defineModule({
           name: "sweepPriority",
@@ -4229,6 +4231,7 @@ describe("evidence-facts kernel", () => {
                 return new Map(keys.map((key) => [key, key]));
               },
               reconcile(key, c) {
+                if (version === 2) visited.push(key);
                 if (version === 1 && key === "a-member")
                   c.gap.decision("a synthetic member choice");
                 return c.done();
@@ -4267,10 +4270,11 @@ describe("evidence-facts kernel", () => {
       }>(sql`
       SELECT "scopeKey", version, stage FROM "ScopeState"
       WHERE "scopeKind" = ${scopeKind}
-      ORDER BY "reconciledAt", "scopeKey"`);
+      ORDER BY "scopeKey"`);
+      expect([...new Set(visited)]).toEqual(["a-member", "d-cold-ahead"]);
       expect(result.rows).toEqual([
-        { scopeKey: "b-cold-behind", version: 1, stage: "done" },
         { scopeKey: "a-member", version: 2, stage: "done" },
+        { scopeKey: "b-cold-behind", version: 1, stage: "done" },
         { scopeKey: "d-cold-ahead", version: 2, stage: "done" },
       ]);
     },
@@ -4642,6 +4646,149 @@ describe("evidence-facts kernel", () => {
         ?.merchant,
     ).toBe("Synthetic Grocer");
     expect(await proposal()).toBe(swept);
+  });
+
+  it("corrects its own proof only where a current decision names the same event", async () => {
+    const scope = { kind: PURCHASE_SCOPE, key: "ORD-PROOF" };
+    const kernelAt = (version: number, event: string) =>
+      createKernel([
+        defineModule({
+          name: "proofCorrection",
+          evidence: [chargeEvidence],
+          reconcilers: [
+            defineReconciler({
+              scope: scope.kind,
+              lane: "money",
+              version,
+              reads: [source.evidence(chargeEvidence), source.bindings],
+              writes: [bindingWrites],
+              async load(reads, keys) {
+                return new Map(
+                  await Promise.all(
+                    keys.map(
+                      async (key) =>
+                        [
+                          key,
+                          [
+                            ...(
+                              await reads
+                                .for(key)
+                                .facts(chargeEvidence, [`order:${key}`])
+                            ).values(),
+                          ].flat(),
+                        ] as const,
+                    ),
+                  ),
+                );
+              },
+              reconcile(facts, c) {
+                for (const fact of facts)
+                  c.bind({ kind: chargeEvidence.kind, id: fact.id }, event);
+                return c.done();
+              },
+            }),
+          ],
+        }),
+      ]);
+    const q = repositoryQueries(ctx.db);
+    const first = kernelAt(1, "EVENT-OLD");
+    await first.append(ctx.db, [charge(scope.key, 1250)]);
+    await settle(first);
+    const bindings = async () =>
+      (
+        await q
+          .select({
+            basis: evidenceBinding.basis,
+            eventKey: evidenceBinding.eventKey,
+            scopeKey: evidenceBinding.scopeKey,
+          })
+          .from(evidenceBinding)
+          .where(eq(evidenceBinding.factKind, chargeEvidence.kind))
+      ).sort((a, b) => a.basis.localeCompare(b.basis));
+    const [own] = await q
+      .select()
+      .from(evidenceBinding)
+      .where(eq(evidenceBinding.factKind, chargeEvidence.kind));
+    expect(own).toMatchObject({ basis: "proven", eventKey: "EVENT-OLD" });
+    // Another scope's accepted binding names a different event than the proof.
+    await q.insert(evidenceBinding).values({
+      factKind: own!.factKind,
+      factId: own!.factId,
+      eventKey: "EVENT-ELSEWHERE",
+      basis: "baseline",
+      scopeKind: scope.kind,
+      scopeKey: "EVENT-ELSEWHERE",
+    });
+    const state = async () =>
+      (
+        await q
+          .select({ firstGap: scopeState.firstGap, gaps: scopeState.gaps })
+          .from(scopeState)
+          .where(eq(scopeState.scopeKey, scope.key))
+      )[0];
+    const next = kernelAt(2, "EVENT-NEW");
+    await settle(next);
+    expect(await bindings()).toEqual([
+      {
+        basis: "baseline",
+        eventKey: "EVENT-ELSEWHERE",
+        scopeKey: "EVENT-ELSEWHERE",
+      },
+      { basis: "proven", eventKey: "EVENT-OLD", scopeKey: scope.key },
+    ]);
+    const held = await state();
+    expect(held?.firstGap).toBe("approval of the change to accepted records");
+    expect(held?.gaps[0]?.actions).toEqual([
+      expect.objectContaining({ field: "approval" }),
+    ]);
+
+    // The accepted binding now names the proof's exact destination.
+    await q
+      .update(evidenceBinding)
+      .set({ eventKey: "EVENT-NEW", scopeKey: "EVENT-NEW" })
+      .where(eq(evidenceBinding.basis, "baseline"));
+    await q.insert(evidenceBinding).values({
+      factKind: own!.factKind,
+      factId: own!.factId,
+      eventKey: "EVENT-OLD",
+      basis: "decision",
+      scopeKind: scope.kind,
+      scopeKey: scope.key,
+    });
+    await next.reclassifyDrifts(ctx.db);
+    await settle(next);
+    expect(
+      (await bindings()).find((binding) => binding.basis === "proven"),
+    ).toMatchObject({ eventKey: "EVENT-OLD" });
+    expect((await state())?.firstGap).toBe(held?.firstGap);
+    await q
+      .update(evidenceBinding)
+      .set({ eventKey: "EVENT-NEW", scopeKey: "EVENT-NEW" })
+      .where(eq(evidenceBinding.basis, "decision"));
+    await next.reclassifyDrifts(ctx.db);
+    await settle(next);
+    expect(await bindings()).toEqual([
+      { basis: "baseline", eventKey: "EVENT-NEW", scopeKey: "EVENT-NEW" },
+      { basis: "decision", eventKey: "EVENT-NEW", scopeKey: "EVENT-NEW" },
+      { basis: "proven", eventKey: "EVENT-NEW", scopeKey: scope.key },
+    ]);
+    expect(await state()).toMatchObject({ firstGap: null, gaps: [] });
+    expect(
+      await q.select().from(drift).where(eq(drift.scopeKey, scope.key)),
+    ).toEqual([]);
+    expect(
+      await q
+        .select({ actorKind: decision.actorKind, value: decision.value })
+        .from(decision)
+        .where(eq(decision.subject, `drift:${scope.kind}:${scope.key}`)),
+    ).toEqual([
+      {
+        actorKind: "system",
+        value: expect.objectContaining({
+          rule: "corroborated proof correction",
+        }),
+      },
+    ]);
   });
 
   it("refuses an approved removal when the removed record changed after review", async () => {

@@ -600,6 +600,11 @@ export type Reconciler<In = unknown> = {
  * member.
  */
 export type DriftPolicy = {
+  /** Recheck independent current evidence for moves without a member binding. */
+  provesCorrections?(
+    tx: Database,
+    corrections: readonly { fact: { kind: string; id: string }; to: string }[],
+  ): Promise<boolean>;
   /**
    * The canonical money facts a Cubby-approved rewrite must keep, read inside
    * the approval's write transaction before and after its writes from the
