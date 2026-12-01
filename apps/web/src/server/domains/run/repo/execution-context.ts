@@ -41,6 +41,7 @@ async function readExecutionRun(db: Database, runId: RunId) {
     .select({
       status: run.status,
       endedAt: run.endedAt,
+      failureCode: run.failureCode,
       retiredAt: run.retiredAt,
       trigger: run.trigger,
     })
@@ -56,7 +57,13 @@ export async function askFundingRun(
   runId: RunId,
 ): Promise<RunId | null> {
   const owner = await readExecutionRun(db, runId);
-  if (owner?.endedAt && owner.trigger !== "ephemeral") return null;
+  if (
+    owner?.endedAt &&
+    owner.trigger !== "ephemeral" &&
+    owner.failureCode !== "user_cancelled" &&
+    owner.failureCode !== "execution_limit"
+  )
+    return null;
   assertExecutableRun(owner);
   return runId;
 }

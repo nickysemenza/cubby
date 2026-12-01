@@ -402,11 +402,11 @@ export async function wakeNextScheduledSweep(db: Database, finished: RunId) {
   const woken = await getDb(db).execute<{ key: string }>(sql`
     UPDATE "Pass" SET "availableAt" = least("availableAt", now()),
       "wakeVersion" = "wakeVersion" + 1, "updatedAt" = now()
-    WHERE name = ${RUN_EXECUTE_PASS} AND "waitCause" IS NULL AND ${livePass("Pass")}
+    WHERE name = ${RUN_EXECUTE_PASS} AND "waitCause" IS NULL AND "lastError" IS NULL AND "transientFailures" = 0 AND ${livePass("Pass")}
       AND ("availableAt" > now() OR "claimToken" IS NOT NULL)
       AND key = (
         SELECT r.id::text FROM "Run" r JOIN ${runPass("r", "p")}
-        WHERE ${liveScheduledSweep("r", "p")} AND p."waitCause" IS NULL AND r.id <> ${finished}::uuid
+        WHERE ${liveScheduledSweep("r", "p")} AND p."waitCause" IS NULL AND p."lastError" IS NULL AND p."transientFailures" = 0 AND r.id <> ${finished}::uuid
         ORDER BY r."createdAt", r.id LIMIT 1)
     RETURNING key`);
   if (woken.rows.length) await wakeAfterCommit(db);

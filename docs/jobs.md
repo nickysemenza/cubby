@@ -123,6 +123,7 @@ cancellation in its transaction, and `runs.reconcile` for every other finished
 Run, leaving live claims to stop on their own. It keeps its Run summary and
 other Passes, and shared scope Asks. A surviving Ask keeps its Run attribution
 and uses its producer's funding and automatic-work rules when the Run ends.
+Member cancellation and budget stops retain their admission refusal.
 A retry, resume or paid run-now relaunches
 the execution Pass at a new dispatch generation, whose hosted turns are new
 Asks. A member pause cancels every Pass of the Run and its hosted Asks.
@@ -229,6 +230,7 @@ the Pass and creates any retry generation in the same transaction. Pending
 attempts wait for the later of the image job and Ask deadlines. A reservation can be reclaimed once its lease lapses. An expired send can
 retry automatically on a pinned included route. Metered sends with uncertain
 outcomes keep their original token for a late result or member settlement.
+Exhausted Asks recheck hourly for settlement or an explicit retry.
 Rendition arrival and funding reset can advance eligible queued attempts
 before their deadlines. A due dispatch that loses its claim race rechecks in
 one minute. Unknown outcomes recheck hourly for terminal changes without a

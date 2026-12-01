@@ -193,7 +193,6 @@ export const modelAsks = declarations.map((feature) =>
     feature: featureName(feature),
     producer: "model",
     hosted: isHistoryFeature(feature),
-    includedRoute: feature.tier === "decision" ? "workers_ai" : undefined,
     promptVersion: feature.promptVersion,
     input: modelInput,
     output: modelOutput,
