@@ -443,6 +443,13 @@ inside its transaction.
 A Shipment is one package with optional Purchase association. Shipment writes
 create no Expenses, settlement allocations or inventory receipts.
 
+The Shipment row owns the published package identity. Its read snapshot holds
+the event summary. Each source capture retains the literal content and checksum
+once. Shipment observations distinguish source-package bindings, accepted header
+facts, tracking events and support linking an event revision to a capture.
+Receipt UUIDs are scoped by role. A package binding may have zero events, and
+several packages or revisions may cite the same capture.
+
 ### Intake
 
 Shipment intake shares `recordShipmentEvidence` across structured confirmation

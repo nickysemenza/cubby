@@ -7,7 +7,7 @@ import type {
 import type { ShipmentExtraTrackingNumberRemovals } from "@cubby/schemas/shipment-fields";
 import { testUserId } from "@cubby/schemas/testing";
 import { sha256Hex } from "@cubby/shared/sha256";
-import { eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { createRepoIdentity } from "tooling/factories/repo";
 import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb } from "tooling/test-setup";
@@ -19,9 +19,7 @@ import {
   auditLog,
   shipment,
   shipmentObservation,
-  shipmentPackageObservation,
   shipmentSourceCapture,
-  shipmentSourcePackage,
   vendor,
   runFinding,
   expense,
@@ -68,6 +66,7 @@ import {
   editShipmentReferences,
   linkShipmentsByOrderIdPage,
 } from "./evidence";
+import { packageFields, eventFields } from "./observation-rows";
 import { readShipmentTimeline } from "./timeline";
 
 const packet = (number = "EXAMPLE-123"): ShipmentEvidence => ({
@@ -124,6 +123,16 @@ const carrierClaim = (
 
 describe("Shipment retained evidence", () => {
   const ctx = withTestDb();
+  const packageBindings = () =>
+    getDb(ctx.db)
+      .select(packageFields)
+      .from(shipmentObservation)
+      .where(eq(shipmentObservation.kind, "package"));
+  const retainedEvents = () =>
+    getDb(ctx.db)
+      .select(eventFields)
+      .from(shipmentObservation)
+      .where(eq(shipmentObservation.kind, "event"));
 
   const setCarrierFixture = async (
     code: string,
@@ -198,14 +207,12 @@ describe("Shipment retained evidence", () => {
       carrierId: correctId,
       extraTrackingNumbers: [],
     });
-    const observations = await getDb(ctx.db).select().from(shipmentObservation);
-    const bindings = await getDb(ctx.db).select().from(shipmentSourcePackage);
+    const observations = await retainedEvents();
+    const bindings = await packageBindings();
     await recordShipmentEvidence(ctx.db, original, ctx.actor);
-    expect(await getDb(ctx.db).select().from(shipmentSourcePackage)).toEqual(
-      bindings,
-    );
+    expect(await packageBindings()).toEqual(bindings);
     expect(
-      (await getDb(ctx.db).select().from(shipmentObservation))
+      (await retainedEvents())
         .map((row) => [row.id, row.fingerprint, row.occurrenceKey])
         .sort(),
     ).toEqual(
@@ -362,13 +369,9 @@ describe("Shipment retained evidence", () => {
           .where(eq(shipment.shortcode, code))
       )[0]?.carrierId,
     ).toBe(alphaId);
-    const unchangedHeaders = await getDb(ctx.db)
-      .select()
-      .from(shipmentPackageObservation);
+    const unchangedHeaders = await retainedEvents();
     await setCarrierFixture(code, alphaId);
-    expect(
-      await getDb(ctx.db).select().from(shipmentPackageObservation),
-    ).toEqual(unchangedHeaders);
+    expect(await retainedEvents()).toEqual(unchangedHeaders);
     const other = await recordShipmentEvidence(
       ctx.db,
       capture("collision-peer", [packet("EXAMPLE-PEER")]),
@@ -661,9 +664,7 @@ describe("Shipment retained evidence", () => {
     );
     expect(result.unresolvedPackages).toHaveLength(1);
     expect(result.shipmentIds).toEqual([]);
-    expect(await getDb(ctx.db).select().from(shipmentObservation)).toHaveLength(
-      1,
-    );
+    expect(await retainedEvents()).toHaveLength(1);
   });
 
   it("review regression: unresolved explicit carrier claims conflict across captures", async () => {
@@ -705,9 +706,7 @@ describe("Shipment retained evidence", () => {
       ctx.actor,
     );
     expect(result.unresolvedPackages).toHaveLength(1);
-    expect(await getDb(ctx.db).select().from(shipmentObservation)).toHaveLength(
-      1,
-    );
+    expect(await retainedEvents()).toHaveLength(1);
     expect(await getDb(ctx.db).select().from(runFinding)).toHaveLength(1);
   });
 
@@ -731,12 +730,8 @@ describe("Shipment retained evidence", () => {
       ctx.actor,
     );
     expect(replay.shipmentIds).toEqual(first.shipmentIds);
-    expect(
-      await getDb(ctx.db).select().from(shipmentSourcePackage),
-    ).toHaveLength(1);
-    expect(await getDb(ctx.db).select().from(shipmentObservation)).toHaveLength(
-      1,
-    );
+    expect(await packageBindings()).toHaveLength(1);
+    expect(await retainedEvents()).toHaveLength(1);
   });
 
   // An early shipping notice keeps its order number; the Purchase that later
@@ -1134,9 +1129,14 @@ describe("Shipment retained evidence", () => {
       canonicalJson(jsonSnapshot.parse(literal)),
     );
     const [stored] = await getDb(ctx.db)
-      .select()
+      .select(eventFields)
       .from(shipmentObservation)
-      .where(eq(shipmentObservation.id, original.observationId));
+      .where(
+        and(
+          eq(shipmentObservation.kind, "event"),
+          eq(shipmentObservation.receiptId, original.observationId),
+        ),
+      );
     if (!stored) throw new Error("Synthetic observation missing");
     const { timeBasis: _storedBasis, ...historicalEvent } = stored.event;
     await getDb(ctx.db)
@@ -1146,7 +1146,12 @@ describe("Shipment retained evidence", () => {
         fingerprint,
         occurrenceKey: `content:${fingerprint}:0`,
       })
-      .where(eq(shipmentObservation.id, original.observationId));
+      .where(
+        and(
+          eq(shipmentObservation.kind, "event"),
+          eq(shipmentObservation.receiptId, original.observationId),
+        ),
+      );
     await editShipmentObservation(
       ctx.db,
       {
@@ -1161,7 +1166,7 @@ describe("Shipment retained evidence", () => {
       insertedObservations: 0,
       repeatedObservations: 1,
     });
-    const rows = await getDb(ctx.db).select().from(shipmentObservation);
+    const rows = await retainedEvents();
     expect(rows).toHaveLength(2);
     expect(rows.find((row) => row.id === original.observationId)).toMatchObject(
       { event: historicalEvent, fingerprint },
@@ -1504,9 +1509,7 @@ describe("Shipment retained evidence", () => {
       repeatedObservations: 1,
     });
     expect(await getDb(ctx.db).select().from(shipment)).toHaveLength(1);
-    expect(await getDb(ctx.db).select().from(shipmentObservation)).toHaveLength(
-      1,
-    );
+    expect(await retainedEvents()).toHaveLength(1);
     expect(await getDb(ctx.db).select().from(expense)).toEqual([]);
     expect(await getDb(ctx.db).select().from(inventoryEntry)).toEqual([]);
     const firstCarrier = await createRepoIdentity(ctx, "vendor", {
@@ -1721,7 +1724,7 @@ describe("Shipment retained evidence", () => {
       capture("race-seed", [packet("EXAMPLE-SEED")]),
       ctx.actor,
     );
-    const [original] = await getDb(ctx.db).select().from(shipmentObservation);
+    const [original] = await retainedEvents();
     if (!original) throw new Error("Synthetic race evidence missing");
     const canonical = "9400000000000000000001";
     const label = `420000000000${canonical}`;
@@ -1734,9 +1737,10 @@ describe("Shipment retained evidence", () => {
             trackingNumber,
           });
           const [binding] = await getDb(tdb)
-            .insert(shipmentSourcePackage)
+            .insert(shipmentObservation)
             .values({
-              shipmentId: created.id,
+              kind: "package",
+              packageShipmentId: created.id,
               sourceKey: original.sourceKey,
               packageKey: key,
             })
@@ -1745,6 +1749,7 @@ describe("Shipment retained evidence", () => {
           await getDb(tdb)
             .insert(shipmentObservation)
             .values({
+              kind: "event",
               ...original,
               id: undefined,
               shipmentId: created.id,
@@ -2073,9 +2078,7 @@ describe("Shipment retained evidence", () => {
     );
     const replay = await recordShipmentEvidence(ctx.db, input, ctx.actor);
     expect(replay.shipmentIds).toEqual(first.shipmentIds);
-    expect(await getDb(ctx.db).select().from(shipmentObservation)).toHaveLength(
-      1,
-    );
+    expect(await retainedEvents()).toHaveLength(1);
   });
 
   it("associates unmatched packages without creating Purchase or Expense records", async () => {
@@ -2258,10 +2261,13 @@ describe("Shipment retained evidence", () => {
     );
     const code = first.shipmentIds[0]!;
     const [stored] = await getDb(ctx.db)
-      .select()
+      .select(eventFields)
       .from(shipmentObservation)
       .where(
-        eq(shipmentObservation.id, (await current(code))[0]!.observationId),
+        eq(
+          shipmentObservation.receiptId,
+          (await current(code))[0]!.observationId,
+        ),
       );
     const corrected = capture(
       "reread",
@@ -2281,7 +2287,7 @@ describe("Shipment retained evidence", () => {
     expect((await readShipmentTimeline(ctx.db, code)).timeline).toHaveLength(1);
     // The original identity and fingerprint stay retained under the same occurrence.
     const versions = await getDb(ctx.db)
-      .select()
+      .select(eventFields)
       .from(shipmentObservation)
       .where(eq(shipmentObservation.sourcePackageId, stored!.sourcePackageId));
     expect(versions).toHaveLength(2);
@@ -2575,7 +2581,7 @@ describe("Shipment retained evidence", () => {
     expect(retained?.deletedAt).not.toBeNull();
     const evidence = await getDb(ctx.db)
       .select({
-        id: shipmentObservation.id,
+        id: shipmentObservation.receiptId,
         fingerprint: shipmentObservation.fingerprint,
         sourcePackageId: shipmentObservation.sourcePackageId,
       })
@@ -3438,9 +3444,9 @@ describe("Shipment retained evidence", () => {
         .from(shipment)
         .where(eq(shipment.shortcode, first.shipmentIds[0]!));
       const bindings = await getDb(ctx.db)
-        .select({ packageKey: shipmentSourcePackage.packageKey })
-        .from(shipmentSourcePackage)
-        .where(eq(shipmentSourcePackage.shipmentId, bound!.id));
+        .select({ packageKey: shipmentObservation.packageKey })
+        .from(shipmentObservation)
+        .where(eq(shipmentObservation.packageShipmentId, bound!.id));
       expect(redone).toMatchObject({
         shipmentIds: first.shipmentIds,
         unresolvedPackages: [],

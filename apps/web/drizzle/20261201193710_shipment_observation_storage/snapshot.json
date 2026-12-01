@@ -1,0 +1,1617 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "619257e2-02d6-49ea-b3e9-63632d52a3b4",
+  "prevIds": [
+    "f0b64f16-8169-4da5-9ef4-7eb29584f2be"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "ShipmentObservation"
+      ],
+      "writes": [
+        "s|fk|public.ShipmentObservation.ShipmentObservation_sourcePackageId_ShipmentSourcePackage_id_fk",
+        "n|fk|public.ShipmentObservation.ShipmentObservation_sourcePackageId_ShipmentSourcePackage_id_fk",
+        "e|fk|public.ShipmentObservation.ShipmentObservation_sourcePackageId_ShipmentSourcePackage_id_fk",
+        "n|con|public.ShipmentObservation.ShipmentObservation_sourcePackageId_ShipmentSourcePackage_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public",
+        "e|col|public.ShipmentObservation.sourcePackageId"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "ShipmentObservation"
+      ],
+      "writes": [
+        "s|fk|public.ShipmentObservation.ShipmentObservation_supersededById_ShipmentObservation_id_fk",
+        "n|fk|public.ShipmentObservation.ShipmentObservation_supersededById_ShipmentObservation_id_fk",
+        "e|fk|public.ShipmentObservation.ShipmentObservation_supersededById_ShipmentObservation_id_fk",
+        "n|con|public.ShipmentObservation.ShipmentObservation_supersededById_ShipmentObservation_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public",
+        "e|col|public.ShipmentObservation.supersededById"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "ShipmentIdentityLock"
+      ],
+      "writes": [
+        "s|tbl|public.ShipmentIdentityLock",
+        "n|tbl|public.ShipmentIdentityLock",
+        "e|tbl|public.ShipmentIdentityLock",
+        "n|rel|public.ShipmentIdentityLock",
+        "n|type|public.ShipmentIdentityLock"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "ShipmentObservationCapture"
+      ],
+      "writes": [
+        "s|tbl|public.ShipmentObservationCapture",
+        "n|tbl|public.ShipmentObservationCapture",
+        "e|tbl|public.ShipmentObservationCapture",
+        "n|rel|public.ShipmentObservationCapture",
+        "n|type|public.ShipmentObservationCapture"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "ShipmentSourcePackage"
+      ],
+      "writes": [
+        "s|tbl|public.ShipmentSourcePackage",
+        "n|tbl|public.ShipmentSourcePackage",
+        "e|tbl|public.ShipmentSourcePackage",
+        "n|rel|public.ShipmentSourcePackage",
+        "n|type|public.ShipmentSourcePackage"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "ShipmentPackageObservation"
+      ],
+      "writes": [
+        "s|tbl|public.ShipmentPackageObservation",
+        "n|tbl|public.ShipmentPackageObservation",
+        "e|tbl|public.ShipmentPackageObservation",
+        "n|rel|public.ShipmentPackageObservation",
+        "n|type|public.ShipmentPackageObservation"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ShipmentObservation",
+        "kind"
+      ],
+      "writes": [
+        "s|col|public.ShipmentObservation.kind",
+        "n|col|public.ShipmentObservation.kind",
+        "e|col|public.ShipmentObservation.kind"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ShipmentObservation",
+        "originalId"
+      ],
+      "writes": [
+        "s|col|public.ShipmentObservation.originalId",
+        "n|col|public.ShipmentObservation.originalId",
+        "e|col|public.ShipmentObservation.originalId"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ShipmentObservation",
+        "receiptId"
+      ],
+      "writes": [
+        "s|col|public.ShipmentObservation.receiptId",
+        "n|col|public.ShipmentObservation.receiptId",
+        "e|col|public.ShipmentObservation.receiptId"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ShipmentObservation",
+        "packageShipmentId"
+      ],
+      "writes": [
+        "s|col|public.ShipmentObservation.packageShipmentId",
+        "n|col|public.ShipmentObservation.packageShipmentId",
+        "e|col|public.ShipmentObservation.packageShipmentId"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ShipmentObservation",
+        "packageKey"
+      ],
+      "writes": [
+        "s|col|public.ShipmentObservation.packageKey",
+        "n|col|public.ShipmentObservation.packageKey",
+        "e|col|public.ShipmentObservation.packageKey"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ShipmentObservation",
+        "scopeKey"
+      ],
+      "writes": [
+        "s|col|public.ShipmentObservation.scopeKey",
+        "n|col|public.ShipmentObservation.scopeKey",
+        "e|col|public.ShipmentObservation.scopeKey"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ShipmentObservation",
+        "actorUserId"
+      ],
+      "writes": [
+        "s|col|public.ShipmentObservation.actorUserId",
+        "n|col|public.ShipmentObservation.actorUserId",
+        "e|col|public.ShipmentObservation.actorUserId"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ShipmentObservation",
+        "values"
+      ],
+      "writes": [
+        "s|col|public.ShipmentObservation.values",
+        "n|col|public.ShipmentObservation.values",
+        "e|col|public.ShipmentObservation.values"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ShipmentObservation",
+        "manual"
+      ],
+      "writes": [
+        "s|col|public.ShipmentObservation.manual",
+        "n|col|public.ShipmentObservation.manual",
+        "e|col|public.ShipmentObservation.manual"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ShipmentObservation",
+        "createdAt"
+      ],
+      "writes": [
+        "s|col|public.ShipmentObservation.createdAt",
+        "n|col|public.ShipmentObservation.createdAt",
+        "e|col|public.ShipmentObservation.createdAt"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ShipmentObservation",
+        "observationId"
+      ],
+      "writes": [
+        "s|col|public.ShipmentObservation.observationId",
+        "n|col|public.ShipmentObservation.observationId",
+        "e|col|public.ShipmentObservation.observationId"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ShipmentObservation",
+        "captureId"
+      ],
+      "writes": [
+        "s|col|public.ShipmentObservation.captureId",
+        "n|col|public.ShipmentObservation.captureId",
+        "e|col|public.ShipmentObservation.captureId"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ShipmentObservation",
+        "eventKind"
+      ],
+      "writes": [
+        "s|col|public.ShipmentObservation.eventKind",
+        "n|col|public.ShipmentObservation.eventKind",
+        "e|col|public.ShipmentObservation.eventKind"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ShipmentObservation",
+        "packageKind"
+      ],
+      "writes": [
+        "s|col|public.ShipmentObservation.packageKind",
+        "n|col|public.ShipmentObservation.packageKind",
+        "e|col|public.ShipmentObservation.packageKind"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ShipmentObservation",
+        "shipmentId"
+      ],
+      "writes": [
+        "s|colprop|public.ShipmentObservation.shipmentId.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public",
+        "n|col|public.ShipmentObservation.shipmentId"
+      ],
+      "sqlHash": "b8cf8c464bb49ab2"
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ShipmentObservation",
+        "sourceCaptureId"
+      ],
+      "writes": [
+        "s|colprop|public.ShipmentObservation.sourceCaptureId.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public",
+        "n|col|public.ShipmentObservation.sourceCaptureId"
+      ],
+      "sqlHash": "42e045933ac8306b"
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ShipmentObservation",
+        "sourceKey"
+      ],
+      "writes": [
+        "s|colprop|public.ShipmentObservation.sourceKey.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public",
+        "n|col|public.ShipmentObservation.sourceKey"
+      ],
+      "sqlHash": "3279f4fdb6760daa"
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ShipmentObservation",
+        "sourcePackageId"
+      ],
+      "writes": [
+        "s|colprop|public.ShipmentObservation.sourcePackageId.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public",
+        "n|col|public.ShipmentObservation.sourcePackageId"
+      ],
+      "sqlHash": "bf0b89f5668ffe24"
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ShipmentObservation",
+        "occurrenceKey"
+      ],
+      "writes": [
+        "s|colprop|public.ShipmentObservation.occurrenceKey.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public",
+        "n|col|public.ShipmentObservation.occurrenceKey"
+      ],
+      "sqlHash": "5cafe6d8022a19b0"
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ShipmentObservation",
+        "fingerprint"
+      ],
+      "writes": [
+        "s|colprop|public.ShipmentObservation.fingerprint.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public",
+        "n|col|public.ShipmentObservation.fingerprint"
+      ],
+      "sqlHash": "bbcd41e0c945e7a8"
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ShipmentObservation",
+        "event"
+      ],
+      "writes": [
+        "s|colprop|public.ShipmentObservation.event.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public",
+        "n|col|public.ShipmentObservation.event"
+      ],
+      "sqlHash": "0fddc6fc33e5315d"
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ShipmentObservation",
+        "firstSeenAt"
+      ],
+      "writes": [
+        "s|colprop|public.ShipmentObservation.firstSeenAt.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public",
+        "n|col|public.ShipmentObservation.firstSeenAt"
+      ],
+      "sqlHash": "3bf16128656613d1"
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ShipmentObservation",
+        "lastSeenAt"
+      ],
+      "writes": [
+        "s|colprop|public.ShipmentObservation.lastSeenAt.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public",
+        "n|col|public.ShipmentObservation.lastSeenAt"
+      ],
+      "sqlHash": "b4e280a73d2f822c"
+    },
+    {
+      "statementType": "recreate_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ShipmentObservation",
+        "ShipmentObservation_source_fingerprint_idx"
+      ],
+      "writes": [
+        "s|idx|public.ShipmentObservation_source_fingerprint_idx",
+        "n|idx|public.ShipmentObservation_source_fingerprint_idx",
+        "e|idx|public.ShipmentObservation_source_fingerprint_idx",
+        "n|rel|public.ShipmentObservation_source_fingerprint_idx"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public",
+        "n|col|public.ShipmentObservation.shipmentId",
+        "n|col|public.ShipmentObservation.sourceKey",
+        "n|col|public.ShipmentObservation.fingerprint"
+      ],
+      "sharedWrites": [],
+      "sqlHash": "747fdeadb6c1f509"
+    },
+    {
+      "statementType": "recreate_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ShipmentObservation",
+        "ShipmentObservation_shipment_idx"
+      ],
+      "writes": [
+        "s|idx|public.ShipmentObservation_shipment_idx",
+        "n|idx|public.ShipmentObservation_shipment_idx",
+        "e|idx|public.ShipmentObservation_shipment_idx",
+        "n|rel|public.ShipmentObservation_shipment_idx"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public",
+        "n|col|public.ShipmentObservation.shipmentId"
+      ],
+      "sharedWrites": [],
+      "sqlHash": "75bac21a52d51c1c"
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ShipmentObservation",
+        "ShipmentObservation_id_kind_key"
+      ],
+      "writes": [
+        "s|idx|public.ShipmentObservation_id_kind_key",
+        "n|idx|public.ShipmentObservation_id_kind_key",
+        "e|idx|public.ShipmentObservation_id_kind_key",
+        "n|rel|public.ShipmentObservation_id_kind_key"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public",
+        "n|col|public.ShipmentObservation.id",
+        "n|col|public.ShipmentObservation.kind"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ShipmentObservation",
+        "ShipmentObservation_receipt_kind_key"
+      ],
+      "writes": [
+        "s|idx|public.ShipmentObservation_receipt_kind_key",
+        "n|idx|public.ShipmentObservation_receipt_kind_key",
+        "e|idx|public.ShipmentObservation_receipt_kind_key",
+        "n|rel|public.ShipmentObservation_receipt_kind_key"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public",
+        "n|col|public.ShipmentObservation.receiptId",
+        "n|col|public.ShipmentObservation.kind"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ShipmentObservation",
+        "ShipmentObservation_package_key"
+      ],
+      "writes": [
+        "s|idx|public.ShipmentObservation_package_key",
+        "n|idx|public.ShipmentObservation_package_key",
+        "e|idx|public.ShipmentObservation_package_key",
+        "n|rel|public.ShipmentObservation_package_key"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public",
+        "n|col|public.ShipmentObservation.sourceKey",
+        "n|col|public.ShipmentObservation.packageKey"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ShipmentObservation",
+        "ShipmentObservation_support_key"
+      ],
+      "writes": [
+        "s|idx|public.ShipmentObservation_support_key",
+        "n|idx|public.ShipmentObservation_support_key",
+        "e|idx|public.ShipmentObservation_support_key",
+        "n|rel|public.ShipmentObservation_support_key"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public",
+        "n|col|public.ShipmentObservation.observationId",
+        "n|col|public.ShipmentObservation.captureId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ShipmentObservation",
+        "ShipmentObservation_package_shipment_idx"
+      ],
+      "writes": [
+        "s|idx|public.ShipmentObservation_package_shipment_idx",
+        "n|idx|public.ShipmentObservation_package_shipment_idx",
+        "e|idx|public.ShipmentObservation_package_shipment_idx",
+        "n|rel|public.ShipmentObservation_package_shipment_idx"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public",
+        "n|col|public.ShipmentObservation.packageShipmentId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ShipmentObservation",
+        "ShipmentObservation_scope_idx"
+      ],
+      "writes": [
+        "s|idx|public.ShipmentObservation_scope_idx",
+        "n|idx|public.ShipmentObservation_scope_idx",
+        "e|idx|public.ShipmentObservation_scope_idx",
+        "n|rel|public.ShipmentObservation_scope_idx"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public",
+        "n|col|public.ShipmentObservation.scopeKey",
+        "n|col|public.ShipmentObservation.createdAt"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "ShipmentObservation"
+      ],
+      "writes": [
+        "s|fk|public.ShipmentObservation.ShipmentObservation_packageShipmentId_Shipment_id_fk",
+        "n|fk|public.ShipmentObservation.ShipmentObservation_packageShipmentId_Shipment_id_fk",
+        "e|fk|public.ShipmentObservation.ShipmentObservation_packageShipmentId_Shipment_id_fk",
+        "n|con|public.ShipmentObservation.ShipmentObservation_packageShipmentId_Shipment_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public",
+        "n|tbl|public.Shipment",
+        "n|sch|public",
+        "n|col|public.ShipmentObservation.packageShipmentId",
+        "n|col|public.Shipment.id",
+        "e|uniqueness|public.Shipment.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "ShipmentObservation"
+      ],
+      "writes": [
+        "s|fk|public.ShipmentObservation.ShipmentObservation_captureId_ShipmentSourceCapture_id_fk",
+        "n|fk|public.ShipmentObservation.ShipmentObservation_captureId_ShipmentSourceCapture_id_fk",
+        "e|fk|public.ShipmentObservation.ShipmentObservation_captureId_ShipmentSourceCapture_id_fk",
+        "n|con|public.ShipmentObservation.ShipmentObservation_captureId_ShipmentSourceCapture_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public",
+        "n|tbl|public.ShipmentSourceCapture",
+        "n|sch|public",
+        "n|col|public.ShipmentObservation.captureId",
+        "n|col|public.ShipmentSourceCapture.id",
+        "e|uniqueness|public.ShipmentSourceCapture.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "ShipmentObservation"
+      ],
+      "writes": [
+        "s|fk|public.ShipmentObservation.ShipmentObservation_package_fk",
+        "n|fk|public.ShipmentObservation.ShipmentObservation_package_fk",
+        "e|fk|public.ShipmentObservation.ShipmentObservation_package_fk",
+        "n|con|public.ShipmentObservation.ShipmentObservation_package_fk"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public",
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public",
+        "n|col|public.ShipmentObservation.sourcePackageId",
+        "n|col|public.ShipmentObservation.packageKind",
+        "n|col|public.ShipmentObservation.receiptId",
+        "n|col|public.ShipmentObservation.kind",
+        "e|uniqueness|public.ShipmentObservation.kind.receiptId"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "ShipmentObservation"
+      ],
+      "writes": [
+        "s|fk|public.ShipmentObservation.ShipmentObservation_support_event_fk",
+        "n|fk|public.ShipmentObservation.ShipmentObservation_support_event_fk",
+        "e|fk|public.ShipmentObservation.ShipmentObservation_support_event_fk",
+        "n|con|public.ShipmentObservation.ShipmentObservation_support_event_fk"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public",
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public",
+        "n|col|public.ShipmentObservation.observationId",
+        "n|col|public.ShipmentObservation.eventKind",
+        "n|col|public.ShipmentObservation.id",
+        "n|col|public.ShipmentObservation.kind",
+        "e|uniqueness|public.ShipmentObservation.id.kind"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "ShipmentObservation"
+      ],
+      "writes": [
+        "s|fk|public.ShipmentObservation.ShipmentObservation_successor_fk",
+        "n|fk|public.ShipmentObservation.ShipmentObservation_successor_fk",
+        "e|fk|public.ShipmentObservation.ShipmentObservation_successor_fk",
+        "n|con|public.ShipmentObservation.ShipmentObservation_successor_fk"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public",
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public",
+        "n|col|public.ShipmentObservation.supersededById",
+        "n|col|public.ShipmentObservation.eventKind",
+        "n|col|public.ShipmentObservation.receiptId",
+        "n|col|public.ShipmentObservation.kind",
+        "e|uniqueness|public.ShipmentObservation.kind.receiptId"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "ShipmentObservation"
+      ],
+      "writes": [
+        "s|ck|public.ShipmentObservation.ShipmentObservation_kind_shape",
+        "n|ck|public.ShipmentObservation.ShipmentObservation_kind_shape",
+        "e|ck|public.ShipmentObservation.ShipmentObservation_kind_shape",
+        "n|con|public.ShipmentObservation.ShipmentObservation_kind_shape"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public",
+        "n|col|public.ShipmentObservation.kind",
+        "n|col|public.ShipmentObservation.event",
+        "n|col|public.ShipmentObservation.packageShipmentId",
+        "n|col|public.ShipmentObservation.scopeKey",
+        "n|col|public.ShipmentObservation.values",
+        "n|col|public.ShipmentObservation.actorUserId",
+        "n|col|public.ShipmentObservation.manual",
+        "n|col|public.ShipmentObservation.sourceKey",
+        "n|col|public.ShipmentObservation.packageKey",
+        "n|col|public.ShipmentObservation.shipmentId",
+        "n|col|public.ShipmentObservation.sourceCaptureId",
+        "n|col|public.ShipmentObservation.sourcePackageId",
+        "n|col|public.ShipmentObservation.occurrenceKey",
+        "n|col|public.ShipmentObservation.fingerprint",
+        "n|col|public.ShipmentObservation.supersededById",
+        "n|col|public.ShipmentObservation.sourceEventKey",
+        "n|col|public.ShipmentObservation.memberReviewed",
+        "n|col|public.ShipmentObservation.firstSeenAt",
+        "n|col|public.ShipmentObservation.lastSeenAt",
+        "n|col|public.ShipmentObservation.observationId",
+        "n|col|public.ShipmentObservation.captureId"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentObservation",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentObservation",
+        "name": "originalId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentObservation",
+        "name": "receiptId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": {
+          "as": "coalesce(\"originalId\", \"id\")",
+          "type": "stored"
+        },
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentObservation",
+        "name": "packageShipmentId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentObservation",
+        "name": "packageKey",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentObservation",
+        "name": "scopeKey",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentObservation",
+        "name": "actorUserId",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentObservation",
+        "name": "values",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentObservation",
+        "name": "manual",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentObservation",
+        "name": "createdAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentObservation",
+        "name": "observationId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentObservation",
+        "name": "captureId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentObservation",
+        "name": "eventKind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": {
+          "as": "'event'::text",
+          "type": "stored"
+        },
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentObservation",
+        "name": "packageKind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": {
+          "as": "'package'::text",
+          "type": "stored"
+        },
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentObservation",
+        "name": "ShipmentObservation_id_kind_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "kind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentObservation",
+        "name": "ShipmentObservation_receipt_kind_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "receiptId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "kind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentObservation",
+        "name": "ShipmentObservation_package_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "sourceKey",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "packageKey",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"kind\" = 'package'",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentObservation",
+        "name": "ShipmentObservation_support_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "observationId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "captureId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentObservation",
+        "name": "ShipmentObservation_package_shipment_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "packageShipmentId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"packageShipmentId\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentObservation",
+        "name": "ShipmentObservation_scope_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "scopeKey",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "createdAt",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"kind\" = 'header'",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentObservation",
+        "name": "ShipmentObservation_packageShipmentId_Shipment_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "packageShipmentId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Shipment",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentObservation",
+        "name": "ShipmentObservation_captureId_ShipmentSourceCapture_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "captureId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "ShipmentSourceCapture",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentObservation",
+        "name": "ShipmentObservation_package_fk",
+        "nameExplicit": true,
+        "columns": [
+          "sourcePackageId",
+          "packageKind"
+        ],
+        "schemaTo": "public",
+        "tableTo": "ShipmentObservation",
+        "columnsTo": [
+          "receiptId",
+          "kind"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentObservation",
+        "name": "ShipmentObservation_support_event_fk",
+        "nameExplicit": true,
+        "columns": [
+          "observationId",
+          "eventKind"
+        ],
+        "schemaTo": "public",
+        "tableTo": "ShipmentObservation",
+        "columnsTo": [
+          "id",
+          "kind"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentObservation",
+        "name": "ShipmentObservation_successor_fk",
+        "nameExplicit": true,
+        "columns": [
+          "supersededById",
+          "eventKind"
+        ],
+        "schemaTo": "public",
+        "tableTo": "ShipmentObservation",
+        "columnsTo": [
+          "receiptId",
+          "kind"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentObservation",
+        "name": "ShipmentObservation_kind_shape",
+        "value": "\n        \"kind\" IN ('package', 'header', 'event', 'support')\n        AND (\"packageShipmentId\" IS NOT NULL) = (\"kind\" = 'package')\n        AND (\"scopeKey\" IS NOT NULL) = (\"kind\" = 'header')\n        AND (\"values\" IS NOT NULL) = (\"kind\" = 'header')\n        AND (\"kind\" = 'header' OR (\"actorUserId\" IS NULL AND NOT \"manual\"))\n        AND (\"sourceKey\" IS NOT NULL) = (\"kind\" <> 'support')\n        AND (\"packageKey\" IS NOT NULL) = (\"kind\" IN ('package', 'header'))\n        AND (\"shipmentId\" IS NOT NULL) = (\"kind\" = 'event')\n        AND (\"sourceCaptureId\" IS NOT NULL) = (\"kind\" = 'event')\n        AND (\"sourcePackageId\" IS NOT NULL) = (\"kind\" = 'event')\n        AND (\"event\" IS NOT NULL) = (\"kind\" = 'event')\n        AND (\"occurrenceKey\" IS NOT NULL) = (\"kind\" = 'event')\n        AND (\"fingerprint\" IS NOT NULL) = (\"kind\" = 'event')\n        AND (\"kind\" = 'event' OR (\"supersededById\" IS NULL AND \"sourceEventKey\" IS NULL AND NOT \"memberReviewed\"))\n        AND (\"firstSeenAt\" IS NOT NULL) = (\"kind\" IN ('event', 'support'))\n        AND (\"lastSeenAt\" IS NOT NULL) = (\"kind\" IN ('event', 'support'))\n        AND (\"observationId\" IS NOT NULL) = (\"kind\" = 'support')\n        AND (\"captureId\" IS NOT NULL) = (\"kind\" = 'support')\n      ",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"ShipmentIdentityLock\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"ShipmentObservationCapture\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"ShipmentSourcePackage\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"ShipmentPackageObservation\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ShipmentIdentityLock\",\"key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ShipmentIdentityLock\",\"revision\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ShipmentObservationCapture\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ShipmentObservationCapture\",\"observationId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ShipmentObservationCapture\",\"captureId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ShipmentObservationCapture\",\"firstSeenAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ShipmentObservationCapture\",\"lastSeenAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ShipmentSourcePackage\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ShipmentSourcePackage\",\"shipmentId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ShipmentSourcePackage\",\"sourceKey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ShipmentSourcePackage\",\"packageKey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ShipmentPackageObservation\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ShipmentPackageObservation\",\"scopeKey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ShipmentPackageObservation\",\"sourceKey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ShipmentPackageObservation\",\"packageKey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ShipmentPackageObservation\",\"actorUserId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ShipmentPackageObservation\",\"values\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ShipmentPackageObservation\",\"manual\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ShipmentPackageObservation\",\"createdAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"ShipmentObservationCapture_observation_capture_key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"ShipmentSourcePackage_source_package_key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"ShipmentSourcePackage_shipment_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"ShipmentPackageObservation_scope_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"ShipmentObservation\",\"ShipmentObservation_sourcePackageId_ShipmentSourcePackage_id_fk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"ShipmentObservation\",\"ShipmentObservation_supersededById_ShipmentObservation_id_fk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"ShipmentObservationCapture\",\"ShipmentObservationCapture_observationId_ShipmentObservation_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"ShipmentObservationCapture\",\"ShipmentObservationCapture_captureId_ShipmentSourceCapture_id_f\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"ShipmentSourcePackage\",\"ShipmentSourcePackage_shipmentId_Shipment_id_fk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"ShipmentIdentityLock\",\"ShipmentIdentityLock_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"ShipmentObservationCapture\",\"ShipmentObservationCapture_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"ShipmentSourcePackage\",\"ShipmentSourcePackage_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"ShipmentPackageObservation\",\"ShipmentPackageObservation_pkey\"]"
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"ShipmentObservation\",\"shipmentId\"]",
+      "set": {
+        "notNull": false
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"ShipmentObservation\",\"sourceCaptureId\"]",
+      "set": {
+        "notNull": false
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"ShipmentObservation\",\"sourceKey\"]",
+      "set": {
+        "notNull": false
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"ShipmentObservation\",\"sourcePackageId\"]",
+      "set": {
+        "notNull": false
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"ShipmentObservation\",\"occurrenceKey\"]",
+      "set": {
+        "notNull": false
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"ShipmentObservation\",\"fingerprint\"]",
+      "set": {
+        "notNull": false
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"ShipmentObservation\",\"event\"]",
+      "set": {
+        "notNull": false
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"ShipmentObservation\",\"firstSeenAt\"]",
+      "set": {
+        "notNull": false
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"ShipmentObservation\",\"lastSeenAt\"]",
+      "set": {
+        "notNull": false
+      }
+    },
+    {
+      "op": "alter",
+      "key": "indexes\u0000[\"public\",\"ShipmentObservation_source_fingerprint_idx\"]",
+      "set": {
+        "where": "\"kind\" = 'event'"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "indexes\u0000[\"public\",\"ShipmentObservation_shipment_idx\"]",
+      "set": {
+        "where": "\"shipmentId\" IS NOT NULL"
+      }
+    }
+  ]
+}

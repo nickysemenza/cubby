@@ -1,16 +1,14 @@
 import type { ShipmentObservationInput } from "@cubby/schemas/shipment-evidence";
 
-import type { shipmentObservation } from "~/server/db/schema";
 import { normalizeTrackingNumber } from "~/server/domains/shipment/repo/carrier-recognition";
 
 import { canonical, canonicalDigest } from "./evidence-internal";
-
-type Observation = typeof shipmentObservation.$inferSelect;
+import type { EventVersion } from "./observation-rows";
 
 /** Select a retained revision using the same ordering for replay and admission. */
 function planObservationRevision(input: {
-  versions: readonly Observation[];
-  current: Observation | undefined;
+  versions: readonly EventVersion[];
+  current: EventVersion | undefined;
   fingerprint: string;
   literalFingerprint: string;
   observedAt: Date;
@@ -49,16 +47,16 @@ function planObservationRevision(input: {
 }
 
 export function planObservationWrite(input: {
-  versions: readonly Observation[];
-  current: Observation | undefined;
+  versions: readonly EventVersion[];
+  current: EventVersion | undefined;
   fingerprint: string;
   literalFingerprint: string;
   observedAt: Date;
   revisesFromSameCapture: boolean;
-  event: Observation["event"];
-  shipmentId: Observation["shipmentId"];
-  sourceCaptureId: Observation["sourceCaptureId"];
-  sourcePackageId: Observation["sourcePackageId"];
+  event: EventVersion["event"];
+  shipmentId: EventVersion["shipmentId"];
+  sourceCaptureId: EventVersion["sourceCaptureId"];
+  sourcePackageId: EventVersion["sourcePackageId"];
   sourceKey: string;
   occurrenceKey: string;
 }) {
@@ -66,7 +64,7 @@ export function planObservationWrite(input: {
   if (prior && !restored)
     return {
       kind: "repeat" as const,
-      id: prior.id,
+      storageId: prior.storageId,
       firstSeenAt: new Date(
         Math.min(prior.firstSeenAt.getTime(), input.observedAt.getTime()),
       ),
@@ -138,7 +136,7 @@ export async function planPacketObservationIdentities(
   /** Stored versions this capture produced; restatement only revises these. */
   supported: ReadonlySet<string>,
   observations: readonly ShipmentObservationInput[],
-  history: readonly (typeof shipmentObservation.$inferSelect)[],
+  history: readonly EventVersion[],
 ) {
   const occurrences = new Map<string, number>();
   const identified: (Awaited<ReturnType<typeof observationIdentity>> & {
@@ -224,7 +222,7 @@ export async function planPacketObservationIdentities(
 
 export function planEffectiveObservations(
   identified: Awaited<ReturnType<typeof planPacketObservationIdentities>>,
-  history: readonly Observation[],
+  history: readonly EventVersion[],
   observedAt: Date,
 ) {
   const effectiveObservations = [];

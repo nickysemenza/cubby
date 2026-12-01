@@ -65,8 +65,6 @@ const NON_ENTITY_FK_TARGETS = {
     "retained shipment source evidence, owned by the shipment intake workflow",
   ShipmentObservation:
     "package tracking observations retained as Shipment child evidence",
-  ShipmentSourcePackage:
-    "stable source package identities for retained tracking evidence",
   Suggestion:
     "immutable typed judgment history shared by current projections and Feedback",
   Ask: "the kernel's owed producer call (ADR 0029), not a domain entity",
@@ -169,7 +167,7 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
       "retains original transaction bindings without resolving the current accepted owner",
   },
 
-  "ShipmentSourcePackage.shipmentId": {
+  "ShipmentObservation.packageShipmentId": {
     classification: "ownership",
     reason: "source package identity owned by its accepted Shipment",
   },

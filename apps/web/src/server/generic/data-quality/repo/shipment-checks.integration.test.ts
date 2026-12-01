@@ -425,6 +425,7 @@ describe("Shipment evidence quality", () => {
         database,
         headers.map(({ key, name }) =>
           evidenceRow(shipmentPackageEvidence, {
+            kind: "header",
             id: recordIdentity(
               { kind: "shipment", key },
               "ShipmentPackageObservation",

@@ -74,6 +74,7 @@ export async function appendShipmentHeader(
     );
     await append(database, [
       evidenceRow(shipmentPackageEvidence, {
+        kind: "header",
         id,
         scopeKey: key,
         sourceKey: input.sourceKey,
@@ -167,6 +168,7 @@ export async function updateShipmentWhere(
           .map((row) => {
             const owner = owners.find((owner) => owner.entityId === row.id)!;
             return evidenceRow(shipmentPackageEvidence, {
+              kind: "header",
               createdAt: new Date(),
               scopeKey: owner.scopeKey,
               sourceKey: `projection:${owner.scopeKey}`,

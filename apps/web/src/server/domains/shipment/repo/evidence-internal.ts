@@ -19,7 +19,6 @@ import {
   shipment,
   shipmentObservation,
   shipmentSourceCapture,
-  shipmentSourcePackage,
   email,
   purchase,
   vendorAccount,
@@ -48,6 +47,7 @@ import {
   sourcePackageSpelling,
   planCarrierProjection,
 } from "./evidence-packet-plan";
+import { packageFields } from "./observation-rows";
 export const canonical = (value: unknown) =>
   canonicalJson(jsonSnapshot.parse(value));
 
@@ -152,27 +152,27 @@ export async function retainedPackageShipment(
       shortcode: shipment.shortcode,
       purchaseId: shipment.purchaseId,
       purpose: shipment.purpose,
-      packageKey: shipmentSourcePackage.packageKey,
+      packageKey: packageFields.packageKey,
       source: shipmentSourceCapture.source,
       originalContent: shipmentSourceCapture.originalContent,
     })
-    .from(shipmentSourcePackage)
-    .innerJoin(shipment, eq(shipment.id, shipmentSourcePackage.shipmentId))
+    .from(shipmentObservation)
+    .innerJoin(shipment, eq(shipment.id, shipmentObservation.packageShipmentId))
     .innerJoin(
       shipmentSourceCapture,
-      eq(shipmentSourceCapture.sourceKey, shipmentSourcePackage.sourceKey),
+      eq(shipmentSourceCapture.sourceKey, shipmentObservation.sourceKey),
     )
     .innerJoin(
       sql`LATERAL (SELECT 1 FROM ${packageIds.from} WHERE
-        lower(regexp_replace(${shipmentSourcePackage.packageKey}, '[^[:alnum:]]', '', 'g')) = ${spelling}
-        OR position(${packageIds.col("id")} in lower(${shipmentSourcePackage.packageKey})) > 0
+        lower(regexp_replace(${shipmentObservation.packageKey}, '[^[:alnum:]]', '', 'g')) = ${spelling}
+        OR position(${packageIds.col("id")} in lower(${shipmentObservation.packageKey})) > 0
         LIMIT 1) matched_package`,
       sql`true`,
     )
     .where(
       and(
         notDeleted(shipment),
-        ne(shipmentSourcePackage.sourceKey, input.capture.sourceKey),
+        ne(shipmentObservation.sourceKey, input.capture.sourceKey),
       ),
     );
   const sameParcel = (row: (typeof bound)[number]) =>

@@ -16,9 +16,7 @@ import { repositoryQueries as getDb } from "~/server/db/repository-access.bounda
 import {
   vendor,
   shipmentSourceCapture,
-  shipmentSourcePackage,
   shipmentObservation,
-  shipmentObservationCapture,
 } from "~/server/db/retained-tables";
 import {
   normalizeTrackingNumber,
@@ -500,7 +498,7 @@ export async function loadCarrierHistory(
   const window = carrierHistoryWindow
     .omit({ id: true })
     .parse("window" in scope ? scope.window : current?.[0]);
-  const bound = sql<boolean>`EXISTS (SELECT 1 FROM ${shipmentSourcePackage} p WHERE p."sourceKey" = ${shipmentSourceCapture}."sourceKey" AND p."shipmentId" = ${shipmentId}::uuid)`;
+  const bound = sql<boolean>`EXISTS (SELECT 1 FROM ${shipmentObservation} p WHERE p."sourceKey" = ${shipmentSourceCapture}."sourceKey" AND p."packageShipmentId" = ${shipmentId}::uuid)`;
   // Must match ShipmentSourceCapture_text_gin_idx. Separate UNION branches let
   // each use its index: an OR with the package EXISTS scans every email body.
   const captureText = sql`upper(regexp_replace(coalesce(${shipmentSourceCapture.originalContent}->>'bodyText', '') || ' ' || coalesce(${shipmentSourceCapture.originalContent}->>'bodyHtml', '') || ' ' || coalesce(${shipmentSourceCapture.source}->>'content', '') || ' ' || coalesce(${shipmentSourceCapture.source}->>'url', ''), '[[:space:]]', '', 'g'))`;
@@ -515,7 +513,7 @@ export async function loadCarrierHistory(
   });
   const candidates = sql.join(
     [
-      sql`SELECT c.id FROM ${shipmentSourceCapture} c JOIN ${shipmentSourcePackage} p ON p."sourceKey" = c."sourceKey" WHERE p."shipmentId" = ${shipmentId}::uuid`,
+      sql`SELECT c.id FROM ${shipmentSourceCapture} c JOIN ${shipmentObservation} p ON p."sourceKey" = c."sourceKey" WHERE p."packageShipmentId" = ${shipmentId}::uuid`,
       ...(mentions.length
         ? [
             sql`SELECT ${shipmentSourceCapture.id} FROM ${shipmentSourceCapture} WHERE ${sql.join(mentions, sql` OR `)}`,
@@ -544,7 +542,7 @@ export async function loadCarrierHistory(
             string | null
           >`${shipmentSourceCapture.originalContent}->>'bodyHtml'`,
           bound,
-          events: sql<unknown>`coalesce((SELECT jsonb_agg(o.event) FROM ${shipmentObservationCapture} oc JOIN ${shipmentObservation} o ON o.id = oc."observationId" WHERE oc."captureId" = ${shipmentSourceCapture}."id" AND o."supersededById" IS NULL), '[]'::jsonb)`,
+          events: sql<unknown>`coalesce((SELECT jsonb_agg(o.event) FROM ${shipmentObservation} oc JOIN ${shipmentObservation} o ON o.id = oc."observationId" WHERE oc."captureId" = ${shipmentSourceCapture}."id" AND o."supersededById" IS NULL), '[]'::jsonb)`,
         })
         .from(shipmentSourceCapture)
         .where(

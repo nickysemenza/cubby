@@ -80,7 +80,11 @@ async function loadShipmentQualityRecords(
       purchaseId: shipment.purchaseId,
       purchaseAssociationReviewed: shipment.purchaseAssociationReviewed,
       livePurchaseId: purchase.id,
-      observation: shipmentObservation,
+      observation: {
+        id: shipmentObservation.id,
+        event: shipmentObservation.event,
+        supersededById: shipmentObservation.supersededById,
+      },
     })
     .from(shipment)
     .leftJoin(
@@ -107,7 +111,7 @@ async function loadShipmentQualityRecords(
     const row = group[0]!;
     const timeline = reconcileShipmentTimeline(
       group.flatMap(({ observation }) =>
-        observation
+        observation?.event
           ? [
               {
                 id: observation.id,

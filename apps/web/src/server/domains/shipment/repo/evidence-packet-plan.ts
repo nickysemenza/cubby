@@ -3,12 +3,14 @@ import type { ShipmentEvidence } from "@cubby/schemas/shipment-evidence";
 import { SHIPMENT_IDENTITY_PERIOD_DAYS } from "@cubby/schemas/shipment-fields";
 import { z } from "zod";
 
-import type { shipment, shipmentSourcePackage } from "~/server/db/schema";
+import type { shipment } from "~/server/db/schema";
 import {
   normalizeTrackingNumber,
   trackingIdentityNumber,
 } from "~/server/domains/shipment/repo/carrier-recognition";
 import { constraintViolation } from "~/server/errors/app-error";
+
+import { type SourcePackage } from "./observation-rows";
 
 export const identityCandidateSchema = z.object({
   id: z.uuid(),
@@ -132,7 +134,6 @@ export function sourcePackageSpelling(key: string) {
   return key.toLowerCase().replaceAll(/[^\p{L}\p{N}]/gu, "") || key;
 }
 
-type SourcePackage = typeof shipmentSourcePackage.$inferSelect;
 export function planSourceBinding(
   sourcePackages: readonly SourcePackage[],
   packageKey: string,
@@ -147,15 +148,10 @@ export function planSourceBinding(
     (respelled.length === 1 ? respelled[0] : undefined);
   return { binding, ambiguous: !binding && respelled.length > 1 };
 }
-export function planAliasBinding(
-  bindings: readonly { binding: SourcePackage }[],
-) {
-  const unique = [
-    ...new Map(bindings.map(({ binding }) => [binding.id, binding])).values(),
-  ];
+export function planAliasBinding(bindings: readonly SourcePackage[]) {
   return {
-    binding: unique.length === 1 ? unique[0] : undefined,
-    ambiguous: unique.length > 1,
+    binding: bindings.length === 1 ? bindings[0] : undefined,
+    ambiguous: bindings.length > 1,
   };
 }
 

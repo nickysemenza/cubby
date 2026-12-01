@@ -31,8 +31,6 @@ import {
   shipment,
   shipmentObservation,
   shipmentSourceCapture,
-  shipmentSourcePackage,
-  shipmentObservationCapture,
   email,
   ledgerParty,
   purchase,
@@ -78,6 +76,7 @@ import {
   type PacketState,
 } from "./evidence-packet-stage";
 import { loadSourceCapture, applySourceCapture } from "./evidence-source";
+import { packageFields, eventFields } from "./observation-rows";
 
 export async function recordShipmentEvidence(
   db: Database,
@@ -345,11 +344,11 @@ export async function editShipmentObservation(
     const row = await canonicalShipment(tdb, input.shipmentId);
     const database = getDb(tdb);
     const [original] = await database
-      .select()
+      .select(eventFields)
       .from(shipmentObservation)
       .where(
         and(
-          eq(shipmentObservation.id, input.observationId),
+          eq(shipmentObservation.receiptId, input.observationId),
           eq(shipmentObservation.shipmentId, row.id),
         ),
       );
@@ -413,9 +412,14 @@ export async function editShipmentObservation(
     const result = { shipmentId: parseShortcodeFor("shipment", row.shortcode) };
     if (original.supersededById) {
       const [successor] = await database
-        .select()
+        .select(eventFields)
         .from(shipmentObservation)
-        .where(eq(shipmentObservation.id, original.supersededById));
+        .where(
+          and(
+            eq(shipmentObservation.kind, "event"),
+            eq(shipmentObservation.receiptId, original.supersededById),
+          ),
+        );
       if (
         successor &&
         !successor.supersededById &&
@@ -432,6 +436,7 @@ export async function editShipmentObservation(
     const [revision] = await database
       .insert(shipmentObservation)
       .values({
+        kind: "event",
         shipmentId: row.id,
         sourceCaptureId: original.sourceCaptureId,
         sourceKey: original.sourceKey,
@@ -444,25 +449,15 @@ export async function editShipmentObservation(
         firstSeenAt: now,
         lastSeenAt: now,
       })
-      .returning();
+      .returning(eventFields);
     if (!revision) throw new Error("Observation revision was not retained.");
     await database
       .update(shipmentObservation)
       .set({ supersededById: revision.id })
-      .where(eq(shipmentObservation.id, original.id));
-    const memberships = await database
-      .select()
-      .from(shipmentObservationCapture)
-      .where(eq(shipmentObservationCapture.observationId, original.id));
-    if (memberships.length)
-      await database.insert(shipmentObservationCapture).values(
-        memberships.map((membership) => ({
-          observationId: revision.id,
-          captureId: membership.captureId,
-          firstSeenAt: membership.firstSeenAt,
-          lastSeenAt: membership.lastSeenAt,
-        })),
-      );
+      .where(eq(shipmentObservation.id, original.storageId));
+    await database.execute(sql`INSERT INTO ${shipmentObservation} (kind, "observationId", "captureId", "firstSeenAt", "lastSeenAt")
+      SELECT 'support', ${revision.storageId}, "captureId", "firstSeenAt", "lastSeenAt" FROM ${shipmentObservation}
+      WHERE "observationId" = ${original.storageId}`);
     await logAuditEntries(tdb, actor, [
       {
         entityKind: "shipment",
@@ -609,9 +604,9 @@ export async function mergeShipment(
       .set({ shipmentId: target.id })
       .where(eq(shipmentObservation.shipmentId, source.id));
     await getDb(tdb)
-      .update(shipmentSourcePackage)
-      .set({ shipmentId: target.id })
-      .where(eq(shipmentSourcePackage.shipmentId, source.id));
+      .update(shipmentObservation)
+      .set({ packageShipmentId: target.id })
+      .where(eq(shipmentObservation.packageShipmentId, source.id));
     await withTransaction(tdb, (tx) =>
       finalizeMerge(tx, {
         entity: "shipment",
@@ -642,9 +637,14 @@ export async function reassignShipmentEvidence(
     await lockShipmentWrites(tdb);
     const target = await canonicalShipment(tdb, input.targetShipmentId);
     const [binding] = await getDb(tdb)
-      .select()
-      .from(shipmentSourcePackage)
-      .where(eq(shipmentSourcePackage.id, input.sourcePackageId))
+      .select(packageFields)
+      .from(shipmentObservation)
+      .where(
+        and(
+          eq(shipmentObservation.kind, "package"),
+          eq(shipmentObservation.receiptId, input.sourcePackageId),
+        ),
+      )
       .limit(1);
     if (!binding)
       return constraintViolation(
@@ -670,15 +670,20 @@ export async function reassignShipmentEvidence(
     for (const source of sources)
       await assertPurchaseSourceOwner(tdb, target.purchaseId, source.ownerId);
     await getDb(tdb)
-      .update(shipmentSourcePackage)
-      .set({ shipmentId: target.id })
-      .where(eq(shipmentSourcePackage.id, binding.id));
+      .update(shipmentObservation)
+      .set({ packageShipmentId: target.id })
+      .where(
+        and(
+          eq(shipmentObservation.kind, "package"),
+          eq(shipmentObservation.receiptId, binding.id),
+        ),
+      );
     await getDb(tdb)
       .update(shipmentObservation)
       .set({ shipmentId: target.id })
       .where(eq(shipmentObservation.sourcePackageId, binding.id));
     const [remaining] = await getDb(tdb)
-      .select({ id: shipmentObservation.id })
+      .select({ id: shipmentObservation.receiptId })
       .from(shipmentObservation)
       .where(eq(shipmentObservation.shipmentId, binding.shipmentId))
       .limit(1);

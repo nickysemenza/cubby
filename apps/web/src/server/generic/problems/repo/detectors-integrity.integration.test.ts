@@ -64,7 +64,6 @@ import {
   transactionImport,
   shipmentObservation,
   shipmentSourceCapture,
-  shipmentSourcePackage,
   user,
 } from "~/server/db/schema";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
@@ -221,13 +220,15 @@ async function mkShipmentObservation(db: Database, targetId: string) {
       content: "Synthetic liveness evidence",
     },
   });
-  const sourcePackage = await insertAndReturn(db, shipmentSourcePackage, {
+  const sourcePackage = await insertAndReturn(db, shipmentObservation, {
     // Isolate the observation edge; its package's own live target is a separate case.
-    shipmentId: (await mkShipment(db)).id,
+    kind: "package",
+    packageShipmentId: (await mkShipment(db)).id,
     sourceKey,
     packageKey: sourceKey,
   });
   return insertAndReturn(db, shipmentObservation, {
+    kind: "event",
     shipmentId,
     sourceCaptureId: source.id,
     sourcePackageId: sourcePackage.id,
@@ -633,9 +634,10 @@ const SOURCE_FACTORIES = {
       purchaseId: parseEntityId("purchase", targetId),
     }),
   "ShipmentObservation.shipmentId": mkShipmentObservation,
-  "ShipmentSourcePackage.shipmentId": (db, targetId) =>
-    insertAndReturn(db, shipmentSourcePackage, {
-      shipmentId: parseEntityId("shipment", targetId),
+  "ShipmentObservation.packageShipmentId": (db, targetId) =>
+    insertAndReturn(db, shipmentObservation, {
+      kind: "package",
+      packageShipmentId: parseEntityId("shipment", targetId),
       sourceKey: uniq("synthetic-source"),
       packageKey: "package",
     }),

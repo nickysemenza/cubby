@@ -47,9 +47,7 @@ import {
   productCategory,
   shipment,
   shipmentObservation,
-  shipmentObservationCapture,
   shipmentSourceCapture,
-  shipmentSourcePackage,
 } from "~/server/db/schema";
 import { emailEvidence } from "~/server/domains/purchase-import/repo/order-evidence";
 import { emailPredictionEvidence } from "~/server/domains/email/repo/email-state";
@@ -282,10 +280,9 @@ export async function seedPerformanceCorpus(
   const claims: (typeof importSourceClaim.$inferInsert)[] = [];
   const sourceOrders: (typeof importSourceOrder.$inferInsert)[] = [];
   const parcels: (typeof shipment.$inferInsert)[] = [];
-  const packages: (typeof shipmentSourcePackage.$inferInsert)[] = [];
+  const packages: (typeof shipmentObservation.$inferInsert)[] = [];
   const observations: (typeof shipmentObservation.$inferInsert)[] = [];
-  const captureMemberships: (typeof shipmentObservationCapture.$inferInsert)[] =
-    [];
+  const captureMemberships: (typeof shipmentObservation.$inferInsert)[] = [];
   const capturedAt = new Date("2026-01-18T12:00:00Z");
   const trackingCapture = {
     id: randomUUID(),
@@ -317,8 +314,9 @@ export async function seedPerformanceCorpus(
     parcels.push(parcel);
     created("shipment", parcel.id);
     const packet = {
+      kind: "package" as const,
       id: randomUUID(),
-      shipmentId: parcel.id,
+      packageShipmentId: parcel.id,
       sourceKey: trackingCapture.sourceKey,
       packageKey: `synthetic-package-${bundle}`,
     };
@@ -347,6 +345,7 @@ export async function seedPerformanceCorpus(
         trackingNumber: parcel.trackingNumber,
       });
       const observation = {
+        kind: "event" as const,
         id: randomUUID(),
         shipmentId: parcel.id,
         sourceCaptureId: trackingCapture.id,
@@ -363,6 +362,7 @@ export async function seedPerformanceCorpus(
       };
       observations.push(observation);
       captureMemberships.push({
+        kind: "support",
         observationId: observation.id,
         captureId: trackingCapture.id,
         firstSeenAt: capturedAt,
@@ -826,6 +826,7 @@ export async function seedPerformanceCorpus(
         databaseForTransaction(tx),
         headers.map(({ key, row }) =>
           evidenceRow(shipmentPackageEvidence, {
+            kind: "header",
             id: recordIdentity(
               { kind: "shipment", key },
               "ShipmentPackageObservation",
@@ -873,14 +874,9 @@ export async function seedPerformanceCorpus(
       remapRecords(rows, saved);
     });
     await tx.insert(shipmentSourceCapture).values(trackingCapture);
-    await batches(packages, (rows) =>
-      tx.insert(shipmentSourcePackage).values(rows),
-    );
-    await batches(observations, (rows) =>
-      tx.insert(shipmentObservation).values(rows),
-    );
-    await batches(captureMemberships, (rows) =>
-      tx.insert(shipmentObservationCapture).values(rows),
+    await batches(
+      [...packages, ...observations, ...captureMemberships],
+      (rows) => tx.insert(shipmentObservation).values(rows),
     );
 
     await batches(expenses, async (rows) => {

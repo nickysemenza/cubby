@@ -43,7 +43,6 @@ import {
   runOperation,
   shipment,
   shipmentObservation,
-  shipmentSourcePackage,
   purchase,
   vendor,
 } from "~/server/db/schema";
@@ -63,6 +62,7 @@ import {
 } from "~/server/domains/purchase-import/repo/order-evidence";
 import { settleOrderEvidence } from "~/server/domains/purchase-import/repo/settle-order-evidence";
 import { insertOperation } from "~/server/domains/run/repo/run-operation";
+import { eventFields } from "~/server/domains/shipment/repo/observation-rows";
 import { updateShipmentWhere } from "~/server/domains/shipment/repo/shipment-mutations";
 import { readWorkQueue } from "~/server/domains/work/service/work-queue-read";
 import { decide } from "~/server/kernel/api";
@@ -460,7 +460,7 @@ describe("Mail import claim", () => {
       (row) => row.trackingNumber === label(first),
     )!.id;
     const [seen] = await getDb(ctx.db)
-      .select()
+      .select(eventFields)
       .from(shipmentObservation)
       .where(eq(shipmentObservation.shipmentId, packageId));
     if (!seen) throw new Error("Synthetic carrier observation missing");
@@ -471,9 +471,10 @@ describe("Mail import claim", () => {
         trackingNumber: first,
       });
       const [pkg] = await getDb(tx)
-        .insert(shipmentSourcePackage)
+        .insert(shipmentObservation)
         .values({
-          shipmentId: other.id,
+          kind: "package",
+          packageShipmentId: other.id,
           sourceKey: seen.sourceKey,
           packageKey: "synthetic-rival-carrier",
         })
@@ -481,6 +482,7 @@ describe("Mail import claim", () => {
       await getDb(tx)
         .insert(shipmentObservation)
         .values({
+          kind: "event",
           ...seen,
           id: undefined,
           shipmentId: other.id,

@@ -103,19 +103,19 @@ export const { definition, readSchemas } = defineEntityModel({
       },
     }),
     defineEdge({
-      key: "ShipmentSourcePackage.shipmentId",
-      from: "row:ShipmentSourcePackage",
+      key: "ShipmentObservation.packageShipmentId",
+      from: "row:ShipmentObservation",
       to: "shipment",
       cardinality: "one",
       inverse: {
-        key: "shipment.incoming.ShipmentSourcePackage.shipmentId",
+        key: "shipment.incoming.ShipmentObservation.packageShipmentId",
         from: "shipment",
-        to: "row:ShipmentSourcePackage",
+        to: "row:ShipmentObservation",
         cardinality: "many",
       },
       storage: {
         kind: "foreign-key",
-        column: "ShipmentSourcePackage.shipmentId",
+        column: "ShipmentObservation.packageShipmentId",
         constrained: true,
       },
       ownership: {
@@ -834,11 +834,11 @@ export default defineEntity(
           .path("email", "many", [
             { edge: "ShipmentObservation.shipmentId", direction: "incoming" },
             {
-              edge: "ShipmentObservationCapture.observationId",
+              edge: "ShipmentObservation.observationId",
               direction: "incoming",
             },
             {
-              edge: "ShipmentObservationCapture.captureId",
+              edge: "ShipmentObservation.captureId",
               direction: "outgoing",
             },
             { edge: "ShipmentSourceCapture.emailId", direction: "outgoing" },

@@ -79,6 +79,7 @@ import { sourceOrderKey } from "~/server/domains/purchase-import/repo/source-ord
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { controlRun } from "~/server/domains/run/repo/run-control";
 import { loadRunDetail } from "~/server/domains/run/repo/run-detail";
+import { eventFields } from "~/server/domains/shipment/repo/observation-rows";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
 import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
@@ -2849,7 +2850,10 @@ describe("caller-driven purchase import writes", () => {
         { purchaseId: saved.id, trackingNumber: "SYN-SHIPPING-FIRST" },
       ]);
       expect(
-        await getDb(ctx.db).select().from(shipmentObservation),
+        await getDb(ctx.db)
+          .select(eventFields)
+          .from(shipmentObservation)
+          .where(eq(shipmentObservation.kind, "event")),
       ).toHaveLength(1);
       expect(await getDb(ctx.db).select().from(inventoryEntry)).toEqual([]);
     },

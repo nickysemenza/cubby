@@ -99,6 +99,7 @@ import {
   readMemberSession,
   startMemberSession,
 } from "~/server/domains/run/repo/member-session";
+import { eventFields } from "~/server/domains/shipment/repo/observation-rows";
 import { readRecordWorkQueue } from "~/server/domains/work/service/work-queue-read";
 import {
   readMemberAgentEmailRecordsWith,
@@ -276,7 +277,10 @@ describe("public mail tool", () => {
     const packages = await getDb(ctx.db).select().from(shipment);
     expect(packages).toHaveLength(2);
     expect(packages.every((row) => row.purchaseId === target.id)).toBe(true);
-    const events = await getDb(ctx.db).select().from(shipmentObservation);
+    const events = await getDb(ctx.db)
+      .select(eventFields)
+      .from(shipmentObservation)
+      .where(eq(shipmentObservation.kind, "event"));
     expect(events).toHaveLength(2);
     expect(events.map((row) => row.event.kind).sort()).toEqual([
       "delivered",
@@ -316,9 +320,12 @@ describe("public mail tool", () => {
     expect(enriched.map((row) => row.id).sort()).toEqual(
       packages.map((row) => row.id).sort(),
     );
-    expect(await getDb(ctx.db).select().from(shipmentObservation)).toHaveLength(
-      3,
-    );
+    expect(
+      await getDb(ctx.db)
+        .select(eventFields)
+        .from(shipmentObservation)
+        .where(eq(shipmentObservation.kind, "event")),
+    ).toHaveLength(3);
     expect(await getDb(ctx.db).select().from(expense)).toEqual(expensesBefore);
     expect(await getDb(ctx.db).select().from(inventoryEntry)).toEqual(
       inventoryBefore,
@@ -346,9 +353,12 @@ describe("public mail tool", () => {
     await expect(resolveMail(ctx.db, invalid, ctx.actor)).rejects.toThrow(
       /Shipment|shipment/,
     );
-    expect(await getDb(ctx.db).select().from(shipmentObservation)).toHaveLength(
-      3,
-    );
+    expect(
+      await getDb(ctx.db)
+        .select(eventFields)
+        .from(shipmentObservation)
+        .where(eq(shipmentObservation.kind, "event")),
+    ).toHaveLength(3);
   });
 
   it("records a member resolution after an automated unrelated original was disposed", async () => {

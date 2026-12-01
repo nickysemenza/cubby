@@ -81,12 +81,18 @@ $$;
 CREATE OR REPLACE FUNCTION shipment_identity_lock() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
+  IF TG_TABLE_NAME = 'ShipmentObservation' THEN
+    IF OLD.kind IS DISTINCT FROM 'event' AND NEW.kind IS DISTINCT FROM 'event' THEN
+      IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+      RETURN NEW;
+    END IF;
+  END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended('shipment-evidence-intake', 0));
   -- Advisory locks alone cannot refresh REPEATABLE READ snapshots. Updating a
   -- shared row forces stale snapshots to abort instead of admitting duplicates.
   IF current_setting('cubby.shipment_identity_locked', true) IS DISTINCT FROM txid_current()::text THEN
-    INSERT INTO "ShipmentIdentityLock" (key, revision) VALUES ('tracking', 1)
-      ON CONFLICT (key) DO UPDATE SET revision = "ShipmentIdentityLock".revision + 1;
+    INSERT INTO "KeyRev" (key, rev) VALUES ('shipment-identity:tracking', 1)
+      ON CONFLICT (key) DO UPDATE SET rev = "KeyRev".rev + 1;
     PERFORM set_config('cubby.shipment_identity_locked', txid_current()::text, true);
   END IF;
   IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;

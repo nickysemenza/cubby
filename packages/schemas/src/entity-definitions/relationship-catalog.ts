@@ -110,15 +110,30 @@ type QueryEdges = {
   >;
 }[RelationshipQueryKey];
 
+// Traversal joins a single source column to the target row's id. A composite
+// FK's other columns constrain its role and are not independent graph edges.
+type IdReferenceColumn<Columns, References> = Columns extends readonly [
+  infer Key extends string,
+  ...infer Rest,
+]
+  ? References extends readonly [infer Target, ...infer Targets]
+    ? (Target extends "id" ? Key : never) | IdReferenceColumn<Rest, Targets>
+    : never
+  : never;
 type DeclaredForeignKeyEdges<C> = C extends {
   name: infer Table extends string;
   foreignKeys: readonly (infer FK)[];
 }
   ? FK extends {
-      columns: readonly (infer Key extends string)[];
+      columns: infer Columns;
+      references: infer References;
       table: infer Target extends string;
     }
-    ? Edge<`${Table}.${Key}`, Table, TargetTable<Target>>
+    ? Edge<
+        `${Table}.${IdReferenceColumn<Columns, References>}`,
+        Table,
+        TargetTable<Target>
+      >
     : never
   : never;
 type Attachment = typeof entityAttachmentStorage;

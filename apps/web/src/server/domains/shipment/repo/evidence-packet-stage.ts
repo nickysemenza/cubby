@@ -10,10 +10,8 @@ import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import {
   shipmentObservation,
-  shipmentObservationCapture,
   type shipment,
   type shipmentSourceCapture,
-  type shipmentSourcePackage,
 } from "~/server/db/schema";
 import {
   withoutDeliveryFieldCarrier,
@@ -31,6 +29,7 @@ import {
 } from "./evidence-observation-plan";
 import { prepareShipmentPacket } from "./evidence-packet-prepare";
 import { applyShipmentWrite } from "./evidence-shipment-application";
+import { eventFields, type SourcePackage } from "./observation-rows";
 
 export type PacketState = {
   shipmentIds: ShortcodeFor<"shipment">[];
@@ -91,7 +90,7 @@ async function writePacketObservations(
   input: {
     identified: Awaited<ReturnType<typeof planPacketObservationIdentities>>;
     row: typeof shipment.$inferSelect;
-    sourcePackage: typeof shipmentSourcePackage.$inferSelect;
+    sourcePackage: SourcePackage;
   },
   state: PacketState,
 ) {
@@ -124,7 +123,7 @@ async function writePacketObservations(
       carrierId: eventCarrier.code,
     };
     const versions = await database
-      .select()
+      .select(eventFields)
       .from(shipmentObservation)
       .where(
         and(
@@ -159,13 +158,16 @@ async function writePacketObservations(
       await database
         .update(shipmentObservation)
         .set({ firstSeenAt: plan.firstSeenAt, lastSeenAt: plan.lastSeenAt })
-        .where(eq(shipmentObservation.id, plan.id));
-      retainedId = plan.id;
+        .where(eq(shipmentObservation.id, plan.storageId));
+      retainedId = plan.storageId;
     } else {
       const [created] = await database
         .insert(shipmentObservation)
-        .values(plan.values)
-        .returning();
+        .values({
+          kind: "event",
+          ...plan.values,
+        })
+        .returning(eventFields);
       if (!created) throw new Error("Shipment observation was not retained.");
       if (plan.canSupersede)
         await database
@@ -179,14 +181,15 @@ async function writePacketObservations(
               ),
               eq(shipmentObservation.occurrenceKey, plan.values.occurrenceKey),
               isNull(shipmentObservation.supersededById),
-              ne(shipmentObservation.id, created.id),
+              ne(shipmentObservation.receiptId, created.id),
             ),
           );
-      retainedId = created.id;
+      retainedId = created.storageId;
     }
     await database
-      .insert(shipmentObservationCapture)
+      .insert(shipmentObservation)
       .values({
+        kind: "support",
         observationId: retainedId,
         captureId: plan.captureId,
         firstSeenAt: plan.observedAt,
@@ -194,12 +197,12 @@ async function writePacketObservations(
       })
       .onConflictDoUpdate({
         target: [
-          shipmentObservationCapture.observationId,
-          shipmentObservationCapture.captureId,
+          shipmentObservation.observationId,
+          shipmentObservation.captureId,
         ],
         set: {
-          firstSeenAt: sql`least(${shipmentObservationCapture.firstSeenAt}, ${plan.observedAt})`,
-          lastSeenAt: sql`greatest(${shipmentObservationCapture.lastSeenAt}, ${plan.observedAt})`,
+          firstSeenAt: sql`least(${shipmentObservation.firstSeenAt}, ${plan.observedAt})`,
+          lastSeenAt: sql`greatest(${shipmentObservation.lastSeenAt}, ${plan.observedAt})`,
         },
       });
     if (plan.kind === "repeat") state.repeatedObservations++;

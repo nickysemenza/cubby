@@ -2,7 +2,9 @@ import type { ActorContext } from "@cubby/schemas/context";
 
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
-import { shipment, shipmentSourcePackage } from "~/server/db/schema";
+import { shipment, shipmentObservation } from "~/server/db/schema";
+
+import { packageFields, type SourcePackage } from "./observation-rows";
 
 type Shipment = typeof shipment.$inferSelect;
 
@@ -29,7 +31,7 @@ export type ShipmentWritePlan = {
           "carrierId" | "trackingNumber" | "extraTrackingNumbers"
         > | null;
       };
-  binding: typeof shipmentSourcePackage.$inferSelect | undefined;
+  binding: SourcePackage | undefined;
   sourceKey: string;
   packageKey: string;
 };
@@ -63,13 +65,14 @@ export async function applyShipmentWrite(
     plan.binding ??
     (
       await database
-        .insert(shipmentSourcePackage)
+        .insert(shipmentObservation)
         .values({
-          shipmentId: row.id,
+          kind: "package",
+          packageShipmentId: row.id,
           sourceKey: plan.sourceKey,
           packageKey: plan.packageKey,
         })
-        .returning()
+        .returning(packageFields)
     )[0];
   if (!sourcePackage)
     throw new Error("Source package identity was not retained.");

@@ -70,7 +70,6 @@ import {
   run as runTable,
   shipment,
   shipmentObservation,
-  shipmentObservationCapture,
   shipmentSourceCapture,
   vendorAccount,
 } from "~/server/db/schema";
@@ -124,6 +123,7 @@ import {
 } from "~/server/domains/run/repo/run-operation";
 import { trackingIdentityNumber } from "~/server/domains/shipment/repo/carrier-recognition";
 import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
+import { support } from "~/server/domains/shipment/repo/observation-rows";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import {
@@ -1698,13 +1698,10 @@ async function assertRetainedCarrierShipment(
       shipmentObservation,
       eq(shipmentObservation.shipmentId, shipment.id),
     )
-    .innerJoin(
-      shipmentObservationCapture,
-      eq(shipmentObservationCapture.observationId, shipmentObservation.id),
-    )
+    .innerJoin(support, eq(support.observationId, shipmentObservation.id))
     .innerJoin(
       shipmentSourceCapture,
-      eq(shipmentSourceCapture.id, shipmentObservationCapture.captureId),
+      eq(shipmentSourceCapture.id, support.captureId),
     )
     .where(
       and(

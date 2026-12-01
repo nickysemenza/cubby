@@ -8,7 +8,7 @@ import { z } from "zod";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { recordKey } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { shipment, shipmentPackageObservation } from "~/server/db/schema";
+import { shipment, shipmentObservation } from "~/server/db/schema";
 import {
   defineEvidence,
   defineReconciler,
@@ -21,7 +21,7 @@ import {
 
 export const shipmentPackageEvidence = defineEvidence({
   kind: "shipment.package",
-  table: shipmentPackageObservation,
+  table: shipmentObservation,
   // Headers are applied in observation order. A newer patch can restore an
   // older value, so its position matters even when its fields already occur.
   content: (row) => [
@@ -33,14 +33,18 @@ export const shipmentPackageEvidence = defineEvidence({
     row.manual,
     row.createdAt.toISOString(),
   ],
-  keys: (row) => [
-    `shipment:${row.scopeKey}`,
-    rowKey("ShipmentPackageObservation", row.id),
-  ],
-  discovers: (row) => [{ kind: "shipment", key: row.scopeKey }],
+  keys: (row) =>
+    row.kind === "header"
+      ? [
+          `shipment:${row.scopeKey}`,
+          rowKey("ShipmentPackageObservation", row.id),
+        ]
+      : [],
+  discovers: (row) =>
+    row.scopeKey === null ? [] : [{ kind: "shipment", key: row.scopeKey }],
   ownership: {
-    key: sql`${shipmentPackageObservation.actorUserId}`,
-    userId: sql`${shipmentPackageObservation.actorUserId}`,
+    key: sql`${shipmentObservation.actorUserId}`,
+    userId: sql`${shipmentObservation.actorUserId}`,
   },
 });
 export const shipmentColumns = [
@@ -70,7 +74,7 @@ const header = z.object({
 });
 type Input = {
   key: string;
-  observations: (typeof shipmentPackageObservation.$inferSelect)[];
+  observations: (typeof shipmentObservation.$inferSelect)[];
   rows: (typeof shipment.$inferSelect)[];
 };
 

@@ -6,7 +6,7 @@ import {
   datedShipmentEventTime,
   shipmentTimelineOut,
 } from "@cubby/schemas/shipment-evidence";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 
 import { householdLocalDate } from "~/lib/household-date";
 import { roundTo } from "~/lib/round-to";
@@ -15,12 +15,12 @@ import { getDb } from "~/server/db/helpers/core";
 import {
   shipmentObservation,
   shipmentSourceCapture,
-  shipmentObservationCapture,
   purchase,
 } from "~/server/db/schema";
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 
 import { canonicalShipment } from "./evidence-internal";
+import { eventFields } from "./observation-rows";
 
 export function reconcileShipmentTimeline(
   events: readonly {
@@ -198,7 +198,13 @@ export async function readShipmentTimeline(db: Database, code: string) {
   const row = await canonicalShipment(db, code, true);
   const records = await getDb(db)
     .select({
-      observation: shipmentObservation,
+      observation: eventFields,
+      captures: sql<{ id: string; source: ShipmentEvidenceSource }[]>`(
+        SELECT coalesce(jsonb_agg(jsonb_build_object('id', c.id, 'source', c.source)
+          ORDER BY edge."firstSeenAt", edge."receiptId"), '[]'::jsonb)
+        FROM ${shipmentObservation} edge JOIN ${shipmentSourceCapture} c ON c.id = edge."captureId"
+        WHERE edge."observationId" = ${shipmentObservation.id}
+      )`,
       source: shipmentSourceCapture.source,
     })
     .from(shipmentObservation)
@@ -206,41 +212,19 @@ export async function readShipmentTimeline(db: Database, code: string) {
       shipmentSourceCapture,
       eq(shipmentSourceCapture.id, shipmentObservation.sourceCaptureId),
     )
-    .where(eq(shipmentObservation.shipmentId, row.id));
-  const memberships = records.length
-    ? await getDb(db)
-        .select({
-          observationId: shipmentObservationCapture.observationId,
-          captureId: shipmentObservationCapture.captureId,
-          source: shipmentSourceCapture.source,
-        })
-        .from(shipmentObservationCapture)
-        .innerJoin(
-          shipmentSourceCapture,
-          eq(shipmentSourceCapture.id, shipmentObservationCapture.captureId),
-        )
-        .where(
-          inArray(
-            shipmentObservationCapture.observationId,
-            records.map((record) => record.observation.id),
-          ),
-        )
-    : [];
-  const observations = records.map(({ observation, source }) => ({
+    .where(eq(shipmentObservation.shipmentId, row.id))
+    .orderBy(shipmentObservation.firstSeenAt, shipmentObservation.receiptId);
+  const observations = records.map(({ observation, source, captures }) => ({
     ...observation.event,
     observationId: observation.id,
     sourceCaptureId: observation.sourceCaptureId,
     sourcePackageId: observation.sourcePackageId,
-    captureIds: memberships
-      .filter((membership) => membership.observationId === observation.id)
-      .map((membership) => membership.captureId),
+    captureIds: captures.map((capture) => capture.id),
     source: publicTimelineSource(source),
-    captureSources: memberships
-      .filter((membership) => membership.observationId === observation.id)
-      .map((membership) => ({
-        captureId: membership.captureId,
-        source: publicTimelineSource(membership.source),
-      })),
+    captureSources: captures.map((capture) => ({
+      captureId: capture.id,
+      source: publicTimelineSource(capture.source),
+    })),
     firstSeenAt: observation.firstSeenAt.toISOString(),
     lastSeenAt: observation.lastSeenAt.toISOString(),
     superseded: observation.supersededById !== null,

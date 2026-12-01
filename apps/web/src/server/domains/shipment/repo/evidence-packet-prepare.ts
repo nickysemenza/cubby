@@ -1,15 +1,9 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
-import { requested } from "~/server/db/helpers/requested";
-import {
-  shipment,
-  shipmentObservation,
-  shipmentObservationCapture,
-  vendor,
-} from "~/server/db/schema";
+import { shipment, shipmentObservation, vendor } from "~/server/db/schema";
 import {
   assessCarrierPacket,
   withoutDeliveryFieldCarrier,
@@ -41,6 +35,8 @@ import {
   planExtraCarrier,
 } from "./evidence-packet-plan";
 import type { PacketContext, PacketState } from "./evidence-packet-stage";
+import { eventFields, support } from "./observation-rows";
+
 export async function prepareShipmentPacket(
   tdb: Database,
   context: PacketContext,
@@ -195,18 +191,19 @@ export async function prepareShipmentPacket(
   ];
   const history = binding
     ? await database
-        .select()
+        .select({ ...eventFields, supported: support.id })
         .from(shipmentObservation)
+        .leftJoin(
+          support,
+          and(
+            eq(support.observationId, shipmentObservation.id),
+            eq(support.captureId, capture.id),
+          ),
+        )
         .where(eq(shipmentObservation.sourcePackageId, binding.id))
     : [];
-  // Restatement only considers unreviewed source versions; skip the read when none exist.
-  const supported = history.some(
-    (version) => version.sourceEventKey === null && !version.memberReviewed,
-  )
-    ? await loadCaptureObservationIds(tdb, capture.id, history)
-    : new Set<string>();
   const identified = await planPacketObservationIdentities(
-    supported,
+    new Set(history.filter((row) => row.supported).map((row) => row.id)),
     packet.observations,
     history,
   );
@@ -229,28 +226,4 @@ export async function prepareShipmentPacket(
     identified,
     effectiveObservations,
   };
-}
-
-async function loadCaptureObservationIds(
-  db: Database,
-  captureId: string,
-  history: readonly (typeof shipmentObservation.$inferSelect)[],
-) {
-  if (!history.length) return new Set<string>();
-  const ids = requested(
-    history.map((row) => ({ entity: "shipmentObservation", id: row.id })),
-  );
-  const rows = await getDb(db)
-    .select({ id: shipmentObservationCapture.observationId })
-    .from(shipmentObservationCapture)
-    .where(
-      and(
-        eq(shipmentObservationCapture.captureId, captureId),
-        ids.match({
-          entity: "shipmentObservation",
-          id: sql`${shipmentObservationCapture.observationId}`,
-        }),
-      ),
-    );
-  return new Set(rows.map((row) => row.id));
 }

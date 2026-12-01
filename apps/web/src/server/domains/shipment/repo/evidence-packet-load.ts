@@ -5,23 +5,24 @@ import { z } from "zod";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { requested } from "~/server/db/helpers/requested";
-import {
-  shipment,
-  shipmentObservation,
-  shipmentSourcePackage,
-} from "~/server/db/schema";
+import { shipment, shipmentObservation } from "~/server/db/schema";
 
 import {
   identityCandidateSchema,
   identityWindowSchema,
 } from "./evidence-packet-plan";
+import { packageFields, type SourcePackage } from "./observation-rows";
 
-type SourcePackage = typeof shipmentSourcePackage.$inferSelect;
 export async function loadSourcePackages(db: Database, sourceKey: string) {
   return getDb(db)
-    .select()
-    .from(shipmentSourcePackage)
-    .where(eq(shipmentSourcePackage.sourceKey, sourceKey));
+    .select(packageFields)
+    .from(shipmentObservation)
+    .where(
+      and(
+        eq(shipmentObservation.kind, "package"),
+        eq(shipmentObservation.sourceKey, sourceKey),
+      ),
+    );
 }
 export async function loadAliasBindings(
   db: Database,
@@ -29,30 +30,16 @@ export async function loadAliasBindings(
   number: string,
 ) {
   const database = getDb(db);
-  const prior = await database
-    .select({ binding: shipmentSourcePackage })
-    .from(shipmentSourcePackage)
-    .innerJoin(
-      shipmentObservation,
-      eq(shipmentObservation.sourcePackageId, shipmentSourcePackage.id),
-    )
+  return database
+    .select(packageFields)
+    .from(shipmentObservation)
+    .innerJoin(shipment, eq(shipment.id, shipmentObservation.packageShipmentId))
     .where(
       and(
-        eq(shipmentSourcePackage.sourceKey, sourceKey),
-        sql`shipment_tracking_key(${shipmentObservation.event}->>'trackingNumber') = shipment_tracking_key(${number})`,
+        eq(shipmentObservation.sourceKey, sourceKey),
+        sql`(EXISTS (SELECT 1 FROM ${shipmentObservation} e WHERE e."sourcePackageId" = ${shipmentObservation.receiptId} AND shipment_tracking_key(e.event->>'trackingNumber') = shipment_tracking_key(${number})) OR shipment_tracking_key(${shipment.trackingNumber}) = shipment_tracking_key(${number}) OR EXISTS (SELECT 1 FROM jsonb_array_elements(${shipment.extraTrackingNumbers}) ref WHERE shipment_tracking_key(ref->>'trackingNumber') = shipment_tracking_key(${number})))`,
       ),
     );
-  const packets = await database
-    .select({ binding: shipmentSourcePackage })
-    .from(shipmentSourcePackage)
-    .innerJoin(shipment, eq(shipment.id, shipmentSourcePackage.shipmentId))
-    .where(
-      and(
-        eq(shipmentSourcePackage.sourceKey, sourceKey),
-        sql`(shipment_tracking_key(${shipment.trackingNumber}) = shipment_tracking_key(${number}) OR EXISTS (SELECT 1 FROM jsonb_array_elements(${shipment.extraTrackingNumbers}) ref WHERE shipment_tracking_key(ref->>'trackingNumber') = shipment_tracking_key(${number})))`,
-      ),
-    );
-  return [...prior, ...packets];
 }
 export async function loadRetiredPackage(
   db: Database,

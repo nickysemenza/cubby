@@ -2,48 +2,6 @@ import { defineChildTable } from "../entity-definitions/child-definition.js";
 
 export const shipmentChildren = [
   defineChildTable({
-    name: "ShipmentPackageObservation",
-    exportName: "shipmentPackageObservation",
-    columns: [
-      {
-        key: "id",
-        kind: "uuid",
-        primaryKey: true,
-        default: { sql: "gen_random_uuid()" },
-      },
-      { key: "scopeKey", kind: "text", notNull: true },
-      { key: "sourceKey", kind: "text", notNull: true },
-      { key: "packageKey", kind: "text", notNull: true },
-      { key: "actorUserId", kind: "text" },
-      { key: "values", kind: "jsonb", notNull: true, type: "KernelJson" },
-      { key: "manual", kind: "boolean", notNull: true, default: false },
-      {
-        key: "createdAt",
-        kind: "timestamp",
-        notNull: true,
-        default: { now: true },
-      },
-    ],
-    types: [
-      { module: "@cubby/schemas/kernel/machinery", exports: ["KernelJson"] },
-    ],
-    indexes: [
-      {
-        name: "ShipmentPackageObservation_scope_idx",
-        on: ["scopeKey", "createdAt"],
-      },
-    ],
-  }),
-  // The revision makes snapshot transactions retry after a concurrent identity writer.
-  defineChildTable({
-    name: "ShipmentIdentityLock",
-    exportName: "shipmentIdentityLock",
-    columns: [
-      { key: "key", kind: "text", primaryKey: true },
-      { key: "revision", kind: "integer", notNull: true, default: 0 },
-    ],
-  }),
-  defineChildTable({
     name: "ShipmentSourceCapture",
     exportName: "shipmentSourceCapture",
     columns: [
@@ -111,36 +69,6 @@ export const shipmentChildren = [
     ],
   }),
   defineChildTable({
-    name: "ShipmentSourcePackage",
-    exportName: "shipmentSourcePackage",
-    columns: [
-      {
-        key: "id",
-        kind: "uuid",
-        primaryKey: true,
-        default: { sql: "gen_random_uuid()" },
-      },
-      {
-        key: "shipmentId",
-        kind: "uuid",
-        notNull: true,
-        type: "ShipmentId",
-        reference: { table: "shipment", column: "id" },
-      },
-      { key: "sourceKey", kind: "text", notNull: true },
-      { key: "packageKey", kind: "text", notNull: true },
-    ],
-    types: [{ module: "@cubby/schemas/identifiers", exports: ["ShipmentId"] }],
-    indexes: [
-      {
-        name: "ShipmentSourcePackage_source_package_key",
-        unique: true,
-        on: ["sourceKey", "packageKey"],
-      },
-      { name: "ShipmentSourcePackage_shipment_idx", on: ["shipmentId"] },
-    ],
-  }),
-  defineChildTable({
     name: "ShipmentObservation",
     exportName: "shipmentObservation",
     columns: [
@@ -151,45 +79,69 @@ export const shipmentChildren = [
         default: { sql: "gen_random_uuid()" },
       },
       {
-        key: "shipmentId",
+        key: "kind",
+        kind: "text",
+        notNull: true,
+        values: ["package", "header", "event", "support"],
+      },
+      // Public receipts are scoped by kind. A retained receipt may coincide with a kernel fact UUID.
+      { key: "originalId", kind: "uuid" },
+      {
+        key: "receiptId",
         kind: "uuid",
         notNull: true,
+        generated: "coalesce({originalId}, {id})",
+      },
+      {
+        key: "shipmentId",
+        kind: "uuid",
         type: "ShipmentId",
         reference: { table: "shipment", column: "id" },
       },
       {
+        key: "packageShipmentId",
+        kind: "uuid",
+        type: "ShipmentId",
+        reference: { table: "shipment", column: "id" },
+      },
+      { key: "sourceKey", kind: "text" },
+      { key: "packageKey", kind: "text" },
+      { key: "scopeKey", kind: "text" },
+      { key: "actorUserId", kind: "text" },
+      { key: "values", kind: "jsonb", type: "KernelJson" },
+      { key: "manual", kind: "boolean", notNull: true, default: false },
+      {
+        key: "createdAt",
+        kind: "timestamp",
+        notNull: true,
+        default: { now: true },
+      },
+      {
         key: "sourceCaptureId",
         kind: "uuid",
-        notNull: true,
         reference: { table: "shipmentSourceCapture", column: "id" },
       },
-      { key: "sourceKey", kind: "text", notNull: true },
-      {
-        key: "sourcePackageId",
-        kind: "uuid",
-        notNull: true,
-        reference: { table: "shipmentSourcePackage", column: "id" },
-      },
+      { key: "sourcePackageId", kind: "uuid" },
       { key: "sourceEventKey", kind: "text" },
-      { key: "occurrenceKey", kind: "text", notNull: true },
-      { key: "fingerprint", kind: "text", notNull: true },
+      { key: "occurrenceKey", kind: "text" },
+      { key: "fingerprint", kind: "text" },
       { key: "memberReviewed", kind: "boolean", notNull: true, default: false },
+      { key: "event", kind: "jsonb", type: "ShipmentObservationInput" },
+      { key: "firstSeenAt", kind: "timestamp" },
+      { key: "lastSeenAt", kind: "timestamp" },
+      { key: "supersededById", kind: "uuid" },
+      { key: "observationId", kind: "uuid" },
       {
-        key: "event",
-        kind: "jsonb",
-        notNull: true,
-        type: "ShipmentObservationInput",
-      },
-      { key: "firstSeenAt", kind: "timestamp", notNull: true },
-      { key: "lastSeenAt", kind: "timestamp", notNull: true },
-      {
-        key: "supersededById",
+        key: "captureId",
         kind: "uuid",
-        reference: { table: "shipmentObservation", column: "id" },
+        reference: { table: "shipmentSourceCapture", column: "id" },
       },
+      { key: "eventKind", kind: "text", generated: "'event'::text" },
+      { key: "packageKind", kind: "text", generated: "'package'::text" },
     ],
     types: [
       { module: "@cubby/schemas/identifiers", exports: ["ShipmentId"] },
+      { module: "@cubby/schemas/kernel/machinery", exports: ["KernelJson"] },
       {
         module: "@cubby/schemas/shipment-evidence",
         exports: ["ShipmentObservationInput"],
@@ -197,42 +149,90 @@ export const shipmentChildren = [
     ],
     indexes: [
       {
-        name: "ShipmentObservation_source_fingerprint_idx",
-        on: ["shipmentId", "sourceKey", "fingerprint"],
-      },
-      { name: "ShipmentObservation_shipment_idx", on: ["shipmentId"] },
-    ],
-  }),
-  defineChildTable({
-    name: "ShipmentObservationCapture",
-    exportName: "shipmentObservationCapture",
-    columns: [
-      {
-        key: "id",
-        kind: "uuid",
-        primaryKey: true,
-        default: { sql: "gen_random_uuid()" },
+        name: "ShipmentObservation_id_kind_key",
+        unique: true,
+        on: ["id", "kind"],
       },
       {
-        key: "observationId",
-        kind: "uuid",
-        notNull: true,
-        reference: { table: "shipmentObservation", column: "id" },
+        name: "ShipmentObservation_receipt_kind_key",
+        unique: true,
+        on: ["receiptId", "kind"],
       },
       {
-        key: "captureId",
-        kind: "uuid",
-        notNull: true,
-        reference: { table: "shipmentSourceCapture", column: "id" },
+        name: "ShipmentObservation_package_key",
+        unique: true,
+        on: ["sourceKey", "packageKey"],
+        where: "{kind} = 'package'",
       },
-      { key: "firstSeenAt", kind: "timestamp", notNull: true },
-      { key: "lastSeenAt", kind: "timestamp", notNull: true },
-    ],
-    indexes: [
       {
-        name: "ShipmentObservationCapture_observation_capture_key",
+        name: "ShipmentObservation_support_key",
         unique: true,
         on: ["observationId", "captureId"],
+      },
+      {
+        name: "ShipmentObservation_package_shipment_idx",
+        on: ["packageShipmentId"],
+        where: "{packageShipmentId} IS NOT NULL",
+      },
+      {
+        name: "ShipmentObservation_shipment_idx",
+        on: ["shipmentId"],
+        where: "{shipmentId} IS NOT NULL",
+      },
+      {
+        name: "ShipmentObservation_source_fingerprint_idx",
+        on: ["shipmentId", "sourceKey", "fingerprint"],
+        where: "{kind} = 'event'",
+      },
+      {
+        name: "ShipmentObservation_scope_idx",
+        on: ["scopeKey", "createdAt"],
+        where: "{kind} = 'header'",
+      },
+    ],
+    foreignKeys: [
+      {
+        name: "ShipmentObservation_package_fk",
+        columns: ["sourcePackageId", "packageKind"],
+        table: "shipmentObservation",
+        references: ["receiptId", "kind"],
+      },
+      {
+        name: "ShipmentObservation_support_event_fk",
+        columns: ["observationId", "eventKind"],
+        table: "shipmentObservation",
+        references: ["id", "kind"],
+      },
+      {
+        name: "ShipmentObservation_successor_fk",
+        columns: ["supersededById", "eventKind"],
+        table: "shipmentObservation",
+        references: ["receiptId", "kind"],
+      },
+    ],
+    checks: [
+      {
+        name: "ShipmentObservation_kind_shape",
+        sql: `
+        {kind} IN ('package', 'header', 'event', 'support')
+        AND ({packageShipmentId} IS NOT NULL) = ({kind} = 'package')
+        AND ({scopeKey} IS NOT NULL) = ({kind} = 'header')
+        AND ({values} IS NOT NULL) = ({kind} = 'header')
+        AND ({kind} = 'header' OR ({actorUserId} IS NULL AND NOT {manual}))
+        AND ({sourceKey} IS NOT NULL) = ({kind} <> 'support')
+        AND ({packageKey} IS NOT NULL) = ({kind} IN ('package', 'header'))
+        AND ({shipmentId} IS NOT NULL) = ({kind} = 'event')
+        AND ({sourceCaptureId} IS NOT NULL) = ({kind} = 'event')
+        AND ({sourcePackageId} IS NOT NULL) = ({kind} = 'event')
+        AND ({event} IS NOT NULL) = ({kind} = 'event')
+        AND ({occurrenceKey} IS NOT NULL) = ({kind} = 'event')
+        AND ({fingerprint} IS NOT NULL) = ({kind} = 'event')
+        AND ({kind} = 'event' OR ({supersededById} IS NULL AND {sourceEventKey} IS NULL AND NOT {memberReviewed}))
+        AND ({firstSeenAt} IS NOT NULL) = ({kind} IN ('event', 'support'))
+        AND ({lastSeenAt} IS NOT NULL) = ({kind} IN ('event', 'support'))
+        AND ({observationId} IS NOT NULL) = ({kind} = 'support')
+        AND ({captureId} IS NOT NULL) = ({kind} = 'support')
+      `,
       },
     ],
   }),
