@@ -1211,7 +1211,10 @@ Product creation. Identified incomplete orders keep
 a Purchase header and source/Product identity while missing financial evidence
 prevents Expense, stock and bank movement creation. While an incomplete order
 waits, retained manual evidence stays bound to its exact live Purchase, Expense
-and settlement records in the owning scope. Confirmation dates prefer the
+and settlement records in the owning scope. A complete order replay keeps
+those exact manual bindings for records it republishes with equivalent values
+and the same live ownership. A separate change to another record still goes
+through the usual Drift checks. Confirmation dates prefer the
 printed household day, then the linked Purchase date, then the retained original
 Email receipt day. A confirmation timestamp that repeats its verified original
 Email's exact receipt instant preserves an already accepted order date.
