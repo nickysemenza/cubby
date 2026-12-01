@@ -64,6 +64,7 @@ import { decideLineWrite } from "~/server/domains/purchase-import/policy/import-
 import { replacementLineFields } from "~/server/domains/purchase-import/policy/replacement-lines";
 import { findingHasExpired } from "~/server/domains/run/repo/finding-expiry";
 import {
+  updateRunFinding,
   publishRunFinding,
   resolveRunFindingRow,
   settleMissingProductFindings,
@@ -86,7 +87,10 @@ import {
   importRunAuditReceiptSql,
   purchaseAuditTargetSql,
 } from "./audit-batch";
-import { commitSourceOrderReconciliation } from "./reconciliation";
+import {
+  commitSourceOrderReconciliation,
+  reviewResolution,
+} from "./reconciliation";
 import { lockPartySettlement } from "./settlement-lock";
 import { existingExpenses, lineProductResolver } from "./writer";
 import { receiptProductQuantity } from "./writer-plan";
@@ -565,6 +569,7 @@ export async function resolveRunFinding(
       .select({
         id: runFindingColumns.id,
         status: runFindingColumns.status,
+        storedStatus: runFinding.status,
         expiresAt: runFindingColumns.expiresAt,
         proposedFix: runFindingColumns.proposedFix,
         runId: runFindingColumns.runId,
@@ -586,6 +591,41 @@ export async function resolveRunFinding(
       .for("update", { of: runFinding });
     if (!finding) throw new Error("Import finding not found for this member.");
     await assertFindingOwner(tx, actor, finding.ledgerPartyId);
+    const historical = storedImportFix.parse(finding.proposedFix);
+    if (
+      input.action === "dismiss" &&
+      historical?.kind === "reconcile_source_order" &&
+      historical.retainedPreparation
+    ) {
+      const basis = historical.retainedPreparation.evidenceFingerprint;
+      if (basis !== input.reviewedFingerprint)
+        throw createAppError(
+          "PURCHASE_IMPORT_REVIEW_STALE",
+          "Review the current order lines before keeping the recorded Expenses.",
+        );
+      if (finding.storedStatus === "rejected")
+        return resolveRunFindingOut.parse({
+          id: finding.id,
+          status: finding.status,
+        });
+      const {
+        loadSourceReconciliationState,
+        historicalDiscrepancyFingerprint,
+      } = await import("./reconciliation-state");
+      const state = await loadSourceReconciliationState(
+        tx,
+        historical,
+        parseEntityId("ledgerParty", finding.ledgerPartyId),
+        undefined,
+        undefined,
+        actor,
+      );
+      if ((await historicalDiscrepancyFingerprint(state)) !== basis)
+        throw createAppError(
+          "PURCHASE_IMPORT_REVIEW_STALE",
+          "The recorded Expenses or source evidence changed.",
+        );
+    }
     if (finding.status !== runFindingStatus.enum.open) {
       const fix = storedImportFix.parse(finding.proposedFix);
       if (
@@ -611,6 +651,47 @@ export async function resolveRunFinding(
           "This import finding has expired. Review fresh source evidence before applying a fix.",
         );
       const fix = storedImportFix.parse(finding.proposedFix);
+      if (fix?.kind === "reconcile_source_order" && fix.retainedPreparation) {
+        if (!input.reviewedReplacement)
+          throw createAppError(
+            "PURCHASE_IMPORT_REVIEW_STALE",
+            "Submit the replacement lines shown in the preview.",
+          );
+        const {
+          loadSourceReconciliationState,
+          historicalDiscrepancyFingerprint,
+        } = await import("./reconciliation-state");
+        const state = await loadSourceReconciliationState(
+          tx,
+          fix,
+          parseEntityId("ledgerParty", finding.ledgerPartyId),
+          input.reviewedReplacement,
+          false,
+          actor,
+        );
+        if (
+          (await historicalDiscrepancyFingerprint(state)) !==
+          fix.retainedPreparation.evidenceFingerprint
+        )
+          throw createAppError(
+            "PURCHASE_IMPORT_REVIEW_STALE",
+            "The recorded Expenses or source evidence changed.",
+          );
+        const review = await reviewResolution(
+          tx,
+          state,
+          fix,
+          input.reviewedReplacement,
+        );
+        if (review.reviewedFingerprint !== input.reviewedFingerprint)
+          throw createAppError(
+            "PURCHASE_IMPORT_REVIEW_STALE",
+            "The replacement preview changed.",
+          );
+        fix.review = review;
+        fix.reviewedFingerprint = review.reviewedFingerprint;
+        await updateRunFinding(tx, finding.id, { proposedFix: fix });
+      }
       if (!fix) throw new Error("This import finding has no applicable fix.");
       if (
         fix.kind === "replace_aggregate_line" &&

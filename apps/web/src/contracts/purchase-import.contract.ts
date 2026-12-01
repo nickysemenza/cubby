@@ -35,9 +35,11 @@ import {
   importOperationStatusOut,
   preparePurchaseImportInput,
   preparePurchaseImportOut,
+  historicalReconciliationDetails,
   prepareSourceOrderReconciliationInput,
   prepareSourceOrderReconciliationOut,
 } from "@cubby/schemas/purchase-import";
+import { z } from "zod";
 
 import { defineContract, mutation, query } from "~/contracts/define";
 
@@ -48,7 +50,7 @@ export const purchaseImportContract = defineContract(
   {
     commitAcceptedReconciliation: mutation({
       description:
-        "Product-only repair: sourceOrderId plus attach_only lines bind existing exact item Expenses (foreign source amounts stay evidence; USD costs are preserved) using productId or newProduct {kind:'new'}. A known original uses an exact owned preparation. For unknown historical extraction, reviewedPreparation {run,stableOrderId} names a fresh preparation of the unchanged retained Email against this Purchase; new review provenance preserves the unknown historical snapshot. Rechecks ownership, original, item, identity and claims; unchanged repeats return alreadyApplied. Changes no money, payments or Inventory.",
+        "Product-only repair: sourceOrderId plus attach_only lines bind existing exact item Expenses (foreign source amounts stay evidence; USD costs are preserved) using productId or newProduct {kind:'new'}. A known original uses an exact owned preparation. For unknown historical extraction, reviewedPreparation {run,stableOrderId} names a fresh preparation of the unchanged retained Email against this Purchase; new review provenance preserves the unknown historical snapshot. Rechecks ownership, original, item, identity and claims; unchanged repeats return alreadyApplied. An exact historical original with the same printed total and contradictory lines returns findingId for member review. Changes no money, payments or Inventory.",
       input: commitAcceptedSourceOrderReconciliationInput,
       output: commitAcceptedSourceOrderReconciliationOut,
       invalidates: ["expense", "product", "purchase", "runOnly"],
@@ -116,9 +118,15 @@ export const purchaseImportContract = defineContract(
       output: rerunEmailPreviewOut,
       invalidates: ["email", "runOnly"],
     }),
+    historicalReconciliation: query({
+      description:
+        "Read the retained printed lines and recorded Expenses for a current member reconciliation finding.",
+      input: z.object({ id: z.uuid() }),
+      output: historicalReconciliationDetails,
+    }),
     prepareReconciliation: mutation({
       description:
-        "Persist a reviewed source-order preview with line bindings, Expenses, party cents, payments, allocations and spend delta. Changes no ledger or stock. Apply a finding with its reviewedFingerprint; changed state refuses. With sourceOrderId it is an optional read-only preview of commit_accepted_reconciliation.",
+        "Persist a reviewed source-order preview with line bindings, Expenses, party cents, payments, allocations and spend delta. Changes no ledger or stock. Historical preparation previews read the original and ledger without publishing an observation. Apply those findings with reviewedReplacement and reviewedFingerprint. Keep recorded lines by dismissing with the evidence fingerprint. Changed state refuses. With sourceOrderId it is an optional read-only preview of commit_accepted_reconciliation.",
       input: prepareSourceOrderReconciliationInput,
       output: prepareSourceOrderReconciliationOut,
       invalidates: ["runOnly"],

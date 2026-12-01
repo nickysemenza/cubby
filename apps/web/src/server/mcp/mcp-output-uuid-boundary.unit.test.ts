@@ -50,6 +50,8 @@ const DECLARED_UUID_OUTPUT_PATHS = new Set([
   // can prepare that order's reconciliation.
   "purchase_import.id",
   "purchase_import.sourceOrderId",
+  "purchase_import.findingId",
+  "run.run.findings[].proposedFix.retainedPreparation.sourceOrderId",
   // Shipment evidence child rows have no shortcodes. These handles preserve
   // capture membership, timeline provenance and explicit source reassignment;
   // Shipment, Purchase, Email and Vendor entity references remain shortcodes.

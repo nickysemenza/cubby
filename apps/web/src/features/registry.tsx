@@ -536,6 +536,12 @@ const workActions: WorkActionTable = {
   sources: {
     "open-list": openProblemListAction,
     "pair-transfer": transferPairAction,
+    "review-order-lines": lazy(() =>
+      named(
+        import("~/features/purchase/historical-order-review"),
+        "HistoricalOrderReviewAction",
+      ),
+    ),
   },
   problems: {
     duplicateProductIdentities: { merge: duplicateProductMergeAction },

@@ -70,6 +70,7 @@ const routingKind = sql`CASE
  * A finding with no proposed fix must read false so other kinds still route.
  */
 const sourceConflictWithoutMemberDecision = sql`(coalesce(finding."proposedFix"->>'kind' = ${sourceConflictFix}, false)
+  AND finding."proposedFix"->'retainedPreparation' IS NULL
   AND NOT EXISTS (
     SELECT 1 FROM "RecordKey" owner
     JOIN "ScopeState" state ON state."scopeKind" = owner."scopeKind" AND state."scopeKey" = owner."scopeKey"
@@ -86,58 +87,73 @@ const memberKinds = routingKinds.filter(
  * Needs you, the rest to the agent backlog. A Run's unresolved-targets finding
  * is no item: every Email it names is its own `email:import-gap` item.
  */
-const source: WorkSource = {
-  id: "finding",
-  family: "finding",
-  executor: "dynamic",
-  entity: null,
-  link: { kind: "record" },
-  reasons: routingKinds.map((kind) => ({
-    key: `finding:${kind}`,
-    label: RUN_FINDING_ROUTING[kind].label,
-  })),
-  candidates: async (db, scope) => ({
-    ctes: [workAcceptedOrderOwners],
-    query: selectWorkCandidates(db, source, {
-      entity: sql`identity.kind`,
-      id: sql`identity.shortcode`,
-      name: sql`finding.summary`,
-      key: sql`'finding:' || finding.id::text`,
-      executor: sql`CASE WHEN (${routingKind}) = ANY(${textArrayParam(memberKinds)}) THEN ${workExecutor.enum.human} ELSE ${workExecutor.enum.agent} END`,
-      reason: sql`CASE (${routingKind}) ${sql.join(
-        routingKinds.map(
-          (kind) => sql`WHEN ${kind} THEN ${RUN_FINDING_ROUTING[kind].label}`,
-        ),
-        sql` `,
-      )} END`,
-      reasonKeys: sql`ARRAY['finding:' || (${routingKind})]`,
-      owners: sql`(SELECT CASE WHEN cardinality(authority.owners) > 0
+function findingSource(historical: boolean): WorkSource {
+  const source: WorkSource = {
+    id: historical ? "historical-order-finding" : "finding",
+    actions: historical
+      ? [
+          {
+            id: "review-order-lines",
+            label: "Review order lines",
+            scope: "item",
+            target: "guided-flow",
+          },
+        ]
+      : [],
+    family: "finding",
+    executor: "dynamic",
+    entity: null,
+    link: { kind: "record" },
+    reasons: routingKinds.map((kind) => ({
+      key: `finding:${kind}`,
+      label: RUN_FINDING_ROUTING[kind].label,
+    })),
+    candidates: async (db, scope) => ({
+      relationKey: "finding",
+      ctes: [workAcceptedOrderOwners],
+      query: selectWorkCandidates(db, source, {
+        source: sql`CASE WHEN finding."proposedFix"->'retainedPreparation' IS NULL THEN ${"finding"}::text ELSE ${"historical-order-finding"}::text END`,
+        entity: sql`identity.kind`,
+        id: sql`identity.shortcode`,
+        name: sql`finding.summary`,
+        key: sql`'finding:' || finding.id::text`,
+        executor: sql`CASE WHEN (${routingKind}) = ANY(${textArrayParam(memberKinds)}) THEN ${workExecutor.enum.human} ELSE ${workExecutor.enum.agent} END`,
+        reason: sql`CASE (${routingKind}) ${sql.join(
+          routingKinds.map(
+            (kind) => sql`WHEN ${kind} THEN ${RUN_FINDING_ROUTING[kind].label}`,
+          ),
+          sql` `,
+        )} END`,
+        reasonKeys: sql`ARRAY['finding:' || (${routingKind})]`,
+        owners: sql`(SELECT CASE WHEN cardinality(authority.owners) > 0
         AND NOT EXISTS (SELECT 1 FROM unnest(authority.owners) owner WHERE owner IS NULL OR owner <> finding."ledgerPartyId")
         THEN ARRAY[finding."ledgerPartyId"] ELSE ARRAY[NULL::uuid] END
         FROM (SELECT ${findingSources} AS owners OFFSET 0) authority)`,
-      exclusiveOwner: sql`finding."ledgerPartyId"`,
-      ...workRecordFacts(sql`identity.kind`, sql`finding."entityId"`),
-    })
-      .from(finding)
-      .innerJoin(
-        identity,
-        and(
-          eq(identity.id, finding.entityId),
-          eq(identity.kind, finding.entityKind),
-          sql`${isNull(sql`identity."deletedAt"`)}`,
+        exclusiveOwner: sql`finding."ledgerPartyId"`,
+        ...workRecordFacts(sql`identity.kind`, sql`finding."entityId"`),
+      })
+        .from(finding)
+        .innerJoin(
+          identity,
+          and(
+            eq(identity.id, finding.entityId),
+            eq(identity.kind, finding.entityKind),
+            sql`${isNull(sql`identity."deletedAt"`)}`,
+          ),
+        )
+        .where(
+          and(
+            activeFindingSql("finding"),
+            sql`NOT ${obsoleteExecutionFindingSql("finding")}`,
+            sql`NOT ${sourceConflictWithoutMemberDecision}`,
+            sql`NOT (finding."entityKind" = ${entitySchema.enum.run} AND finding.kind = ${"unresolved_targets" satisfies RunFindingRoutingKind})`,
+            scope.record
+              ? sql`identity.kind = ${scope.record.entity} AND identity.shortcode = ${scope.record.id}`
+              : undefined,
+          ),
         ),
-      )
-      .where(
-        and(
-          activeFindingSql("finding"),
-          sql`NOT ${obsoleteExecutionFindingSql("finding")}`,
-          sql`NOT ${sourceConflictWithoutMemberDecision}`,
-          sql`NOT (finding."entityKind" = ${entitySchema.enum.run} AND finding.kind = ${"unresolved_targets" satisfies RunFindingRoutingKind})`,
-          scope.record
-            ? sql`identity.kind = ${scope.record.entity} AND identity.shortcode = ${scope.record.id}`
-            : undefined,
-        ),
-      ),
-  }),
-};
-export const findingWorkSources = [source];
+    }),
+  };
+  return source;
+}
+export const findingWorkSources = [findingSource(false), findingSource(true)];

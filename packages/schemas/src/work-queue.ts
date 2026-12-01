@@ -105,7 +105,11 @@ export type WorkAction = z.infer<typeof workAction>;
 
 /** Actions a work source declares outside Problems, whose ids are namespaced
  * by `problemActionId`; the web fills one handler for each. */
-const workSourceActionIds = ["open-list", "pair-transfer"] as const;
+const workSourceActionIds = [
+  "open-list",
+  "pair-transfer",
+  "review-order-lines",
+] as const;
 export type WorkSourceActionId = (typeof workSourceActionIds)[number];
 
 /** Where a row opens; route paths are client knowledge. */

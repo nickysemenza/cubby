@@ -3,6 +3,7 @@ import { cardLastFoursOn } from "@cubby/schemas/financial-account";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { decisionChannel } from "@cubby/schemas/kernel/stage";
 import {
+  historicalReconciliationDetails,
   prepareSourceOrderReconciliationInput,
   prepareSourceOrderReconciliationOut,
   proposedImportFix,
@@ -52,6 +53,7 @@ import {
   reappliesAcceptedObservation,
 } from "./reconciliation-plan";
 import {
+  historicalDiscrepancyFingerprint,
   loadSourceReconciliationState,
   lockFindingSettlement,
   sourceReconciliationStateFingerprint,
@@ -84,7 +86,7 @@ function partyCentTargets(
 
 // The review policy keeps money, settlement and Product admission gates together.
 // eslint-disable-next-line complexity
-async function reviewResolution(
+export async function reviewResolution(
   tx: DrizzleTransaction,
   state: ReconciliationState,
   fix: ReconciliationFix,
@@ -647,17 +649,30 @@ export async function prepareSourceOrderReconciliation(
       fix,
       finding.ledgerPartyId,
       input.resolution,
+      undefined,
+      actor,
     );
+    if (
+      fix.retainedPreparation &&
+      (input.resolution.kind !== "replace_lines" ||
+        (await historicalDiscrepancyFingerprint(state)) !==
+          fix.retainedPreparation.evidenceFingerprint)
+    )
+      throw createAppError(
+        "PURCHASE_IMPORT_REVIEW_STALE",
+        "The retained order discrepancy changed. Refresh the finding.",
+      );
     const review = await reviewResolution(tx, state, fix, input.resolution);
     // The reviewed preview belongs to the current finding; `judgment` keeps
     // the original proposal.
-    await updateRunFinding(tx, finding.id, {
-      proposedFix: proposedImportFix.parse({
-        ...fix,
-        reviewedFingerprint: review.reviewedFingerprint,
-        review,
-      }),
-    });
+    if (!fix.retainedPreparation)
+      await updateRunFinding(tx, finding.id, {
+        proposedFix: proposedImportFix.parse({
+          ...fix,
+          reviewedFingerprint: review.reviewedFingerprint,
+          review,
+        }),
+      });
     return prepareSourceOrderReconciliationOut.parse({
       id: finding.id,
       ...review,
@@ -688,7 +703,14 @@ export async function commitSourceOrderReconciliation(
       "PURCHASE_IMPORT_REVIEW_STALE",
       "Review the source-order reconciliation before applying it.",
     );
-  const state = await loadSourceReconciliationState(tx, fix, ownerId);
+  const state = await loadSourceReconciliationState(
+    tx,
+    fix,
+    ownerId,
+    undefined,
+    undefined,
+    actor,
+  );
   if (
     (await sourceReconciliationStateFingerprint(
       state,
@@ -729,6 +751,30 @@ export async function commitSourceOrderReconciliation(
   const { isNull, inArray, desc } = await import("drizzle-orm");
   const { recordIdentity, recordSubject } = await import("~/server/kernel/api");
   const { jsonSnapshot } = await import("~/server/lib/canonical-json");
+  if (fix.retainedPreparation) {
+    if (!state.association || fix.review.resolution.kind !== "replace_lines")
+      throw new Error(
+        "Review the retained original and its replacement lines before approval.",
+      );
+    const { canonicalizeReviewedLegacyOriginal, recordReviewedOriginal } =
+      await import("./reconciliation-original-review");
+    const canonical = await canonicalizeReviewedLegacyOriginal(
+      tx,
+      state.association,
+      state.family,
+      fix.retainedPreparation,
+      actor,
+    );
+    state.family = canonical.family;
+    state.observation = await recordReviewedOriginal(
+      tx,
+      state.association,
+      canonical.family,
+      fix.retainedPreparation,
+      actor,
+      canonical.reviewedLegacyChecksum,
+    );
+  }
   const prior = state.observation;
   const target = state.target;
   const database = databaseForTransaction(tx);
@@ -1215,4 +1261,63 @@ export async function commitSourceOrderReconciliation(
       });
   }
   return outcomes;
+}
+
+export async function readHistoricalReconciliation(
+  db: Database,
+  id: string,
+  actor: ActorContext,
+) {
+  return withTransaction(db, async (tx) => {
+    const [finding] = await tx
+      .select(runFindingColumns)
+      .from(runFinding)
+      .innerJoin(
+        ledgerParty,
+        and(
+          eq(ledgerParty.id, runFinding.ledgerPartyId),
+          eq(ledgerParty.userId, actor.userId),
+          notDeleted(ledgerParty),
+        ),
+      )
+      .where(eq(runFinding.id, id));
+    const fix = storedImportFix.parse(finding?.proposedFix);
+    if (
+      !finding ||
+      finding.status !== "open" ||
+      fix?.kind !== "reconcile_source_order" ||
+      !fix.retainedPreparation ||
+      finding.entityKind !== "purchase" ||
+      finding.entityId !== fix.purchaseId
+    )
+      throw createAppError(
+        "PURCHASE_IMPORT_REVIEW_STALE",
+        "This retained order review is unavailable.",
+      );
+    const state = await loadSourceReconciliationState(
+      tx,
+      fix,
+      parseEntityId("ledgerParty", finding.ledgerPartyId),
+      undefined,
+      false,
+      actor,
+    );
+    const basis = await historicalDiscrepancyFingerprint(state);
+    if (basis !== fix.retainedPreparation.evidenceFingerprint)
+      throw createAppError(
+        "PURCHASE_IMPORT_REVIEW_STALE",
+        "Recorded evidence changed. Refresh the retained order review.",
+      );
+    return historicalReconciliationDetails.parse({
+      fingerprint: basis,
+      lines: state.observation.extraction.candidate?.lines,
+      expenses: state.expenses.map((row) => ({
+        id: row.shortcode,
+        title: row.name,
+        amount: row.cost,
+        productId:
+          state.products.find((p) => p.id === row.productId)?.shortcode ?? null,
+      })),
+    });
+  });
 }

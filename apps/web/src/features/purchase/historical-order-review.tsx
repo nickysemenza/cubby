@@ -1,0 +1,229 @@
+import type { SourceOrderReconciliationResolution } from "@cubby/schemas/purchase-import";
+import { useQuery, useMutation } from "@tanstack/react-query";
+import { useState } from "react";
+
+import { Picker } from "~/entity/picker/picker";
+import {
+  WorkActionDialogTrigger,
+  type WorkActionProps,
+} from "~/entity/work-queue/work-actions";
+import { problems } from "~/integrations/tanstack-query/generated/domains/problems.gen";
+import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
+import { formatCurrency } from "~/lib/number-format";
+import { ErrorDisplay } from "~/ui/feedback/error-display";
+import { Overlay } from "~/ui/overlays/overlay";
+import { Button } from "~/ui/primitives/button";
+
+type ExpenseId = Extract<
+  SourceOrderReconciliationResolution,
+  { kind: "replace_lines" }
+>["expenseIds"][number];
+const money = (amount: number | null) =>
+  amount === null ? "Unknown" : formatCurrency(amount);
+
+/* oxlint-disable react/no-array-index-key -- Printed line and payment positions identify occurrences within the immutable reviewed roster, including identical copies. */
+function OrderReview({ id, close }: { id: string; close: () => void }) {
+  const details = useQuery(
+    purchaseImport.historicalReconciliation.queryOptions({ id }),
+  );
+  const preview = useMutation(
+    purchaseImport.prepareReconciliation.mutationOptions(),
+  );
+  const resolve = useMutation(problems.resolveRunFinding.mutationOptions());
+  const [bindings, setBindings] = useState<Partial<Record<number, ExpenseId>>>(
+    {},
+  );
+  const [selected, setSelected] = useState<ExpenseId[]>([]);
+  const data = details.data;
+  const pending = preview.isPending || resolve.isPending;
+  const review = preview.data;
+  const error = details.error ?? preview.error ?? resolve.error;
+  return (
+    <Overlay
+      open
+      onOpenChange={(open) => !open && close()}
+      title="Review order lines"
+      size="lg"
+      cancelLabel="Close"
+    >
+      {error && <ErrorDisplay error={error} />}
+      {data && (
+        <>
+          <fieldset disabled={pending}>
+            <legend>Recorded Expenses to replace</legend>
+            {data.expenses.map((row) => (
+              <label key={row.id} className="block">
+                <input
+                  type="checkbox"
+                  checked={selected.includes(row.id)}
+                  onChange={(e) => {
+                    preview.reset();
+                    setSelected(
+                      e.target.checked
+                        ? [...selected, row.id]
+                        : selected.filter((id) => id !== row.id),
+                    );
+                    if (!e.target.checked)
+                      setBindings(
+                        Object.fromEntries(
+                          Object.entries(bindings).filter(
+                            ([, id]) => id !== row.id,
+                          ),
+                        ),
+                      );
+                  }}
+                />{" "}
+                {row.title} · {money(row.amount)} {row.productId}
+              </label>
+            ))}
+          </fieldset>
+          <fieldset disabled={pending}>
+            <legend>Printed lines and their recorded Expense context</legend>
+            {/* Printed positions are immutable identities within this preparation. */}
+            {data.lines.map((line, index) => (
+              <label
+                key={`${data.fingerprint}-line-${index}`}
+                className="block"
+              >
+                {line.title} · {money(line.amount)} · {line.lineKind}
+                <Picker
+                  mode="choose"
+                  label={`Recorded Expense for printed line ${index + 1}`}
+                  placeholder="Choose Expense"
+                  value={bindings[index] ?? ""}
+                  onValueChange={(value) => {
+                    preview.reset();
+                    setBindings({
+                      ...bindings,
+                      [index]: data.expenses.find((row) => row.id === value)
+                        ?.id,
+                    });
+                  }}
+                  options={data.expenses
+                    .filter((row) => selected.includes(row.id))
+                    .map((row) => ({
+                      value: row.id,
+                      label: `${row.title} · ${money(row.amount)} · ${row.id}`,
+                    }))}
+                />
+              </label>
+            ))}
+          </fieldset>
+          <Button
+            disabled={pending}
+            onClick={() =>
+              resolve.mutate(
+                {
+                  id,
+                  action: "dismiss",
+                  reviewedFingerprint: data.fingerprint,
+                },
+                { onSuccess: close },
+              )
+            }
+          >
+            Keep recorded lines
+          </Button>
+          <Button
+            disabled={pending || !data.lines.every((_, i) => bindings[i])}
+            onClick={() =>
+              preview.mutate({
+                id,
+                resolution: {
+                  kind: "replace_lines",
+                  expenseIds: selected,
+                  lines: data.lines.map((line, lineIndex) => {
+                    const expense = data.expenses.find(
+                      (row) => row.id === bindings[lineIndex],
+                    );
+                    return {
+                      lineIndex,
+                      expenseId: expense?.id ?? null,
+                      productId:
+                        line.lineKind === "principal"
+                          ? (expense?.productId ?? null)
+                          : null,
+                    };
+                  }),
+                },
+              })
+            }
+          >
+            Preview replacement
+          </Button>
+          {review?.resolution.kind === "replace_lines" && (
+            <section>
+              <p>
+                Recorded spend {money(review.spend.before)} →{" "}
+                {money(review.spend.after)}
+              </p>
+              {review.resolution.lines.map((binding) => (
+                <p key={binding.lineIndex}>
+                  {data.lines[binding.lineIndex]?.title} · {binding.expenseId} ·{" "}
+                  {binding.productId ?? "No Product"}
+                </p>
+              ))}
+              {review.originalAttributions.map((share) => (
+                <p key={`${share.expenseId}-${share.role}-${share.partyId}`}>
+                  Recorded {share.expenseId} · {share.role} ·{" "}
+                  {share.partyId ?? "Unattributed"} · {money(share.amount)}
+                </p>
+              ))}
+              {review.payments.map((payment, index) => (
+                <p key={`${data.fingerprint}-recorded-payment-${index}`}>
+                  Recorded payment · {payment.tender ?? "Unknown tender"} ·{" "}
+                  {money(payment.amount)}
+                </p>
+              ))}
+              {review.proposedPayments.map((payment, index) => (
+                <p key={`${data.fingerprint}-printed-payment-${index}`}>
+                  Printed payment · {payment.tender ?? "Unknown tender"} ·{" "}
+                  {money(payment.amount)}
+                </p>
+              ))}
+              {review.attributions.map((share) => (
+                <p key={`${share.lineIndex}-${share.role}-${share.partyId}`}>
+                  Line {share.lineIndex + 1} · {share.role} ·{" "}
+                  {share.partyId ?? "Unattributed"} · {money(share.amount)}
+                </p>
+              ))}
+              <p>Statement allocations {money(review.allocationTotal)}</p>
+              <Button
+                disabled={pending}
+                onClick={() =>
+                  resolve.mutate(
+                    {
+                      id,
+                      action: "apply",
+                      reviewedReplacement:
+                        review.resolution.kind === "replace_lines"
+                          ? review.resolution
+                          : undefined,
+                      reviewedFingerprint: review.reviewedFingerprint,
+                    },
+                    { onSuccess: close },
+                  )
+                }
+              >
+                Apply reviewed replacement
+              </Button>
+            </section>
+          )}
+        </>
+      )}
+    </Overlay>
+  );
+}
+export function HistoricalOrderReviewAction({
+  action,
+  target,
+}: WorkActionProps) {
+  if (target.scope !== "item" || !target.row.key.startsWith("finding:"))
+    return null;
+  const id = target.row.key.slice("finding:".length);
+  return (
+    <WorkActionDialogTrigger action={action}>
+      {(close) => <OrderReview id={id} close={close} />}
+    </WorkActionDialogTrigger>
+  );
+}

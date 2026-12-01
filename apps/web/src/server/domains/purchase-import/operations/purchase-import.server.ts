@@ -13,7 +13,10 @@ import {
 import { startEmailImport } from "~/server/domains/purchase-import/repo/email-actions";
 import { decideEmailPurchase } from "~/server/domains/purchase-import/repo/email-purchase-decision";
 import { correctEmailRelevance } from "~/server/domains/purchase-import/repo/gmail/relevance-correction";
-import { prepareSourceOrderReconciliation } from "~/server/domains/purchase-import/repo/reconciliation";
+import {
+  readHistoricalReconciliation,
+  prepareSourceOrderReconciliation,
+} from "~/server/domains/purchase-import/repo/reconciliation";
 import { commitAcceptedSourceOrderReconciliation } from "~/server/domains/purchase-import/repo/reconciliation-accepted";
 import { convergeDuplicateSourceOrder } from "~/server/domains/purchase-import/repo/source-order-convergence";
 import {
@@ -45,6 +48,8 @@ export const purchaseImportHandlers = implementOperationDomain(
       reclassifyEmails(context.db, input, context.actorContext),
     emailPreviewRerun: (context, input) =>
       rerunEmailPreview(context.db, input, context.actorContext),
+    historicalReconciliation: (context, input) =>
+      readHistoricalReconciliation(context.db, input.id, context.actorContext),
     prepareReconciliation: (context, input) =>
       prepareSourceOrderReconciliation(context.db, input, context.actorContext),
     prepare: (context, input) =>

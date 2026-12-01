@@ -185,6 +185,14 @@ text, including a shared Zod schema a tool imports, runs
 `mcp-contract` project before push: the budget and uuid-boundary checks live
 there, not in typecheck. When a change exceeds the catalog size budget,
 reduce repeated schema text without dropping validation or raising the budget.
+A retained historical original with a matching printed order ID and total can
+disagree with recorded Expenses. An exact-line association refusal can return a
+finding ID. The member can keep the recorded lines or select Expense bindings
+and preview a replacement from the Purchase's Work row. Reading or keeping the
+proposal preserves the accepted ledger and original. Approval rechecks the
+source bytes, association, Expenses and settlement before promoting the
+preparation and applying the reviewed replacement in one transaction.
+
 Source-order reconciliation preparation belongs to the mutating `purchase_import`
 tool because it persists the reviewed fingerprint and may promote a validated
 historical observation; it changes no ledger or stock.

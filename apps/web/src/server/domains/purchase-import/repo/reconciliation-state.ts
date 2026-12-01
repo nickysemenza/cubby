@@ -31,6 +31,7 @@ import {
 } from "~/server/db/schema";
 import { allocationDollars } from "~/server/domains/financial-transaction/repo/allocation-money";
 import { transactionDollars } from "~/server/domains/financial-transaction/repo/transaction-money";
+import { sourceFinancialFacts } from "~/server/domains/purchase-import/policy/import-lines";
 import { acceptedOrderLinesBoundToSql } from "~/server/domains/purchase-import/repo/accepted-order-read";
 import { paymentEvidenceDollars } from "~/server/domains/purchase-import/repo/payment-evidence";
 import {
@@ -48,6 +49,7 @@ import {
   sourceObservationIdentitySql,
   sourceObservationOwnsPurchase,
 } from "./reconciliation-observations";
+import { readHistoricalPreparation } from "./reconciliation-original-review";
 import { lockPartySettlement } from "./settlement-lock";
 
 export type ReconciliationFix = Extract<
@@ -98,25 +100,35 @@ async function reviewedProductIds(
   );
 }
 
-// One locked snapshot covers source ownership, ledger and Product dependencies.
-export async function loadSourceReconciliationState(
+async function loadReconciliationSource(
   tx: DrizzleTransaction,
   fix: ReconciliationFix,
   ownerId: typeof ledgerParty.$inferSelect.id,
-  resolution: SourceOrderReconciliationResolution | undefined = fix.review
-    ?.resolution,
-  currentOriginalReview = fix.currentOriginalReview ?? false,
+  actor?: ActorContext,
 ) {
-  const family = await readImportSourceClaimFamily(
-    tx,
-    {
-      ledgerPartyId: ownerId,
-      kind: fix.source.kind,
-      externalKey: fix.source.externalKey,
-    },
-    { lock: "update", writable: true },
-  );
-  if (!family)
+  if (fix.retainedPreparation && !actor)
+    throw new Error("Historical source review requires its member.");
+  const historical =
+    fix.retainedPreparation && actor
+      ? await readHistoricalPreparation(
+          tx,
+          fix.retainedPreparation.sourceOrderId,
+          fix.retainedPreparation,
+          actor,
+        )
+      : null;
+  const family =
+    historical?.family ??
+    (await readImportSourceClaimFamily(
+      tx,
+      {
+        ledgerPartyId: ownerId,
+        kind: fix.source.kind,
+        externalKey: fix.source.externalKey,
+      },
+      { lock: "update", writable: true },
+    ));
+  if (!family || family.root.ledgerPartyId !== ownerId)
     throw new Error("Source ownership changed; prepare reconciliation again.");
   const retained = await readSourceFamilyOrder(
     tx,
@@ -179,9 +191,34 @@ export async function loadSourceReconciliationState(
         .from(sourceOrderObservation)
         .where(eq(sourceOrderObservation.id, fix.observationId))
     : [];
-  const observation = observed?.observation;
+  // A retained preparation supplies the preview facts. Its id identifies the
+  // preparation until approval appends the independently validated observation.
+  const observation: typeof sourceOrderObservation.$inferSelect | undefined =
+    historical
+      ? {
+          id: historical.order.id,
+          sourceClaimId: historical.association.sourceClaimId,
+          orderKey: historical.association.orderKey,
+          ledgerPartyId: ownerId,
+          emailId: null,
+          sourceKind: historical.source.kind,
+          sourceExternalKey: historical.source.externalKey,
+          answerHash: null,
+          purchaseId: historical.target.id,
+          vendorId: historical.target.vendorId,
+          runId: historical.order.runId,
+          checksum: historical.source.checksum,
+          extraction: historical.extraction,
+          productBindings: historical.extraction.candidate.lines.map(
+            (_, lineIndex) => ({ lineIndex, productId: null }),
+          ),
+          primaryDocumentImageId: historical.order.primaryDocumentImageId,
+          screenshotImageId: historical.order.screenshotImageId,
+          contentFingerprint: historical.order.evidenceFingerprint,
+          createdAt: historical.order.createdAt,
+        }
+      : observed?.observation;
   if (
-    !observed ||
     !observation ||
     !(observation.sourceClaimId
       ? family.members.some((claim) => claim.id === observation.sourceClaimId)
@@ -192,7 +229,8 @@ export async function loadSourceReconciliationState(
             claim.externalKey === observation.sourceExternalKey,
         )) ||
     !(await sourceObservationOwnsPurchase(tx, observation, target.id)) ||
-    !observed.sameVendor ||
+    (!historical && !observed?.sameVendor) ||
+    (historical && historical.source.externalKey !== fix.source.externalKey) ||
     observation.orderKey !== fix.orderKey ||
     observation.checksum !== fix.source.checksum ||
     (await reconciliationFingerprint(observation.extraction)) !==
@@ -201,6 +239,21 @@ export async function loadSourceReconciliationState(
     throw new Error(
       "Reconciliation requires the unchanged immutable source observation.",
     );
+  return { family, association, target, observation, vendorAccounts };
+}
+
+// One locked snapshot covers source ownership, ledger and Product dependencies.
+export async function loadSourceReconciliationState(
+  tx: DrizzleTransaction,
+  fix: ReconciliationFix,
+  ownerId: typeof ledgerParty.$inferSelect.id,
+  resolution: SourceOrderReconciliationResolution | undefined = fix.review
+    ?.resolution,
+  currentOriginalReview = fix.currentOriginalReview ?? false,
+  actor?: ActorContext,
+) {
+  const { family, association, target, observation, vendorAccounts } =
+    await loadReconciliationSource(tx, fix, ownerId, actor);
   const explicitExpenseIds = await resolveAllOrThrow(tx, "expense", [
     ...(resolution?.lines ?? []).flatMap((binding) =>
       binding.expenseId ? [binding.expenseId] : [],
@@ -451,5 +504,37 @@ export async function sourceReconciliationStateFingerprint(
       observationId: proposal.observationId,
     },
     resolution,
+  });
+}
+
+/** Distinct documents can ask the same question about the same current item roster. */
+export function historicalDiscrepancyFingerprint(state: ReconciliationState) {
+  const candidate = state.observation.extraction.candidate;
+  if (!candidate) throw new Error("Missing retained line evidence.");
+  const facts = sourceFinancialFacts(candidate);
+  return reconciliationFingerprint({
+    purchase: state.target.id,
+    orderId: facts.orderId,
+    total: facts.total,
+    currency: facts.currency,
+    lines: facts.lines,
+    payments: facts.payments,
+    expenses: state.expenses.map((row) => ({
+      id: row.id,
+      title: row.name,
+      cost: row.cost,
+      lineKind: row.lineKind,
+      lineBasis: row.lineBasis,
+      economicRole: row.economicRole,
+      productId: row.productId,
+      productQuantity: row.productQuantity,
+      projectId: row.projectId,
+      spendingCategoryId: row.spendingCategoryId,
+      trade: row.trade,
+      bookingTransactionCode: row.bookingTransactionCode,
+    })),
+    attributions: state.attributions,
+    allocations: state.allocations,
+    ledgerClaims: state.ledgerClaims,
   });
 }

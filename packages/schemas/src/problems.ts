@@ -1,3 +1,4 @@
+import { sourceOrderReconciliationResolution } from "./purchase-import";
 import { duplicateProductIdentitySchema } from "./problem-identities";
 export { duplicateProductIdentitySchema } from "./problem-identities";
 import { withFieldEnvelopes } from "./field-envelope";
@@ -638,6 +639,8 @@ export const runFindingProblemSchema = z.object({
  * specific question for the member on the same record, routed to Needs you.
  */
 export const resolveRunFindingInput = z.object({
+  reviewedReplacement:
+    sourceOrderReconciliationResolution.options[1].optional(),
   reviewedFingerprint: z.string().optional(),
   id: z.uuid(),
   action: z.enum(["apply", "dismiss", "ask_member"]),
