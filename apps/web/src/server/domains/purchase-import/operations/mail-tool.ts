@@ -1622,7 +1622,7 @@ export async function resolveMail(
   }
   const writeResolution = async (
     tdb: Database,
-    receipt: { id: RunId } | null,
+    receipt: { id: RunId; purpose: string } | null,
   ) => {
     const receiptMetadata = {
       receiptRunId: receipt?.id,
