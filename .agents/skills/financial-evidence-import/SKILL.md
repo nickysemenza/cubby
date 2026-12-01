@@ -125,6 +125,17 @@ Keep existing actionable account/identity/correction review visible. Missing sou
 
 ### Accept retained history
 
+For a charge assigned to a Member session, `finance.record` accepts
+`memberSession: {run, target}` with the Run and FinancialTransaction
+shortcodes. Submit one provider row with explicit posted or pending status and
+the same retained provider
+transaction and account identity, day and amount. Keep its recorded date kind
+and normalized merchant fields. The account holder must own the session, and
+the operation records its evidence receipt with intake. Exact replay can
+reuse the observation for another live session. If the lookup cannot establish
+the exact occurrence, keep the original source wait and the member's existing
+identity actions available. Never build a receipt from a nearby transaction.
+
 Book retained history automatically when the current posted original proves the
 account, occurrence, signed amount and date, the booking has one supported
 outcome, and ownership and duplicate checks agree. This authority applies

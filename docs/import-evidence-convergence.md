@@ -84,6 +84,12 @@ remain settlement-only: clean ones are created automatically without Expenses.
 A uniquely supported opposite leg is created as a pair; an unpaired movement
 with supported kind evidence can be recorded alone. Ambiguous pairings remain
 in review.
+A live provider occurrence with unknown status can be refreshed by the account
+holder's laptop session. A pending provider posting waits for its posted
+revision. Both routes keep the charge's Same and Distinct actions available.
+An unresolved charge with no such provider evidence stays in member review,
+including when a receipt omits payment details or reports a split payment.
+
 All money continues to be `SUM(Expense.costMinor)`. Interest earned is recorded as
 `interest` with an inflow; interest linked to a Purchase remains an outflow.
 
