@@ -84,13 +84,19 @@ async function selectWithRevisions(
   table: PgTable,
   where: SQL,
   keys: readonly Key[],
+  projection?: "id",
 ): Promise<{ rows: ColumnValues[]; revs: Map<Key, number> }> {
+  const fields =
+    projection === "id" ? { id: idColumn(table) } : getTableColumns(table);
   if (!keys.length)
-    return { rows: await q.select().from(table).where(where), revs: new Map() };
+    return {
+      rows: await q.select(fields).from(table).where(where),
+      revs: new Map(),
+    };
   const result = await q
     .select({
       revs: revisionsOnce,
-      row: table,
+      row: fields,
     })
     .from(revisionsSource(keys))
     .leftJoin(table, where);
@@ -226,6 +232,11 @@ export interface ScopeReads {
     keys: readonly Key[],
     where: SQL,
   ): Promise<InferSelectModel<T>[]>;
+  selectIds(
+    table: PgTable,
+    keys: readonly Key[],
+    where: SQL,
+  ): Promise<{ id: string }[]>;
   /** `accepted` also returns baseline bindings a computation hides. */
   bindings(by: {
     events?: readonly string[];
@@ -347,16 +358,24 @@ export function createReads(
           ),
         );
   /** Rows and the revisions of `keys`, from the same statement. */
-  const revised = async (table: PgTable, where: SQL, keys: readonly Key[]) => {
+  const revised = async (
+    table: PgTable,
+    where: SQL,
+    keys: readonly Key[],
+    projection?: "id",
+  ) => {
     if (mode.lockedRevisions) {
       const revs = lockedRevisionsOf(keys);
-      return { rows: await q.select().from(table).where(where), revs };
+      const fields =
+        projection === "id" ? { id: idColumn(table) } : getTableColumns(table);
+      return { rows: await q.select(fields).from(table).where(where), revs };
     }
     const read = await selectWithRevisions(
       q,
       table,
       where,
       keys.filter((key) => !observedRevisions.has(key)),
+      projection,
     );
     return { rows: read.rows, revs: observe(keys, read.revs) };
   };
@@ -549,6 +568,21 @@ export function createReads(
     };
   });
 
+  const selectKeys = (table: PgTable, keys: readonly Key[]) => {
+    const name = requireTable(table);
+    return [
+      ...new Set(
+        keys.length
+          ? keys
+          : reconciler.reads.flatMap((ref) =>
+              ref.type === "table" && ref.name === name
+                ? ref.columns.map((column) => columnKey(name, column))
+                : [],
+            ),
+      ),
+    ];
+  };
+
   const scopeReads = (scopes: readonly string[]): ScopeReads => ({
     async lookup<T extends KeyedTable>(
       table: T,
@@ -701,22 +735,18 @@ export function createReads(
       keys: readonly Key[],
       where: SQL,
     ) {
-      const name = requireTable(table);
-      const predicateKeys = [
-        ...new Set(
-          keys.length
-            ? keys
-            : reconciler.reads.flatMap((ref) =>
-                ref.type === "table" && ref.name === name
-                  ? ref.columns.map((column) => columnKey(name, column))
-                  : [],
-              ),
-        ),
-      ];
+      const predicateKeys = selectKeys(table, keys);
       const { rows, revs } = await revised(table, where, predicateKeys);
       recordAll(scopes, revs, predicateKeys);
       // SAFETY: rows come from `select().from(table)` of this same table.
       return rows as InferSelectModel<T>[];
+    },
+
+    async selectIds(table, keys, where) {
+      const predicateKeys = selectKeys(table, keys);
+      const { rows, revs } = await revised(table, where, predicateKeys, "id");
+      recordAll(scopes, revs, predicateKeys);
+      return rows.map((row) => ({ id: String(row.id) }));
     },
 
     async bindings(by) {

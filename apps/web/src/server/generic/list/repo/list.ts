@@ -499,6 +499,8 @@ type ListReadDeclaration<Row> = ListReadOptions<Row> & {
   >;
   evidence?: Readonly<Record<string, EvidenceLoader>>;
   search?: SearchReadPort;
+  /** Private storage with no list or detail bindings. */
+  omitStoredColumns?: readonly string[];
   columns?: Readonly<
     Record<string, SQL | PgColumn | ((context: ListContext) => SQL)>
   >;
@@ -811,7 +813,10 @@ export function listScaffold<
     const selected = new Map<string, SQL | PgColumn>(
       Object.entries(columns).filter(
         ([key]) =>
-          !narrow || key === "id" || key === "shortcode" || wanted.has(key),
+          key === "id" ||
+          key === "shortcode" ||
+          wanted.has(key) ||
+          (!narrow && !readDeclaration.omitStoredColumns?.includes(key)),
       ),
     );
     for (const stored of fieldModel?.storage ?? []) {

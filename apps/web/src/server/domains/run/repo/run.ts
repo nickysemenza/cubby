@@ -81,7 +81,10 @@ import { readRunStepWorkProgress, usesStepWorkProgress } from "./work-progress";
  */
 // The display status the phrases read, selected beside any projection.
 const DISPLAY_STATUS_INPUT = "displayStatusInput";
-type RunRow = typeof runTable.$inferSelect & {
+type RunRow = Omit<
+  typeof runTable.$inferSelect,
+  "progressHistory" | "progressEventIds"
+> & {
   readonly [DISPLAY_STATUS_INPUT]?: unknown;
 };
 // includes-deleted: immutable Run history retains account, actor and lineage identities.
@@ -569,6 +572,7 @@ export const runScaffold = listScaffold("run", runTable, {
   },
   read: {
     ...runRead,
+    omitStoredColumns: ["progressHistory", "progressEventIds"],
     title: sql`${runTable.purpose}`,
     // Keys outside the read schema are helper columns the bindings read.
     columns: { [DISPLAY_STATUS_INPUT]: () => runDisplayStatusSql() },

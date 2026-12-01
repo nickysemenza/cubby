@@ -330,13 +330,17 @@ describe("task repository — listActionableTasks", () => {
     const { output: a } = await createRepoEntity(ctx, "task", {
       trade: "other",
       name: "task a",
+      status: "in_progress",
     });
     await updateTask(ctx.db, b.id, { blockedByIds: [c.id] }, ctx.actor);
     await updateTask(ctx.db, a.id, { blockedByIds: [b.id] }, ctx.actor);
 
-    const result = await listActionableTasks(ctx.db);
-    const row = result.blocked.find((r) => r.task.id === a.id);
-
+    const result = await listActionableTasks(ctx.db, {
+      status: ["in_progress"],
+    });
+    expect(result.blocked).toHaveLength(1);
+    const [row] = result.blocked;
+    expect(row?.task.id).toBe(a.id);
     expect(row?.reasons).toHaveLength(1);
     expect(row?.reasons[0]?.chain.map((n) => n.id)).toEqual([b.id, c.id]);
   });

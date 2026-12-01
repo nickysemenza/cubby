@@ -93,6 +93,7 @@ import { reopenMissingOriginalResearch } from "~/server/domains/email/repo/missi
 import { attachFileToEntity } from "~/server/domains/image/repo/image-storage";
 import {
   readRetainedMail,
+  readRetainedMailIdentity,
   retainedMailJoin,
   type RetainedMail,
 } from "~/server/domains/mail/repo/retained-mail";
@@ -272,6 +273,36 @@ async function ownedMail(
   return { mail, importRunId, admitted: true };
 }
 
+/** Resolve's verified financial-event path needs identity and checksum only. */
+async function ownedMailIdentity(
+  db: Database,
+  ref: MailMessageRef,
+  actor: ActorContext,
+  lock: "update" | "share",
+) {
+  const importRunId = await mailImportRun(db, actor.runId);
+  const parties = await memberPartyIds(db, actor.userId);
+  if (parties.length === 0)
+    throw new Error("Only a household member can read retained Email.");
+  const [mail] = await readRetainedMailIdentity(
+    db,
+    {
+      ledgerPartyIds: parties,
+      mailboxId: ref.mailboxId,
+      messageId: ref.messageId,
+    },
+    lock,
+  );
+  if (!mail)
+    throw createAppError(
+      "EMAIL_NOT_FOUND",
+      `No retained Email ${ref.messageId} in mailbox ${ref.mailboxId} belongs to this member.`,
+    );
+  if (importRunId)
+    await assertMailRunMembership(getDb(db), importRunId, mail.id);
+  return { mail, importRunId };
+}
+
 async function mailboxRow(db: Database, mail: RetainedMail) {
   const [row] = await getDb(db)
     .select()
@@ -325,6 +356,29 @@ async function associationsForMail(
     acceptedSourceOrders: await readEmailAcceptedSourceOrders(db, id),
     financialAssociations: await readEmailFinancialAssociations(db, id),
   };
+}
+
+/** Resolve replies expose only financial links; the full mail read owns the rest. */
+async function financialAssociationsForMail(
+  db: Database,
+  mail: Pick<RetainedMail, "ledgerPartyId" | "mailboxId" | "messageId">,
+) {
+  const [message] = await getDb(db)
+    .select({ id: emailTable.id })
+    .from(emailTable)
+    .where(
+      and(
+        eq(emailTable.ledgerPartyId, mail.ledgerPartyId),
+        eq(emailTable.provider, "gmail"),
+        eq(emailTable.mailboxId, mail.mailboxId),
+        eq(emailTable.messageId, mail.messageId),
+        notDeleted(emailTable),
+      ),
+    )
+    .limit(1);
+  if (!message)
+    throw createAppError("EMAIL_NOT_FOUND", "The Email no longer exists.");
+  return readEmailFinancialAssociations(db, parseEntityId("email", message.id));
 }
 
 /** An Email's status, derived import outcome and holding Run, as `expected` compares them. */
@@ -1784,8 +1838,7 @@ export async function resolveMail(
   const replayOutput = async (recorded: z.infer<typeof recordedResolve>) =>
     mailResolveOut.parse({
       ...recorded,
-      financialAssociations: (await associationsForMail(db, recorded))
-        .financialAssociations,
+      financialAssociations: await financialAssociationsForMail(db, recorded),
     });
   // A recorded operation replays before any paid review.
   if (execution && fingerprint) {
@@ -1808,16 +1861,15 @@ export async function resolveMail(
         "MAIL_REQUEST_REFUSED",
         "A Member session must omit review so Cubby can verify the payment notice. Record a member account review in the app.",
       );
-    const { mail } = await ownedMail(db, input, actor, "share");
-    const message = await mailboxRow(db, mail);
-    if (!message || mail.rawChecksum !== input.checksum)
+    const { mail } = await ownedMailIdentity(db, input, actor, "share");
+    if (mail.rawChecksum !== input.checksum)
       throw createAppError(
         "MAIL_EVIDENCE_STALE",
         "This Email changed since it was read; read it again before resolving.",
       );
     const prepared = await prepareMailFinancialEvent(
       db,
-      { emailId: parseEntityId("email", message.id), dryRun },
+      { emailId: parseEntityId("email", mail.emailId), dryRun },
       actor,
       { decide: decisionPort },
     );
@@ -2341,8 +2393,7 @@ export async function resolveMail(
     shipmentId,
     purchaseIds: written.purchaseIds,
     preview: "preview" in written ? written.preview : undefined,
-    financialAssociations: (await associationsForMail(db, written.mail))
-      .financialAssociations,
+    financialAssociations: await financialAssociationsForMail(db, written.mail),
   });
 }
 

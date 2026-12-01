@@ -102,14 +102,25 @@ async function carriedExpenseIds(
   );
   const sources = await reads.prepare(
     [sourceOrderObservation],
-    async (database) =>
-      repositoryQueries(database)
-        .select()
-        .from(
-          acceptedOrdersBoundTo(
-            (id) => sql`${id}=ANY(${textArrayParam(purchaseIds)}::uuid[])`,
-          ),
-        ),
+    async (database) => {
+      const orders = acceptedOrdersBoundTo(
+        (id) => sql`${id}=ANY(${textArrayParam(purchaseIds)}::uuid[])`,
+      );
+      return repositoryQueries(database)
+        .select({
+          id: orders.id,
+          ledgerPartyId: orders.ledgerPartyId,
+          vendorId: orders.vendorId,
+          orderKey: orders.orderKey,
+          extraction: sql<{
+            candidate: { orderId: string | null };
+          }>`jsonb_build_object('candidate', jsonb_build_object('orderId', ${orders.extraction}#>'{candidate,orderId}'))`,
+          sourceKind: orders.sourceKind,
+          sourceExternalKey: orders.sourceExternalKey,
+          sourceClaimId: orders.sourceClaimId,
+        })
+        .from(orders);
+    },
   );
   await reads.bindings({
     facts: sources.map((row) => ({ kind: "orderObservation", id: row.id })),
@@ -122,13 +133,13 @@ async function carriedExpenseIds(
       ].map((key) => `purchaseEvent:${key}`),
     ),
   ];
-  await reads.select(
+  await reads.selectIds(
     decision,
     subjects.map(decisionKey),
     sql`${decision.subject}=ANY(${textArrayParam(subjects)})`,
   );
   return (
-    await reads.select(
+    await reads.selectIds(
       expense,
       expenses.map((row) => rowKey("Expense", row.id)),
       sql`${expense.id}=ANY(${textArrayParam(pending.map((row) => row.id))}::uuid[])
