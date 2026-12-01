@@ -19,6 +19,7 @@ import { entityMetadata } from "~/entity/metadata";
 import { auditLog } from "~/integrations/tanstack-query/generated/domains/auditLog.gen";
 import { formatCount } from "~/lib/number-format";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
+import { Disclosure } from "~/ui/layout/disclosure";
 import { Section } from "~/ui/layout/section";
 import { FactsDensityProvider } from "~/ui/records/facts";
 import { DateDisplay } from "~/ui/values/date-display";
@@ -27,7 +28,11 @@ import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";
 import { railFieldKeys } from "./detail-summary";
 import { EntityRecordFields, fieldRecorded } from "./entity-record-fields";
 import { headerLinesOf } from "./record-header";
-import { QualitySectionChecks, RecordQualityLine } from "./record-quality";
+import {
+  QualitySectionChecks,
+  RecordQualityLine,
+  useOpenForHash,
+} from "./record-quality";
 
 type Field = EntityFieldModel["fields"][number];
 
@@ -208,6 +213,7 @@ export function RecordProperties<E extends GenericDetailEntity>({
   const navigate = useNavigate();
   const host = useRef<HTMLDivElement>(null);
   const [all, setAll] = useState(false);
+  const systemGroup = useOpenForHash<HTMLDivElement>();
   useEffect(() => {
     const element = host.current;
     if (!element) return;
@@ -227,9 +233,13 @@ export function RecordProperties<E extends GenericDetailEntity>({
       data-rail-section
       className="record-rail-group"
     >
-      <h3 className="mb-0.5 text-xs font-semibold text-muted-foreground">
-        {entry.title}
-      </h3>
+      {/* A group with nothing to show keeps its anchor for handoffs and
+          checks, without a bare heading. */}
+      {entry.fields.length > 0 ? (
+        <h3 className="mb-0.5 text-xs font-semibold text-muted-foreground">
+          {entry.title}
+        </h3>
+      ) : null}
       <QualitySectionChecks section={entry.id} />
       <EntityRecordFields
         entity={entity}
@@ -277,16 +287,24 @@ export function RecordProperties<E extends GenericDetailEntity>({
           <div data-properties-more hidden={!all} className="space-y-4">
             {rest.map(group)}
             {system.length > 0 ? (
-              <details data-system-properties className="group/system min-w-0">
-                <summary className="flex min-h-(--fact-row-height) w-fit cursor-default list-none items-center rounded-sm text-xs font-semibold text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11 [&::-webkit-details-marker]:hidden">
-                  System
-                </summary>
-                <EntityRecordFields
-                  entity={entity}
-                  record={record}
-                  fields={system}
-                />
-              </details>
+              <div ref={systemGroup.ref} data-system-properties>
+                <Disclosure
+                  keepMounted
+                  open={systemGroup.open}
+                  onOpenChange={systemGroup.setOpen}
+                  summary={
+                    <span className="text-xs font-semibold text-muted-foreground">
+                      System
+                    </span>
+                  }
+                >
+                  <EntityRecordFields
+                    entity={entity}
+                    record={record}
+                    fields={system}
+                  />
+                </Disclosure>
+              </div>
             ) : null}
           </div>
         ) : null}

@@ -581,7 +581,7 @@ never call `PageWrapper` directly. Detail bodies use `DetailSections`
   `useSectionDigest` (relation tables: money total and first names; custom
   slots: their state; report slots: the report's server-composed `digest`,
   which `withDigest` in `server/generic/entity-report/repo/digest.ts` fills
-  from the first block that reads well in one line). Settings and Account
+  from the first block that reads well in one line). Settings
   sections report their current setting the same way.
 - Pages outside a record use the same parts rather than their own: the Work
   queue's Summary is a `LedgerCard` under `RecordSectionControlsContext` with

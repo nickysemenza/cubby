@@ -323,7 +323,7 @@ export const curatedConnectionViews = {
     },
     {
       key: "garden-entries",
-      title: "Garden entries",
+      title: "Garden log",
       target: "gardenEntry",
       routes: [["plantings", "entries"]],
     },
@@ -666,7 +666,7 @@ export const curatedConnectionViews = {
     },
     {
       key: "garden-entries",
-      title: "Garden entries",
+      title: "Garden log",
       target: "gardenEntry",
       routes: [["plantings", "entries"]],
     },

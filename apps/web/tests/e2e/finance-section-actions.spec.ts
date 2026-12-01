@@ -112,7 +112,7 @@ test.describe("split and attach, with the server's rules", () => {
 
     await gotoDetailActions(
       page,
-      `/purchases/${target.shortcode}#work`,
+      `/purchases/${target.shortcode}#expenses`,
       page.getByRole("button", { name: "Attach existing expenses" }),
     );
     await page

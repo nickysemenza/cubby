@@ -653,7 +653,7 @@ export const { definition, readSchemas } = defineEntityModel(
           {
             kind: "relation",
             id: "garden-entries",
-            title: "Garden entries",
+            title: "Garden log",
             relation: "garden-entries",
             filter: { descriptor: "locationId" },
             sort: { field: "observedOn", direction: "desc" },
@@ -1682,7 +1682,7 @@ export default defineEntity(
           .path("gardenEntry", "many", [
             { edge: "GardenEntry.locationId", direction: "incoming" },
           ])
-          .named("garden-entries", "Garden entries"),
+          .named("garden-entries", "Garden log"),
         "gardenEntry.location",
       ),
     ],

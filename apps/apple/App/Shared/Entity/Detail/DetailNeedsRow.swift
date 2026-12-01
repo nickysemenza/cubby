@@ -40,7 +40,9 @@ final class DetailQualityModel {
     }
 
     func load(row: EntityRow) async {
-        guard row.raw.recordValue(Self.fieldKey)?["status"]?.stringValue == "needs_data" else {
+        // Web's rule: only a record short of data or carrying a defect has a failing check.
+        let status = row.raw.recordValue(Self.fieldKey)?["status"]?.stringValue
+        guard status == "needs_data" || status == "defect" else {
             failing = []
             checkCount = nil
             error = nil
@@ -49,7 +51,10 @@ final class DetailQualityModel {
         do {
             let explanation = try await client.fieldExplanation(subject: subject, field: Self.fieldKey)
             checkCount = explanation.qualityBreakdown?.checks.count
-            failing = (explanation.qualityBreakdown?.checks ?? []).filter { $0.state == .gap }.map {
+            failing = (explanation.qualityBreakdown?.checks ?? []).filter {
+                // An unscored missing check only caps the score; it asks the member for nothing.
+                $0.state == .gap && ($0.weight > 0 || $0.kind == .defect)
+            }.map {
                 Check(id: $0.check, label: $0.label, detail: $0.description)
             }
             error = nil

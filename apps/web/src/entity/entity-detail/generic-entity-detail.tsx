@@ -924,7 +924,8 @@ function FullEntityDetail<E extends GenericDetailEntity>({
     // Visible text stays "Edit"; the name carries the entity so the
     // control reads "Edit Ingredient" to assistive tech and tests.
     // On a desktop the record edits in place, so Edit moves focus to its
-    // first property; a phone opens the whole form.
+    // first property; a phone, or an entity with its own editor (a
+    // recipe's ingredients and steps), opens the whole form.
     primary: editable ? (
       <Button
         variant="outline"
@@ -934,6 +935,7 @@ function FullEntityDetail<E extends GenericDetailEntity>({
         title="Edit (E)"
         onClick={(event) => {
           if (
+            EditOverride !== undefined ||
             !window.matchMedia?.(FINE_DESKTOP).matches ||
             !focusFirstProperty(event.currentTarget)
           )

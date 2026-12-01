@@ -71,7 +71,7 @@ export function focusFirstProperty(from: Element | null) {
   if (!rail) return false;
   rail.dispatchEvent(new CustomEvent("record-properties-reveal"));
   const first = rail.querySelector<HTMLElement>(
-    '[data-facts-group] :is(button, [role="button"], a[href], input, select, textarea, [tabindex="0"])',
+    "[data-facts-group] :is([data-cell-edit-trigger], [data-row-editor] > button)",
   );
   if (!first) return false;
   first.scrollIntoView({ block: "nearest" });
