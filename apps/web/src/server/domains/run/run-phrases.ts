@@ -4,13 +4,14 @@ import type { MailRunOutcomeCounts } from "@cubby/schemas/email-fields";
  * (from its cause, parent Run and input, relative to the viewer), the What
  * line (its kind and input scope), the outcome so far, the short state reason,
  * what waits on a member, and its progress as a `ProgressValue`. Pure: the Run
- * read binding (`repo/run.ts`) loads every input in its page batches, so no
+ * read binding (`repo/run.ts`) loads phrase inputs in its page batches, so no
  * phrase costs a query or a model call.
  */
 import type { DisplayItem } from "@cubby/schemas/entity-definitions/label-field";
 import { mailboxDiscoveryInput } from "@cubby/schemas/mailbox-research";
 import type { ProgressValue } from "@cubby/schemas/progress";
 import {
+  mailReclassifyRunInput,
   mailResearchRunInput,
   orderMailImportRunInput,
   orderMailImportRunOrders,
@@ -23,6 +24,21 @@ import {
 } from "@cubby/schemas/run-fields";
 import type { RunWorkProgress } from "@cubby/schemas/run-work-progress";
 import { z } from "zod";
+
+const photoPhraseInput = z.object({
+  kind: z.literal("photo_inventory"),
+  batches: z.array(z.object({ imageCount: z.number().int() })),
+});
+
+/** Discriminated inputs read by Run presentation. Discovery and legacy account
+ * work labels also select input by Run purpose. */
+export const runPhraseInputKinds = [
+  mailReclassifyRunInput,
+  mailResearchRunInput,
+  ...orderMailImportRunInput.options,
+  photoPhraseInput,
+  sweepRunInput,
+].map((input) => input.shape.kind.value);
 
 /** The stored Run columns the phrases read. */
 export type RunPhraseRow = {
@@ -113,12 +129,7 @@ const sweepTargets = (input: unknown) => {
 };
 
 const photoCount = (input: unknown) => {
-  const batches = z
-    .object({
-      kind: z.literal("photo_inventory"),
-      batches: z.array(z.object({ imageCount: z.number().int() })),
-    })
-    .safeParse(input);
+  const batches = photoPhraseInput.safeParse(input);
   return batches.success
     ? batches.data.batches.reduce((sum, batch) => sum + batch.imageCount, 0)
     : null;
