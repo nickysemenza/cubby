@@ -11,7 +11,7 @@ import {
 } from "@cubby/schemas/financial-transaction-fields";
 import { expenseCreateInput } from "@cubby/schemas/project";
 import { cents } from "@cubby/shared";
-import { and, eq, isNull, sql, type SQL } from "drizzle-orm";
+import { and, eq, isNull, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 
 import { actualExpense } from "~/server/db/computed/expense-aggregate-sql";
 import { minorToDollarsSql } from "~/server/db/computed/money";
@@ -54,8 +54,9 @@ export type FinancialReconciliationInput = PurchaseFinancialAggregate & {
    * It only appears once some payments have settled and some have not.
    *
    * ONE ASYMMETRY TO KNOW ABOUT. This excludes planned spend from the expense
-   * side, but `projectedTotal` on the settlement side still includes expected
-   * and pending transactions. So a payment recorded BOTH as a `future` Expense
+   * side, but `projectedTotal` on the settlement side includes expected,
+   * observed and pending transactions. So a payment recorded BOTH as a
+   * `future` Expense
    * AND as an outstanding FinancialTransaction would be dropped from one side
    * and kept on the other, and report a mismatch of its own amount. No purchase
    * does that today (checked: zero), and the schedule here is modelled purely
@@ -126,13 +127,16 @@ export const vendorExpenseAggregate = (purchaseId: SQL) =>
     count(*) FILTER (WHERE ${e.cost} IS NULL)::int AS "unpricedCount"`,
   );
 
-/**
- * The settlement total compared with incurred expenses. Outstanding expected
- * or pending rows make the projected total authoritative; otherwise only
- * posted rows count. The Purchase quality loader applies the same rule in its
- * batched aggregate.
- */
 const status = financialTransactionStatus.enum;
+
+/**
+ * An observed movement carries an amount even when the source supplies no
+ * posting status. Keep it in the outstanding comparison without claiming
+ * that it posted.
+ */
+export const outstandingSettlementSql = (value: SQLWrapper) =>
+  sql`${value} IN (${status.expected}, ${status.observed}, ${status.pending})`;
+
 const VENDOR_ROLE = expenseCreateInput.shape.economicRole.parse("vendor");
 const SETTLEMENT_MISMATCH: DataCheck = "settlement_mismatch";
 
@@ -141,6 +145,7 @@ const settlementKindList = sql.join(
   sql`, `,
 );
 
+/** Compare projected allocations while settlement is outstanding. */
 const purchaseFinancialComparisonTotal = (purchaseId: SQL) =>
   sql`(CASE WHEN EXISTS (
     SELECT 1
@@ -148,7 +153,7 @@ const purchaseFinancialComparisonTotal = (purchaseId: SQL) =>
     JOIN "FinancialTransaction" ft ON ft."id" = a."transactionId"
     WHERE a."purchaseId" = ${purchaseId} AND ${notDeleted("a")}
       AND ${notDeleted("ft")} AND ft."kind" IN (${settlementKindList})
-      AND ft."status" IN (${status.expected}, ${status.pending})
+      AND ${outstandingSettlementSql(sql`ft."status"`)}
   ) THEN (
     SELECT COALESCE(sum((${minorToDollarsSql(sql`a."amountMinor"`, "numeric")})), 0)::double precision FROM "FinancialTransactionAllocation" a
     JOIN "FinancialTransaction" ft ON ft."id" = a."transactionId"

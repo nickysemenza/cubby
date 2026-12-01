@@ -16,6 +16,7 @@ import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { purchase, vendor } from "~/server/db/schema";
 import {
+  outstandingSettlementSql,
   postedRefundPredicate,
   settlementReferencePredicate,
 } from "~/server/domains/financial-transaction/repo/financial-reconciliation";
@@ -37,7 +38,7 @@ import { purchaseQualityLinkDecisionsSql } from "~/server/generic/data-quality/r
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 /** Bump when the rules or their declared scoring metadata change. */
-export const PURCHASE_QUALITY_RULES_VERSION = 4;
+export const PURCHASE_QUALITY_RULES_VERSION = 5;
 type PurchaseQualityRecord = Awaited<
   ReturnType<typeof loadPurchaseQualityRecords>
 >[number];
@@ -232,7 +233,7 @@ async function loadPurchaseQualityRecords(
   `);
   const settlements = sql`(SELECT qft."purchaseId",
     coalesce(bool_or(qft.settles), false) AS "hasSettlement",
-    (CASE WHEN bool_or(qft."settlingKind" AND qft.status IN (${financialTransactionStatus.enum.expected}, ${financialTransactionStatus.enum.pending}))
+    (CASE WHEN bool_or(qft."settlingKind" AND ${outstandingSettlementSql(sql`qft.status`)})
       THEN coalesce(sum((qft."amountMinor"::numeric / 100)) FILTER (WHERE qft.settles), 0)
       ELSE coalesce(sum((qft."amountMinor"::numeric / 100)) FILTER (WHERE qft."settlingKind" AND qft.status = ${financialTransactionStatus.enum.posted}), 0)
     END)::double precision AS "comparisonTotal",
