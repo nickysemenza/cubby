@@ -82,13 +82,34 @@ describe("backfillImageProcessing", () => {
     ).toEqual(["cloud", "cloud", "device", "device"]);
   });
 
-  it("schedules jobs without an enable or resume step", async () => {
-    const row = await seedImage();
-    const result = await backfillImageProcessing(ctx.db, {
-      batchSize: 10,
+  it("pauses only lanes with pending jobs and no accepted completion", async () => {
+    await seedImage();
+    await backfillImageProcessing(ctx.db, {
+      batchSize: 5,
+      kinds: ["identify_image"],
     });
-    expect(result).toMatchObject({ scheduled: 1 });
-    expect(await jobKinds(row.id)).toEqual([
+    const second = await seedImage();
+    const result = await backfillImageProcessing(ctx.db, { batchSize: 5 });
+    expect(result.paused.map((row) => row.lane)).toEqual(["cloud"]);
+    expect(await jobKinds(second.id)).toEqual([
+      "describe_image",
+      "subject_lift",
+    ]);
+    const [cloud] = await getDb(ctx.db)
+      .select()
+      .from(imageProcessingJob)
+      .where(eq(imageProcessingJob.lane, "cloud"));
+    await getDb(ctx.db)
+      .update(imageProcessingJob)
+      .set({
+        state: "ready",
+        result: { status: "completed" },
+        completedAt: new Date(),
+      })
+      .where(eq(imageProcessingJob.id, cloud!.id));
+    const resumed = await backfillImageProcessing(ctx.db, { batchSize: 5 });
+    expect(resumed.paused.map((row) => row.lane)).toEqual(["device"]);
+    expect(await jobKinds(second.id)).toEqual([
       "describe_image",
       "describe_image",
       "identify_image",

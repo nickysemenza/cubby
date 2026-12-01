@@ -241,15 +241,21 @@ describe("maintenance Run", () => {
     const id = await startPass();
     await drive(id, only("image-backfill", { pageSize: { imageBackfill: 2 } }));
     const payloads = await getDb(ctx.db).select().from(imageProcessingJob);
-    expect(payloads.length).toBeGreaterThanOrEqual(3);
+    expect(payloads).toHaveLength(8);
     expect(payloads.every((payload) => payload.attemptId === null)).toBe(true);
     expect(payloads.every((payload) => payload.leaseUntil === null)).toBe(true);
     expect(await readRun(id)).toMatchObject({ status: "completed" });
     expect((await readRunSteps(ctx.db, id))[0]).toMatchObject({
       state: "done",
-      done: 3,
+      done: 2,
       failed: 0,
       left: null,
+      meta: {
+        detail: {
+          device: expect.stringContaining("no completions"),
+          cloud: expect.stringContaining("no completions"),
+        },
+      },
     });
   });
 

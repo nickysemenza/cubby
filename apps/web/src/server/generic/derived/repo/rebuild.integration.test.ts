@@ -271,6 +271,52 @@ describe("hourly deterministic snapshot Pass", () => {
     );
   });
 
+  it("halves a timed-out publication and retries the same first record", async () => {
+    const ids = (await products(["Small one", "Small two"]))
+      .map((row) => row.entityId)
+      .sort();
+    const price = rebuildDeclarations().find(
+      (entry) => entry.compute === "product.price",
+    )!;
+    const seen: string[][] = [];
+    const computes = {
+      ...stubbed(),
+      [price.compute]: derivedSink({
+        preparationBatchSize: 2,
+        prepare: async (_db, page) => {
+          seen.push([...page]);
+          return page.length;
+        },
+        publish: async (tx, _ids, length) => {
+          if (length > 1) await getDb(tx).execute(sql`SELECT pg_sleep(3)`);
+        },
+      }),
+    };
+    await requestDerivedRebuild(ctx.db);
+    await getDb(ctx.db)
+      .update(kernelPass)
+      .set({ cursor: { ...(await cursor()), target: price.target } })
+      .where(eq(kernelPass.name, DERIVED_SNAPSHOT_PASS));
+    await runSnapshotPage(ctx.db, computes);
+    expect(await cursor()).toMatchObject({
+      target: price.target,
+      afterId: null,
+      pages: 0,
+      cursorAttempts: 0,
+    });
+    await getDb(ctx.db)
+      .update(kernelPass)
+      .set({ availableAt: new Date(0) })
+      .where(eq(kernelPass.name, DERIVED_SNAPSHOT_PASS));
+    await runSnapshotPage(ctx.db, computes);
+    expect(seen).toEqual([ids, [ids[0]]]);
+    expect(await cursor()).toMatchObject({
+      afterId: ids[0],
+      pages: 1,
+      failedPages: 0,
+    });
+  });
+
   it("keeps the snapshot preparation budget when publication is refused by the gate", async () => {
     await products(["Synthetic queued publication"]);
     const price = rebuildDeclarations().find(

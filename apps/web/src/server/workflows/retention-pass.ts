@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { definePass } from "~/server/kernel/api";
+import { passPageLimit } from "~/server/kernel/context";
 
 const IMAGE_EVENT_PAGE_SIZE = 2_000;
 const PASS_LIMIT = 2_000;
@@ -24,7 +25,7 @@ export const retentionPass = definePass({
     const page = await readImageEventPrunePage(
       db,
       after,
-      IMAGE_EVENT_PAGE_SIZE,
+      passPageLimit(IMAGE_EVENT_PAGE_SIZE),
     );
     return {
       cursor: page.next,
@@ -35,7 +36,8 @@ export const retentionPass = definePass({
         // Repair runs once per cycle so later pages hold the gate only for their
         // own events. Pass pruning runs on the cycle's last page, which the
         // hourly start repeats.
-        if (!after) await repairImageProcessingExecution(tx, 500);
+        if (!after)
+          await repairImageProcessingExecution(tx, passPageLimit(500));
         await pruneImageProcessingEvents(tx, page.ids);
         if (page.next) return;
         await repositoryQueries(tx).execute(sql`
@@ -43,7 +45,7 @@ export const retentionPass = definePass({
             SELECT name, key FROM "Pass"
             WHERE ("doneAt" IS NOT NULL AND "updatedAt" < now() - interval '8 days')
               OR ("cancelledAt" IS NOT NULL AND "updatedAt" < now() - interval '14 days')
-            LIMIT ${PASS_LIMIT} FOR UPDATE SKIP LOCKED
+            LIMIT ${passPageLimit(PASS_LIMIT)} FOR UPDATE SKIP LOCKED
           ) DELETE FROM "Pass" p USING doomed d WHERE p.name = d.name AND p.key = d.key`);
       },
     };

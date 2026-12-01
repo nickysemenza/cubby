@@ -692,8 +692,8 @@ export type PassResult = {
   durationSample?: { ms: number; at: string };
   /** Publish prepared output in the same fenced transaction as the cursor. */
   publish?(tx: Database): Promise<void>;
-  /** Undo preparation bookkeeping when the publication gate refuses admission. */
-  onGateBusy?(): Promise<void>;
+  /** Refund preparation bookkeeping when a transient publication failure retains the cursor. */
+  onPublicationRetry?(): Promise<void>;
 };
 
 /**

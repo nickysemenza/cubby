@@ -20,6 +20,9 @@ const workSummary = z.object({
 
 /** A bounded observation of work, with public identities and no frozen inputs. */
 export const backgroundWork = z.object({
+  pausedImageLanes: z.array(
+    z.object({ lane: z.enum(["cloud", "device"]), reason: z.string() }),
+  ),
   observedAt: z.iso.datetime(),
   schedule: z.object({
     timeZone: z.literal("America/Los_Angeles"),

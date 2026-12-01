@@ -1483,7 +1483,7 @@ describe("mail research admission", () => {
     ).toHaveLength(3);
   });
 
-  it("checkpoints a timed-out Email, resumes the census, and starts mailbox discovery from a maintenance task", async () => {
+  it("retries a timed-out Email without skipping it and still starts mailbox discovery", async () => {
     const { party, mail } = await source();
     await getDb(ctx.db).insert(account).values({
       id: crypto.randomUUID(),
@@ -1525,32 +1525,9 @@ describe("mail research admission", () => {
     const configured = vi
       .spyOn(gmailProvider, "gmailOAuthConfigured")
       .mockReturnValue(true);
-    let timedOutSourceAttempts = 0;
-    const verifySource = sourceIdentity.assertMailSourceIdentityReady;
-    const verification = vi
-      .spyOn(sourceIdentity, "assertMailSourceIdentityReady")
-      .mockImplementation(async (...args) => {
-        await verifySource(...args);
-        if (args[1].id === mail.id) timedOutSourceAttempts += 1;
-      });
     const capture = vi.fn(() => "synthetic-error-event");
     try {
-      const pass = {
-        ...purchaseDiscoveryPass,
-        async run(
-          ...[db, cursor, claim]: Parameters<typeof purchaseDiscoveryPass.run>
-        ) {
-          const deadline = new Date(claim.deadline);
-          // Cut the first page's remaining time after the isolated retry starts.
-          if (timedOutSourceAttempts === 0)
-            vi.spyOn(deadline, "getTime").mockImplementation(() =>
-              timedOutSourceAttempts >= 2
-                ? Date.now() + 29_000
-                : claim.deadline.getTime(),
-            );
-          return purchaseDiscoveryPass.run(db, cursor, { ...claim, deadline });
-        },
-      };
+      const pass = purchaseDiscoveryPass;
       const kernel = createKernel([
         defineModule({ name: "discovery", passes: [pass] }),
       ]);
@@ -1579,19 +1556,17 @@ describe("mail research admission", () => {
         (await readPasses(ctx.db, { name: purchaseDiscoveryPass.name }))[0],
       ).toMatchObject({
         attempts: 0,
-        cursor: {
-          retained: { finished: [`:${mail.id}`], timedOut: [mail.id] },
-        },
-        lastError: expect.stringContaining("25P04"),
+        transientFailures: 1,
+        doneAt: null,
       });
+      await getDb(ctx.db).execute(
+        sql`DROP TRIGGER synthetic_reject_email_admission ON "Email"`,
+      );
+      await getDb(ctx.db).execute(
+        sql`UPDATE "Pass" SET "availableAt" = now() WHERE name = ${pass.name}`,
+      );
       expect(await readPasses(ctx.db, { name: "runs.reconcile" })).toHaveLength(
         1,
-      );
-      expect(capture).toHaveBeenCalledWith(
-        expect.any(AggregateError),
-        expect.objectContaining({
-          tags: expect.objectContaining({ operation: "purchase.discovery" }),
-        }),
       );
       let mailboxPages = 0;
       const mailbox = {
@@ -1627,19 +1602,17 @@ describe("mail research admission", () => {
       const sources = owners.flatMap(
         (owner) => mailResearchRunInput.parse(owner.input).sources,
       );
-      expect(sources).toHaveLength(50);
-      expect(new Set(sources.map((item) => item.orderMailId)).size).toBe(50);
-      expect(timedOutSourceAttempts).toBe(2);
+      expect(sources).toHaveLength(51);
+      expect(new Set(sources.map((item) => item.orderMailId)).size).toBe(51);
+      expect(sources.some((item) => item.orderMailId === mail.id)).toBe(true);
       expect((await readPasses(ctx.db, { name: pass.name }))[0]).toMatchObject({
         lastError: null,
         doneAt: expect.anything(),
       });
-      expect(capture).toHaveBeenCalledTimes(1);
     } finally {
-      verification.mockRestore();
       configured.mockRestore();
       await getDb(ctx.db).execute(
-        sql`DROP TRIGGER synthetic_reject_email_admission ON "Email"`,
+        sql`DROP TRIGGER IF EXISTS synthetic_reject_email_admission ON "Email"`,
       );
       await getDb(ctx.db).execute(
         sql`DROP FUNCTION synthetic_reject_email_admission()`,

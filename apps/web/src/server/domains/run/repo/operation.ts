@@ -11,7 +11,7 @@ import {
   readOperation,
   reclaimOperation,
 } from "~/server/domains/run/repo/run-operation";
-import { createAppError } from "~/server/errors/app-error";
+import { AppError, createAppError } from "~/server/errors/app-error";
 
 /** A `started` row younger than this belongs to a live attempt. */
 const LEASE_MS = 5 * 60_000;
@@ -185,6 +185,12 @@ export async function executeAtomicOperation<T>(
   try {
     return await work(ledger);
   } catch (error) {
+    if (
+      !started &&
+      error instanceof AppError &&
+      error.reason === "IMPORT_WRITE_BUSY"
+    )
+      throw error;
     await insertOperation(
       getDb(db),
       {

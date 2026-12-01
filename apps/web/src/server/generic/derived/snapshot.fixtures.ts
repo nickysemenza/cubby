@@ -19,6 +19,7 @@ export async function runSnapshotPage(
   const pass = definePass({
     name: derivedSnapshotPass.name,
     activeStart: derivedSnapshotPass.activeStart,
+    gate: derivedSnapshotPass.gate,
     run: (database, cursor, claim) =>
       rebuildSnapshotPage(database, computes, cursor, claim),
   });

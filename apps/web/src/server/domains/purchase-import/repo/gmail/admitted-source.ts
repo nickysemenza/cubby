@@ -28,10 +28,7 @@ import {
 } from "~/server/domains/purchase-import/repo/email-evidence-write-scope";
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/server/domains/purchase-import/repo/mail-source-identity";
 import type { Outcome } from "~/server/kernel/api";
-import {
-  HouseholdWriteBusyError,
-  reportHouseholdBusy,
-} from "~/server/kernel/gate";
+import { HouseholdWriteBusyError } from "~/server/kernel/gate";
 
 /** Refresh does not transfer, repair or readmit an assigned import source. */
 async function classificationRefreshDisposition(
@@ -216,25 +213,21 @@ export function assertPublicationEmailStateProjected(
  * in its own `open` boundary elsewhere. A joined writer first reconciles the
  * publication's deferred Email state; `deferred: true` is only for a writer
  * that neither reads derived Email columns nor needs earlier writes
- * reconciled before its own. `busy` keeps a member household write's
- * lock-timeout error.
+ * reconciled before its own.
  */
-export function joinGmailPublication<T>(
+export async function joinGmailPublication<T>(
   db: Database,
   work: (tx: DrizzleTransaction) => Promise<T>,
   open: (
     db: Database,
     work: (tx: DrizzleTransaction) => Promise<T>,
   ) => Promise<T>,
-  options: { busy?: true; deferred?: true } = {},
+  options: { deferred?: true } = {},
 ): Promise<T> {
   const tx = gmailPublicationTransaction(db);
   if (!tx) return open(db, work);
-  const joined = async () => {
-    if (!options.deferred) await reconcileDeferredEmailState(db);
-    return work(tx);
-  };
-  return options.busy ? reportHouseholdBusy(joined) : joined();
+  if (!options.deferred) await reconcileDeferredEmailState(db);
+  return work(tx);
 }
 
 /** Provider/model IO is complete. Admission wins before this publication boundary. */

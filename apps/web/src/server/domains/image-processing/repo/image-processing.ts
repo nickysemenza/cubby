@@ -92,6 +92,7 @@ import {
   imageRepresentationsFromRows,
 } from "~/server/domains/image-processing/repo/image-representations";
 import {
+  imageProcessingLane,
   compatibleSubjectLiftOutputs,
   IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION,
   IMAGE_DESCRIPTION_PROCESSOR_REVISION,
@@ -102,16 +103,15 @@ import { readConfirmedDescription } from "~/server/domains/image/repo/image-desc
 import { MAIL_ATTACHMENT_UPLOAD_REASON } from "~/server/domains/mail/repo/mail-attachment-uploads";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { findOrCreateWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
-import { enterHouseholdGate } from "~/server/kernel/gate";
 import { wakeAfterCommit } from "~/server/kernel/wake";
 import { WorkSupersededError } from "~/server/kernel/work-errors";
 
-import { bringCloudImagePassesForward, queueImageAsk } from "./image-asks";
 import {
-  imageJobClaimable,
-  imageJobDisplayStateSql,
-  type ImageProcessingLane,
-} from "./image-job-state";
+  bringCloudImagePassesForward,
+  queueImageAsk,
+  queueNewImageAsks,
+} from "./image-asks";
+import { imageJobClaimable, imageJobDisplayStateSql } from "./image-job-state";
 import {
   appendInitialImageReceipt,
   recordImageProcessingEvent,
@@ -166,26 +166,6 @@ const imageRetryDelayMs = (failures: number) =>
     IMAGE_BACKOFF.maxMs,
     IMAGE_BACKOFF.baseMs * 2 ** Math.max(0, failures - 1),
   );
-
-/**
- * Which executor runs a job, fixed by its identity: Apple devices run subject
- * lifts, Apple descriptions and the JPEG preparation an AVIF cloud
- * description needs; the server runs every other cloud call.
- */
-function imageProcessingLane(job: {
-  kind: ImageProcessingJobKind;
-  processorRevision: number;
-  contentType: string | null;
-}): ImageProcessingLane {
-  if (job.kind === "subject_lift") return "device";
-  if (
-    job.kind === "describe_image" &&
-    (job.processorRevision === IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION ||
-      job.contentType === "image/avif")
-  )
-    return "device";
-  return "cloud";
-}
 
 const negativeSubjectLiftReasons = ["no_subject", "not_suitable"] as const;
 
@@ -386,7 +366,8 @@ async function ensureImageProcessingJob(
       ...values,
       contentType: source?.contentType ?? null,
     });
-    const { row } = await findOrCreateWithShortcode(tx, "imageJob", {
+    const id = parseEntityId("imageJob", crypto.randomUUID());
+    const { row, created } = await findOrCreateWithShortcode(tx, "imageJob", {
       where: and(
         eq(imageProcessingJob.imageId, values.imageId),
         eq(imageProcessingJob.kind, values.kind),
@@ -396,12 +377,15 @@ async function ensureImageProcessingJob(
       // Due on the claimers' clock, not the database's.
       values: () => ({
         ...values,
+        id,
+        askId: id,
         lane,
         runAt: new Date(),
         state: "pending" as const,
       }),
     });
-    if (row.state === "pending")
+    if (created) await queueNewImageAsks(databaseForTransaction(tx), [row]);
+    else if (row.state === "pending")
       await queueImageAsk(databaseForTransaction(tx), row);
     if (row.state === "pending" && row.lane === "device")
       await ringImageProcessingCompanionsAfterCommit(tx);
@@ -589,7 +573,11 @@ export type DeviceImageClaimBatch = {
  * empty and wait for the next ring while rows it could take sit locked.
  */
 export async function lockDevicePulls(db: Database) {
-  await enterHouseholdGate(db);
+  await getDb(db).execute(
+    sql`SELECT set_config('transaction_timeout', '20000', true),
+      set_config('lock_timeout', '2000', true),
+      pg_advisory_xact_lock(hashtextextended('cubby:device-image-pull', 0))`,
+  );
 }
 
 /** An active, member-visible Run's image work leads the claim order. */

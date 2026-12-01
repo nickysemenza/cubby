@@ -2,16 +2,110 @@ import {
   imageProcessingJobState,
   type ImageProcessingJobKind,
 } from "@cubby/schemas/image-processing";
+import { recordScopeKey } from "@cubby/schemas/kernel/capability";
 import { askState, kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import { eq, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { imageProcessingJob } from "~/server/db/image-processing-schema";
+import { ask, askScope, kernelPass } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import type { ImageExecutionResult } from "~/server/domains/image-processing/module";
 import type { AskKind } from "~/server/kernel/api";
+import { askEnvelope, inputHashOf } from "~/server/kernel/envelope";
 import { isoText } from "~/server/kernel/sql-time";
+import { PASS_WAITER, RECORD_WAITER, RUN_WAITER } from "~/server/kernel/vocab";
+import { wakeAfterCommit } from "~/server/kernel/wake";
+
+type ImageJob = typeof imageProcessingJob.$inferSelect;
+const askInput = (job: ImageJob) => ({
+  receiptId: job.id,
+  imageId: job.imageId,
+  sourceContentHash: job.sourceContentHash,
+  processorRevision: job.processorRevision,
+  kind: job.kind,
+  generation: job.attempts,
+});
+
+/** First-generation jobs are new in this transaction: no prior Answer, retry,
+ * Pass or waiter can exist for their fresh receipt ids. */
+export async function queueNewImageAsks(
+  db: Database,
+  jobs: readonly ImageJob[],
+) {
+  if (!jobs.length) return;
+  const q = repositoryQueries(db);
+  const { deviceImageAsk, cloudImageAsk } =
+    await import("~/server/domains/image-processing/module");
+  await q.insert(ask).values(
+    await Promise.all(
+      jobs.map(async (job) => {
+        const kind = job.lane === "device" ? deviceImageAsk : cloudImageAsk;
+        const input = askEnvelope(kind, askInput(job));
+        return {
+          id: job.id,
+          input,
+          inputHash: await inputHashOf(input),
+          feature: kind.feature,
+          producer: kind.producer,
+          promptVersion: kind.promptVersion,
+          maxAttempts: kind.maxAttempts,
+          executor: "external",
+        };
+      }),
+    ),
+  );
+  await q.insert(askScope).values(
+    jobs.flatMap((job) => [
+      {
+        askId: job.id,
+        scopeKind: RECORD_WAITER,
+        scopeKey: recordScopeKey("image", job.imageId),
+        runId: job.runId,
+      },
+      {
+        askId: job.id,
+        scopeKind: RECORD_WAITER,
+        scopeKey: recordScopeKey("imageJob", job.id),
+        runId: null,
+      },
+      ...(job.runId
+        ? [
+            {
+              askId: job.id,
+              scopeKind: RUN_WAITER,
+              scopeKey: job.runId,
+              runId: job.runId,
+            },
+          ]
+        : []),
+      ...(job.lane === "cloud"
+        ? [
+            {
+              askId: job.id,
+              scopeKind: PASS_WAITER,
+              scopeKey: `image.cloud:${job.id}`,
+              runId: null,
+            },
+          ]
+        : []),
+    ]),
+  );
+  const cloud = jobs.filter((job) => job.lane === "cloud");
+  if (cloud.length) {
+    await q.insert(kernelPass).values(
+      cloud.map((job) => ({
+        name: "image.cloud",
+        key: job.id,
+        cursor: { jobId: job.id, askId: job.id },
+        runId: job.runId,
+        availableAt: job.runAt,
+      })),
+    );
+    await wakeAfterCommit(db);
+  }
+}
 
 /** The request receipt and Ask share their initial identity, which the device wire exposes. */
 export async function queueImageAsk(
@@ -39,48 +133,21 @@ export async function queueImageAsk(
   const id = await queueAsk(
     db,
     kind,
-    {
-      receiptId: job.id,
-      imageId: job.imageId,
-      sourceContentHash: job.sourceContentHash,
-      processorRevision: job.processorRevision,
-      kind: job.kind,
-      generation: job.attempts,
-    },
+    askInput(job),
     { runId: job.runId, record: { entity: "image", id: job.imageId } },
     job.attempts === 0 ? job.id : undefined,
   );
-  await queueAsk(
-    db,
-    kind,
-    {
-      receiptId: job.id,
-      imageId: job.imageId,
-      sourceContentHash: job.sourceContentHash,
-      processorRevision: job.processorRevision,
-      kind: job.kind,
-      generation: job.attempts,
-    },
-    { record: { entity: "imageJob", id: job.id } },
-  );
+  await queueAsk(db, kind, askInput(job), {
+    record: { entity: "imageJob", id: job.id },
+  });
   await repositoryQueries(db)
     .update(imageProcessingJob)
     .set({ askId: id })
     .where(eq(imageProcessingJob.id, job.id));
   if (job.lane === "cloud") {
-    await queueAsk(
-      db,
-      kind,
-      {
-        receiptId: job.id,
-        imageId: job.imageId,
-        sourceContentHash: job.sourceContentHash,
-        processorRevision: job.processorRevision,
-        kind: job.kind,
-        generation: job.attempts,
-      },
-      { pass: { name: "image.cloud", key: id } },
-    );
+    await queueAsk(db, kind, askInput(job), {
+      pass: { name: "image.cloud", key: id },
+    });
     const { startPass } = await import("~/server/kernel/api");
     await startPass(db, "image.cloud", {
       key: id,

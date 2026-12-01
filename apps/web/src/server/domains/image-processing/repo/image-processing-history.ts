@@ -310,27 +310,36 @@ export async function attachSubmissionJobs(
       .where(inArray(imageProcessingJob.id, [...ids]))
       .orderBy(imageProcessingJob.id)
       .for("update");
-    for (const job of jobs) {
-      const disposition = !existingIds.includes(job.id)
-        ? "new"
-        : job.state === "pending"
-          ? "running"
-          : "reused";
-      await tx
-        .insert(imageProcessingSubmissionJob)
-        .values({
+    const existing = new Set(existingIds);
+    if (!jobs.length) return;
+    await tx
+      .insert(imageProcessingSubmissionJob)
+      .values(
+        jobs.map((job) => ({
           submissionId,
           jobId: job.id,
-          disposition,
           baselineAttempts: job.attempts,
-        })
-        .onConflictDoNothing();
-      if (disposition === "new")
-        await tx
-          .update(imageProcessingJob)
-          .set({ submissionId })
-          .where(eq(imageProcessingJob.id, job.id));
-    }
+          disposition: !existing.has(job.id)
+            ? "new"
+            : job.state === "pending"
+              ? "running"
+              : "reused",
+        })),
+      )
+      .onConflictDoNothing();
+    const fresh = jobs.filter(
+      (job) => !existing.has(job.id) && job.submissionId !== submissionId,
+    );
+    if (fresh.length)
+      await tx
+        .update(imageProcessingJob)
+        .set({ submissionId })
+        .where(
+          inArray(
+            imageProcessingJob.id,
+            fresh.map((job) => job.id),
+          ),
+        );
   });
 }
 

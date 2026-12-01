@@ -90,6 +90,7 @@ import {
 } from "~/server/domains/purchase-import/repo/accepted-order-read";
 import {
   type ImportScope,
+  ImportSourceUnavailable,
   loadImportScope,
   canonicalMailSourceKey,
   parseMailSourceKey,
@@ -119,7 +120,7 @@ import {
   recordRetainedImportAcceptance,
 } from "~/server/domains/purchase-import/repo/source-claim-family";
 import { sourceOrderKey } from "~/server/domains/purchase-import/repo/source-order-key";
-import { ensureRun } from "~/server/domains/run/repo/ensure-run";
+import { actorSnapshot, ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { executeAtomicOperation } from "~/server/domains/run/repo/operation";
 import {
   assertRunCapability,
@@ -1039,6 +1040,48 @@ async function fenceOwnMailSources(
   });
 }
 
+function importWrite<T>(
+  db: Database,
+  work: (tx: Database) => Promise<T>,
+): Promise<T> {
+  return householdWrite(db, work, {
+    onAdmissionBusy(cause) {
+      throw createAppError(
+        "IMPORT_WRITE_BUSY",
+        "The household is busy. No import changes were saved by this attempt. Retry with the same operation id.",
+        cause,
+      );
+    },
+  });
+}
+
+async function inferLineRoles(
+  db: Database,
+  parsed: z.output<typeof preparePurchaseImportInput>,
+  owner:
+    | { runId: RunId }
+    | { interactive: true; job: { kind: string; id: string } },
+  decisionPort?: DecisionPort,
+) {
+  const inferred = new Map<string, ExpenseLineKind>();
+  for (const order of parsed.orders) {
+    for (const [position, line] of (
+      order.extraction.candidate?.lines ?? []
+    ).entries()) {
+      if (line.lineKind !== "unclassified") continue;
+      const lineId = order.lineIds[position] ?? position;
+      const operation = `purchase-import.expense-line-role:${order.stableOrderId}:${lineId}`;
+      const role = await decideExpenseLineRole(
+        { name: line.title, cost: line.amount, notes: null },
+        { db, ...owner, operation },
+        decisionPort,
+      );
+      inferred.set(JSON.stringify([order.itemOperationId, position]), role);
+    }
+  }
+  return inferred;
+}
+
 export async function preparePurchaseImport(
   db: Database,
   rawInput: PreparePurchaseImportInput,
@@ -1055,17 +1098,47 @@ export async function preparePurchaseImport(
       actor,
       decisionPort,
     );
-  // A member's preparation without a Run opens its file_import Run in the
-  // preparation's own transaction, so a refused preparation leaves no Run.
-  // The Run is keyed by the operation id: a retry finds the committed Run and
-  // replays its recorded result. Usage queued before the Run commits waits
-  // for it in the telemetry consumer, and files without a Run on a refusal.
-  return householdWrite(db, async (transactionDb) => {
+  const clientKey = `purchase-import:${actor.userId}:${execution.operationId}`;
+  const [existing] = await getDb(db)
+    .select({ id: runTable.id })
+    .from(runTable)
+    .where(eq(runTable.clientKey, clientKey));
+  const runId = actor.runId ?? existing?.id;
+  if (runId)
+    return prepareInRun(
+      db,
+      parsed,
+      await loadImportScope(db, runId, actor),
+      actor,
+      decisionPort,
+    );
+
+  // No Run exists to replay. Attribute any paid inference to the operation;
+  // Run creation and the prepared receipt still commit together.
+  if (
+    parsed.orders.some((order) =>
+      order.extraction.candidate?.lines.some(
+        (line) => line.lineKind === "unclassified",
+      ),
+    ) &&
+    !(await actorSnapshot(getDb(db), actor.userId)).ledgerPartyId
+  )
+    throw new ImportSourceUnavailable("Import run ownership is unavailable");
+  const lines = await inferLineRoles(
+    db,
+    parsed,
+    {
+      interactive: true,
+      job: { kind: "purchase-import.prepare", id: clientKey },
+    },
+    decisionPort,
+  );
+  return importWrite(db, async (transactionDb) => {
     const runId = await ensureRun(transactionDb, actor, {
       purpose: "file_import",
       trigger: "manual",
       status: "running",
-      clientKey: `purchase-import:${actor.userId}:${execution.operationId}`,
+      clientKey,
     });
     return prepareInRun(
       transactionDb,
@@ -1073,6 +1146,7 @@ export async function preparePurchaseImport(
       await loadImportScope(transactionDb, runId, actor),
       actor,
       decisionPort,
+      lines,
     );
   });
 }
@@ -1083,6 +1157,7 @@ async function prepareInRun(
   scope: ImportScope,
   actor: ActorContext,
   decisionPort?: DecisionPort,
+  inferred?: ReadonlyMap<string, ExpenseLineKind>,
 ) {
   assertRunCapability(scope.purpose, "prepare");
   if (actor.runId && parsed.orders.some((order) => order.purchaser))
@@ -1153,7 +1228,10 @@ async function prepareInRun(
               decisionPort,
             )
           : [];
-      return householdWrite(db, async (transactionDb) => {
+      const roles =
+        inferred ??
+        (await inferLineRoles(db, input, { runId: scope.runId }, decisionPort));
+      return importWrite(db, async (transactionDb) => {
         const database = getDb(transactionDb);
         // Lock the Run before the operation: cancellation uses the same order.
         await database
@@ -1242,37 +1320,24 @@ async function prepareInRun(
             throw new Error(
               "Unreadable imports cannot be prepared without a candidate",
             );
-          // Resolve parser-abstained roles before publishing a prepared order.
-          // The source extraction remains immutable/checksum evidence; the
-          // prepared line is the authoritative role used by roster and commit.
-          const preparedCandidateLines: ExtractedPurchaseLine[] = [];
-          for (const [position, line] of candidate.lines.entries()) {
-            let lineKind: ExpenseLineKind =
-              line.lineKind === "unclassified"
-                ? await decideExpenseLineRole(
-                    { name: line.title, cost: line.amount, notes: null },
-                    {
-                      db: transactionDb,
-                      runId: scope.runId,
-                      operation: `purchase-import.expense-line-role:${order.stableOrderId}:${order.lineIds[position] ?? position}`,
-                    },
-                    decisionPort,
-                  )
-                : line.lineKind;
-            // An inferred positive discount on a forward receipt lacks reversal
-            // evidence. Keep the signed source amount and require role review;
-            // explicit source roles can represent documented corrections.
-            if (
-              line.lineKind === "unclassified" &&
-              lineKind === "discount" &&
-              line.amount !== null &&
-              line.amount > 0 &&
-              (candidate.printedGrandTotal === null ||
-                candidate.printedGrandTotal >= 0)
-            )
-              lineKind = "unclassified";
-            preparedCandidateLines.push({ ...line, lineKind });
-          }
+          const preparedCandidateLines = candidate.lines.map(
+            (line, position) => {
+              if (line.lineKind !== "unclassified") return line;
+              const role = roles.get(
+                JSON.stringify([order.itemOperationId, position]),
+              )!;
+              // A positive discount on a forward receipt still needs role review.
+              if (
+                role === "discount" &&
+                line.amount !== null &&
+                line.amount > 0 &&
+                (candidate.printedGrandTotal === null ||
+                  candidate.printedGrandTotal >= 0)
+              )
+                return line;
+              return { ...line, lineKind: role };
+            },
+          );
           const linkedTarget =
             order.targetPurchaseId || candidate.orderId !== null
               ? null
@@ -1777,7 +1842,7 @@ export async function commitPurchaseImport(
             mailboxIds: [...purchaserMailboxes],
           })
         : null;
-      return householdWrite(db, async (database) => {
+      return importWrite(db, async (database) => {
         // Cancellation locks the Run before the operation row too.
         await getDb(database)
           .select({ id: runTable.id })
@@ -2189,7 +2254,9 @@ export async function commitPurchaseImport(
         >();
         async function resolvePreparedProducts() {
           for (const [index, storedOrder] of stored.entries()) {
-            const prepared = { stableOrderId: storedOrder.order.stableOrderId };
+            const prepared = {
+              stableOrderId: storedOrder.order.stableOrderId,
+            };
             const capture = evidence[index];
             if (!capture)
               throw new Error("The prepared source capture is missing");

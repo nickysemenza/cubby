@@ -51,6 +51,7 @@ import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { finalizeMerge, mergeNotes } from "~/server/generic/merge/repo/core";
 import { withPassPageTransaction, type Claim } from "~/server/kernel/api";
+import { passPageLimit } from "~/server/kernel/context";
 
 import {
   deduplicateShipmentTrackingReferences,
@@ -311,7 +312,7 @@ export async function linkShipmentsByOrderIdPage(
   return withPassPageTransaction(
     db,
     async (tx) => {
-      const size = 50;
+      const size = passPageLimit(50);
       // includes-deleted: page by primary key before evaluating linking eligibility.
       const page = await getDb(tx)
         .select({ id: shipment.id })

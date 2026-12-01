@@ -45,6 +45,16 @@ const causes = (error: UnparsedError) => {
 const isTargetDataError = (error: UnparsedError) =>
   /^(22|23|54)/.test(findPgError(error)?.code ?? "");
 
+/** PostgreSQL terminated a statement or transaction at its configured budget. */
+export function databaseBudgetExpired(error: UnparsedError): boolean {
+  const pg = findPgError(error);
+  return (
+    pg?.code === "25P04" ||
+    pg?.code === "25P03" ||
+    (pg?.code === "57014" && !!pg.message?.includes("statement timeout"))
+  );
+}
+
 export function classifyWorkFailure(
   error: UnparsedError,
   { publication = false }: { publication?: boolean } = {},
@@ -68,7 +78,10 @@ export function classifyWorkFailure(
   // connection is retryable. Mail discovery also defers some lock waits.
   if (
     chain.some((cause) => cause instanceof WorkRetryableError) ||
-    chain.some((cause) => findPgError(cause)?.code === "55P03") ||
+    chain.some(
+      (cause) =>
+        findPgError(cause)?.code === "55P03" || databaseBudgetExpired(cause),
+    ) ||
     isTransientConnectionError(error)
   )
     return { kind: "transient" };

@@ -50,7 +50,7 @@ import {
 const publicationHouseholdWrite = <T>(
   db: Database,
   work: (tx: DrizzleTransaction) => Promise<T>,
-) => joinGmailPublication(db, work, withHouseholdWrite, { busy: true });
+) => joinGmailPublication(db, work, withHouseholdWrite);
 
 /** The caller holds the Email lock; stored unknown telemetry remains unknown. */
 export async function snapshotStoredEmailPrediction(
@@ -448,7 +448,7 @@ export async function recordEmailClassificationApplication(
           await reconcileAcceptedAssociationFindings(tx, emailId);
     },
     withHouseholdWrite,
-    { busy: true, deferred: true },
+    { deferred: true },
   );
 }
 

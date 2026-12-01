@@ -53,14 +53,8 @@ async function writeEmailState(
   settle: "readBack" | "write" | "caller",
 ) {
   const source = isTransaction(db) ? databaseForTransaction(db) : db;
-  const {
-    householdWrite,
-    append,
-    evidenceRow,
-    reconcileNow,
-    emitWrites,
-    reportHouseholdBusy,
-  } = await import("~/server/kernel/api");
+  const { householdWrite, append, evidenceRow, reconcileNow, emitWrites } =
+    await import("~/server/kernel/api");
   const { emailStateColumns, emailPredictionEvidence } =
     await import("~/server/domains/email/repo/email-state");
   const {
@@ -75,7 +69,7 @@ async function writeEmailState(
     work: (database: Database) => Promise<(typeof email.$inferSelect)[]>,
   ) =>
     gmailPublicationTransaction(source)
-      ? reportHouseholdBusy(() => work(source))
+      ? work(source)
       : householdWrite(source, work);
   return write(async (database) => {
     // The after image and the previous prediction read derived columns.

@@ -22,6 +22,7 @@ import {
   type SnapshotCursor,
 } from "~/server/generic/derived/repo/snapshot-state";
 import type { Claim, PassResult } from "~/server/kernel/api";
+import { passPageLimit } from "~/server/kernel/context";
 import { classifyWorkFailure } from "~/server/kernel/failure";
 
 const diagnostic = (error: unknown) =>
@@ -59,10 +60,13 @@ export async function rebuildSnapshotPage(
     50,
     Math.max(1, compute.preparationBatchSize ?? 20),
   );
-  const limit = Math.max(
-    1,
-    Math.floor(
-      configured / 2 ** Math.floor((attempted.cursorAttempts - 1) / 3),
+  const limit = Math.min(
+    passPageLimit(configured),
+    Math.max(
+      1,
+      Math.floor(
+        configured / 2 ** Math.floor((attempted.cursorAttempts - 1) / 3),
+      ),
     ),
   );
   const ids = await enumerateSnapshotPage(
@@ -151,7 +155,7 @@ export async function rebuildSnapshotPage(
   return {
     cursor: output,
     done: next === null,
-    onGateBusy: () =>
+    onPublicationRetry: () =>
       recordSnapshotCursor(db, claim, {
         ...attempted,
         cursorAttempts: cursor.cursorAttempts,

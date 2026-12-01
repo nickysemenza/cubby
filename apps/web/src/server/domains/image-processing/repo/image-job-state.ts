@@ -20,9 +20,6 @@ import {
 
 const STATE = imageProcessingJobState.enum;
 
-/** Who executes a row: Cubby's server drain or an Apple device's pull. */
-export type ImageProcessingLane = "cloud" | "device";
-
 const column = (alias: string, name: string) =>
   sql`${sql.identifier(alias)}.${sql.identifier(name)}`;
 const at = (now: Date) => sql`${now.toISOString()}::timestamp`;
