@@ -3828,8 +3828,9 @@ Authored writes, immutable evidence, Answers and Decisions dirty keyed scopes.
 The `fields` reconciler reads the declared basis, field history and precedents,
 then uses the Answer whose complete producer envelope matches those inputs.
 An absent Answer owes an Ask; an unchanged input reuses its Answer. A prompt,
-model or output-schema revision changes the envelope. Reconciler rule changes
-use the kernel's version sweep, whose Drift rules decide by the change's shape
+model or output-schema revision changes the envelope. Reconciler rule changes,
+including a plan change to what a question reads or which precedents it shows,
+raise the `fields` version and use the kernel's version sweep, whose Drift rules decide by the change's shape
 ([ADR 0029 section 11](adr/0029-evidence-facts-and-reconcilers.md#11-changes-that-would-rewrite-history)).
 
 #### Field decisions and automatic writes

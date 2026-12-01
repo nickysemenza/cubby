@@ -79,8 +79,13 @@ import {
   loadInheritedFields,
 } from "./research";
 
-/** The version of the rules below; a change is swept, never re-asked (ADR 0029 section 11). */
-const FIELDS_VERSION = 4;
+/**
+ * The version of the rules below and of the plan's reads; a change is swept,
+ * never re-asked (ADR 0029 section 11). Raise it when a question stops
+ * reading something: scopes keep the old dependency and Answer until they
+ * rerun, and only a scope on older rules defers the changed question.
+ */
+const FIELDS_VERSION = 5;
 
 type Row = FieldsRow;
 

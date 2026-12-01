@@ -1496,6 +1496,19 @@ recorded aggregate or any line decision keeps the source-correspondence
 question. The proof is read from current records on every pass, so a later
 source revision or record edit that breaks it asks the question again.
 
+A complete USD vendor invoice can corroborate a previously incomplete order
+confirmation without distributing its signed adjustments among recorded
+Expenses. This requires the same vendor, order, date and gross amount, a
+whole posted charge allocated exclusively to that Purchase, and exact
+merchandise identifiers, quantities and prices from the two sources. Each
+invoice item must match one recorded Product and quantity. Any recorded
+adjustment must match exactly, and the remaining printed adjustments must
+explain the differences between invoice item prices and recorded costs.
+
+Keep the invoice breakdown in the source and preserve the recorded Purchase,
+Expenses, attributions, settlement and stock. A refund or conflicting source
+or line choice keeps its existing review path.
+
 ### Purchases waiting for order details
 
 A Vendor's shipping or delivery notice that prints one order number, when no
