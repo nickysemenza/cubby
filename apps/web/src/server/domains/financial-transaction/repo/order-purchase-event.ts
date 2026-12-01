@@ -30,9 +30,11 @@ import {
   paymentBankEventKey,
   createOrderPaymentMatcher,
 } from "~/server/domains/purchase-import/policy/payment-keys";
+import { corroboratesRecordedInvoiceBreakdown } from "~/server/domains/purchase-import/policy/recorded-invoice-breakdown";
 import { replacementAttributions } from "~/server/domains/purchase-import/policy/replacement-attributions";
 import { replacementLineFields } from "~/server/domains/purchase-import/policy/replacement-lines";
 import { acceptedOrderHeads } from "~/server/domains/purchase-import/repo/payment-match";
+import { lineIdentifiers } from "~/server/domains/purchase-import/repo/writer-decisions";
 import type { ColumnRef, Pure } from "~/server/kernel/api";
 import {
   recordIdentity,
@@ -244,6 +246,126 @@ function keepsHistoricalAggregate(
     allocations[0].transactionId === charge.id &&
     allocations[0].amountMinor === charge.amount
   );
+}
+
+/** An invoice can explain recorded spending without taking over its item amounts. */
+function keepsRecordedInvoiceBreakdown(
+  input: Input,
+  c: Pure,
+  purchase: Input["purchases"][number],
+  invoice: Input["orders"][number],
+  originals: readonly Input["orders"][number][],
+) {
+  const [original, rival] = originals.filter((row) => row !== invoice);
+  const gross = invoice.totalMinor;
+  if (
+    !original ||
+    rival ||
+    original.refund ||
+    gross === null ||
+    purchase.statedTotal !== gross ||
+    invoice.observation.sourceKind !== "vendor_export" ||
+    !invoice.observation.primaryDocumentImageId ||
+    invoice.observation.extraction.status !== "ready" ||
+    invoice.observation.extraction.candidate.payments.length ||
+    original.observation.sourceKind !== "mail_message" ||
+    !original.observation.emailId ||
+    original.observation.extraction.candidate?.payments.length !== 0 ||
+    original.policy.semanticPlan.writeBlockReason !== "sum_mismatch" ||
+    original.totalMinor !== gross ||
+    orderEventKey(original.observation) !==
+      orderEventKey(invoice.observation) ||
+    invoice.observation.vendorId !== purchase.vendorId ||
+    !purchase.orderId ||
+    !invoice.observation.extraction.candidate.orderId ||
+    normalizeOrderKey(purchase.orderId) !==
+      normalizeOrderKey(invoice.observation.extraction.candidate.orderId) ||
+    invoice.date !== purchase.date ||
+    original.date !== invoice.date
+  )
+    return false;
+
+  const expenses = input.expenses.filter(
+    (row) => row.purchaseId === purchase.id && !row.deletedAt,
+  );
+  if (
+    expenses.some(
+      (row) =>
+        row.economicRole !== "vendor" ||
+        row.lineBasis !== "item_line" ||
+        row.date !== invoice.date ||
+        !ownKeyFor(c, expenseRecords, row.id) ||
+        [...c.assignments(recordSubject("expense", row.id))].some(
+          ([field, choice]) =>
+            expenseRecords.columns.includes(field) &&
+            canonicalJson(
+              restorePurchaseValues({
+                [field]: choice.kind === "none" ? null : choice.value,
+              })[field],
+            ) !==
+              canonicalJson(
+                Object.entries(row).find(([name]) => name === field)?.[1],
+              ),
+        ),
+    )
+  )
+    return false;
+
+  const [settlement, other] = input.allocations.filter(
+    (row) => row.purchaseId === purchase.id && !row.deletedAt,
+  );
+  if (!settlement || other || settlement.amountMinor !== gross) return false;
+  if (
+    input.allocations.some(
+      (row) =>
+        row.transactionId === settlement.transactionId &&
+        row.id !== settlement.id &&
+        !row.deletedAt,
+    )
+  )
+    return false;
+  const charge = input.transactions.find(
+    (row) => row.id === settlement.transactionId,
+  );
+  if (
+    !charge ||
+    charge.deletedAt ||
+    charge.status !== "posted" ||
+    charge.kind !== "purchase" ||
+    charge.ledgerTransferId !== null ||
+    charge.amount !== gross
+  )
+    return false;
+
+  const lines = invoice.lines.map((line) => ({
+    ...line,
+    productId:
+      line.productId && !line.binding?.createProduct
+        ? c.reference("product", line.productId)
+        : null,
+  }));
+  const priorItems = original.lines.filter(
+    (line) => line.lineKind === "principal",
+  );
+  const invoiceItems = lines.filter((line) => line.lineKind === "principal");
+  if (
+    priorItems.length !== invoiceItems.length ||
+    invoiceItems.some(
+      (line) =>
+        priorItems.filter(
+          (prior) =>
+            prior.quantity === line.quantity &&
+            prior.amountMinor === line.amountMinor &&
+            lineIdentifiers(prior).some((seen) =>
+              lineIdentifiers(line).some(
+                (printed) => printed.externalId === seen.externalId,
+              ),
+            ),
+        ).length !== 1,
+    )
+  )
+    return false;
+  return corroboratesRecordedInvoiceBreakdown(lines, expenses, gross);
 }
 
 /** Accepted order facts complete the same purchase event in either arrival order. */
@@ -894,6 +1016,41 @@ export function reconcileOrderPurchase(
   );
   let recordedItemization = false;
   if (lineMatch.decision.kind === "conflict" && !mapped) {
+    if (
+      ownsLivePurchase &&
+      !recordedLump &&
+      !unlinkedSpending &&
+      [...scopeChoices.keys()].every((field) =>
+        accepted.lines.some(
+          (line) =>
+            field === `line:${line.binding?.stableLineId ?? line.lineIndex}`,
+        ),
+      ) &&
+      accepted.lines.every((line) => {
+        const choice = scopeChoices.get(
+          `line:${line.binding?.stableLineId ?? line.lineIndex}`,
+        );
+        if (!choice) return true;
+        const value = choice.value;
+        return (
+          choice.kind === "set" &&
+          value &&
+          typeof value === "object" &&
+          !Array.isArray(value) &&
+          value.kind === "existing" &&
+          typeof value.productId === "string" &&
+          value.productId === line.productId
+        );
+      }) &&
+      keepsRecordedInvoiceBreakdown(
+        input,
+        c,
+        existingPurchase,
+        accepted,
+        ownOrders,
+      )
+    )
+      return keepAcceptedManualGraph(input, c, manualSeeds);
     // Equal totals leave only which recorded line each source line is: an
     // agent maps them through line-record decisions. Unequal totals are a
     // settlement conflict only a member resolves.
