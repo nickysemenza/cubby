@@ -1,4 +1,8 @@
-import { financialTransactionKind } from "./financial-transaction-fields";
+import {
+  descriptorProcessors,
+  financialTransactionKind,
+  parseBankDescriptor,
+} from "./financial-transaction-fields";
 import { z } from "zod";
 
 export const STATEMENT_ANSWER_VERSIONS = {
@@ -10,6 +14,18 @@ export const STATEMENT_ANSWER_VERSIONS = {
 /** One merchant key for prompts, answer reuse and Vendor alias matching. */
 export const statementMerchantKey = (merchant: string): string =>
   merchant.trim().replace(/\s+/g, " ").toLowerCase();
+
+const processorNames = new Set(
+  descriptorProcessors.map(({ value }) => statementMerchantKey(value)),
+);
+
+/** Exact seller identity eligible for a standing Vendor alias. */
+export function statementSellerKey(raw: string | null | undefined) {
+  const { merchant } = parseBankDescriptor(raw);
+  if (!merchant) return null;
+  const key = statementMerchantKey(merchant);
+  return processorNames.has(key) ? null : key;
+}
 
 type SpendingSubject = {
   kind: string;

@@ -2,6 +2,7 @@ import { financialSettlementAllocationInput } from "@cubby/schemas/financial-boo
 import type { RunId, EmailId, ProductId } from "@cubby/schemas/identifiers";
 import { runEntityId } from "@cubby/schemas/identifiers";
 import type { AgentToolArguments } from "@cubby/schemas/import-run-agent";
+import { GROUP_ANSWER_FIELD, groupAnswer } from "@cubby/schemas/kernel/stage";
 import { decisionActorKind } from "@cubby/schemas/kernel/stage";
 import { mailReadOut, mailResolveInput } from "@cubby/schemas/mailbox-research";
 import { proposePhotoGroupsInput } from "@cubby/schemas/photo-import-run";
@@ -97,6 +98,15 @@ const mailClaim = z.object({
 const photoClaim = z.object({ kind: z.literal("photo_inventory") });
 
 /** Held at the household gate before looking up any caller-supplied target. */
+const standingAnswerRequest = z.object({
+  decisions: z.tuple([
+    z.object({
+      field: z.literal(GROUP_ANSWER_FIELD),
+      value: groupAnswer,
+    }),
+  ]),
+});
+
 export async function assertPiWriteScope(
   db: Database,
   delegation: RunDelegation,
@@ -140,6 +150,12 @@ export async function assertPiWriteScope(
     !(await findActivePurchaseAgentGrant(db, owner.userId, delegation.grantId))
   )
     throw notAssigned();
+  // The shared action validates retained evidence and the target under the gate.
+  if (
+    action === "machinery.decide" &&
+    standingAnswerRequest.safeParse(args).success
+  )
+    return;
   if (action === "ai.stop_automatic_work") return;
   if (action === "run.lifecycle" && args.controlAction === "cancel") {
     requireAssigned(args.runId === owner.shortcode);

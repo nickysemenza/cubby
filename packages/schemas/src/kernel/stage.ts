@@ -83,6 +83,15 @@ export const decisionActorKind = z.enum(["member", "agent", "system"]);
 export type DecisionActorKind = z.infer<typeof decisionActorKind>;
 export type DecisionKind = z.infer<typeof decisionKind>;
 
+export const GROUP_ANSWER_FIELD = "groupAnswer";
+export const groupAnswer = z.object({
+  groupKey: z.string().regex(/^[a-f0-9]{64}$/u),
+  answerTarget: z.enum(["financialAccount", "vendor", "vendorAccount"]),
+  choice: z.string().min(1),
+  revision: z.string().regex(/^[a-f0-9]{64}$/u),
+});
+export type GroupAnswer = z.infer<typeof groupAnswer>;
+
 /** A member action a gap offers: the decision it records and where. */
 const kernelGapAction = z.object({
   channel: decisionChannel,

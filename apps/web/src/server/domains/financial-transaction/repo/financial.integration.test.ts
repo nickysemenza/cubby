@@ -197,6 +197,12 @@ describe("financial repositories — critical invariants", () => {
             alias: "Citi Double Cash (...1702)",
             externalAccountId: "synthetic-provider-account-a",
           },
+          // This account also appears on exports without a provider account id.
+          {
+            source: "monarch",
+            alias: "Citi Double Cash (...1702)",
+            externalAccountId: null,
+          },
           // The same card as a second provider labels it. Alias resolution is
           // per-source, so without this a copilot row for this account resolves
           // to nothing.

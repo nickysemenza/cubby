@@ -10,9 +10,9 @@ export const needsYouGroup = z.object({
 });
 
 /**
- * Needs you, one row per cluster: the cluster's oldest record, and the
- * cluster a member answers once (`machinery.decideCluster`). `count` is every
- * record; `clusterCount` is the rows to page through. With `summary`,
+ * Needs you shows the oldest record for each group. Standing answers write the
+ * target fact through `machinery.decide`. `count` counts records and
+ * `clusterCount` counts the grouped rows. With `summary`,
  * `groups` counts records by reason and record type instead.
  */
 export const needsYouPage = z.object({

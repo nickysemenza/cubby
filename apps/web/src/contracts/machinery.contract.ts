@@ -189,7 +189,7 @@ export const machineryContract = defineContract(
     }),
     decideCluster: mutation({
       description:
-        "Answer explicitly selected records in a Needs you cluster using each displayed question and its current offered action. A standing precedent is optional and applies only to eligible answers. Drift approvals stay per-record.",
+        "Answer explicitly selected records in a Needs you cluster using each displayed question and its current offered action. Drift approvals stay per-record.",
       input: z.strictObject({
         cluster: z.string().min(1),
         action: z.strictObject({
@@ -210,7 +210,6 @@ export const machineryContract = defineContract(
           )
           .min(1)
           .max(50),
-        remember: z.boolean().default(false),
       }),
       output: z.object({
         applied: z.number().int().nonnegative(),
@@ -219,7 +218,6 @@ export const machineryContract = defineContract(
         missing: z.number().int().nonnegative(),
         skipped: z.number().int().nonnegative(),
         remaining: z.number().int().nonnegative(),
-        precedent: z.string().nullable(),
       }),
       invalidates: DECISION_INVALIDATES,
     }),

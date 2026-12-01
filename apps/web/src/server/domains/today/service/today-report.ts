@@ -1,6 +1,7 @@
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import type { LedgerPartyId } from "@cubby/schemas/identifiers";
+import { GROUP_ANSWER_FIELD } from "@cubby/schemas/kernel/stage";
 import type { SuggestionListRow } from "@cubby/schemas/suggestion-list";
 import type { workQueueOutSchema } from "@cubby/schemas/work-queue";
 import { z } from "zod";
@@ -366,7 +367,8 @@ export async function readTodayNeedsYou({
       effect: [],
       actions: REVIEW_ACTIONS,
       open:
-        item.holdKind === "paid_spend"
+        item.holdKind === "paid_spend" ||
+        item.actions.some(({ field }) => field === GROUP_ANSWER_FIELD)
           ? { to: "/work", search: { cluster: item.cluster.key } }
           : recordOpen(item.shortcode),
       source: { cluster: item.cluster.key },

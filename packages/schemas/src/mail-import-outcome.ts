@@ -1,3 +1,4 @@
+import { ledgerPartyId, vendorId } from "./identifiers";
 import { z } from "zod";
 import {
   suggestionChildHandle,
@@ -20,6 +21,7 @@ export const mailOutcomeSnapshot = z.object({
   /** Reviews cite this handle; a carried outcome keeps its Suggestion id. */
   id: z.uuid(),
   judgment: mailImportOutcome,
+  purchaserGroup: z.object({ partyId: ledgerPartyId, vendorId }).optional(),
   producer: suggestionProducer.nullable(),
   checksum: z.string(),
   fingerprint: z.string().nullable(),

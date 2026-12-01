@@ -706,7 +706,7 @@ Work is a hub; its Overview tab is one flat screen with no stat tiles or intro;
 its behavior is in [web UI contracts](docs/web-ui.md#work-page). The health line is one
 sentence in secondary ink with the automatic-work control beside it. Needs you
 comes first as ledger lines grouped by cause. Each line shows the reconciler, gap kind, hold kind, oldest date and record count.
-Each line opens in place and pages through its own records. Stuck
+Each line opens in place and pages through its own records. A standing identity question displays one choice and the number of records it covers. Stuck
 work lines are flat with hairlines, one per kind; diagnostics sit in a muted
 panel. Record machinery discloses attempts, next availability, duration, last reconciliation
 and raw errors beside the affected evidence. Queue by kind counts due, running

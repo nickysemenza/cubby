@@ -15,6 +15,7 @@ import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import { isAuditableEntity } from "@cubby/schemas/entity-manifest";
 import { type EntityId, parseEntityId } from "@cubby/schemas/identifiers";
 import { searchableEntitySchema } from "@cubby/schemas/search";
+import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 import {
   and,
   getTableColumns,
@@ -496,10 +497,14 @@ export async function resolveNames<E extends ResolvableEntity>(
   options: ResolveOptions,
 ): Promise<ResolvedName<E>[]> {
   const plan = { ...resolvePlan(entity), entity };
+  const normalize =
+    entity === "vendor"
+      ? statementMerchantKey
+      : (name: string) => name.toLowerCase();
   const unique = new Map<string, ResolveRequest<E>>();
   for (const request of requests) {
     const name = request.name.trim();
-    const key = keyOf(name, request.where);
+    const key = keyOf(normalize(name), request.where);
     if (name.length > 0 && !unique.has(key))
       unique.set(key, { ...request, name });
   }
@@ -513,9 +518,11 @@ export async function resolveNames<E extends ResolvableEntity>(
       : await selectMatches(
           db,
           plan,
-          exactPredicate(plan, [
-            ...new Set(pending.map((r) => r.name.toLowerCase())),
-          ]),
+          entity === "vendor"
+            ? undefined
+            : exactPredicate(plan, [
+                ...new Set(pending.map((r) => normalize(r.name))),
+              ]),
           scopeKeys,
         );
 
@@ -525,11 +532,15 @@ export async function resolveNames<E extends ResolvableEntity>(
     const lower = request.name.toLowerCase();
     const [first, ...rest] = rows.filter(
       (row) =>
-        matchesNameOrAlias({
-          name: row.name,
-          aliases: row.matchValues,
-          query: lower,
-        }) &&
+        (entity === "vendor"
+          ? row.matchValues.some(
+              (value) => normalize(value) === normalize(request.name),
+            )
+          : matchesNameOrAlias({
+              name: row.name,
+              aliases: row.matchValues,
+              query: lower,
+            })) &&
         Object.entries(request.where ?? {}).every(
           ([column, value]) => row.scope[column] === value,
         ),
@@ -546,7 +557,7 @@ export async function resolveNames<E extends ResolvableEntity>(
   if (options.create) {
     const created = await createMisses(db, plan, misses, options.actor);
     for (const [index, miss] of misses.entries())
-      resolved.set(keyOf(miss.name, miss.where), {
+      resolved.set(keyOf(normalize(miss.name), miss.where), {
         name: miss.name,
         row: created[index]!,
         candidates: [],
@@ -556,7 +567,7 @@ export async function resolveNames<E extends ResolvableEntity>(
       ...new Set(misses.map((miss) => miss.name.toLowerCase())),
     ]);
     for (const miss of misses)
-      resolved.set(keyOf(miss.name, miss.where), {
+      resolved.set(keyOf(normalize(miss.name), miss.where), {
         name: miss.name,
         row: null,
         candidates: byKey.get(miss.name.toLowerCase()) ?? [],
@@ -567,7 +578,7 @@ export async function resolveNames<E extends ResolvableEntity>(
     const name = request.name.trim();
     if (name.length === 0) return [];
     return [
-      resolved.get(keyOf(name, request.where)) ?? {
+      resolved.get(keyOf(normalize(name), request.where)) ?? {
         name,
         row: null,
         candidates: [],

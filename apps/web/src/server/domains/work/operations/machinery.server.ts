@@ -7,6 +7,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import type { MachineryCapability } from "@cubby/schemas/kernel/capability";
 import type { Machinery } from "@cubby/schemas/kernel/machinery";
+import { GROUP_ANSWER_FIELD, groupAnswer } from "@cubby/schemas/kernel/stage";
 import { isEqual } from "es-toolkit";
 import { z } from "zod";
 
@@ -165,12 +166,69 @@ async function decideForRecord(
   db: Database,
   viewer: ActorContext,
   input: DecideInput,
+  memberPartyId?: Parameters<typeof readMemberWorkRecords>[1],
 ) {
   if (!(await machineryCapabilityOf(input.entity)))
     throw createAppError(
       "MACHINERY_DECISION_NOT_OFFERED",
       `${input.entity} records have no machinery to decide on`,
     );
+  const group = input.decisions.filter(
+    (decision) => decision.field === GROUP_ANSWER_FIELD,
+  );
+  if (group.length) {
+    const selected = group[0];
+    if (
+      input.decisions.length !== 1 ||
+      !selected?.subject ||
+      selected.channel !== "assignment" ||
+      selected.kind !== "set"
+    )
+      throw createAppError(
+        "MACHINERY_DECISION_NOT_OFFERED",
+        "Choose one displayed group answer.",
+      );
+    const answer = groupAnswer.parse(selected.value);
+    const { householdWrite, needsYou } = await import("~/server/kernel/api");
+    await householdWrite(db, async (tx) => {
+      const [record, page] = await Promise.all([
+        readMachinery(tx, viewer, input),
+        needsYou(tx, {
+          cluster: answer.groupKey,
+          selected: [{ entity: input.entity, shortcode: input.id }],
+          limit: 1,
+          memberPartyId,
+          additional:
+            input.entity === "email" && memberPartyId
+              ? await memberNeedsYouAdditional(
+                  tx,
+                  memberPartyId,
+                  (row) => row.entity === "email" && row.id === input.id,
+                )
+              : [],
+        }),
+      ]);
+      const offered = page.items
+        .flatMap((item) => item.actions)
+        .concat(record?.gaps.items.flatMap((gap) => gap.actions) ?? []);
+      if (
+        !offered.some(
+          (action) =>
+            action.field === GROUP_ANSWER_FIELD &&
+            action.subject === selected.subject &&
+            isEqual(action.value, answer),
+        )
+      )
+        throw createAppError(
+          "MACHINERY_DECISION_NOT_OFFERED",
+          "The question changed. Refresh it before answering.",
+        );
+      const { writeStandingAnswer } =
+        await import("~/server/domains/work/repo/group-answers");
+      await writeStandingAnswer(tx, viewer, selected.subject!, answer);
+    });
+    return { decisions: [], notice: "Group answer saved." };
+  }
   const { decide, machinery, recordSubject, householdWrite } =
     await import("~/server/kernel/api");
   const record = await recordOf(db, input.entity, input.id);
@@ -199,15 +257,22 @@ async function decideForRecord(
         "MACHINERY_DECISION_NOT_OFFERED",
         "Approve the current proposal from its record.",
       );
-    const { applyGapAction } = await import("~/server/kernel/api");
-    const outcome = await applyGapAction(db, viewer, {
-      channel: approval.channel,
-      kind: approval.kind,
-      subject: approval.subject!,
-      field: "approval",
-      value: approval.value ?? null,
-      label: "",
-    });
+    const scope = /^drift:([^:]+):(.+)$/u.exec(approval.subject ?? "");
+    const proposal = z
+      .object({ proposalHash: z.string() })
+      .parse(approval.value);
+    if (!scope?.[1] || !scope[2])
+      throw createAppError(
+        "MACHINERY_DECISION_NOT_OFFERED",
+        "Refresh the proposal before approving.",
+      );
+    const { approveDrift } = await import("~/server/kernel/api");
+    const outcome = await approveDrift(
+      db,
+      viewer,
+      { kind: scope[1], key: scope[2] },
+      proposal.proposalHash,
+    );
     return {
       decisions: [],
       ...(outcome === "stale" && {
@@ -428,20 +493,14 @@ async function decideCluster(
 ) {
   requireMemberControl(viewer);
   const kernel = await import("~/server/kernel/api");
-  const { clusterAction, rememberable } =
-    await import("~/server/kernel/precedent");
   if (
     input.action.field === "approval" ||
+    input.action.field === GROUP_ANSWER_FIELD ||
     input.action.field === ASK_BATCH_FIELD
   )
     throw createAppError(
       "MACHINERY_DECISION_NOT_OFFERED",
       "Approve each proposal from its record.",
-    );
-  if (input.remember && !rememberable(input.action))
-    throw createAppError(
-      "MACHINERY_DECISION_NOT_OFFERED",
-      "This answer cannot be saved for future records.",
     );
   if (
     new Set(input.selected.map((row) => `${row.entity}:${row.id}`)).size !==
@@ -470,7 +529,17 @@ async function decideCluster(
       const current = page.items.find(
         (item) => item.entity === row.entity && item.shortcode === row.id,
       );
-      const action = clusterAction(row.basis.actions, input.action);
+      const matches = row.basis.actions.filter(
+        (action) =>
+          action.channel === input.action.channel &&
+          action.kind === input.action.kind &&
+          action.field === input.action.field &&
+          action.label === input.action.label,
+      );
+      const action =
+        row.basis.actions.length <= 2 && matches.length === 1
+          ? matches[0]
+          : undefined;
       if (
         !current ||
         current.firstGap !== row.basis.input ||
@@ -506,9 +575,6 @@ async function decideCluster(
       else await decideForRecord(tx, viewer, args);
       applied++;
     }
-    const remembered = input.remember && rememberable(input.action);
-    if (remembered)
-      await kernel.recordPrecedent(tx, viewer, input.cluster, input.action);
     return {
       applied,
       stale: 0,
@@ -516,7 +582,6 @@ async function decideCluster(
       missing: 0,
       skipped: 0,
       remaining: Math.max(0, page.count - applied),
-      precedent: remembered ? `precedent:${input.cluster}` : null,
     };
   });
 }
@@ -640,7 +705,14 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
         input,
       );
     }
-    return decideForRecord(context.db, context.actorContext, input);
+    return decideForRecord(
+      context.db,
+      context.actorContext,
+      input,
+      input.entity === "email"
+        ? ((await context.currentParty())?.id ?? null)
+        : undefined,
+    );
   },
   approveDrift: (context, input) =>
     approveForRecord(context.db, context.actorContext, input),

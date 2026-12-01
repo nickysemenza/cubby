@@ -10,11 +10,16 @@ import {
   type LedgerPartyId,
   ledgerPartyId,
   parseEntityId,
+  parseShortcodeFor,
   type UserId,
   type VendorAccountId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
-import { decisionChannel } from "@cubby/schemas/kernel/stage";
+import {
+  GROUP_ANSWER_FIELD,
+  decisionChannel,
+  type GroupAnswer,
+} from "@cubby/schemas/kernel/stage";
 import type { KernelGapAction } from "@cubby/schemas/kernel/stage";
 import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -37,9 +42,17 @@ import {
   vendor,
   vendorAccount,
 } from "~/server/db/schema";
+import { orderMail, runOperation } from "~/server/db/schema";
+import {
+  retainedMailProjection,
+  retainedMailJoin,
+} from "~/server/domains/mail/repo/retained-mail";
 import { normalizeOrderKey } from "~/server/domains/purchase-import/policy/order-identity";
+import { purchaserKey } from "~/server/domains/vendor-account/repo/purchaser-key";
+import { updateVendorAccount } from "~/server/domains/vendor-account/repo/vendor-account";
 import { createAppError } from "~/server/errors/app-error";
 import { recordSubject, resolveForWrite } from "~/server/kernel/api";
+import { groupAnswerFor } from "~/server/kernel/keys";
 
 import {
   purchaserProof,
@@ -342,29 +355,199 @@ export async function purchaserQuestionActions(
       .from(email)
       .where(and(inArray(email.shortcode, [...shortcodes]), notDeleted(email))),
     database
-      .select({ id: ledgerParty.id, name: ledgerParty.name })
+      .select({
+        id: ledgerParty.id,
+        name: ledgerParty.name,
+        shortcode: ledgerParty.shortcode,
+      })
       .from(ledgerParty)
       .innerJoin(user, eq(user.id, ledgerParty.userId))
       .where(and(eq(ledgerParty.kind, "member"), notDeleted(ledgerParty)))
       .orderBy(ledgerParty.name, ledgerParty.id),
   ]);
-  return new Map(
+  const questions = await Promise.all(
     emails.flatMap((row) =>
       row.checksum
         ? [
-            [
-              row.shortcode,
-              members.map((member) => ({
-                channel: decisionChannel.enum.assignment,
-                kind: "set" as const,
-                subject: recordSubject("email", row.id),
-                field: PURCHASER_DECISION_FIELD,
-                value: { partyId: member.id, checksum: row.checksum },
-                label: `Bought by ${member.name}`,
-              })),
-            ] as const,
+            currentPurchaserQuestion(db, row.id, row.checksum).then(
+              (question) => {
+                const group = question?.purchaserGroup;
+                return [
+                  row.shortcode,
+                  members.flatMap((member): KernelGapAction[] => {
+                    const exact: KernelGapAction = {
+                      channel: decisionChannel.enum.assignment,
+                      kind: "set",
+                      subject: recordSubject("email", row.id),
+                      field: PURCHASER_DECISION_FIELD,
+                      value: { partyId: member.id, checksum: row.checksum },
+                      label: `Bought by ${member.name}`,
+                    };
+                    return group && member.id === group.partyId
+                      ? [
+                          {
+                            ...exact,
+                            field: GROUP_ANSWER_FIELD,
+                            value: groupAnswerFor(
+                              "vendorAccount",
+                              purchaserKey(group.partyId, group.vendorId),
+                              member.shortcode,
+                              question.id,
+                            ),
+                            label: `Use ${member.name} for this seller's own mail`,
+                          },
+                          exact,
+                        ]
+                      : [exact];
+                  }),
+                ] as const;
+              },
+            ),
           ]
         : [],
     ),
   );
+  return new Map(questions);
+}
+
+/** The retained original, its direct recipient and its proven seller define the group. */
+export async function readPurchaserGroup(
+  db: Database,
+  emailId: EmailId,
+  checksum: string,
+): Promise<{ partyId: LedgerPartyId; vendorId: VendorId } | undefined> {
+  const q = getDb(db);
+  const [mail] = await q
+    .select(retainedMailProjection)
+    .from(orderMail)
+    .innerJoin(email, retainedMailJoin)
+    .where(
+      and(
+        eq(email.id, emailId),
+        eq(email.checksum, checksum),
+        eq(orderMail.rawChecksum, checksum),
+        notDeleted(email),
+      ),
+    )
+    .limit(1);
+  if (!mail) return;
+  const members = await q
+    .select({
+      partyId: ledgerParty.id,
+      name: ledgerParty.name,
+      address: user.email,
+    })
+    .from(ledgerParty)
+    .innerJoin(user, eq(user.id, ledgerParty.userId))
+    .where(and(eq(ledgerParty.kind, "member"), notDeleted(ledgerParty)));
+  const owner = members.find((row) => row.partyId === mail.ledgerPartyId);
+  if (!owner) return;
+  const others = members
+    .filter((row) => row.partyId !== owner.partyId)
+    .map((row) => ({ ...row, addresses: [row.address], mailImport: false }));
+  const { senderProofVendor } =
+    await import("~/server/domains/purchase-import/repo/import-vendor");
+  const seller = await senderProofVendor(db, mail.sender);
+  if (!seller || (mail.vendorId && mail.vendorId !== seller.vendor.id)) return;
+  const proof = purchaserProof({
+    sourcePartyId: owner.partyId,
+    mail,
+    htmlText: mail.content.bodyHtml ?? null,
+    owner: {
+      evidence: {
+        owner: { ...owner, addresses: [owner.address] },
+        householdMembers: others,
+      },
+      members: others,
+      warnings: [],
+    },
+    sellerSender: true,
+    orderId: null,
+  });
+  if ("partyId" in proof && proof.partyId === owner.partyId)
+    return { partyId: owner.partyId, vendorId: seller.vendor.id };
+}
+
+const recordedPurchaserQuestion = z.object({
+  mailOutcome: z.object({
+    id: z.string(),
+    checksum: z.string(),
+    purchaserGroup: z
+      .object({ partyId: ledgerPartyId, vendorId: z.string() })
+      .optional(),
+    judgment: z.object({ question: z.literal("purchaser") }),
+  }),
+});
+
+async function currentPurchaserQuestion(
+  db: Database,
+  emailId: EmailId,
+  checksum: string,
+) {
+  const [row] = await getDb(db)
+    .select({ result: runOperation.result })
+    .from(runOperation)
+    .where(sql`${runOperation.kind} = ${"target_outcome"}
+      AND ${runOperation.result} #>> '{target,entityId}' = ${emailId}
+      AND ${runOperation.result} #>> '{mailOutcome,checksum}' = ${checksum}`)
+    .orderBy(desc(runOperation.completedAt), desc(runOperation.id))
+    .limit(1);
+  return recordedPurchaserQuestion.safeParse(row?.result).data?.mailOutcome;
+}
+
+export async function answerStandingPurchaser(
+  db: Database,
+  actor: import("@cubby/schemas/context").ActorContext,
+  subject: string,
+  value: GroupAnswer,
+) {
+  const id = parseEntityId("email", subject.slice("email:".length));
+  const [message] = await getDb(db)
+    .select({ checksum: email.checksum })
+    .from(email)
+    .where(and(eq(email.id, id), notDeleted(email)))
+    .limit(1);
+  const question = message?.checksum
+    ? await currentPurchaserQuestion(db, id, message.checksum)
+    : null;
+  const current = question
+    ? await readPurchaserGroup(db, id, question.checksum)
+    : null;
+  const [party] = current
+    ? await getDb(db)
+        .select({ shortcode: ledgerParty.shortcode })
+        .from(ledgerParty)
+        .where(
+          and(eq(ledgerParty.id, current.partyId), notDeleted(ledgerParty)),
+        )
+        .limit(1)
+    : [];
+  if (
+    !current ||
+    !question ||
+    !party ||
+    current.partyId !== question.purchaserGroup?.partyId ||
+    current.vendorId !== question.purchaserGroup.vendorId ||
+    groupAnswerFor(
+      "vendorAccount",
+      purchaserKey(current.partyId, current.vendorId),
+      party.shortcode,
+      question.id,
+    ).revision !== value.revision
+  )
+    throw createAppError(
+      "MACHINERY_DECISION_NOT_OFFERED",
+      "The purchaser evidence changed. Refresh the question.",
+    );
+  const account = await ensureMailVendorAccount(db, {
+    vendorId: current.vendorId,
+    ledgerPartyId: current.partyId,
+  });
+  if (!account.standingMailPurchaser)
+    await updateVendorAccount(
+      db,
+      parseShortcodeFor("vendorAccount", account.shortcode),
+      { standingMailPurchaser: true },
+      actor,
+    );
 }

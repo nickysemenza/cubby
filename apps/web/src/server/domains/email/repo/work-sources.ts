@@ -149,6 +149,13 @@ const importGap: WorkSource = {
               AND op.result #>> '{mailOutcome,checksum}' = "Email".checksum
               AND op.result #>> '{mailOutcome,judgment,question}' = ${PURCHASER_QUESTION}
               AND NOT EXISTS (
+                SELECT 1 FROM "VendorAccount" account
+                WHERE account."ledgerPartyId" = "Email"."ledgerPartyId"
+                  AND account."ledgerPartyId"::text = op.result #>> '{mailOutcome,purchaserGroup,partyId}'
+                  AND account."vendorId"::text = op.result #>> '{mailOutcome,purchaserGroup,vendorId}'
+                  AND account."standingMailPurchaser" AND ${notDeleted("account")}
+              )
+              AND NOT EXISTS (
                 SELECT 1 FROM "Decision" purchaser
                 WHERE purchaser.subject = 'email:' || "Email".id::text
                   AND purchaser.channel = ${decisionChannel.enum.assignment}

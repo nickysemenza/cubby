@@ -88,6 +88,11 @@ export async function readScopeHistory(
         FROM "AskScope" l JOIN "Ask" a ON a.id = l."askId"
         LEFT JOIN "Answer" result ON result."inputHash" = a."inputHash"
         WHERE (l."scopeKind", l."scopeKey") = (wanted.kind, wanted.key)
+          AND l."cancelledAt" IS NULL
+          AND (s."reconciledAt" IS NULL OR EXISTS (
+            SELECT 1 FROM jsonb_array_elements(s.inputs) entry
+            WHERE entry->>'inputHash' = a."inputHash" AND entry->>'missing' = 'true'
+          ))
       ) used
       JOIN "Ask" a ON a."inputHash" = used.hash
       LEFT JOIN "Answer" result ON result."inputHash" = used.hash

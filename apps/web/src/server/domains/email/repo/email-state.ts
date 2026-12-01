@@ -11,6 +11,7 @@ import {
 import { entitySchema } from "@cubby/schemas/entity";
 import { decisionChannel } from "@cubby/schemas/kernel/stage";
 import { sourceActor } from "@cubby/schemas/kernel/stage";
+import { mailOutcomeSnapshot } from "@cubby/schemas/mail-import-outcome";
 import { mailImportOutcome } from "@cubby/schemas/suggestion";
 import { sql } from "drizzle-orm";
 import { isEqual } from "es-toolkit";
@@ -56,6 +57,10 @@ import {
   mailOwnerUserIdSql,
   orderEvidence,
 } from "~/server/domains/purchase-import/repo/order-evidence";
+import {
+  purchaserKey,
+  standingPurchasers,
+} from "~/server/domains/vendor-account/repo/purchaser-key";
 import {
   defineEvidence,
   defineReadIndex,
@@ -387,7 +392,11 @@ export const emailState = defineReconciler<Input>({
       orderPurchaseCandidates,
       vendorPurchaseCandidates,
     ]),
-    source.table(vendorAccount, ["ledgerPartyId", "deletedAt"]),
+    source.table(
+      vendorAccount,
+      ["ledgerPartyId", "deletedAt"],
+      [standingPurchasers],
+    ),
     source.table(recordKey, recordKeyColumns),
     source.table(orderMail, ["ledgerPartyId", "rawChecksum", "vendorId"]),
     source.table(
@@ -430,6 +439,27 @@ export const emailState = defineReconciler<Input>({
           scoped.rows(orderMail, original),
           scoped.rows(ledgerParty, row ? [row.ledgerPartyId] : []),
         ]);
+      }),
+    );
+    await Promise.all(
+      keys.map((key, index) => {
+        const row = rows.get(key);
+        const [, , , , operations] = own[index]!;
+        const groups = operations.flatMap((operation) => {
+          const parsed = z
+            .object({ mailOutcome: mailOutcomeSnapshot })
+            .safeParse(operation.result);
+          const outcome = parsed.data?.mailOutcome;
+          const group = outcome?.purchaserGroup;
+          return group &&
+            outcome.checksum === row?.checksum &&
+            group.partyId === row.ledgerPartyId
+            ? [purchaserKey(group.partyId, group.vendorId)]
+            : [];
+        });
+        return reads
+          .for(key)
+          .lookup(vendorAccount, standingPurchasers, [...new Set(groups)]);
       }),
     );
     const events = own.flatMap(([, , found]) => found);

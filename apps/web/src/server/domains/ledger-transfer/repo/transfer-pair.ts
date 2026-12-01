@@ -245,36 +245,72 @@ const transferPair = defineReconciler<Input>({
         });
       }),
     );
-    const [parties, related] = await Promise.all([
-      reads.select(ledgerParty, [], sql`true`),
-      Promise.all(
-        scopes.map(({ scoped }, index) => {
-          const transactions = legs[index]!;
-          return Promise.all([
-            scoped.rows(
-              financialAccount,
-              transactions.map((row) => row.accountId),
+    const related = await Promise.all(
+      scopes.map(({ scoped }, index) => {
+        const transactions = legs[index]!;
+        return Promise.all([
+          scoped.rows(
+            financialAccount,
+            transactions.map((row) => row.accountId),
+          ),
+          scoped.lookup(
+            expense,
+            bookingExpenses,
+            transactions.map((row) => row.shortcode),
+          ),
+          scoped.lookup(
+            financialTransactionAllocation,
+            transactionAllocations,
+            transactions.map((row) => row.id),
+          ),
+          scoped.rows(ledgerTransfer, [
+            ...transactions.flatMap((row) =>
+              row.ledgerTransferId ? [row.ledgerTransferId] : [],
             ),
-            scoped.lookup(
-              expense,
-              bookingExpenses,
-              transactions.map((row) => row.shortcode),
-            ),
-            scoped.lookup(
-              financialTransactionAllocation,
-              transactionAllocations,
-              transactions.map((row) => row.id),
-            ),
-            scoped.rows(ledgerTransfer, [
-              ...transactions.flatMap((row) =>
-                row.ledgerTransferId ? [row.ledgerTransferId] : [],
-              ),
-              ...ownIds[index]!,
-            ]),
-          ]);
-        }),
-      ),
-    ]);
+            ...ownIds[index]!,
+          ]),
+        ]);
+      }),
+    );
+    const parties = await Promise.all(
+      scopes.map(async ({ key, scoped }, index) => {
+        const [accounts, , , transfers] = related[index]!;
+        const manualEndpoints = (
+          manuals[index]!.get(subjectOf(key)) ?? []
+        ).flatMap((entry) => {
+          const parsed = seed.safeParse(entry.payload);
+          return parsed.success
+            ? [parsed.data.values.fromPartyId, parsed.data.values.toPartyId]
+            : [];
+        });
+        const subjects = [...transfers.keys(), ...ownIds[index]!].map((id) =>
+          recordSubject("ledgerTransfer", id),
+        );
+        const endpoints = subjects.length
+          ? await scoped.select(
+              decision,
+              subjects.map(decisionKey),
+              sql`${decision.subject} = ANY(${textArrayParam(subjects)})
+          AND ${decision.channel} = ${decisionChannel.enum.assignment}
+          AND ${decision.slot} IN ('fromPartyId', 'toPartyId')`,
+            )
+          : [];
+        const ids = [
+          ...manualEndpoints,
+          ...endpoints.flatMap((row) =>
+            typeof row.value === "string" ? [row.value] : [],
+          ),
+          ...[...accounts.values()].map((row) => row.ledgerPartyId),
+          ...[...transfers.values()].flatMap((row) => [
+            row.fromPartyId,
+            row.toPartyId,
+          ]),
+        ].filter((id) => id !== null);
+        return [
+          ...(await scoped.rows(ledgerParty, canonicalUuids(ids))).values(),
+        ];
+      }),
+    );
     return new Map(
       keys.map((key, index) => {
         const [accounts, expenses, allocations, transfers] = related[index]!;
@@ -284,7 +320,7 @@ const transferPair = defineReconciler<Input>({
             key,
             transactions: legs[index]!,
             accounts: [...accounts.values()],
-            parties,
+            parties: parties[index]!,
             expenses,
             allocations,
             transfers: [...transfers.values()],

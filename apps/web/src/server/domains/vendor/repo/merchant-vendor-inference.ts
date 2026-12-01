@@ -29,7 +29,6 @@ const voidTransaction = sqlEnumConstant(
 );
 
 /** The statement merchant key; its SQL twin is `btrim(regexp_replace(lower(...)))` below. */
-export const normalizeMerchant = statementMerchantKey;
 
 const noInference = (): MerchantVendorInference => ({
   status: "none",
@@ -145,7 +144,7 @@ export async function merchantVendorInferences(
   merchants: readonly string[],
 ): Promise<Map<string, MerchantVendorInference>> {
   const merchantKeys = [
-    ...new Set(merchants.map(normalizeMerchant).filter(Boolean)),
+    ...new Set(merchants.map(statementMerchantKey).filter(Boolean)),
   ];
   const result = new Map<string, MerchantVendorInference>();
   for (const key of merchantKeys) result.set(key, noInference());
@@ -180,7 +179,7 @@ export const merchantVendorInferenceFor = async (
   merchant: string,
 ): Promise<MerchantVendorInference> =>
   (await merchantVendorInferences(db, [merchant])).get(
-    normalizeMerchant(merchant),
+    statementMerchantKey(merchant),
   ) ?? noInference();
 
 type VendorInferenceTransaction = Pick<
@@ -195,7 +194,7 @@ const eligibleFinancialTransaction = (
   transaction.ledgerTransferId === null &&
   transaction.status !== "void" &&
   transaction.merchant !== null &&
-  normalizeMerchant(transaction.merchant) !== "" &&
+  statementMerchantKey(transaction.merchant) !== "" &&
   financialTransactionSettlementViolation({
     linked: true,
     kind: transaction.kind,
@@ -216,7 +215,7 @@ export async function enrichFinancialTransactionVendorRead<
   return transactions.map((transaction) => {
     const vendorInference =
       eligibleIds.has(transaction.id) && transaction.merchant !== null
-        ? (inferences.get(normalizeMerchant(transaction.merchant)) ??
+        ? (inferences.get(statementMerchantKey(transaction.merchant)) ??
           noInference())
         : null;
     return {

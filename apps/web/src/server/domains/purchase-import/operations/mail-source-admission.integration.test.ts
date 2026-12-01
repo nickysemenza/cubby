@@ -588,8 +588,6 @@ describe("Mail import source admission", () => {
       await purchaserQuestionActions(ctx.db, [row!.shortcode])
     ).get(row!.shortcode)!;
     const mine = offered.find((action) => action.label.endsWith(party.name))!;
-    const { rememberable } = await import("~/server/kernel/precedent");
-    expect(rememberable(mine)).toBe(false);
     await resolveMail(
       ctx.db,
       {
@@ -648,7 +646,6 @@ describe("Mail import source admission", () => {
         field: mine.field,
         label: mine.label,
       },
-      remember: false,
     };
     expect(
       await machineryHandlers.operations.decideCluster({
@@ -661,12 +658,6 @@ describe("Mail import source admission", () => {
             },
           ],
         },
-        request,
-      }),
-    ).toMatchObject({ ok: false });
-    expect(
-      await machineryHandlers.operations.decideCluster({
-        data: { ...clusterInput, remember: true },
         request,
       }),
     ).toMatchObject({ ok: false });
