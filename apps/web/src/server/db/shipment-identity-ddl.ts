@@ -1,5 +1,8 @@
 /* oxlint-disable cubby/no-raw-deleted-at-predicate -- Desired-state PostgreSQL functions own live-row predicates. */
-import { SHIPMENT_IDENTITY_PERIOD_DAYS } from "@cubby/schemas/shipment-fields";
+import {
+  SHIPMENT_IDENTITY_PERIOD_DAYS,
+  SHIPMENT_TRACKING_KEY_SQL,
+} from "@cubby/schemas/shipment-fields";
 /** Shipment identity uses source-event days, never intake or cache timestamps. */
 export function shipmentIdentityDdl(): string {
   return `CREATE OR REPLACE FUNCTION shipment_event_day(event jsonb) RETURNS date
@@ -28,8 +31,7 @@ $$;
 -- Match the USPS package suffix without rewriting the label or original captures.
 CREATE OR REPLACE FUNCTION shipment_tracking_key(value text) RETURNS text
 LANGUAGE sql IMMUTABLE STRICT AS $$
-  SELECT regexp_replace(upper(regexp_replace(value, '[[:space:]]', '', 'g')),
-    '^420[0-9]{5}(?:[0-9]{4})?(9[1-5](?:[0-9]{18,20}|[0-9]{24}))$', '\\1');
+  ${SHIPMENT_TRACKING_KEY_SQL};
 $$;
 
 CREATE OR REPLACE FUNCTION shipment_tracking_refs(p_id uuid) RETURNS jsonb

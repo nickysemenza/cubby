@@ -422,10 +422,10 @@ writer, with no model call.
   one live Purchase of the sender-proof Vendor (`senderProofVendor`). A (b)/(c)
   link records the Email's one package in the same resolution as a dated
   notification observation.
-- **Carrier notice.** An exact USPS or FedEx carrier notice classified related
-  records its package, then links only the Purchase that Shipment already holds
-  or settles unresolved; it goes to the coordinator if the writer holds the
-  package.
+- **Carrier notice.** A related notice accepted by the ordered carrier rule
+  rows records its package with the row's date basis, then links only the
+  Purchase that Shipment already holds or settles unresolved; it goes to the
+  coordinator if the writer holds the package.
 - **Unrelated.** An Email the classifier confidently called unrelated (stage
   `rule`, `decision` or `model`, in a Run the member did not select, from a
   sender that proves no Vendor) resolves `unrelated`; its resolution
@@ -438,8 +438,8 @@ writer, with no model call.
   any refusal `mail_resolve` returns go to the coordinator.
 
 Keys come from one extractor (`extractMailKeys`: `purchase_cues` identifiers
-minus carrier tracking; UPS/USPS/FedEx/OnTrac formats and tracking-link
-parameters) and are stored at ingest or recomputed when missing or stale
+minus the shared carrier tracking grammar and tracking-link parameters) and
+are stored at ingest or recomputed when missing or stale
 (`readEmailMailKeys`). A rule link skips the `mail-attribution` judgment: on the
 owner's own account it cannot change what the link writes. An Email handed to
 the coordinator carries the rule's evidence as `known` (the sender-proof
