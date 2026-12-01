@@ -6,7 +6,6 @@ import { useState, type ReactNode } from "react";
 
 import { isBrowserRoutedEntity } from "~/entity/entities";
 import { EntityMergeDialog } from "~/entity/merge/entity-merge-dialog";
-import type { CubbyRow } from "~/ui/data-table/table-features";
 import { MoreMenuTrigger } from "~/ui/navigation/more-menu-trigger";
 import { Overlay } from "~/ui/overlays/overlay";
 import { Button } from "~/ui/primitives/button";
@@ -31,30 +30,6 @@ import { FieldValue } from "./suggestion-values";
 
 const stop = (event: { stopPropagation: () => void }) =>
   event.stopPropagation();
-
-/** The row's disclosure for its inline evidence (→ on the keyboard). */
-export function ExpandCell({ row }: { row: CubbyRow<SuggestionListRow> }) {
-  const { isOpen, toggleOpen } = useSuggestionReview();
-  const open = isOpen(row.id);
-  return (
-    <button
-      type="button"
-      aria-expanded={open}
-      aria-label={open ? "Hide evidence" : "Show evidence"}
-      onClick={(event) => {
-        stop(event);
-        toggleOpen(row.id);
-      }}
-      className="relative inline-flex size-5 items-center justify-center rounded-sm text-muted-foreground outline-none after:absolute after:-inset-2 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-    >
-      {open ? (
-        <CaretDownIcon aria-hidden className="size-3.5" />
-      ) : (
-        <CaretRightIcon aria-hidden className="size-3.5" />
-      )}
-    </button>
-  );
-}
 
 /**
  * The phone card's evidence disclosure: the desktop caret column has no phone
@@ -94,14 +69,6 @@ export function MobileEvidenceDisclosure({
 }
 
 /** One row's review: its leading verb, Dismiss, and the family's alternatives. */
-export function SuggestionActionsCell({
-  row,
-}: {
-  row: CubbyRow<SuggestionListRow>;
-}) {
-  return <SuggestionActions suggestion={row.original} />;
-}
-
 export function SuggestionActions({
   suggestion,
 }: {

@@ -9,9 +9,13 @@ import { entityMutationOptionsFactory } from "~/entity/entity-contracts";
 import { entityDetailFor } from "~/entity/entity-detail";
 import { useEntityActionMutation } from "~/entity/hooks/use-action-mutation";
 import type { WorkActionProps } from "~/entity/work-queue/work-actions";
-import { ProblemItemsAction } from "~/features/work-queue/problem-items-action";
+import {
+  ProblemItems,
+  ProblemItemsAction,
+} from "~/features/work-queue/problem-items-action";
 import { formatCurrency } from "~/lib/number-format";
 import { Stack } from "~/ui/layout/stack";
+import { Overlay } from "~/ui/overlays/overlay";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/text/description";
 
@@ -211,5 +215,53 @@ export function DuplicateAccountAliasAction(props: WorkActionProps<"item">) {
         <DuplicateAccountAliasFix variant={item} close={close} />
       )}
     </ProblemItemsAction>
+  );
+}
+
+/**
+ * The same keeper choice outside a queue row: the detector's current claims
+ * for a Financial Account (aliases) or a Financial Transaction (source refs).
+ */
+export function DuplicateClaimDialog({
+  entity,
+  open,
+  onOpenChange,
+}: {
+  entity: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  if (!open) return null;
+  const close = () => onOpenChange(false);
+  return (
+    <Overlay
+      open
+      onOpenChange={onOpenChange}
+      title="Choose which record keeps the claim"
+      size="lg"
+      cancelLabel="Done"
+    >
+      {entity === "financialAccount" ? (
+        <ProblemItems
+          problemKey="duplicateFinancialAccountSourceAliases"
+          recordId={null}
+          close={close}
+        >
+          {(item, done) => (
+            <DuplicateAccountAliasFix variant={item} close={done} />
+          )}
+        </ProblemItems>
+      ) : (
+        <ProblemItems
+          problemKey="duplicateFinancialTransactionSourceRefs"
+          recordId={null}
+          close={close}
+        >
+          {(item, done) => (
+            <DuplicateTransactionRefFix variant={item} close={done} />
+          )}
+        </ProblemItems>
+      )}
+    </Overlay>
   );
 }

@@ -36,6 +36,11 @@ export interface GroupConfig {
     /** Totals the desktop band prints under their own columns. */
     columnTotals?: readonly GroupColumnTotal[];
   };
+  /**
+   * The desktop add row under a section's header, or null when the section's
+   * values are not an exact create seed.
+   */
+  addRow?: (group: ListGroupSummary) => ReactNode;
 }
 
 /** One section total; a surface without that column prints it with its label. */
@@ -63,6 +68,7 @@ export interface GroupSection<T> {
   aside?: ReactNode;
   actions?: ReactNode;
   columnTotals?: readonly GroupColumnTotal[];
+  addRow?: ReactNode;
 }
 
 /**
@@ -128,6 +134,7 @@ export function groupSections<T>(
           : undefined,
       ...config.exclude?.(group),
       ...config.header?.(group),
+      addRow: config.addRow?.(group) ?? undefined,
     };
     // Consume the whole section before hiding rows, including nested children:
     // collapse changes presentation, never the server's page membership.

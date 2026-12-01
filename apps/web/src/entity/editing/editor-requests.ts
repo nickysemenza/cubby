@@ -3,13 +3,16 @@ import { type LocationDetailOut as InfLocation } from "@cubby/schemas/entities/l
 import { EXPENSE_DISPOSITION_COST_TYPE } from "@cubby/schemas/expense-fields";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type {
+  LocationShortcode,
   ProductShortcode,
   ProjectShortcode,
 } from "@cubby/schemas/identifiers";
+import type { MealType } from "@cubby/schemas/meal-classification";
 import type { TaskStatus, Trade } from "@cubby/schemas/project";
 import type { QueryClient } from "@tanstack/react-query";
 import type { z } from "zod";
 
+import type { EntityEditDialogRequest } from "~/entity/editing/entity-edit-dialog";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { entityMetadata } from "~/entity/metadata";
 
@@ -52,14 +55,55 @@ export function captureRequest<E extends EditableEntity>(
   return request;
 }
 
+/**
+ * A list section's add row: the entity's `capture` request seeded with the
+ * section's exact group values (and an optional title). The caller proves
+ * each key is a `capture` field holding a declared option or a target
+ * shortcode; the editor validates the values before anything is written.
+ */
+export function groupCaptureRequest(
+  entity: EditableEntity,
+  seed: Readonly<Record<string, string>>,
+): EntityEditDialogRequest {
+  // SAFETY: see above; the erased seed is checked field by field by the
+  // entity's registry when the editor opens, as `detailEditRequest` relies on.
+  return {
+    entity,
+    operation: "create",
+    intent: "capture",
+    seed: { ...seed },
+  } as EntityEditDialogRequest;
+}
+
 export const mealCaptureRequest = (input?: {
   date?: string;
-}): DialogRequest<"meal"> => ({
-  entity: "meal",
-  operation: "create",
-  intent: "capture",
-  seed: input?.date ? { date: input.date } : undefined,
-});
+  name?: string;
+  mealType?: MealType;
+}): DialogRequest<"meal"> => {
+  const seed: MutableDraft<"meal"> = {};
+  if (input?.date) seed.date = input.date;
+  if (input?.name) seed.name = input.name;
+  if (input?.mealType) seed.mealType = input.mealType;
+  return {
+    entity: "meal",
+    operation: "create",
+    intent: "capture",
+    seed: Object.keys(seed).length > 0 ? seed : undefined,
+  };
+};
+
+/** Stock received at a place: the Inventory capture editor, pre-filled. */
+export const inventoryCaptureRequest = (input: {
+  productId?: ProductShortcode | null;
+  locationId?: LocationShortcode | null;
+  amount?: { value: number; unit: string };
+}): DialogRequest<"inventory"> => {
+  const seed: MutableDraft<"inventory"> = {};
+  if (input.productId) seed.productId = input.productId;
+  if (input.locationId) seed.locationId = input.locationId;
+  if (input.amount) seed.amount = input.amount;
+  return { entity: "inventory", operation: "create", intent: "capture", seed };
+};
 
 export const taskCaptureRequest = (input?: {
   status?: TaskStatus;

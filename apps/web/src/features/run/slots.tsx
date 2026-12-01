@@ -42,8 +42,8 @@ export function RunSuggestions({ record }: { record: RunOut }) {
         status={record.status}
       />
       <Link
-        to="/work/suggestions"
-        search={{ runId: record.id }}
+        to="/"
+        search={{ run: record.id }}
         className="text-sm font-medium text-primary underline-offset-2 hover:underline"
       >
         Review this sweep's Suggestions

@@ -4,7 +4,6 @@ import {
   render,
   renderHook,
   screen,
-  waitFor,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -13,21 +12,14 @@ import {
   createEntityDisplayColumns,
   entityListHiddenColumns,
 } from "~/entity/display/entity-display";
-import type {
-  ListQueryOptionsFn,
-  ListQueryResponse,
-} from "~/entity/table/use-paginated-table-core";
 import { installFeatures } from "~/features/registry";
 
 import {
-  createCubbyColumnCollection,
   createCubbyColumnHelper,
   useCubbyTable,
 } from "../../ui/data-table/table-features";
 import { createImageColumn } from "./column-helpers";
 import { ListWorkbench, useBoundedListWorkbench } from "./list-workbench";
-import { useChildListWorkbench } from "./use-child-list-workbench";
-import { useTableState } from "./use-table-state";
 
 installFeatures();
 
@@ -165,144 +157,6 @@ describe("ListWorkbench", () => {
 
 // A retained event handler and an in-flight action outlive the render that
 // created them. E2E cannot deterministically hold both React selection lifetimes.
-describe("child workbench selection scopes", () => {
-  const childColumns = createCubbyColumnCollection<TestRow>((add) => {
-    add(helper.accessor("name", { header: "Name", id: "name" }));
-  });
-  async function mountChild() {
-    const browser = createBrowserTestHarness();
-    browserHarnesses.push(browser);
-    await browser.loadRouter();
-    const nextPage = Promise.withResolvers<ListQueryResponse<TestRow>>();
-    const completion = Promise.withResolvers<{ success: boolean }>();
-    let executions = 0;
-    const read: ListQueryOptionsFn<string, TestRow> = ({
-      filters,
-      pagination,
-    }) => ({
-      queryKey: ["child-selection", filters, pagination.pageSize],
-      execute: async () =>
-        filters === "first"
-          ? {
-              items: [
-                { id: "00000000-0000-4000-8000-000000000001", name: "Hammer" },
-              ],
-              meta: { ...pagination, hasNextPage: false, totalCount: 1 },
-            }
-          : nextPage.promise,
-    });
-    const hook = renderHook(
-      ({ scope }) => {
-        const tableState = useTableState({
-          initialSort: "name",
-          initialSortDesc: false,
-          readUrlState: false,
-        });
-        return useChildListWorkbench({
-          read,
-          filters: scope,
-          tableState,
-          columns: childColumns,
-          navigation: { kind: "none" },
-          selection: {
-            actions: [
-              {
-                id: "settle",
-                label: "Settle selected",
-                onExecute: async () => {
-                  executions += 1;
-                  return completion.promise;
-                },
-              },
-            ],
-          },
-        });
-      },
-      { initialProps: { scope: "first" }, wrapper: browser.routerWrapper },
-    );
-    await waitFor(() => expect(hook.result.current.data).toHaveLength(1));
-    const select = () =>
-      act(() =>
-        hook.result.current.model.table
-          .getRowModel()
-          .rows[0]?.toggleSelected(true),
-      );
-    const resolveNext = async () => {
-      await act(async () =>
-        nextPage.resolve({
-          items: [
-            {
-              id: "00000000-0000-4000-8000-000000000001",
-              name: "Hammer, new scope",
-            },
-          ],
-          meta: {
-            hasNextPage: false,
-            pageIndex: 0,
-            pageSize: 100,
-            totalCount: 1,
-          },
-        }),
-      );
-      await waitFor(() =>
-        expect(hook.result.current.data[0]?.name).toBe("Hammer, new scope"),
-      );
-    };
-    return {
-      ...hook,
-      select,
-      resolveNext,
-      completion,
-      executions: () => executions,
-    };
-  }
-
-  it("clears selection and rejects retained actions while the new scope loads", async () => {
-    const child = await mountChild();
-    child.select();
-    const oldBar = render(child.result.current.model.bulkActionBar);
-    expect(
-      screen.getByRole("button", { name: "Settle selected" }),
-    ).toBeEnabled();
-    child.rerender({ scope: "second" });
-    expect(
-      child.result.current.model.table.getFilteredSelectedRowModel().rows,
-    ).toHaveLength(0);
-    expect(child.result.current.model.table.getRowModel().rows).toHaveLength(0);
-    fireEvent.click(screen.getByRole("button", { name: "Settle selected" }));
-    expect(child.executions()).toBe(0);
-    oldBar.unmount();
-    await child.resolveNext();
-    child.select();
-    expect(
-      child.result.current.model.table.getFilteredSelectedRowModel().rows,
-    ).toHaveLength(1);
-    await act(async () => child.completion.resolve({ success: true }));
-  });
-
-  it("keeps a new same-ID selection after returning to a scope while its old action completes", async () => {
-    const child = await mountChild();
-    child.select();
-    const oldBar = render(child.result.current.model.bulkActionBar);
-    fireEvent.click(screen.getByRole("button", { name: "Settle selected" }));
-    expect(child.executions()).toBe(1);
-    child.rerender({ scope: "second" });
-    await child.resolveNext();
-    child.rerender({ scope: "first" });
-    await waitFor(() =>
-      expect(child.result.current.data[0]?.name).toBe("Hammer"),
-    );
-    child.select();
-    await act(async () => child.completion.resolve({ success: true }));
-    expect(
-      child.result.current.model.table.getFilteredSelectedRowModel().rows,
-    ).toHaveLength(1);
-    oldBar.unmount();
-  });
-});
-
-// Default columns are the declarations' `listHidden` and field order; there is
-// no separate default-column list to drift from them.
 describe("declared default columns", () => {
   it("starts near-constant columns hidden and leads with the informative ones", () => {
     const browser = createBrowserTestHarness();

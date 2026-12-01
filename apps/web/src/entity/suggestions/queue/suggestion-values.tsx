@@ -5,7 +5,6 @@ import type {
   SuggestionImpact,
   SuggestionListRow,
   SuggestionRecordRef,
-  SuggestionStrength,
 } from "@cubby/schemas/suggestion-list";
 import { suggestionReviewFamilies } from "@cubby/schemas/suggestion-review-family";
 import type { TransferPairJudgment } from "@cubby/schemas/transfer-pair-suggestion";
@@ -28,54 +27,6 @@ export const FAMILY_LABEL = mapRecord(
   suggestionListFamily.options,
   (family) => suggestionReviewFamilies[family].label,
 );
-
-/** Chip order on the page: the family most often bulk-reviewed first. */
-export const FAMILY_CHIPS = suggestionListFamily.options.map((family) => ({
-  family,
-  label: suggestionReviewFamilies[family].label,
-}));
-
-const STRENGTH_LABEL = {
-  strong: "Strong",
-  medium: "Medium",
-  weak: "Weak",
-} as const;
-
-const STRENGTH_BARS = { strong: 3, medium: 2, weak: 1 } as const;
-
-/** Strength as three bars with its word for assistive tech and hover. */
-export function StrengthMark({ strength }: { strength: SuggestionStrength }) {
-  const filled = STRENGTH_BARS[strength];
-  return (
-    <span
-      className="inline-flex items-center gap-1.5"
-      title={`${STRENGTH_LABEL[strength]} evidence`}
-    >
-      <span aria-hidden className="inline-flex gap-0.5">
-        {[1, 2, 3].map((bar) => (
-          <i
-            key={bar}
-            className={cn(
-              "block h-2.5 w-1 rounded-[1px]",
-              bar <= filled ? "bg-foreground" : "bg-border",
-            )}
-          />
-        ))}
-      </span>
-      <span className="text-xs text-muted-foreground">
-        {STRENGTH_LABEL[strength]}
-      </span>
-    </span>
-  );
-}
-
-export function CleanBadge({ clean }: { clean: boolean }) {
-  return clean ? (
-    <Badge variant="positive">Clean</Badge>
-  ) : (
-    <span className="text-xs text-muted-foreground">Needs review</span>
-  );
-}
 
 /** DESIGN.md action channel: create blue, attach graphite inset, change ochre, remove destructive. */
 
@@ -130,7 +81,7 @@ const fieldLabel = (
     (candidate) => candidate.key === field,
   )?.label ?? field;
 
-export function FieldSummary({
+function FieldSummary({
   entity,
   field,
 }: {
@@ -262,27 +213,9 @@ export function WhatChanges({ row }: { row: SuggestionListRow }) {
  * The name a row's evidence already carries for its own record or the other
  * side, so the cell renders without a per-row title read.
  */
-export const evidenceName = (
-  row: SuggestionListRow,
-  side: "record" | "other",
-) =>
+const evidenceName = (row: SuggestionListRow, side: "record" | "other") =>
   row.family === "recommendation" && !("kind" in row.evidence)
     ? side === "record"
       ? row.evidence.sourceName
       : row.evidence.targetName
     : undefined;
-
-/** Statement rows name the charge; other families name their record. */
-export function SuggestionRecord({ row }: { row: SuggestionListRow }) {
-  if (row.family === "transfer_pair")
-    return (
-      <RecordLink
-        record={row.record}
-        name={
-          row.evidence.outflow.description ?? row.evidence.outflow.accountName
-        }
-      />
-    );
-
-  return <RecordLink record={row.record} name={evidenceName(row, "record")} />;
-}

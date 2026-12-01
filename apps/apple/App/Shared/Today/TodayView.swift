@@ -201,7 +201,7 @@ struct TodayView: View {
     @State private var today: TodayModel?
     @State private var nutrition: MealNutritionModel?
     @State private var highlights = WorkHighlightsModel()
-    @State private var attention = WorkAttentionModel()
+    @State private var needsYou: TodayNeedsYouModel?
     @State private var householdDay = HouseholdDay.string(for: .now)
     @State private var creation: TodayCreation?
 
@@ -217,7 +217,7 @@ struct TodayView: View {
                     nutritionDay: householdDay,
                     onRefresh: {
                         async let changesRefresh: Void = highlights.refresh(client: model.client)
-                        async let attentionRefresh: Void = attention.refresh(client: model.client)
+                        async let needsYouRefresh: Void? = needsYou?.refresh()
                         if let nutrition {
                             async let todayRefresh: Void = today.refresh()
                             async let nutritionRefresh: Void = nutrition.refresh()
@@ -225,7 +225,7 @@ struct TodayView: View {
                         } else {
                             await today.refresh()
                         }
-                        _ = await (changesRefresh, attentionRefresh)
+                        _ = await (changesRefresh, needsYouRefresh)
                     },
                     tasksError: today.tasksError, mealsError: today.mealsError,
                     nutritionError: nutrition?.refreshError,
@@ -236,7 +236,8 @@ struct TodayView: View {
                     mealsIsLoading: today.mealsIsLoading,
                     nutritionIsLoading: nutrition?.isLoading ?? false,
                     highlights: highlights,
-                    attention: attention,
+                    needsYou: needsYou,
+                    onNeedsYouWrite: { write, row in Task { await run(write, on: row) } },
                     onCreate: { creation = $0 }
                 )
             } else {
@@ -285,6 +286,7 @@ struct TodayView: View {
         .task(id: model.host) {
             today = nil
             nutrition = nil
+            needsYou = nil
             await synchronizeDay(forceRefresh: true)
             while !Task.isCancelled {
                 do {
@@ -299,17 +301,35 @@ struct TodayView: View {
             if phase == .active {
                 Task {
                     await synchronizeDay(forceRefresh: true)
-                    async let changes: Void = highlights.refresh(client: model.client)
-                    async let work: Void = attention.refresh(client: model.client)
-                    _ = await (changes, work)
+                    await highlights.refresh(client: model.client)
                 }
             }
         }
+        // Any write the app makes may settle or add a row; a task write also moves Next up.
+        .onChange(of: model.entityMutationRevision) { _, _ in
+            let tasksChanged = model.entityMutationKeys.contains(.task)
+            Task {
+                async let report: Void? = needsYou?.refresh()
+                if tasksChanged { await today?.refreshTasks() }
+                _ = await report
+            }
+        }
         .task(id: model.host) {
-            attention = WorkAttentionModel()
-            async let changes: Void = highlights.refresh(client: model.client)
-            async let work: Void = attention.refresh(client: model.client)
-            _ = await (changes, work)
+            await highlights.refresh(client: model.client)
+        }
+        .task(id: model.host) {
+            await TodayNeedsYouModel.onReconnect { await needsYou?.refresh() }
+        }
+    }
+
+    /// Runs a Needs you row's write. A write that changed records announces them, which reloads
+    /// the report with every other screen; a dismissal changes none, so the report reloads here.
+    private func run(_ write: TodayRowWrite, on row: TodayRow) async {
+        guard let needsYou, let changed = await needsYou.perform(write, on: row) else { return }
+        if changed.isEmpty {
+            await needsYou.refresh()
+        } else {
+            model.recordEntityMutation(keys: changed)
         }
     }
 
@@ -326,8 +346,15 @@ struct TodayView: View {
         let dayChanged = currentDay != householdDay
         if dayChanged { householdDay = currentDay }
 
+        if needsYou == nil { needsYou = TodayNeedsYouModel(client: model.client) }
         if today == nil {
             let today = TodayModel(client: model.client)
+            // A briefing command (a task's Done) can settle a Needs you row.
+            today.taskCommands.reload = { [weak today, weak needsYou] in
+                async let tasks: Void? = today?.refreshTasks()
+                async let report: Void? = needsYou?.refresh()
+                _ = await (tasks, report)
+            }
             self.today = today
         }
         if nutrition == nil || dayChanged {
@@ -336,7 +363,8 @@ struct TodayView: View {
         guard dayChanged || forceRefresh, let today, let nutrition else { return }
         async let todayRefresh: Void = today.refresh()
         async let nutritionRefresh: Void = nutrition.refresh()
-        _ = await (todayRefresh, nutritionRefresh)
+        async let needsYouRefresh: Void? = needsYou?.refresh()
+        _ = await (todayRefresh, nutritionRefresh, needsYouRefresh)
     }
 }
 
@@ -359,7 +387,9 @@ struct TodayContent: View {
     var mealsIsLoading = false
     var nutritionIsLoading = false
     var highlights: WorkHighlightsModel?
-    var attention: WorkAttentionModel?
+    var needsYou: TodayNeedsYouModel?
+    /// Runs a Needs you row's write; nil (previews) draws those controls inert.
+    var onNeedsYouWrite: ((TodayRowWrite, TodayRow) -> Void)?
     /// Opens the toolbar's own editors from an empty section; nil (previews) hides those rows.
     var onCreate: ((TodayCreation) -> Void)?
     @Environment(AppModel.self) private var model
@@ -394,6 +424,11 @@ struct TodayContent: View {
             // Explicit section identity avoids SwiftUI's collection-cell cast crash when these
             // heterogeneous section bodies are generated through a ForEach in iOS 27 previews.
             List {
+                if let needsYou {
+                    Section(TodaySection.needsYou.rawValue) {
+                        TodayNeedsYouRows(model: needsYou, onWrite: onNeedsYouWrite)
+                    }
+                }
                 Section(TodaySection.tasks.rawValue) { taskContent }
                 Section(TodaySection.meals.rawValue) { mealContent }
                 Section(TodaySection.nutrition.rawValue) { nutritionContent }
@@ -438,15 +473,8 @@ struct TodayContent: View {
         }
     }
 
-    /// Work needing the member, then the full Work screen and the web Problems handoff. Counts
-    /// come from each entity's declared `attention` saved view; zero hides its row.
+    /// The full Work screen and the web Problems handoff.
     @ViewBuilder private var workLinks: some View {
-        attentionLink(
-            .run, title: "Runs needing attention", symbol: "exclamationmark.circle",
-            count: attention?.runs ?? .unavailable)
-        attentionLink(
-            .imageJob, title: "Image jobs needing attention", symbol: "photo.badge.exclamationmark",
-            count: attention?.imageJobs ?? .unavailable)
         #if os(macOS)
             Button {
                 model.navigator.section = .activity
@@ -462,28 +490,6 @@ struct TodayContent: View {
             .accessibilityIdentifier("today.work.all")
         #endif
         problemsLink
-    }
-
-    @ViewBuilder private func attentionLink(
-        _ key: EntityKey, title: String, symbol: String, count: WorkAttentionModel.Count
-    ) -> some View {
-        switch count {
-        case .loading, .known(0): EmptyView()
-        case .known(let total):
-            NavigationLink(value: Route.entityList(key, filters: WorkAttentionModel.filters(key) ?? .init()))
-            {
-                TodayLinkLabel(title: title, symbol: symbol, count: total)
-            }
-            .todayRowStyle()
-            .accessibilityIdentifier("today.work.\(key.rawValue)")
-        case .unavailable:
-            NavigationLink(value: Route.entityList(key, filters: WorkAttentionModel.filters(key) ?? .init()))
-            {
-                TodayLinkLabel(title: title, symbol: symbol)
-            }
-            .todayRowStyle()
-            .accessibilityIdentifier("today.work.\(key.rawValue)")
-        }
     }
 
     @ViewBuilder private var mealContent: some View {
@@ -602,6 +608,11 @@ struct TodayContent: View {
 
         private var macLeftColumn: some View {
             VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xl) {
+                if let needsYou {
+                    MacTodayGroup(title: TodaySection.needsYou.rawValue) {
+                        TodayNeedsYouRows(model: needsYou, onWrite: onNeedsYouWrite)
+                    }
+                }
                 MacTodayGroup(title: TodaySection.tasks.rawValue, detail: taskStats) { taskContent }
                 MacTodayGroup(title: TodaySection.work.rawValue) { workLinks }
                 if !pinned.isEmpty {
@@ -782,7 +793,7 @@ extension View {
                         references: [:], userId: "synthetic-user",
                         channel: .web, oauthClient: nil, device: nil, runId: nil, createdAt: .now, user: nil)
                 ]),
-            attention: WorkAttentionModel(runs: .known(2), imageJobs: .known(0))
+            needsYou: TodayNeedsYouModel(preview: PreviewFixtures.sampleTodayNeedsYou)
         )
         .navigationTitle("Today")
     }
@@ -797,7 +808,9 @@ extension View {
             meals: .loaded([]),
             nutrition: .loaded(MealNutritionOut(meals: [], people: [])),
             onRefresh: {},
-            attention: WorkAttentionModel(runs: .known(0), imageJobs: .known(0)),
+            needsYou: TodayNeedsYouModel(
+                preview: OutputTodayNeedsYouPage(
+                    rows: [], counts: [:], total: 0, nextCursor: nil, generatedAt: .now)),
             onCreate: { _ in }
         )
         .navigationTitle("Today")
@@ -812,7 +825,7 @@ extension View {
             meals: .failed("The server returned an error."),
             nutrition: .failed("Nutrition is temporarily unavailable."),
             onRefresh: {},
-            attention: WorkAttentionModel(runs: .unavailable, imageJobs: .loading)
+            needsYou: TodayNeedsYouModel(preview: nil, failure: "The server returned an error.")
         )
         .navigationTitle("Today")
     }
@@ -866,7 +879,7 @@ extension View {
                 nutrition: .loaded(PreviewFixtures.sampleMealNutrition),
                 nutritionDay: "2026-09-14",
                 onRefresh: {},
-                attention: WorkAttentionModel(runs: .known(3), imageJobs: .known(1))
+                needsYou: TodayNeedsYouModel(preview: PreviewFixtures.sampleTodayNeedsYou)
             )
             .navigationTitle("Today")
         }
@@ -883,7 +896,7 @@ extension View {
                 nutrition: .loaded(PreviewFixtures.sampleMealNutrition),
                 onRefresh: {},
                 highlights: WorkHighlightsModel(),
-                attention: WorkAttentionModel(runs: .known(3), imageJobs: .known(1)))
+                needsYou: TodayNeedsYouModel(preview: PreviewFixtures.sampleTodayNeedsYou))
         }
         .frame(width: 1240, height: 900)
         .environment(PreviewFixtures.signedInModel())

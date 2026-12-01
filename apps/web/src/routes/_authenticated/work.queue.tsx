@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, redirect } from "@tanstack/react-router";
 
 import { RoutePending } from "~/entity/navigation/route-pending";
 import { WorkQueuePage } from "~/features/work-queue/work-queue-page";
@@ -8,6 +8,10 @@ import { RouteErrorComponent } from "~/ui/feedback/route-error";
 
 export const Route = createFileRoute("/_authenticated/work/queue")({
   validateSearch: workQueueSearch,
+  beforeLoad: ({ search }) => {
+    // The member's review rows are Today's Needs you.
+    if (search.view === "human") throw redirect({ to: "/", replace: true });
+  },
   component: WorkQueueRoute,
   pendingComponent: RoutePending,
   errorComponent: RouteErrorComponent,

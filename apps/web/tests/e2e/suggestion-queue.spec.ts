@@ -160,13 +160,15 @@ test("new proposal families require explicit review and preserve merge confirmat
     actionable: true,
     conflict: true,
   });
-  await gotoAuthenticatedPage(page, "/work/suggestions");
-  const table = page.getByRole("table", { name: "Suggestions", exact: true });
-  const conflictRow = table
-    .getByRole("row")
-    .filter({ hasText: "Synthetic conflicting-model evidence" });
+  // Pending review redirects to Today's Needs you with its scope.
+  await gotoAuthenticatedPage(
+    page,
+    `/work/suggestions?family=product_pair&record=product:${conflicted.id}`,
+  );
+  const needsYou = page.getByRole("region", { name: "Needs you" });
+  await expect(needsYou.getByRole("heading", { level: 2 })).toBeVisible();
   await expect(
-    conflictRow.getByRole("button", { name: "Review merge", exact: true }),
+    needsYou.getByRole("button", { name: "Review merge", exact: true }),
   ).toHaveCount(0);
   await gotoAuthenticatedPage(
     page,

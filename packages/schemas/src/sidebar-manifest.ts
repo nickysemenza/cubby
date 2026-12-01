@@ -331,7 +331,7 @@ export const SIDEBAR_SECTIONS = [
         entity: "device",
       },
       {
-        label: "Suggestions",
+        label: "Changes by Cubby",
         route: "/work/suggestions",
         sfSymbol: "lightbulb",
       },

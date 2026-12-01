@@ -302,14 +302,14 @@ test("suggests an existing variant and previews every merge decision for a creat
   await page.locator(`a[href*="candidate=${existing.id}"]`).click();
   await expect(page).toHaveURL(
     (url) =>
-      url.pathname === "/work/suggestions" &&
-      url.searchParams.get("family") === "product_pair" &&
+      url.pathname === "/" &&
+      url.searchParams.get("kind") === "product_merge" &&
       url.searchParams.get("record") === `product:${createdId}`,
   );
   // Title similarity alone stays informational. Seed the separately published
   // actionable proposal whose merge preview this journey exercises.
   await expect(
-    page.getByText("No pending suggestions.", { exact: true }),
+    page.getByText("Nothing needs you", { exact: true }),
   ).toBeVisible();
   const { db } = await createEvidenceHarnessContext(page);
   await publishProductPair(db, {

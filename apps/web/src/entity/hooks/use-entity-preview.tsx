@@ -64,8 +64,9 @@ interface PreviewIntent {
 }
 
 const PREVIEW_INTENT_DELAY_MS = 200;
-const DOCK_MEDIA_QUERY = "(min-width: 1280px)";
-const SHEET_MEDIA_QUERY = "(min-width: 768px) and (max-width: 1279px)";
+const DOCK_MEDIA_QUERY = "(min-width: 768px)";
+// Responsive lists dock from tablet up; the Sheet stays for Sheet-only callers.
+const SHEET_MEDIA_QUERY = "not all";
 
 export type PreviewPresentation = "dock" | "sheet" | "mobile";
 

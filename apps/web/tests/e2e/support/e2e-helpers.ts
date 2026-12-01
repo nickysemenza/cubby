@@ -641,7 +641,7 @@ export async function openCommandPalette(page: Page): Promise<Locator> {
  */
 async function findViaCommandPalette(page: Page, query: string, name: string) {
   const palette = await openCommandPalette(page);
-  await palette.getByPlaceholder("Search or jump to a page\u2026").fill(query);
+  await palette.getByPlaceholder("Search, go, or add\u2026").fill(query);
   const result = palette
     .locator("div.truncate.text-sm", { hasText: name })
     .first();

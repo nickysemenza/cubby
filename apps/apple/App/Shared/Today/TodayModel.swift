@@ -8,10 +8,11 @@ enum TodaySectionState<Value> {
     case failed(String)
 }
 
-/// The phone and readable-width Today reading order: tasks, meals, nutrition, views, then Work
-/// (attention counts, All work and Problems). The audit feed stays in Work › All changes there;
-/// only the Mac dashboard shows recent changes inline.
+/// The phone and readable-width Today reading order: Needs you, tasks, meals, nutrition, views,
+/// then Work (All work and Problems). The audit feed stays in Work › All changes there; only the
+/// Mac dashboard shows recent changes inline.
 enum TodaySection: String, CaseIterable, Identifiable {
+    case needsYou = "Needs you"
     case tasks = "Next up"
     case meals = "Meals today"
     case nutrition = "Nutrition today"
@@ -26,68 +27,6 @@ enum TodayCreation: String, Identifiable {
     case task, meal
     var id: String { rawValue }
     var key: EntityKey { self == .task ? .task : .meal }
-}
-
-/// Today's Work rows: how many Runs and Image jobs wait on a member — the Needs you phase where
-/// the entity declares `presentation.state`, else its declared `attention` saved view — read as
-/// the generic list's server total. A row hides while loading and at zero;
-/// a failed count keeps the row without a number so the path stays reachable.
-@MainActor
-@Observable
-final class WorkAttentionModel {
-    enum Count: Equatable {
-        case loading
-        case known(Int)
-        case unavailable
-    }
-
-    static let savedView = "attention"
-
-    /// The filters the row counts and opens: the opening filters narrowed to Needs you, else the
-    /// `attention` saved view's.
-    static func filters(_ key: EntityKey) -> EntityFilterState? {
-        let descriptor = EntityCatalog[key]
-        if descriptor.presentation.recordState != nil {
-            var filters = EntityFilterState(filters: descriptor.presentation.initialFilters)
-            filters.set(["needs"], for: GenericEntityListModel.phaseGroupingKey)
-            return filters
-        }
-        return descriptor.presentation.savedViews.first { $0.id == savedView }?.filterState
-    }
-
-    private(set) var runs: Count
-    private(set) var imageJobs: Count
-
-    init(runs: Count = .loading, imageJobs: Count = .loading) {
-        self.runs = runs
-        self.imageJobs = imageJobs
-    }
-
-    func refresh(client: CubbyClient) async {
-        async let runs = Self.count(.run, client: client)
-        async let imageJobs = Self.count(.imageJob, client: client)
-        let (runCount, imageJobCount) = await (runs, imageJobs)
-        self.runs = Self.merged(runCount, previous: self.runs)
-        self.imageJobs = Self.merged(imageJobCount, previous: self.imageJobs)
-    }
-
-    /// A failed refresh keeps the last known total rather than dropping a nonzero row.
-    private static func merged(_ next: Count, previous: Count) -> Count {
-        if next == .unavailable, case .known = previous { return previous }
-        return next
-    }
-
-    private static func count(_ key: EntityKey, client: CubbyClient) async -> Count {
-        let descriptor = EntityCatalog[key]
-        guard let filters = filters(key) else { return .unavailable }
-        do {
-            let page = try await client.list(descriptor, pageSize: 1, filters: filters)
-            return page.meta.totalCount.map(Count.known) ?? .unavailable
-        } catch {
-            Diagnostics.report(error, context: "today.attention.\(key.rawValue)")
-            return .unavailable
-        }
-    }
 }
 
 /// Screen state for Today. Each section owns its request, activity, and error so completed data

@@ -230,7 +230,6 @@ export const suggestionListOut = z.object({
   /** Keyset cursor for the next page; null on the last. */
   next: z.string().nullable(),
 });
-export type SuggestionListOut = z.infer<typeof suggestionListOut>;
 
 const suggestionFieldCount = z.object({
   entity: shortcodeEntity,

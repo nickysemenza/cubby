@@ -215,15 +215,6 @@ function useInfiniteTableListPlan<
   };
 }
 
-/** A provider can share the exact list identity without subscribing to its read. */
-export function useInfiniteTableListScope<
-  TFilters,
-  TData extends IdentifiedListRow,
-  TPage extends ListQueryResponse<TData> = ListQueryResponse<TData>,
->(options: UseInfiniteTableListOptions<TFilters, TData, TPage>): string {
-  return useInfiniteTableListPlan(options).scope;
-}
-
 /**
  * Hook for managing infinite-scrolling table list queries.
  *

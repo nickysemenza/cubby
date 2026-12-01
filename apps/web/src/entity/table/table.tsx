@@ -1100,7 +1100,9 @@ function DesktopTableView<TItem extends RowData>({
           className={cn(
             "relative hidden flex-col md:flex",
             !embedded && "border-r border-b border-[var(--border)]",
-            desktopInspector && !embedded && "xl:pr-(--side-panel-width)",
+            // The inspector hook only docks a panel where the presentation is
+            // "dock"; the pane reserves its width whenever one is present.
+            desktopInspector && !embedded && "pr-(--side-panel-width)",
           )}
           style={paneStyle}
         >
@@ -1215,7 +1217,7 @@ function DesktopTableView<TItem extends RowData>({
           {rowContextMenu.menu}
           {desktopInspector && !embedded ? (
             <div
-              className="absolute inset-y-0 right-0 hidden w-(--side-panel-width) overflow-y-auto border-l border-border bg-card transition-[opacity,translate] duration-(--brand-motion-standard) ease-cozy xl:block starting:translate-x-4 starting:opacity-0"
+              className="absolute inset-y-0 right-0 w-(--side-panel-width) overflow-y-auto border-l border-border bg-card transition-[opacity,translate] duration-(--brand-motion-standard) ease-cozy starting:translate-x-4 starting:opacity-0"
               data-desktop-inspector
             >
               {desktopInspector}
@@ -1568,6 +1570,30 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
                     ),
                 )}
               />
+            </TableCell>
+          </TableRow>
+        );
+      }
+      if (item.kind === "add") {
+        return (
+          <TableRow
+            key={`add-${item.key}`}
+            data-group-add-row=""
+            className="border-b border-hairline-soft bg-card hover:bg-card"
+            style={{ height: `${virtualRow.size}px` }}
+          >
+            <TableCell colSpan={colSpan} className="h-full p-0">
+              {/* Pinned to the pane's left edge, like a row detail. */}
+              <div
+                className="sticky left-0 h-full"
+                style={
+                  tableContainerWidth
+                    ? { width: `${tableContainerWidth}px` }
+                    : undefined
+                }
+              >
+                {item.content}
+              </div>
             </TableCell>
           </TableRow>
         );

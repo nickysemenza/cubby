@@ -46,7 +46,9 @@ type GroupedItem =
       occurrenceKey?: string;
     }
   /** An expanded row's full-width detail, directly after its row. */
-  | { kind: "detail"; rowIndex: number; occurrenceKey?: string };
+  | { kind: "detail"; rowIndex: number; occurrenceKey?: string }
+  /** A section's add row, directly under its header. */
+  | { kind: "add"; key: string; content: ReactNode };
 
 /** First estimate for a row detail; the rendered element is then measured. */
 const ROW_DETAIL_ESTIMATE = 160;
@@ -87,6 +89,7 @@ type ResolvedVirtualIndex =
       occurrenceKey?: string;
     }
   | { kind: "detail"; rowIndex: number; occurrenceKey?: string }
+  | { kind: "add"; key: string; content: ReactNode }
   | { kind: "sentinel" };
 
 /**
@@ -153,6 +156,7 @@ function tableVirtualItemKey(
     const item = groupedItems[index];
     if (!item) return `missing:${index}`;
     if (item.kind === "header") return `group:${item.key ?? item.title}`;
+    if (item.kind === "add") return `add:${item.key}`;
     if (item.kind === "detail")
       return `detail:${item.occurrenceKey ?? rowKeys[item.rowIndex] ?? item.rowIndex}`;
     return `row:${item.occurrenceKey ?? rowKeys[item.rowIndex] ?? item.rowIndex}`;

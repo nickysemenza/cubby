@@ -53,7 +53,8 @@ export function ProblemItemsAction<K extends ProblemKey>({
   );
 }
 
-function ProblemItems<K extends ProblemKey>({
+/** One detector's current items, each rendered with its domain's fix. */
+export function ProblemItems<K extends ProblemKey>({
   problemKey,
   recordId,
   matches,
