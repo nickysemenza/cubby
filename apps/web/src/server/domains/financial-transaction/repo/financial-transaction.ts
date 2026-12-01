@@ -627,10 +627,18 @@ const deriveUpdatedTransactionState = (
   const nextAmount = data.amount ?? before.amount;
   const nextPostedDate =
     data.postedDate === undefined ? before.postedDate : data.postedDate;
-  if (nextStatus === "posted" && nextPostedDate === null) {
+  const nextTransactionDate =
+    data.transactionDate === undefined
+      ? before.transactionDate
+      : data.transactionDate;
+  if (
+    nextStatus === "posted" &&
+    nextTransactionDate === null &&
+    nextPostedDate === null
+  ) {
     throw createAppError(
       "FINANCIAL_TRANSACTION_POSTED_DATE_REQUIRED",
-      "Posted financial transactions require a posted date.",
+      "Posted financial transactions require a transaction date or posting date.",
     );
   }
   const linked =

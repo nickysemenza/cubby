@@ -97,6 +97,7 @@ describe("statement spending review and re-import", () => {
     amount = 42.5,
     knownVendor = true,
     rawDescription = "SYNTHETIC ORCHARD",
+    dateKind: "posted" | "transaction" | "unknown" = "posted",
   ) {
     const owner = await createRepoIdentity(ctx, "ledgerParty", {
       name: "Synthetic statement member",
@@ -129,7 +130,7 @@ describe("statement spending review and re-import", () => {
         source: "monarch",
         label: "synthetic-spending.csv",
         fingerprint: "synthetic-spending-import",
-        dateKind: "posted",
+        dateKind,
         rowCountDeclared: null,
         notes: null,
       },
@@ -214,6 +215,85 @@ describe("statement spending review and re-import", () => {
     ).toEqual([{ amount: 19.99 }]);
     await expectFixedPoint();
   });
+
+  it.each([
+    { dateKind: "posted", transactionDate: null, postedDate: "2026-05-04" },
+    {
+      dateKind: "transaction",
+      transactionDate: "2026-05-04",
+      postedDate: null,
+    },
+    { dateKind: "unknown", transactionDate: "2026-05-04", postedDate: null },
+  ] as const)(
+    "projects a $dateKind statement day into one date field",
+    async ({ dateKind, transactionDate, postedDate }) => {
+      const setup = await fixture(
+        null,
+        "member",
+        42.5,
+        true,
+        undefined,
+        dateKind,
+      );
+      const [observation] = await getDb(ctx.db)
+        .select()
+        .from(sourceTransactionRecord);
+      const request = statementDecisionInput.parse({
+        observationId: observation!.shortcode,
+        accountId: setup.account.output.id,
+        application: { action: "create", kindOverride: "purchase" },
+      });
+      expect((await decideStatement(ctx.db, ctx.actor, request)).status).toBe(
+        "applied",
+      );
+      const transactions = () =>
+        getDb(ctx.db).query.financialTransaction.findMany();
+      const before = await transactions();
+      expect(before).toEqual([
+        expect.objectContaining({
+          transactionDate,
+          postedDate,
+          status: "posted",
+          amount: 4250n,
+        }),
+      ]);
+      await expectFixedPoint();
+      expect(await transactions()).toEqual(before);
+
+      const updatedNotes = await updateFinancialTransaction(
+        ctx.db,
+        before[0]!.shortcode,
+        { notes: "Synthetic source note" },
+        ctx.actor,
+      );
+      expect(updatedNotes.output).toMatchObject({
+        status: "posted",
+        amount: 42.5,
+        transactionDate,
+        postedDate,
+      });
+
+      const additionalDate = "2026-05-06";
+      const edited = await updateFinancialTransaction(
+        ctx.db,
+        before[0]!.shortcode,
+        dateKind === "posted"
+          ? { transactionDate: additionalDate }
+          : { postedDate: additionalDate },
+        ctx.actor,
+      );
+      expect(edited.output).toMatchObject({
+        status: "posted",
+        amount: 42.5,
+        transactionDate:
+          dateKind === "posted" ? additionalDate : transactionDate,
+        postedDate: dateKind === "posted" ? postedDate : additionalDate,
+      });
+      const independentDates = await transactions();
+      await expectFixedPoint();
+      expect(await transactions()).toEqual(independentDates);
+    },
+  );
 
   it("books a statement charge with stable linked records through the kernel", async () => {
     const setup = await fixture("kernel-charge-one");

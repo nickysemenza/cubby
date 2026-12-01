@@ -272,6 +272,7 @@ export function parseBankDescriptor(raw: string | null | undefined) {
 
 const postedDateStatusSchema = z.object({
   status: financialTransactionStatus,
+  transactionDate: plainDate.nullable(),
   postedDate: plainDate.nullable(),
 });
 
@@ -279,9 +280,16 @@ export const postedRequiresDate = <T extends z.ZodType>(schema: T) =>
   schema.refine(
     (value) => {
       const transaction = postedDateStatusSchema.parse(value);
-      return transaction.status !== "posted" || transaction.postedDate !== null;
+      return (
+        transaction.status !== "posted" ||
+        transaction.transactionDate !== null ||
+        transaction.postedDate !== null
+      );
     },
-    { message: "posted transactions require postedDate", path: ["postedDate"] },
+    {
+      message: "Posted transactions require a transaction date or posting date",
+      path: ["postedDate"],
+    },
   );
 
 export function financialTransactionReadSchemas<S extends z.ZodRawShape>(

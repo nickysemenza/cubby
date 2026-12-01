@@ -428,7 +428,8 @@ export function projectFinancialRows(
     ) =>
       cents(Number(transaction.amount)) === cents(normalizedAmount) &&
       transaction.status === "posted" &&
-      transaction.postedDate === row.date;
+      (transaction.postedDate === row.date ||
+        transaction.transactionDate === row.date);
     const alreadyRecorded = exactOccurrence.length
       ? exactOccurrence
       : providerMatches.length === 1 &&
