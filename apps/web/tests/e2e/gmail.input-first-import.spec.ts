@@ -252,58 +252,20 @@ test("connects Google and retains Gmail MIME evidence without economic writes", 
     name: "Mail coverage by Vendor and mailbox",
   });
   await expect(
-    page.getByRole("table", { name: "Mailbox discovery status" }),
+    page.getByRole("list", { name: "Mailbox health", exact: true }),
   ).toBeVisible();
-  await expect(
-    page.getByRole("heading", { name: "Sender resolution", exact: true }),
-  ).toBeVisible();
-  await page
-    .getByRole("region", { name: "Seller unresolved", exact: true })
-    .getByRole("button", { name: /^Seller unresolved · \d+$/ })
-    .click();
-  await expect(
-    page.getByRole("region", { name: "Seller unresolved", exact: true }),
-  ).toContainText(/Showing \d+ of \d+/);
-  const senderResolution = page.getByRole("region", {
-    name: "Sender resolution",
-    exact: true,
-  });
-  await expect(
-    senderResolution.getByRole("checkbox", { name: "Select all", exact: true }),
-  ).toBeVisible();
-  await senderResolution
-    .getByRole("checkbox", { name: "Select all", exact: true })
-    .click();
-  await expect(
-    senderResolution.getByRole("checkbox", { name: "Select all", exact: true }),
-  ).toBeChecked();
-  await senderResolution
-    .getByRole("checkbox", { name: "Select all", exact: true })
-    .click();
-  await page.setViewportSize({ width: 390, height: 844 });
-  const discoveryRegion = page.getByRole("region", {
-    name: "Mailbox discovery",
-    exact: true,
-  });
-  await discoveryRegion
-    .getByText("Discovery details", { exact: true })
-    .filter({ visible: true })
+  await coverage
+    .getByRole("row")
+    .filter({ hasText: "Unattributed senders" })
+    .getByRole("button", { name: /Emails? · \d+ senders?$/ })
     .first()
     .click();
-  await expect(
-    discoveryRegion
-      .getByText("Imported Emails", { exact: true })
-      .filter({ visible: true })
-      .first(),
-  ).toBeVisible();
-  const senderRegion = page.getByRole("region", {
-    name: "Sender resolution",
+  const needingAttribution = page.getByRole("region", {
+    name: "Senders needing attribution",
     exact: true,
   });
-  await senderRegion
-    .getByText("Sender details", { exact: true })
-    .filter({ visible: true })
-    .first()
+  await needingAttribution
+    .getByRole("button", { name: sharedSender, exact: true })
     .click();
   await expect(
     page
@@ -323,18 +285,36 @@ test("connects Google and retains Gmail MIME evidence without economic writes", 
     .getByRole("button", { name: "Confirm Vendor", exact: true })
     .click();
   await expect(
-    page.getByRole("button", { name: "Close inspector", exact: true }),
+    page.getByRole("button", { name: "All senders", exact: true }),
+  ).toHaveCount(0);
+  await expect(needingAttribution).toBeVisible();
+  await expect(
+    needingAttribution.getByRole("button", { name: sharedSender, exact: true }),
   ).toHaveCount(0);
   const [mappedVendor] = await database
     .select({ senders: schema.vendor.orderEmailSenders })
     .from(schema.vendor)
     .where(eq(schema.vendor.shortcode, seededVendor.id));
   expect(mappedVendor?.senders).toEqual(expect.arrayContaining([sharedSender]));
+  await page
+    .getByRole("button", { name: "Close inspector", exact: true })
+    .click();
+  const row = coverage.getByRole("row").filter({ hasText: vendorName });
+  await expect(row).toBeVisible();
+  await page
+    .getByRole("tab", { name: /Never searched/ })
+    .last()
+    .click();
+  await expect(page).toHaveURL(/view=never_searched/);
+  await expect(row).toBeVisible();
+  await page.getByRole("tab", { name: /All coverage/ }).click();
+  const cell = row.getByRole("button", { name: /\d+ orders?/ }).first();
+  await cell.click();
+  const searches = page.getByRole("region", { name: "Searches", exact: true });
   await expect(
-    senderRegion.getByText(sharedSender, { exact: true }),
-  ).toHaveCount(0);
-  await page.setViewportSize({ width: 1280, height: 900 });
-  await coverage
+    searches.getByText(`from:${sender}`, { exact: true }),
+  ).toBeVisible();
+  await searches
     .getByRole("button", { name: sharedSender, exact: true })
     .click();
   await expect(
@@ -349,119 +329,11 @@ test("connects Google and retains Gmail MIME evidence without economic writes", 
     .getByRole("button", { name: "Close inspector", exact: true })
     .click();
   await page.setViewportSize({ width: 1280, height: 900 });
-  await senderRegion
-    .getByRole("tab", { name: "Shared senders", exact: true })
-    .click();
-  await expect(
-    senderRegion.getByPlaceholder("Search senders, mailboxes, or queries"),
-  ).toBeVisible();
-  await expect(
-    senderRegion.getByRole("columnheader", {
-      name: "Historical search",
-      exact: true,
-    }),
-  ).toHaveCount(0);
-  await test.info().attach("Sender resolution desktop coverage", {
-    body: await senderRegion.screenshot(),
+  await test.info().attach("Mail coverage desktop grid", {
+    body: await coverage.screenshot(),
     contentType: "image/png",
   });
-  await expect(
-    coverage.getByRole("button", { name: "Sort by Domains", exact: true }),
-  ).toBeVisible();
-  await expect(
-    coverage.getByRole("button", {
-      name: "Sort by Sender addresses",
-      exact: true,
-    }),
-  ).toBeVisible();
-  await coverage
-    .getByRole("checkbox", { name: "Select all", exact: true })
-    .click();
-  await expect(
-    coverage.getByRole("checkbox", { name: "Select all", exact: true }),
-  ).toBeChecked();
-  await coverage
-    .getByRole("checkbox", { name: "Select all", exact: true })
-    .click();
-  await senderRegion
-    .getByRole("tab", { name: "Shared senders", exact: true })
-    .click();
-  await expect(
-    senderRegion.getByText(sharedSender, { exact: true }),
-  ).toHaveCount(0);
-  await expect(
-    senderRegion.getByRole("cell", {
-      name: "noreply@order.online",
-      exact: true,
-    }),
-  ).toBeVisible();
-  // The scalar cell contains both the original address and the newly verified address.
-  const senderCell = coverage.getByRole("cell").filter({
-    has: page.getByRole("button", { name: sharedSender, exact: true }),
-  });
-  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
-  await senderCell.click({ position: { x: 2, y: 2 } });
-  await page.keyboard.press("ControlOrMeta+c");
-  await expect
-    .poll(() => page.evaluate(() => navigator.clipboard.readText()))
-    .toBe(mappedVendor?.senders.join(", "));
-  await coverage
-    .getByRole("button", { name: sharedSender, exact: true })
-    .evaluate((cell) => {
-      const range = document.createRange();
-      const text = document
-        .createTreeWalker(cell, NodeFilter.SHOW_TEXT)
-        .nextNode();
-      if (!text) throw new Error("Sender cell must contain source text");
-      range.setStart(text, 0);
-      range.setEnd(text, 8);
-      const selection = window.getSelection();
-      selection?.removeAllRanges();
-      selection?.addRange(range);
-    });
-  await page.keyboard.press("ControlOrMeta+c");
-  await expect
-    .poll(() => page.evaluate(() => navigator.clipboard.readText()))
-    .toBe(sharedSender.slice(0, 8));
-  await page.evaluate(() => window.getSelection()?.removeAllRanges());
-  const row = coverage.getByRole("row").filter({ hasText: vendorName });
-  await expect(row).toBeVisible();
-  await expect(
-    coverage.getByRole("columnheader", { name: /Queue/ }),
-  ).toBeVisible();
-  await page
-    .getByRole("tab", { name: /Never searched/ })
-    .last()
-    .click();
-  await expect(page).toHaveURL(/view=never_searched/);
-  await expect(row).toBeVisible();
-  await page.getByRole("tab", { name: /All coverage/ }).click();
-  await page
-    .getByRole("button", { name: /^Columns/ })
-    .last()
-    .click();
-  await page
-    .getByRole("checkbox", { name: "Show Search coverage", exact: true })
-    .click();
-  await page
-    .getByRole("checkbox", { name: "Show Linked Emails", exact: true })
-    .click();
-  await page.keyboard.press("Escape");
-  await row.getByRole("button", { name: /^Search coverage for/ }).click();
-  await expect(
-    page.getByRole("heading", { name: "Search coverage", exact: true }),
-  ).toBeVisible();
-  await expect(page.getByText(`from:${sender}`, { exact: true })).toBeVisible();
-  await page.keyboard.press("Escape");
-  await row.getByRole("button", { name: /^Linked Emails for/ }).click();
-  await expect(
-    page.getByRole("heading", {
-      name: "Emails linked to Purchases",
-      exact: true,
-    }),
-  ).toBeVisible();
-  await page.keyboard.press("Escape");
-  await row.click();
+  await cell.click();
   await expect(
     page.getByRole("button", { name: "Import next", exact: true }),
   ).toBeEnabled();
