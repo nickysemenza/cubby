@@ -125,7 +125,14 @@ Keep existing actionable account/identity/correction review visible. Missing sou
 
 ### Accept retained history
 
-On a member's explicit instruction to book retained history, use `finance`
+Book retained history automatically when the current posted original proves the
+account, occurrence, signed amount and date, the booking has one supported
+outcome, and ownership and duplicate checks agree. This authority applies
+across accounts and dates. Honor an explicit member limit on a particular
+operation. Ask only when the booking depends on a private fact or an unresolved
+choice, such as an intended split. Wait for missing external evidence.
+
+Use `finance`
 with `action: "apply"` and `history: { accounts: "all" }`, or set
 `history.accountId` to the resolved Financial Account shortcode. Optional
 `from` and `to` are inclusive statement dates. Read the accepted, already-booked
@@ -136,7 +143,9 @@ Repeat the selector with `previewAfter` set to `preview.nextAfter` and sum
 the per-account counts until it is null. Distinguish proven copies of booked
 charges, likely-duplicate holds, new charges and other evidence waits. Count
 selection collisions per affected head. Cross-source neighbors four to seven
-days apart are outside the booking matcher and may double-book.
+days apart are outside the booking matcher and may double-book. Before applying
+a selector, verify that its entire write set meets the booking rule. Narrow a
+mixed selector. Read back the occurrence owner, ledger effects and receipt.
 Background Work shows the selection draining under the household window pace
 and budget, including the merchant and loan questions its bookings require. Existing acceptances are safe to replay. Inspect likely duplicates through
 the bank-event identity actions. Leave unresolved evidence for its owning rule.
