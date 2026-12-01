@@ -789,7 +789,6 @@ export function createPurchaseEvent({
             bindings,
             eventBindings,
             storedBindings,
-            accounts,
           ] = await Promise.all([
             scoped.lookup(
               purchase,
@@ -835,11 +834,6 @@ export function createPurchaseEvent({
               events: orderEvents,
               accepted: true,
             }),
-            scoped.lookup(
-              financialAccount,
-              accountCore,
-              transaction ? [transaction.accountId] : [],
-            ),
           ]);
           const purchaseIds = [
             ...new Set([
@@ -903,15 +897,6 @@ export function createPurchaseEvent({
             ...(transaction ? [transaction] : []),
             ...settlementTransactions.values(),
           ]);
-          const moreAccounts = await scoped.lookup(
-            financialAccount,
-            accountCore,
-            allTransactions.map((row) => row.accountId),
-          );
-          const allAccounts = unique([
-            ...accounts.values(),
-            ...moreAccounts.values(),
-          ]);
           const allVendors = unique([
             ...vendors,
             ...(
@@ -924,31 +909,16 @@ export function createPurchaseEvent({
               )
             ).values(),
           ]);
-          const [parties, categories] = await Promise.all([
-            scoped.rows(ledgerParty, [
-              ...referenceIdsOf(key, "ledgerParty"),
-              ...allAccounts.flatMap((row) =>
-                [row.ledgerPartyId, row.primaryCardholderId].filter(
-                  (id): id is NonNullable<typeof id> => !!id,
-                ),
-              ),
-              ...attributions.flatMap((row) =>
-                row.ledgerPartyId ? [row.ledgerPartyId] : [],
-              ),
-            ]),
-            scoped.rows(
-              spendingCategory,
-              referenceIdsOf(key, "spendingCategory"),
-            ),
-          ]);
+          const categories = await scoped.rows(
+            spendingCategory,
+            referenceIdsOf(key, "spendingCategory"),
+          );
           return [
             key,
             {
               key,
               historyBooking: historyBookings.has(key),
               transactions: allTransactions,
-              accounts: allAccounts,
-              parties: [...parties.values()],
               purchases: [...purchases.values()],
               expenses,
               allocations: unique([
@@ -968,7 +938,7 @@ export function createPurchaseEvent({
               ),
               settlementOccurrences: [],
               manuals: ownManuals,
-            } satisfies BankInput,
+            } satisfies Omit<BankInput, "accounts" | "parties">,
             { eventBindings, storedBindings },
           ] as const;
         }),
@@ -1050,20 +1020,38 @@ export function createPurchaseEvent({
                 row.currentObservationId ? [row.currentObservationId] : [],
               ),
             );
-            await scoped.lookup(
-              financialAccount,
-              accountAliases,
-              [...statementHeads.values()].map((head) => {
-                const provider = statementProviderAccountId(
-                  head.source,
-                  head.providerAccountId,
-                  head.providerData,
-                );
-                return provider
-                  ? externalAlias(head.source, provider)
-                  : descriptionAlias(head.source, head.accountDescriptor);
-              }),
-            );
+            const [accounts] = await Promise.all([
+              scoped.lookup(
+                financialAccount,
+                accountCore,
+                input.transactions.map((row) => row.accountId),
+              ),
+              scoped.lookup(
+                financialAccount,
+                accountAliases,
+                [...statementHeads.values()].map((head) => {
+                  const provider = statementProviderAccountId(
+                    head.source,
+                    head.providerAccountId,
+                    head.providerData,
+                  );
+                  return provider
+                    ? externalAlias(head.source, provider)
+                    : descriptionAlias(head.source, head.accountDescriptor);
+                }),
+              ),
+            ]);
+            const parties = await scoped.rows(ledgerParty, [
+              ...referenceIdsOf(key, "ledgerParty"),
+              ...accounts.flatMap((row) =>
+                [row.ledgerPartyId, row.primaryCardholderId].filter(
+                  (id): id is NonNullable<typeof id> => !!id,
+                ),
+              ),
+              ...input.attributions.flatMap((row) =>
+                row.ledgerPartyId ? [row.ledgerPartyId] : [],
+              ),
+            ]);
             return [
               key,
               {
@@ -1071,6 +1059,8 @@ export function createPurchaseEvent({
                   scoped,
                   {
                     ...input,
+                    accounts,
+                    parties: [...parties.values()],
                     occurrences: canonical,
                     settlementOccurrences: [
                       ...ownersOf(settlingOf.get(key)!).flatMap((owner) => {
