@@ -376,12 +376,41 @@ describe("settlement from retained order evidence", () => {
   it("limits an Email-wide Purchase assignment to a single retained order", async () => {
     const setup = await world();
     const run = await startImportRunFixture(ctx.db, setup.run);
+    const db = getDb(ctx.db);
+    const checksum = "a".repeat(64);
+    const [original] = await db
+      .insert(orderMail)
+      .values({
+        ledgerPartyId: setup.party.id,
+        rawChecksum: checksum,
+        content: {
+          snippet: null,
+          bodyText: "Synthetic orders",
+          bodyHtml: null,
+          headers: {},
+        },
+      })
+      .returning();
+    await db.insert(orderMailEvent).values([
+      {
+        orderMailId: original!.id,
+        event: "confirmation",
+        orderId: "SYNTHETIC-ORDER-A",
+        sourceKey: "confirmation",
+      },
+      {
+        orderMailId: original!.id,
+        event: "labels_removed",
+        sourceKey: "history-label",
+      },
+    ]);
     const email = await insertWithShortcode(ctx.db, "email", {
       ledgerPartyId: setup.party.id,
       mailboxId: "synthetic-settlement-mailbox",
       messageId: "synthetic-multi-order-message",
       status: "completed",
-      checksum: "a".repeat(64),
+      checksum,
+      orderMailId: original!.id,
     });
     const first = await syntheticOrder(
       setup,

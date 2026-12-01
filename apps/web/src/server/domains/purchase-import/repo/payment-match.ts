@@ -1,6 +1,7 @@
 import { cardLastFoursOn } from "@cubby/schemas/financial-account";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { decisionChannel } from "@cubby/schemas/kernel/stage";
+import { mailEvent } from "@cubby/schemas/mailbox-research";
 import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 import { moneyToMinor } from "@cubby/shared";
 import { sql } from "drizzle-orm";
@@ -21,7 +22,7 @@ import {
   vendor,
   vendorAccount,
 } from "~/server/db/schema";
-import { originalEvents } from "~/server/domains/email/repo/email-purchase-links";
+import { originalEvents } from "~/server/domains/email/repo/email-read-indexes";
 import { allocationSetViolation } from "~/server/domains/financial-transaction/policy/allocation-set";
 import {
   amountPayments,
@@ -259,7 +260,6 @@ function chosenOrderScope(input: PaymentMatchInput, order: Order, c: Pure) {
 }
 
 const emailEventLink = z.object({
-  eventId: z.string(),
   decision: z.enum(["linked", "dismissed"]),
   active: z.boolean().optional(),
 });
@@ -620,7 +620,7 @@ export const paymentMatching: Pick<
     source.table(email, ["orderMailId", "deletedAt"]),
     source.table(
       orderMailEvent,
-      ["orderMailId", "orderId", "supersededAt"],
+      ["orderMailId", "event", "orderId", "supersededAt"],
       [originalEvents],
     ),
     source.table(sourceOrderObservation, [
@@ -859,7 +859,8 @@ export const paymentMatching: Pick<
                       events: events.filter(
                         (event) =>
                           event.orderMailId === mail.orderMailId &&
-                          !event.supersededAt,
+                          !event.supersededAt &&
+                          mailEvent.safeParse(event.event).success,
                       ),
                     },
                   ] as const,
@@ -978,7 +979,6 @@ export const paymentMatching: Pick<
           if (
             link?.kind === "set" &&
             evidence.success &&
-            evidence.data.eventId === event.id &&
             evidence.data.decision === "linked" &&
             evidence.data.active !== false
           )

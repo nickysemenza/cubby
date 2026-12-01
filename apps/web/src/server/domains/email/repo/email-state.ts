@@ -45,12 +45,12 @@ import {
   emailLinkDecisionsReadForEmails,
 } from "~/server/domains/email/repo/email-decision-sql";
 import {
-  originalEvents,
   foldScopedEmailPurchaseFacts,
   strongestLinkState,
   emailSuggestedEvidenceSql,
   readExactOrderLinkCandidates,
 } from "~/server/domains/email/repo/email-purchase-links";
+import { originalEvents } from "~/server/domains/email/repo/email-read-indexes";
 import {
   emailEvidence,
   mailOwnerUserIdSql,
