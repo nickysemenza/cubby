@@ -432,21 +432,28 @@ export async function claimScopeBatch(
     chosen AS MATERIALIZED (
       SELECT kinds.kind, kinds.lane, classes.routine, head.retry FROM kinds CROSS JOIN classes
       CROSS JOIN LATERAL (
-        SELECT d."lastError" IS NOT NULL AS retry FROM "ScopeDirty" d
+        SELECT (d."lastError" IS NOT NULL AND d."waitCause" IS NULL) AS retry FROM "ScopeDirty" d
         WHERE d.lane = kinds.lane AND d."scopeKind" = kinds.kind AND d.routine = classes.routine
           AND ${claimableScope(sql`d`)} ${eligible} ${restrict(sql`d`)}
         ORDER BY d."availableAt", d.seq LIMIT 1
       ) head ORDER BY classes.routine, kinds.position LIMIT 1
-    ), picked AS (
-      -- The limit applies after locked rows are skipped, and the predicates are rechecked under each row lock.
+    ), picked_batch AS (
       SELECT d."scopeKind", d."scopeKey" FROM "ScopeDirty" d
       WHERE d.lane = (SELECT lane FROM chosen) AND d."scopeKind" = (SELECT kind FROM chosen)
         AND d.routine = (SELECT routine FROM chosen)
         AND ${claimableScope(sql`d`)} ${eligible} ${restrict(sql`d`)}
-      ORDER BY d."availableAt", d.seq
-      -- Retry a failed background batch one scope at a time; each scope keeps its original publication fences.
-      LIMIT (SELECT CASE WHEN retry AND ${only === undefined} THEN 1 ELSE ${limit}::int END FROM chosen)
-      FOR UPDATE SKIP LOCKED
+        AND (${only !== undefined} OR (NOT (SELECT retry FROM chosen) AND (d."lastError" IS NULL OR d."waitCause" IS NOT NULL)))
+       ORDER BY d."availableAt", d.seq LIMIT ${limit} FOR UPDATE SKIP LOCKED
+    ), picked_retry AS (
+      SELECT d."scopeKind", d."scopeKey" FROM "ScopeDirty" d
+      WHERE d.lane = (SELECT lane FROM chosen) AND d."scopeKind" = (SELECT kind FROM chosen)
+        AND d.routine = (SELECT routine FROM chosen)
+        AND ${claimableScope(sql`d`)} ${eligible} ${restrict(sql`d`)}
+        AND ${only === undefined} AND (SELECT retry FROM chosen)
+        AND d."lastError" IS NOT NULL AND d."waitCause" IS NULL
+       ORDER BY d."availableAt", d.seq LIMIT 1 FOR UPDATE SKIP LOCKED
+    ), picked AS (
+      SELECT * FROM picked_batch UNION ALL SELECT * FROM picked_retry
     )
     UPDATE "ScopeDirty" d SET "claimToken" = ${token}::uuid,
       "claimDeadline" = least(now() + ${leaseInterval(CLAIM_LEASE_MS)},

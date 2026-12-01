@@ -145,6 +145,7 @@ export async function markDirty(
         reason = excluded.reason,
         routine = "ScopeDirty".routine AND excluded.routine,
         attempts = 0,
+        "lastError" = NULL,
         "availableAt" = LEAST("ScopeDirty"."availableAt", now()),
         "waitCause" = NULL,
         "updatedAt" = now()

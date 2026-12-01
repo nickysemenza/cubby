@@ -1891,7 +1891,7 @@ async function applyBatch(
           RETURNING d."scopeKind", d."scopeKey"
         ), released AS (
           -- A publication ends the scope's run of conflicts.
-          UPDATE "ScopeDirty" d SET "claimToken" = NULL, "claimDeadline" = NULL, conflicts = 0
+          UPDATE "ScopeDirty" d SET "claimToken" = NULL, "claimDeadline" = NULL, conflicts = 0, "lastError" = NULL
           FROM wanted
           WHERE d."scopeKind" = wanted.kind AND d."scopeKey" = wanted.key AND d."claimToken" = wanted.token
             AND NOT EXISTS (SELECT 1 FROM done WHERE done."scopeKind" = d."scopeKind" AND done."scopeKey" = d."scopeKey")
