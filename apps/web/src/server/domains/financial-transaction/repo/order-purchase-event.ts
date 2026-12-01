@@ -61,8 +61,8 @@ type OrderSeed = {
   baseline?: boolean;
 };
 
-// Incomplete order evidence leaves the accepted manual graph in force.
-function keepIncompleteOrder(
+// Retain exact manual bindings for the accepted graph that still exists.
+function keepAcceptedManualGraph(
   input: Input,
   c: Pure,
   manualSeeds: readonly OrderSeed[],
@@ -119,6 +119,93 @@ function keepIncompleteOrder(
       c.bind(snapshot, eventKey);
   }
   return keep(c);
+}
+
+function keepsHistoricalAggregate(
+  input: Input,
+  c: Pure,
+  {
+    purchase,
+    aggregate,
+    charge,
+    order,
+    orders,
+    seeds,
+  }: {
+    purchase: Input["purchases"][number];
+    aggregate: Input["expenses"][number];
+    charge: Input["transactions"][number];
+    order: Input["orders"][number];
+    orders: readonly Input["orders"][number][];
+    seeds: readonly OrderSeed[];
+  },
+) {
+  const vendor = input.vendors.find(
+    (row) => row.id === purchase.vendorId && !row.deletedAt,
+  );
+  const expectation =
+    charge.itemizationExpectation ??
+    purchase.itemizationExpectation ??
+    vendor?.itemizationExpectation;
+  const printedOrderId = order.observation.extraction.candidate?.orderId;
+  if (
+    !vendor ||
+    expectation !== "not_expected" ||
+    charge.status !== "posted" ||
+    charge.kind !== "purchase" ||
+    order.policy.unpriced ||
+    order.totalMinor !== charge.amount ||
+    aggregate.cost !== charge.amount ||
+    aggregate.productId !== null ||
+    aggregate.productQuantity !== null ||
+    order.date !== purchase.date ||
+    (purchase.statedTotal !== null && purchase.statedTotal !== charge.amount) ||
+    purchase.vendorId !== order.observation.vendorId ||
+    (purchase.orderId &&
+      printedOrderId &&
+      normalizeOrderKey(purchase.orderId) !== normalizeOrderKey(printedOrderId))
+  )
+    return false;
+
+  const snapshot = seeds.find(
+    (seed) =>
+      seed.target === expenseRecords &&
+      seed.baseline &&
+      seed.values.cost === aggregate.cost &&
+      seed.values.lineBasis === "allocation" &&
+      c.recordId(expenseRecords, seed.naturalKey) === aggregate.id,
+  );
+  const acceptedAt = input.manuals.find(
+    (row) => row.id === snapshot?.fact,
+  )?.createdAt;
+  if (
+    !acceptedAt ||
+    orders.some(
+      (row) =>
+        row.refund ||
+        row.observation.createdAt > acceptedAt ||
+        orderEventKey(row.observation) !== orderEventKey(order.observation),
+    ) ||
+    input.expenses.some(
+      (row) =>
+        !row.deletedAt &&
+        row.purchaseId === purchase.id &&
+        row.id !== aggregate.id,
+    )
+  )
+    return false;
+
+  const allocations = input.allocations.filter(
+    (row) =>
+      !row.deletedAt &&
+      (row.purchaseId === purchase.id || row.transactionId === charge.id),
+  );
+  return (
+    allocations.length === 1 &&
+    allocations[0]?.purchaseId === purchase.id &&
+    allocations[0].transactionId === charge.id &&
+    allocations[0].amountMinor === charge.amount
+  );
 }
 
 /** Accepted order facts complete the same purchase event in either arrival order. */
@@ -300,7 +387,7 @@ export function reconcileOrderPurchase(
   const candidate = accepted.observation.extraction.candidate;
   if (!candidate) {
     c.gap.evidence("readable order details", "agent");
-    return keepIncompleteOrder(input, c, manualSeeds);
+    return keepAcceptedManualGraph(input, c, manualSeeds);
   }
   const requestedKeys = [
     ...new Set(
@@ -473,7 +560,7 @@ export function reconcileOrderPurchase(
       `order details: ${accepted.policy.semanticPlan.writeBlockReason ?? "missing accepted order"}`,
       "agent",
     );
-    return keepIncompleteOrder(input, c, manualSeeds);
+    return keepAcceptedManualGraph(input, c, manualSeeds);
   }
   const principal = accepted.lines.filter(
     (line) => line.lineKind === "principal",
@@ -491,7 +578,7 @@ export function reconcileOrderPurchase(
       "priced order lines that conserve the accepted total",
       "agent",
     );
-    return keepIncompleteOrder(input, c, manualSeeds);
+    return keepAcceptedManualGraph(input, c, manualSeeds);
   }
   const otherOrderOwner = input.purchases.find(
     (row) =>
@@ -588,6 +675,43 @@ export function reconcileOrderPurchase(
   // Only the reviewed source's complete line mapping can turn the stored
   // aggregate into an item in this pass. An ordinary basis edit is insufficient.
   const oldLump = reviewedItemization ? undefined : recordedLump;
+  // Keep a fully settled aggregate when older order details are optional.
+  if (
+    ownsLivePurchase &&
+    oldLump &&
+    currentBank &&
+    sourceScope(accepted.observation.id) === input.key &&
+    ![...scopeChoices.keys()].some(
+      (field) =>
+        field.startsWith("line:") ||
+        field.startsWith("line-record:") ||
+        field.startsWith("record:") ||
+        [
+          "vendorAccountId",
+          "defaultTrade",
+          "defaultProjectId",
+          "purchaserId",
+          "spendingCategoryId",
+        ].includes(field),
+    ) &&
+    !input.payments.some((payment) =>
+      ownOrders.some(({ observation }) =>
+        paymentBelongsToOrder(payment, observation),
+      ),
+    ) &&
+    !lumpDecisions.has("lineBasis") &&
+    !lumpDecisions.has("cost") &&
+    !lumpDecisions.has("productId") &&
+    keepsHistoricalAggregate(input, c, {
+      purchase: existingPurchase,
+      aggregate: oldLump,
+      charge: currentBank,
+      order: accepted,
+      orders: ownOrders,
+      seeds: manualSeeds,
+    })
+  )
+    return keepAcceptedManualGraph(input, c, manualSeeds);
   const lumpChoices = oldLump ? lumpDecisions : new Map();
   const acceptedLump = oldLump
     ? {
