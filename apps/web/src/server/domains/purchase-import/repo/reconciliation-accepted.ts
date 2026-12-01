@@ -1350,7 +1350,8 @@ async function settleAcceptedProductFindings(
   const lines = resolution.lines.filter(
     (line) => line.productId || line.newProduct,
   );
-  if (!lines.length || !state.fact.ledgerPartyId) return;
+  const ledgerPartyId = state.fact.ledgerPartyId;
+  if (!lines.length || !ledgerPartyId) return;
   await withTransaction(db, async (tx) => {
     const open = await tx
       .select()
@@ -1359,7 +1360,7 @@ async function settleAcceptedProductFindings(
         and(
           eq(runFinding.entityKind, "purchase"),
           eq(runFinding.entityId, state.target.id),
-          eq(runFinding.ledgerPartyId, state.fact.ledgerPartyId),
+          eq(runFinding.ledgerPartyId, ledgerPartyId),
           eq(runFinding.kind, "product_unresolved"),
           eq(runFinding.active, true),
           eq(runFinding.status, "pending"),
