@@ -443,11 +443,12 @@ on hover).
   field's effective value is not empty. Cell selection skips them.
 - `TableColumnCue({ table })` (`ui/data-table/table-column-cue.tsx`) draws
   "+N empty", a menu that names and restores those columns, and "+N columns ›",
-  which counts the unpinned columns past the pane's end and scrolls the pane.
-  The table publishes both to a store keyed by its instance. The pane draws the
-  cue at the end of its header row; a host that places `TableColumnCue` in its
-  own heading takes over, and the header-row cue steps aside while it is
-  mounted.
+  which counts the unpinned columns past the pane's end or under the cue and
+  scrolls the pane. The table publishes both to a store keyed by its instance.
+  The pane draws the cue at the end of its header row, and the trailing gutter
+  is never narrower than it (`--table-cue-width`), so the last column scrolls
+  out from under it; a host that places `TableColumnCue` in its own heading
+  takes over, and the header-row cue steps aside while it is mounted.
 - Clipped values spill over neighbours instead of widening; see
   [clipped names](#clipped-names).
 - Select (32px), Image and the identity are structural leading columns, kept

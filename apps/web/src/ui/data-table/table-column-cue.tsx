@@ -1,7 +1,13 @@
 import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
 import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
 import type { RowData } from "@tanstack/react-table";
-import { type ReactNode, useEffect, useSyncExternalStore } from "react";
+import {
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useSyncExternalStore,
+} from "react";
 
 import { Button } from "~/ui/primitives/button";
 import {
@@ -14,6 +20,7 @@ import {
   DropdownMenuTrigger,
 } from "~/ui/primitives/dropdown-menu";
 
+import { TABLE_CUE_WIDTH_VARIABLE } from "./column-layout";
 import { columnLabel } from "./data-table-view-options";
 import type { CubbyTable } from "./table-features";
 
@@ -194,13 +201,34 @@ export function RecordTableCue<TItem extends RowData>({
 
 /**
  * The end of the pane's header row, pinned while the grid scrolls beneath it;
- * it holds the page list's cue or a record table's yielding one.
+ * it holds the page list's cue or a record table's yielding one. Its width
+ * widens the trailing gutter, so no header stays under it.
  */
 export function HeaderRowCue({ children }: { children: ReactNode }) {
+  const cue = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const element = cue.current;
+    const pane = element?.parentElement?.parentElement;
+    if (!element || !pane || !globalThis.ResizeObserver) return;
+    const observer = new ResizeObserver(() =>
+      pane.style.setProperty(
+        TABLE_CUE_WIDTH_VARIABLE,
+        `${element.offsetWidth}px`,
+      ),
+    );
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+      pane.style.removeProperty(TABLE_CUE_WIDTH_VARIABLE);
+    };
+  }, []);
   return (
     <div className="pointer-events-none sticky top-0 left-0 z-40 h-0 w-full">
       {/* Opaque under the cue, fading over its leading 20px; gone when empty. */}
-      <div className="pointer-events-auto absolute top-0 right-0 flex h-(--table-header-height) items-center bg-[linear-gradient(to_left,var(--card)_calc(100%-20px),transparent)] pr-1 pl-5 empty:hidden">
+      <div
+        ref={cue}
+        className="pointer-events-auto absolute top-0 right-0 flex h-(--table-header-height) items-center bg-[linear-gradient(to_left,var(--card)_calc(100%-20px),transparent)] pr-1 pl-5 empty:hidden"
+      >
         {children}
       </div>
     </div>

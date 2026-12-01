@@ -8,7 +8,11 @@ import { useHydrated } from "~/ui/hooks/use-hydrated";
 import { useIsMobile } from "~/ui/hooks/use-mobile";
 
 import type { InfiniteScrollControls } from "../../entity/hooks/use-infinite-table-list";
-import { columnWidthVariables, emptyColumnIds } from "./column-layout";
+import {
+  columnWidthVariables,
+  emptyColumnIds,
+  TABLE_CUE_WIDTH_VARIABLE,
+} from "./column-layout";
 import { rowDensity, type RowLines, useRowDensity } from "./density";
 import { useTableVirtualizer } from "./hooks/use-table-virtualizer";
 import { useInfinitePrefetch } from "./infinite-prefetch";
@@ -23,16 +27,21 @@ import {
 } from "./use-rendered-column-widths";
 
 /**
- * The unpinned header cells past the pane's visible end, ahead of any
- * end-pinned columns: what "+N columns ›" counts.
+ * The unpinned header cells past the pane's visible end, or under the
+ * end-pinned columns or the cue drawn over the header row's end: what
+ * "+N columns ›" counts.
  */
 function columnsPastEnd(pane: HTMLElement) {
   const headers = pane.querySelectorAll<HTMLElement>(
     "thead tr:first-child > th[data-column-id]",
   );
-  let end = pane.getBoundingClientRect().right;
+  let pinned = 0;
   for (const header of headers)
-    if (header.dataset.pinned === "end") end -= header.offsetWidth;
+    if (header.dataset.pinned === "end") pinned += header.offsetWidth;
+  const cue =
+    Number.parseFloat(pane.style.getPropertyValue(TABLE_CUE_WIDTH_VARIABLE)) ||
+    0;
+  const end = pane.getBoundingClientRect().right - Math.max(pinned, cue);
   let count = 0;
   for (const header of headers)
     if (

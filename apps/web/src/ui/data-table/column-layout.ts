@@ -541,7 +541,11 @@ function columnFitMax(column: TableWidthColumn) {
 
 /** Trailing gutter width variable; it takes whatever the columns cannot use. */
 const SPACER_WIDTH_VARIABLE: ColumnWidthVariable = "--cubby-column-spacer";
-export const spacerWidthValue = `var(${SPACER_WIDTH_VARIABLE}, 0px)`;
+/** The header-row column cue's width, set on the scroll pane while it shows. */
+export const TABLE_CUE_WIDTH_VARIABLE = "--table-cue-width";
+// The gutter is never narrower than the cue, so the last column scrolls out
+// from under it.
+export const spacerWidthValue = `max(var(${SPACER_WIDTH_VARIABLE}, 0px), var(${TABLE_CUE_WIDTH_VARIABLE}, 0px))`;
 
 /**
  * Shares `slack` across `candidates` in proportion to configured width, each

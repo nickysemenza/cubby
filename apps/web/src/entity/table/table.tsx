@@ -575,14 +575,11 @@ function PresentationToggleMenuItem({
 }
 
 /**
- * Keeps footer geometry in the same coordinate system as the pinned headers.
- * A loaded currency projection admits the footer. Existing server aggregates
- * retain their full-set totals; other money columns sum the loaded rows.
- */
-/**
- * An embedded table's ruled totals row: the row count under the identity and
- * a sum under each money column additive for the record the table sits on.
- * A single row needs no footer.
+ * An embedded table's ruled totals row, in the pinned headers' coordinate
+ * system: the row count under the identity and a sum under each money column
+ * additive for the record the table sits on. Server aggregates keep their
+ * full-set totals; other money columns sum the loaded rows. A single row
+ * needs no footer.
  */
 function PinnedTableFooter<TItem extends RowData>({
   table,
