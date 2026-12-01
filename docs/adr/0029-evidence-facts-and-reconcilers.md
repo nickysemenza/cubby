@@ -163,6 +163,9 @@ The charge's full allocation must settle that Purchase. The reconciler keeps
 the existing Purchase header, spending and evidence links. Conflicting order
 IDs, new captures, separate payment evidence and explicit order decisions
 follow normal publication.
+An accepted blank stock quantity stays blank when a receipt already on file
+is replayed for the same owned item, Product and amount. New receipt evidence
+and explicit quantity decisions can still change stock.
 An unlinked positive-quantity item Expense matching a selected Product, date
 and price also requires reviewed correspondence before an order can add spending.
 Disposal and reversal quantities are not acquisition candidates.

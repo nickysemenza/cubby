@@ -972,13 +972,93 @@ describe("import order convergence", { timeout: 30_000 }, () => {
       );
 
       const { registry } = await productionKernel();
-      const [preview] = await computeBatch(
-        q,
-        registry,
-        registry.reconcilers.get(scope.kind)!,
-        [scope],
-        { db: ctx.db, locked: false, hideBaseline: true },
-      );
+      const reconciler = registry.reconcilers.get(scope.kind)!;
+      const previewOrder = () =>
+        computeBatch(q, registry, reconciler, [scope], {
+          db: ctx.db,
+          locked: false,
+          hideBaseline: true,
+        });
+      let unsnapshottedQuantity: unknown;
+      if (order[0] === "gmail") {
+        if (!historicalItem) throw new Error("The accepted Expense is missing");
+        const [itemOwner] = await q
+          .select({ naturalKey: recordKey.naturalKey })
+          .from(recordKey)
+          .where(
+            and(
+              eq(recordKey.scopeKind, scope.kind),
+              eq(recordKey.scopeKey, scope.key),
+              eq(recordKey.entityId, historicalItem.id),
+            ),
+          );
+        if (!itemOwner) throw new Error("The accepted item has no owner");
+        const observations = await q
+          .select()
+          .from(schema.sourceOrderObservation);
+        const snapshotAt = new Date(
+          Math.max(...observations.map((row) => row.createdAt.getTime())) +
+            1_000,
+        );
+        for (const { id, extraction } of observations) {
+          if (!extraction.candidate) continue;
+          await q
+            .update(schema.sourceOrderObservation)
+            .set({
+              extraction: {
+                ...extraction,
+                candidate: {
+                  ...extraction.candidate,
+                  lines: extraction.candidate.lines.map((line) => ({
+                    ...line,
+                    quantity: 2,
+                  })),
+                },
+              },
+            })
+            .where(eq(schema.sourceOrderObservation.id, id));
+        }
+        const [unsnapshotted] = await previewOrder();
+        if (!unsnapshotted?.desired)
+          throw new Error("The source quantity preview failed");
+        unsnapshottedQuantity = difference(unsnapshotted, {
+          releaseBaseline: true,
+        }).updates.find((row) => row.id === historicalItem.id)?.set
+          .productQuantity;
+
+        const [itemSnapshot] = await q
+          .insert(manualEntry)
+          .values({
+            entity: "expense",
+            userId: ctx.actor.userId,
+            payload: {
+              purchaseEvent: scope.key,
+              acceptedScope: scope,
+              table: "Expense",
+              naturalKey: itemOwner.naturalKey,
+              values: { lineBasis: "item_line", productQuantity: null },
+            },
+            createdAt: snapshotAt,
+          })
+          .returning({ id: manualEntry.id });
+        if (!itemSnapshot)
+          throw new Error("The accepted stock snapshot is missing");
+        await q.insert(factKey).values({
+          key: `purchaseEvent:${scope.key}`,
+          factKind: "manualEntry",
+          factId: itemSnapshot.id,
+        });
+        await q.insert(evidenceBinding).values({
+          factKind: "manualEntry",
+          factId: itemSnapshot.id,
+          basis: "baseline",
+          eventKey: historicalItem.id,
+          scopeKind: scope.kind,
+          scopeKey: scope.key,
+        });
+      }
+      expect(unsnapshottedQuantity).toBe(order[0] === "gmail" ? 2 : undefined);
+      const [preview] = await previewOrder();
       if (!preview?.desired) throw new Error("The order Drift preview failed");
       expect(preview.desired.keptBaselineBindings).toContainEqual({
         fact,
@@ -1008,17 +1088,12 @@ describe("import order convergence", { timeout: 30_000 }, () => {
             eq(evidenceBinding.basis, "decision"),
           ),
         );
-      const [differentMovement] = await computeBatch(
-        q,
-        registry,
-        registry.reconcilers.get(scope.kind)!,
-        [scope],
-        { db: ctx.db, locked: false, hideBaseline: true },
-      );
+      const [differentMovement] = await previewOrder();
       expect(differentMovement?.desired?.keptBaselineBindings).toContainEqual({
         fact,
         eventKey: scope.key,
       });
+
       expect(
         differentMovement?.desired?.keptBaselineBindings,
       ).not.toContainEqual({

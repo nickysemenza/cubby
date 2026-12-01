@@ -2110,7 +2110,7 @@ export function createPurchaseEvent({
   return defineReconciler<Input | PaymentMatchInput>({
     scope: purchaseEvent.scope,
     lane: purchaseEvent.lane,
-    version: 14,
+    version: 15,
     after: [...purchaseEvent.after],
     // Payment decisions resolve saved Purchase references inside the fence.
     identityKinds: ["purchase"],
