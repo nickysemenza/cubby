@@ -11,7 +11,10 @@ several answers every record once (`machinery.decideCluster`) and is kept as a
 precedent Cubby applies to later records of the cluster. Approving a change to
 accepted records is per record: it approves the exact proposal shown and is
 never a precedent. Needs you holds only
-Member holds: likely duplicates, settlement conflicts and identity ambiguity. A failed read shows raw diagnostics and Retry.
+Member holds. A row explains the choice, the evidence and the effect of the
+answer. Supporting research and evidence waits appear in Queue. See
+[Hands-off resolution](../adr/0029-evidence-facts-and-reconcilers.md#hands-off-resolution).
+A failed read shows raw diagnostics and Retry.
 Waiting never implies failure. A Run's scopes, asks and passes appear on that
 Run; record machinery holds the complete execution and evidence details.
 

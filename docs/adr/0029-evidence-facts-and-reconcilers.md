@@ -800,6 +800,15 @@ then queue position and ETA when the actor is a queue or time. Finer outcomes
 (for example an Email's Unrelated or Not imported) stay ordinary filterable
 fields.
 
+#### Hands-off resolution
+
+Use the owning domain command when retained evidence and existing authority
+determine a result. Route a missing fact to the agent or named source that can
+supply it, with the evidence that will reopen the work. Keep a Member hold for
+a consequential choice only the member can make. State the choice, what it
+changes and the evidence for the recommended answer. Share one question across
+the records it decides.
+
 `machinery(viewer, ref, { field? })` returns, from one snapshot:
 
 - `stage`, `nextActor`, `computedAt`, `inputsChangedAt`;
