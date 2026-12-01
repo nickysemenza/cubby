@@ -1171,6 +1171,7 @@ const importAuditFinding = z.object({
   summary: z.string().trim().min(1).max(1_000),
   probability: z.number().finite().min(0).max(1),
   proposedFix: proposedImportFix.nullable(),
+  missingProductExpenseId: entityIdSchema("expense").nullable().optional(),
 });
 
 // Model-output schemas carry no array bounds: Anthropic structured outputs
@@ -1192,6 +1193,7 @@ export const importAuditModelOutput = z.object({
       summary: z.string(),
       probability: z.number(),
       proposedFixJson: z.string().nullable(),
+      missingProductExpenseId: z.string().nullable(),
     }),
   ),
 });

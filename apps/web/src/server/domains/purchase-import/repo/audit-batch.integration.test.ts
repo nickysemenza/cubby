@@ -1,4 +1,4 @@
-import { userId } from "@cubby/schemas/identifiers";
+import { parseEntityId, userId } from "@cubby/schemas/identifiers";
 import { and, eq, inArray } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
@@ -43,6 +43,103 @@ describe("purchase audit restart recovery", () => {
       actorLedgerPartyKind: "member",
     });
   };
+
+  it("scopes only an explicit missing Product effect to its Expense", async () => {
+    const f = await importedPurchaseFixture(ctx.db, ctx.actor, {
+      auditLogged: true,
+    });
+    const successor = await successorFor(f);
+    await updatePurchaseEventWhere(
+      ctx.db,
+      "expense",
+      {
+        productId: null,
+        productQuantity: null,
+        costType: "materials",
+      },
+      eq(expense.purchaseId, f.order.id),
+    );
+    const [row] = await loadPurchaseAuditBatch(ctx.db, successor.id);
+    const item = row?.expenses[0];
+    if (!item) throw new Error("Synthetic item missing");
+    await auditImportBatch(
+      ctx.db,
+      {
+        runId: successor.id,
+        operationId: "synthetic-product-audit",
+        offset: 0,
+      },
+      async () => ({
+        findings: [
+          {
+            kind: "product_unresolved" as const,
+            targetPurchaseId: f.order.id,
+            summary: "The item has no Product.",
+            probability: 0.9,
+            proposedFix: null,
+            missingProductExpenseId: parseEntityId("expense", item.id),
+          },
+          {
+            kind: "product_unresolved" as const,
+            targetPurchaseId: f.order.id,
+            summary: "The package quantity needs review.",
+            probability: 0.9,
+            proposedFix: null,
+            missingProductExpenseId: null,
+          },
+        ],
+      }),
+    );
+    const findings = await getDb(ctx.db)
+      .select()
+      .from(runFinding)
+      .where(eq(runFinding.runId, successor.id));
+    expect(findings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          entityKind: "expense",
+          entityId: item.id,
+          evidenceFingerprint: expect.stringMatching(
+            /^audit:missing-product:/u,
+          ),
+        }),
+        expect.objectContaining({
+          entityKind: "purchase",
+          entityId: f.order.id,
+          summary: "The package quantity needs review.",
+        }),
+      ]),
+    );
+    await auditImportBatch(
+      ctx.db,
+      { runId: successor.id, operationId: "synthetic-raced-audit", offset: 0 },
+      async () => {
+        await updatePurchaseEventWhere(
+          ctx.db,
+          "expense",
+          { productId: f.item.entityId },
+          eq(expense.id, parseEntityId("expense", item.id)),
+        );
+        return {
+          findings: [
+            {
+              kind: "product_unresolved" as const,
+              targetPurchaseId: f.order.id,
+              summary: "The item was linked while the audit ran.",
+              probability: 0.9,
+              proposedFix: null,
+              missingProductExpenseId: parseEntityId("expense", item.id),
+            },
+          ],
+        };
+      },
+    );
+    const after = await getDb(ctx.db)
+      .select()
+      .from(runFinding)
+      .where(eq(runFinding.runId, successor.id));
+    expect(after).toHaveLength(findings.length);
+  });
 
   it("includes unaudited predecessor purchases when the successor has no new writes", async () => {
     const f = await importedPurchaseFixture(ctx.db, ctx.actor, {

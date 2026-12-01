@@ -194,6 +194,7 @@ describe("purchase import contracts", () => {
       targetPurchaseId: "00000000-0000-4000-8000-000000000001",
       summary: "The linked product is a different variant.",
       probability: 0.95,
+      missingProductExpenseId: null,
     };
     expect(
       normalizeImportAuditModelOutput(

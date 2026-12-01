@@ -47,6 +47,8 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   purchase,
+  expense,
+  product,
   ledgerParty,
   photoGroupProposal,
   run as runTable,
@@ -67,6 +69,7 @@ import {
 } from "~/server/domains/run/repo/run-finding";
 import { failOperationsForRun } from "~/server/domains/run/repo/run-operation";
 import { recordChange } from "~/server/generic/changes/repo/change";
+import { householdWrite } from "~/server/kernel/api";
 
 import {
   loadPurchaseAuditBatch,
@@ -579,6 +582,19 @@ export async function auditImportBatch(
             fix.purchaseId === finding.targetPurchaseId;
       return {
         ...finding,
+        missingProductExpenseId:
+          finding.kind === "product_unresolved" &&
+          !fix &&
+          target?.expenses.some(
+            (row) =>
+              row.id === finding.missingProductExpenseId &&
+              row.lineKind === "principal" &&
+              row.lineBasis === "item_line" &&
+              row.costType !== "services" &&
+              row.product === null,
+          )
+            ? finding.missingProductExpenseId
+            : null,
         proposedFix:
           writablePurchases.has(finding.targetPurchaseId) && matchesTarget
             ? fix
@@ -595,18 +611,51 @@ export async function auditImportBatch(
         allocationExpenseIds.has(parseEntityId("expense", relinkExpenseId)))
     )
       continue;
-    const evidenceFingerprint = await sha256Hex(JSON.stringify(finding));
-    const inserted = await publishRunFinding(db, {
+    const { missingProductExpenseId: scopedExpenseId, ...judgment } = finding;
+    const missingProductExpenseId = scopedExpenseId ?? null;
+    const hash = await sha256Hex(JSON.stringify(judgment));
+    const evidenceFingerprint = missingProductExpenseId
+      ? `audit:missing-product:${hash}`
+      : hash;
+    const publication = {
       runId: runId,
       ledgerPartyId: scope.ledgerPartyId,
-      entityKind: relinkExpenseId ? "expense" : "purchase",
-      entityId: relinkExpenseId ?? finding.targetPurchaseId,
+      entityKind:
+        relinkExpenseId || missingProductExpenseId
+          ? ("expense" as const)
+          : ("purchase" as const),
+      entityId:
+        relinkExpenseId ?? missingProductExpenseId ?? finding.targetPurchaseId,
       kind: finding.kind,
       summary: finding.summary,
       proposedFix: proposedFix,
       evidenceFingerprint,
       probability: finding.probability,
-    });
+    };
+    const inserted = missingProductExpenseId
+      ? await householdWrite(db, async (database) => {
+          const [current] = await getDb(database)
+            .select({ id: expense.id })
+            .from(expense)
+            .leftJoin(
+              product,
+              and(eq(product.id, expense.productId), notDeleted(product)),
+            )
+            .where(
+              and(
+                eq(expense.id, missingProductExpenseId),
+                eq(expense.purchaseId, finding.targetPurchaseId),
+                eq(expense.lineKind, "principal"),
+                eq(expense.lineBasis, "item_line"),
+                or(isNull(expense.costType), ne(expense.costType, "services")),
+                isNull(product.id),
+                notDeleted(expense),
+              ),
+            );
+          return current ? publishRunFinding(database, publication) : null;
+        })
+      : await publishRunFinding(db, publication);
+    if (!inserted) continue;
     if (!inserted.created) continue;
     stored += 1;
     if (finding.probability >= 0.95 && proposedFix?.kind === "relink_product") {

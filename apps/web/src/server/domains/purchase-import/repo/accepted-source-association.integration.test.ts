@@ -544,6 +544,81 @@ describe("reviewed accepted source Product association", () => {
     expect(count.rows[0]?.n).toBe(1);
   });
 
+  it("settles a scoped missing Product effect without settling other questions", async () => {
+    const w = await world(false, true, true);
+    const [fact] = await w.db.select().from(sourceOrderObservation);
+    if (!fact?.ledgerPartyId || !w.item.purchaseId || !w.retainedItem)
+      throw new Error("Synthetic retained source missing");
+    const publish = (
+      entityKind: "purchase" | "expense",
+      entityId: string,
+      fingerprint: string,
+    ) =>
+      publishRunFinding(ctx.db, {
+        runId: fact.runId,
+        ledgerPartyId: fact.ledgerPartyId!,
+        entityKind,
+        entityId,
+        kind: "product_unresolved",
+        summary: "Synthetic Product question",
+        proposedFix: null,
+        evidenceFingerprint: fingerprint,
+      });
+    const selected = await publish(
+      "expense",
+      w.item.id,
+      "audit:missing-product:selected",
+    );
+    const other = await publish(
+      "expense",
+      w.retainedItem.id,
+      "audit:missing-product:other",
+    );
+    const quantity = await publish(
+      "purchase",
+      w.item.purchaseId,
+      "audit-quantity",
+    );
+    await w.commit();
+    await w.commit();
+    const rows = await w.db.select().from(runFinding);
+    expect(rows.find((row) => row.id === selected.id)?.status).toBe("applied");
+    expect(rows.find((row) => row.id === other.id)?.status).toBe("open");
+    expect(rows.find((row) => row.id === quantity.id)?.status).toBe("open");
+    const count = await w.db.execute<{ n: number }>(
+      sql`SELECT jsonb_array_length(resolutions)::int AS n FROM "RunFinding" WHERE id=${selected.id}`,
+    );
+    expect(count.rows[0]?.n).toBe(1);
+  });
+
+  it("settles the scoped effect when a member edits the Expense Product", async () => {
+    const w = await world(false, true, true);
+    const [fact] = await w.db.select().from(sourceOrderObservation);
+    if (!fact?.ledgerPartyId || !w.item.purchaseId)
+      throw new Error("Synthetic retained source missing");
+    const finding = await publishRunFinding(ctx.db, {
+      runId: fact.runId,
+      ledgerPartyId: fact.ledgerPartyId,
+      entityKind: "expense",
+      entityId: w.item.id,
+      kind: "product_unresolved",
+      summary: "The item has no Product.",
+      proposedFix: null,
+      evidenceFingerprint: "audit:missing-product:edit",
+    });
+    await updateExpense(
+      ctx.db,
+      parseShortcodeFor("expense", w.item.shortcode),
+      { productId: w.photographed.id },
+      ctx.actor,
+    );
+    const [row] = await w.db
+      .select()
+      .from(runFinding)
+      .where(eq(runFinding.id, finding.id));
+    expect(row?.status).toBe("applied");
+  });
+
   it.each(["existing", "new"] as const)(
     "reviews a retained %s Product while a payment baseline disagreement remains held",
     async (kind) => {

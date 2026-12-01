@@ -1,15 +1,16 @@
 import { suggestionStatus } from "@cubby/schemas/ai";
-import type { LedgerPartyId } from "@cubby/schemas/identifiers";
+import type { LedgerPartyId, UserId } from "@cubby/schemas/identifiers";
 import type { RunId } from "@cubby/schemas/identifiers";
 import { runFindingEntity } from "@cubby/schemas/purchase-import";
 import { storedImportFix } from "@cubby/schemas/purchase-import";
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, like, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { RunDetail } from "~/contracts/run.contract";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { databaseForTransaction, getDb } from "~/server/db/helpers/core";
-import { entityIdentity, runFinding } from "~/server/db/schema";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { entityIdentity, ledgerParty, runFinding } from "~/server/db/schema";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { canonicalJson } from "~/server/lib/canonical-json";
 
@@ -279,6 +280,52 @@ export async function resolveRunFindingRow(
     .returning({ entityKind: runFinding.entityKind });
   if (!row) throw new Error("Import finding not found for this member.");
   await notifyFindings(tx, [row.entityKind]);
+}
+
+/** Settle only audit findings whose recorded effect is this missing association. */
+export async function settleMissingProductFindings(
+  tx: DrizzleTransaction,
+  input: {
+    expenseId: string;
+    actorUserId: UserId;
+    ledgerPartyId?: LedgerPartyId;
+    metadata: z.infer<ReturnType<typeof z.json>>;
+  },
+) {
+  const findings = await tx
+    .select({ id: runFinding.id })
+    .from(runFinding)
+    .innerJoin(
+      ledgerParty,
+      and(
+        eq(ledgerParty.id, runFinding.ledgerPartyId),
+        eq(ledgerParty.userId, input.actorUserId),
+        notDeleted(ledgerParty),
+      ),
+    )
+    .where(
+      and(
+        eq(runFinding.entityKind, "expense"),
+        eq(runFinding.entityId, input.expenseId),
+        input.ledgerPartyId
+          ? eq(runFinding.ledgerPartyId, input.ledgerPartyId)
+          : undefined,
+        eq(runFinding.kind, "product_unresolved"),
+        eq(runFinding.active, true),
+        eq(runFinding.status, status.pending),
+        isNull(runFinding.proposedFix),
+        like(runFinding.evidenceFingerprint, "audit:missing-product:%"),
+      ),
+    )
+    .for("update", { of: runFinding });
+  for (const finding of findings)
+    await resolveRunFindingRow(tx, finding.id, {
+      verdict: "correct",
+      intent: "apply",
+      actorUserId: input.actorUserId,
+      status: "applied",
+      metadata: input.metadata,
+    });
 }
 
 /** Retire every target's findings, keeping each one's key and resolutions. */
