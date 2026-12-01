@@ -59,6 +59,7 @@ import { startImportRunFixture } from "~/server/domains/purchase-import/service/
 import { mergePurchases } from "~/server/domains/purchase/repo/purchase";
 import { publishRunFinding } from "~/server/domains/run/repo/run-finding";
 import { mergeVendors } from "~/server/domains/vendor/repo/vendor";
+import { readRecordWorkQueue } from "~/server/domains/work/service/work-queue-read";
 import {
   createInventoryFixture,
   createLocationFixture,
@@ -77,13 +78,18 @@ import {
   prepareMemberImport,
   retainedMailFixture,
 } from "../operations/order-import.fixtures";
+import { resolveRunFinding } from "./findings";
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "./mail-source-identity";
-import { prepareSourceOrderReconciliation } from "./reconciliation";
+import {
+  readHistoricalReconciliation,
+  prepareSourceOrderReconciliation,
+} from "./reconciliation";
 import { commitAcceptedSourceOrderReconciliation } from "./reconciliation-accepted";
 import {
   promoteHistoricalAcceptedObservation,
   recordSourceOrderObservation,
 } from "./reconciliation-observations";
+import { refreshHistoricalFinding } from "./reconciliation-publication";
 import { isLiveSourceOrder } from "./source-claim-family";
 
 const dollarExpense = (row: typeof expense.$inferSelect | undefined) =>
@@ -872,6 +878,8 @@ describe("reviewed accepted source Product association", () => {
     { differentPayments: false, legacy: true, mismatch: null },
     { differentPayments: false, legacy: true, mismatch: "canonical" },
     { differentPayments: false, legacy: true, mismatch: "legacy-canonical" },
+    { differentPayments: false, legacy: true, mismatch: "keep" },
+    { differentPayments: false, legacy: true, mismatch: "replace" },
     { differentPayments: false, legacy: true, mismatch: "body" },
     { differentPayments: false, legacy: true, mismatch: "ambiguous" },
     { differentPayments: true, legacy: false, mismatch: "checksum" },
@@ -902,12 +910,27 @@ describe("reviewed accepted source Product association", () => {
       if (!original || !target) throw new Error("Synthetic original missing");
       if (original.extraction.status !== "ready")
         throw new Error("Synthetic original is not ready");
-      const reviewedExtraction = differentPayments
+      const lineReview = mismatch === "keep" || mismatch === "replace";
+      const reviewedExtraction = lineReview
         ? {
             ...original.extraction,
-            candidate: { ...original.extraction.candidate, payments: [] },
+            candidate: {
+              ...original.extraction.candidate,
+              lines: original.extraction.candidate.lines.map((line, index) =>
+                index === 0
+                  ? { ...line, title: "Renamed synthetic printed item" }
+                  : index === 1 && mismatch === "replace"
+                    ? { ...line, lineKind: "fee" as const }
+                    : line,
+              ),
+            },
           }
-        : original.extraction;
+        : differentPayments
+          ? {
+              ...original.extraction,
+              candidate: { ...original.extraction.candidate, payments: [] },
+            }
+          : original.extraction;
       const mail = await retainedMailFixture(ctx.db, {
         ledgerPartyId: w.party.id,
         messageId: "synthetic-reviewed-original",
@@ -980,7 +1003,12 @@ describe("reviewed accepted source Product association", () => {
           },
         ],
       });
-      if (mismatch && !alreadyCanonical && mismatch !== "checksum") {
+      if (
+        mismatch &&
+        !lineReview &&
+        !alreadyCanonical &&
+        mismatch !== "checksum"
+      ) {
         if (!legacyMail) throw new Error("Synthetic legacy original missing");
         if (mismatch === "body")
           await w.db
@@ -1001,7 +1029,7 @@ describe("reviewed accepted source Product association", () => {
             content: mail.content,
           });
       }
-      if (mismatch && !alreadyCanonical) {
+      if (mismatch && !lineReview && !alreadyCanonical) {
         await assertCurrentOriginalRefusal(
           w,
           preparation.prepared.runId,
@@ -1011,8 +1039,269 @@ describe("reviewed accepted source Product association", () => {
         );
         return;
       }
+      const independent = lineReview
+        ? await (async () => {
+            const mail = await retainedMailFixture(ctx.db, {
+              ledgerPartyId: w.party.id,
+              messageId: "independent-synthetic-original",
+              checksum: "a".repeat(64),
+              bodyText: "Independent printed copy",
+            });
+            const [claim] = await w.db
+              .insert(importSourceClaim)
+              .values({
+                ledgerPartyId: w.party.id,
+                kind: "mail_message",
+                externalKey: mailSource(mail).externalKey,
+                checksum: mail.rawChecksum,
+                firstRunId: original.runId!,
+                lastRunId: original.runId!,
+              })
+              .returning();
+            const [association] = await w.db
+              .insert(importSourceOrder)
+              .values({
+                sourceClaimId: claim!.id,
+                orderKey: w.association.orderKey,
+                purchaseId: target.id,
+                checksum: mail.rawChecksum,
+                outputFingerprint: w.association.outputFingerprint,
+                originalOrder: unknown,
+              })
+              .returning();
+            return { mail, association: association! };
+          })()
+        : null;
+      if (mismatch === "replace") {
+        const project = await insertWithShortcode(ctx.db, "project", {
+          name: "Synthetic adjustment project",
+          status: "in_progress",
+        });
+        const category = await insertWithShortcode(ctx.db, "spendingCategory", {
+          name: "Synthetic adjustment category",
+        });
+        await updatePurchaseEventWhere(
+          ctx.db,
+          "expense",
+          {
+            projectId: project.id,
+            spendingCategoryId: category.id,
+          },
+          eq(expense.lineKind, "principal"),
+          ctx.actor,
+        );
+        await updatePurchaseEventWhere(
+          ctx.db,
+          "expense",
+          { trade: "logistics" },
+          eq(expense.lineKind, "tax"),
+          ctx.actor,
+        );
+      }
       const historicalClaims = await w.db.select().from(importSourceClaim);
       const before = await w.snapshot();
+      /* oxlint-disable vitest/no-conditional-expect -- Each named journey exercises its own explicit member decision. */
+      if (lineReview) {
+        const submit = () =>
+          commitAcceptedSourceOrderReconciliation(
+            ctx.db,
+            {
+              sourceOrderId: w.association.id,
+              reviewedPreparation: {
+                run: preparation.prepared.runId,
+                stableOrderId: "review-unknown-original",
+              },
+              resolution: w.newProductResolution,
+            },
+            ctx.actor,
+          );
+        const result = await submit();
+        if (!("findingId" in result) || !result.findingId)
+          throw new Error("Expected a historical source finding");
+        const id = result.findingId;
+        const work = await readRecordWorkQueue(ctx.db, {
+          id: target.shortcode,
+          memberPartyId: w.party.id,
+          memberOnly: true,
+        });
+        expect(
+          work.items.find((row) => row.key === `finding:${id}`),
+        ).toMatchObject({
+          executor: "human",
+          actions: [{ id: "review-order-lines" }],
+        });
+        const second = await prepareMemberImport(ctx.db, ctx.actor, {
+          key: "same-historical-contradiction",
+          orders: [
+            {
+              stableOrderId: "same-contradiction",
+              vendorId: w.vendor.shortcode,
+              targetPurchaseId: parseShortcodeFor("purchase", target.shortcode),
+              source: mailSource(independent!.mail),
+              extraction: reviewedExtraction,
+            },
+          ],
+        });
+        expect(
+          await commitAcceptedSourceOrderReconciliation(
+            ctx.db,
+            {
+              sourceOrderId: independent!.association.id,
+              reviewedPreparation: {
+                run: second.prepared.runId,
+                stableOrderId: "same-contradiction",
+              },
+              resolution: w.newProductResolution,
+            },
+            ctx.actor,
+          ),
+        ).toEqual(result);
+        expect(await submit()).toEqual(result);
+        const details = await readHistoricalReconciliation(
+          ctx.db,
+          id,
+          ctx.actor,
+        );
+        expect({ ...(await w.snapshot()), findings: before.findings }).toEqual(
+          before,
+        );
+        if (mismatch === "keep") {
+          await expect(
+            resolveRunFinding(
+              ctx.db,
+              { id, action: "dismiss", reviewedFingerprint: "invalid" },
+              ctx.actor,
+            ),
+          ).rejects.toThrow("Review the current order lines");
+          const decision = {
+            id,
+            action: "dismiss" as const,
+            reviewedFingerprint: details.fingerprint,
+          };
+          await resolveRunFinding(ctx.db, decision, ctx.actor);
+          await resolveRunFinding(ctx.db, decision, ctx.actor);
+          expect({
+            ...(await w.snapshot()),
+            findings: before.findings,
+          }).toEqual(before);
+          await updateExpense(
+            ctx.db,
+            parseShortcodeFor("expense", w.item.shortcode),
+            { trade: "finishes" },
+            ctx.actor,
+          );
+          const kept = await w.snapshot();
+          expect(await submit()).toEqual({ ...result, alreadyApplied: true });
+          expect(await w.snapshot()).toEqual(kept);
+        } else {
+          const resolution = {
+            kind: "replace_lines" as const,
+            expenseIds: details.expenses.map((row) => row.id),
+            lines: details.lines.map((line, lineIndex) => {
+              const selected = details.expenses.find(
+                (row) => row.amount === line.amount,
+              )!;
+              return {
+                lineIndex,
+                expenseId: selected.id,
+                productId: selected.productId,
+              };
+            }),
+          };
+          const preview = await prepareSourceOrderReconciliation(
+            ctx.db,
+            { id, resolution },
+            ctx.actor,
+          );
+          expect({
+            ...(await w.snapshot()),
+            findings: before.findings,
+          }).toEqual(before);
+          expect(preview.classificationChanges).toEqual([
+            expect.stringContaining("Project, spending category"),
+          ]);
+          const decision = {
+            id,
+            action: "apply" as const,
+            reviewedReplacement: resolution,
+            reviewedFingerprint: preview.reviewedFingerprint,
+          };
+          await w.db
+            .update(orderMail)
+            .set({
+              content: {
+                ...mail.content,
+                bodyText: "Changed synthetic original",
+              },
+            })
+            .where(eq(orderMail.id, mail.id));
+          await expect(
+            resolveRunFinding(ctx.db, decision, ctx.actor),
+          ).rejects.toThrow(/retained originals must match/i);
+          expect({
+            ...(await w.snapshot()),
+            findings: before.findings,
+          }).toEqual(before);
+          await refreshHistoricalFinding(ctx.db, id, ctx.actor);
+          const alternate = await prepareSourceOrderReconciliation(
+            ctx.db,
+            { id, resolution },
+            ctx.actor,
+          );
+          expect(alternate.source.externalKey).toBe(
+            mailSource(independent!.mail).externalKey,
+          );
+          await updateExpense(
+            ctx.db,
+            parseShortcodeFor("expense", w.item.shortcode),
+            { trade: "finishes" },
+            ctx.actor,
+          );
+          await expect(
+            resolveRunFinding(
+              ctx.db,
+              {
+                ...decision,
+                reviewedFingerprint: alternate.reviewedFingerprint,
+              },
+              ctx.actor,
+            ),
+          ).rejects.toThrow(/changed|stale|review/i);
+          const current = await prepareSourceOrderReconciliation(
+            ctx.db,
+            { id, resolution },
+            ctx.actor,
+          );
+          decision.reviewedFingerprint = current.reviewedFingerprint;
+          await resolveRunFinding(ctx.db, decision, ctx.actor);
+          const changed = await w.snapshot();
+          expect(
+            changed.expenses.find((row) => row.id === w.item.id)?.name,
+          ).toBe("Renamed synthetic printed item");
+          const principal = before.expenses.find(
+            (row) => row.id === w.item.id,
+          )!;
+          expect(
+            changed.expenses.find((row) => row.id === w.item.id),
+          ).toMatchObject({
+            projectId: principal.projectId,
+            spendingCategoryId: principal.spendingCategoryId,
+          });
+          const tax = before.expenses.find((row) => row.lineKind === "tax")!;
+          expect(
+            changed.expenses.find((row) => row.id === tax.id),
+          ).toMatchObject({
+            projectId: tax.projectId,
+            spendingCategoryId: tax.spendingCategoryId,
+            trade: "logistics",
+          });
+          expect(changed.stock).toEqual(before.stock);
+          await resolveRunFinding(ctx.db, decision, ctx.actor);
+          expect(await w.snapshot()).toEqual(changed);
+        }
+        return;
+      }
+      /* oxlint-enable vitest/no-conditional-expect */
       await commitAcceptedSourceOrderReconciliation(
         ctx.db,
         {

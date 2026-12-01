@@ -661,6 +661,7 @@ export const sourceOrderReconciliationReview = z.object({
       postedDate: plainDate.nullable(),
     }),
   ),
+  classificationChanges: z.array(z.string()).optional(),
   originalAttributions: z.array(
     z.object({
       expenseId: expenseShortcode,
@@ -670,6 +671,11 @@ export const sourceOrderReconciliationReview = z.object({
     }),
   ),
   attributions: z.array(sourceOrderReconciliationAttribution),
+});
+export const historicalReconciliationDetails = z.object({
+  fingerprint: z.string(),
+  lines: z.array(extractedPurchaseLine),
+  expenses: sourceOrderReconciliationReview.shape.expenses,
 });
 export const prepareSourceOrderReconciliationOut = z.union([
   z.object({ id: z.uuid(), ...sourceOrderReconciliationReview.shape }),
@@ -711,6 +717,7 @@ export type CommitAcceptedSourceOrderReconciliationInput = z.infer<
 export const commitAcceptedSourceOrderReconciliationOut = z.object({
   purchaseId: purchaseShortcode,
   alreadyApplied: z.boolean(),
+  findingId: z.uuid().optional(),
 });
 
 /** Converge one order that two source documents imported as two Purchases. */
@@ -741,6 +748,21 @@ export const proposedImportFix = z.discriminatedUnion("kind", [
       .nullable(),
     proposedExtraction: importExtractionOutcome,
     reviewedFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+    retainedPreparation:
+      commitAcceptedSourceOrderReconciliationInput.shape.reviewedPreparation
+        .unwrap()
+        .extend({
+          sourceOrderId: z.uuid(),
+          evidenceFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+        })
+        .optional(),
+    otherPreparations: z
+      .array(
+        commitAcceptedSourceOrderReconciliationInput.shape.reviewedPreparation
+          .unwrap()
+          .extend({ sourceOrderId: z.uuid() }),
+      )
+      .optional(),
     observationId: z.uuid().optional(),
     review: sourceOrderReconciliationReview.optional(),
   }),

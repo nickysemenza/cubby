@@ -418,6 +418,48 @@ describe("import report blocks", () => {
       expect(row?.lines?.at(-1)?.text).toBe("Probability 80%");
     });
 
+    it("shows printed lines while a source finding awaits a replacement choice", () => {
+      const row = firstRow([
+        {
+          ...finding,
+          proposedFix: {
+            kind: "reconcile_source_order",
+            purchaseId,
+            source: {
+              kind: "vendor_export",
+              externalKey: "synthetic:order",
+              checksum: "a".repeat(64),
+            },
+            orderKey: "synthetic-order",
+            acceptedChecksum: "a".repeat(64),
+            reviewedFingerprint: "b".repeat(64),
+            proposedExtraction: {
+              status: "ready",
+              candidate: {
+                orderId: "SYNTHETIC-1",
+                merchant: "Synthetic vendor",
+                orderedAt: "2026-09-19",
+                currency: "USD",
+                printedGrandTotal: 4,
+                payments: [],
+                allShipmentsDelivered: false,
+                lines: [
+                  { title: "Fixture item", lineKind: "principal", amount: 4 },
+                  { title: "Delivery", lineKind: "shipping", amount: 0 },
+                ],
+              },
+            },
+          },
+        },
+      ]);
+      expect(row?.lines?.map((entry) => entry.text)).toContain(
+        "Printed · Delivery · $0.00",
+      );
+      expect(row?.commands?.map((command) => command.label)).toEqual([
+        "Keep recorded lines",
+      ]);
+    });
+
     it("offers apply for a fix, carrying the fingerprint the person was shown", () => {
       const row = firstRow([
         {

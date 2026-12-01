@@ -5,6 +5,7 @@ import {
   importSourceIdentity,
   type CommitAcceptedSourceOrderReconciliationInput,
 } from "@cubby/schemas/purchase-import";
+import { moneyToMinor } from "@cubby/shared";
 import { and, eq, inArray } from "drizzle-orm";
 
 import type { DrizzleTransaction } from "~/server/db";
@@ -13,6 +14,8 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   importPreparedOrder,
   importSourceClaim,
+  importSourceOrder,
+  ledgerParty,
   purchase,
 } from "~/server/db/schema";
 import { readRetainedMail } from "~/server/domains/mail/repo/retained-mail";
@@ -30,25 +33,43 @@ import {
   sourceObservationIdentityMatches,
 } from "./reconciliation-observations";
 
+export class HistoricalOriginalUnavailable extends Error {}
+
 type Review = NonNullable<
   CommitAcceptedSourceOrderReconciliationInput["reviewedPreparation"]
 >;
 type Family = NonNullable<
   Awaited<ReturnType<typeof readImportSourceClaimFamily>>
 >;
-async function readReviewedPreparation(tx: DrizzleTransaction, review: Review) {
+/** A preview uses ordinary reads; writers acquire locks after the settlement gate. */
+export function reconciliationRows<T>(
+  query: PromiseLike<T> & { for(mode: "share" | "update"): PromiseLike<T> },
+  lock: "share" | "update" | undefined,
+): Promise<T> {
+  return Promise.resolve(lock ? query.for(lock) : query);
+}
+async function readReviewedPreparation(
+  tx: DrizzleTransaction,
+  review: Review,
+  lock = true,
+) {
   const runId = await resolveOrThrow(tx, "run", review.run);
-  const [order] = await tx
-    .select()
-    .from(importPreparedOrder)
-    .where(
-      and(
-        eq(importPreparedOrder.runId, runId),
-        eq(importPreparedOrder.stableOrderId, review.stableOrderId),
+  const [order] = await reconciliationRows(
+    tx
+      .select()
+      .from(importPreparedOrder)
+      .where(
+        and(
+          eq(importPreparedOrder.runId, runId),
+          eq(importPreparedOrder.stableOrderId, review.stableOrderId),
+        ),
       ),
-    )
-    .for("share");
-  if (!order) throw new Error("Reviewed preparation is unavailable.");
+    lock ? "share" : undefined,
+  );
+  if (!order)
+    throw new HistoricalOriginalUnavailable(
+      "Reviewed preparation is unavailable.",
+    );
   return order;
 }
 
@@ -57,12 +78,13 @@ async function readReviewedPreparation(tx: DrizzleTransaction, review: Review) {
  * That exact-copy proof is what resolves a legacy original's
  * `legacy-source-identity-unresolved` marker, so this path must not apply the
  * pre-review source-identity gate to the historical copy. */
-export async function canonicalizeReviewedLegacyOriginal(
+async function proveReviewedLegacyOriginal(
   tx: DrizzleTransaction,
   association: LiveSourceOrder,
   family: Family,
   review: Review,
   actor: ActorContext,
+  lock = true,
 ): Promise<{ family: Family; reviewedLegacyChecksum?: string }> {
   const historicalClaim = family.members.find(
     (claim) => claim.id === association.sourceClaimId,
@@ -82,10 +104,10 @@ export async function canonicalizeReviewedLegacyOriginal(
       (claim) => claim.id !== family.root.id && claim.id !== historicalClaim.id,
     )
   )
-    throw new Error(
+    throw new HistoricalOriginalUnavailable(
       "Legacy source history requires separate ownership review.",
     );
-  const order = await readReviewedPreparation(tx, review);
+  const order = await readReviewedPreparation(tx, review, lock);
   const source = /^gmail:([^:]+):([^:]+)$/u.exec(order.sourceExternalKey);
   if (
     !source ||
@@ -98,7 +120,7 @@ export async function canonicalizeReviewedLegacyOriginal(
       /^gmail:legacy:[^:]+:([^:]+)$/u.exec(family.root.externalKey)?.[1] !==
         legacy[1])
   )
-    throw new Error(
+    throw new HistoricalOriginalUnavailable(
       "Reviewed preparation must establish the same legacy original and Purchase.",
     );
   const ownerId = parseEntityId("ledgerParty", family.root.ledgerPartyId);
@@ -107,12 +129,13 @@ export async function canonicalizeReviewedLegacyOriginal(
     order,
     actor,
     ownerId,
+    lock,
   );
   const copies = (
     await readRetainedMail(
       tx,
       { ledgerPartyIds: [ownerId], messageId: legacy[1] },
-      "share",
+      lock ? "share" : undefined,
     )
   ).filter(
     (row) =>
@@ -131,7 +154,7 @@ export async function canonicalizeReviewedLegacyOriginal(
     historical.content.bodyText !== original.content.bodyText ||
     historical.content.bodyHtml !== original.content.bodyHtml
   )
-    throw new Error(
+    throw new HistoricalOriginalUnavailable(
       "Current and legacy retained originals must match exactly and unambiguously.",
     );
   const extraction = importExtractionOutcome.parse(order.extraction);
@@ -139,9 +162,29 @@ export async function canonicalizeReviewedLegacyOriginal(
     extraction.status !== "ready" ||
     extraction.candidate.orderId !== legacy[2]
   )
-    throw new Error(
+    throw new HistoricalOriginalUnavailable(
       "The reviewed order must match the historical per-order source key.",
     );
+  return { family, reviewedLegacyChecksum: order.sourceChecksum };
+}
+
+export async function canonicalizeReviewedLegacyOriginal(
+  tx: DrizzleTransaction,
+  association: LiveSourceOrder,
+  family: Family,
+  review: Review,
+  actor: ActorContext,
+) {
+  const proof = await proveReviewedLegacyOriginal(
+    tx,
+    association,
+    family,
+    review,
+    actor,
+  );
+  if (!proof.reviewedLegacyChecksum) return proof;
+  const order = await readReviewedPreparation(tx, review);
+  const ownerId = parseEntityId("ledgerParty", family.root.ledgerPartyId);
   const canonical = await lockImportSourceClaimFamily(tx, {
     ledgerPartyId: ownerId,
     kind: "mail_message",
@@ -158,7 +201,7 @@ export async function canonicalizeReviewedLegacyOriginal(
     "update",
   );
   if (existing && existing.association.id !== association.id)
-    throw new Error(
+    throw new HistoricalOriginalUnavailable(
       "The canonical original already has an accepted order association.",
     );
   if (canonical.root.id !== family.root.id)
@@ -174,13 +217,16 @@ export async function canonicalizeReviewedLegacyOriginal(
   const joined = await readImportSourceClaimFamily(tx, canonical.root, {
     lock: "update",
   });
-  if (!joined) throw new Error("Reviewed canonical source was not retained.");
+  if (!joined)
+    throw new HistoricalOriginalUnavailable(
+      "Reviewed canonical source was not retained.",
+    );
   return { family: joined, reviewedLegacyChecksum: order.sourceChecksum };
 }
 
 /** Current member review creates new provenance; the unknown historical
  * originalOrder is never filled from today's Expenses or this preparation. */
-export async function recordReviewedOriginal(
+async function readReviewedOriginalEvidence(
   tx: DrizzleTransaction,
   association: LiveSourceOrder,
   family: NonNullable<Awaited<ReturnType<typeof readImportSourceClaimFamily>>>,
@@ -189,13 +235,18 @@ export async function recordReviewedOriginal(
   >,
   actor: ActorContext,
   reviewedLegacyChecksum?: string,
+  lock = true,
 ) {
-  const order = await readReviewedPreparation(tx, review);
-  const [target] = await tx
-    .select()
-    .from(purchase)
-    .where(and(eq(purchase.id, association.purchaseId), notDeleted(purchase)))
-    .for("update");
+  const order = await readReviewedPreparation(tx, review, lock);
+  const [target] = await reconciliationRows(
+    tx
+      .select()
+      .from(purchase)
+      .where(
+        and(eq(purchase.id, association.purchaseId), notDeleted(purchase)),
+      ),
+    lock ? "update" : undefined,
+  );
   if (
     !order ||
     !target ||
@@ -208,18 +259,20 @@ export async function recordReviewedOriginal(
       target.vendorId,
     )) ||
     order.sourceKind !== family.root.kind ||
-    order.sourceExternalKey !== family.root.externalKey ||
+    (!reviewedLegacyChecksum &&
+      order.sourceExternalKey !== family.root.externalKey) ||
     order.sourceChecksum !== (reviewedLegacyChecksum ?? association.checksum) ||
     order.evidenceChecksum !== order.sourceChecksum
   )
-    throw new Error(
+    throw new HistoricalOriginalUnavailable(
       "Reviewed preparation must name this Purchase and its unchanged canonical original.",
     );
-  await assertReviewedPreparationOriginal(
+  const original = await assertReviewedPreparationOriginal(
     databaseForTransaction(tx),
     order,
     actor,
     parseEntityId("ledgerParty", family.root.ledgerPartyId),
+    lock,
   );
   const extraction = importExtractionOutcome.parse(order.extraction);
   if (
@@ -227,8 +280,69 @@ export async function recordReviewedOriginal(
     !extraction.candidate ||
     extraction.candidate.orderId !== target.orderId
   )
-    throw new Error(
+    throw new HistoricalOriginalUnavailable(
       "Reviewed original must establish the existing order identity.",
+    );
+  return {
+    target,
+    order,
+    originalContent: original.content,
+    extraction,
+    source: importSourceIdentity.parse({
+      kind: order.sourceKind,
+      externalKey: order.sourceExternalKey,
+      checksum: order.sourceChecksum,
+    }),
+  };
+}
+
+async function previewReviewedOriginal(
+  tx: DrizzleTransaction,
+  association: LiveSourceOrder,
+  family: Family,
+  review: Review,
+  actor: ActorContext,
+  lock = true,
+) {
+  const proof = await proveReviewedLegacyOriginal(
+    tx,
+    association,
+    family,
+    review,
+    actor,
+    lock,
+  );
+  return readReviewedOriginalEvidence(
+    tx,
+    association,
+    family,
+    review,
+    actor,
+    proof.reviewedLegacyChecksum,
+    lock,
+  );
+}
+
+export async function recordReviewedOriginal(
+  tx: DrizzleTransaction,
+  association: LiveSourceOrder,
+  family: Family,
+  review: Review,
+  actor: ActorContext,
+  reviewedLegacyChecksum?: string,
+) {
+  const { target, order, extraction, source } =
+    await readReviewedOriginalEvidence(
+      tx,
+      association,
+      family,
+      review,
+      actor,
+      reviewedLegacyChecksum,
+    );
+  if (source.externalKey !== family.root.externalKey)
+    throw new HistoricalOriginalUnavailable(
+      "The reviewed original must have its canonical source identity before publication.",
     );
   return recordSourceOrderObservation(
     tx,
@@ -240,14 +354,78 @@ export async function recordReviewedOriginal(
     {
       runId: order.runId,
       vendorId: target.vendorId,
-      source: importSourceIdentity.parse({
-        kind: order.sourceKind,
-        externalKey: order.sourceExternalKey,
-        checksum: order.sourceChecksum,
-      }),
+      source,
       extraction,
       primaryDocumentImageId: order.primaryDocumentImageId,
       screenshotImageId: order.screenshotImageId,
     },
   );
+}
+
+/** Review against the owned live association, including historical Gmail aliases. */
+export async function readHistoricalPreparation(
+  tx: DrizzleTransaction,
+  sourceOrderId: string,
+  review: Review,
+  actor: ActorContext,
+  lock = true,
+) {
+  const [row] = await tx
+    .select({ association: importSourceOrder, claim: importSourceClaim })
+    .from(importSourceOrder)
+    .innerJoin(
+      importSourceClaim,
+      eq(importSourceClaim.id, importSourceOrder.sourceClaimId),
+    )
+    .innerJoin(
+      ledgerParty,
+      and(
+        eq(ledgerParty.id, importSourceClaim.ledgerPartyId),
+        eq(ledgerParty.userId, actor.userId),
+        notDeleted(ledgerParty),
+      ),
+    )
+    .where(eq(importSourceOrder.id, sourceOrderId));
+  if (!row)
+    throw new HistoricalOriginalUnavailable(
+      "Historical source association unavailable.",
+    );
+  const family = await readImportSourceClaimFamily(tx, row.claim, {
+    lock: lock ? "update" : undefined,
+  });
+  const owned =
+    family &&
+    (await readSourceFamilyOrder(
+      tx,
+      family,
+      row.association.orderKey,
+      lock ? "update" : undefined,
+    ));
+  if (
+    !family ||
+    owned?.association.id !== sourceOrderId ||
+    owned.association.acceptedObservationId
+  )
+    throw new HistoricalOriginalUnavailable(
+      "The historical source association changed.",
+    );
+  const evidence = await previewReviewedOriginal(
+    tx,
+    owned.association,
+    family,
+    review,
+    actor,
+    lock,
+  );
+  const candidate = evidence.extraction.candidate;
+  if (
+    !candidate.orderId ||
+    candidate.currency !== "USD" ||
+    candidate.printedGrandTotal === null ||
+    evidence.target.statedTotal !== moneyToMinor(candidate.printedGrandTotal)
+  )
+    throw new HistoricalOriginalUnavailable(
+      "Historical review requires the same printed order ID and USD total as the recorded Purchase.",
+    );
+  return { ...evidence, family, association: owned.association };
 }

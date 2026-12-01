@@ -282,6 +282,8 @@ async function acceptedObservation(
   };
 }
 
+class ItemCorrespondenceMismatch extends Error {}
+
 /** A partial Product choice still validates the complete accepted item roster. */
 async function acceptedItemCorrespondence(
   db: Database,
@@ -360,7 +362,7 @@ async function acceptedItemCorrespondence(
         foreign || line.amount === null ? "unknown" : "USD",
       )
     )
-      throw new Error(
+      throw new ItemCorrespondenceMismatch(
         `Accepted Product review requires an exact current item Expense binding and must preserve its money; title matches: ${line && selected ? sameLineTitle(line.title, selected.name) : false}`,
       );
     // Identical printed lines keep multiplicity. A complete explicit roster
@@ -1532,6 +1534,13 @@ export async function commitAcceptedSourceOrderReconciliation(
 ) {
   const input = commitAcceptedSourceOrderReconciliationInput.parse(raw);
   return householdWrite(db, async (database) => {
+    const authority = input.reviewedPreparation
+      ? await withTransaction(database, async (tx) => {
+          const { lockHistoricalSettlement } =
+            await import("./reconciliation-publication");
+          return lockHistoricalSettlement(tx, input.sourceOrderId, actor);
+        })
+      : null;
     const state = await acceptedState(
       database,
       input.sourceOrderId,
@@ -1689,9 +1698,38 @@ export async function commitAcceptedSourceOrderReconciliation(
       actor,
       input.resolution,
     );
+    if (authority)
+      await withTransaction(database, async (tx) => {
+        const { refreshPurchaseReviews } =
+          await import("./reconciliation-publication");
+        await refreshPurchaseReviews(
+          tx,
+          authority.id,
+          authority.purchaseId,
+          actor,
+        );
+      });
     return commitAcceptedSourceOrderReconciliationOut.parse({
       purchaseId: parseShortcodeFor("purchase", state.target.shortcode),
       alreadyApplied: !changed,
     });
+  }).catch(async (error: unknown) => {
+    if (
+      error instanceof ItemCorrespondenceMismatch &&
+      input.reviewedPreparation
+    ) {
+      const { publishHistoricalDiscrepancy } =
+        await import("./reconciliation-publication");
+      const finding = await publishHistoricalDiscrepancy(
+        db,
+        input.sourceOrderId,
+        input.reviewedPreparation,
+        actor,
+      ).catch((cause: unknown) => {
+        throw new ItemCorrespondenceMismatch(error.message, { cause });
+      });
+      if (finding) return finding;
+    }
+    throw error;
   });
 }

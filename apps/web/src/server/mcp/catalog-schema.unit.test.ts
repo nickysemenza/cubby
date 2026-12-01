@@ -687,6 +687,8 @@ describe("MCP catalog schemas", () => {
       // the operation has a single entity kind. Polymorphic references use a
       // separate discriminator, so no one shortcode prefix can describe them.
       "activity.resolve_run_finding.id",
+      "purchase_import_read.historical_reconciliation.id",
+      "purchase_import.refresh_historical_reconciliation.id",
       "ai.apply_finance_category_suggestion.entityId",
       "ai_read.suggest_fields.entityId",
       "field_explanation.explain.entityId",
