@@ -306,9 +306,22 @@ async function queryWorkQueue(
     reasons: oneOrManyValues(input.reason),
     reasonExclude: oneOrManyValues(input.reasonExclude),
   };
-  const admitted = composition.sources.filter((source) =>
-    admits(source, input, scope),
+  const showsOptionalProblems =
+    !input.executor &&
+    (input.view === "problems" ||
+      (!input.view &&
+        (oneOrManyValues(input.family)?.includes("problem") ?? false)));
+  const admitted = composition.sources.filter(
+    (source) =>
+      (!source.onlyInProblems || (!read.record && projection === undefined)) &&
+      admits(source, input, scope),
   );
+  const optionalProblemIds = admitted
+    .filter((source) => source.onlyInProblems)
+    .map((source) => source.id);
+  const actionableOnly = optionalProblemIds.length
+    ? sql`source <> ALL(${textArrayParam(optionalProblemIds)})`
+    : undefined;
   const { prepared, withCtes, routed } = await candidateUnion(
     db,
     admitted,
@@ -322,6 +335,7 @@ async function queryWorkQueue(
   const reasons = [
     ...new Map(
       composition.sources
+        .filter((source) => showsOptionalProblems || !source.onlyInProblems)
         .flatMap((source) => source.reasons)
         .map((reason) => [reason.key, reason] as const),
     ).values(),
@@ -372,10 +386,16 @@ async function queryWorkQueue(
   const viewPredicates = Object.fromEntries(
     workQueueList.views.map((view) => [
       view.key,
-      filterPredicate(view.filters) ?? sql`true`,
+      and(
+        filterPredicate(view.filters),
+        view.key === "problems" ? undefined : actionableOnly,
+      ) ?? sql`true`,
     ]),
   );
-  const selectedView = input.view ? viewPredicates[input.view] : undefined;
+  const selectedView = and(
+    input.view ? viewPredicates[input.view] : undefined,
+    showsOptionalProblems ? undefined : actionableOnly,
+  );
   const coverage = prepared.flatMap((candidate) =>
     candidate.inputCoverage
       ? [
@@ -534,7 +554,7 @@ async function queryWorkQueue(
         SELECT source, count(DISTINCT key)::int AS count, NULL::text AS message FROM incomplete GROUP BY source
         UNION ALL ${coverageUnion}
       ) missing), '[]'::jsonb) AS "incompleteSources",
-      (SELECT jsonb_build_object('all', count(*)::int, ${sql.join(
+      (SELECT jsonb_build_object('all', count(*) ${actionableOnly ? sql`FILTER (WHERE ${actionableOnly})` : sql``}::int, ${sql.join(
         Object.entries(viewPredicates).flatMap(([view, predicate]) => [
           sql`${view}::text`,
           sql`count(*) FILTER (WHERE ${predicate})::int`,

@@ -14,7 +14,7 @@ import { problemQueryDeclarations } from "@cubby/schemas/entity-definitions/prob
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import { entitySummary } from "@cubby/schemas/entity-summary";
 import { oneOrManyValues } from "@cubby/schemas/pagination";
-import { PROBLEM_DECISION } from "@cubby/schemas/problems";
+import { PROBLEM_DECISION, type ProblemKey } from "@cubby/schemas/problems";
 import {
   decisionExecutor,
   workQueueGapViews,
@@ -284,6 +284,7 @@ export const entityProblemSources = (
   entity: ShortcodeEntity,
   read: {
     table: PgTable & { shortcode: AnyColumn };
+    onlyInProblems?: readonly ProblemKey[];
     ctes?: WorkCandidates["ctes"];
     columns:
       | Omit<WorkCandidateColumns, "entity" | "id" | "reason" | "reasonKeys">
@@ -448,6 +449,9 @@ export const entityProblemSources = (
     const source: WorkSource = {
       id: definition.key,
       family: "problem",
+      ...(read.onlyInProblems?.includes(definition.key)
+        ? { onlyInProblems: true }
+        : {}),
       executor: decisionExecutor(PROBLEM_DECISION[definition.key]),
       entity,
       link: { kind: "record" },

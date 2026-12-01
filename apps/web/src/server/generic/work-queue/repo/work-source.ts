@@ -69,6 +69,8 @@ export interface WorkSource {
   /** Unique across composed sources; rows carry it as `source`. */
   readonly id: string;
   readonly family: WorkFamily;
+  /** Optional maintenance is admitted only in the Problems view. */
+  readonly onlyInProblems?: boolean;
   /** Every reason key this source can emit, with its filter label. */
   readonly reasons: readonly WorkReason[];
   /** Static when every row has one; `dynamic` when the select decides. */
