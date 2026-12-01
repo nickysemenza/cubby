@@ -86,13 +86,13 @@ describe("literal amounts", () => {
 describe("mail financial event port", () => {
   const ctx = withTestDb();
 
-  async function retained(headers?: Record<string, string>) {
+  async function retained(headers?: Record<string, string>, text = body) {
     const { party } = await memberImportWorld(ctx.db, ctx.actor);
     const mail = await retainedMailFixture(ctx.db, {
       ledgerPartyId: party.id,
       messageId: "synthetic-payment",
-      checksum: await sha256Hex(body),
-      content: { snippet: null, bodyText: body, bodyHtml: null, headers },
+      checksum: await sha256Hex(text),
+      content: { snippet: null, bodyText: text, bodyHtml: null, headers },
     });
     const [row] = await getDb(ctx.db)
       .select({ id: emailTable.id })
@@ -150,6 +150,36 @@ describe("mail financial event port", () => {
       ),
     ).rejects.toThrow(/no longer shows/);
   });
+
+  it.each([
+    ["Thursday, September 17, 2026", "2026-09-17"],
+    ["Wed, September 17, 2026", null],
+  ])(
+    "checks the weekday in a payment notice date (%s)",
+    async (date, expected) => {
+      const { emailId } = await retained(
+        undefined,
+        `Your $1,234.50 payment to Visa ending 0000 will process on ${date}.`,
+      );
+      const result = await prepareMailFinancialEvent(
+        ctx.db,
+        { emailId, dryRun: true },
+        ctx.actor,
+        {
+          decide: attribution("c0"),
+          extract: async () =>
+            reported({
+              kind: "card_repayment",
+              occurredOn: date,
+              providerEventId: null,
+              counterpartyLabel: null,
+            }),
+        },
+      );
+      if (result.status !== "verified") throw new Error(result.reason);
+      expect(result.preparation.event.occurredOn).toBe(expected);
+    },
+  );
 
   it.each([
     [

@@ -785,8 +785,9 @@ agree. Without a host-verified namespace, automatic reuse requires a current
 member-accepted association for that exact Email, checksum, transaction and
 reviewed account. A Member session can also link a card payment notice to the
 one exact posted payment under the [mail resolution rule](../.agents/skills/purchase-import/references/mail-import.md):
-the notice proves the issuer, paid account, amount and payment date. Sender
-policy refusals still apply. The issuer's website must match the sender's
+the notice proves the issuer, paid account, amount and payment date. The date
+must include a year. A printed weekday must agree with that calendar date.
+Sender policy refusals still apply. The issuer's website must match the sender's
 distinct domain. If several Vendors share that domain, exactly one must provide
 the card identified by the issuer-scoped alias or compatible ending in force on
 the payment date. Account label verification folds spacing and brand marks
