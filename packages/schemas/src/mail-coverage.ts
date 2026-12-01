@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { plainDate } from "./base-entity";
+import { money } from "./money";
 
 import {
   ledgerPartyShortcode,
@@ -40,7 +41,7 @@ export const senderAttribution = z.strictObject({
 });
 export type SenderAttribution = z.infer<typeof senderAttribution>;
 
-const mailCoverageState = z.enum([
+export const mailCoverageState = z.enum([
   "no_search_identity",
   "not_started",
   "in_progress",
@@ -48,6 +49,31 @@ const mailCoverageState = z.enum([
   "matches_found",
   "complete",
 ]);
+export type MailCoverageState = z.infer<typeof mailCoverageState>;
+
+/**
+ * Each search state's label, stage role and glyph. The glyph shape carries the
+ * state on its own, so a cell never differs from its neighbour by colour alone.
+ */
+export const mailCoverageStatePresentation = {
+  complete: { label: "Searched", role: "done", glyph: "filled" },
+  matches_found: { label: "Mail found", role: "done", glyph: "ring" },
+  no_matches: { label: "No mail", role: "done", glyph: "dash" },
+  in_progress: { label: "Searching", role: "working", glyph: "half" },
+  not_started: { label: "Not searched", role: "waiting", glyph: "hollow" },
+  no_search_identity: {
+    label: "Can't search",
+    role: "needs_you",
+    glyph: "dotted",
+  },
+} as const satisfies Record<
+  MailCoverageState,
+  {
+    label: string;
+    role: "done" | "working" | "waiting" | "needs_you";
+    glyph: "filled" | "ring" | "dash" | "half" | "hollow" | "dotted";
+  }
+>;
 
 const mailCoverageMailbox = z.strictObject({
   mailboxId: z.string(),
@@ -116,6 +142,8 @@ export const mailCoverageRow = z.strictObject({
   /** Distinct linked Purchases; several Emails can link the same Purchase. */
   linkedPurchases: count,
   linkedPurchaseIds: z.array(purchaseShortcode),
+  /** The member's purchase charges with no Purchase whose merchant resolves to this Vendor. */
+  unallocatedCharges: z.strictObject({ count, amount: money }),
 });
 
 export const mailCoverage = z.strictObject({
@@ -157,6 +185,23 @@ export const mailCoverage = z.strictObject({
       linkedEmails: count,
       linkedPurchases: count,
       sellerUnresolved: count,
+    }),
+  ),
+  /**
+   * Merchants of the mailbox member's purchase charges with no Purchase that
+   * resolve to no single Vendor, with the state of their merchant mail search.
+   */
+  unmatchedMerchants: z.array(
+    z.strictObject({
+      mailboxId: z.string(),
+      key: z.string(),
+      merchant: z.string(),
+      charges: count,
+      amount: money,
+      candidates: z.array(z.object({ id: vendorShortcode, name: z.string() })),
+      state: z.enum(["not_started", "in_progress", "complete"]),
+      completedAt: z.iso.datetime().nullable(),
+      runId: runShortcode.nullable(),
     }),
   ),
   /** Latest 50 per connected mailbox; discovery.sellerUnresolved is the full local count. */

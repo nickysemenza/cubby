@@ -1,4 +1,5 @@
 import { emailLinkEvidenceKind } from "@cubby/schemas/email-fields";
+import { financialTransactionKind } from "@cubby/schemas/financial-transaction-fields";
 import {
   mailCoverage,
   mailCoverageRow,
@@ -15,6 +16,7 @@ import {
   mailboxDiscoveryProgress,
 } from "@cubby/schemas/mailbox-research";
 import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
+import { minorToMoney } from "@cubby/shared";
 import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
 import {
   and,
@@ -50,8 +52,15 @@ import { emailPurchaseEvidenceSql } from "~/server/domains/email/repo/email-purc
 import { completedControlledSearches } from "~/server/domains/purchase-import/repo/controlled-mail-import";
 import { readMailImportSettings } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import { readSenderAttributions } from "~/server/domains/purchase-import/repo/sender-attribution-read";
+import { resolveVendorNames } from "~/server/domains/vendor/repo/vendor";
 
-import { listMemberMailboxes, listGmailSyncTargets } from "./targets";
+import {
+  chargeSearchKey,
+  listMemberMailboxes,
+  listGmailSyncTargets,
+  listUnallocatedCharges,
+  type UnallocatedCharge,
+} from "./targets";
 import { vendorSearchTerms } from "./vendor-identity";
 import { vendorMailQueries } from "./vendor-mail-scope";
 
@@ -136,8 +145,59 @@ export async function readMailCoverage(
   return projectMailCoverage(await loadMailCoverage(db), viewerUserId);
 }
 
+/**
+ * Purchase charges with no Purchase allocation, per merchant search key and
+ * member, resolved to a Vendor by name or alias. Refunds, transfers, income and
+ * void or expected rows still get merchant mail searches but are not charges.
+ */
+async function loadChargeGaps(
+  db: Database,
+  charges: readonly UnallocatedCharge[],
+) {
+  const groups = new Map<
+    string,
+    { merchant: string; members: Map<string, { count: number; minor: bigint }> }
+  >();
+  for (const charge of charges) {
+    if (
+      charge.kind !== financialTransactionKind.enum.purchase ||
+      charge.status === "void" ||
+      charge.status === "expected"
+    )
+      continue;
+    const key = chargeSearchKey(charge);
+    if (!key) continue;
+    const group = groups.get(key) ?? {
+      merchant: charge.merchant?.trim() || key.slice(key.indexOf(":") + 1),
+      members: new Map(),
+    };
+    const member = group.members.get(charge.ledgerPartyId) ?? {
+      count: 0,
+      minor: 0n,
+    };
+    member.count += 1;
+    member.minor += charge.amount;
+    group.members.set(charge.ledgerPartyId, member);
+    groups.set(key, group);
+  }
+  const entries = [...groups];
+  const resolved = await resolveVendorNames(
+    db,
+    entries.map(([, group]) => group.merchant),
+  );
+  return entries.map(([key, group], index) => ({
+    key,
+    ...group,
+    vendorId: resolved[index]?.status === "matched" ? resolved[index].id : null,
+    candidates: resolved[index]?.candidates ?? [],
+  }));
+}
+
 async function loadMailCoverage(db: Database) {
-  const senderAttributions = await readSenderAttributions(db);
+  const [senderAttributions, charges] = await Promise.all([
+    readSenderAttributions(db),
+    listUnallocatedCharges(db),
+  ]);
   const [
     members,
     vendors,
@@ -342,8 +402,9 @@ async function loadMailCoverage(db: Database) {
         ),
       )
       .orderBy(desc(run.startedAt), desc(run.id)),
-    listGmailSyncTargets(db, senderAttributions),
+    listGmailSyncTargets(db, senderAttributions, charges),
   ]);
+  const chargeGaps = await loadChargeGaps(db, charges);
   const unresolvedEmails = (
     await Promise.all(
       members.map((member) =>
@@ -390,6 +451,7 @@ async function loadMailCoverage(db: Database) {
     discoveryRuns,
     targets,
     unresolvedEmails,
+    chargeGaps,
   };
 }
 
@@ -411,7 +473,19 @@ function projectMailCoverage(
     discoveryRuns,
     targets,
     unresolvedEmails,
+    chargeGaps,
   } = state;
+  const vendorCharges = new Map<string, { count: number; minor: bigint }>();
+  for (const gap of chargeGaps) {
+    if (!gap.vendorId) continue;
+    for (const [memberId, total] of gap.members) {
+      const id = `${gap.vendorId}/${memberId}`;
+      const current = vendorCharges.get(id) ?? { count: 0, minor: 0n };
+      current.count += total.count;
+      current.minor += total.minor;
+      vendorCharges.set(id, current);
+    }
+  }
   const attributionBySender = new Map(
     senderAttributions.map((row) => [row.sender, row]),
   );
@@ -699,6 +773,9 @@ function projectMailCoverage(
       const dates = searched
         .flatMap((entry) => (entry?.completedAt ? [entry.completedAt] : []))
         .sort();
+      const charges = vendorCharges.get(
+        `${row.shortcode}/${member.ledgerPartyId}`,
+      );
       return {
         key: `${row.shortcode}/${member.mailboxId}`,
         vendorId: row.shortcode,
@@ -743,6 +820,10 @@ function projectMailCoverage(
         linkedRetainedEmails: associated?.retained ?? 0,
         linkedPurchases: associated?.purchases.size ?? 0,
         linkedPurchaseIds: [...(associated?.purchases ?? [])].sort(),
+        unallocatedCharges: {
+          count: charges?.count ?? 0,
+          amount: minorToMoney(charges?.minor ?? 0n),
+        },
       };
     });
   });
@@ -872,12 +953,54 @@ function projectMailCoverage(
         };
       });
   });
+  const unmatchedMerchants = members.flatMap((member) => {
+    const coverage =
+      cursors.get(`${member.ledgerPartyId}/${member.mailboxId}`) ?? null;
+    const target = targets.find(
+      (row) =>
+        row.ledgerPartyId === member.ledgerPartyId &&
+        row.mailboxId === member.mailboxId,
+    );
+    return chargeGaps.flatMap((gap) => {
+      const total = gap.members.get(member.ledgerPartyId);
+      if (gap.vendorId || !total) return [];
+      const query = target?.scopedQueries.find(
+        (entry) => entry.key === gap.key,
+      );
+      const position = query ? currentScopedPosition(coverage, query) : null;
+      return [
+        {
+          mailboxId: member.mailboxId,
+          key: gap.key,
+          merchant: gap.merchant,
+          charges: total.count,
+          amount: minorToMoney(total.minor),
+          candidates: gap.candidates.map((candidate) => ({
+            id: candidate.id,
+            name: candidate.name,
+          })),
+          state: position?.completed
+            ? "complete"
+            : position?.pageToken
+              ? "in_progress"
+              : "not_started",
+          completedAt: position?.completedAt ?? null,
+          runId: position?.runId ?? null,
+        },
+      ];
+    });
+  });
+  // The largest gap first, then by merchant for a stable order.
+  unmatchedMerchants.sort(
+    (a, b) => b.amount - a.amount || a.merchant.localeCompare(b.merchant),
+  );
   return mailCoverage.parse({
     senderAttributions,
     mailboxes,
     rows,
     discovery,
     senderCoverage,
+    unmatchedMerchants,
     unresolvedEmails: unresolvedEmails
       .filter((row) =>
         members.some((member) => member.mailboxId === row.mailboxId),
