@@ -216,7 +216,15 @@ const emailLinkDecisionHistoryProjection = (
   decisionId?: SQL,
   emailId?: SQL,
   emailIds?: SQL,
-) => sql`(
+) => {
+  const liveLinks = decisionId
+    ? emailLinkDecisionsForDecisionSql(decisionId)
+    : emailId
+      ? emailLinkDecisionsForEmailSql(emailId)
+      : emailIds
+        ? emailLinkDecisionsForEmailsSql(emailIds)
+        : emailLinkDecisionsSql;
+  return sql`(
   SELECT d.id, (d.value->>'eventId')::uuid AS "eventId",
     coalesce(history_target."mergedIntoId",history_target.id,(substring(d.field from 6))::uuid) AS "purchaseId", d.value->>${"decision"} AS decision,
     d.value->>'evidenceChecksum' AS "evidenceChecksum", d."actorId" AS "decidedByUserId",
@@ -225,7 +233,7 @@ const emailLinkDecisionHistoryProjection = (
     coalesce((SELECT status.value#>>'{}' FROM "Decision" status WHERE status.subject=d.subject
       AND status.channel=${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)} AND status.field='review-status:'||d.id
       ORDER BY status.at DESC,status.id DESC LIMIT 1),d.value->>${"status"},${"resolved"}) AS status,
-    EXISTS (SELECT 1 FROM ${decisionId ? emailLinkDecisionsForDecisionSql(decisionId) : emailLinkDecisionsSql} live WHERE live.id=d.id AND live.active) AS active,
+    EXISTS (SELECT 1 FROM ${liveLinks} live WHERE live.id=d.id AND live.active) AS active,
     owner.id AS "emailId", (d.value->>'originalId')::uuid AS "originalId",
     d.value->'producer' AS producer, d.at AS "createdAt",d.at AS "updatedAt"
   FROM "Decision" d LEFT JOIN "Entity" history_target ON history_target.id=CASE WHEN d.field LIKE 'link:%' THEN substring(d.field from 6)::uuid END
@@ -235,7 +243,8 @@ const emailLinkDecisionHistoryProjection = (
     ${decisionId ? sql`AND d.id=${decisionId}` : sql``}
     ${emailId ? sql`AND d.subject='email:'||${emailId}` : sql``}
     ${emailIds ? sql`AND d.subject = ANY(SELECT 'email:' || scoped.id::text FROM unnest(${emailIds}) scoped(id))` : sql``}
-)`;
+ )`;
+};
 /** Every automatic receipt for the review list; `active` projects every link once. */
 export const emailLinkDecisionHistorySql = emailLinkDecisionHistoryProjection();
 /** One receipt by id, whichever subject retains it. */
