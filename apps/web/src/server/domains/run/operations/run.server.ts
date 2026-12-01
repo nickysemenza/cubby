@@ -198,6 +198,71 @@ async function changeMailImport(
 }
 
 export const runHandlers = implementOperationDomain(runContract, {
+  memberSessionStart: async (context, input) => {
+    const party = await memberParty(context);
+    const { readRecordWorkQueue } =
+      await import("~/server/domains/work/service/work-queue-read");
+    return (
+      await import("~/server/domains/run/repo/member-session")
+    ).startMemberSession(
+      context.db,
+      context.actorContext,
+      input.records,
+      async (tx, id) =>
+        (
+          await readRecordWorkQueue(tx, {
+            id,
+            memberPartyId: party.id,
+            memberOnly: true,
+          })
+        ).items.some((row) => row.executor === "agent"),
+    );
+  },
+  memberSessionHeartbeat: (context, input) =>
+    import("~/server/domains/run/repo/member-session").then(
+      ({ heartbeatMemberSession }) =>
+        heartbeatMemberSession(context.db, context.actorContext, input.run),
+    ),
+  memberSessionComplete: async (context, input) => {
+    const party = await memberParty(context);
+    const { readRecordWorkQueue } =
+      await import("~/server/domains/work/service/work-queue-read");
+    return (
+      await import("~/server/domains/run/repo/member-session")
+    ).completeMemberSessionAssignment(
+      context.db,
+      context.actorContext,
+      input.run,
+      input.record,
+      async (tx, id) => {
+        const work = await readRecordWorkQueue(tx, {
+          id,
+          memberPartyId: party.id,
+          memberOnly: true,
+        });
+        return Boolean(
+          work.meta.incompleteSources?.length ||
+          work.meta.incompleteDiagnosticSources?.length ||
+          work.meta.incompleteProjectIds?.length ||
+          work.items.some((row) => row.executor === "agent"),
+        );
+      },
+    );
+  },
+  memberSessionRead: (context, input) =>
+    import("~/server/domains/run/repo/member-session").then(
+      ({ readMemberSession }) =>
+        readMemberSession(context.db, context.actorContext, input.run),
+    ),
+  memberSessionAssignments: (context, input) =>
+    import("~/server/domains/run/repo/member-session").then(
+      ({ readMemberSessionAssignments }) =>
+        readMemberSessionAssignments(
+          context.db,
+          context.actorContext,
+          input.records,
+        ),
+    ),
   mailCoverage: async (context) =>
     readMailCoverage(context.db, context.auth.userId),
   mailMatchPreview: async (context, input) =>

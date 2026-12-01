@@ -127,6 +127,21 @@ settlement choice belongs to the member: resolve the Email unresolved as
 `activity.resolve_run_finding` with `action: "ask_member"` and one specific
 question, so it lands in Needs you.
 
+For researchable Agent work the member asked this session to handle, assign
+records with `run.member_session_start({ records: [shortcodes] })` and use its
+returned Run. Call `run.member_session_read({ run })` before resuming and
+`run.member_session_heartbeat({ run })` while work continues; the heartbeat
+renews unfinished assignments for 30 minutes. For a research field, pass the
+Run to `suggestions.research`. It validates the active assignment and records
+a same-Run evidence receipt only when the write is `recorded`, not when it is
+`in_progress` or `already_answered`. For Email work, use `mail_resolve` in that
+Run, a stable `_runExecution.operationId`, and `expected` from the matching
+`mail_read`. After a timeout, read the operation receipt before retrying.
+Read the record back, then call `run.member_session_complete({ run, record })`
+only when a matching same-Run completed evidence receipt exists and no Agent
+work remains. The last completed assignment closes the Run. Keep private
+settlement choices and purchaser answers with the member.
+
 When an Email original is confirmed deleted, search retained and sibling mail
 for the exact order and exhaust those sources before recording
 `email_original_missing` as "searched, not available" with

@@ -41,6 +41,7 @@ const RUN_PURPOSE_GLYPH = {
   mail_import: { phosphor: "Receipt", sfSymbol: "receipt" },
   purchase_validation: { phosphor: "SealCheck", sfSymbol: "checkmark.seal" },
   product_enrichment: { phosphor: "Package", sfSymbol: "shippingbox" },
+  member_session: { phosphor: "User", sfSymbol: "person" },
   photo_inventory: { phosphor: "Camera", sfSymbol: "camera" },
   ai_suggest: { phosphor: "Sparkle", sfSymbol: "sparkles" },
   ai_refresh: { phosphor: "ArrowClockwise", sfSymbol: "arrow.clockwise" },

@@ -1,7 +1,11 @@
 import { z } from "zod";
 
 import { fieldSuggestionsInput } from "./ai";
-import { anyShortcodeSchema, nonEmptyTuple } from "./identifier-fields";
+import {
+  anyShortcodeSchema,
+  nonEmptyTuple,
+  runShortcode,
+} from "./identifier-fields";
 
 /** A suggested field's record, by any suggestable entity's shortcode. */
 const suggestableRecordId = anyShortcodeSchema(
@@ -98,6 +102,8 @@ export const fieldResearchBasisOut = z.object({
 
 /** A Member session's researched value for one field Cubby fills. */
 export const fieldResearchInput = fieldResearchBasisInput.extend({
+  /** Optional Member session that assigned this record. */
+  run: runShortcode.optional(),
   /** `suggestions_read.research_basis` as read before researching. */
   basis: z.string().min(1),
   /** The value as the entity's own update takes it: a reference's shortcode. */

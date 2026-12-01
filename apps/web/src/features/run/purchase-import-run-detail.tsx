@@ -30,6 +30,7 @@ import {
   type AgentConversationObservationSnapshot,
 } from "~/features/run/agent-observation";
 import { AgentTranscript } from "~/features/run/agent-transcript";
+import { MemberSessionPanel } from "~/features/run/member-session-panel";
 import { usePhotoRunReview } from "~/features/run/photo-group-review";
 import {
   PhotoImportRunView,
@@ -854,6 +855,8 @@ function ImportRunSlot({
 
 /** Run detail slot: control actions and restart inputs. */
 export function RunImportControls({ record }: { record: RunOut }) {
+  if (record.purpose === "member_session")
+    return <MemberSessionPanel code={record.id} />;
   return (
     <ImportRunSlot record={record} visible={hasRunControls}>
       {(run) => <RunControls run={run} />}

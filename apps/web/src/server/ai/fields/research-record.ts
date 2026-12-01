@@ -17,17 +17,22 @@ import type {
 import { FIELDS_SCOPE, recordScopeKey } from "@cubby/schemas/kernel/capability";
 import { askState } from "@cubby/schemas/kernel/machinery";
 import { decodeBase64UrlText, encodeBase64Url } from "@cubby/shared/base64";
+import { sha256Hex } from "@cubby/shared/sha256";
 import { eq, getTableColumns, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
 import { fieldJson, valueKey } from "~/server/ai/policy/field-rules";
 import type { Database } from "~/server/db/database";
+import { getDb } from "~/server/db/helpers/core";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { assertMemberSessionAssignment } from "~/server/domains/run/repo/member-session";
+import { insertOperation } from "~/server/domains/run/repo/run-operation";
 import { entityCommandSchema } from "~/server/entity-kernel/contracts";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import {
   fieldsPlanOf,
@@ -208,7 +213,18 @@ export async function recordFieldResearch(
   const { productionKernel } = await import("~/server/kernel/kernel");
   const registry = (await productionKernel()).registry;
   const executor = `member-session:${actor.oauthClientId}`;
+  const sessionId = research.run
+    ? await resolveOrThrow(db, "run", research.run)
+    : null;
   return kernel.householdWrite(db, async (tx) => {
+    if (sessionId)
+      await assertMemberSessionAssignment(
+        tx,
+        actor,
+        sessionId,
+        plan.entity,
+        recordId,
+      );
     if (await inheritsValue(tx, plan, field, recordId))
       throw refused(
         `${research.id}'s ${field.key} is inherited from another record; research would override it.`,
@@ -330,6 +346,36 @@ export async function recordFieldResearch(
           value: "abandoned",
         })),
       );
+    if (sessionId && status === "recorded") {
+      const fingerprint = await sha256Hex(
+        JSON.stringify({
+          entity: plan.entity,
+          recordId,
+          field: field.key,
+          basis: research.basis,
+        }),
+      );
+      await insertOperation(
+        getDb(tx),
+        {
+          runId: sessionId,
+          operationId: `field-research:${fingerprint}`,
+          kind: "member_session_evidence",
+          inputFingerprint: fingerprint,
+          state: "completed",
+          result: {
+            target: {
+              entityKind: plan.entity,
+              entityId: recordId,
+              state: "completed",
+            },
+            field: field.key,
+            basis: research.basis,
+          },
+        },
+        { ifAbsent: true },
+      );
+    }
     return { status, retiredAsks: retired.length };
   });
 }

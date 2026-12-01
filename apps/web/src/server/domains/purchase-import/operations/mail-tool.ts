@@ -93,6 +93,7 @@ import {
 } from "~/server/domains/purchase-import/repo/mail-run-membership";
 import { learnAcceptedSender } from "~/server/domains/purchase-import/repo/sender-attribution";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
+import { assertMemberSessionAssignment } from "~/server/domains/run/repo/member-session";
 import {
   insertOperation,
   readOperation,
@@ -367,7 +368,7 @@ async function resolveReceiptRun(
   actor: ActorContext,
   execution: NonNullable<MailResolveInput["_runExecution"]>,
   create: boolean,
-): Promise<{ id: RunId; shortcode: string } | null> {
+): Promise<{ id: RunId; shortcode: string; purpose: string } | null> {
   const runId = actor.runId
     ? actor.runId
     : execution.run
@@ -398,7 +399,10 @@ async function resolveReceiptRun(
         )[0]?.id);
   if (!id) return null;
   const [row] = await getDb(db)
-    .select({ shortcode: runTable.shortcode, purpose: runTable.purpose })
+    .select({
+      shortcode: runTable.shortcode,
+      purpose: runTable.purpose,
+    })
     .from(runTable)
     .where(eq(runTable.id, id))
     .limit(1);
@@ -408,7 +412,7 @@ async function resolveReceiptRun(
       "MAIL_REQUEST_REFUSED",
       "A member's mail_resolve names only the file_import Run its preparation returned.",
     );
-  return { id, shortcode: row.shortcode };
+  return { id, shortcode: row.shortcode, purpose: row.purpose };
 }
 
 /** A completed resolve under this operation id, or nothing; a different request refuses. */
@@ -1442,6 +1446,20 @@ export async function resolveMail(
     !actor.runId &&
     Boolean(actor.oauthClientId || (dryRun && actor.channel === "api"));
   const execution = input._runExecution;
+  const memberSession = actor.runId
+    ? (
+        await getDb(db)
+          .select({ purpose: runTable.purpose })
+          .from(runTable)
+          .where(eq(runTable.id, actor.runId))
+          .limit(1)
+      )[0]?.purpose === "member_session"
+    : false;
+  if (memberSession && (!execution || !expected))
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "A member session's mail_resolve names _runExecution.operationId and the Email state read for its assigned record.",
+    );
   if (dryRun && (!sessionPayment || execution))
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
@@ -1920,6 +1938,16 @@ export async function resolveMail(
         true,
       );
       if (recorded) return { recorded, replayed: true as const };
+    }
+    if (receipt?.purpose === "member_session") {
+      const { mail } = await ownedMail(tdb, input, actor, "share", "read");
+      await assertMemberSessionAssignment(
+        tdb,
+        actor,
+        receipt.id,
+        "email",
+        parseEntityId("email", mail.id),
+      );
     }
     const written = await writeResolution(tdb, receipt);
     const recorded =
