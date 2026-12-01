@@ -1009,6 +1009,28 @@ function settledMailJudgment(
   });
 }
 
+function settlementRunIds(
+  input: {
+    importRunId: RunId | null;
+    receiptRunId?: RunId | null;
+    memberSessionReceipt?: boolean;
+    replayedImport?: boolean;
+  },
+  originalStatus: string,
+) {
+  const receiptRunId =
+    input.replayedImport && originalStatus === "completed"
+      ? null
+      : input.receiptRunId;
+  const importOrReceiptRunId = input.importRunId ?? receiptRunId;
+  return {
+    membershipRunId: importOrReceiptRunId,
+    outcomeRunId: input.memberSessionReceipt
+      ? receiptRunId
+      : importOrReceiptRunId,
+  };
+}
+
 export async function settleMail(
   db: Database,
   input: {
@@ -1104,11 +1126,10 @@ export async function settleMail(
       status: input.status,
       updatedAt: new Date(),
     };
-    const receiptRunId =
-      input.replayedImport && originalEmail.status === "completed"
-        ? null
-        : input.receiptRunId;
-    const membershipRunId = input.importRunId ?? receiptRunId;
+    const { membershipRunId, outcomeRunId } = settlementRunIds(
+      input,
+      originalEmail.status,
+    );
     if (
       input.judgment?.kind === "imported" &&
       membershipRunId &&
@@ -1152,9 +1173,7 @@ export async function settleMail(
       identity,
     ).then((ids) => ids.map((id) => ({ id })));
     const outcomes: string[] = [];
-    const outcomeRunId = input.memberSessionReceipt
-      ? receiptRunId
-      : (input.importRunId ?? receiptRunId ?? null);
+    let outcomeActKey: string | null = null;
     if (outcomeRunId && input.mail.id) {
       if (settledEmails.length !== 1)
         throw createAppError(
@@ -1173,6 +1192,7 @@ export async function settleMail(
         ruleRevision: input.ruleRevision,
         createdAt: now,
       });
+      outcomeActKey = await sha256Hex(mailOutcome.id);
       const fingerprint = await sha256Hex(
         JSON.stringify({
           emailId,
@@ -1232,6 +1252,8 @@ export async function settleMail(
             input.namedWait,
           )
         : null;
+    if (standaloneJudgment && !outcomeActKey)
+      outcomeActKey = await sha256Hex(crypto.randomUUID());
     if (!input.importRunId && actor)
       for (const { id } of settledEmails) {
         const subject = recordSubject("email", id);
@@ -1257,7 +1279,17 @@ export async function settleMail(
             kind: standaloneJudgment ? "set" : "release",
             subject,
             field,
-            value: standaloneJudgment,
+            value: standaloneJudgment
+              ? {
+                  // Preserve the canonical outcome fields read by the Email
+                  // projection while attaching exact provenance for history.
+                  ...standaloneJudgment,
+                  mailOutcomeProjection: {
+                    actKey: outcomeActKey,
+                    judgment: standaloneJudgment,
+                  },
+                }
+              : null,
             scopes: [{ kind: "emailState", key: id }],
           },
         ]);
@@ -2172,7 +2204,7 @@ async function reopenAmbiguousAgentLink(
         ? history[2]
         : null;
   if (
-    hasAmbiguousMailOutcomeOrder(history) ||
+    hasAmbiguousMailOutcomeOrder(history, input.mail.rawChecksum) ||
     latest?.checksum !== input.mail.rawChecksum ||
     latest.judgment.kind !== "linked" ||
     !latest.producer ||

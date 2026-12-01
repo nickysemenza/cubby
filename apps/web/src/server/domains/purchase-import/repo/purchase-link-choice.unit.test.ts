@@ -35,6 +35,7 @@ describe("mail outcome history ordering", () => {
         judgment: { kind: "linked", event: "confirmation" },
         purpose: "member_session",
         timestampMicros: "1893456000123300",
+        actKey: "session-link-act",
         completedAt: new Date(1_893_456_000_123),
         tiePriority: 0,
         receiptId: "run:session-receipt",
@@ -43,7 +44,8 @@ describe("mail outcome history ordering", () => {
         checksum: "synthetic-checksum",
         judgment: { kind: "linked", event: "confirmation" },
         purpose: "member_decision",
-        timestampMicros: "1893456000123300",
+        timestampMicros: "1893456000123567",
+        actKey: "session-link-act",
         completedAt: new Date(1_893_456_000_123),
         tiePriority: 1,
         receiptId: "decision:projection",
@@ -83,8 +85,131 @@ describe("mail outcome history ordering", () => {
         receiptId: "decision:ambiguity",
       },
     ];
-    expect(hasAmbiguousMailOutcomeOrder(orderMailOutcomeHistory(tied))).toBe(
-      true,
+    expect(
+      hasAmbiguousMailOutcomeOrder(
+        orderMailOutcomeHistory(tied),
+        "synthetic-checksum",
+      ),
+    ).toBe(true);
+  });
+
+  it("matches a projection to its receipt across a millisecond boundary", () => {
+    const judgment = { kind: "linked", event: "confirmation" };
+    const ordered = orderMailOutcomeHistory([
+      {
+        checksum: "synthetic-checksum",
+        judgment,
+        purpose: "member_session",
+        timestampMicros: "1893456000124000",
+        actKey: "same-written-act",
+        tiePriority: 0,
+        receiptId: "run:session-receipt",
+      },
+      {
+        checksum: "synthetic-checksum",
+        judgment,
+        purpose: "member_decision",
+        timestampMicros: "1893456000123999",
+        actKey: "same-written-act",
+        tiePriority: 1,
+        receiptId: "decision:projection",
+      },
+    ]);
+    expect(ordered).toMatchObject([
+      { purpose: "member_session", receiptId: "run:session-receipt" },
+    ]);
+  });
+
+  it("preserves repeated same-judgment acts and does not reuse an older session link", () => {
+    const linked = { kind: "linked", event: "confirmation" };
+    const entries = [
+      {
+        checksum: "synthetic-checksum",
+        judgment: linked,
+        purpose: "member_session",
+        timestampMicros: "1893456000123100",
+        actKey: "earlier-session-act",
+        tiePriority: 0,
+        receiptId: "run:earlier-session-link",
+      },
+      {
+        checksum: "synthetic-checksum",
+        judgment: linked,
+        purpose: "member_decision",
+        timestampMicros: "1893456000123567",
+        actKey: "earlier-session-act",
+        tiePriority: 1,
+        receiptId: "decision:earlier-projection",
+      },
+      {
+        checksum: "synthetic-checksum",
+        judgment: { kind: "unresolved", category: "identity_ambiguity" },
+        purpose: "member_decision",
+        timestampMicros: "1893456000123200",
+        tiePriority: 1,
+        receiptId: "decision:later-ambiguity",
+      },
+      {
+        checksum: "synthetic-checksum",
+        judgment: linked,
+        purpose: "file_import",
+        timestampMicros: "1893456000123300",
+        actKey: "later-file-import-act",
+        tiePriority: 0,
+        receiptId: "run:later-file-import-link",
+      },
+      {
+        checksum: "synthetic-checksum",
+        judgment: linked,
+        purpose: "member_decision",
+        timestampMicros: "1893456000123567",
+        actKey: "later-file-import-act",
+        tiePriority: 1,
+        receiptId: "decision:later-projection",
+      },
+    ];
+    expect(
+      orderMailOutcomeHistory(entries).map((entry) => [
+        entry.judgment.kind,
+        entry.purpose,
+        entry.receiptId,
+      ]),
+    ).toEqual([
+      ["linked", "file_import", "run:later-file-import-link"],
+      ["unresolved", "member_decision", "decision:later-ambiguity"],
+      ["linked", "member_session", "run:earlier-session-link"],
+    ]);
+  });
+
+  it("ignores equal-time ambiguity on a different checksum", () => {
+    const history = orderMailOutcomeHistory([
+      {
+        checksum: "current-checksum",
+        judgment: { kind: "unresolved", question: "purchase_link" },
+        purpose: "member_decision",
+        timestampMicros: "1893456000123300",
+        tiePriority: 1,
+        receiptId: "decision:current",
+      },
+      {
+        checksum: "older-checksum",
+        judgment: { kind: "linked" },
+        purpose: "member_session",
+        timestampMicros: "1893456000123100",
+        tiePriority: 0,
+        receiptId: "run:older-link",
+      },
+      {
+        checksum: "older-checksum",
+        judgment: { kind: "unresolved", category: "identity_ambiguity" },
+        purpose: "member_decision",
+        timestampMicros: "1893456000123100",
+        tiePriority: 1,
+        receiptId: "decision:older-ambiguity",
+      },
+    ]);
+    expect(hasAmbiguousMailOutcomeOrder(history, "current-checksum")).toBe(
+      false,
     );
   });
 });

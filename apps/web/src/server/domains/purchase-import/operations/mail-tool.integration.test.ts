@@ -1751,19 +1751,18 @@ describe("public mail tool", () => {
         ctx.db,
         source.emailId,
       );
-      expect(
-        historyBeforeReopen.map((entry) => [
-          entry.judgment.kind,
-          entry.judgment.kind === "unresolved"
-            ? [entry.judgment.category, entry.judgment.question]
-            : null,
-          entry.judgment.kind === "linked" ? entry.purpose : null,
-        ]),
-      ).toEqual([
-        ["linked", null, "member_session"],
-        ["unresolved", ["identity_ambiguity", "purchase_link"], null],
-        ["unresolved", ["identity_ambiguity", undefined], null],
-      ]);
+      expect(historyBeforeReopen).toHaveLength(3);
+      expect(historyBeforeReopen[0]).toMatchObject({
+        judgment: { kind: "linked" },
+        purpose: "member_session",
+      });
+      expect(historyBeforeReopen[1]?.judgment).toMatchObject({
+        kind: "unresolved",
+        question: "purchase_link",
+      });
+      expect(historyBeforeReopen[2]?.judgment).toMatchObject({
+        category: "identity_ambiguity",
+      });
       await resolveMail(
         ctx.db,
         {

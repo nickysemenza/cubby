@@ -1,7 +1,9 @@
 import type { EmailId, PurchaseId } from "@cubby/schemas/identifiers";
 import { decisionChannel } from "@cubby/schemas/kernel/stage";
 import { mailImportOutcome } from "@cubby/schemas/suggestion";
+import { sha256Hex } from "@cubby/shared/sha256";
 import { and, desc, eq, sql } from "drizzle-orm";
+import { z } from "zod";
 
 import type { Database } from "~/server/db";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -16,9 +18,18 @@ type OrderedMailOutcome = {
   judgment: unknown;
   purpose: string;
   timestampMicros: string;
+  /** Opaque link between one Run receipt and its root decision projection. */
+  actKey?: string;
   tiePriority: number;
   receiptId: string;
 };
+
+const mailOutcomeProjectionValue = z.object({
+  mailOutcomeProjection: z.object({
+    actKey: z.string().regex(/^[a-f0-9]{64}$/u),
+    judgment: mailImportOutcome,
+  }),
+});
 
 const compareMailOutcomes = (a: OrderedMailOutcome, b: OrderedMailOutcome) => {
   const leftAt = BigInt(a.timestampMicros);
@@ -33,26 +44,26 @@ export function orderMailOutcomeHistory<T extends OrderedMailOutcome>(
   entries: readonly T[],
 ): T[] {
   const ordered = [...entries].sort(compareMailOutcomes);
-  const canonical = new Map<string, T>();
-  for (const entry of ordered) {
-    const key = `${entry.checksum}:${JSON.stringify(entry.judgment)}`;
-    const previous = canonical.get(key);
-    if (
-      !previous ||
-      (entry.purpose === "member_session" &&
-        previous.purpose !== "member_session")
-    )
-      canonical.set(key, entry);
-  }
-  return [...canonical.values()].sort(compareMailOutcomes);
+  const receiptKeys = new Set(
+    ordered
+      .filter((entry) => entry.tiePriority === 0 && entry.actKey)
+      .map((entry) => entry.actKey),
+  );
+  return ordered.filter((entry) => {
+    return (
+      entry.tiePriority === 0 || !entry.actKey || !receiptKeys.has(entry.actKey)
+    );
+  });
 }
 
 export function hasAmbiguousMailOutcomeOrder(
   history: readonly OrderedMailOutcome[],
+  checksum: string,
 ) {
   const judgmentsByTime = new Map<string, Set<string>>();
   for (const entry of history) {
-    const key = `${entry.checksum}:${entry.timestampMicros}`;
+    if (entry.checksum !== checksum) continue;
+    const key = entry.timestampMicros;
     const judgments = judgmentsByTime.get(key) ?? new Set<string>();
     judgments.add(JSON.stringify(entry.judgment));
     if (judgments.size > 1) return true;
@@ -85,6 +96,7 @@ export async function mailOutcomeHistory(db: Database, emailId: EmailId) {
       .orderBy(desc(runOperation.completedAt), desc(runOperation.id)),
     q
       .select({
+        id: decision.id,
         value: decision.value,
         field: decision.field,
         at: decision.at,
@@ -104,24 +116,34 @@ export async function mailOutcomeHistory(db: Database, emailId: EmailId) {
       )
       .orderBy(desc(decision.at), desc(decision.id)),
   ]);
-  const receipts = rows.flatMap((row) => {
-    const parsed = storedMailOutcome.safeParse(row.result);
-    return parsed.success
-      ? [
-          {
-            checksum: parsed.data.mailOutcome.checksum,
-            judgment: parsed.data.mailOutcome.judgment,
-            producer: parsed.data.mailOutcome.producer,
-            purpose: row.purpose,
-            timestampMicros: row.timestampMicros,
-            tiePriority: 0,
-            receiptId: row.id,
-          },
-        ]
-      : [];
-  });
+  const receipts = (
+    await Promise.all(
+      rows.map(async (row) => {
+        const parsed = storedMailOutcome.safeParse(row.result);
+        return parsed.success
+          ? [
+              {
+                checksum: parsed.data.mailOutcome.checksum,
+                judgment: parsed.data.mailOutcome.judgment,
+                producer: parsed.data.mailOutcome.producer,
+                purpose: row.purpose,
+                timestampMicros: row.timestampMicros,
+                actKey: await sha256Hex(parsed.data.mailOutcome.id),
+                tiePriority: 0,
+                receiptId: row.id,
+              },
+            ]
+          : [];
+      }),
+    )
+  ).flat();
   const explicit = explicitRows.flatMap((row) => {
-    const judgment = mailImportOutcome.safeParse(row.value);
+    const projection = mailOutcomeProjectionValue.safeParse(row.value);
+    const judgment = mailImportOutcome.safeParse(
+      projection.success
+        ? projection.data.mailOutcomeProjection.judgment
+        : row.value,
+    );
     const checksum = row.field?.startsWith("outcome:")
       ? row.field.slice("outcome:".length)
       : null;
@@ -138,14 +160,17 @@ export async function mailOutcomeHistory(db: Database, emailId: EmailId) {
                   : null,
             purpose: "member_decision",
             timestampMicros: row.timestampMicros,
+            actKey: projection.success
+              ? projection.data.mailOutcomeProjection.actKey
+              : undefined,
             tiePriority: 1,
-            receiptId: `decision:${row.field}`,
+            receiptId: `decision:${row.id}`,
           },
         ]
       : [];
   });
-  // Collapse duplicate outcomes, preferring a Member-session receipt because
-  // its purpose establishes assignment provenance for a reopened wait.
+  // Pair only a root projection with its explicit Run act key. Repeated
+  // identical judgments from later Runs remain separate history entries.
   return orderMailOutcomeHistory([...receipts, ...explicit]);
 }
 
@@ -156,7 +181,7 @@ export async function currentPurchaseLinkWait(
 ) {
   const history = await mailOutcomeHistory(db, emailId);
   const latest = history[0];
-  if (hasAmbiguousMailOutcomeOrder(history)) return null;
+  if (hasAmbiguousMailOutcomeOrder(history, checksum)) return null;
   if (latest?.checksum !== checksum || latest.judgment.kind !== "unresolved")
     return null;
   const previous = history[1];
