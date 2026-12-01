@@ -135,15 +135,9 @@ function keepUnchangedManualOrderBindings(
   c: Pure,
   manualSeeds: readonly OrderSeed[],
 ) {
-  const desired = c.done();
-  if (
-    desired.attachments?.length ||
-    desired.merges.length ||
-    desired.patches.length
-  )
-    return;
+  const { records } = c.done();
   const unchanged = manualSeeds.filter(({ target, naturalKey }) => {
-    const record = desired.records.find(
+    const record = records.find(
       (row) => row.target === target && row.naturalKey === naturalKey,
     );
     const stored = c.stored(target, naturalKey);
