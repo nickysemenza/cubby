@@ -370,6 +370,102 @@ describe("settlement from retained order evidence", () => {
     },
   );
 
+  it("limits an Email-wide Purchase assignment to a single retained order", async () => {
+    const setup = await world();
+    const run = await startImportRunFixture(ctx.db, setup.run);
+    const email = await insertWithShortcode(ctx.db, "email", {
+      ledgerPartyId: setup.party.id,
+      mailboxId: "synthetic-settlement-mailbox",
+      messageId: "synthetic-multi-order-message",
+      status: "completed",
+      checksum: "a".repeat(64),
+    });
+    const first = await syntheticOrder(
+      setup,
+      run,
+      "SYNTHETIC-ORDER-A",
+      27,
+      "e",
+      email.id,
+    );
+    const [purchaseA, purchaseB] = await Promise.all(
+      ["2026-09-01", "2026-09-03"].map((date) =>
+        insertWithShortcode(ctx.db, "purchase", {
+          date,
+          vendorId: setup.vendor.id,
+        }),
+      ),
+    );
+    const ownerOf = async (id: string) => {
+      const [owner] = await getDb(ctx.db)
+        .select({ key: recordKey.scopeKey })
+        .from(recordKey)
+        .where(
+          and(
+            eq(recordKey.scopeKind, "purchaseEvent"),
+            eq(recordKey.entity, "purchase"),
+            eq(recordKey.entityId, id),
+          ),
+        );
+      if (!owner) throw new Error("Synthetic Purchase owner is missing");
+      return owner.key;
+    };
+    const [ownerA, ownerB] = await Promise.all([
+      ownerOf(purchaseA!.id),
+      ownerOf(purchaseB!.id),
+    ]);
+    await getDb(ctx.db)
+      .update(sourceOrderObservation)
+      .set({ purchaseId: purchaseA!.id })
+      .where(eq(sourceOrderObservation.id, first.id));
+    await charge(setup.card.id, {
+      amount: 27,
+      postedDate: "2026-09-02",
+      merchant: setup.vendor.name,
+    });
+    const scope = { kind: "purchaseEvent", key: paymentAmountKey(2700n) };
+    await decide(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "set",
+        subject: recordSubject("email", email.id),
+        field: "purchaseId",
+        value: purchaseB!.id,
+        scopes: [scope],
+      },
+    ]);
+    const proofOwner = async () => {
+      await reconcileNow(ctx.db, [scope]);
+      return getDb(ctx.db)
+        .select({ event: evidenceBinding.eventKey })
+        .from(evidenceBinding)
+        .where(
+          and(
+            eq(evidenceBinding.factKind, "orderObservation"),
+            eq(evidenceBinding.factId, first.id),
+            eq(evidenceBinding.basis, "proven"),
+          ),
+        );
+    };
+    expect(await proofOwner()).toEqual([{ event: ownerB }]);
+
+    // The sibling's payment does not enter the first Order's amount closure.
+    await syntheticOrder(setup, run, "SYNTHETIC-ORDER-B", 41, "f", email.id);
+    expect(await proofOwner()).toEqual([{ event: ownerA }]);
+
+    await decide(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "set",
+        subject: orderEventKey(first),
+        field: "purchaseId",
+        value: purchaseB!.id,
+        scopes: [scope],
+      },
+    ]);
+    expect(await proofOwner()).toEqual([{ event: ownerB }]);
+  });
+
   it("dirties only the payment scope whose own amount gains a charge", async () => {
     const setup = await world();
     // One running import Run per VendorAccount imports both Orders.
@@ -440,9 +536,11 @@ describe("settlement from retained order evidence", () => {
     orderId: string,
     amount: number,
     checksum: string,
+    emailId?: string,
   ) {
     const [observation] = await appendOrderEvidence(ctx.db, [
       {
+        emailId,
         orderKey: `${setup.vendor.id}/order/${orderId}`,
         input: importWriterInput.parse({
           runId: run.id,

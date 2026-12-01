@@ -57,6 +57,7 @@ import {
   recordIdentity,
   effectiveBindings,
   recordSubject,
+  rowKey,
   source,
   type Binding,
   type Pure,
@@ -86,6 +87,7 @@ export type PaymentMatchInput = {
   manuals: (typeof manualEntry.$inferSelect)[];
   recordDecisions: (typeof decision.$inferSelect)[];
   bindings: Binding[];
+  singleOrderEmails: ReadonlySet<string>;
   totals: Map<string, bigint | null>;
   /** Each Order's payment set, in `payments` order. */
   paymentsByOrder: ReadonlyMap<string, Payment[]>;
@@ -231,8 +233,12 @@ function chosenOrderScope(input: PaymentMatchInput, order: Order, c: Pure) {
   const event = orderEventKey(order);
   const linked =
     c.decision("assignment", event, "purchaseId") ??
-    (order.emailId
-      ? c.decision("assignment", `email:${order.emailId}`, "purchaseId")
+    (order.emailId && input.singleOrderEmails.has(order.emailId)
+      ? c.decision(
+          "assignment",
+          recordSubject("email", order.emailId),
+          "purchaseId",
+        )
       : null);
   const chosenId =
     linked?.kind === "set" && typeof linked.value === "string"
@@ -808,18 +814,39 @@ export const paymentMatching: Pick<
         ].filter((key) => !closure.visited.has(key));
       });
     }
+    // Sibling Orders may be outside this scope's payment amounts. Fence the
+    // full roster before treating an Email-wide assignment as order authority.
+    const singleOrderEmailsOf = await Promise.all(
+      closures.map(async ({ scoped, orders }) => {
+        const emails = new Set(
+          orders.flatMap(({ emailId }) => (emailId ? [emailId] : [])),
+        );
+        const captures = await scoped.facts(
+          orderEvidence,
+          [...emails].map((id) => rowKey("Email", id)),
+        );
+        return new Set(
+          [...emails].filter((id) => {
+            const rows = captures.get(rowKey("Email", id)) ?? [];
+            return new Set(rows.map(orderEventKey)).size === 1;
+          }),
+        );
+      }),
+    );
     // A scope's Orders name their charges and Purchases through in-force
     // decisions on their events and Emails. An identity `same` can select a
     // charge at an amount outside the closure; a `purchaseId` assignment
     // chooses the Purchase whose owner the proof follows; a `vendorAccountId`
     // assignment names the purchaser whose cards may pay.
     const subjectsOf = closures.map(
-      (closure) =>
+      (closure, index) =>
         new Set(
           closure.orders.flatMap((row) => [
             orderEventKey(row),
             `purchaseEvent:${orderEventKey(row)}`,
-            ...(row.emailId ? [recordSubject("email", row.emailId)] : []),
+            ...(row.emailId && singleOrderEmailsOf[index]!.has(row.emailId)
+              ? [recordSubject("email", row.emailId)]
+              : []),
           ]),
         ),
     );
@@ -1122,6 +1149,7 @@ export const paymentMatching: Pick<
             manuals,
             recordDecisions: recorded,
             bindings,
+            singleOrderEmails: singleOrderEmailsOf[index]!,
             totals,
             paymentsByOrder,
             vendorsByMerchant,

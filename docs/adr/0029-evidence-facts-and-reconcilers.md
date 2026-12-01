@@ -149,7 +149,9 @@ longer exist (section 9).
 
 An explicit Purchase assignment applies even when an order has no payment
 facts. Its order-key reconciliation binds the accepted evidence to the existing
-Purchase owner; absent payment evidence never invents a bank movement. Priced
+Purchase owner; absent payment evidence never invents a bank movement. Payment
+matching uses an Email-wide Purchase assignment only when its retained captures
+identify a single order event. An order-specific assignment takes precedence. Priced
 itemization cannot add spending beside an aggregate still owned by another
 event. That ownership change requires review before the aggregate is retired.
 An accepted aggregate stays in force when itemization is optional and the
