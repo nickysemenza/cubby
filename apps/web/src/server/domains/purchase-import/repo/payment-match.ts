@@ -48,8 +48,8 @@ import {
   vendorMerchants,
 } from "~/server/domains/financial-transaction/repo/money-read-indexes";
 import { combinedChargeAllocations } from "~/server/domains/purchase-import/policy/combined-charge";
-import { normalizeOrderKey } from "~/server/domains/purchase-import/policy/order-identity";
 import { supersededByCancellation } from "~/server/domains/purchase-import/policy/order-cancellation";
+import { normalizeOrderKey } from "~/server/domains/purchase-import/policy/order-identity";
 import {
   paymentBankEventKey,
   createOrderPaymentMatcher,
@@ -172,6 +172,27 @@ export function acceptedOrderHeads(orders: readonly Order[], c: Pure) {
         : replacement.sourceExternalKey === row.sourceExternalKey)
     );
   });
+}
+
+/**
+ * A merchant cancellation may reprint the original payment; it proves no
+ * charge and never revises one. The order scope reads it by event key. A
+ * capture it restates stops planning while another capture stands.
+ */
+function plannedHeads(orders: readonly Order[], c: Pure) {
+  const accepted = acceptedOrderHeads(orders, c);
+  const cancelled = (head: Order) =>
+    head.extraction.candidate?.sourceEvent === "cancelled";
+  const superseded = new Set<Order>();
+  for (const event of new Set(accepted.map(orderEventKey))) {
+    const same = accepted.filter((head) => orderEventKey(head) === event);
+    for (const head of supersededByCancellation(
+      same.filter((head) => !cancelled(head)),
+      same.filter(cancelled),
+    ))
+      superseded.add(head);
+  }
+  return accepted.filter((head) => !cancelled(head) && !superseded.has(head));
 }
 
 const paymentSetKey = (order: Order) =>
@@ -1294,24 +1315,7 @@ export const paymentMatching: Pick<
   reconcile(input, c) {
     const paymentsFor: PaymentsFor = (order) =>
       input.paymentsByOrder.get(order.id) ?? [];
-    // A merchant cancellation may reprint the original payment; it proves no
-    // charge and never revises one. The order scope reads it by event key.
-    // A capture it restates stops planning while another capture stands.
-    const accepted = acceptedOrderHeads(input.orders, c);
-    const cancelled = (head: Order) =>
-      head.extraction.candidate?.sourceEvent === "cancelled";
-    const superseded = new Set<Order>();
-    for (const event of new Set(accepted.map(orderEventKey))) {
-      const same = accepted.filter((head) => orderEventKey(head) === event);
-      for (const head of supersededByCancellation(
-        same.filter((head) => !cancelled(head)),
-        same.filter(cancelled),
-      ))
-        superseded.add(head);
-    }
-    const heads = accepted.filter(
-      (head) => !cancelled(head) && !superseded.has(head),
-    );
+    const heads = plannedHeads(input.orders, c);
     const headsByPaymentSet = new Map<string, Order[]>();
     const events = new Map<string, Order>();
     const { keysByEvent, provenOwners } = orderPaymentRoutes(

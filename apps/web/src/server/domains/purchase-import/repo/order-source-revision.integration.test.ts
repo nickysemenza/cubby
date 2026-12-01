@@ -16,11 +16,11 @@ import {
   sourceOrderObservation,
 } from "~/server/db/schema";
 import { seedBankTransaction } from "~/server/domains/financial-transaction/repo/bank.fixtures";
-import { deletePurchases } from "~/server/domains/purchase/repo/purchase";
 import {
   orderEventKey,
   paymentAmountKey,
 } from "~/server/domains/purchase-import/repo/order-evidence";
+import { deletePurchases } from "~/server/domains/purchase/repo/purchase";
 import { decide, reconcileNow } from "~/server/kernel/api";
 
 import * as extraction from "../operations/agents/extract";

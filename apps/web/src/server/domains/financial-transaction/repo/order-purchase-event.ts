@@ -1,6 +1,6 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 import { sourceActor } from "@cubby/schemas/kernel/stage";
+import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 import { minorToMoney } from "@cubby/shared";
 
 import { allocationSetViolation } from "~/server/domains/financial-transaction/policy/allocation-set";
@@ -467,8 +467,7 @@ function bankProvesCapture(
     );
     if (
       !charge ||
-      (!joined &&
-        !names.some((name) => !!name && merchant.includes(name))) ||
+      (!joined && !names.some((name) => !!name && merchant.includes(name))) ||
       charge.deletedAt ||
       charge.kind !== "purchase" ||
       ["void", "expected"].includes(charge.status) ||
@@ -814,9 +813,7 @@ export function reconcileOrderPurchase(
     else if (standing.length)
       // Another capture of the order stands, a revision or reinstatement the
       // cancellation does not restate; the cancelled captures stop booking.
-      ownOrders = ownOrders.filter(
-        (row) => !restated.has(row.observation.id),
-      );
+      ownOrders = ownOrders.filter((row) => !restated.has(row.observation.id));
     else {
       const hold = retractionHold(input, c, {
         orders: ownOrders,
@@ -834,7 +831,7 @@ export function reconcileOrderPurchase(
         manualSeeds,
         belongs: paymentBelongsToOrder,
       });
-          if (!hold) return retractCancelledOrder(c);
+      if (!hold) return retractCancelledOrder(c);
       // The booking stands exactly as without the cancellation.
       if (hold.kind === "unsupported") c.gap.unsupported(hold.question);
       else c.gap.decision(hold.question);
@@ -857,8 +854,7 @@ export function reconcileOrderPurchase(
         binding.basis === "proven" &&
         binding.scope.kind === "purchaseEvent" &&
         binding.scope.key.startsWith("payment:"),
-    ) &&
-    bankProvesCapture(input, row, paymentBelongsToOrder, ownPurchaseIds);
+    ) && bankProvesCapture(input, row, paymentBelongsToOrder, ownPurchaseIds);
   const complete = confirmations.filter(
     (row) =>
       row.policy.writesLines &&
