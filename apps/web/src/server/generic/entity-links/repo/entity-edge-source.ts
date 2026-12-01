@@ -312,14 +312,21 @@ const edgeKindSchema = z.enum(shortcodeEntities);
 const readEdges = async (
   db: Database | DrizzleTransaction,
   specs: readonly EntityEdgeSpec[],
-  filter: EdgeFilter,
-): Promise<EdgeRow[]> => {
+  filter: Extract<EdgeFilter, { id: string }>,
+  limit: number,
+): Promise<z.infer<typeof countedEdgeRow>[]> => {
   if (specs.length === 0) return [];
+  const other = filter.side === "target" ? "source" : "target";
   const result = await unwrapDb(db).execute(
-    entityEdgeSourceSql(specs, filter),
+    sql`SELECT * FROM (
+      SELECT edges.*, (count(*) OVER edge_group)::integer AS "count",
+        row_number() OVER (edge_group ORDER BY ${ident(other + "Code")} NULLS LAST, ${ident(other + "Id")}) AS position
+      FROM (${entityEdgeSourceSql(specs, filter)}) edges
+      WINDOW edge_group AS (PARTITION BY "edgeKey", ${ident(other + "Kind")})
+    ) ranked WHERE position <= ${Math.max(1, limit)} ORDER BY position`,
     "objects",
   );
-  return z.array(edgeRow).parse(result);
+  return z.array(countedEdgeRow).parse(result);
 };
 
 const countedEdgeRow = edgeRow.extend({ count: z.number().int().positive() });
@@ -389,7 +396,7 @@ const readRepositoryConnections = async (
               (count(*) OVER ())::integer AS "count"
             FROM pairs
             ORDER BY "sourceCode", "sourceId", "targetCode", "targetId"
-            LIMIT ${limit}
+            LIMIT ${Math.max(1, limit)}
           `,
             "objects",
           );
@@ -445,8 +452,18 @@ export async function getEntityConnections(
       spec.source.sourceKind === subject.kind,
   );
   const [incoming, outgoing, repositoryConnections] = await Promise.all([
-    readEdges(db, incomingSpecs, { side: "target", id: subject.id }),
-    readEdges(db, outgoingSpecs, { side: "source", id: subject.id }),
+    readEdges(
+      db,
+      incomingSpecs,
+      { side: "target", id: subject.id },
+      input.limitPerGroup,
+    ),
+    readEdges(
+      db,
+      outgoingSpecs,
+      { side: "source", id: subject.id },
+      input.limitPerGroup,
+    ),
     readRepositoryConnections(db, subject, input.limitPerGroup, scaffoldOf),
   ]);
   const policy =
@@ -467,7 +484,8 @@ export async function getEntityConnections(
     row: EdgeRow,
     spec: Pick<EntityEdgeSpec, "label" | "role">,
     /** Repository rows carry their exact SQL count and have no lifecycle disposition. */
-    repositoryCount?: number,
+    count: number,
+    physical: boolean,
   ) => {
     const otherKind = edgeKindSchema.parse(
       direction === "incoming" ? row.sourceKind : row.targetKind,
@@ -487,14 +505,14 @@ export async function getEntityConnections(
       otherKind,
       count: 0,
       disposition:
-        repositoryCount === undefined && direction === "incoming" && policy
+        physical && direction === "incoming" && policy
           ? (Object.entries(policy).find(
               ([edge]) => edge === row.edgeKey,
             )?.[1] ?? null)
           : null,
       others: [],
     };
-    group.count = repositoryCount ?? group.count + 1;
+    group.count = count;
     if (otherCode && group.others.length < input.limitPerGroup) {
       group.others.push({ id: otherId, kind: otherKind, code: otherCode });
     }
@@ -502,11 +520,11 @@ export async function getEntityConnections(
   };
   for (const row of incoming) {
     const spec = specFor(row.targetKind, row.edgeKey);
-    if (spec) add("incoming", row, spec);
+    if (spec) add("incoming", row, spec, row.count, true);
   }
   for (const row of outgoing) {
     const spec = specFor(row.targetKind, row.edgeKey);
-    if (spec) add("outgoing", row, spec);
+    if (spec) add("outgoing", row, spec, row.count, true);
   }
   for (const group of repositoryConnections) {
     for (const row of group.rows)
@@ -515,6 +533,7 @@ export async function getEntityConnections(
         row,
         { label: group.label, role: "reference" },
         row.count,
+        false,
       );
   }
 
