@@ -17,6 +17,7 @@ import { checkpointMailboxCoverage } from "~/server/domains/purchase-import/repo
 import { vendorSearchTerms } from "~/server/domains/purchase-import/repo/gmail/vendor-identity";
 import { vendorMailQueries } from "~/server/domains/purchase-import/repo/gmail/vendor-mail-scope";
 import { vendorMailSearchReport } from "~/server/domains/vendor/repo/report-vendor";
+import { resolveVendorNames } from "~/server/domains/vendor/repo/vendor";
 
 import { vendorScaffold } from "./vendor";
 
@@ -275,7 +276,11 @@ describe("vendor Mail search status", () => {
       subject: "Synthetic older receipt",
       receivedAt: new Date("2026-09-01T12:00:00Z"),
     });
-    const report = await readMailCoverage(ctx.db, ctx.actor.userId);
+    const report = await readMailCoverage(
+      ctx.db,
+      ctx.actor.userId,
+      resolveVendorNames,
+    );
     expect(report.senderCoverage).toEqual([
       expect.objectContaining({
         mailboxId: a.mailboxId,

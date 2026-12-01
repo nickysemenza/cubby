@@ -52,7 +52,6 @@ import { emailPurchaseEvidenceSql } from "~/server/domains/email/repo/email-purc
 import { completedControlledSearches } from "~/server/domains/purchase-import/repo/controlled-mail-import";
 import { readMailImportSettings } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import { readSenderAttributions } from "~/server/domains/purchase-import/repo/sender-attribution-read";
-import { resolveVendorNames } from "~/server/domains/vendor/repo/vendor";
 
 import {
   chargeSearchKey,
@@ -137,12 +136,32 @@ function summarizeQueue({
   });
 }
 
+/**
+ * `resolveVendorNames`, passed in by the caller: importing the vendor repo
+ * here puts the entity kernel under the Worker binding graph, which collapses
+ * the inferred `Env`.
+ */
+export type VendorNameResolver = (
+  db: Database,
+  names: readonly string[],
+) => Promise<
+  readonly {
+    readonly status: "matched" | "ambiguous" | "missing";
+    readonly id: string | null;
+    readonly candidates: readonly { id: string; name: string }[];
+  }[]
+>;
+
 /** Complete household report; grouped metadata avoids a query per Vendor/mailbox row. */
 export async function readMailCoverage(
   db: Database,
   viewerUserId: string,
+  resolveVendorNames: VendorNameResolver,
 ): Promise<MailCoverage> {
-  return projectMailCoverage(await loadMailCoverage(db), viewerUserId);
+  return projectMailCoverage(
+    await loadMailCoverage(db, resolveVendorNames),
+    viewerUserId,
+  );
 }
 
 /**
@@ -153,6 +172,7 @@ export async function readMailCoverage(
 async function loadChargeGaps(
   db: Database,
   charges: readonly UnallocatedCharge[],
+  resolveVendorNames: VendorNameResolver,
 ) {
   const groups = new Map<
     string,
@@ -193,7 +213,10 @@ async function loadChargeGaps(
   }));
 }
 
-async function loadMailCoverage(db: Database) {
+async function loadMailCoverage(
+  db: Database,
+  resolveVendorNames: VendorNameResolver,
+) {
   const [senderAttributions, charges] = await Promise.all([
     readSenderAttributions(db),
     listUnallocatedCharges(db),
@@ -404,7 +427,7 @@ async function loadMailCoverage(db: Database) {
       .orderBy(desc(run.startedAt), desc(run.id)),
     listGmailSyncTargets(db, senderAttributions, charges),
   ]);
-  const chargeGaps = await loadChargeGaps(db, charges);
+  const chargeGaps = await loadChargeGaps(db, charges, resolveVendorNames);
   const unresolvedEmails = (
     await Promise.all(
       members.map((member) =>

@@ -483,7 +483,13 @@ describe("scheduled Gmail discovery", () => {
     });
     const { readMailCoverage } =
       await import("~/server/domains/purchase-import/repo/gmail/mail-coverage");
-    const currentCoverage = await readMailCoverage(ctx.db, ctx.actor.userId);
+    const { resolveVendorNames } =
+      await import("~/server/domains/vendor/repo/vendor");
+    const currentCoverage = await readMailCoverage(
+      ctx.db,
+      ctx.actor.userId,
+      resolveVendorNames,
+    );
     expect(
       currentCoverage.rows.find((row) => row.vendorId === seller.shortcode),
     ).toMatchObject({
@@ -502,7 +508,11 @@ describe("scheduled Gmail discovery", () => {
       .update(mailboxCursor)
       .set({ coverage: baseline })
       .where(eq(mailboxCursor.id, before.id));
-    const prunedCoverage = await readMailCoverage(ctx.db, ctx.actor.userId);
+    const prunedCoverage = await readMailCoverage(
+      ctx.db,
+      ctx.actor.userId,
+      resolveVendorNames,
+    );
     const prunedRow = prunedCoverage.rows.find(
       (row) => row.vendorId === seller.shortcode,
     );

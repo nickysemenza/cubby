@@ -11,6 +11,7 @@ import { describe, expect, it } from "vitest";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { account } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
+import { resolveVendorNames } from "~/server/domains/vendor/repo/vendor";
 
 import { readMailCoverage } from "./mail-coverage";
 import { listGmailSyncTargets } from "./targets";
@@ -113,7 +114,11 @@ describe("Gmail sync targets", () => {
       { key: "merchant:other shop", query: '"other shop"' },
       { key: "descriptor:synthetic diner", query: '"synthetic diner"' },
     ]);
-    const report = await readMailCoverage(ctx.db, ctx.actor.userId);
+    const report = await readMailCoverage(
+      ctx.db,
+      ctx.actor.userId,
+      resolveVendorNames,
+    );
     expect(
       report.rows.find((row) => row.vendorId === market.shortcode)
         ?.unallocatedCharges,
