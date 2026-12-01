@@ -1,3 +1,4 @@
+import { mailResolveInput } from "@cubby/schemas/mailbox-research";
 import { testUserId } from "@cubby/schemas/testing";
 import { fromAny } from "@total-typescript/shoehorn";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -248,6 +249,44 @@ describe("executeOperation", () => {
       );
       expect(recordDatabaseWrite).toHaveBeenCalledWith(operation);
       expect(markCalendarDirty).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["unrelated", { kind: "unrelated", reason: "Synthetic newsletter" }, 0],
+    ["unresolved", { kind: "unresolved", reason: "Synthetic gap" }, 0],
+    [
+      "purchase link",
+      {
+        kind: "unresolved",
+        question: "purchase_link",
+        reason: "Synthetic link review",
+      },
+      1,
+    ],
+  ] as const)(
+    "handles calendar invalidation for %s Mail resolve",
+    async (_, disposition, marks) => {
+      await expect(
+        executeOperation({
+          operation: "purchaseImport.mailResolve",
+          type: "mutation",
+          input: {
+            mailboxId: "synthetic-mailbox",
+            messageId: "synthetic-message",
+            checksum: "a".repeat(64),
+            disposition,
+          },
+          inputSchema: mailResolveInput,
+          outputSchema: z.object({ ok: z.boolean() }),
+          request: request(),
+          run: async () => ({ ok: true }),
+        }),
+      ).resolves.toMatchObject({ ok: true });
+      expect(recordDatabaseWrite).toHaveBeenCalledWith(
+        "purchaseImport.mailResolve",
+      );
+      expect(markCalendarDirty).toHaveBeenCalledTimes(marks);
     },
   );
 

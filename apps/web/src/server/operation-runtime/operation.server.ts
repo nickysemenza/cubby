@@ -721,7 +721,7 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
         throwIfOperationAborted(options.request.signal);
         if (
           state.mutationStarted &&
-          mutationAffectsCalendarProjection(definition.id)
+          mutationAffectsCalendarProjection(definition.id, input)
         ) {
           // Inside a delegated transaction the mark waits for the outer
           // commit; marked earlier, the calendar alarm could publish and clear
