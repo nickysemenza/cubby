@@ -119,10 +119,10 @@ test("reviews historical item classification and preserves explicit purpose", as
   await gotoAuthenticatedPage(
     page,
     "/product-categories?view=hierarchy",
-    page.getByRole("table", { name: "Product Categories table", exact: true }),
+    page.getByRole("table", { name: "Item categories table", exact: true }),
   );
   const tree = page.getByRole("table", {
-    name: "Product Categories table",
+    name: "Item categories table",
     exact: true,
   });
   await expect(
@@ -215,11 +215,11 @@ test("reviews historical item classification and preserves explicit purpose", as
     }),
   ).toHaveCount(0);
   const mobileChild = page
-    .getByRole("list", { name: "Product Categories list", exact: true })
+    .getByRole("list", { name: "Item categories list", exact: true })
     .getByRole("button", { name: new RegExp(`^${childName} `) });
   await expect(mobileChild).toBeVisible();
   const phoneParent = page
-    .getByRole("list", { name: "Product Categories list", exact: true })
+    .getByRole("list", { name: "Item categories list", exact: true })
     .getByRole("listitem")
     .filter({
       has: page.getByRole("button", { name: new RegExp(`^${parentName} `) }),
@@ -228,7 +228,7 @@ test("reviews historical item classification and preserves explicit purpose", as
     phoneParent.getByText("Ancestor", { exact: true }),
   ).toBeVisible();
   const phoneChild = page
-    .getByRole("list", { name: "Product Categories list", exact: true })
+    .getByRole("list", { name: "Item categories list", exact: true })
     .getByRole("listitem")
     .filter({
       has: page.getByRole("button", { name: new RegExp(`^${childName} `) }),
@@ -405,10 +405,10 @@ test("reviews historical item classification and preserves explicit purpose", as
   await gotoAuthenticatedPage(
     page,
     "/spending-categories",
-    page.getByRole("table", { name: "Spending Categories table", exact: true }),
+    page.getByRole("table", { name: "Spending categories table", exact: true }),
   );
   const spendingTree = page.getByRole("table", {
-    name: "Spending Categories table",
+    name: "Spending categories table",
     exact: true,
   });
   const roots = await spendingTree.getByRole("link").allTextContents();
@@ -456,7 +456,7 @@ test("reviews historical item classification and preserves explicit purpose", as
   await page.getByRole("button", { name: "Close panel", exact: true }).click();
   await expect(
     page
-      .getByRole("list", { name: "Spending Categories list", exact: true })
+      .getByRole("list", { name: "Spending categories list", exact: true })
       .getByText("Ancestor", { exact: true }),
   ).toBeVisible();
   if (viewport) await page.setViewportSize(viewport);
