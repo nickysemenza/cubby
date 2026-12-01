@@ -1,0 +1,52 @@
+import { z } from "zod";
+
+export const durableSqlBinding = z.enum([
+  "AI_GATEWAY_EGRESS",
+  "AI_RESPONSE_CACHE",
+  "CALENDAR_FEED",
+  "CHATGPT_PLAN",
+  "DB_FRESHNESS",
+  "IMAGE_PROCESSING",
+  "PURCHASE_IMPORT_RUN",
+  "USDA_RELEASE",
+]);
+
+export const durableSqlTarget = z.strictObject({
+  binding: durableSqlBinding,
+  id: z.string().regex(/^[0-9a-f]{64}$/u),
+});
+
+export const durableSqlOperation = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("schema") }),
+  z.strictObject({
+    kind: z.literal("query"),
+    sql: z.string().min(1).max(100_000),
+    params: z.array(z.union([z.string(), z.number(), z.null()])).max(100),
+    write: z.boolean(),
+  }),
+]);
+
+export type DurableSqlOperation = z.infer<typeof durableSqlOperation>;
+export type DurableSqlTarget = z.infer<typeof durableSqlTarget>;
+export type DurableSqlCell = string | number | null | { base64: string };
+export type DurableSqlResult =
+  | {
+      ok: true;
+      columns: string[];
+      rows: DurableSqlCell[][];
+      rowsRead: number;
+      rowsWritten: number;
+      truncated: boolean;
+    }
+  | { ok: false; error: string };
+
+export interface DurableSqlRpc {
+  operatorSql(operation: DurableSqlOperation): DurableSqlResult;
+}
+
+export interface DurableSqlEntrypointRpc {
+  execute(
+    target: DurableSqlTarget,
+    operation: DurableSqlOperation,
+  ): Promise<DurableSqlResult>;
+}

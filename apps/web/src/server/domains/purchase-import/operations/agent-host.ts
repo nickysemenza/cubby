@@ -28,7 +28,6 @@ import { createLogger } from "@cubby/worker-tracing";
  * a shell that loads the agent on its first event.
  */
 import * as Sentry from "@sentry/cloudflare";
-import { DurableObject } from "cloudflare:workers";
 
 import { connectedChatGptInference } from "~/server/ai/chatgpt/client";
 import { gatewayEnvironment } from "~/server/ai/gateway";
@@ -44,6 +43,11 @@ import type {
   PurchaseCoordinatorClaim,
   PurchaseImportRunAgentRpc,
 } from "~/server/domains/purchase-agent/service/environment";
+import { SqlDurableObject } from "~/server/durable-sql-object";
+import type {
+  DurableSqlOperation,
+  DurableSqlResult,
+} from "~/server/durable-sql-rpc";
 import {
   assertNotInMaintenance,
   isMaintenanceMode,
@@ -187,7 +191,7 @@ const NOT_RETIRED_TTL_MS = 5 * 60_000;
  * interleaved.
  */
 class PurchaseImportRunAgentHost
-  extends DurableObject<Env>
+  extends SqlDurableObject
   implements PurchaseImportRunAgentRpc
 {
   private agent: Promise<RunAgent> | undefined;
@@ -204,8 +208,7 @@ class PurchaseImportRunAgentHost
     await fenceDispatch(this.env, this.ctx, this.runId(), this.claimToken);
   }
 
-  /** Run `work` unless retirement began, tracked so `retire` can drain it. */
-  private admit<T>(work: () => Promise<T>, refused: T): Promise<T> {
+  private retirementStarted(): boolean {
     this.retiring ||=
       this.ctx.storage.sql
         .exec(
@@ -213,7 +216,18 @@ class PurchaseImportRunAgentHost
           RETIREMENT_FENCE,
         )
         .toArray().length > 0;
-    if (this.retiring) return Promise.resolve(refused);
+    return this.retiring;
+  }
+
+  override operatorSql(operation: DurableSqlOperation): DurableSqlResult {
+    if (this.retirementStarted())
+      return { ok: false, error: "Import Run coordinator retired." };
+    return super.operatorSql(operation);
+  }
+
+  /** Run `work` unless retirement began, tracked so `retire` can drain it. */
+  private admit<T>(work: () => Promise<T>, refused: T): Promise<T> {
+    if (this.retirementStarted()) return Promise.resolve(refused);
     const running = work();
     const settled = () => this.admitted.delete(running);
     this.admitted.add(running);

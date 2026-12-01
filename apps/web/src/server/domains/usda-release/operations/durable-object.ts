@@ -12,8 +12,9 @@ import {
   type ReleaseId,
   type ReleaseManifest,
 } from "@cubby/usda/release";
-import { DurableObject } from "cloudflare:workers";
 import { drizzle } from "drizzle-orm/durable-sqlite";
+
+import { SqlDurableObject } from "~/server/durable-sql-object";
 
 import { migrateUsdaRelease } from "../repo/migrate";
 import type { UsdaReleaseRpc } from "./rpc";
@@ -26,16 +27,14 @@ const RETRY_DELAY_MS = 30_000;
  * throw the raw load state until every shard is in.
  */
 export class UsdaReleaseDurableObject
-  extends DurableObject<Env>
+  extends SqlDurableObject
   implements UsdaReleaseRpc
 {
-  private readonly release: ReleaseId;
   private readonly store: UsdaReleaseStore;
   private alarmRunning = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    this.release = releaseFromObjectName(ctx.id.name ?? "");
     this.store = new UsdaReleaseStore(
       ctx.storage.sql,
       (fn) => ctx.storage.transactionSync(fn),
@@ -49,9 +48,11 @@ export class UsdaReleaseDurableObject
   // by anything else.
   private async start() {
     if (!this.store.hasStarted()) {
-      const manifest = await this.readManifest();
+      // ID-addressed inspection can open historical storage without its original name.
+      const release = releaseFromObjectName(this.ctx.id.name ?? "");
+      const manifest = await this.readManifest(release);
       // Another call may have started the load while the manifest read awaited.
-      if (!this.store.hasStarted()) this.store.begin(this.release, manifest);
+      if (!this.store.hasStarted()) this.store.begin(release, manifest);
     }
     if (
       this.store.isLoading() &&
@@ -62,8 +63,8 @@ export class UsdaReleaseDurableObject
   }
 
   // Unreadable manifests are not persisted: the next call retries the read.
-  private async readManifest(): Promise<ReleaseManifest> {
-    const key = manifestKey(this.release);
+  private async readManifest(release: ReleaseId): Promise<ReleaseManifest> {
+    const key = manifestKey(release);
     const object = await this.env.USDA_RELEASES.get(key);
     if (!object) throw new Error(`Missing USDA release manifest ${key}`);
     try {

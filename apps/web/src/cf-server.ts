@@ -5,6 +5,8 @@ import { handleHttpRequest } from "~/server/worker/http";
 import { handleQueueInvocation } from "~/server/worker/queue";
 import { handleScheduledInvocation } from "~/server/worker/scheduled";
 
+export { DurableObjectSql } from "./server/durable-sql-entrypoint";
+
 // These named exports are persistent Cloudflare resource identities.
 export { AiResponseCacheDurableObject } from "./server/ai/response-cache-durable-object";
 export { ChatGptPlanDurableObject } from "./server/ai/chatgpt/durable-object";

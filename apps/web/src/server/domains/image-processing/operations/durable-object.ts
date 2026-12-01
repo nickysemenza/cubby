@@ -1,6 +1,6 @@
 import type { WebSocket as CfWebSocket } from "@cloudflare/workers-types";
-import { DurableObject } from "cloudflare:workers";
 
+import { SqlDurableObject } from "~/server/durable-sql-object";
 import {
   acceptDoorbell,
   refuseDoorbellMessage,
@@ -15,7 +15,7 @@ import type { ImageProcessingCompanionRpc } from "./rpc";
  * `imageProcessing.pull`, which claims, leases and assigns the work.
  */
 export class ImageProcessingDurableObject
-  extends DurableObject<Env>
+  extends SqlDurableObject
   implements ImageProcessingCompanionRpc
 {
   async fetch(request: Request): Promise<Response> {

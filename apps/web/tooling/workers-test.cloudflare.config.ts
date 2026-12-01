@@ -9,6 +9,10 @@ export const testWorker = defineWorker({
     BACKGROUND_QUEUE: bindings.queue({ name: "cubby-scheduler-test" }),
     // Hermetic Durable Object failures must not become production issues.
     SENTRY_ENVIRONMENT: bindings.text("test"),
+    IMAGE_PROCESSING: bindings.durableObject({
+      worker: "cubby-calendar-test",
+      exportName: "ImageProcessingDurableObject",
+    }),
     AI_GATEWAY_EGRESS: bindings.durableObject({
       worker: "cubby-calendar-test",
       exportName: "AiGatewayEgressDurableObject",
@@ -43,6 +47,7 @@ export const testWorker = defineWorker({
     }),
   },
   exports: {
+    ImageProcessingDurableObject: { type: "durable-object", storage: "sqlite" },
     AiGatewayEgressDurableObject: { type: "durable-object", storage: "sqlite" },
     DatabaseFreshnessDurableObject: {
       type: "durable-object",

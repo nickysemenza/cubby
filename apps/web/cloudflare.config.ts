@@ -199,6 +199,7 @@ export const productionWorker = defineWorker({
     CF_VERSION_METADATA: bindings.versionMetadata(),
   },
   exports: {
+    DurableObjectSql: exports.worker(),
     // Retired: its storage held only wake deadlines and event history.
     JobSchedulerDurableObject: exports.durableObject({ state: "deleted" }),
     AiGatewayEgressDurableObject: exports.durableObject({

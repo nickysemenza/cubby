@@ -18,11 +18,11 @@ import {
   type BackgroundTaskMessageInput,
 } from "@cubby/schemas/queue-messages";
 import { createLogger } from "@cubby/worker-tracing";
-import { DurableObject } from "cloudflare:workers";
 import { z } from "zod";
 
 import { doorbellRing, type DatabaseChanges } from "~/lib/doorbell";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
+import { SqlDurableObject } from "~/server/durable-sql-object";
 import {
   acceptDoorbell,
   refuseDoorbellMessage,
@@ -54,7 +54,7 @@ const recoveryDueKey = (at: number, token: string) =>
 
 /** Household notifications and urgent permit recovery share the existing namespace. */
 export class DatabaseFreshnessDurableObject
-  extends DurableObject<Env>
+  extends SqlDurableObject
   implements DatabaseFreshnessRpc
 {
   private async storedSchedule(): Promise<StoredSchedule> {
