@@ -69,6 +69,24 @@ not deferred.
 
 6. **Never retain unrelated mail’s content.** Keep sender, subject and received
    date for every scanned Email; unrelated mail keeps no body or attachments.
+7. **Cubby acts; members rarely decide.** Cubby and the Pi apply what the
+   evidence supports and record what they did. A Member session has the same
+   authority and tools as the Pi, however it connects. A member is asked only to
+   choose between likely duplicates, settle a money conflict or resolve an
+   identity ambiguity, and every question carries its answer. A missing fact
+   is an Evidence wait, never a question.
+8. **Accepted history stands.** A rules or prompt change applies to new
+   evidence. An accepted record is re-derived only when its own evidence or
+   decisions change, or when a member starts a Sweep.
+9. **Small changes stay small.** No edit, rule change or deploy may trigger
+   recomputation or inference in proportion to history. Work scales with what
+   changed.
+10. **One answer covers its group.** A member's or the Pi's answer is saved as
+    a standing fact on the record it identifies, so every past and future
+    match follows without being asked again.
+11. **One owner per concept.** Each match, link, question and normalizer has
+    one implementation. A fix goes to that owner and covers the whole class;
+    a second path for one case is a defect.
 
 ## Entities
 
