@@ -57,6 +57,7 @@ import {
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
+import { checkPiWriteScope } from "~/server/db/pi-write-context";
 import {
   entityAttachment,
   decision,
@@ -1780,7 +1781,7 @@ export async function resolveMail(
   const sessionPayment =
     disposition.kind === "financial" &&
     !actor.runId &&
-    Boolean(actor.oauthClientId || (dryRun && actor.channel === "api"));
+    Boolean(actor.agentId || dryRun);
   const execution = input._runExecution;
   const shipmentId = shipmentSettlementId(input, Boolean(rule));
   const ruleRevision = rule?.revision;
@@ -1808,12 +1809,7 @@ export async function resolveMail(
       "MAIL_REQUEST_REFUSED",
       "A mail_resolve dry run names expected: the Email's state as purchase_import_read.mail_read returned it.",
     );
-  if (
-    !dryRun &&
-    !actor.runId &&
-    actor.oauthClientId &&
-    (!execution || !expected)
-  )
+  if (!dryRun && !actor.runId && actor.agentId && (!execution || !expected))
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
       "A member session's mail_resolve names _runExecution.operationId (one stable id per intended outcome) and expected: the Email's state as purchase_import_read.mail_read returned it.",
@@ -1855,6 +1851,7 @@ export async function resolveMail(
   let purchaserContext:
     | { owner: MailOwnerContext; htmlText: string | null }
     | undefined;
+  await checkPiWriteScope(db);
   if (disposition.kind === "financial" && (actor.runId || sessionPayment)) {
     if (!actor.runId && disposition.review)
       throw createAppError(
@@ -2321,6 +2318,7 @@ export async function resolveMail(
   // The gate before the Purchase rows this locks; shipment intake takes it.
   // An operation id's receipt commits with the disposition it records.
   const settled = await householdWrite(db, async (tdb) => {
+    await checkPiWriteScope(tdb);
     const receipt = execution
       ? await resolveReceiptRun(tdb, actor, execution, true)
       : null;
@@ -2423,7 +2421,7 @@ async function reopenAmbiguousAgentLink(
     input.expected.outcome !== "linked"
   )
     return false;
-  if (!input.actor.oauthClientId)
+  if (!input.actor.agentId)
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
       "Only an authenticated member session can correct an Agent-created Email link.",

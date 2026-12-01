@@ -64,11 +64,7 @@ export type DecisionWriters = {
 };
 
 const actorKind = (actor: ActorContext) =>
-  actor.channel === "system"
-    ? "system"
-    : actor.oauthClientId
-      ? "agent"
-      : "member";
+  actor.channel === "system" ? "system" : actor.agentId ? "agent" : "member";
 
 /** `entity:id` → its parts; subjects that are not records return null. */
 const recordOf = (subject: string, registry: KernelRegistry) => {
@@ -168,7 +164,7 @@ export async function decide(
       value: decision.value ?? null,
       other: normalized[index]!.other,
       actorKind: actorKind(actor),
-      actorId: actor.userId,
+      actorId: actor.agentId ?? actor.userId,
       proposalHash: decision.proposalHash ?? null,
     }));
     // The newest decision in a slot wins. One clock reading per statement

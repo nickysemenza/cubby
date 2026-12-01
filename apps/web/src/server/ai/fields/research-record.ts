@@ -27,6 +27,7 @@ import type { Database } from "~/server/db/database";
 import { getDb } from "~/server/db/helpers/core";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { currentMemberLedgerParty } from "~/server/domains/ledger-party/repo/current-member-party";
 import { assertMemberSessionAssignment } from "~/server/domains/run/repo/member-session";
 import { insertOperation } from "~/server/domains/run/repo/run-operation";
 import { entityCommandSchema } from "~/server/entity-kernel/contracts";
@@ -202,8 +203,9 @@ export async function recordFieldResearch(
   research: FieldResearch,
   writeNotes: NotesWriter,
 ): Promise<ResearchOutcome> {
-  if (!actor.oauthClientId || actor.runId)
-    throw refused("Only a member's own MCP session records research.");
+  // Agent credentials already verified active membership at authentication.
+  if (!actor.agentId && !(await currentMemberLedgerParty(db, actor)))
+    throw refused("Field research requires a household member.");
   const token = decodeToken(research.basis);
   const { plan, field, recordId } = await researchTarget(db, research);
   if (research.notes && !getTableColumns(plan.table).notes)
@@ -212,12 +214,15 @@ export async function recordFieldResearch(
   const kernel = await import("~/server/kernel/api");
   const { productionKernel } = await import("~/server/kernel/kernel");
   const registry = (await productionKernel()).registry;
-  const executor = `member-session:${actor.oauthClientId}`;
+  const executor = actor.agentId ?? `member:${actor.userId}`;
   const sessionId = research.run
     ? await resolveOrThrow(db, "run", research.run)
     : null;
   return kernel.householdWrite(db, async (tx) => {
-    if (sessionId)
+    if (
+      sessionId &&
+      !(actor.agentId?.startsWith("pi:") && actor.runId === sessionId)
+    )
       await assertMemberSessionAssignment(
         tx,
         actor,

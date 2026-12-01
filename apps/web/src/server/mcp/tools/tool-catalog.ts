@@ -1,7 +1,6 @@
 import { ListToolsResultSchema } from "@modelcontextprotocol/core";
 import {
   type McpServer,
-  type ServerContext,
   type ToolAnnotations,
 } from "@modelcontextprotocol/server";
 import { type JSONType, z } from "zod";
@@ -120,40 +119,20 @@ export function declareToolOutputSchema(
   declaredOutputSchemas.set(server, new Map([[name, outputSchema]]));
 }
 
-/**
- * Per-caller view of one tool: a replacement description and input schema,
- * `null` to hide the tool, or undefined to publish it unchanged.
- */
-export type ToolCatalogView = (
-  name: string,
-) => { description: string; inputSchema: JsonObject } | null | undefined;
-
-/**
- * Installs the catalog adapter that strips fixture-only JSON Schema metadata.
- * `narrow` may return a view for the calling principal (the purchase agent
- * sees only its run's actions).
- */
-export function installMockStrippedListToolsHandler(
-  server: McpServer,
-  narrow?: (extra: ServerContext) => Promise<ToolCatalogView | undefined>,
-): void {
+/** Publish the generated catalog for every authenticated principal. */
+export function installMockStrippedListToolsHandler(server: McpServer): void {
   const registeredTools = getRegisteredTools(server);
-
-  server.server.setRequestHandler("tools/list", async (_, extra) => {
-    const view = narrow ? await narrow(extra) : undefined;
+  server.server.setRequestHandler("tools/list", async () => {
     return ListToolsResultSchema.parse({
       tools: listDeclaredToolSchemas(server).flatMap(
         ({ name, inputSchema, outputSchema }) => {
           const tool = registeredTools[name];
-          const narrowed = view ? view(name) : undefined;
-          if (narrowed === null) return [];
           return [
             {
               name,
               title: tool?.title,
-              description: narrowed?.description ?? tool?.description,
+              description: tool?.description,
               inputSchema:
-                narrowed?.inputSchema ??
                 declaredInputJsonSchemas.get(server)?.get(name) ??
                 advertisedJsonSchema(name, inputSchema, "input"),
               annotations: tool?.annotations,

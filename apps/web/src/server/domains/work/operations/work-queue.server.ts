@@ -39,7 +39,7 @@ export const workQueueHandlers = implementOperationDomain(workQueueContract, {
     const read = {
       input,
       memberPartyId: (await context.currentParty())?.id ?? null,
-      memberOnly: context.actorContext.channel === "mcp",
+      memberOnly: false,
     };
     return readWorkQueue(context.db, read);
   },
@@ -48,6 +48,6 @@ export const workQueueHandlers = implementOperationDomain(workQueueContract, {
       id: input.id,
       memberPartyId: (await context.currentParty())?.id ?? null,
       memberOnly: false,
-      memberDecision: !context.actorContext.runId,
+      memberDecision: !context.actorContext.agentId?.startsWith("pi:"),
     }),
 });

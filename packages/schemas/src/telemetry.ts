@@ -17,6 +17,7 @@ export type McpToolCallOutcome = z.infer<typeof mcpToolCallOutcomeSchema>;
 
 export const mcpToolCallSurfaceSchema = z.enum([
   "external_mcp",
+  "member_api",
   "in_app_agent",
 ]);
 export type McpToolCallSurface = z.infer<typeof mcpToolCallSurfaceSchema>;

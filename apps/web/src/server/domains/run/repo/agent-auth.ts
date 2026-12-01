@@ -44,6 +44,8 @@ const delegationClaims = z.object({
   grant_id: z.string().min(1),
   /** The coordinator generation of the tool call this bearer was minted for. */
   generation: z.string().min(1).optional(),
+  pass_token: z.uuid(),
+  model: z.string().min(1),
   iat: z.number(),
   exp: z.number(),
 });
@@ -209,6 +211,8 @@ export async function issuePurchaseAgentDelegation(input: {
   userId: string;
   grantId: string;
   generation?: string | undefined;
+  model: string;
+  passToken: string;
   secret: string;
 }) {
   return await signJWT(
@@ -220,6 +224,8 @@ export async function issuePurchaseAgentDelegation(input: {
       iss: `${OAUTH_ISSUER}/purchase-agent`,
       run_id: input.runId,
       grant_id: input.grantId,
+      pass_token: input.passToken,
+      model: input.model,
       ...(input.generation ? { generation: input.generation } : {}),
     },
     input.secret,

@@ -2,11 +2,12 @@ import { SETTLEMENT_CANDIDATE_LIMIT } from "@cubby/schemas/financial-transaction
 import { moneyToMinor } from "@cubby/shared";
 import { sql } from "drizzle-orm";
 import { and, eq, inArray } from "drizzle-orm";
-import { createRepoEntity, createRepoIdentity } from "tooling/factories/repo";
+import { buildEntity } from "tooling/factories/build";
+import { createRepoIdentity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   expense,
@@ -15,6 +16,7 @@ import {
   inventoryEntry,
 } from "~/server/db/schema";
 import { applyFinancialSettlementAllocation } from "~/server/domains/financial-transaction/repo/financial-settlement-allocation";
+import { createFinancialTransactions } from "~/server/domains/financial-transaction/repo/financial-transaction";
 import { insertPurchaseEventRows } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import {
   createProductIdentityFixture,
@@ -30,23 +32,23 @@ import { listPurchaseSettlementCandidates } from "./purchase-settlement-candidat
 describe("settlement candidate graph preservation", () => {
   const ctx = withTestDb();
   it("retains prior allocations and offers only the residual for another order", async () => {
-    const account = await createRepoEntity(ctx, "financialAccount", {
+    const account = await createRepoIdentity(ctx, "financialAccount", {
       name: "Synthetic wallet",
       identity: { kind: "cash" },
     });
-    const vendor = await createRepoEntity(ctx, "vendor", {
+    const vendor = await createRepoIdentity(ctx, "vendor", {
       name: "Synthetic tools",
     });
-    const prior = await createRepoEntity(ctx, "purchase", {
+    const prior = await createRepoIdentity(ctx, "purchase", {
       vendorId: vendor.output.id,
       date: "2026-09-01",
     });
-    const target = await createRepoEntity(ctx, "purchase", {
+    const target = await createRepoIdentity(ctx, "purchase", {
       vendorId: vendor.output.id,
       date: "2026-09-01",
       statedTotal: 30,
     });
-    const transaction = await createRepoEntity(ctx, "financialTransaction", {
+    const transaction = await createRepoIdentity(ctx, "financialTransaction", {
       accountId: account.output.id,
       amount: 100,
       kind: "purchase",
@@ -90,14 +92,14 @@ describe("settlement candidate graph preservation", () => {
     ]);
   });
   it("returns split alternatives but excludes transfer, distant, void and deleted evidence", async () => {
-    const account = await createRepoEntity(ctx, "financialAccount", {
+    const account = await createRepoIdentity(ctx, "financialAccount", {
       name: "Synthetic card",
       identity: { kind: "cash" },
     });
-    const vendor = await createRepoEntity(ctx, "vendor", {
+    const vendor = await createRepoIdentity(ctx, "vendor", {
       name: "Synthetic market",
     });
-    const target = await createRepoEntity(ctx, "purchase", {
+    const target = await createRepoIdentity(ctx, "purchase", {
       vendorId: vendor.output.id,
       date: "2026-09-01",
       statedTotal: 100,
@@ -108,7 +110,7 @@ describe("settlement candidate graph preservation", () => {
       kind: "purchase" | "account_transfer",
       status: "posted" | "void" = "posted",
     ) =>
-      createRepoEntity(ctx, "financialTransaction", {
+      createRepoIdentity(ctx, "financialTransaction", {
         accountId: account.output.id,
         amount,
         kind,
@@ -136,23 +138,23 @@ describe("settlement candidate graph preservation", () => {
     ]);
   });
   it("ranks residual money before the cap and excludes fully allocated unrelated orders", async () => {
-    const account = await createRepoEntity(ctx, "financialAccount", {
+    const account = await createRepoIdentity(ctx, "financialAccount", {
       name: "Synthetic allocation card",
       identity: { kind: "cash" },
     });
-    const vendor = await createRepoEntity(ctx, "vendor", {
+    const vendor = await createRepoIdentity(ctx, "vendor", {
       name: "Synthetic allocation store",
     });
-    const prior = await createRepoEntity(ctx, "purchase", {
+    const prior = await createRepoIdentity(ctx, "purchase", {
       vendorId: vendor.output.id,
       date: "2026-09-01",
     });
-    const target = await createRepoEntity(ctx, "purchase", {
+    const target = await createRepoIdentity(ctx, "purchase", {
       vendorId: vendor.output.id,
       date: "2026-09-01",
       statedTotal: 30,
     });
-    const full = await createRepoEntity(ctx, "financialTransaction", {
+    const full = await createRepoIdentity(ctx, "financialTransaction", {
       accountId: account.output.id,
       amount: 30,
       kind: "purchase",
@@ -162,20 +164,20 @@ describe("settlement candidate graph preservation", () => {
     });
     // More than a generic transaction page must not hide the later exact
     // residual. Keep this ranking population at the SQL boundary.
-    for (let offset = 0; offset < 208; offset += 8)
-      await Promise.all(
-        Array.from({ length: 8 }, (_, index) =>
-          createRepoIdentity(ctx, "financialTransaction", {
-            accountId: account.output.id,
-            amount: 1,
-            kind: "purchase",
-            status: "posted",
-            postedDate: "2026-09-02",
-            merchant: `Synthetic unrelated merchant ${offset + index}`,
-          }),
-        ),
-      );
-    const partial = await createRepoEntity(ctx, "financialTransaction", {
+    const population = Array.from({ length: 208 }, (_, index) =>
+      buildEntity("financialTransaction", {
+        accountId: account.output.id,
+        amount: 1,
+        kind: "purchase",
+        status: "posted",
+        postedDate: "2026-09-02",
+        merchant: `Synthetic unrelated merchant ${index}`,
+      }),
+    );
+    await withTransaction(ctx.db, (tx) =>
+      createFinancialTransactions(tx, population, ctx.actor),
+    );
+    const partial = await createRepoIdentity(ctx, "financialTransaction", {
       accountId: account.output.id,
       amount: 100,
       kind: "purchase",
@@ -202,20 +204,20 @@ describe("settlement candidate graph preservation", () => {
     });
   });
   it("applies a signed refund without changing spend or stock and refuses a stale split", async () => {
-    const account = await createRepoEntity(ctx, "financialAccount", {
+    const account = await createRepoIdentity(ctx, "financialAccount", {
       name: "Synthetic stale card",
       identity: { kind: "cash" },
     });
-    const vendor = await createRepoEntity(ctx, "vendor", {
+    const vendor = await createRepoIdentity(ctx, "vendor", {
       name: "Synthetic stale store",
     });
-    const first = await createRepoEntity(ctx, "purchase", {
+    const first = await createRepoIdentity(ctx, "purchase", {
       vendorId: vendor.output.id,
     });
-    const second = await createRepoEntity(ctx, "purchase", {
+    const second = await createRepoIdentity(ctx, "purchase", {
       vendorId: vendor.output.id,
     });
-    const third = await createRepoEntity(ctx, "purchase", {
+    const third = await createRepoIdentity(ctx, "purchase", {
       vendorId: vendor.output.id,
     });
     const item = await createProductIdentityFixture(
@@ -225,7 +227,7 @@ describe("settlement candidate graph preservation", () => {
       }),
       ctx.actor,
     );
-    await createRepoEntity(ctx, "expense", {
+    await createRepoIdentity(ctx, "expense", {
       name: "Synthetic retained itemized cost",
       purchaseId: first.output.id,
       productId: item.id,
@@ -251,7 +253,7 @@ describe("settlement candidate graph preservation", () => {
     const expensesBefore = await expenses();
     expect(expensesBefore.map((row) => row.cost)).toEqual([42.5]);
     const stockBefore = await getDb(ctx.db).select().from(inventoryEntry);
-    const transaction = await createRepoEntity(ctx, "financialTransaction", {
+    const transaction = await createRepoIdentity(ctx, "financialTransaction", {
       accountId: account.output.id,
       amount: -15,
       kind: "refund",

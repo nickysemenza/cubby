@@ -51,6 +51,7 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { recordKey, evidenceBinding } from "~/server/db/kernel-schema";
+import { checkPiWriteScope } from "~/server/db/pi-write-context";
 import {
   auditLog,
   expense,
@@ -1208,6 +1209,7 @@ async function prepareInRun(
             order.source,
             order.evidenceChecksum,
           );
+      await checkPiWriteScope(db);
       const admissions =
         scope.purpose === "mail_import"
           ? await prepareMailSourceAdmissions(
@@ -1244,6 +1246,7 @@ async function prepareInRun(
           preparePurchaseImportOut,
         );
         if (replayed) return replayed;
+        await checkPiWriteScope(transactionDb);
         await assertLiveImportScope(transactionDb, actor, scope);
         // After replay: a completed prepare returns its recorded result even
         // once its Email is excluded or resolved.
@@ -1799,6 +1802,7 @@ export async function commitPurchaseImport(
         };
       if (scope.status !== "running")
         throw new Error(`Purchase import run is fenced in ${scope.status}`);
+      await checkPiWriteScope(db);
       const preparedAttachments = new Map<
         string,
         PreparedMailAttachmentDecisions
@@ -1859,6 +1863,7 @@ export async function commitPurchaseImport(
             createdProductIds: [],
             thumbnailWork: [],
           };
+        await checkPiWriteScope(database);
         await assertLiveImportScope(database, actor, scope);
         const recorded = await readOperation(getDb(database), {
           runId: scope.runId,

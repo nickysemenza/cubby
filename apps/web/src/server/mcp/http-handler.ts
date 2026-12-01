@@ -208,7 +208,8 @@ async function serveAuthenticatedMcp(
 
   return await handleMcpRequest(served, parsedBody, {
     token: "",
-    clientId: actorContext.oauthClientId ?? "unknown-oauth-client",
+    clientId:
+      actorContext.oauthClientId ?? actorContext.agentId ?? "unknown-client",
     scopes: [],
     extra: {
       principal,

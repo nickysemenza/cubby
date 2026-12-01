@@ -5,10 +5,7 @@ import { runEntityId } from "@cubby/schemas/identifiers";
  * delegated Cubby MCP actions; these services own lifecycle, progress and
  * accounting. Flow: `server/domains/purchase-import/service/README.md`.
  */
-import {
-  agentImportRunPurpose,
-  type AgentImportRunPurpose,
-} from "@cubby/schemas/import-run-agent";
+import { agentImportRunPurpose } from "@cubby/schemas/import-run-agent";
 import {
   ADMISSION_DATABASE_FAULT,
   mailAttemptInput,
@@ -221,9 +218,11 @@ export function runServicesFor(
   rawRunId: string,
   {
     fence,
+    claimToken,
   }: {
     /** pi's services: refuse database work once the coordinator lost its turn. */
     fence?: () => Promise<void>;
+    claimToken?: () => string | undefined;
   } = {},
 ): RunServices {
   const runId = runEntityId.parse(rawRunId);
@@ -254,11 +253,9 @@ export function runServicesFor(
     admitPaidInference: (request) =>
       admissionRead(() =>
         withDatabase(async (db) => {
-          const [{ paidRunPreflight }, { runEntityId }] = await Promise.all([
-            import("~/server/domains/purchase-import/service/execution-transport"),
-            import("@cubby/schemas/identifiers"),
-          ]);
-          await paidRunPreflight(db, runEntityId.parse(runId))(request);
+          await (
+            await import("~/server/ai/agent-spend-context")
+          ).admitAgentPaidSend(db, runId, request);
         }),
       ),
     admitPlanInference: (request) =>
@@ -332,7 +329,7 @@ export function runServicesFor(
         throw new Error("Purchase Agent authorization is required");
       }),
 
-    mcpFetch: async (request) => {
+    mcpFetch: async (request, model) => {
       // Read the agent's request before entering the database scope, so no
       // agent-supplied code runs inside it.
       const target = new URL(MCP_URL);
@@ -356,6 +353,9 @@ export function runServicesFor(
           await service.pauseRunForAuthorization(db, runId);
           throw new Error("Purchase Agent authorization is required");
         }
+        const passToken = claimToken?.();
+        if (!passToken)
+          throw new Error("Coordinator has no active Pass claim.");
         // A fresh run-bound bearer per request; the MCP handler verifies it,
         // the live grant, and LedgerParty ownership exactly as for any client.
         headers.set(
@@ -364,7 +364,9 @@ export function runServicesFor(
             runId,
             userId: scope.actorUserId,
             grantId: grant.id,
-            generation: stampedGeneration(body),
+            passToken,
+            model,
+            generation: stampedGeneration(body, scope.public.dispatchEventId),
             secret: getAuthSecret(),
           })}`,
         );
@@ -484,15 +486,10 @@ export function runServicesFor(
   };
 }
 
-/**
- * The purpose's Cubby MCP tools, described exactly as the MCP server lists
- * them to that purpose's agent: the same compiled catalog narrowed to the
- * manifest's actions (`purchaseAgentToolCatalog`).
- */
-export async function purchaseAgentMcpTools(purpose: AgentImportRunPurpose) {
+export async function purchaseAgentMcpTools() {
   const { purchaseAgentToolCatalog } =
     await import("~/server/mcp/agent-tool-catalog");
-  return purchaseAgentToolCatalog(purpose);
+  return purchaseAgentToolCatalog();
 }
 
 /**
@@ -500,24 +497,30 @@ export async function purchaseAgentMcpTools(purpose: AgentImportRunPurpose) {
  * envelope (`cubby-mcp`), signed into that request's delegation so the MCP
  * handler can fence writes from a superseded generation.
  */
-function stampedGeneration(body: ArrayBuffer | undefined): string | undefined {
-  if (!body) return undefined;
-  try {
-    const message: unknown = JSON.parse(new TextDecoder().decode(body));
-    const parsed = z
-      .object({
-        method: z.literal("tools/call"),
-        params: z.object({
-          arguments: z.object({
-            _runExecution: z.object({ generation: z.string().min(1) }),
-          }),
+function stampedGeneration(
+  body: ArrayBuffer | undefined,
+  liveGeneration: string | null,
+): string | undefined {
+  if (!body) return liveGeneration ?? undefined;
+  const decoded: unknown = JSON.parse(new TextDecoder().decode(body));
+  if (z.object({ method: z.string() }).parse(decoded).method !== "tools/call")
+    return liveGeneration ?? undefined;
+  const call = z
+    .object({
+      params: z.object({
+        arguments: z.looseObject({
+          action: z.string(),
+          _runExecution: z
+            .looseObject({ generation: z.string().min(1) })
+            .optional(),
         }),
-      })
-      .safeParse(message);
-    return parsed.success
-      ? parsed.data.params.arguments._runExecution.generation
-      : undefined;
-  } catch {
-    return undefined;
-  }
+      }),
+    })
+    .parse(decoded);
+  if (call.params.arguments.action === "describe")
+    return liveGeneration ?? undefined;
+  const generation = call.params.arguments._runExecution?.generation;
+  if (!generation || generation !== liveGeneration)
+    throw new Error("Tool call has no live originating request generation.");
+  return generation;
 }

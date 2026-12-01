@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   BROWSER_AUTH,
+  API_AUTH,
   createAuthenticator,
   delegatedRunHolds,
   isChallenge,
@@ -43,6 +44,7 @@ beforeEach(() => {
     headers: new Headers(),
   });
   ports.context.mockImplementation(async ({ actor }) => ({
+    currentParty: async () => ({ id: "household-member" }),
     actorContext: actor,
     auth: { userId: actor.userId, sessionId: actor.sessionId },
   }));
@@ -131,6 +133,24 @@ describe("the same-origin rule", () => {
 });
 
 describe("credential policy", () => {
+  it.each(["cookie", "bearer"] as const)(
+    "keeps a verified %s API session human without a ledger party",
+    async (credential) => {
+      ports.context.mockImplementation(async ({ actor }) => ({
+        actorContext: actor,
+        currentParty: async () => null,
+      }));
+      const headers = new Headers({ origin: "https://cubby.example" });
+      if (credential === "cookie") headers.set("cookie", "session=fixture");
+      else headers.set("authorization", "Bearer token.signature");
+      const caller = principal(
+        await authenticate(request({ method: "POST", headers }), API_AUTH),
+      );
+      expect(caller.context.actorContext.userId).toBe("user-fixture");
+      expect(caller.context.actorContext.agentId).toBeUndefined();
+    },
+  );
+
   it("refuses a credential the endpoint does not accept without verifying it", async () => {
     expect(
       await authenticate(
@@ -175,7 +195,9 @@ describe("MCP tokens", () => {
       sessionId: null,
       clientId: "agent-fixture",
       purchaseAgentRunId: RUN_ID,
+      purchaseAgentModel: "synthetic-model",
       purchaseAgentGrantId: "grant-fixture",
+      purchaseAgentPassToken: RUN_ID,
       purchaseAgentGeneration: "generation-1",
     });
     expect(principal(await authenticate(mcpRequest(), MCP_AUTH))).toMatchObject(
@@ -195,12 +217,34 @@ describe("MCP tokens", () => {
     });
   });
 
+  it("refuses a verified login without a party in this household", async () => {
+    ports.verifyMcpToken.mockResolvedValue({ userId: "outside-login" });
+    ports.verifyApiKey.mockResolvedValue({
+      valid: true,
+      key: {
+        id: "synthetic-key",
+        configId: "http-api",
+        referenceId: "outside-login",
+      },
+    });
+    ports.context.mockResolvedValue({ currentParty: async () => null });
+    const api = request({
+      method: "POST",
+      headers: { "x-api-key": "synthetic-key" },
+    });
+    expect(await authenticate(mcpRequest(), MCP_AUTH)).toMatchObject({
+      status: 401,
+    });
+    expect(await authenticate(api, API_AUTH)).toMatchObject({ status: 401 });
+  });
+
   it("refuses a run-scoped token without its grant", async () => {
     ports.verifyMcpToken.mockResolvedValue({
       userId: "user-fixture",
       sessionId: null,
       clientId: "agent-fixture",
       purchaseAgentRunId: RUN_ID,
+      purchaseAgentModel: "synthetic-model",
     });
     expect(await authenticate(mcpRequest(), MCP_AUTH)).toMatchObject({
       status: 401,

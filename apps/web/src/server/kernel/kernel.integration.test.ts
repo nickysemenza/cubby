@@ -822,6 +822,27 @@ describe("evidence-facts kernel", () => {
     await repositoryQueries(ctx.db).execute(
       sql`UPDATE "ScopeState" SET version=0 WHERE "scopeKind"=${PURCHASE_SCOPE} AND "scopeKey"=${"ORD-BASELINE"}`,
     );
+    const piActor = {
+      ...ctx.actor,
+      channel: "mcp" as const,
+      agentId: "pi:synthetic-model",
+    };
+    const subject = recordSubject(PURCHASE_TABLE, booked!.id);
+    await kernel.decide(ctx.db, piActor, [
+      {
+        channel: "assignment",
+        kind: "set",
+        subject,
+        field: "linked",
+        value: true,
+      },
+    ]);
+    expect(
+      await repositoryQueries(ctx.db)
+        .select({ kind: decision.actorKind, id: decision.actorId })
+        .from(decision)
+        .where(eq(decision.subject, subject)),
+    ).toContainEqual({ kind: "agent", id: "pi:synthetic-model" });
     // A pending automatic correction holds the baseline while the member decides.
     await kernel.append(ctx.db, [charge("ORD-BASELINE", 1300)]);
     await settle(kernel);
@@ -4003,7 +4024,11 @@ describe("evidence-facts kernel", () => {
     await expect(
       kernel.decide(
         ctx.db,
-        { ...ctx.actor, oauthClientId: "synthetic-agent" },
+        {
+          ...ctx.actor,
+          agentId: "member-session:synthetic-agent",
+          oauthClientId: "synthetic-agent",
+        },
         [decision],
       ),
     ).rejects.toThrow("A member must choose");

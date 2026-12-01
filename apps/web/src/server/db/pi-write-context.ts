@@ -1,0 +1,31 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
+import type { AgentToolArguments } from "@cubby/schemas/import-run-agent";
+
+import type { Database } from "./database";
+
+/** Self-governed writers recheck the dispatcher's claim after replay, under their write lock. */
+type WriteScope = (
+  db: Database,
+  item?: { action: string; args: AgentToolArguments },
+) => Promise<void>;
+const scope = new AsyncLocalStorage<WriteScope>();
+export const withPiWriteScope = <T>(
+  check: WriteScope,
+  work: () => Promise<T>,
+) => scope.run(check, work);
+export const checkPiWriteScope = (
+  db: Database,
+  item?: { action: string; args: AgentToolArguments },
+) => scope.getStore()?.(db, item);
+
+/** A real conflict between claimed records is settled on the retained Email. */
+export class PiEvidenceHold extends Error {
+  constructor(
+    readonly source: { mailboxId: string; messageId: string; checksum: string },
+    readonly category: "identity_ambiguity" | "member_decision",
+    reason: string,
+  ) {
+    super(reason);
+  }
+}

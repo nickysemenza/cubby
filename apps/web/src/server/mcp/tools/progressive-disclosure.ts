@@ -27,30 +27,20 @@ const shortName = (action: { name: string }) => action.name.split(".")[1]!;
 export function describeMcpActions(
   tool: Pick<CompiledTool, "actions" | "actionJson">,
   names: readonly string[],
-  visible?: ReadonlySet<string>,
   sibling?: Pick<CompiledTool, "name" | "actions">,
 ) {
   if (names.length === 0)
     throw new Error(
       "describe needs input.actions with at least one action name",
     );
-  // A delegated agent may describe only the actions its Run mounts; hidden
-  // actions are reported as unknown and left out of the available list.
-  const shown = (key: string) => visible === undefined || visible.has(key);
   return {
     actions: names.map((name) => {
       const action = tool.actions.get(name);
-      if (!action || !shown(action.name)) {
-        const available = [...tool.actions.values()]
-          .filter((candidate) => shown(candidate.name))
-          .map(shortName)
-          .join(", ");
-        // A group's reads and writes are separate tools. A delegated agent
-        // learns nothing about tools its Run does not mount.
-        const moved =
-          visible === undefined && sibling?.actions.has(name)
-            ? ` It is an action of ${sibling.name}.`
-            : "";
+      if (!action) {
+        const available = [...tool.actions.values()].map(shortName).join(", ");
+        const moved = sibling?.actions.has(name)
+          ? ` It is an action of ${sibling.name}.`
+          : "";
         throw new Error(
           `Unknown action ${JSON.stringify(name)}.${moved} Available actions: ${available}.`,
         );
@@ -72,9 +62,6 @@ export function withProgressiveDisclosure(
     extra: ToolExtra,
   ) => Promise<CallToolResult>,
   tool: CompiledTool,
-  visibleActions?: (
-    extra: ToolExtra,
-  ) => Promise<ReadonlySet<string> | undefined>,
   sibling?: Pick<CompiledTool, "name" | "actions">,
 ) {
   return async (
@@ -87,12 +74,7 @@ export function withProgressiveDisclosure(
       try {
         const input = describeInputSchema.parse(params.input);
         const output = describeToolOutputSchema.parse(
-          describeMcpActions(
-            tool,
-            input.actions,
-            await visibleActions?.(extra),
-            sibling,
-          ),
+          describeMcpActions(tool, input.actions, sibling),
         );
         return {
           content: [{ type: "text", text: JSON.stringify(output) }],

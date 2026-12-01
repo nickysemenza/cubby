@@ -275,6 +275,7 @@ export function createCubbyGatewayFetch(
       // refused attempt before each resend) starved the cap and Mail import
       // Runs stopped settling.
       ...policy,
+      beforeHostedSearchRequest: policy.beforePaidRequest,
       onTransport: options.onTransport,
       onResponse: options.onResponse,
       testPeer: () =>

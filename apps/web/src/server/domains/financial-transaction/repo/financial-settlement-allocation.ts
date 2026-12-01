@@ -90,26 +90,28 @@ export async function applyFinancialSettlementAllocation(
             notDeleted(financialTransaction),
           ),
         );
-      const current = await tx
-        .select({
-          purchaseId: purchase.shortcode,
-          amount: minorToDollarsSql(
-            financialTransactionAllocation.amountMinor,
-            "numeric",
-          ).mapWith(Number),
-          confirmsMerchant: financialTransactionAllocation.confirmsMerchant,
-        })
-        .from(financialTransactionAllocation)
-        .innerJoin(
-          purchase,
-          eq(purchase.id, financialTransactionAllocation.purchaseId),
-        )
-        .where(
-          and(
-            eq(financialTransactionAllocation.transactionId, id),
-            notDeleted(financialTransactionAllocation),
-          ),
-        );
+      const readAllocations = () =>
+        tx
+          .select({
+            purchaseId: purchase.shortcode,
+            amount: minorToDollarsSql(
+              financialTransactionAllocation.amountMinor,
+              "numeric",
+            ).mapWith(Number),
+            confirmsMerchant: financialTransactionAllocation.confirmsMerchant,
+          })
+          .from(financialTransactionAllocation)
+          .innerJoin(
+            purchase,
+            eq(purchase.id, financialTransactionAllocation.purchaseId),
+          )
+          .where(
+            and(
+              eq(financialTransactionAllocation.transactionId, id),
+              notDeleted(financialTransactionAllocation),
+            ),
+          );
+      const current = await readAllocations();
       if (
         canonicalAllocations(current) !==
         canonicalAllocations(input.priorAllocations)
@@ -118,6 +120,27 @@ export async function applyFinancialSettlementAllocation(
           "CONSTRAINT_VIOLATION",
           "Settlement allocations changed after this proposal. Review the current graph before saving; your draft has not been applied.",
         );
+      if (actor.agentId?.startsWith("pi:")) {
+        const { convergeFinancialEvidence } =
+          await import("~/server/domains/financial-transaction/repo/financial-convergence");
+        const result = await convergeFinancialEvidence(
+          txDb,
+          { transactionId: input.transactionId },
+          actor,
+        );
+        const allocations = await readAllocations();
+        if (
+          result.status === "review_required" ||
+          allocations.length !== 1 ||
+          allocations[0]?.purchaseId !== input.allocations[0]?.purchaseId ||
+          allocations[0]?.amount !== input.allocations[0]?.amount
+        )
+          throw createAppError(
+            "MACHINERY_DECISION_NOT_OFFERED",
+            "The settlement owner did not verify this allocation.",
+          );
+        return { transactionId: input.transactionId, allocations };
+      }
       const note = input.acknowledgeConflicts?.note;
       const acknowledged = note
         ? await conflictsToAcknowledge(tx, id, input.allocations, current)

@@ -11,7 +11,7 @@ import { handleMcpRequest } from "~/server/mcp/server";
 import { mcpTestPrincipal } from "~/server/testing/mcp-test-utils";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
-import { cubbyMcpExtension } from "./cubby-mcp";
+import { cubbyMcpExtension, runMcpClient } from "./cubby-mcp";
 import type { RunServices } from "./environment";
 
 type Execute = ToolRegistration["execute"];
@@ -63,8 +63,11 @@ describe("purchase agent Cubby MCP client", () => {
       },
     });
     const extension = cubbyMcpExtension(
-      purchaseAgentToolCatalog("photo_inventory"),
-      () => services,
+      purchaseAgentToolCatalog(),
+      runMcpClient(
+        () => services,
+        () => "synthetic-model",
+      ),
     );
     const call = (name: string, args: Parameters<Execute>[0]) => {
       const tool = extension.tools?.find(
@@ -86,16 +89,14 @@ describe("purchase agent Cubby MCP client", () => {
     });
     expect(read.isError).toBe(false);
 
-    // An action outside the run's purpose is refused by the delegation gate,
+    // A member control is refused by the delegation gate,
     // which only sees the run when the caller context survives the transport.
-    const refused = await call("entity_read", {
-      action: "list",
-      entity: "vendor",
+    const refused = await call("ai_funding", {
+      action: "reset_funding_refusal",
+      input: {},
     });
     expect(refused.isError).toBe(true);
-    expect(JSON.stringify(refused.output)).toContain(
-      "does not mount entity_read.list",
-    );
+    expect(JSON.stringify(refused.output)).toContain("member");
 
     // Every exchange is modern-era: no `initialize` handshake, and each
     // request names the negotiated revision.

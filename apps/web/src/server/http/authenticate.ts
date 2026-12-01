@@ -80,6 +80,7 @@ export type RunDelegation = {
   readonly grantId: string;
   /** Signed coordinator generation of the delegated tool call, when stamped. */
   readonly generation?: string | undefined;
+  readonly passToken?: string | undefined;
 };
 
 /** `ClientIdentity.userAgent` in CubbyKit: `<product>/<version> (...)`. */
@@ -171,7 +172,7 @@ export interface AuthPorts {
     body: { key: string; configId: "http-api" };
   }): Promise<{
     valid: boolean;
-    key?: { configId?: string | null; referenceId: string } | null;
+    key?: { id: string; configId?: string | null; referenceId: string } | null;
   }>;
   verifyMcpToken(request: Request): Promise<McpActor | null>;
   context(options: {
@@ -300,6 +301,7 @@ async function verifyCredential(
     return {
       actor: {
         userId: userId.parse(verification.key.referenceId),
+        agentId: `member-session:${verification.key.id}`,
         sessionId: null,
         channel,
       },
@@ -313,13 +315,23 @@ async function verifyCredential(
     if (!actor) return null;
     // A run-scoped token without its grant is no delegation the grant check
     // can hold, so it never acts at all.
-    if (actor.purchaseAgentRunId && !actor.purchaseAgentGrantId) return null;
+    if (
+      actor.purchaseAgentRunId &&
+      (!actor.purchaseAgentGrantId ||
+        !actor.purchaseAgentModel ||
+        !actor.purchaseAgentPassToken)
+    )
+      return null;
     return {
       actor: {
         userId: actor.userId,
         sessionId: actor.sessionId,
         channel,
         oauthClientId: actor.clientId,
+        generation: actor.purchaseAgentGeneration,
+        agentId: actor.purchaseAgentRunId
+          ? `pi:${actor.purchaseAgentModel}`
+          : `member-session:${actor.clientId ?? actor.userId}`,
         // The agent's token is scoped to its run, so everything it writes
         // inherits that run (validated against the grant before use).
         runId: actor.purchaseAgentRunId
@@ -332,6 +344,7 @@ async function verifyCredential(
           ? {
               runId: actor.purchaseAgentRunId,
               grantId: actor.purchaseAgentGrantId,
+              passToken: actor.purchaseAgentPassToken,
               generation: actor.purchaseAgentGeneration,
             }
           : null,
@@ -399,6 +412,10 @@ export function createAuthenticator(ports: AuthPorts) {
     const context = await withTrace("auth.context", () =>
       ports.context({ headers, actor: verified.actor }),
     );
+    // A household party authorizes agent credentials. A verified interactive
+    // login identifies the member even before they have a ledger-party record.
+    if (verified.actor.agentId && !(await context.currentParty()))
+      return unauthorized(policy);
     if (
       verified.delegation &&
       !(await ports.delegationHolds(context, verified.delegation))
@@ -468,6 +485,8 @@ export const delegatedRunHolds = (
   actorUserId: string,
   party: { id: string } | null | undefined,
 ) =>
+  (scope.public.purpose === "mail_import" ||
+    scope.public.purpose === "photo_inventory") &&
   scope.actorUserId === actorUserId &&
   !!party &&
   (party.id === scope.ledgerPartyId ||
@@ -497,6 +516,29 @@ export const authenticate = createAuthenticator({
       loadRunScope(context.db, runEntityId.parse(delegation.runId)),
       context.currentParty(),
     ]);
-    return delegatedRunHolds(scope, actorUserId, party);
+    if (
+      !delegation.passToken ||
+      scope.public.status !== "running" ||
+      !delegation.generation ||
+      scope.public.dispatchEventId !== delegation.generation ||
+      !delegatedRunHolds(scope, actorUserId, party)
+    )
+      return false;
+    const [{ fenceClaim, ClaimLapsedError }, { repositoryQueries }] =
+      await Promise.all([
+        import("~/server/kernel/claim"),
+        import("~/server/db/repository-access.boundary"),
+      ]);
+    try {
+      await fenceClaim(
+        repositoryQueries(context.db),
+        { table: "Pass", name: "purchase.dispatch", key: delegation.runId },
+        delegation.passToken,
+      );
+      return true;
+    } catch (error) {
+      if (error instanceof ClaimLapsedError) return false;
+      throw error;
+    }
   },
 });

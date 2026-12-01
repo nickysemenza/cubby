@@ -1076,7 +1076,11 @@ describe("public mail tool", () => {
   // or a stale one sets an imported Email back to unsettled.
   it("refuses a stale session resolve over an imported Email and replays a recorded one", async () => {
     const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor);
-    const session = { ...ctx.actor, oauthClientId: "synthetic-session" };
+    const session = {
+      ...ctx.actor,
+      oauthClientId: "synthetic-session",
+      agentId: "member-session:synthetic-session",
+    };
     const retain = async (messageId: string) =>
       retainedMailFixture(ctx.db, {
         ledgerPartyId: party.id,
@@ -1696,7 +1700,11 @@ describe("public mail tool", () => {
           },
           _runExecution: { operationId: "purchaser-question-initial-wait" },
         },
-        { ...ctx.actor, oauthClientId: "synthetic-agent" },
+        {
+          ...ctx.actor,
+          oauthClientId: "synthetic-agent",
+          agentId: "member-session:synthetic-agent",
+        },
       );
       const beforeLinkQuestion = await readMail(ctx.db, ref, ctx.actor);
       if (!beforeLinkQuestion.state)
@@ -1729,7 +1737,11 @@ describe("public mail tool", () => {
           },
           _runExecution: { operationId: "purchaser-question-link-wait" },
         },
-        { ...ctx.actor, oauthClientId: "synthetic-agent" },
+        {
+          ...ctx.actor,
+          oauthClientId: "synthetic-agent",
+          agentId: "member-session:synthetic-agent",
+        },
       );
       const linkActions = await purchaseLinkQuestionActions(ctx.db, [
         identity.shortcode,
@@ -1774,7 +1786,11 @@ describe("public mail tool", () => {
           },
           _runExecution: { operationId: "purchaser-question-after-distinct" },
         },
-        { ...ctx.actor, oauthClientId: "synthetic-agent" },
+        {
+          ...ctx.actor,
+          oauthClientId: "synthetic-agent",
+          agentId: "member-session:synthetic-agent",
+        },
       );
       await decide(ctx.db, ctx.actor, [
         {
@@ -1840,7 +1856,11 @@ describe("public mail tool", () => {
         vendorId: vendor.id,
       });
       const ref = { mailboxId, messageId: source.messageId };
-      const agentActor = { ...ctx.actor, oauthClientId: "synthetic-agent" };
+      const agentActor = {
+        ...ctx.actor,
+        oauthClientId: "synthetic-agent",
+        agentId: "member-session:synthetic-agent",
+      };
       const initial = await readMail(ctx.db, ref, ctx.actor);
       if (!initial.state) throw new Error("Synthetic Email state missing");
       await resolveMail(
@@ -1927,7 +1947,11 @@ describe("public mail tool", () => {
             run: memberSession.run,
           },
         },
-        { ...ctx.actor, oauthClientId: "synthetic-agent" },
+        {
+          ...ctx.actor,
+          oauthClientId: "synthetic-agent",
+          agentId: "member-session:synthetic-agent",
+        },
       );
       expect(
         await completeMemberSessionAssignment(
@@ -2187,7 +2211,11 @@ describe("public mail tool", () => {
               operationId: "ambiguous-link:agent-relink-distinct",
             },
           },
-          { ...ctx.actor, oauthClientId: "synthetic-agent" },
+          {
+            ...ctx.actor,
+            oauthClientId: "synthetic-agent",
+            agentId: "member-session:synthetic-agent",
+          },
         ),
       ).rejects.toMatchObject({ reason: "MAIL_MEMBER_DECISION_REQUIRED" });
       await expect(
@@ -2205,7 +2233,11 @@ describe("public mail tool", () => {
               operationId: "ambiguous-link:agent-unrelated-distinct",
             },
           },
-          { ...ctx.actor, oauthClientId: "synthetic-agent" },
+          {
+            ...ctx.actor,
+            oauthClientId: "synthetic-agent",
+            agentId: "member-session:synthetic-agent",
+          },
         ),
       ).rejects.toMatchObject({ reason: "MAIL_MEMBER_DECISION_REQUIRED" });
       await expect(
@@ -2366,7 +2398,11 @@ describe("public mail tool", () => {
             },
             _runExecution: { operationId: "reviewed-link:correction-refused" },
           },
-          { ...ctx.actor, oauthClientId: "synthetic-member" },
+          {
+            ...ctx.actor,
+            oauthClientId: "synthetic-member",
+            agentId: "member-session:synthetic-member",
+          },
         ),
       ).rejects.toMatchObject({ reason: "MAIL_REQUEST_REFUSED" });
       expect((await readMail(ctx.db, ref, ctx.actor)).purchaseIds).toEqual([

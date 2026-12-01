@@ -79,6 +79,7 @@ function purchaseAgentEnvironment(
   ctx: HostContext,
   runId: string,
   fence: () => Promise<void>,
+  claimToken: () => string | undefined,
 ): PurchaseAgentEnvironment {
   // SAFETY: the workerd harness adds this service binding to the Worker; it
   // is deliberately absent from cloudflare.config.ts, so production never has it.
@@ -124,7 +125,7 @@ function purchaseAgentEnvironment(
       };
     },
     // pi's database work runs only under a live coordinator turn.
-    services: runServicesFor(env, ctx, runId, { fence }),
+    services: runServicesFor(env, ctx, runId, { fence, claimToken }),
     mcpTools: purchaseAgentMcpTools,
     ...((testModel
       ? readCode === "1"
@@ -273,8 +274,12 @@ class PurchaseImportRunAgentHost
       .then(({ PurchaseImportRunAgent }) => {
         return new PurchaseImportRunAgent(
           this.ctx,
-          purchaseAgentEnvironment(this.env, this.ctx, this.runId(), () =>
-            this.executionFence(),
+          purchaseAgentEnvironment(
+            this.env,
+            this.ctx,
+            this.runId(),
+            () => this.executionFence(),
+            () => this.claimToken,
           ),
         );
       })

@@ -943,6 +943,8 @@ export interface GatewayFetchRoutes extends GatewayResponseObservers {
   subscriptionRequired?: boolean;
   /** Explicit research fallback, allowed only with durable paid admission. */
   subscriptionFallback?: "budgeted";
+  /** Hosted tools can incur fees on a credit or plan route. */
+  beforeHostedSearchRequest?: (request: GatewayFetchRequest) => Promise<void>;
   /** Admission completes before each actual paid or synthetic-peer transmission. */
   beforePaidRequest?: (request: GatewayFetchRequest) => Promise<void>;
   /**
@@ -1069,6 +1071,21 @@ export function gatewayFetchThrough(routes: GatewayFetchRoutes): typeof fetch {
           (query) => routes.rewriteQuery?.(query) ?? query,
         )),
     };
+    if (routes.beforeHostedSearchRequest) {
+      const tools = (await request.query()).tools;
+      if (
+        Array.isArray(tools) &&
+        tools.some(
+          (tool) =>
+            typeof tool === "object" &&
+            tool !== null &&
+            !Array.isArray(tool) &&
+            typeof tool.type === "string" &&
+            tool.type.startsWith("web_search"),
+        )
+      )
+        await routes.beforeHostedSearchRequest(request);
+    }
     if (routes.funding)
       for (const [name, value] of Object.entries(
         inferenceFundingHeaders(routes.funding),

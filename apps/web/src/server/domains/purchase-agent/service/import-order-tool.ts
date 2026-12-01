@@ -1,15 +1,11 @@
+import { extractedOrderInput } from "@cubby/schemas/extracted-order";
 import { EXTRACT_ORDER_TOOL } from "@cubby/schemas/import-run-agent";
-import {
-  mailMessageRef,
-  MAIL_READ_RESPONSE_MAX_BYTES,
-} from "@cubby/schemas/mailbox-research";
+import { MAIL_READ_RESPONSE_MAX_BYTES } from "@cubby/schemas/mailbox-research";
 import {
   commitPurchaseImportInput,
   commitPurchaseImportOut,
-  importExtractionAgentInput,
   preparePurchaseImportInput,
   preparePurchaseImportOut,
-  preparedProductResolution,
 } from "@cubby/schemas/purchase-import";
 import { normalizeEvidenceText } from "@cubby/shared/evidence-text";
 import { sha256Hex } from "@cubby/shared/sha256";
@@ -22,35 +18,6 @@ import { z } from "zod";
 import { hasWriterVerdict, mailWriterOutcome } from "./cubby-mcp";
 import type { MailAttemptEvidence } from "./mail-attempts";
 import { CLAIM_IMPORT_WORK_TOOL } from "./tool-protocol";
-
-const orderFields = preparePurchaseImportInput.shape.orders.element.shape;
-export const extractedOrderInput = z
-  .object({
-    mail: mailMessageRef.extend({ checksum: orderFields.evidenceChecksum }),
-    vendorId: orderFields.vendorId,
-    vendor: orderFields.vendor,
-    targetPurchaseId: orderFields.targetPurchaseId,
-    distinctFromPurchases: orderFields.distinctFromPurchases,
-    defaultTrade: commitPurchaseImportInput.shape.defaultTrade,
-    defaultProjectId: commitPurchaseImportInput.shape.defaultProjectId,
-    extraction: importExtractionAgentInput,
-    products: z
-      .array(preparedProductResolution.nullable())
-      .max(500)
-      .describe(
-        "One Product decision per extracted line, in order. Use null for non-principal lines; never guess an existing Product or use expense_only for goods.",
-      ),
-  })
-  .superRefine((value, context) => {
-    const candidate = value.extraction.candidate;
-    const lines = candidate?.lines ?? [];
-    if (value.products.length !== lines.length)
-      context.addIssue({
-        code: "custom",
-        path: ["products"],
-        message: "Supply one Product decision (or null) per extracted line.",
-      });
-  });
 
 const output = z.discriminatedUnion("kind", [
   z.object({

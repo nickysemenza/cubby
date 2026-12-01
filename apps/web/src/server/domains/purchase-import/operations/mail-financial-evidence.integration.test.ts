@@ -139,7 +139,11 @@ describe("financial-only Email evidence", () => {
       .update(emailTable)
       .set({ runId: owner.id, status: "researching" })
       .where(eq(emailTable.orderMailId, mail.id));
-    const pi: ActorContext = { ...ctx.actor, runId: owner.id as RunId };
+    const pi: ActorContext = {
+      ...ctx.actor,
+      agentId: "pi:synthetic",
+      runId: owner.id as RunId,
+    };
     return { account, posted, mail, pi };
   }
 
@@ -393,6 +397,7 @@ describe("financial-only Email evidence", () => {
       ...ctx.actor,
       channel: "mcp" as const,
       oauthClientId: "synthetic-session",
+      agentId: "member-session:synthetic-session",
     };
     vi.spyOn(runFeature, "runStructuredFeature").mockResolvedValue(
       reported({
@@ -491,7 +496,11 @@ describe("financial-only Email evidence", () => {
     const principal = systemPrincipal(
       {
         ...context,
-        actorContext: { ...context.actorContext, channel: "api" },
+        actorContext: {
+          ...context.actorContext,
+          channel: "api",
+          agentId: "member-session:synthetic-cli",
+        },
       },
       { channel: "cli", credential: "bearer" },
     );

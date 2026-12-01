@@ -7,6 +7,7 @@ import {
 } from "@cubby/schemas/agent-conversation";
 import type { ReportRowState } from "@cubby/schemas/entity-report";
 import { agentImportRunPurpose } from "@cubby/schemas/import-run-agent";
+import { expectedPaidOffer } from "@cubby/schemas/mail-import-settings";
 import { runInputsErased } from "@cubby/schemas/run-fields";
 import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -182,23 +183,31 @@ function RunActionButtons({
 }
 
 /** Paused by a funding stop (`pauseExecutionRun`): waiting for free capacity or the paid budget. */
-const waitsForFunding = (run: Pick<RunDetail, "status" | "failureCode">) =>
-  run.status === "paused_auth" && run.failureCode === "execution_limit";
+const waitsForFunding = (
+  run: Pick<RunDetail, "status" | "failureCode" | "dispatch">,
+) =>
+  run.failureCode === "execution_limit" &&
+  (run.status === "paused_auth" ||
+    (run.status === "paused" &&
+      expectedPaidOffer.safeParse(run.dispatch.error).success));
 
 /** The member's one-Run override: resume now with paid models allowed. */
 function PaidRunControl({ run }: { run: RunDetail }) {
   const funding = useQuery(aiFunding.status.queryOptions({}));
   const control = useMutation(runOperations.control.mutationOptions());
+  const offer = expectedPaidOffer.safeParse(run.dispatch.error).data;
   return (
     <Stack gap="sm" className="items-end">
       <PaidRunButton
         label="Run now, paid allowed"
+        offer={offer}
         budget={funding.data}
         pending={control.isPending}
         onConfirm={(paidOverBudgetUsd) =>
           control.mutate({
             runId: run.publicId,
             action: "run_now_paid",
+            expectedPaidOffer: offer,
             ...(paidOverBudgetUsd !== undefined && { paidOverBudgetUsd }),
           })
         }
@@ -921,7 +930,8 @@ export function RunPhotoBatch({ record }: { record: RunOut }) {
 /** Funding controls apply to every Run; agent commands stay with imports. */
 export function RunAgentActions({ record }: { record: RunOut }) {
   return agentImportRunPurpose.safeParse(record.purpose).success ||
-    waitsForFunding(record) ? (
+    (record.failureCode === "execution_limit" &&
+      (record.status === "paused" || record.status === "paused_auth")) ? (
     <RunAgentActionRead record={record} />
   ) : null;
 }

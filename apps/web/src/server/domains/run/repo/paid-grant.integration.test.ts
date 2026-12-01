@@ -1,11 +1,17 @@
 import { runEntityId, type RunId } from "@cubby/schemas/identifiers";
+import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { admitAgentPaidSend } from "~/server/ai/agent-spend-context";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import * as pricing from "~/server/ai/pricing";
 import { getDb } from "~/server/db/helpers/core";
 import { run, runControlEvent } from "~/server/db/schema";
+import { approvePaidSend } from "~/server/domains/run/repo/paid-send";
+import { controlRun } from "~/server/domains/run/repo/run-control";
+import { sessionReceiptRun } from "~/server/domains/run/repo/session-operation";
 
 import { ensureRun } from "./ensure-run";
 import { readPaidGrant, recordPaidGrant } from "./paid-grant";
@@ -18,6 +24,62 @@ describe("fresh paid grant lineage reads", () => {
       kind: "member",
       userId: ctx.actor.userId,
     });
+  });
+  it("keeps a priced request on hold until the member confirms that offer, and spends it once", async () => {
+    const actor = { ...ctx.actor, agentId: "member-session:synthetic" };
+    const runId = await sessionReceiptRun(ctx.db, actor);
+    const model = coordinatorModelFor("mail_import");
+    const quote = vi.spyOn(pricing, "quoteAiChatRequestUsd").mockResolvedValue({
+      model,
+      provider: "openai",
+      inputTokens: 100,
+      outputTokens: 10,
+      maxCostUsd: 0.03,
+    });
+    try {
+      const send = (input = "first synthetic request") =>
+        admitAgentPaidSend(
+          ctx.db,
+          runId,
+          {
+            endpoint: "responses",
+            headers: new Headers(),
+            input: "https://synthetic.invalid",
+            init: undefined,
+            signal: undefined,
+            query: async () => ({ model, input }),
+          },
+          actor,
+        );
+      await expect(send()).rejects.toThrow("$0.03");
+      const [row] = await getDb(ctx.db)
+        .select()
+        .from(run)
+        .where(eq(run.id, runId));
+      const offer = row!.dispatchError!;
+      await expect(send("second synthetic request")).rejects.toThrow("$0.03");
+      await expect(send()).rejects.toThrow(offer);
+      await expect(
+        approvePaidSend(
+          ctx.db,
+          { ...actor, agentId: "pi:synthetic" },
+          runId,
+          offer,
+        ),
+      ).rejects.toThrow("member");
+      await controlRun(ctx.db, ctx.actor, {
+        runPublicId: row!.shortcode,
+        action: "run_now_paid",
+        expectedPaidOffer: offer,
+      });
+      await expect(send()).resolves.toBeUndefined();
+      await expect(send()).rejects.toThrow("$0.03");
+      await expect(
+        approvePaidSend(ctx.db, ctx.actor, runId, offer),
+      ).rejects.toThrow("expired");
+    } finally {
+      quote.mockRestore();
+    }
   });
   const create = () => ensureRun(ctx.db, ctx.actor, { purpose: "ai_suggest" });
   const grant = async (runId: RunId, amount: number, order: number) => {

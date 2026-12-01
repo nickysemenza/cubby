@@ -4,6 +4,8 @@ import { z } from "zod";
 
 import { afterResponse } from "~/server/cf-env";
 import { withAfterCommitScope } from "~/server/db/helpers/core";
+import { checkPiWriteScope } from "~/server/db/pi-write-context";
+import { assertPiControl } from "~/server/domains/run/repo/agent-capabilities";
 import {
   MCP_TOOL_DEADLINE_MS,
   type Principal,
@@ -156,6 +158,18 @@ type BatchResult<TItem> =
   | { index: number; status: "failed"; error: ToolErrorDetail }
   | { index: number; status: "not_started" };
 
+function sessionItem(principal: Principal, index: number) {
+  const key = principal.context.headers?.get("idempotency-key");
+  if (
+    !key ||
+    !principal.context.actorContext.agentId?.startsWith("member-session:")
+  )
+    return principal;
+  const headers = new Headers(principal.context.headers);
+  headers.set("idempotency-key", `${key}/${index}`);
+  return { ...principal, context: { ...principal.context, headers } };
+}
+
 export async function runMcpBatch<TItemInput extends z.ZodType, TItemOutput>(
   config: McpBatchConfig<TItemInput, TItemOutput>,
   input: {
@@ -213,10 +227,31 @@ export async function runMcpBatch<TItemInput extends z.ZodType, TItemOutput>(
                   runId: execution!.runId,
                   operationId: execution!.itemOperationIds![index]!,
                 },
-                run: (transactional) =>
-                  config.run(item, transactional, input.resultDetail, index),
+                run: async (transactional) => {
+                  const raw = z.record(z.string(), z.unknown()).parse(item);
+                  const action =
+                    config.name === "entity.commands"
+                      ? `entity.${z.enum(["create", "update"]).parse(raw.action)}`
+                      : config.name;
+                  assertPiControl(action, raw);
+                  await checkPiWriteScope(transactional.context.db, {
+                    action,
+                    args: raw,
+                  });
+                  return config.run(
+                    item,
+                    transactional,
+                    input.resultDetail,
+                    index,
+                  );
+                },
               })
-            : await config.run(item, principal, input.resultDetail, index);
+            : await config.run(
+                item,
+                sessionItem(principal, index),
+                input.resultDetail,
+                index,
+              );
           stage = "output";
           if (input.resultDetail === "summary" && config.summaryOutput) {
             results.push({

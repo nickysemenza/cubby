@@ -218,6 +218,7 @@ describe("exact owned transient Gmail original", () => {
     await expect(
       readEmailOriginalTransient(ctx.db, input, {
         ...ctx.actor,
+        agentId: "pi:synthetic",
         runId: runEntityId.parse(crypto.randomUUID()),
       }),
     ).rejects.toThrow(/Run|member/);

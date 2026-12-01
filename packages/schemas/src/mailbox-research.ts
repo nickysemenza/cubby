@@ -744,7 +744,7 @@ const mailResolveDisposition = z.discriminatedUnion("kind", [
       reason: z.string().trim().min(1).max(1_000),
     })
     .describe(
-      "Not about a purchase. Cubby deletes its retained copy unless a reviewed decision or import already uses it.",
+      "Member confirmation that an Email is unrelated. Cubby deletes its retained copy unless a reviewed decision or import already uses it.",
     ),
 ]);
 /**

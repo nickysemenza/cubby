@@ -2,10 +2,12 @@ import { aiFundingContract } from "~/contracts/ai.contract";
 import { setAiBudget } from "~/server/ai/budget";
 import { readAiFundingStatus, resetFundingRefusal } from "~/server/ai/funding";
 import { resumeFundingPausedRuns } from "~/server/ai/funding-wait";
+import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import type { AuthenticatedRequestContext } from "~/server/http/request-context";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
 async function assertMember(context: AuthenticatedRequestContext) {
+  requireMemberControl(context.actorContext);
   if (!(await context.currentParty()))
     throw new Error("This login is not linked to a member ledger party yet.");
 }

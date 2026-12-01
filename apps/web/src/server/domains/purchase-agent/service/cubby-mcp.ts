@@ -4,10 +4,6 @@ import {
   mailReadAgentText,
   mailResolveOut,
 } from "@cubby/schemas/mailbox-research";
-import {
-  photoGroupProposalList,
-  proposePhotoGroupsOutput,
-} from "@cubby/schemas/photo-import-run";
 import { sha256Hex } from "@cubby/shared/sha256";
 import type { Context } from "@earendil-works/chord";
 import type { JsonObject, JsonValue } from "@earendil-works/pi-ai";
@@ -72,14 +68,21 @@ function structuredReadResult(
 }
 
 /** The private Cubby MCP server's transport for one run. */
-function cubbyMcpFetch(services: () => RunServices): typeof fetch {
-  return (input, init) => services().mcpFetch(new Request(input, init));
+function cubbyMcpFetch(
+  services: () => RunServices,
+  model: () => string,
+): typeof fetch {
+  return (input, init) =>
+    services().mcpFetch(new Request(input, init), model());
 }
 
-async function connectCubbyMcp(services: () => RunServices): Promise<Client> {
+async function connectCubbyMcp(
+  services: () => RunServices,
+  model: () => string,
+): Promise<Client> {
   const transport = new StreamableHTTPClientTransport(
     new URL(MCP_PLACEHOLDER_URL),
-    { fetch: cubbyMcpFetch(services) },
+    { fetch: cubbyMcpFetch(services, model) },
   );
   const client = new Client(
     { name: "cubby-purchase-agent", version: "1.0.0" },
@@ -123,61 +126,68 @@ const callResult = z.object({
  */
 const TOOL_CALL_TIMEOUT_MS = 180_000;
 
+/** One MCP client and validated invocation path per coordinator. */
+export function runMcpClient(services: () => RunServices, model: () => string) {
+  let client: Promise<Client> | undefined;
+  const connected = () => {
+    client ??= connectCubbyMcp(services, model).catch((error) => {
+      client = undefined;
+      throw error;
+    });
+    return client;
+  };
+  return async (name: string, args: JsonObject, signal?: AbortSignal) =>
+    callResult.parse(
+      await (
+        await connected()
+      ).callTool(
+        { name, arguments: args },
+        { signal, timeout: TOOL_CALL_TIMEOUT_MS },
+      ),
+    );
+}
 /** Exhaustion records a source gap through the same delegated writer as Pi. */
 export async function settleMailAttemptLimit(input: {
-  services: () => RunServices;
+  invoke: ReturnType<typeof runMcpClient>;
   runId: string;
   source: MailAttemptEvidence;
   generation: string;
 }) {
-  const client = await connectCubbyMcp(input.services);
-  try {
-    const outcome = await client.callTool(
-      {
-        name: "purchase_import",
-        arguments: {
-          action: "mail_resolve",
-          input: {
-            mailboxId: input.source.mailboxId,
-            messageId: input.source.messageId,
-            checksum: input.source.checksum,
-            disposition: {
-              kind: "unresolved",
-              category: "attempt_limit",
-              reason:
-                "The bounded extraction and repair attempts could not establish a safe import. Retained evidence needs review.",
-            },
-          },
-          _runExecution: {
-            runId: input.runId,
-            operationId: `attempt-limit:${await sha256Hex(JSON.stringify(input.source))}`,
-            generation: input.generation,
-          },
-        },
+  const parsed = await input.invoke("purchase_import", {
+    action: "mail_resolve",
+    input: {
+      mailboxId: input.source.mailboxId,
+      messageId: input.source.messageId,
+      checksum: input.source.checksum,
+      disposition: {
+        kind: "unresolved",
+        category: "attempt_limit",
+        reason:
+          "The bounded extraction and repair attempts could not establish a safe import. Retained evidence needs review.",
       },
-      { timeout: TOOL_CALL_TIMEOUT_MS },
+    },
+    _runExecution: {
+      runId: input.runId,
+      operationId: `attempt-limit:${await sha256Hex(JSON.stringify(input.source))}`,
+      generation: input.generation,
+    },
+  });
+  if (parsed.isError)
+    return {
+      kind: "refused" as const,
+      diagnostic:
+        parsed._meta?.["cubby/error"]?.message ?? "Mail settlement refused",
+    };
+  const resolved = mailResolveOut.parse(parsed.structuredContent);
+  if (
+    resolved.mailboxId !== input.source.mailboxId ||
+    resolved.messageId !== input.source.messageId ||
+    resolved.disposition !== "unresolved"
+  )
+    throw new Error(
+      "Mail attempt-limit result did not confirm this source's unresolved outcome.",
     );
-    const parsed = callResult.parse(outcome);
-    if (parsed.isError)
-      return { kind: "refused" as const, diagnostic: JSON.stringify(outcome) };
-    const text = parsed.content
-      .map((part) => textBlock.safeParse(part).data?.text)
-      .find((part) => part !== undefined);
-    const resolved = mailResolveOut.parse(
-      parsed.structuredContent ?? JSON.parse(text ?? "null"),
-    );
-    if (
-      resolved.mailboxId !== input.source.mailboxId ||
-      resolved.messageId !== input.source.messageId ||
-      resolved.disposition !== "unresolved"
-    )
-      throw new Error(
-        "Mail attempt-limit result did not confirm this source's unresolved outcome.",
-      );
-    return { kind: "settled" as const };
-  } finally {
-    await client.close();
-  }
+  return { kind: "settled" as const };
 }
 
 export function cubbyToolResult(
@@ -246,62 +256,6 @@ export function cubbyToolResult(
     : result;
 }
 
-/** Decision inputs remain in the transcript; complete rosters remain in durable proposals. */
-export function photoCoordinatorToolResult(
-  tool: string,
-  args: JsonObject,
-  result: z.output<typeof callResult>,
-): ToolExecutionResult {
-  if (tool !== "run" && tool !== "run_read") return cubbyToolResult(result);
-  if (result.isError) return cubbyToolResult(result);
-  const written = tool === "run" && args.action === "propose_groups";
-  const read = tool === "run_read" && args.action === "proposals";
-  if (!written && !read) return cubbyToolResult(result);
-  const text = result.content
-    .flatMap((part) => textBlock.safeParse(part).data?.text ?? [])
-    .at(0);
-  const value: unknown =
-    result.structuredContent ?? (text ? JSON.parse(text) : undefined);
-  const list = photoGroupProposalList.parse(value);
-  const submitted = z
-    .object({ groups: z.array(z.object({ groupKey: z.string() })).default([]) })
-    .parse(args);
-  const frozen = written
-    ? proposePhotoGroupsOutput.parse(value).frozenGroupKeys
-    : [];
-  const compact = {
-    runId: list.runId,
-    runStatus: list.runStatus,
-    proposalCount: list.proposals.length,
-    unassignedImageCount: list.unassignedImageIds.length,
-    conflictedGroupCount: list.proposals.filter(
-      (group) => group.conflict?.length,
-    ).length,
-    failedGroupCount: list.proposals.filter((group) => group.lastError).length,
-    // Repair the first outstanding groups, then read again for the next batch.
-    groupsNeedingRepair: list.proposals
-      .filter((group) => group.conflict?.length || group.lastError)
-      .slice(0, 8)
-      .map((group) => ({
-        groupKey: group.groupKey,
-        conflict: group.conflict?.slice(0, 8) ?? null,
-        lastError: group.lastError?.slice(0, 2000) ?? null,
-      })),
-    ...(written
-      ? {
-          savedGroupKeys: submitted.groups
-            .map((group) => group.groupKey)
-            .filter((key) => !frozen.includes(key)),
-          frozenGroupKeys: frozen,
-        }
-      : {}),
-  };
-  return {
-    output: [{ type: "text", text: JSON.stringify(compact) }],
-    isError: false,
-  };
-}
-
 type WriterResult = Pick<ToolExecutionResult, "isError" | "diagnostics">;
 
 /**
@@ -356,7 +310,7 @@ export function mailWriterOutcome({
  */
 export function cubbyMcpExtension(
   tools: readonly McpToolDefinition[],
-  services: () => RunServices,
+  invoke: ReturnType<typeof runMcpClient>,
   /** The dispatch generation of the request that issued this tool call. */
   generationFor?: (
     api: ToolExecutionApi,
@@ -365,14 +319,6 @@ export function cubbyMcpExtension(
   runId?: string,
   structuredReads = false,
 ): Extension {
-  let client: Promise<Client> | undefined;
-  const connected = () => {
-    client ??= connectCubbyMcp(services).catch((error) => {
-      client = undefined;
-      throw error;
-    });
-    return client;
-  };
   return defineExtension({
     name: "cubby.mcp",
     tools: tools.map((tool) =>
@@ -380,7 +326,13 @@ export function cubbyMcpExtension(
         name: `${CUBBY_MCP_TOOL_PREFIX}${tool.name}`,
         // Mail rarely needs catalog lookups. Keep ordinary reads discoverable
         // as a fallback, without resending their schema on every initial turn.
-        ...(runId && tool.name === "entity_read"
+        ...(![
+          "run",
+          "run_read",
+          "purchase_import",
+          "purchase_import_read",
+          "shipments",
+        ].includes(tool.name)
           ? { deferred: true as const }
           : {}),
         description: tool.description,
@@ -399,26 +351,20 @@ export function cubbyMcpExtension(
           if (!isJsonObject(raw))
             throw new Error(`${tool.name} arguments must be an object`);
           const args = raw;
-          const response = callResult.parse(
-            await (
-              await connected()
-            ).callTool(
-              {
-                name: tool.name,
-                arguments: await stampGeneration(
-                  args,
-                  () => generationFor?.(api, context),
-                  runId,
-                ),
-              },
-              { signal: context.abortSignal, timeout: TOOL_CALL_TIMEOUT_MS },
+          const response = await invoke(
+            tool.name,
+            await stampGeneration(
+              args,
+              () => generationFor?.(api, context),
+              runId,
             ),
+            context.abortSignal,
           );
           const result =
             structuredReads &&
             codeReadableTool(`${CUBBY_MCP_TOOL_PREFIX}${tool.name}`)
               ? cubbyToolResult(response, true)
-              : photoCoordinatorToolResult(tool.name, args, response);
+              : cubbyToolResult(response);
           // A settled Mail source continues with the next durable claim, as
           // `import_extracted_order` does, instead of a claim-only model turn.
           if (
@@ -496,9 +442,9 @@ export async function stampGeneration(
   // A Mail resolve the model sent without an operation id gets one from its
   // exact request, so a retry replays and a changed request is a new one.
   const envelope =
-    claimedEnvelope === undefined && runId && args.action === "mail_resolve"
+    claimedEnvelope === undefined && runId && args.action !== "describe"
       ? {
-          operationId: `mail-resolve:${await sha256Hex(JSON.stringify(args))}`,
+          operationId: `${args.action === "mail_resolve" ? "mail-resolve" : "mcp"}:${await sha256Hex(JSON.stringify(args))}`,
         }
       : claimedEnvelope;
   if (!isJsonObject(envelope)) return args;
@@ -510,6 +456,8 @@ export async function stampGeneration(
       ? claimed
       : withoutRun;
   const stamped = await generation();
+  if (runId && !stamped)
+    throw new Error("Tool call has no issuing Run generation.");
   return {
     ...args,
     // Describe may place the envelope inside a compact action's input. Mail

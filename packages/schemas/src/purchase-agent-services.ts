@@ -34,11 +34,6 @@ export const mailAttemptInput = z.object({
     evidenceVersion: z.string(),
   }),
   identity: z.string().min(1).max(256),
-  /**
-   * The same extraction's identity before review `detail` left the hash;
-   * receipts recorded under it stay the same attempt.
-   */
-  legacyIdentity: z.string().min(1).max(256).optional(),
   invocation: z.string().min(1).max(256),
   publicationPossible: z.boolean(),
   proposal: z.record(z.string(), z.json()).optional(),
@@ -150,16 +145,6 @@ export type AgentProgressEvent = z.infer<typeof agentProgressEvent>;
 export const agentProgressReport = agentProgressEvent.omit({ runId: true });
 
 /** The phases the model may report; the host also accepts its own. */
-const agentProgressPhase = z.enum([
-  "preparing",
-  "investigating",
-  "awaiting_browser",
-  "awaiting_approval",
-  "committing",
-  "review",
-  "complete",
-]);
-
 /**
  * The model's operation id. Each tool prefixes it with its own namespace
  * (`browser-command:`, `agent-progress-review:`, …) before calling the host,
@@ -168,17 +153,10 @@ const agentProgressPhase = z.enum([
 const modelId = {
   operationId: purchaseAgentOperationRef.shape.operationId.max(200),
 };
-const modelOperationRef = z.object(modelId);
 
 /** Photo inventory retains its existing restricted workflow and replay keys. */
 export const photoInventoryToolInputs = {
   claim_next_import_work: z.object({}),
-  report_agent_progress: modelOperationRef.extend({
-    phase: agentProgressPhase,
-    currentItem: agentProgressReport.shape.currentItem,
-    awaitingApproval: agentProgressReport.shape.awaitingApproval,
-    detail: agentProgressReport.shape.detail.unwrap().max(1_000).optional(),
-  }),
   stop_import_run_for_review: stopForReviewInput.extend(modelId),
   escalate_import_work: z.object({
     category: z

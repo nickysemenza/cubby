@@ -40,6 +40,7 @@ import {
   type GmailNormalizedMessage,
   type GmailProvider,
 } from "~/server/domains/purchase-import/repo/gmail/types";
+import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 
 import {
   deferClassificationRefresh,
@@ -67,8 +68,7 @@ async function correctionOwner(
   actor: ActorContext,
   lock?: "update",
 ) {
-  if (actor.runId)
-    throw new Error("Only a member without a Run can correct Email relevance.");
+  requireMemberControl(actor);
   const [reference] = await getDb(db)
     .select()
     .from(emailTable)

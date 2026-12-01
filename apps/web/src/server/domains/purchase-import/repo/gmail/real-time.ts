@@ -24,6 +24,7 @@ import {
   type GmailAttachmentPayload,
   type GmailOrderMailAttachment,
 } from "~/server/domains/purchase-import/repo/gmail/types";
+import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import { createAppError } from "~/server/errors/app-error";
 
 import { recordEmailRetrievalFailure } from "./observations";
@@ -36,11 +37,7 @@ export async function exactMemberEmail(
   actor: ActorContext,
   lock?: "update",
 ) {
-  if (actor.runId)
-    throw createAppError(
-      "MAIL_REQUEST_REFUSED",
-      "Only a member without a Run can refetch an Email original; admitted Run evidence stays frozen.",
-    );
+  requireMemberControl(actor);
   const query = getDb(db)
     .select({ email: emailTable, connectedAccountId: account.id })
     .from(emailTable)
