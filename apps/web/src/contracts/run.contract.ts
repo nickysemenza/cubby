@@ -364,7 +364,7 @@ export const runContract = defineContract(
     }),
     sweep: mutation({
       description:
-        "Start one Sweep over selected field targets. Omitted targets cover all declared decision fields. Returns the Sweep Run; follow it with run_read.work_snapshot and review results with suggestions_read.list. Model calls use the household AI budget.",
+        "Start a Sweep for fields, selected records, or both. Field targets default to all declared decision fields. Reconciliation requires a list of record shortcodes and previews material changes for approval. Follow the Run with run_read.work_snapshot.",
       openWorld: true,
       input: sweepStartInput,
       output: z.object({ runId: runShortcode }),

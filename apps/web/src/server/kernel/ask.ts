@@ -587,7 +587,7 @@ async function settleSent(
         (stale || final) &&
         (
           await markDirty(q, registry, {
-            keys: [],
+            keys: [answerKey(ask.inputHash)],
             discovers: await waitingScopes(q, ask.id),
             reason: stale ? "ask-stale-input" : "ask-rejected",
             routine: false,
@@ -606,7 +606,7 @@ async function settleSent(
     if (
       (
         await markDirty(q, registry, {
-          keys: [],
+          keys: [answerKey(ask.inputHash)],
           discovers: await waitingScopes(q, ask.id),
           reason: "ask-unknown",
           routine: false,
@@ -986,23 +986,62 @@ export async function runQueuedAsks(
       .object({ input: z.unknown(), promptVersion: z.string() })
       .parse(ask.input);
     if (envelope.promptVersion !== kind.promptVersion) {
+      const originalKind = { ...kind, promptVersion: envelope.promptVersion };
+      const q = repositoryQueries(db);
+      const [retained] = await q
+        .select({ output: answer.output })
+        .from(answer)
+        .where(sql`${answer.inputHash} = ${ask.inputHash}`);
+      if (retained) {
+        await commitAnswer(
+          db,
+          registry,
+          originalKind,
+          ask,
+          retained,
+          null,
+          "background",
+          ask.token,
+        );
+        continue;
+      }
       const cached = await askResponseClaims.claim(ask.inputHash);
       if (cached.kind === "hit") {
         await commitAnswer(
           db,
           registry,
-          { ...kind, promptVersion: envelope.promptVersion },
+          originalKind,
           ask,
           storedProduced.parse(JSON.parse(cached.value)),
           null,
           "background",
+          ask.token,
         );
         continue;
       }
-      if (cached.kind === "claimed")
-        await askResponseClaims.release(ask.inputHash, cached.token);
-      await repositoryTransactionDatabase(db, async (tx) => {
+      if (cached.kind === "busy") {
+        await settleFailure(
+          q,
+          { table: "Ask", id: ask.id },
+          ask.token,
+          ask.attempts,
+          inFlight("Another request holds this answer's call."),
+          ask.wakeVersion,
+        );
+        continue;
+      }
+      await askResponseClaims.release(ask.inputHash, cached.token);
+      const moved = await repositoryTransactionDatabase(db, async (tx) => {
+        await enterHouseholdGate(tx);
         const q = repositoryQueries(tx);
+        const retired = await q.execute<{ id: string }>(sql`
+          UPDATE "Ask" SET "cancelledAt" = now(), "claimToken" = NULL, "claimDeadline" = NULL,
+            "lastError" = ${`Prompt version changed from ${envelope.promptVersion} to ${kind.promptVersion}; request re-keyed`}
+          WHERE id = ${ask.id}::uuid AND "claimToken" = ${ask.token}::uuid
+            AND "claimDeadline" > now() AND "cancelledAt" IS NULL
+            AND state = ${ASK.queued} AND attempts = 0 AND "sentAt" IS NULL
+          RETURNING id`);
+        if (!retired.rows.length) return false;
         const nextEnvelope = askEnvelope(kind, envelope.input);
         const nextHash = await inputHashOf(nextEnvelope);
         const next = await ensureAsk(q, kind, nextEnvelope, nextHash, {});
@@ -1012,10 +1051,22 @@ export async function runQueuedAsks(
           SET "runId" = excluded."runId", receipt = excluded.receipt,
             sequence = excluded.sequence, "cancelledAt" = excluded."cancelledAt"
           WHERE coalesce(excluded.sequence, 0) > coalesce("AskScope".sequence, 0)`);
-        await q.execute(sql`UPDATE "Ask" SET "cancelledAt" = now(), "claimToken" = NULL, "claimDeadline" = NULL,
-          "lastError" = ${`Prompt version changed from ${envelope.promptVersion} to ${kind.promptVersion}; request re-keyed`}
-          WHERE id = ${ask.id}::uuid AND "claimToken" = ${ask.token}::uuid`);
+        await recordAnswerReceipts(q, next.id, nextHash);
+        // Fence a scope that loaded the old obligation while its waiters move.
+        const dirtied = await markDirty(q, registry, {
+          keys: [answerKey(ask.inputHash)],
+          discovers: await waitingScopes(q, next.id),
+          reason: "ask-rekeyed",
+        });
+        if (dirtied.count) await wakeAfterCommit(tx, dirtied);
+        return true;
       });
+      if (!moved)
+        entries.push({
+          kind: originalKind,
+          input: envelope.input,
+          ask: { ...ask, maxAttempts: kind.maxAttempts },
+        });
       continue;
     }
     entries.push({
@@ -1077,6 +1128,7 @@ export async function expireAsks(
       kind: string;
       key: string;
       id: string;
+      inputHash: string;
     }>(sql`
       WITH lapsed AS (
         UPDATE "Ask" a SET
@@ -1086,16 +1138,16 @@ export async function expireAsks(
             THEN a."lastError" ELSE ${LAPSED_SEND_ERROR} END,
           "claimToken" = CASE WHEN a.executor IS NOT NULL THEN a."claimToken" ELSE NULL END, "claimDeadline" = NULL
         WHERE a.state = ${ASK.sent} AND a."claimDeadline" <= now()
-        RETURNING a.id
+        RETURNING a.id, a."inputHash"
       )
-      SELECT lapsed.id, s."scopeKind" AS kind, s."scopeKey" AS key
+      SELECT lapsed.id, lapsed."inputHash", s."scopeKind" AS kind, s."scopeKey" AS key
       FROM lapsed LEFT JOIN "AskScope" s ON s."askId" = lapsed.id AND s."scopeKind" <> ${RUN_WAITER}`);
     const scopes = result.rows.filter((row) => row.kind !== null);
     if (
       scopes.length &&
       (
         await markDirty(q, registry, {
-          keys: [],
+          keys: [...new Set(scopes.map((scope) => answerKey(scope.inputHash)))],
           discovers: scopes.map((row) => ({ kind: row.kind, key: row.key })),
           reason: "ask-expired",
           routine: false,

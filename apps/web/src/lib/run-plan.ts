@@ -123,6 +123,8 @@ const sweepFamilyLabel = (entry: StoredSweepFamilyScope) =>
 /** Scope summaries expose the extent of a selection, never private source identifiers. */
 function scopeLabel(entry: StoredSweepFamilyScope) {
   if (!isExecutableSweepFamily(entry)) return "Retired, not run";
+  if (entry.family === "reconciliation")
+    return `${entry.scope.scopes.length} selected reconciliation scopes`;
   const scope = entry.scope;
   const parts: string[] = [];
   if ("targets" in scope && scope.targets)

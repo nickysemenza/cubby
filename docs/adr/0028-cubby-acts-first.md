@@ -63,12 +63,9 @@ asked where they do not apply (a grocery asked which plant it grows).
    answers dirty the record's `fields` scope transactionally. The reconciler
    asks about open or Cubby-held fields and applies its owned columns. Declared
    prune reviews may propose removals from a person-held array and wait for
-   that person's decision. A model,
-   prompt or policy revision alone places no asks: the version sweep advances
-   scopes whose records, ownership and bindings stay the same and defers their
-   new non-fill Asks until evidence changes. It applies fills and
-   money-conserving rewrites and proposes the remaining changes for a member
-   (ADR 0029 section 11).
+   that person's decision. Accepted records keep their values across model,
+   prompt and policy revisions. A local input change or selected member Sweep
+   uses current rules and reuses compatible retained Answers (ADR 0029 section 11).
    Page views schedule nothing.
    Edit forms ask live on their unsaved basis.
 7. **Only questions that apply are asked.** An unclassified record is not asked a

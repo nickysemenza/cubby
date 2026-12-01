@@ -352,14 +352,9 @@ export const MACHINERY_UNKNOWN_CALL_NOTE =
 export const MACHINERY_DECIDED_NOTE =
   "Recorded. Cubby reworks this next; the stage shows its progress.";
 
-/** @public A refreshed proposal advanced without filing its questions. */
-export const MACHINERY_DRIFT_ADVANCED_NOTE =
-  "Nothing left to approve. Cubby advanced this without filing its questions.";
-
 /** @public Approval reports what applied and what still requires another attempt. */
 export function machineryApprovalNote(result: {
   applied: number;
-  advanced: number;
   stale: number;
   busy: number;
   missing: number;
@@ -368,11 +363,6 @@ export function machineryApprovalNote(result: {
     result.applied
       ? `${plural(result.applied, "change applied", "changes applied")}.`
       : null,
-    result.advanced > 1
-      ? `Cubby advanced ${result.advanced} proposals without filing their questions.`
-      : result.advanced === 1
-        ? MACHINERY_DRIFT_ADVANCED_NOTE
-        : null,
     result.stale
       ? `${plural(result.stale, "proposal changed", "proposals changed")}. Review the current difference and approve again.`
       : null,

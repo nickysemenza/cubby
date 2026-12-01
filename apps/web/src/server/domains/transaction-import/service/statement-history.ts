@@ -42,7 +42,10 @@ async function settleScope(
       historyFeatures.some((feature) => feature.feature === kind.feature),
     );
     if (!call) {
-      const [outcome] = await claim.fenced((tx) => reconcileNow(tx, [scope]));
+      // The active cursor is the continuation of this row's accepted selection.
+      const [outcome] = await claim.fenced((tx) =>
+        reconcileNow(tx, [scope], { followUp: true }),
+      );
       if (outcome?.status === "failed") {
         throw new Error(outcome.error ?? "Statement reconciliation failed", {
           cause: outcome.cause,

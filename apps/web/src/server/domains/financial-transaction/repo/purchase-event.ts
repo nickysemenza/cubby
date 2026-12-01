@@ -1422,8 +1422,6 @@ export function createPurchaseEvent({
             (alias) => alias.trim().toLowerCase() === merchant.toLowerCase(),
           ),
       );
-      const historical =
-        !recorded.length && !chosen("book") && !decidedBooking(c, subject);
       const identityInput = rawVendors.length
         ? null
         : statementMerchantIdentityInput(spendingSubject);
@@ -1432,8 +1430,6 @@ export function createPurchaseEvent({
             input.historyBooking ? historyMerchant : merchantIdentityAsk,
             merchantIdentityRequest(identityInput),
             {
-              historical,
-              evidence: identityInput,
               request: !input.historyBooking,
             },
           )
@@ -1453,7 +1449,6 @@ export function createPurchaseEvent({
               ? historySupportRequest(supportInput)
               : supportRequest(supportInput),
             {
-              historical,
               request: !input.historyBooking,
             },
           )
@@ -1468,7 +1463,7 @@ export function createPurchaseEvent({
             input.historyBooking
               ? historyEscrowRequest(escrowInput)
               : escrowRequest(escrowInput),
-            { historical, request: !input.historyBooking },
+            { request: !input.historyBooking },
           )
         : null;
       if (

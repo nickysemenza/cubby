@@ -15,8 +15,7 @@ export const CUBBY_DRIFT_CHECK_INPUT =
 /**
  * The Member hold of a scope whose accepted baseline holds a proposed change
  * that Cubby's Drift rules leave to a member (ADR 0029 section 11), with the
- * approval it offers. The held apply and the version sweep both write it with
- * the Drift proposal.
+ * approval it offers alongside the exact Drift proposal.
  */
 export const heldBaselineGap = (
   scope: ScopeRef,

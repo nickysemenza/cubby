@@ -145,7 +145,6 @@ const actionCapability = {
   "machinery.decide": "member_decision",
   "machinery.approve_drift": "member_decision",
   "machinery.decide_cluster": "member_decision",
-  "machinery.reclassify_drifts": "member_decision",
   "machinery.open_work_window": "member_decision",
 } as const satisfies Record<CubbyMcpMutationAction, RunCapability>;
 

@@ -39,9 +39,9 @@ final class MachineryModel {
         error = nil
         defer { pending = false }
         do {
-            _ = try await app.client.decideMachinery(
+            let result = try await app.client.decideMachinery(
                 .init(entity: subject.entity, id: subject.id, decisions: [decision]))
-            notice = FieldEnvelopePresentation.decidedNote
+            notice = result.notice ?? FieldEnvelopePresentation.decidedNote
             app.recordEntityMutation(keys: [subject.entity])
             await load(app, subject: subject, field: field)
         } catch {
@@ -113,9 +113,9 @@ struct MachineryPanel: View {
                     }
                 }
                 if let drift = read.drift {
-                    Text("Rule change").font(.headline)
+                    Text("Proposed change").font(.headline)
                     Text(
-                        "The current rules would change this record. Approving issues \(drift.askCount) \(drift.askCount == 1 ? "ask" : "asks") \(drift.estimatedCostMicros.map { "for about \(Words.costLabel($0))" } ?? "of unknown cost")."
+                        "New evidence or a Sweep proposed this change. Approving issues \(drift.askCount) \(drift.askCount == 1 ? "ask" : "asks") \(drift.estimatedCostMicros.map { "for about \(Words.costLabel($0))" } ?? "of unknown cost")."
                     )
                     MachineryRaw(label: "Exact difference", value: raw(drift.difference))
                     if allowsActions {

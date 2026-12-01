@@ -42,3 +42,4 @@ live contract details in place.
 | [0029](0029-evidence-facts-and-reconcilers.md)                | Records are reconciled from evidence, answers and decisions                       |
 | [0030](0030-bounded-windows-for-routine-background-work.md)   | Bounded windows for routine background work                                       |
 | [0031](0031-member-sessions-answer-record-gaps.md)            | Member sessions answer record gaps                                                |
+| [0032](0032-accepted-history-stands.md)                       | Accepted history stands                                                           |

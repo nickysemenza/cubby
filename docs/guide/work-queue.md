@@ -10,8 +10,10 @@ oldest record and carries the offered actions. A cluster opens its individual
 records; a bulk answer applies only to explicitly selected records on that page.
 Eligible answers can also be saved as a precedent for later matching records.
 Approving a change to
-accepted records is per record: it approves the exact proposal shown and is
-never a precedent. Individual kernel questions offer an inline answer; the
+accepted records is per record and applies the exact proposal shown.
+Proposals follow changed inputs or an explicit Sweep. From an eligible
+record's Machinery panel, **Reconcile in a Sweep** starts a Run and opens
+a link to its progress. Approvals are specific to the reviewed proposals. Individual kernel questions offer an inline answer; the
 write checks the displayed question and actions against the current gap. Needs you holds only
 Member holds. A row explains the choice, the evidence and the effect of the
 answer. Supporting research and evidence waits appear in Queue. See

@@ -1,7 +1,6 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import type { Entity } from "@cubby/schemas/entity";
 import { shortcodeEntities } from "@cubby/schemas/entity-manifest";
-import { MACHINERY_DRIFT_ADVANCED_NOTE } from "@cubby/schemas/field-envelope-presentation";
 import {
   ENTITY_NOT_FOUND_REASON,
   parseShortcodeFor,
@@ -140,7 +139,13 @@ async function decideForRecord(
     });
     return {
       decisions: [],
-      ...(outcome === "advanced" && { notice: MACHINERY_DRIFT_ADVANCED_NOTE }),
+      ...(outcome === "stale" && {
+        notice: "The proposal changed. Check the current difference.",
+      }),
+      ...(outcome === "missing" && { notice: "There is no current proposal." }),
+      ...(outcome === "busy" && {
+        notice: "The record is being worked on. Try approval again.",
+      }),
     };
   }
   const decisions = await householdWrite(db, async (tx) => {
@@ -206,7 +211,7 @@ async function approveForRecord(
 ) {
   const { approveDrift, approveDriftClass } =
     await import("~/server/kernel/api");
-  const counts = { applied: 0, advanced: 0, stale: 0, busy: 0, missing: 0 };
+  const counts = { applied: 0, stale: 0, busy: 0, missing: 0 };
   const read = await readMachinery(db, viewer, input);
   if (
     !read?.drift ||
@@ -482,7 +487,6 @@ async function decideCluster(
       await kernel.recordPrecedent(tx, viewer, input.cluster, input.action);
     return {
       applied,
-      advanced: 0,
       stale: 0,
       busy: 0,
       missing: 0,
@@ -616,16 +620,5 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
         "A household member must answer a Needs you cluster.",
       );
     return decideCluster(context.db, context.actorContext, party.id, input);
-  },
-  reclassifyDrifts: async (context, input) => {
-    if (context.actorContext.runId || !(await context.currentParty()))
-      throw createAppError(
-        "HOUSEHOLD_MEMBER_REQUIRED",
-        "A household member must start Drift re-classification.",
-      );
-    return (await import("~/server/kernel/api")).reclassifyDrifts(
-      context.db,
-      input,
-    );
   },
 });

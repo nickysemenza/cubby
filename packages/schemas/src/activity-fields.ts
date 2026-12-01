@@ -571,7 +571,7 @@ export const RUN_KINDS = {
       exclusions:
         "Unselected families and candidates rejected by their owning eligibility rules are excluded.",
       effects:
-        "Checks fields and publishes Suggestions under their declared policy.",
+        "Checks fields for Suggestions and reconciles the selected records.",
       dependencies:
         "Current financial and record evidence, declared family rules and configured decision models.",
       cost: "AI labeling and evaluation steps use the configured funding policy.",
@@ -579,7 +579,7 @@ export const RUN_KINDS = {
         "Review per-family outcomes and Suggestions; inspect failures and retry only supported work from the Run.",
     },
     label: "Sweep",
-    description: "A pass that refreshes Suggestions for chosen families.",
+    description: "Check fields for Suggestions or reconcile selected records.",
     trigger: "member",
     execution: "steps",
     progress: "steps",
@@ -602,6 +602,15 @@ export const RUN_KINDS = {
         input: counted,
         family: "field",
         results: { family: "field" },
+      },
+      {
+        key: "reconcile_records",
+        label: "Reconciliation",
+        purpose: "Reconciles the selected records under the current rules.",
+        action: "Reconciling selected records",
+        unit: "scopes",
+        input: counted,
+        family: "reconciliation",
       },
     ],
   },

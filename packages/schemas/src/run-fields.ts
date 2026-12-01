@@ -451,8 +451,18 @@ export const sweepFieldTargets = z
   )
   .max(50);
 
-/** The Suggestion families a Sweep can cover, each with its own scope. */
+/** The work families a Sweep can cover, each with its own scope. */
 const sweepFamilyScope = z.discriminatedUnion("family", [
+  z.strictObject({
+    family: z.literal("reconciliation"),
+    scope: z.strictObject({
+      scopes: z
+        .array(
+          z.strictObject({ kind: z.string().min(1), key: z.string().min(1) }),
+        )
+        .min(1),
+    }),
+  }),
   z.strictObject({
     family: z.literal("field"),
     scope: z
@@ -498,9 +508,10 @@ export type StoredSweepFamilyScope = z.infer<typeof storedSweepFamilyScope>;
 export const isExecutableSweepFamily = (
   entry: StoredSweepFamilyScope,
 ): entry is SweepFamilyScope => entry.family in SWEEP_FAMILY_LABEL;
-/** Each Suggestion family's plural name, shared by Sweep steps, chips, and dialogs. */
+/** Each Sweep family's plural name, shared by Sweep steps, chips, and dialogs. */
 export const SWEEP_FAMILY_LABEL = {
   field: "Fields",
+  reconciliation: "Reconciliation",
 } as const satisfies Record<SweepFamily, string>;
 export const sweepRunInput = z.strictObject({
   kind: z.literal("sweep"),

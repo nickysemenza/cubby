@@ -2,12 +2,9 @@
 
 The kernel owns durable work under one claim protocol ([ADR 0029](adr/0029-evidence-facts-and-reconcilers.md)). Domain rows retain evidence, outcomes and member decisions. Run and RunStep retain workflow history, checkpoints and cost evidence.
 
-A no-change Drift advances the scope's bookkeeping and defers its new
-non-fill Asks in ScopeState against the evidence they would use. A deferred
-Ask becomes eligible when that evidence changes. The routine Drift
-reclassification Pass advances these scopes without filing Asks. Its
-`rerunMemberGaps` option also schedules ordinary reconciliation of other
-member-gap scopes.
+New rules apply when a scope receives changed inputs or a member starts a
+selected Reconciliation Sweep. The next ordinary visit to an unchanged
+accepted scope records the current stamp and preserves existing work.
 
 ## Scopes, Asks and Passes
 
@@ -109,7 +106,7 @@ stop settles the partial page successfully and the next claim resumes at the
 saved mailbox, admission stage and sources. The next clean page clears the
 Pass error.
 
-The kernel also registers its version sweep. The window opening starts it when scopes sit on older rules; queue deliveries do not check. Model, embedding and image calls are Asks. External image/device producers and a Member session's `field-research` Answers use `queueAsk`, `claimExternalAsk`, `renewExternalAsk`, `releaseExternalAsk`, `cancelExternalAsk` and `settleExternalAsk`; accepted results become retained Answers. Inline model calls use `withAsk` with their Run and Pass requester. Hosted agent Asks retain each turn's answer while the coordinator owns its transcript and tools.
+Model, embedding and image calls are Asks. External image/device producers and a Member session's `field-research` Answers use `queueAsk`, `claimExternalAsk`, `renewExternalAsk`, `releaseExternalAsk`, `cancelExternalAsk` and `settleExternalAsk`; accepted results become retained Answers. Inline model calls use `withAsk` with their Run and Pass requester. Hosted agent Asks retain each turn's answer while the coordinator owns its transcript and tools.
 
 `statement.accept-history` continues a member's retained statement selection.
 `statement.classify-history` runs for each accepted occurrence, shares one

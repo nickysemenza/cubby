@@ -145,6 +145,7 @@ const machineryScope = z.object({
   kind: z.string(),
   key: z.string(),
   reconciledAt: z.iso.datetime().nullable(),
+  canSweep: z.boolean().optional(),
   version: z.number().int().nonnegative().nullable(),
   error: machineryError.nullable(),
 });

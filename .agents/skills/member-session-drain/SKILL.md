@@ -53,9 +53,9 @@ no new session. The lead may open one bounded routine window now with
 `machinery.open_work_window` (at most 40 minutes; nothing is added while a
 window is open), and move a Mail discovery Run waiting on its mailbox to the
 front of that mailbox's line with `run.promote_mail_discovery`. Neither grants
-paid AI. After a deploy that changes the Drift rules, call
-`machinery.reclassify_drifts` once so existing Needs you items re-derive under
-them in routine windows. Write no statement account aliases by hand: one
+paid AI. Use the current Needs you actions. When a member requests
+reevaluation of specific records, start a Reconciliation Sweep for those
+shortcodes with `run.sweep`. Write no statement account aliases by hand: one
 alias write re-runs every bank event on that account; resolve an account
 through the evidence Cubby asks for.
 

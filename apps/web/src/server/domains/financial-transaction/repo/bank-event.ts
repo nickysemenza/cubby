@@ -295,7 +295,6 @@ export function createBankEvent({
     resolved,
     kindAssigned,
     dateAssigned,
-    historical,
     acceptedAccountOnly,
     bulk,
     fill,
@@ -308,7 +307,6 @@ export function createBankEvent({
     resolved: Account;
     kindAssigned: boolean;
     dateAssigned: boolean;
-    historical: boolean;
     bulk: boolean;
     acceptedAccountOnly: boolean;
     /** No transaction of this scope exists yet, so answers only fill new values. */
@@ -449,7 +447,7 @@ export function createBankEvent({
             STATEMENT_TRANSACTION_KIND_FEATURE,
             JSON.stringify(question),
           ),
-          { historical, fill, request: !bulk },
+          { fill, request: !bulk },
         );
         const counterparty = c.answer(
           counterpartyAsk,
@@ -457,7 +455,7 @@ export function createBankEvent({
             STATEMENT_COUNTERPARTY_FEATURE,
             JSON.stringify(question),
           ),
-          { historical, fill, request: !bulk },
+          { fill, request: !bulk },
         );
         if (answer.status === "missing" || counterparty.status === "missing") {
           if (bulk) {
@@ -1271,7 +1269,6 @@ export function createBankEvent({
           kindAssigned: assigned("kind") !== null,
           dateAssigned,
           bulk,
-          historical: !existing && !owner?.acceptedTransactionId && !acceptance,
           acceptedAccountOnly,
           fill: !existing,
           retainedDates,

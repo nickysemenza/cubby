@@ -211,7 +211,6 @@ export const machineryContract = defineContract(
       }),
       output: z.object({
         applied: z.number().int().nonnegative(),
-        advanced: z.number().int().nonnegative(),
         stale: z.number().int().nonnegative(),
         busy: z.number().int().nonnegative(),
         missing: z.number().int().nonnegative(),
@@ -221,24 +220,15 @@ export const machineryContract = defineContract(
       }),
       invalidates: DECISION_INVALIDATES,
     }),
-    reclassifyDrifts: mutation({
-      exposure: "capability",
-      description:
-        "In routine windows, advance stored Drift scopes with unchanged records, ownership and bindings, deferring their new Asks. Approve proof-only corrections when current member decisions or independent source evidence establish the destination. Set rerunMemberGaps to also rerun other member-gap scopes, which can file paid Asks. Returns the stored proposal count at start.",
-      input: z.strictObject({ rerunMemberGaps: z.boolean().optional() }),
-      output: z.object({ proposals: z.number().int().nonnegative() }),
-      invalidates: DECISION_INVALIDATES,
-    }),
     approveDrift: mutation({
       description:
-        "Approve a Drift proposal by its hash, or up to 50 current proposals of the same scope kind and exact reviewed hash. Approval applies the reviewed difference and files the listed asks. If a refresh advances the scope without filing asks, the result counts it as advanced.",
+        "Approve a Drift proposal by its hash, or up to 50 current proposals of the same scope kind and exact reviewed hash. Approval applies the reviewed difference and files the listed asks. A stale approval refreshes the difference for review.",
       input: machineryRecord.extend({
         proposalHash: z.string().min(1),
         scope: z.enum(["item", "class"]),
       }),
       output: z.object({
         applied: z.number().int().nonnegative(),
-        advanced: z.number().int().nonnegative(),
         stale: z.number().int().nonnegative(),
         busy: z.number().int().nonnegative(),
         missing: z.number().int().nonnegative(),

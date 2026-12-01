@@ -66,6 +66,8 @@ export type EvidenceKind<T extends KeyedTable = KeyedTable> = {
   readonly table: T;
   /** Reserve this entity's identity and shortcode atomically with the observation. */
   readonly entity?: ShortcodeType;
+  /** Semantic source content when the row also carries capture metadata. */
+  content?(row: InferSelectModel<T>): Json;
   keys(row: InferSelectModel<T>): Key[];
   discovers(row: InferSelectModel<T>): ScopeRef[];
   readonly ownership?: EvidenceOwnership;
@@ -75,6 +77,8 @@ type EvidenceSpec<T extends KeyedTable> = {
   kind: string;
   table: T;
   entity?: ShortcodeType;
+  /** Semantic source content when the row also carries capture metadata. */
+  content?(row: InferSelectModel<T>): Json;
   keys(row: InferSelectModel<T>): Key[];
   discovers(row: InferSelectModel<T>): ScopeRef[];
   ownership?: EvidenceOwnership;
@@ -166,8 +170,6 @@ export type AskKind<I = unknown, O = unknown> = {
     db: Database,
     context: { runId: string | null; askId: string; background: boolean },
   ): Promise<void>;
-  /** Stable evidence identity when the request also embeds rendered policy. */
-  evidenceIdentity?(input: I): Json;
   /** Places the call; reads only its declared input. */
   produce?(input: I, context: ProduceContext): Promise<Produced<O>>;
   /** Estimated cost of one call, for drift proposals. */
@@ -189,7 +191,6 @@ export function defineAsk<I, O>(spec: {
     db: Database,
     context: { runId: string | null; askId: string; background: boolean },
   ): Promise<void>;
-  evidenceIdentity?(input: I): Json;
   produce?(input: I, context: ProduceContext): Promise<Produced<O>>;
   estimateCostMicros?(input: I): number;
 }): AskKind<I, O> {
@@ -420,11 +421,9 @@ export interface Pure {
   /**
    * `request: false` reads an existing answer without owing a producer call.
    * `fill: true` marks an ask whose answer can only fill a value no accepted
-   * record holds; a version sweep files it instead of proposing Drift.
+   * record holds.
    * `optional: true` lets an explicit abandonment settle this input without
    * requiring a member answer. Every consumer must mark it optional.
-   * `historical` lets the sweep defer new inference on a cutover scope that
-   * has no accepted output, independent Ask demand or consequential change.
    */
   answer<I, O>(
     kind: AskKind<I, O>,
@@ -433,9 +432,6 @@ export interface Pure {
       request?: boolean;
       fill?: boolean;
       optional?: boolean;
-      historical?: boolean;
-      /** The request's own evidence when its input is a rendered transport payload. */
-      evidence?: Json;
     },
   ): AnsweredValue<O> | Missing;
   /**
@@ -589,7 +585,7 @@ export type Reconciler<In = unknown> = {
   readonly identityKinds?: readonly ShortcodeEntity[];
   /** The asks `reconcile` may read; their prompt versions are part of its rules. */
   readonly asks: readonly AskKind[];
-  /** The version and ask prompt versions a `ScopeState` was derived under. */
+  /** The policy stamp a scope records at its last visit. */
   readonly rules: string;
   /** What Cubby may decide about this reconciler's Drift without a member. */
   readonly drift?: DriftPolicy;

@@ -44,14 +44,7 @@ import {
   type ScopeRef,
 } from "./define";
 import { markDirty, replaceFactKeys, type DirtiedScopes } from "./dirty";
-import {
-  approveDrift,
-  approveDriftClass,
-  driftReclassifyPass,
-  reclassifyDrifts,
-  versionSweepPass,
-  type ApprovalOutcome,
-} from "./drift";
+import { approveDrift, approveDriftClass, type ApprovalOutcome } from "./drift";
 import { enterHouseholdGate, householdWrite } from "./gate";
 import { mergeRecords, type MergeVerdict } from "./identity";
 import {
@@ -96,7 +89,12 @@ export type Kernel = {
   reconcileNow(
     db: Database,
     scopes: readonly ScopeRef[],
-    options?: { waitMs?: number; runId?: string },
+    options?: {
+      waitMs?: number;
+      runId?: string;
+      sweep?: boolean;
+      followUp?: boolean;
+    },
   ): Promise<Outcome[]>;
   machinery(
     db: Database,
@@ -185,11 +183,6 @@ export type Kernel = {
     kind: string,
     proposalHash: string,
   ): Promise<Record<ApprovalOutcome, number>>;
-  /** Start re-classifying every stored Drift proposal in routine windows. */
-  reclassifyDrifts(
-    db: Database,
-    options?: { rerunMemberGaps?: boolean },
-  ): Promise<{ proposals: number }>;
   /** Apply one offered gap action: a Drift approval, or the Decision it names. */
   applyGapAction(
     db: Database,
@@ -226,21 +219,14 @@ export type Kernel = {
     ids: readonly string[],
   ): Promise<Map<string, MachineryListRow>>;
   /** Run due kernel work within a time budget; returns units run. */
-  run(
-    db: Database,
-    options: { budgetMs: number; rulesCheck?: boolean },
-  ): Promise<KernelRun>;
+  run(db: Database, options: { budgetMs: number }): Promise<KernelRun>;
 };
 
 export function createKernel(modules: readonly DomainModule[]): Kernel {
   let registry: KernelRegistry | null = null;
   const kernelModule = defineModule({
     name: "kernel",
-    passes: [
-      versionSweepPass(() => registry!),
-      driftReclassifyPass(() => registry!),
-      needsYouDecidePass(() => registry!),
-    ],
+    passes: [needsYouDecidePass(() => registry!)],
   });
   registry = buildRegistry([kernelModule, ...modules]);
   const bound = registry;
@@ -460,7 +446,6 @@ export function createKernel(modules: readonly DomainModule[]): Kernel {
       approveDrift(db, bound, actor, scope, proposalHash),
     approveDriftClass: (db, actor, kind, proposalHash) =>
       approveDriftClass(db, bound, actor, kind, proposalHash),
-    reclassifyDrifts: (db, options) => reclassifyDrifts(db, bound, options),
     applyGapAction: (db, actor, action, writers) =>
       applyGapAction(db, bound, actor, action, writers),
     recordPrecedent: (db, actor, clusterKey, template) =>

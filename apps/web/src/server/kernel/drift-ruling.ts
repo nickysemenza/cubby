@@ -1,7 +1,7 @@
 /**
  * Who decides a Drift (ADR 0029 section 11): what a newer derivation of a scope
- * with accepted history would change, and who decides it. Pure; the version
- * sweep and the held apply classify the same way.
+ * with accepted history would change, and who decides it. Reconciliation and
+ * approval classify the difference the same way.
  */
 import type { Computed } from "./compute";
 import { difference, isEmptyDifference, type Difference } from "./diff";

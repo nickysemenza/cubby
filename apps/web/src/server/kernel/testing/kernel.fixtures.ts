@@ -143,6 +143,13 @@ export const chargeEvidence = defineEvidence({
 export const receiptEvidence = defineEvidence({
   kind: "fixture.receipt",
   table: fixtureReceipt,
+  content: ({ orderRef, amountMinor, merchant, categoryHint, owner }) => ({
+    orderRef,
+    amountMinor,
+    merchant,
+    categoryHint,
+    owner,
+  }),
   keys: (row) => [
     `order:${row.orderRef}`,
     ...(row.merchant ? [`merchant:${row.merchant}`] : []),
@@ -194,8 +201,8 @@ export type FixtureHooks = {
   askMerchant?: () => boolean;
   /** When it returns true, the purchase scope retires its records. */
   removeAll?: () => boolean;
-  /** With `removeAll`, the empty scope still needs a historical ask. */
-  historicalAsk?: boolean;
+  askPolicyRevision?: string;
+  onReconcile?: (scope: string, key: string) => void;
 };
 
 const newestFirst = <T extends { createdAt: Date }>(rows: readonly T[]) =>
@@ -216,10 +223,17 @@ export function fixtureModule(hooks: FixtureHooks = {}) {
   const categorize = defineAsk({
     feature: "fixture.categorize",
     producer: "model",
-    promptVersion: "fixture-1",
+    promptVersion: hooks.askPolicyRevision ?? "fixture-1",
     input: z.object({ merchant: z.string() }),
     output: z.object({ category: z.string() }),
-    policy: { tier: "fast" },
+    policy: hooks.askPolicyRevision
+      ? {
+          tier: "quality",
+          model: "synthetic-successor",
+          parameters: { topP: 1 },
+          outputRevision: hooks.askPolicyRevision,
+        }
+      : { tier: "fast" },
     label: "a category",
     async produce(input, { db }) {
       const category = await (
@@ -325,7 +339,7 @@ export function fixtureModule(hooks: FixtureHooks = {}) {
         ? [expenseWrites, allocationWrites]
         : []),
     ],
-    ...(hooks.askMerchant || hooks.historicalAsk ? { asks: [categorize] } : {}),
+    ...(hooks.askMerchant ? { asks: [categorize] } : {}),
     ...(hooks.conserved
       ? {
           drift: {
@@ -389,6 +403,7 @@ export function fixtureModule(hooks: FixtureHooks = {}) {
     },
     // oxlint-disable-next-line complexity -- each test hook adds one branch to the synthetic purchase plan.
     reconcile(input, c) {
+      hooks.onReconcile?.(PURCHASE_SCOPE, input.orderRef);
       if (hooks.emitSelf) c.emit({ kind: PURCHASE_SCOPE, key: input.orderRef });
       const merge = hooks.merge?.(input.orderRef);
       if (merge) {
@@ -402,13 +417,6 @@ export function fixtureModule(hooks: FixtureHooks = {}) {
       if (hooks.removeAll?.()) {
         for (const key of c.existing(purchaseWrites))
           c.retire(purchaseWrites, key, "remove");
-        // The question names the newest receipt, as a statement's names its head.
-        if (hooks.historicalAsk)
-          c.answer(
-            categorize,
-            { merchant: input.receipts[0]?.merchant ?? input.orderRef },
-            { historical: true },
-          );
         return c.done();
       }
       for (const own of input.charges)

@@ -226,12 +226,12 @@ function Drift({
 }) {
   return (
     <section
-      aria-label="Drift"
+      aria-label="Proposed change"
       className="grid gap-2 border-t border-border pt-2"
     >
-      <h3 className="text-xs font-medium">Drift</h3>
+      <h3 className="text-xs font-medium">Proposed change</h3>
       <p className="text-xs tabular-nums">
-        The current rules would change this record. Approving issues{" "}
+        New evidence or a Sweep proposed this change. Approving issues{" "}
         {drift.askCount} {drift.askCount === 1 ? "ask" : "asks"}
         {drift.estimatedCostMicros === null
           ? " of unknown cost"
