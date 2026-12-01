@@ -18,11 +18,7 @@ enum Route: Hashable, Codable {
     case entityDetail(EntityKey, id: String)
     /// One curated connected view's complete list for a record (the detail page shows three rows).
     case connectedRecords(EntityRef, viewKey: String)
-    /// A walk-the-shelf recount, optionally pre-scoped to a location.
-    case audit(locationID: LocationCode?)
     case locationPhotoPass(scope: LocationCode?)
-    /// Product-photo matching, pushed from Capture so it stays part of the capture workflow.
-    case identify
     /// Dev is a pushed screen on iOS (see `AppSection.tabs`), reached via `Navigator.openDev()`.
     case dev
     case settings
@@ -38,7 +34,7 @@ enum PhoneTab: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .work: "Today"
-        case .capture: "Capture"
+        case .capture: "Camera"
         case .library: "Library"
         case .find: "Search"
         case .settings: "Settings"
@@ -48,7 +44,7 @@ enum PhoneTab: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .work: "sun.horizon"
-        case .capture: "barcode.viewfinder"
+        case .capture: "camera.viewfinder"
         case .library: "books.vertical"
         case .find: "magnifyingglass"
         case .settings: "gearshape"
@@ -80,7 +76,13 @@ enum AppSection: String, CaseIterable, Identifiable, Codable {
         switch self {
         case .today: "Today"
         case .activity: "Work"
-        case .capture: "Capture"
+        case .capture:
+            // Mac has no camera: the same surface runs on typed codes and chosen photos.
+            #if os(macOS)
+                "Scan & count"
+            #else
+                "Camera"
+            #endif
         case .photos: "Photos"
         case .browse: "Browse"
         case .search: "Search"
@@ -94,7 +96,12 @@ enum AppSection: String, CaseIterable, Identifiable, Codable {
         switch self {
         case .today: "sun.horizon"
         case .activity: "clock.arrow.trianglehead.counterclockwise.rotate.90"
-        case .capture: "barcode.viewfinder"
+        case .capture:
+            #if os(macOS)
+                "barcode.viewfinder"
+            #else
+                "camera.viewfinder"
+            #endif
         case .photos: "photo.on.rectangle.angled"
         case .browse: "square.grid.2x2"
         case .search: "magnifyingglass"

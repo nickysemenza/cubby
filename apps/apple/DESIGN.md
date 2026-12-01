@@ -14,9 +14,9 @@ Action color is the second channel: it marks the outcome of a pending decision, 
 
 ## Navigation and generic records
 
-Mac has one main window and a separate Settings window. The sidebar is a native `List(.sidebar)` at small sidebar row size in a narrow column (180–260 points, ideal 200). Shared `SidebarManifest` sections, destination order and Today/Work labels match web; the Go menu uses those same labels, with native-only Capture, Photos and Search appended to the unheaded top block. Mac has no Browse catalog, because the sidebar already lists every root. Graph lives in Records. Sections are collapsible, with preferences keyed by section id across launches and windows; Dev starts collapsed. Web-only rows show a trailing ↗ and open the route on the configured server in the default browser without changing native selection. Working background activities remain available. Entity lists and Search use a grouped sidebar, a selectable record list and the adjacent complete detail. There is no record inspector; the detail header and summary already carry its facts. Other workspaces use the content column with detail collapsed, keeping the sidebar inset at narrow window widths. Keep menus, keyboard access, window restoration, selection, and related-record history.
+Mac has one main window and a separate Settings window. The sidebar is a native `List(.sidebar)` at small sidebar row size in a narrow column (180–260 points, ideal 200). Shared `SidebarManifest` sections, destination order and Today/Work labels match web; the Go menu uses those same labels, with native-only Scan & count (Camera without a camera), Photos and Search appended to the unheaded top block. Mac has no Browse catalog, because the sidebar already lists every root. Graph lives in Records. Sections are collapsible, with preferences keyed by section id across launches and windows; Dev starts collapsed. Web-only rows show a trailing ↗ and open the route on the configured server in the default browser without changing native selection. Working background activities remain available. Entity lists and Search use a grouped sidebar, a selectable record list and the adjacent complete detail. There is no record inspector; the detail header and summary already carry its facts. Other workspaces use the content column with detail collapsed, keeping the sidebar inset at narrow window widths. Keep menus, keyboard access, window restoration, selection, and related-record history.
 
-iPhone keeps the Today, Capture, Library, and Search tabs with independent navigation stacks; iPad adapts to a sidebar. A pushed detail remains a complete route. Settings has four grouped native form sections in this order: Server (server choice, host, credential, Sign out), Notifications, Advanced (this device's automatic work, the image-job concurrency picker and Developer tools, followed by a Photo analysis group once its on-device cache is open) and About (version and build, the TestFlight update while writes are refused, Open Cubby on the web). Section headers are plain system headers; Mac Settings panes omit headers that repeat their pane title. Only iOS raises row height for touch. iPhone pushes Settings from Today without a fifth primary tab; iPad shows it as a sidebar pane. On Mac, the app menu's Settings… and ⌘, open a SwiftUI `Settings` window with one toolbar pane per section, so checking a setting never replaces the main window; it also holds server setup before sign-in. The automatic-work question is asked once, inline above the Photos grid the first time Photos opens with full access, never as a sheet at sign-in; until answered, automatic work stays off. Preserve current search, filter, deep-link, and scroll behavior when switching presentation.
+iPhone keeps the Today, Camera, Library, and Search tabs with independent navigation stacks; iPad adapts to a sidebar. A pushed detail remains a complete route. Settings has four grouped native form sections in this order: Server (server choice, host, credential, Sign out), Notifications, Advanced (this device's automatic work, the image-job concurrency picker and Developer tools, followed by a Photo analysis group once its on-device cache is open) and About (version and build, the TestFlight update while writes are refused, Open Cubby on the web). Section headers are plain system headers; Mac Settings panes omit headers that repeat their pane title. Only iOS raises row height for touch. iPhone pushes Settings from Today without a fifth primary tab; iPad shows it as a sidebar pane. On Mac, the app menu's Settings… and ⌘, open a SwiftUI `Settings` window with one toolbar pane per section, so checking a setting never replaces the main window; it also holds server setup before sign-in. The automatic-work question is asked once, inline above the Photos grid the first time Photos opens with full access, never as a sheet at sign-in; until answered, automatic work stays off. Preserve current search, filter, deep-link, and scroll behavior when switching presentation.
 
 `EntityCatalog` and the entity manifest own names, icons, domain, image, fields, sections, relationships, list views, and available actions. A generic renderer uses those declarations for every entity. Specialist import, photo, fieldwork, and editor screens remain in declared slots or their owned flows. `NativePresentationCoverage` prevents web-only renderers and actions from appearing operational.
 
@@ -38,9 +38,48 @@ Native Mac table cells explicitly receive the owning AppModel so sorting and row
 
 Shelf cards and list rows open records through `Navigator.open(_:from:)`. A root Mac browser replaces its owning section's detail selection; nested lists and shelves open through their enclosing SwiftUI stack, including stacks in sheets. On iPhone this pushes a record; iPad retains the enclosing navigation's detail presentation. Nested Mac table selection stays local for arrow-key browsing; its primary action opens the selected record. Shelf cards read their subtitle fields from the declared `shelfSubtitle` in both densities.
 
+## Camera
+
+Camera is one shared scanner under four modes, Code, Count, Photo and Identify,
+and one location. On a device with a camera the scanner fills the screen behind
+the navigation and tab bars; a location pill sits at the top, the mode's panel
+floats above a mode switcher at the bottom, and a grabber grows the panel. Pill,
+panel and switcher are Liquid Glass and keep the dark appearance in either theme,
+because they sit on a live picture. On the simulator and on Mac (where the row
+reads Scan & count) the same pill, switcher and panels fill a plain screen and
+run on typed codes and chosen photos. The scanner runs only while Camera is the
+visible screen with no photo source or review sheet above it. Camera reopens in
+the mode last used, Code the first time; the Lock Screen control opens it the
+same way.
+
+The location pill sets the place Count and Photo apply to and where Code's Stock
+here lands. A shelf label read in Code mode sets it. Persist only its id in
+device preferences; restore it after a successful location load, and silently
+clear it if the location was deleted.
+
+- **Code** resolves one code at a time into the panel and never writes. A
+  product offers Open, Stock here and Count here; an unknown code offers Create
+  and Stock here; a Cubby label offers Open. Stock here opens the sweep with the
+  code in its field, still unsubmitted.
+- **Count** holds two write modes behind one segmented control. Sweep stocks or
+  confirms each read at the location, and the camera feeds it only between Start
+  sweep and Pause sweep; it starts paused on every launch. Recount walks the
+  stocked bins under the location, stages decisions per bin and applies them
+  together when the bin is finished; opening it resumes a saved walk. The two
+  never share a commit, and each keeps its own Found elsewhere sheet.
+- **Photo** takes stills with the shutter and hands them to the batch review
+  below; nothing is added until that review's Add. It also offers a photo of the
+  pill's location, the location photo pass and the library sources, which stop
+  the live camera while they are open.
+- **Identify** ranks one still against the household's product covers and never
+  writes. Rebuild index sits in its panel.
+
+Each mode states what a tap writes beside the control. Camera and typed codes
+share one field style; the typed field is always present.
+
 ## Photo capture and handoff
 
-Capture has one primary Scan action. Its secondary photo sources and All photos
+Camera's Photo mode, its library sources and All photos
 open the same batch review immediately after selection, without an assign/import
 dialog. Photo rows retain the same layout for one photo or many: a 112-point,
 tappable preview, capture date, independent selection control, and a directly
@@ -65,9 +104,7 @@ notification choices stay there. The per-import alert choice sits beside the sys
 current notification permission, re-read whenever the app becomes active. A choice
 left on while permission is denied is kept, says it cannot alert, and offers Open
 System Settings. The new-import action remains in a fixed bottom
-bar while defaults and existing runs scroll. The sweep location stays visible and editable. Persist
-only its id in device preferences; restore it after a successful location load,
-and silently clear it if the location was deleted. Camera and Photos permission
+bar while defaults and existing runs scroll. Camera and Photos permission
 denials explain the blocked action and offer Open Settings (System Settings on Mac).
 
 Camera preparation retains the captured bytes until it succeeds so Retry prepares the same photo. Scanner startup failures show the raw diagnostic with Retry and the existing manual code entry. Photo destination changes register their undo with the sheet's system UndoManager; the toolbar has no custom Command–Z binding, preserving text editing undo.
@@ -203,6 +240,18 @@ Library opens the declared browse roots directly, grouped and ordered by `Sideba
 
 iOS launch uses a static Cubby title on the system grouped background, matching the first runtime frame. Session restoration adds a labelled “Checking sign-in” indicator as soon as SwiftUI renders. Never add a timer or hold launch for branding; the system launch screen cannot animate while the process is starting or paused by a debugger.
 
+## App Intents
+
+Intents call the operations the app already calls; there is no intent-only write. Log a meal, Add a task and Record a harvest are plain `entity.mutate` creates (Meal for today, Task with an optional due day, a harvest Garden entry at the planting's location), validated by the server's create schema and confirmed in the intent's own dialog before anything is sent. A planting without a location refuses with a dialog instead of guessing one. Count never writes: it opens Camera's Count mode on the guarded recount for the chosen location (`cubby://camera?mode=count&location=…`), where the member stages and commits as usual. Parameters resolve through `CubbyEntity` queries constrained to one kind, so an edited Shortcut cannot pass a Product where a Planting belongs. App Shortcut phrases embed only entity parameters, never free text, and stay at ten or fewer.
+
+## Live Activities
+
+Every Live Activity draws through the one `DeviceWorkWidget` presentation (title, detail line, progress, optional running clock, tap destination). Device work and photo runs keep theirs. Cook follows recipe cook mode: it starts when cooking opens, shows step N of M with the step's plain text and the time since cooking started (steps carry no durations, so there is no per-step countdown), and ends when cooking ends. Count follows one recount session: bins committed out of the scope's bins and the bin in progress; it ends when the pass completes, leaving the final tally on the Lock Screen for ten minutes, and tapping it reopens Camera Count on that scope. A Live Activity never writes.
+
+## Mac windows and the palette
+
+The sidebar stays the Mac's navigation. Any record can also open in its own window, keyed by entity and id and restored at relaunch: File › Open in New Window (⇧⌘O) for the record in front of the member, the first item of a row's context menu, or ⌘-double-click (⌘Return) in a table, since ⌘-click already extends the table selection. A record window waits for the signed-in session like other secondary windows, and ⌘N there opens the new record in another window. ⌘K (File › Go to…) opens a palette over the main window: one field above the sidebar's own rows, in sidebar order and under the sidebar's names, and Search's `search.find` results (recents while empty). Arrow keys move, Return opens in place, ⌘Return opens a record in a new window, and Escape closes. The palette only navigates.
+
 ## Acceptance
 
 Review iPhone and Mac, narrow Mac windows, iPad resizing, light/dark, accessibility text, VoiceOver, keyboard-only operation, Reduce Motion, and the actual photo and workbench journeys. Use synthetic fixtures and screenshots.
@@ -263,7 +312,7 @@ Loading indicators sit inline with their label in rows and sections; full-screen
 
 The Mac toolbar shows the detail-visibility control only in sections with a record detail column. Its View-menu command remains visible and disabled in single-workspace sections.
 
-Identify uses the shared platform record-row geometry and a compact probe thumbnail. It retains raw feature-print distance rather than inventing confidence bands; Best match means first in the ranked candidates.
+Identify mode uses the shared platform record-row geometry and a compact probe thumbnail. It retains raw feature-print distance rather than inventing confidence bands; Best match means first in the ranked candidates.
 
 Mac single-workspace sections occupy the content column adjacent to the sidebar, with detail collapsed. Browser and Work sections retain their list and detail columns. A restored detail-only visibility becomes double-column visibility when entering a single workspace so its content stays reachable.
 

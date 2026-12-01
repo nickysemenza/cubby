@@ -8,8 +8,8 @@ import Foundation
 /// The same intent is compiled into the app and its Control Center extension.
 /// OpenIntent routes execution into the app instead of the extension's process.
 struct OpenCaptureControlIntent: OpenIntent {
-    static let title: LocalizedStringResource = "Open Capture"
-    static let description = IntentDescription("Opens Cubby's scanner and photo import tools.")
+    static let title: LocalizedStringResource = "Open Camera"
+    static let description = IntentDescription("Opens Cubby's camera in the mode you last used.")
     static let supportedModes: IntentModes = .foreground(.immediate)
     @Parameter(title: "Destination", default: .capture)
     var target: CaptureControlDestination
@@ -26,5 +26,5 @@ nonisolated enum CaptureControlDestination: String, AppEnum {
     case capture
 
     static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Destination")
-    static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [.capture: "Capture"]
+    static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [.capture: "Camera"]
 }

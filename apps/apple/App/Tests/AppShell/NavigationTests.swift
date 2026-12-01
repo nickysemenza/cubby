@@ -82,7 +82,7 @@ struct NavigationTests {
         original.macDestination = .entity(.product)
         original.selectRecord(record(.product, "PRD-2345"), in: .browse)
         original.paths[.browse] = [.entityDetail(.location, id: "LOC-2345")]
-        original.paths[.capture] = [.identify]
+        original.paths[.capture] = [.locationPhotoPass(scope: nil)]
         original.paths[.activity] = [.entityList(.run, filters: EntityFilterState(["status": ["running"]]))]
         let data = try JSONEncoder().encode(original.restoration)
         let restored = Navigator()
@@ -99,7 +99,7 @@ struct NavigationTests {
         restored.open(.audit(location: LocationCode("LOC-6789")))
         restored.restore(section: original.section.rawValue, navigation: data)
         #expect(restored.section == .capture)
-        #expect(restored.paths[.capture] == [.audit(locationID: LocationCode("LOC-6789"))])
+        #expect(restored.paths[.capture] == [])
     }
 
     @Test func initialRecordSelectionFillsDetailWithoutDiscardingHistory() {
@@ -243,19 +243,26 @@ struct NavigationTests {
         let navigator = Navigator()
         let location = LocationCode("LOC-1")
 
+        // A sweep link names its location; an unscoped one leaves Camera in its last mode.
         navigator.open(.capture(location: location))
         #expect(navigator.section == .capture)
         #expect(navigator.paths[.capture] == [])
-        #expect(navigator.takeCaptureLocation() == location)
-        #expect(navigator.takeCaptureLocation() == nil)
+        #expect(
+            navigator.takeCameraRequest() == CameraRequest(mode: .count, count: .sweep, location: location))
+        #expect(navigator.takeCameraRequest() == nil)
+        navigator.open(.capture(location: nil))
+        #expect(navigator.takeCameraRequest() == CameraRequest(mode: nil, count: nil, location: nil))
 
+        // A walk link opens the recount, never the sweep that writes on each read.
         navigator.open(.audit(location: location))
         #expect(navigator.section == .capture)
-        #expect(navigator.paths[.capture] == [.audit(locationID: location)])
+        #expect(navigator.paths[.capture] == [])
+        #expect(
+            navigator.takeCameraRequest() == CameraRequest(mode: .count, count: .recount, location: location))
 
         navigator.open(.identify)
         #expect(navigator.section == .capture)
-        #expect(navigator.paths[.capture] == [.identify])
+        #expect(navigator.takeCameraRequest() == CameraRequest(mode: .identify, count: nil, location: nil))
 
         navigator.open(.search)
         #expect(navigator.section == .search)

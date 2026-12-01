@@ -14,7 +14,7 @@ struct AuditIntentSurfaceTests {
         AppModel.active = model
         model.navigator.section = .search
         model.navigator.paths[.search] = [.entityDetail(.product, id: "PRD-ABCD")]
-        model.navigator.paths[.capture] = [.identify]
+        model.navigator.paths[.capture] = [.locationPhotoPass(scope: nil)]
 
         _ = try await OpenCaptureControlIntent().perform()
 
@@ -34,16 +34,47 @@ struct AuditIntentSurfaceTests {
         }
     }
 
-    @Test func nonLocationPickRequiresAnotherValueBeforeOpeningAudit() async throws {
-        var intent = StartAuditIntent()
-        intent.location = CubbyEntity(
-            row: EntityRow(id: "PRD-2345", title: "Jar", subtitle: nil, imageURL: nil, raw: .null),
-            kind: .product)
-
-        await #expect(throws: (any Error).self) {
-            try await intent.perform()
-        }
+    private func entity(_ id: String, _ kind: EntityKey, raw: JSONValue = .null) -> CubbyEntity {
+        CubbyEntity(
+            row: EntityRow(id: id, title: "Synthetic", subtitle: nil, imageURL: nil, raw: raw), kind: kind)
     }
+
+    @Test func countRejectsANonLocationAndOpensTheGuardedRecountForALocation() async throws {
+        var wrongKind = CountIntent()
+        wrongKind.location = entity("PRD-2345", .product)
+        await #expect(throws: (any Error).self) { try await wrongKind.perform() }
+
+        var intent = CountIntent()
+        intent.location = entity("LOC-2345", .location)
+        #expect(intent.link == .camera(mode: .count, locationId: LocationCode("LOC-2345")))
+    }
+
+    @Test func writeIntentsRefuseTheWrongKindBeforeAnyWrite() async throws {
+        var meal = LogMealIntent()
+        meal.recipe = nil
+        meal.name = "  "
+        await #expect(throws: (any Error).self) { try await meal.perform() }
+
+        var harvest = LogHarvestIntent()
+        harvest.planting = entity("LOC-2345", .location)
+        harvest.amount = "2 lb"
+        await #expect(throws: (any Error).self) { try await harvest.perform() }
+    }
+
+    @Test func harvestWritesAtThePlantingsLocationAndNeedsOne() {
+        let placed = EntityRow(
+            id: "PLT-2345", title: "Synthetic beans", subtitle: nil, imageURL: nil,
+            raw: ["locationId": "LOC-2345"])
+        #expect(
+            LogHarvestIntent.body(planting: placed, amount: "2 lb", day: "2026-07-01") == [
+                "kind": "harvest", "locationId": "LOC-2345", "plantingIds": ["PLT-2345"],
+                "observedOn": "2026-07-01", "harvestAmount": "2 lb",
+            ])
+        let unplaced = EntityRow(
+            id: "PLT-2346", title: "Synthetic peas", subtitle: nil, imageURL: nil, raw: ["locationId": .null])
+        #expect(LogHarvestIntent.body(planting: unplaced, amount: "1 cup", day: "2026-07-01") == nil)
+    }
+
     @Test func productLocationDistinguishesUnavailableFromEmptyAndRetainsCachedPlacement() {
         func row(result: JSONValue) -> EntityRow {
             EntityRow(

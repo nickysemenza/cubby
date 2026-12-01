@@ -5,10 +5,10 @@ struct CaptureControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: "com.nickysemenza.cubby.capture") {
             ControlWidgetButton(action: OpenCaptureControlIntent()) {
-                Label("Capture", systemImage: "viewfinder")
+                Label("Camera", systemImage: "camera.viewfinder")
             }
         }
-        .displayName("Capture")
-        .description("Open the scanner and photo import tools.")
+        .displayName("Camera")
+        .description("Open Cubby's camera in the mode you last used.")
     }
 }

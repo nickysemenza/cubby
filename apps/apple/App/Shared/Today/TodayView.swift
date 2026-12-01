@@ -250,7 +250,7 @@ struct TodayView: View {
                 Menu {
                     Button("New task", systemImage: "checklist") { creation = .task }
                     Button("Log meal", systemImage: "fork.knife") { creation = .meal }
-                    Button("Capture", systemImage: "barcode.viewfinder") {
+                    Button("Camera", systemImage: "camera") {
                         model.navigator.section = .capture
                     }
                 } label: {

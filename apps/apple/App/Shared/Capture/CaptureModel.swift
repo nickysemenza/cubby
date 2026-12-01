@@ -2,8 +2,8 @@ import CubbyKit
 import Foundation
 import Observation
 
-/// Screen state for Capture: which location is being swept, the locations to pick from, and the
-/// `ScanSession` doing the work. Created per client, so a base URL change gets a fresh one.
+/// Camera's location and sweep state: the chosen location, the locations to pick from, and the
+/// `ScanSession` that writes a sweep. Created per client, so a base URL change gets a fresh one.
 @Observable
 final class CaptureModel {
     private enum ReadError: LocalizedError {

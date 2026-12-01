@@ -10,7 +10,10 @@ struct DeviceWorkWidget<Attributes: DeviceWorkActivityAttributes>: Widget {
                 HStack {
                     Label(state.title, systemImage: state.symbol).font(.headline)
                     Spacer()
-                    if state.additionalCount > 0 {
+                    if let start = state.timerStart {
+                        Text(start, style: .timer).font(.headline).monospacedDigit()
+                            .multilineTextAlignment(.trailing)
+                    } else if state.additionalCount > 0 {
                         Text("+\(state.additionalCount)").font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -39,7 +42,9 @@ struct DeviceWorkWidget<Attributes: DeviceWorkActivityAttributes>: Widget {
                         Label(state.title, systemImage: state.symbol).font(.headline)
                     }
                     DynamicIslandExpandedRegion(.trailing) {
-                        if let progress = state.progress {
+                        if let start = state.timerStart {
+                            Text(start, style: .timer).monospacedDigit()
+                        } else if let progress = state.progress {
                             Text(progress, format: .percent.precision(.fractionLength(0)))
                         }
                     }
@@ -56,7 +61,9 @@ struct DeviceWorkWidget<Attributes: DeviceWorkActivityAttributes>: Widget {
                     Image(systemName: state.symbol)
                         .accessibilityLabel(state.title)
                 } compactTrailing: {
-                    if let progress = state.progress {
+                    if let start = state.timerStart {
+                        Text(start, style: .timer).monospacedDigit().frame(maxWidth: 52)
+                    } else if let progress = state.progress {
                         Text(progress, format: .percent.precision(.fractionLength(0)))
                     } else if state.isRunning {
                         ProgressView()
@@ -75,6 +82,8 @@ struct CubbyLiveActivityBundle: WidgetBundle {
     var body: some Widget {
         DeviceWorkWidget<DeviceWorkAttributes>()
         DeviceWorkWidget<PhotoRunActivityAttributes>()
+        DeviceWorkWidget<CookActivityAttributes>()
+        DeviceWorkWidget<CountActivityAttributes>()
         CaptureControl()
     }
 }

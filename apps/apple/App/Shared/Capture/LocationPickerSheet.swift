@@ -1,6 +1,7 @@
 import CubbyKit
 import SwiftUI
 
+/// The one location chooser for Camera: it sets the place Count and Photo apply to.
 struct LocationPickerSheet: View {
     @Bindable var capture: CaptureModel
     @Environment(\.dismiss) private var dismiss
@@ -62,7 +63,7 @@ struct LocationPickerSheet: View {
                 }
             }
             .searchable(text: $query, prompt: "Filter locations")
-            .navigationTitle("Sweep location")
+            .navigationTitle("Location")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
             }

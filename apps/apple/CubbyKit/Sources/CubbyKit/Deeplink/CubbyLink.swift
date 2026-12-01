@@ -9,6 +9,9 @@ import Foundation
 /// - `cubby://entity/<SHORTCODE>` opens any catalog entity; the kind comes from the prefix.
 /// - `cubby://capture?location=LOC-…` opens Capture, optionally on a location.
 /// - `cubby://audit?location=LOC-…` starts a walk, optionally scoped to a location.
+/// - `cubby://camera?mode=<code|count|photo|identify>&location=LOC-…` opens Camera in that mode,
+///   optionally on a location; Count with a location opens its guarded recount. A missing or
+///   unknown mode, or a non-location scope, rejects the whole link.
 /// - `cubby://today` opens Today.
 /// - `cubby://search` opens the Search tab (home-screen quick action).
 /// - `cubby://dev` opens the Dev screen.
@@ -28,6 +31,7 @@ public enum CubbyLink: Sendable, Hashable {
     case entity(EntityKey, id: String)
     case capture(location: LocationCode?)
     case audit(location: LocationCode?)
+    case camera(mode: CameraMode, locationId: LocationCode?)
     case today
     case photos
     case identify
@@ -67,6 +71,11 @@ public enum CubbyLink: Sendable, Hashable {
         case ("audit", 0):
             guard let scope = Self.locationScope(location) else { return nil }
             self = .audit(location: scope)
+        case ("camera", 0):
+            guard let rawMode = components.queryItems?.first(where: { $0.name == "mode" })?.value,
+                let mode = CameraMode(rawValue: rawMode), let scope = Self.locationScope(location)
+            else { return nil }
+            self = .camera(mode: mode, locationId: scope)
         case ("photos", 0):
             self = .photos
         case ("identify", 0):
@@ -144,6 +153,11 @@ public enum CubbyLink: Sendable, Hashable {
         case .audit(let location):
             components.host = "audit"
             components.queryItems = location.map { [URLQueryItem(name: "location", value: $0.rawValue)] }
+        case .camera(let mode, let location):
+            components.host = "camera"
+            components.queryItems =
+                [URLQueryItem(name: "mode", value: mode.rawValue)]
+                + (location.map { [URLQueryItem(name: "location", value: $0.rawValue)] } ?? [])
         case .photos:
             components.host = "photos"
         case .identify:

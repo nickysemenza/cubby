@@ -47,8 +47,9 @@ wait text "Saved: gtin · GTIN: 00012345678905 · Secondary" 90000
 click "id=editor.product.externalIds.1.primary"
 click "role=Button label=Save"
 wait "id=detail.product.edit" 90000
-click "role=Button label=Capture"
-click "role=Button label=\"Choose a location\""
+click "role=Button label=Camera"
+click "id=camera.mode.count"
+click "id=camera.location"
 fill "role=SearchField" "Synthetic Kitchen"
 wait "id=capture.location.${LOCATION_ID}" 90000
 click "id=capture.location.${LOCATION_ID}"
