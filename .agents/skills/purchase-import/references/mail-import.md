@@ -14,6 +14,13 @@ priced evidence comes from the Email or a matching bank transaction. What
 neither can establish stays an honest gap; a member's Claude or Codex session
 researches it later through the Research queue.
 
+Use the evidence returned with the claim first. For a batch of names, call
+the bulk resolver once. When a second lookup depends on the first (for example,
+resolve candidate Products, then inspect the competing variants), discover
+`codemode` with `tool_search` and run the reads together. Return the candidate
+IDs, decisive facts and conflicts. Use ordinary tools for media, writes, and
+recovery when Code Mode is unavailable.
+
 1. Call `claim_next_import_work`. It names the next admitted Email by
    `mailboxId` and `messageId` with its `read`, or returns `none` when every
    Email is settled. It takes no arguments. The host gives each call a durable
