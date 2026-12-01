@@ -174,6 +174,10 @@ async function writeEmailState(
       );
       if (gmailPublicationTransaction(source))
         assertPublicationEmailStateProjected(outcomes);
+      const { reconcileEmailAcceptedAssociationFindings } =
+        await import("~/server/domains/purchase-import/repo/gmail/observations");
+      for (const row of rows)
+        await reconcileEmailAcceptedAssociationFindings(database, row.id);
     }
     return settle === "readBack" && rows.length
       ? q
