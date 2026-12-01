@@ -1525,7 +1525,22 @@ async function applyBatch(
     () =>
       withDatabaseOperationPhase("apply", async () => {
         const now = new Date();
-        const revived = await reviveRetiredRecords(tx, combined.inserts);
+        const revivals = new Set(
+          plans.flatMap(({ computed }) =>
+            computed.desired!.records.flatMap((record) =>
+              record.revives ? [record.id] : [],
+            ),
+          ),
+        );
+        const revived = await reviveRetiredRecords(
+          tx,
+          combined.inserts.filter(
+            ({ target, id }) =>
+              !target.entity ||
+              !isShortcodeEntity(target.entity) ||
+              revivals.has(id),
+          ),
+        );
         for (const entry of combined.inserts)
           if (revived.has(entry.id))
             touch(entry.target, {

@@ -572,6 +572,7 @@ export type DesiredRecord = {
   readonly naturalKey: string;
   readonly values: Readonly<ColumnValues>;
   readonly provenance: Readonly<Record<string, string>>;
+  readonly revives?: boolean;
   /** A member-authored creation cannot be absorbed by an automatic proof. */
   readonly authored?: boolean;
 };

@@ -806,6 +806,7 @@ function createPure(
   },
 ): Pure {
   const records: DesiredRecord[] = [];
+  const revivals = new Set<string>();
   const attachments: {
     target: ColumnRef;
     naturalKey: string;
@@ -874,6 +875,7 @@ function createPure(
       !tombstone.mergedIntoId &&
       tombstone.kind === declared.entity;
     if (revived) {
+      revivals.add(id);
       const reference = { ...tombstone, deletedAt: null };
       state.entityReferences.set(id, reference);
       if (tombstone.shortcode)
@@ -1181,6 +1183,7 @@ function createPure(
       }
       records.push({
         id,
+        ...(revivals.has(id) ? { revives: true } : {}),
         shortcode,
         target: declared,
         naturalKey,
