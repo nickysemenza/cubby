@@ -60,7 +60,7 @@ import {
   listUnallocatedCharges,
   type UnallocatedCharge,
 } from "./targets";
-import { vendorSearchTerms } from "./vendor-identity";
+import { vendorSearchGap, vendorSearchTerms } from "./vendor-identity";
 import { vendorMailQueries } from "./vendor-mail-scope";
 
 const activeRunStatuses = new Set<string>(ACTIVE_RUN_STATUSES);
@@ -77,7 +77,7 @@ function summarizeQueue({
   active,
   pause,
   enabled,
-  searchTerms,
+  searchGap,
 }: {
   controlledRun: MailCoverageRow["controlledRun"];
   running: boolean;
@@ -85,7 +85,8 @@ function summarizeQueue({
   active: { id: string; status: string } | undefined;
   pause: boolean;
   enabled: boolean;
-  searchTerms: readonly string[];
+  /** Set when the Vendor has no search: why, as what the member can fix. */
+  searchGap: string | null;
 }): MailCoverageRow["queue"] {
   const controlledActive =
     controlledRun &&
@@ -118,21 +119,20 @@ function summarizeQueue({
         ? (active?.id ?? null)
         : null,
     reason:
-      searchTerms.length === 0
-        ? "Add a website or verified sender to the Vendor."
-        : controlledPaused
-          ? "Selected work is paused; open its Run for recovery."
-          : pause && !controlledActive
-            ? "Other imports are paused until you resume this mailbox; automatic searches may still classify mail."
-            : !enabled && !controlledActive
-              ? "Automatic import is off; discovery can still search and classify mail."
-              : active && active.status !== "running"
-                ? `Discovery is ${active.status.replaceAll("_", " ")}; open its Run for recovery.`
-                : controlledActive && controlledRun.queued
-                  ? "Waiting for active work to finish."
-                  : position !== null
-                    ? "Position among pending targeted queries in this mailbox; new-mail checks may run between searches."
-                    : null,
+      searchGap ??
+      (controlledPaused
+        ? "Selected work is paused; open its Run for recovery."
+        : pause && !controlledActive
+          ? "Other imports are paused until you resume this mailbox; automatic searches may still classify mail."
+          : !enabled && !controlledActive
+            ? "Automatic import is off; discovery can still search and classify mail."
+            : active && active.status !== "running"
+              ? `Discovery is ${active.status.replaceAll("_", " ")}; open its Run for recovery.`
+              : controlledActive && controlledRun.queued
+                ? "Waiting for active work to finish."
+                : position !== null
+                  ? "Position among pending targeted queries in this mailbox; new-mail checks may run between searches."
+                  : null),
   });
 }
 
@@ -791,7 +791,14 @@ function projectMailCoverage(
         active,
         pause,
         enabled,
-        searchTerms,
+        searchGap: queries.length
+          ? null
+          : vendorSearchGap(
+              row,
+              (address) =>
+                attributionBySender.get(address.trim().toLowerCase())
+                  ?.vendorId === row.shortcode,
+            ),
       });
       const dates = searched
         .flatMap((entry) => (entry?.completedAt ? [entry.completedAt] : []))

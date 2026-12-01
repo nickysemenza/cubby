@@ -254,10 +254,8 @@ test("connects Google and retains Gmail MIME evidence without economic writes", 
   await expect(
     page.getByRole("list", { name: "Mailbox health", exact: true }),
   ).toBeVisible();
-  await coverage
-    .getByRole("row")
-    .filter({ hasText: "Unattributed senders" })
-    .getByRole("button", { name: /Emails? · \d+ senders?$/ })
+  await page
+    .getByRole("button", { name: /^Unattributed senders/ })
     .first()
     .click();
   const needingAttribution = page.getByRole("region", {
@@ -308,7 +306,8 @@ test("connects Google and retains Gmail MIME evidence without economic writes", 
   await expect(page).toHaveURL(/view=never_searched/);
   await expect(row).toBeVisible();
   await page.getByRole("tab", { name: /All coverage/ }).click();
-  const cell = row.getByRole("button", { name: /\d+ orders?/ }).first();
+  // The State cell opens the inspector; the Vendor cell holds record links.
+  const cell = row.getByRole("cell").nth(1);
   await cell.click();
   const searches = page.getByRole("region", { name: "Searches", exact: true });
   await expect(

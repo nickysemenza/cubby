@@ -46,14 +46,16 @@ attribution records an exclusion that automatic learning cannot reverse.
 Conflicting receipts mark a learned mapping disputed without rewriting earlier
 Purchases.
 
-Mail coverage is a grid of Vendors and Vendor Accounts by mailbox. Each cell
-shows whether that mailbox was searched for the Vendor, how many orders its mail
-linked and how many purchase charges have no order. Unattributed senders and
-Charges with no Vendor show what Cubby cannot yet place. Counts can overlap
-across Vendors, and a completed search describes the scope scanned, not proof
-that every purchase was found. Open a cell to import one Vendor's mail for a
-date range; that pauses other automatic imports for the mailbox until you
-resume them.
+Mail coverage lists each Vendor, or its Vendor Account, once per mailbox. Each
+row shows whether that mailbox was searched for the Vendor, how many orders its
+mail linked and how many purchase charges have no order, and sorts by any of
+them. A Vendor Cubby can't search says why: no website, a website on a shared
+mail domain, or no attributed order sender. Unattributed senders and Charges
+with no Vendor show what Cubby cannot yet place. Counts can overlap across
+Vendors, and a completed search describes the scope scanned, not proof that
+every purchase was found. Open a row to import one Vendor's mail for a date
+range; that pauses other automatic imports for the mailbox until you resume
+them.
 
 Pi imports what is unambiguous and leaves the rest in the Work queue. Each
 unresolved Email becomes its own Work item, routed to an agent, to you, or to

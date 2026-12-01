@@ -24,3 +24,40 @@ export const vendorSearchTerms = (vendor: VendorMailIdentity): string[] => {
     ),
   ].sort();
 };
+
+/**
+ * Why a Vendor has no automatic mail search, stated as what the member can fix.
+ * Mirrors `vendorSearchTerms`: a website on a shared mail domain, generic
+ * senders and senders not attributed to the Vendor never seed a search.
+ */
+export const vendorSearchGap = (
+  vendor: VendorMailIdentity,
+  attributed: (address: string) => boolean,
+): string => {
+  const domain = vendorWebsiteDomain(vendor.website);
+  const unattributed = vendor.orderEmailSenders.filter(
+    (address) => !attributed(address),
+  ).length;
+  const site = !vendor.website
+    ? "no website"
+    : !domain
+      ? "a website that isn't a web address"
+      : SHARED_SENDER_DOMAINS.has(domain)
+        ? `a website on ${domain}, which many senders share`
+        : null;
+  const sender =
+    vendor.orderEmailSenders.length === 0
+      ? "no order sender"
+      : unattributed === 1
+        ? "an order sender not yet attributed to it"
+        : unattributed > 1
+          ? `${unattributed} order senders not yet attributed to it`
+          : "only generic order senders";
+  const fix =
+    unattributed > 0
+      ? "Attribute its sender under Unattributed senders, or add its own website."
+      : site
+        ? "Add its own website or an order sender."
+        : "Add a verified order sender.";
+  return `Can't search: ${[site, sender].filter(Boolean).join(", ")}. ${fix}`;
+};
