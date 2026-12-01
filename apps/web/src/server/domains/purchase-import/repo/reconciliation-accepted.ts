@@ -1372,6 +1372,65 @@ async function settleAcceptedProductFindings(
       await import("~/server/domains/run/repo/run-finding");
     const { reconciliationFingerprint } =
       await import("~/server/domains/purchase-import/repo/reconciliation-observations");
+    // Older import findings identify the whole source, not one line. Their
+    // fingerprint cannot establish which of several lines was unresolved.
+    const principal = (state.fact.extraction.candidate?.lines ?? [])
+      .map((item, index) => ({ item, index }))
+      .filter(({ item }) => item.lineKind === "principal");
+    const principalBindings = principal.map(({ index }) =>
+      state.correspondence.find((binding) => binding.lineIndex === index),
+    );
+    const ids = principalBindings.flatMap((binding) =>
+      binding ? [binding.expenseId] : [],
+    );
+    if (
+      principal.length &&
+      ids.length === principal.length &&
+      new Set(ids).size === ids.length
+    ) {
+      const current = await tx
+        .select({ id: expense.id, productId: product.id })
+        .from(expense)
+        .innerJoin(
+          product,
+          and(eq(product.id, expense.productId), notDeleted(product)),
+        )
+        .where(
+          and(eq(expense.purchaseId, state.target.id), notDeleted(expense)),
+        );
+      if (
+        ids.every((id) =>
+          current.some((row) => row.id === id && row.productId !== null),
+        )
+      ) {
+        const legacyFingerprint = await sha256Hex(
+          JSON.stringify({
+            source: {
+              kind: state.fact.sourceKind,
+              externalKey: state.fact.sourceExternalKey,
+              checksum: state.fact.checksum,
+            },
+            kind: "product_unresolved",
+            purchaseId: state.target.id,
+            proposedFix: null,
+          }),
+        );
+        for (const finding of open.filter(
+          (row) => row.evidenceFingerprint === legacyFingerprint,
+        )) {
+          await resolveRunFindingRow(tx, finding.id, {
+            verdict: "correct",
+            intent: "apply",
+            actorUserId: actor.userId,
+            status: "applied",
+            metadata: {
+              kind: "accepted_product_source",
+              sourceOrderId: state.fact.id,
+            },
+          });
+        }
+      }
+    }
     for (const line of lines) {
       const item = state.fact.extraction.candidate?.lines[line.lineIndex];
       const expenseRow = state.expenses.find(

@@ -5,6 +5,7 @@ import { ledgerSourceClaimInput } from "@cubby/schemas/ledger-transfer";
 import { importWriterInput } from "@cubby/schemas/purchase-import";
 import { importSourceKind } from "@cubby/schemas/purchase-import";
 import { moneyToMinor, nullableMinorToMoney } from "@cubby/shared";
+import { sha256Hex } from "@cubby/shared/sha256";
 import { eq, inArray, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { promoteHistoricalAcceptedOrders } from "tooling/historical-accepted-orders";
@@ -56,6 +57,7 @@ import {
 } from "~/server/domains/purchase-import/repo/order-evidence";
 import { startImportRunFixture } from "~/server/domains/purchase-import/service/import-run.fixtures";
 import { mergePurchases } from "~/server/domains/purchase/repo/purchase";
+import { publishRunFinding } from "~/server/domains/run/repo/run-finding";
 import { mergeVendors } from "~/server/domains/vendor/repo/vendor";
 import {
   createInventoryFixture,
@@ -446,6 +448,69 @@ describe("reviewed accepted source Product association", () => {
       snapshot,
     };
   }
+
+  it("settles a legacy source-wide finding only after every principal line has a live Product", async () => {
+    const w = await world(false, true, true);
+    const [fact] = await w.db.select().from(sourceOrderObservation);
+    if (
+      !fact?.ledgerPartyId ||
+      !w.item.purchaseId ||
+      !w.retainedItem ||
+      !w.retainedProduct
+    )
+      throw new Error("Synthetic retained source missing");
+    const finding = await publishRunFinding(ctx.db, {
+      runId: fact.runId,
+      ledgerPartyId: fact.ledgerPartyId,
+      entityKind: "purchase",
+      entityId: w.item.purchaseId,
+      kind: "product_unresolved",
+      summary: "Synthetic source needs Product review",
+      proposedFix: null,
+      evidenceFingerprint: await sha256Hex(
+        JSON.stringify({
+          source: {
+            kind: fact.sourceKind,
+            externalKey: fact.sourceExternalKey,
+            checksum: fact.checksum,
+          },
+          kind: "product_unresolved",
+          purchaseId: w.item.purchaseId,
+          proposedFix: null,
+        }),
+      ),
+    });
+    await w.commit();
+    let [row] = await w.db
+      .select()
+      .from(runFinding)
+      .where(eq(runFinding.id, finding.id));
+    expect(row?.status).toBe("open");
+    const second = {
+      sourceOrderId: w.association.id,
+      resolution: {
+        kind: "attach_only" as const,
+        lines: [
+          {
+            lineIndex: 1,
+            expenseId: parseShortcodeFor("expense", w.retainedItem.shortcode),
+            productId: w.retainedProduct.id,
+          },
+        ],
+      },
+    };
+    await commitAcceptedSourceOrderReconciliation(ctx.db, second, ctx.actor);
+    await commitAcceptedSourceOrderReconciliation(ctx.db, second, ctx.actor);
+    [row] = await w.db
+      .select()
+      .from(runFinding)
+      .where(eq(runFinding.id, finding.id));
+    expect(row?.status).toBe("applied");
+    const count = await w.db.execute<{ n: number }>(
+      sql`SELECT jsonb_array_length(resolutions)::int AS n FROM "RunFinding" WHERE id=${finding.id}`,
+    );
+    expect(count.rows[0]?.n).toBe(1);
+  });
 
   it.each(["receipt_photo"] as const)(
     "repairs an unresolved %s Product with an ordinary Expense edit",
