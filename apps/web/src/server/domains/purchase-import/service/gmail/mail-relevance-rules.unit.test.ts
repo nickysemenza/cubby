@@ -12,6 +12,16 @@ const rule = (from: string, subject: string, body = "") =>
   });
 
 describe("mail relevance rules", () => {
+  it("settles brokerage trade confirmations from their original content", () => {
+    expect(
+      rule(
+        "Broker <notices@broker.example>",
+        "Your trade confirmations are ready",
+        "Sign in to view the securities transactions in your brokerage account.",
+      ),
+    ).toBe("Brokerage trade confirmations document securities activity");
+  });
+
   it.each([
     [
       "USPS <USPSInformeddelivery@email.informeddelivery.usps.com>",
@@ -82,6 +92,21 @@ describe("mail relevance rules", () => {
       "Landscaper <info@landscape.example>",
       "Re: Estimate #42",
       "We received your payment of $200",
+    ],
+    [
+      "Contractor <office@builder.example>",
+      "Trade confirmation",
+      "Your contractor confirmed the installation appointment.",
+    ],
+    [
+      "Broker <notices@broker.example>",
+      "Your trade confirmation is ready",
+      "Your brokerage account is open. Receipt attached for the software order.",
+    ],
+    [
+      "Member <member@example.test>",
+      "Fwd: Your trade confirmation is ready",
+      "Sign in to view the securities transactions in your brokerage account.",
     ],
     ['"Venmo <venmo@venmo.com>" <orders@store.example>', "Your order", ""],
   ])("leaves %s / %s to the models", (from, subject, body) => {

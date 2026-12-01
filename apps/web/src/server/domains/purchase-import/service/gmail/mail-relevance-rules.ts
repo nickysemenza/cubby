@@ -30,6 +30,10 @@ const PURCHASE_OUTCOME =
 // whitespace-collapsed readable text. Deliberately broad: a miss drops evidence.
 const OUTCOME_EVIDENCE =
   /\b(?:refund(?:ed|s)?|receipt|invoice|paid in full|amount paid|total paid|(?:order|payment|deposit|purchase) (?:confirmed|placed|received|processed|completed?|number|paid)|(?:received|processed|confirmed|accepted) your (?:order|payment|deposit|purchase)|thank you for your (?:order|purchase|payment|deposit)|(?:has|have) been (?:paid|charged)|you(?:'|\u2019)ve been charged)\b/iu;
+const TRADE_CONFIRMATION = /\btrade confirmations?\b/iu;
+const SECURITIES_EVIDENCE =
+  /\b(?:brokerage|securities|cusip|mutual fund|exchange-traded fund)\b/iu;
+const CONVERSATION_SUBJECT = /^\s*(?:re|fwd?)\s*:/iu;
 const PAYOUT =
   /\b(?:payouts?|you(?:'|’)ve been paid|funds (?:are )?(?:now )?available)\b/iu;
 
@@ -37,6 +41,7 @@ type Sender = {
   address: string;
   domain: string;
   subject: string;
+  body: string;
   /** The subject or body shows purchase-outcome evidence. */
   outcome: boolean;
 };
@@ -69,6 +74,14 @@ const RULES: readonly { reason: string; matches: (mail: Sender) => boolean }[] =
         (within(domain, "members.ebay.com") ||
           (within(domain, "ebay.com") &&
             /\bsent a message about\b/iu.test(subject))),
+    },
+    {
+      reason: "Brokerage trade confirmations document securities activity",
+      matches: ({ subject, body, outcome }) =>
+        !outcome &&
+        !CONVERSATION_SUBJECT.test(subject) &&
+        TRADE_CONFIRMATION.test(subject) &&
+        SECURITIES_EVIDENCE.test(body),
     },
     {
       reason: "Payouts and seller statements record sales, not purchases",
@@ -110,6 +123,7 @@ export function mailRelevanceRule(mail: {
     address,
     domain: address.split("@")[1] ?? "",
     subject,
+    body,
     outcome:
       OUTCOME_EVIDENCE.test(readable(subject)) || OUTCOME_EVIDENCE.test(body),
   };

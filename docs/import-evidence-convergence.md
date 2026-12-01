@@ -369,6 +369,11 @@ checksums before any paid attribution or relationship judgment. Admission
 decisions cannot repair altered bytes; the writer repeats those checks and
 requires roster membership inside its transaction.
 
+Mail relevance settles a brokerage trade confirmation as unrelated when the
+original names the trade confirmation and its body identifies securities
+activity. Replies, forwarded subjects and messages with purchase evidence
+continue through normal triage.
+
 Purchases store an extracted order id without its printed `<words> ID:`,
 `number:` or `#` label (case kept), and order lookups compare ids normalized
 (label, case, leading `#`), so one vendor's `Trip ID: X` and `x` reach one
