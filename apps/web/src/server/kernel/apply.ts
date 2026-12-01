@@ -119,6 +119,7 @@ import {
 } from "./drift-ruling";
 import {
   enterWriteTransaction,
+  HOUSEHOLD_GATE_RETRY_MS,
   HouseholdWriteBusyError,
   type WriteMode,
 } from "./gate";
@@ -2149,7 +2150,7 @@ async function runHeldScopes(
       busy,
       "unlock",
       // A waiting member retries within its own deadline.
-      options.mode === "background" ? LOCKED_GATE_BUSY_DELAY_MS : 0,
+      options.mode === "background" ? HOUSEHOLD_GATE_RETRY_MS : 0,
     );
     outcomes.push(
       ...busy.map(({ kind, key }) => outcome({ kind, key }, "conflict")),
@@ -2175,9 +2176,6 @@ async function runHeldScopes(
     )),
   ];
 }
-
-/** A locked background run that found the gate busy waits this long before its next claim. */
-const LOCKED_GATE_BUSY_DELAY_MS = 5_000;
 
 /** A locked run that never got the gate; its caller releases it. */
 const GATE_BUSY = Symbol("gate busy");
@@ -2548,9 +2546,7 @@ async function runLocked(
         repositoryQueries(db),
         [claimed],
         "conflict",
-        error instanceof HouseholdWriteBusyError
-          ? LOCKED_GATE_BUSY_DELAY_MS
-          : 0,
+        error instanceof HouseholdWriteBusyError ? HOUSEHOLD_GATE_RETRY_MS : 0,
       );
       return outcome(scope, "conflict");
     }

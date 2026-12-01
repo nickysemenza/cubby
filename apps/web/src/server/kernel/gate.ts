@@ -58,6 +58,14 @@ export class HouseholdWriteBusyError extends WorkRetryableError {
   }
 }
 
+/** A queued writer exhausted its admission budget before starting publication. */
+export class QueuedHouseholdGateBusyError extends HouseholdWriteBusyError {
+  override name = "QueuedHouseholdGateBusyError";
+}
+
+/** Delay before retrying background work refused admission to the write gate. */
+export const HOUSEHOLD_GATE_RETRY_MS = 5_000;
+
 const LIMITS_MARK = "cubby.write_limits";
 
 /**
@@ -177,7 +185,7 @@ async function enterQueuedGate(q: Q): Promise<boolean> {
   const until = Date.now() + TIMEOUTS.queued.lock;
   for (;;) {
     if (await enterGate(q, "queued", true)) return true;
-    if (Date.now() >= until) throw new HouseholdWriteBusyError();
+    if (Date.now() >= until) throw new QueuedHouseholdGateBusyError();
     await sleep(QUEUED_POLL_MS);
   }
 }

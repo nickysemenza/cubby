@@ -151,6 +151,11 @@ export async function rebuildSnapshotPage(
   return {
     cursor: output,
     done: next === null,
+    onGateBusy: () =>
+      recordSnapshotCursor(db, claim, {
+        ...attempted,
+        cursorAttempts: cursor.cursorAttempts,
+      }),
     async publish(tx) {
       if (!problem) {
         try {

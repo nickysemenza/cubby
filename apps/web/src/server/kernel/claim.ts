@@ -34,6 +34,10 @@ import {
 } from "~/server/db/repository-access.boundary";
 import { classifyWorkFailure, type WorkFailure } from "~/server/kernel/failure";
 import {
+  HOUSEHOLD_GATE_RETRY_MS,
+  QueuedHouseholdGateBusyError,
+} from "~/server/kernel/gate";
+import {
   PASS_TRANSIENT_FAILURES_PER_ATTEMPT,
   backoffInterval,
   backoffMs,
@@ -233,6 +237,14 @@ export async function settleFailure(
     }
     case "transient": {
       if (target.table === "Pass") {
+        if (error instanceof QueuedHouseholdGateBusyError) {
+          await q.execute(sql`
+            UPDATE "Pass" SET "claimToken" = NULL, "claimDeadline" = NULL,
+              "availableAt" = now() + ${leaseInterval(HOUSEHOLD_GATE_RETRY_MS)},
+              "waitCause" = NULL, "lastError" = ${raw}
+            WHERE ${owned}`);
+          return failure;
+        }
         const streak = sql`("transientFailures" + 1)`;
         // Attempts already charged by this streak must not add a second backoff step.
         const priorCharges = sql`"transientFailures" / ${PASS_TRANSIENT_FAILURES_PER_ATTEMPT}::int`;

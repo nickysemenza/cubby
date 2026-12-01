@@ -128,6 +128,7 @@ import {
   enterHouseholdGate,
   enterWriteTransaction,
   householdWrite,
+  QueuedHouseholdGateBusyError,
 } from "./gate";
 import { heldBaselineGap } from "./held-gap";
 import { answerKey, scopeOwnerKey } from "./keys";
@@ -2628,6 +2629,61 @@ describe("evidence-facts kernel", () => {
       attempts: 2,
       lastError: expect.stringContaining("Synthetic database outage"),
     });
+  });
+
+  it("releases a queued Pass at its saved checkpoint when the write gate is busy", async () => {
+    const name = "fixture.queued-gate";
+    const q = repositoryQueries(ctx.db);
+    const checkpoint = { page: 3 };
+    let busy = true;
+    const pass = definePass({
+      name,
+      gate: "queued",
+      async run(_db, cursor) {
+        expect(cursor).toEqual(checkpoint);
+        if (busy) throw new QueuedHouseholdGateBusyError();
+        return { cursor: { page: 4 }, done: true };
+      },
+    });
+    const kernel = createKernel([
+      defineModule({ name: "passes", passes: [pass] }),
+    ]);
+    await seedPass(ctx.db, {
+      name,
+      key: "default",
+      cursor: checkpoint,
+      attempts: 1,
+    });
+    const read = async () =>
+      (
+        await q.execute<{
+          cursor: unknown;
+          attempts: number;
+          transientFailures: number;
+          released: boolean;
+          done: boolean;
+          shortRetry: boolean;
+        }>(sql`SELECT cursor, attempts, "transientFailures",
+        "claimToken" IS NULL AS released, "doneAt" IS NOT NULL AS done,
+        "availableAt" <= now() + interval '5 seconds' AS "shortRetry"
+        FROM "Pass" WHERE name = ${name}`)
+      ).rows[0];
+
+    expect(await runOnePass(ctx.db, kernel.registry)).toBe(true);
+    expect(await read()).toEqual({
+      cursor: checkpoint,
+      attempts: 1,
+      transientFailures: 0,
+      released: true,
+      done: false,
+      shortRetry: true,
+    });
+    busy = false;
+    await q.execute(
+      sql`UPDATE "Pass" SET "availableAt" = now() WHERE name = ${name}`,
+    );
+    expect(await runOnePass(ctx.db, kernel.registry)).toBe(true);
+    expect(await read()).toMatchObject({ cursor: { page: 4 }, done: true });
   });
 
   it("exhausts a Pass that repeatedly loses its page lease", async () => {

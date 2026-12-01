@@ -613,6 +613,9 @@ claim waits the same backoff as a failed attempt, measured from lease expiry.
 The Pass row counts consecutive transient failures of the current page and
 spends one attempt every five failures. Each transient retry adds a step to
 the normal attempt backoff, which doubles from 30 seconds up to one hour.
+A queued Pass that cannot enter the household write gate releases its claim
+at the saved checkpoint and becomes eligible in five seconds. Gate admission
+does not count toward the current page's transient streak or attempt budget.
 Exhausted pages show as Stuck with their last error. Wait causes keep their
 own deadlines and spend no attempt. Successful checkpointing resets the
 attempt budget and transient streak. Starts of an active
