@@ -283,6 +283,10 @@ test("prunes real Product tags and retains the assignment Decision", async ({
     tags: ["synthetic-brand", "ecosystem", "mount"],
   });
   const id = await resolveOrThrow(db, "product", product.id);
+  // The brand decision changes the request the tags field is waiting for.
+  await reconcileNow(db, [{ kind: "fields", key: `product:${id}` }], {
+    followUp: true,
+  });
   await applyFieldAnswerFixture(db, {
     entity: "product",
     recordId: id,
