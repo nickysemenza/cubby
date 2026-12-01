@@ -106,7 +106,7 @@ test("a planting journal entry persists and appears in its location relation", a
   );
   await page.getByRole("button", { name: "Log entry...", exact: true }).click();
   const dialog = page.getByRole("dialog");
-  await expect(dialog.getByText("New Garden Entry")).toBeVisible();
+  await expect(dialog.getByText("New Log entry")).toBeVisible();
   await selectComboboxItem(
     page,
     dialog.getByRole("combobox", { name: "Location", exact: true }),

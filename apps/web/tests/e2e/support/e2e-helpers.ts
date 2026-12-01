@@ -194,11 +194,13 @@ export async function showDetailSection(
       ? `[id="${target}"][data-detail-section]`
       : `[data-detail-section][data-section-title="${target.title}"]`,
   );
-  const group = page.locator(
-    typeof target === "string"
-      ? `#relations section[id="${target}"]`
-      : `#relations section[aria-label="${target.title}"]`,
-  );
+  const group = page
+    .locator(
+      typeof target === "string"
+        ? `#relations section[id="${target}"]`
+        : `#relations section[aria-label="${target.title}"]`,
+    )
+    .first();
   await expect(section.or(group).first()).toBeAttached();
   if ((await section.count()) === 0) {
     await group.scrollIntoViewIfNeeded();
