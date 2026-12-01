@@ -32,6 +32,7 @@ export type Input = {
   carriedExpenseIds: string[];
   /** Purchases a live Shipment names, read only beside a merchant cancellation. */
   shipmentPurchaseIds?: string[];
+  dependentBookingIds?: string[];
   allocations: (typeof financialTransactionAllocation.$inferSelect)[];
   attributions: (typeof expenseAttribution.$inferSelect)[];
   vendors: (typeof vendor.$inferSelect)[];

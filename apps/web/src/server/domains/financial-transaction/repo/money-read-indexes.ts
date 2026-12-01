@@ -16,6 +16,9 @@ import {
   expenseAttribution,
   purchase,
   purchasePaymentEvidence,
+  entityAttachment,
+  entityExternalId,
+  entityLink,
   shipment,
   sourceTransactionRecord,
   vendor,
@@ -235,6 +238,24 @@ export const transactionAllocations = defineReadIndex(
       sql`${financialTransactionAllocation.transactionId} = ANY(${columnArrayParam(values)})`,
   },
 );
+export const bookingAttachments = defineReadIndex(entityAttachment, {
+  name: "entityAttachment.bookingOwner",
+  values: (row) => [row.entityId],
+  where: (values) =>
+    sql`${entityAttachment.entityId} = ANY(${columnArrayParam(values)})`,
+});
+export const bookingExternalIds = defineReadIndex(entityExternalId, {
+  name: "entityExternalId.bookingOwner",
+  values: (row) => [row.entityId],
+  where: (values) =>
+    sql`${entityExternalId.entityId} = ANY(${columnArrayParam(values)})`,
+});
+export const bookingLinks = defineReadIndex(entityLink, {
+  name: "entityLink.bookingEndpoint",
+  values: (row) => [row.fromEntityId, row.toEntityId],
+  where: (values) =>
+    sql`${entityLink.fromEntityId} = ANY(${columnArrayParam(values)}) OR ${entityLink.toEntityId} = ANY(${columnArrayParam(values)})`,
+});
 /** The Shipments a Purchase's order association names. */
 export const purchaseShipments = defineReadIndex(shipment, {
   name: "shipment.purchase",

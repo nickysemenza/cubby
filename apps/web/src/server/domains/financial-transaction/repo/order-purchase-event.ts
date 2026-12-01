@@ -362,7 +362,9 @@ function retractionHold(
   if (
     manualSeeds.length ||
     // Spending a member entered joined this booking; it is not the import's.
-    own.some(({ key }) => key.startsWith("manual:")) ||
+    own.some(
+      ({ key }) => key.startsWith("manual:") || key.startsWith("accepted:"),
+    ) ||
     subjects.some((subject) => holdsBookingDecision(c, subject)) ||
     events.some(
       (event) =>
@@ -399,6 +401,7 @@ function retractionHold(
         purchaseIds.has(row.purchaseId) &&
         !ownIds.has(row.id),
     ) ||
+    (input.dependentBookingIds ?? []).some((id) => ownIds.has(id)) ||
     (input.shipmentPurchaseIds ?? []).some((id) => purchaseIds.has(id))
   )
     return {
@@ -467,7 +470,16 @@ function bankProvesCapture(
     );
     if (
       !charge ||
-      (!joined && !names.some((name) => !!name && merchant.includes(name))) ||
+      (!joined &&
+        !names.some((name) => {
+          const tokens = (value: string) =>
+            value.match(/[\p{L}\p{N}]+/gu)?.join(" ") ?? "";
+          const vendorTokens = tokens(name);
+          return (
+            vendorTokens.replaceAll(" ", "").length >= 4 &&
+            (" " + tokens(merchant) + " ").includes(" " + vendorTokens + " ")
+          );
+        })) ||
       charge.deletedAt ||
       charge.kind !== "purchase" ||
       ["void", "expected"].includes(charge.status) ||

@@ -14,6 +14,9 @@ import {
   ledgerParty,
   purchase,
   purchasePaymentEvidence,
+  entityAttachment,
+  entityExternalId,
+  entityLink,
   shipment,
   sourceOrderObservation,
   spendingCategory,
@@ -38,6 +41,9 @@ import {
   orderPayments,
   purchaseAllocations,
   purchaseExpenses,
+  bookingAttachments,
+  bookingExternalIds,
+  bookingLinks,
   purchaseShipments,
   unlinkedProductExpenses,
   purchasePayments,
@@ -50,6 +56,23 @@ type BankInput = Omit<
 const unique = <T extends { id: string }>(rows: readonly T[]): T[] => [
   ...new Map(rows.map((row) => [row.id, row])).values(),
 ];
+
+async function bookingDependents(reads: ScopeReads, ids: string[]) {
+  const [attachments, externalIds, links] = await Promise.all([
+    reads.lookup(entityAttachment, bookingAttachments, ids),
+    reads.lookup(entityExternalId, bookingExternalIds, ids),
+    reads.lookup(entityLink, bookingLinks, ids),
+  ]);
+  return [
+    ...new Set([
+      ...attachments.filter((row) => !row.deletedAt).map((row) => row.entityId),
+      ...externalIds.filter((row) => !row.deletedAt).map((row) => row.entityId),
+      ...links
+        .filter((row) => !row.deletedAt)
+        .flatMap((row) => [row.fromEntityId, row.toEntityId]),
+    ]),
+  ];
+}
 
 /** Read the same source-backed pricing exemption used by booking preview. */
 async function carriedExpenseIds(
@@ -386,6 +409,14 @@ export async function loadOrderPurchaseInput(
     purchases: allPurchases,
     expenses: allExpenses,
     carriedExpenseIds: await carriedExpenseIds(reads, allExpenses),
+    dependentBookingIds: observations.some(
+      (row) => row.extraction.candidate?.sourceEvent === "cancelled",
+    )
+      ? await bookingDependents(
+          reads,
+          [...allPurchases, ...allExpenses].map((row) => row.id),
+        )
+      : [],
     shipmentPurchaseIds: observations.some(
       (row) => row.extraction.candidate?.sourceEvent === "cancelled",
     )

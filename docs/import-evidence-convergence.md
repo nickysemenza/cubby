@@ -1296,7 +1296,7 @@ order and on replay:
   choice naming a Product, a bare-event choice other than routing a capture to
   this booking, a payment identity `same` decision, a member-entered record,
   or a decision on a generated record. Spending the scope did not generate on
-  the Purchase, such as a repayment, and a live Shipment on it keep it
+  the Purchase, such as a repayment, also keeps it protected. A live Shipment, attachment, external identifier or entity link on the affected booking keeps it
   `unsupported` too. These outcomes are the same in every arrival order of
   confirmation, cancellation and charge.
 - When another capture of the order stands, a revision or reinstatement the
@@ -1311,7 +1311,7 @@ order and on replay:
 - Confirmations of one order from one source kind whose payments disagree are
   the merchant's revisions. The single capture whose every printed payment is
   bound to a live bank purchase that totals it, settles no other Purchase and
-  names the capture's merchant or Vendor (or that a member joined to it)
+  names the capture’s merchant or Vendor in whole words (or that a member joined to it)
   becomes the head for its payment scope and the order scope; it rewrites the
   item lines this scope generated, keeping each revised item's Expense by
   title, and settles the movement. An equal amount elsewhere proves nothing.
