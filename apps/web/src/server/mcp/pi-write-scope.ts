@@ -97,7 +97,6 @@ const mailClaim = z.object({
 });
 const photoClaim = z.object({ kind: z.literal("photo_inventory") });
 
-/** Held at the household gate before looking up any caller-supplied target. */
 const standingAnswerRequest = z.object({
   decisions: z.tuple([
     z.object({
@@ -107,6 +106,7 @@ const standingAnswerRequest = z.object({
   ]),
 });
 
+/** Held at the household gate before looking up any caller-supplied target. */
 export async function assertPiWriteScope(
   db: Database,
   delegation: RunDelegation,

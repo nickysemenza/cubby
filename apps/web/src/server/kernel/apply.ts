@@ -1028,13 +1028,20 @@ async function fileBatchAsks(q: Q, plans: readonly Plan[]) {
   // it and no waiter reads it. Delete it while nothing started it; cancelling
   // would read as a member's abandonment once it is filed again. Any link,
   // a cancelled Run's included, keeps it for that Run's retry.
+  const retained = active.flatMap(({ computed }) =>
+    [...computed.missing, ...computed.answers].map(({ inputHash }) => ({
+      scopeKind: computed.scope.kind,
+      scopeKey: computed.scope.key,
+      inputHash,
+    })),
+  );
   await q.execute(sql`
     WITH unlinked AS (
       DELETE FROM "AskScope" links USING unnest(${orderedTextArrayParam(active.map((plan) => plan.computed.scope.kind))}, ${orderedTextArrayParam(active.map((plan) => plan.computed.scope.key))}) AS scopes(kind, key)
       WHERE links."scopeKind" = scopes.kind AND links."scopeKey" = scopes.key
         AND links."runId" IS NULL
         AND NOT EXISTS (
-          SELECT 1 FROM "Ask" a JOIN jsonb_to_recordset(${JSON.stringify(wanted)}::jsonb) AS w("scopeKind" text, "scopeKey" text, "inputHash" text) ON a."inputHash" = w."inputHash"
+          SELECT 1 FROM "Ask" a JOIN jsonb_to_recordset(${JSON.stringify(retained)}::jsonb) AS w("scopeKind" text, "scopeKey" text, "inputHash" text) ON a."inputHash" = w."inputHash"
           WHERE a.id = links."askId" AND w."scopeKind" = scopes.kind AND w."scopeKey" = scopes.key
         )
       RETURNING links."askId", links."scopeKind", links."scopeKey"
