@@ -1,5 +1,6 @@
+import { systemActor } from "@cubby/schemas/context";
 import type { ConnectionCandidate } from "@cubby/schemas/entity-connections";
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { importExtractionOutcome } from "@cubby/schemas/purchase-import";
 import { moneyToMinor } from "@cubby/shared";
 import { fromPartial } from "@total-typescript/shoehorn";
@@ -10,10 +11,12 @@ import { describe, expect, it, vi } from "vitest";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import type { Database } from "~/server/db";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import { scopeState } from "~/server/db/kernel-schema";
 import { evidenceBinding, recordKey } from "~/server/db/schema";
 import { purchase as purchaseTable, vendorAccount } from "~/server/db/schema";
 import { email, orderMail, orderMailEvent } from "~/server/db/schema";
 import { emailPurchaseDiscoveryPass } from "~/server/domains/connection/service/email-purchase-discovery";
+import { publishEmailLinkDecision } from "~/server/domains/email/repo/email-link-write";
 import { emailPurchaseChoiceBasis } from "~/server/domains/email/repo/email-purchase-links";
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { withEmailEvidenceWrite } from "~/server/domains/purchase-import/repo/email-evidence-write-scope";
@@ -24,10 +27,6 @@ import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { kernelCtx } from "~/server/domains/run/service/suggestion-sweep.fixtures";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { reviewSuggestion } from "~/server/generic/suggestions/repo/review";
-// Failure modes: discovery grants operational link authority; inverse discovery
-// misses retained events; subject similarity invents identity; a changed checksum
-// or superseded event applies; foreign members/agents bypass purchase_import.mail_resolve;
-// a failed outer transaction leaks a link and a retry applies twice.
 import {
   append,
   createKernel,
@@ -42,6 +41,14 @@ import { activeEmailPurchaseDecision } from "~/server/testing/email-link.fixture
 
 import * as emailConnections from "./email-connections";
 import { retrieveEmailConnectionCandidates as readConnectionCandidates } from "./email-connections";
+// Failure modes: discovery grants operational link authority; inverse discovery
+// misses retained events; subject similarity invents identity; a changed checksum
+// or superseded event applies; foreign members/agents bypass purchase_import.mail_resolve;
+// a failed outer transaction leaks a link and a retry applies twice.
+import {
+  prepareCurrentEmailPurchaseLinkClosures,
+  publishCurrentEmailLinkClosures,
+} from "./email-link-closure";
 import { readEmailPurchaseDiscoveryPage } from "./email-purchase-cursor";
 import {
   prepareEntityConnectionEvidence,
@@ -206,6 +213,81 @@ describe("fresh retained Email connection recommendations", () => {
         (p) => p.review.suggestionId,
       ),
     ).toContain(proposal.review.suggestionId);
+  });
+
+  it("closes an old proposal only for the current automatic link and keeps new Email evidence", async () => {
+    const f = await fixture();
+    const [candidate] = await retrieveConnectionCandidates(ctx.db, f.source);
+    if (!candidate) throw new Error("Missing synthetic candidate");
+    await publishEntityConnection(ctx.db, candidate);
+    expect(await readEntityConnections(ctx.db, f.source)).toHaveLength(1);
+
+    await publishEmailLinkDecision(
+      ctx.db,
+      {
+        eventId: f.event.id,
+        purchaseId: parseEntityId("purchase", f.purchase.id),
+        decision: "linked",
+        evidenceChecksum: f.message.checksum,
+        decidedByUserId: systemActor().userId,
+        proposedBy: "heuristic",
+      },
+      "automatic",
+    );
+    expect(await readEmailPurchaseDiscoveryPage(ctx.db, null)).toMatchObject({
+      emails: [{ id: f.message.id }],
+    });
+    const closures = await prepareCurrentEmailPurchaseLinkClosures(
+      ctx.db,
+      f.source,
+    );
+    expect(closures).toHaveLength(1);
+    await publishCurrentEmailLinkClosures(ctx.db, closures);
+    expect(await readEntityConnections(ctx.db, f.source)).toEqual([]);
+
+    const sourceId = await resolveOrThrow(ctx.db, "email", f.source.entityId);
+    const targetId = await resolveOrThrow(
+      ctx.db,
+      "purchase",
+      f.target.entityId,
+    );
+    const [state] = await getDb(ctx.db)
+      .select({ gaps: scopeState.gaps })
+      .from(scopeState)
+      .where(eq(scopeState.scopeKey, `email-purchase:${sourceId}:${targetId}`));
+    expect(state?.gaps).toEqual([]);
+
+    const nextOriginal = await syntheticRetainedMail(ctx.db, {
+      ledgerPartyId: f.original.ledgerPartyId,
+      mailboxId: "synthetic-connection-mailbox",
+      messageId: "synthetic-independent-connection-message",
+      vendorId: f.vendor.id,
+      sender: "orders@example.test",
+      subject: "Synthetic independent connection receipt",
+      receivedAt: new Date("2026-10-02T12:00:00Z"),
+      rawChecksum: "c".repeat(64),
+      content: {
+        bodyText: "Independent receipt",
+        bodyHtml: null,
+        snippet: null,
+      },
+    });
+    await getDb(ctx.db).insert(orderMailEvent).values({
+      orderMailId: nextOriginal.id,
+      event: "placed",
+      orderId: f.purchase.orderId,
+      amount: 24,
+      sourceKey: "synthetic-independent-connection-event",
+    });
+    const nextEmail = await getDb(ctx.db)
+      .select({ shortcode: email.shortcode })
+      .from(email)
+      .where(eq(email.orderMailId, nextOriginal.id));
+    const [newCandidate] = await retrieveConnectionCandidates(ctx.db, {
+      entityKind: "email",
+      entityId: nextEmail[0]!.shortcode,
+    });
+    expect(newCandidate?.target).toEqual(f.target);
   });
 
   it("advances empty Email ranges and resumes dense ranges without dropping deferred candidates", async () => {

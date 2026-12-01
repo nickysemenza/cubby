@@ -5,6 +5,11 @@ import { z } from "zod";
 import { describeErrorCauses } from "~/lib/error-diagnostics";
 import type { Database } from "~/server/db";
 import { retrieveEmailConnectionCandidates } from "~/server/domains/connection/repo/email-connections";
+import {
+  prepareCurrentEmailPurchaseLinkClosures,
+  publishCurrentEmailLinkClosures,
+  type EmailLinkClosurePlan,
+} from "~/server/domains/connection/repo/email-link-closure";
 import { readEmailPurchaseDiscoveryPage } from "~/server/domains/connection/repo/email-purchase-cursor";
 import {
   prepareEntityConnectionEvidence,
@@ -37,11 +42,20 @@ function discoveryError(error: unknown) {
 async function prepareEmailPurchaseConnections(
   db: Database,
   source: EntityRef,
-): Promise<PreparedEntityConnection[]> {
+): Promise<{
+  suggestions: PreparedEntityConnection[];
+  closures: EmailLinkClosurePlan[];
+}> {
+  if (source.entityKind !== "email" && source.entityKind !== "purchase")
+    return { suggestions: [], closures: [] };
   const candidates = await retrieveEmailConnectionCandidates(db, source);
-  return candidates.length
-    ? prepareEntityConnectionEvidence(db, candidates)
-    : [];
+  const [suggestions, closures] = await Promise.all([
+    candidates.length
+      ? prepareEntityConnectionEvidence(db, candidates)
+      : Promise.resolve([]),
+    prepareCurrentEmailPurchaseLinkClosures(db, source),
+  ]);
+  return { suggestions, closures };
 }
 
 /**
@@ -54,7 +68,9 @@ export async function discoverEmailPurchaseConnections(
   source: EntityRef,
 ) {
   const prepared = await prepareEmailPurchaseConnections(db, source);
-  if (prepared.length) await publishPreparedEntityConnections(db, prepared);
+  await publishCurrentEmailLinkClosures(db, prepared.closures);
+  if (prepared.suggestions.length)
+    await publishPreparedEntityConnections(db, prepared.suggestions);
 }
 
 /** One resumable deterministic census over retained Email evidence. */
@@ -70,7 +86,10 @@ export const emailPurchaseDiscoveryPass = definePass({
       (tx) => readEmailPurchaseDiscoveryPage(tx, cursor.after),
       claim,
     );
-    const prepared: PreparedEntityConnection[][] = [];
+    const prepared: {
+      suggestions: PreparedEntityConnection[];
+      closures: EmailLinkClosurePlan[];
+    }[] = [];
     let checkpoint = after;
     let processed: string | null = null;
     for (const email of emails) {
@@ -91,7 +110,8 @@ export const emailPurchaseDiscoveryPass = definePass({
           claim,
           10_000,
         );
-        if (group.length) prepared.push(group);
+        if (group.suggestions.length || group.closures.length)
+          prepared.push(group);
       } catch (error) {
         discoveryError(error);
       }
@@ -104,12 +124,18 @@ export const emailPurchaseDiscoveryPass = definePass({
       ...(prepared.length
         ? {
             async publish(tx: Database) {
-              for (const group of prepared)
+              for (const group of prepared) {
                 try {
-                  await publishPreparedEntityConnections(tx, group);
+                  await publishCurrentEmailLinkClosures(tx, group.closures);
+                  if (group.suggestions.length)
+                    await publishPreparedEntityConnections(
+                      tx,
+                      group.suggestions,
+                    );
                 } catch (error) {
                   discoveryError(error);
                 }
+              }
             },
           }
         : {}),
