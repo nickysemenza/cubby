@@ -1048,14 +1048,16 @@ describe("import order convergence", { timeout: 30_000 }, () => {
           factKind: "manualEntry",
           factId: itemSnapshot.id,
         });
-        await q.insert(evidenceBinding).values({
-          factKind: "manualEntry",
-          factId: itemSnapshot.id,
-          basis: "baseline",
-          eventKey: historicalItem.id,
-          scopeKind: scope.kind,
-          scopeKey: scope.key,
-        });
+        await q.insert(evidenceBinding).values(
+          (["baseline", "proven"] as const).map((basis) => ({
+            factKind: "manualEntry",
+            factId: itemSnapshot.id,
+            basis,
+            eventKey: historicalItem.id,
+            scopeKind: scope.kind,
+            scopeKey: scope.key,
+          })),
+        );
       }
       expect(unsnapshottedQuantity).toBe(order[0] === "gmail" ? 2 : undefined);
       const [preview] = await previewOrder();
@@ -1074,6 +1076,11 @@ describe("import order convergence", { timeout: 30_000 }, () => {
         proposal.updates.find((row) => row.id === historicalItem?.id)?.set
           .productQuantity,
       ).toBeUndefined();
+      expect(
+        proposal.bindingsRemove.filter(
+          (binding) => binding.fact.kind === "manualEntry",
+        ),
+      ).toEqual([]);
       expect(preview.desired.keptBaselineBindings).toContainEqual({
         fact: paymentFact,
         eventKey: payment.eventKey,

@@ -36,6 +36,7 @@ import {
   recordSubject,
   effectiveBindings,
 } from "~/server/kernel/api";
+import { canonicalJson } from "~/server/kernel/keys";
 
 const targets = [
   purchaseRecords,
@@ -62,7 +63,7 @@ type OrderSeed = {
 };
 
 // Retain exact manual bindings for the accepted graph that still exists.
-function keepAcceptedManualGraph(
+function keepAcceptedManualBindings(
   input: Input,
   c: Pure,
   manualSeeds: readonly OrderSeed[],
@@ -118,7 +119,47 @@ function keepAcceptedManualGraph(
     )
       c.bind(snapshot, eventKey);
   }
+}
+
+function keepAcceptedManualGraph(
+  input: Input,
+  c: Pure,
+  manualSeeds: readonly OrderSeed[],
+) {
+  keepAcceptedManualBindings(input, c, manualSeeds);
   return keep(c);
+}
+
+function keepUnchangedManualOrderBindings(
+  input: Input,
+  c: Pure,
+  manualSeeds: readonly OrderSeed[],
+) {
+  const desired = c.done();
+  if (
+    desired.attachments?.length ||
+    desired.merges.length ||
+    desired.patches.length
+  )
+    return;
+  const unchanged = manualSeeds.filter(({ target, naturalKey }) => {
+    const record = desired.records.find(
+      (row) => row.target === target && row.naturalKey === naturalKey,
+    );
+    const stored = c.stored(target, naturalKey);
+    return (
+      record &&
+      c.recordId(target, naturalKey) === record.id &&
+      stored &&
+      !stored.deletedAt &&
+      Object.entries(record.values).every(
+        ([column, value]) =>
+          !target.columns.includes(column) ||
+          canonicalJson(value) === canonicalJson(stored[column]),
+      )
+    );
+  });
+  if (unchanged.length) keepAcceptedManualBindings(input, c, unchanged);
 }
 
 function keepsHistoricalAggregate(
@@ -1432,5 +1473,7 @@ export function reconcileOrderPurchase(
     c.retire(bookingVendors, key, "keep");
   if (existingPurchase) publishHeader(true);
   if (!matched.size) c.gap.evidence("the bank charge", sourceActor("the bank"));
+  if (manualSeeds.length)
+    keepUnchangedManualOrderBindings(input, c, manualSeeds);
   return c.done();
 }
