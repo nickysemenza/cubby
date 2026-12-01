@@ -379,54 +379,58 @@ describe("statement spending review and re-import", () => {
         scopes: [scope],
       },
     ]);
-    await recordSourceTransactionRecords(
-      ctx.db,
-      {
-        ...setup.input,
-        import: {
-          ...setup.input.import,
-          fingerprint: "synthetic-untyped-revised-day",
+    let priorShortcode = original!.shortcode;
+    for (const statementDate of ["2026-05-05", "2026-05-07"]) {
+      await recordSourceTransactionRecords(
+        ctx.db,
+        {
+          ...setup.input,
+          import: {
+            ...setup.input.import,
+            fingerprint: `synthetic-untyped-revised-day-${statementDate}`,
+          },
+          rows: setup.input.rows.map((row) => ({
+            ...row,
+            providerAmount: -43,
+            providerStatus: "posted" as const,
+            statementDate,
+            merchant: "Synthetic Orchard Revised",
+          })),
         },
-        rows: setup.input.rows.map((row) => ({
-          ...row,
-          providerAmount: -43,
-          providerStatus: "posted" as const,
-          statementDate: "2026-05-05",
-          merchant: "Synthetic Orchard Revised",
-        })),
-      },
-      ctx.actor,
-    );
-    const revision = (
-      await getDb(ctx.db).select().from(sourceTransactionRecord)
-    ).find((row) => row.id !== original!.id)!;
-    await updateThroughKernel(
-      ctx.db,
-      ctx.actor,
-      "sourceTransactionRecord",
-      parseShortcodeFor("sourceTransactionRecord", original!.shortcode),
-      {
-        supersededByRowId: parseShortcodeFor(
-          "sourceTransactionRecord",
-          revision.shortcode,
-        ),
-      },
-    );
-    const [reconciled] = await reconcileNow(ctx.db, [scope]);
-    expect(reconciled?.gaps).toContainEqual(
-      expect.objectContaining({
-        input:
-          "Whether the revised statement day is a transaction or posting date",
-      }),
-    );
-    expect((await ledgerRows()).transactions[0]).toMatchObject({
-      id: first!.id,
-      amount: 4300n,
-      status: "posted",
-      merchant: "Synthetic Orchard Revised",
-      transactionDate: "2026-05-04",
-      postedDate: null,
-    });
+        ctx.actor,
+      );
+      const revision = (
+        await getDb(ctx.db).select().from(sourceTransactionRecord)
+      ).find((row) => row.statementDate === statementDate)!;
+      await updateThroughKernel(
+        ctx.db,
+        ctx.actor,
+        "sourceTransactionRecord",
+        parseShortcodeFor("sourceTransactionRecord", priorShortcode),
+        {
+          supersededByRowId: parseShortcodeFor(
+            "sourceTransactionRecord",
+            revision.shortcode,
+          ),
+        },
+      );
+      const [reconciled] = await reconcileNow(ctx.db, [scope]);
+      expect(reconciled?.gaps).toContainEqual(
+        expect.objectContaining({
+          input:
+            "Whether the revised statement day is a transaction or posting date",
+        }),
+      );
+      expect((await ledgerRows()).transactions[0]).toMatchObject({
+        id: first!.id,
+        amount: 4300n,
+        status: "posted",
+        merchant: "Synthetic Orchard Revised",
+        transactionDate: "2026-05-04",
+        postedDate: null,
+      });
+      priorShortcode = revision.shortcode;
+    }
     expect(initial.transactionId).toBe(transactionId);
     await expectFixedPoint();
     const later = await createRepoIdentity(ctx, "financialTransaction", {

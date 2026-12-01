@@ -357,16 +357,16 @@ export function createBankEvent({
         retainedDates.postedDate !== null);
     const matchesRetainedDay =
       day === retainedDates.transactionDate || day === retainedDates.postedDate;
-    const priorObservation =
-      untypedWithRecordedDate && !matchesRetainedDay && !dateAssigned
-        ? input.observations
-            .filter((prior) => prior.createdAt < observation.createdAt)
-            .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())[0]
-        : undefined;
     const untypedDateRevision =
-      priorObservation &&
-      (priorObservation.statementDate === retainedDates.transactionDate ||
-        priorObservation.statementDate === retainedDates.postedDate);
+      untypedWithRecordedDate &&
+      !matchesRetainedDay &&
+      !dateAssigned &&
+      input.observations.some(
+        (prior) =>
+          prior.createdAt < observation.createdAt &&
+          (prior.statementDate === retainedDates.transactionDate ||
+            prior.statementDate === retainedDates.postedDate),
+      );
     if (untypedDateRevision && !acceptedAccountOnly)
       c.gap.evidence(
         "Whether the revised statement day is a transaction or posting date",
