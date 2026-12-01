@@ -1646,7 +1646,7 @@ export async function orderProofDependencies(
     SELECT 1 FROM "Purchase" p
     WHERE (p.id::text = lower(d.value #>> '{}') OR p.shortcode = upper(d.value #>> '{}'))
       AND ${notDeleted("p")} AND ${destinationPurchase(sql`p.id`)})`;
-  const rows = await q.execute(sql`
+  const rows = await q.execute<z.input<typeof orderProofRow>>(sql`
     SELECT c.id,
       NOT EXISTS (SELECT 1 FROM "SourceOrderObservation" r
         WHERE r."ledgerPartyId" = o."ledgerPartyId" AND r."orderKey" = o."orderKey"
