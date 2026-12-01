@@ -261,7 +261,7 @@ export const machineryContract = defineContract(
     reclassifyDrifts: mutation({
       exposure: "capability",
       description:
-        "In routine windows, advance stored Drift scopes with unchanged records, ownership and bindings, deferring their new Asks. Recheck proof-only corrections against current decision bindings before automatic approval. Set rerunMemberGaps to also rerun other member-gap scopes, which can file paid Asks. Returns the stored proposal count at start.",
+        "In routine windows, advance stored Drift scopes with unchanged records, ownership and bindings, deferring their new Asks. Approve proof-only corrections when current member decisions or independent source evidence establish the destination. Set rerunMemberGaps to also rerun other member-gap scopes, which can file paid Asks. Returns the stored proposal count at start.",
       input: z.strictObject({ rerunMemberGaps: z.boolean().optional() }),
       output: z.object({ proposals: z.number().int().nonnegative() }),
       invalidates: DECISION_INVALIDATES,
