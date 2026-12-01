@@ -77,6 +77,7 @@ import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolv
 import { buildCrudServices } from "~/server/http/request-context";
 import { decide } from "~/server/kernel/api";
 import { computeBatch } from "~/server/kernel/compute";
+import type { Binding } from "~/server/kernel/define";
 import { difference } from "~/server/kernel/diff";
 import { heldBaselineGap, isDriftGap } from "~/server/kernel/held-gap";
 import { productionKernel } from "~/server/kernel/kernel";
@@ -1066,7 +1067,7 @@ describe("import order convergence", { timeout: 30_000 }, () => {
       baseline("retainedPayment", unrelated.id, bank),
       baseline("retainedPayment", crypto.randomUUID(), bank),
     ];
-    const bind = (rows: typeof accepted, scopeKey = scope.key) =>
+    const bind = (rows: Omit<Binding, "scope">[], scopeKey = scope.key) =>
       q.insert(evidenceBinding).values(
         rows.map(({ fact, eventKey, basis }) => ({
           scopeKind: scope.kind,
