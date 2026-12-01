@@ -1110,7 +1110,9 @@ new itemization contradicts recorded lines with equal totals is agent work
 (map each line by a `line-record` decision); unequal totals are a settlement
 conflict for a member. A sole
 [total-only confirmation](../import-evidence-convergence.md#total-only-usd-confirmations)
-whose total equals the recorded priced lines is no contradiction.
+whose total equals the recorded priced lines is no contradiction, nor is a sole
+priced source whose lines are
+[provably the recorded ones](../import-evidence-convergence.md#priced-sources-that-restate-recorded-items).
 
 ### 12. Cutover migration
 

@@ -1439,6 +1439,32 @@ settlement still follow the source, so a missing bank charge or unexplained
 settlement remains its own gap. An unequal total, a second source, a recorded
 aggregate or any line decision keeps the source-correspondence question.
 
+### Priced sources that restate recorded items
+
+A priced USD source that reaches a Purchase already holding priced item lines
+under other titles restates them when it is the order's only source, the
+Purchase has no aggregate Expense, no line decision is recorded and every
+source line has exactly one recorded counterpart:
+
+- An item line and its recorded line share the amount, the source's date, one
+  live Product and the quantity, and no other line on either side has that
+  amount.
+- A non-zero shipping, tax, fee or discount line is the only line of its kind
+  on both sides, with the same amount and date; its recorded line holds no
+  Product or quantity.
+- A zero adjustment, such as free shipping, needs no recorded line and adds
+  none. A zero-cost item is an acquisition and must match like any other item.
+
+The recorded lines then stay as they are, with their identity, titles, costs,
+Products, quantities, attribution and stock; nothing is inserted, repriced or
+retitled, and the header, payment evidence and settlement follow the source as
+for a total-only confirmation. An equal amount alone proves nothing: a missing
+or different Product, an absent or different quantity, another date, a repeated
+amount or adjustment kind, an unmatched line on either side, a second source, a
+recorded aggregate or any line decision keeps the source-correspondence
+question. The proof is read from current records on every pass, so a later
+source revision or record edit that breaks it asks the question again.
+
 ### Purchases waiting for order details
 
 A Vendor's shipping or delivery notice that prints one order number, when no
