@@ -99,6 +99,7 @@ import {
   readMemberSession,
   startMemberSession,
 } from "~/server/domains/run/repo/member-session";
+import { readRecordWorkQueue } from "~/server/domains/work/service/work-queue-read";
 import {
   readMemberAgentEmailRecordsWith,
   readMemberWorkRecordsWith,
@@ -1839,6 +1840,33 @@ describe("public mail tool", () => {
             value: expect.objectContaining({ decision: "distinct" }),
           }),
         ]),
+      );
+      const recordWork = await readRecordWorkQueue(ctx.db, {
+        id: identity.shortcode,
+        memberPartyId: party.id,
+        memberOnly: false,
+        memberDecision: true,
+      });
+      expect(recordWork.items).toContainEqual(
+        expect.objectContaining({
+          id: identity.shortcode,
+          executor: "human",
+          reason: "Which Purchase did this order confirm, or is it distinct?",
+          memberDecision: expect.objectContaining({
+            input: "Which Purchase did this order confirm, or is it distinct?",
+            since: null,
+            actions: expect.arrayContaining([
+              expect.objectContaining({
+                field: "emailPurchaseLink",
+                value: expect.objectContaining({ decision: "linked" }),
+              }),
+              expect.objectContaining({
+                field: "emailPurchaseLink",
+                value: expect.objectContaining({ decision: "distinct" }),
+              }),
+            ]),
+          }),
+        }),
       );
       const composition = { sources: emailWorkSources, deferrals: [] };
       expect(

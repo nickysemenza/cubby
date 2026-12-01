@@ -4,7 +4,11 @@ import {
   emailPurchaseDecisionOut,
   type EmailPurchaseDecisionInput,
 } from "@cubby/schemas/email-actions";
-import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  type LedgerPartyId,
+} from "@cubby/schemas/identifiers";
 import type { KernelGapAction } from "@cubby/schemas/kernel/stage";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
@@ -337,6 +341,7 @@ export async function decideEmailPurchase(
 export async function purchaseLinkQuestionActions(
   db: Database,
   shortcodes: readonly string[],
+  memberPartyId?: LedgerPartyId,
 ): Promise<Map<string, KernelGapAction[]>> {
   if (!shortcodes.length) return new Map();
   const q = repositoryQueries(db);
@@ -348,7 +353,11 @@ export async function purchaseLinkQuestionActions(
     })
     .from(email)
     .where(
-      and(inArray(email.shortcode, [...shortcodes]), isNull(email.deletedAt)),
+      and(
+        inArray(email.shortcode, [...shortcodes]),
+        isNull(email.deletedAt),
+        memberPartyId ? eq(email.ledgerPartyId, memberPartyId) : undefined,
+      ),
     );
   if (!emails.length) return new Map();
   const links = emailLinkDecisionsReadForEmails(
@@ -372,7 +381,11 @@ export async function purchaseLinkQuestionActions(
       ),
     q
       .select()
-      .from(historyView)
+      .from(
+        emails.length === 1
+          ? emailLinkDecisionHistoryReadForEmail(sql`${emails[0]!.id}::uuid`)
+          : historyView,
+      )
       .where(
         inArray(
           historyView.emailId,
