@@ -1787,38 +1787,30 @@ export function createPurchaseEvent({
               row.statementDate === transaction.postedDate) &&
             liveSource.some((owner) => owner.currentObservationId === row.id),
         );
-        if (!same.length && ownsProvider && !posted) {
-          const claimable = liveSource.some(
-            (row) =>
-              row.identityKind === "provider" &&
-              row.reviewState === "ready" &&
-              row.disposition === "open" &&
-              input.statementHeads.some(
-                (head) =>
-                  head.id === row.currentObservationId &&
-                  head.providerStatus === null,
-              ),
-          );
+        const providerHeads = input.statementHeads.filter(
+          (head) =>
+            !head.deletedAt &&
+            liveSource.some(
+              (owner) =>
+                owner.identityKind === "provider" &&
+                owner.reviewState === "ready" &&
+                owner.disposition === "open" &&
+                owner.currentObservationId === head.id,
+            ),
+        );
+        const claimable = providerHeads.some(
+          (head) => head.providerStatus === null,
+        );
+        if (
+          !same.length &&
+          ownsProvider &&
+          !posted &&
+          (claimable ||
+            providerHeads.some((head) => head.providerStatus === "pending"))
+        ) {
           c.gap.evidence(
             "the posted statement for this charge",
             claimable ? "agent" : sourceActor("the bank"),
-            { actions },
-          );
-        } else if (
-          !same.length &&
-          posted &&
-          unresolved.every(
-            (candidate) =>
-              !input.payments.some(
-                (payment) =>
-                  payment.purchaseId === candidate.id &&
-                  payment.amountMinor === transaction.amount,
-              ),
-          )
-        ) {
-          c.gap.evidence(
-            "the candidate order or receipt payment amount",
-            sourceActor("the order receipt"),
             { actions },
           );
         } else {
