@@ -557,7 +557,7 @@ async function stageGmailAttachments(
 function recordUnsavedOutcome(
   outcome: GmailIngestOutcome,
   messageId: string,
-  result: Exclude<GmailAcquisitionOutcome, { kind: "saved" }>,
+  result: Exclude<GmailAcquisitionOutcome, { kind: "saved" | "restored" }>,
 ) {
   if (result.kind === "kept")
     outcome.kept.push({ messageId, reason: result.reason });
