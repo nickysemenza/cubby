@@ -371,8 +371,7 @@ async function decideEmailPurchaseLink(
   const rawValue = z
     .object({
       purchaseId: z.string(),
-      eventId: z.uuid(),
-      expectedDecisionId: z.uuid(),
+      choiceBasis: z.string().regex(/^v1:[a-f0-9]{64}$/u),
       expectedChecksum: z.string(),
       decision: z.enum(["linked", "distinct"]),
     })

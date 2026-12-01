@@ -2,7 +2,6 @@ import type { EmailId, PurchaseId } from "@cubby/schemas/identifiers";
 import { decisionChannel } from "@cubby/schemas/kernel/stage";
 import { mailImportOutcome } from "@cubby/schemas/suggestion";
 import { and, desc, eq, sql } from "drizzle-orm";
-import { isEqual } from "es-toolkit";
 
 import type { Database } from "~/server/db";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -93,20 +92,20 @@ export async function mailOutcomeHistory(db: Database, emailId: EmailId) {
   const ordered = [...receipts, ...explicit].sort(
     (a, b) =>
       (b.completedAt?.getTime() ?? 0) - (a.completedAt?.getTime() ?? 0) ||
-      b.tiePriority - a.tiePriority ||
+      a.tiePriority - b.tiePriority ||
       b.receiptId.localeCompare(a.receiptId),
   );
-  // One standalone resolve may persist the same judgment as both a Run receipt
-  // and a root assignment; keep its newest projection once without deleting
-  // either durable record.
-  return ordered.filter(
-    (entry, index) =>
-      index === 0 ||
-      !(
-        entry.checksum === ordered[index - 1]!.checksum &&
-        isEqual(entry.judgment, ordered[index - 1]!.judgment)
-      ),
-  );
+  // Collapse duplicate outcomes across the Run receipt and root projection,
+  // but retain Member-session receipts because their purpose establishes the
+  // assignment provenance used by the reopened Purchase-link wait.
+  const seen = new Set<string>();
+  return ordered.filter((entry) => {
+    if (entry.purpose === "member_session") return true;
+    const key = `${entry.checksum}:${JSON.stringify(entry.judgment)}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 export async function currentPurchaseLinkWait(
@@ -116,20 +115,42 @@ export async function currentPurchaseLinkWait(
 ) {
   const history = await mailOutcomeHistory(db, emailId);
   const latest = history[0];
-  if (
-    latest?.checksum !== checksum ||
-    latest.judgment.kind !== "unresolved" ||
-    latest.judgment.question !== "purchase_link"
-  )
+  if (latest?.checksum !== checksum || latest.judgment.kind !== "unresolved")
     return null;
   const previous = history[1];
+  const currentQuestion = latest.judgment.question === "purchase_link";
+  const currentAgentAmbiguity =
+    latest.judgment.category === "identity_ambiguity" &&
+    latest.producer?.kind === "agent" &&
+    latest.purpose === "member_session";
+  const isSameSourceEntry = (entry: (typeof history)[number] | undefined) =>
+    entry?.checksum === checksum;
+  const sessionLinkBetweenWaits =
+    isSameSourceEntry(history[1]) &&
+    history[1]?.judgment.kind === "linked" &&
+    history[1].producer?.kind === "agent" &&
+    history[1].purpose === "member_session" &&
+    isSameSourceEntry(history[2]) &&
+    history[2]?.judgment.kind === "unresolved" &&
+    history[2].judgment.question === "purchase_link" &&
+    isSameSourceEntry(history[3]) &&
+    history[3]?.judgment.kind === "unresolved" &&
+    history[3].judgment.category === "identity_ambiguity" &&
+    history[3].producer?.kind === "agent";
+  const retractedSequence = currentAgentAmbiguity && sessionLinkBetweenWaits;
+  const reopenedQuestionSequence = currentQuestion && sessionLinkBetweenWaits;
+  if (!currentQuestion && !retractedSequence) return null;
   return {
     history,
     latest,
     validPrevious:
-      previous?.checksum === checksum &&
-      previous.judgment.kind === "unresolved" &&
-      previous.judgment.category === "identity_ambiguity",
+      (currentQuestion &&
+        previous?.checksum === checksum &&
+        previous.judgment.kind === "unresolved" &&
+        previous.judgment.category === "identity_ambiguity" &&
+        previous.producer?.kind === "agent") ||
+      retractedSequence ||
+      reopenedQuestionSequence,
   };
 }
 

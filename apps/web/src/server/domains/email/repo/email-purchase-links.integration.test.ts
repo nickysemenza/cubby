@@ -1,7 +1,7 @@
 import { buildActorContext } from "@cubby/schemas/context";
 import { emailRelationshipResult } from "@cubby/schemas/email-relationship-facts";
 import { parseShortcodeFor, userId } from "@cubby/schemas/identifiers";
-import { asc, eq, like, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, like, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
@@ -26,6 +26,7 @@ import {
   emailLinkDecisionsReadForOrderMail,
 } from "~/server/domains/email/repo/email-decision-sql";
 import { publishEmailLinkDecision } from "~/server/domains/email/repo/email-link-write";
+import { emailPurchaseChoiceBasis } from "~/server/domains/email/repo/email-purchase-links";
 import { emailPredictionEvidence } from "~/server/domains/email/repo/email-state";
 import { setMemberLoginParty } from "~/server/domains/ledger-party/repo/member-login";
 import { decideEmailPurchase } from "~/server/domains/purchase-import/repo/email-purchase-decision";
@@ -35,6 +36,7 @@ import {
   mergePurchases,
   deletePurchases,
 } from "~/server/domains/purchase/repo/purchase";
+import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import {
   append,
   decide,
@@ -168,19 +170,40 @@ describe("Email Purchase link decisions", () => {
       ).toEqual([row]);
     }
   }
-  const command = (
+  const command = async (
     f: Awaited<ReturnType<typeof fixture>>,
     choice: "linked" | "dismissed",
-  ) => ({
-    id: parseShortcodeFor("email", f.mail.shortcode),
-    purchaseId: parseShortcodeFor("purchase", f.purchase.shortcode),
-    expectedChecksum: f.checksum,
-    decision: choice,
-  });
+    targetShortcode = f.purchase.shortcode,
+  ) => {
+    const targetId = await resolveOrThrow(ctx.db, "purchase", targetShortcode);
+    const events = await getDb(ctx.db)
+      .select({ id: orderMailEvent.id })
+      .from(orderMailEvent)
+      .where(
+        and(
+          eq(orderMailEvent.orderMailId, f.original.id),
+          isNull(orderMailEvent.supersededAt),
+        ),
+      );
+    const event = events[0];
+    if (!event) throw new Error("Synthetic order event missing");
+    return {
+      id: parseShortcodeFor("email", f.mail.shortcode),
+      purchaseId: parseShortcodeFor("purchase", targetShortcode),
+      choiceBasis: emailPurchaseChoiceBasis({
+        emailId: f.mail.id,
+        purchaseId: targetId,
+        eventId: event.id,
+        decisionId: null,
+      }),
+      expectedChecksum: f.checksum,
+      decision: choice,
+    };
+  };
 
   it("persists a member link across new evidence without creating spending", async () => {
     const f = await fixture();
-    await decideEmailPurchase(ctx.db, command(f, "linked"), ctx.actor);
+    await decideEmailPurchase(ctx.db, await command(f, "linked"), ctx.actor);
     expect(await facts(f.mail.id)).toMatchObject({
       linked: true,
       linkState: "linked",
@@ -215,8 +238,7 @@ describe("Email Purchase link decisions", () => {
     await decideEmailPurchase(
       ctx.db,
       {
-        ...command(f, "linked"),
-        purchaseId: parseShortcodeFor("purchase", replacement.shortcode),
+        ...(await command(f, "linked", replacement.shortcode)),
       },
       ctx.actor,
     );
@@ -249,14 +271,14 @@ describe("Email Purchase link decisions", () => {
     expect(await facts(f.mail.id)).toMatchObject({
       purchaseLinks: [{ ...link, proposedBy: "agent" }],
     });
-    await decideEmailPurchase(ctx.db, command(f, "linked"), ctx.actor);
+    await decideEmailPurchase(ctx.db, await command(f, "linked"), ctx.actor);
     expect(await facts(f.mail.id)).toMatchObject({
       purchaseLinks: [{ ...link, proposedBy: "member" }],
     });
   });
   it("keeps a dismissal when exact matching evidence reruns, and allows a later member link", async () => {
     const f = await fixture();
-    await decideEmailPurchase(ctx.db, command(f, "dismissed"), ctx.actor);
+    await decideEmailPurchase(ctx.db, await command(f, "dismissed"), ctx.actor);
     expect(await facts(f.mail.id)).toMatchObject({
       linked: false,
       linkState: "dismissed",
@@ -281,8 +303,7 @@ describe("Email Purchase link decisions", () => {
     });
     await expectScopedLinksMatch();
     const survivorCommand = {
-      ...command(f, "linked"),
-      purchaseId: parseShortcodeFor("purchase", survivor.shortcode),
+      ...(await command(f, "linked", survivor.shortcode)),
     };
     await decideEmailPurchase(ctx.db, survivorCommand, ctx.actor);
     expect(await facts(f.mail.id)).toMatchObject({
@@ -539,14 +560,14 @@ describe("Email Purchase link decisions", () => {
     await expect(
       decideEmailPurchase(
         ctx.db,
-        { ...command(f, "linked"), expectedChecksum: "f".repeat(64) },
+        { ...(await command(f, "linked")), expectedChecksum: "f".repeat(64) },
         ctx.actor,
       ),
     ).rejects.toThrow(/changed/);
     await expect(
       decideEmailPurchase(
         ctx.db,
-        command(f, "linked"),
+        await command(f, "linked"),
         buildActorContext(userId.parse("synthetic-other-member")),
       ),
     ).rejects.toThrow(/owner/);

@@ -311,8 +311,11 @@ export const emailPurchaseLink = z
   .object({
     purchaseId: purchaseShortcode,
     state: emailPurchaseLinkState,
-    eventId: z.string().uuid().nullable(),
-    decisionId: z.string().uuid().nullable(),
+    /** Opaque basis used to reject stale link choices without exposing row IDs. */
+    choiceBasis: z
+      .string()
+      .regex(/^v1:[a-f0-9]{64}$/u)
+      .nullable(),
     /** An import accepted this Email as the Purchase's source; a review cannot undo it. */
     accepted: z.boolean(),
     /** The original changed after this pair was reviewed or accepted. */

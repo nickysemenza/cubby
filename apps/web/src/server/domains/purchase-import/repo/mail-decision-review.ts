@@ -286,7 +286,7 @@ async function applyReview(
     if (input.expectedFingerprint !== (current.evidenceChecksum ?? handle.id))
       throw new Error("Suggestion evidence fingerprint changed");
     const subject = suggestionSubjects.email_link.parse(handle.subject);
-    if (!subject.recordId)
+    if (!subject.recordId || !subject.eventId)
       throw new Error("Historical Email event has no current Email target");
     const [mail] = await getDb(db)
       .select({ code: email.shortcode })
@@ -304,19 +304,26 @@ async function applyReview(
     if (!mail || !target) throw new Error("Email link target no longer exists");
     const { decideEmailPurchase } =
       await import("~/server/domains/purchase-import/repo/email-purchase-decision");
+    const { emailPurchaseChoiceBasis } =
+      await import("~/server/domains/email/repo/email-purchase-links");
     await decideEmailPurchase(
       db,
       {
         id: parseShortcodeFor("email", mail.code),
         purchaseId: parseShortcodeFor("purchase", target.code),
         expectedChecksum: subject.checksum,
+        choiceBasis: emailPurchaseChoiceBasis({
+          emailId: subject.recordId,
+          purchaseId: current.purchaseId,
+          eventId: subject.eventId,
+          decisionId: handle.id,
+        }),
         decision,
       },
       context.actorContext,
       {
         eventId: subject.eventId,
         originalId: subject.originalId,
-        expectedDecisionId: handle.id,
       },
     );
     const { decide, recordSubject } = await import("~/server/kernel/api");

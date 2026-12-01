@@ -212,7 +212,11 @@ export const emailLinkDecisionsReadForOrderMail = (orderMailId: SQL) =>
  * Every retained link receipt remains gradeable after its current slot changes.
  * A point read by decision id projects only that decision's Email for `active`.
  */
-const emailLinkDecisionHistoryProjection = (decisionId?: SQL) => sql`(
+const emailLinkDecisionHistoryProjection = (
+  decisionId?: SQL,
+  emailId?: SQL,
+  emailIds?: SQL,
+) => sql`(
   SELECT d.id, (d.value->>'eventId')::uuid AS "eventId",
     coalesce(history_target."mergedIntoId",history_target.id,(substring(d.field from 6))::uuid) AS "purchaseId", d.value->>${"decision"} AS decision,
     d.value->>'evidenceChecksum' AS "evidenceChecksum", d."actorId" AS "decidedByUserId",
@@ -229,6 +233,8 @@ const emailLinkDecisionHistoryProjection = (decisionId?: SQL) => sql`(
   WHERE d.channel=${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)} AND d.kind=${sqlEnumConstant(decisionKind, decisionKind.enum.set)}
     AND d.field LIKE 'link:%' AND (d.subject LIKE 'email:%' OR d.subject LIKE 'mailOriginal:%')
     ${decisionId ? sql`AND d.id=${decisionId}` : sql``}
+    ${emailId ? sql`AND d.subject='email:'||${emailId}` : sql``}
+    ${emailIds ? sql`AND d.subject = ANY(SELECT 'email:' || scoped.id::text FROM unnest(${emailIds}) scoped(id))` : sql``}
 )`;
 /** Every automatic receipt for the review list; `active` projects every link once. */
 export const emailLinkDecisionHistorySql = emailLinkDecisionHistoryProjection();
@@ -238,6 +244,22 @@ export const emailLinkDecisionHistoryReadForDecision = (decisionId: SQL) =>
     .select(decisionProjectionColumns(emailPurchaseDecision))
     .from(
       sql`${emailLinkDecisionHistoryProjection(decisionId)} "EmailPurchaseDecision"`,
+    )
+    .as("EmailPurchaseDecision");
+/** Link receipts for one Email, including inactive/retracted choices. */
+export const emailLinkDecisionHistoryReadForEmail = (emailId: SQL) =>
+  new QueryBuilder()
+    .select(decisionProjectionColumns(emailPurchaseDecision))
+    .from(
+      sql`${emailLinkDecisionHistoryProjection(undefined, emailId)} "EmailPurchaseDecision"`,
+    )
+    .as("EmailPurchaseDecision");
+/** All link receipts for a bounded Email page, including inactive choices. */
+export const emailLinkDecisionHistoryReadForEmails = (emailIds: SQL) =>
+  new QueryBuilder()
+    .select(decisionProjectionColumns(emailPurchaseDecision))
+    .from(
+      sql`${emailLinkDecisionHistoryProjection(undefined, undefined, emailIds)} "EmailPurchaseDecision"`,
     )
     .as("EmailPurchaseDecision");
 

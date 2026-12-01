@@ -401,6 +401,7 @@ it("offers Purchase dismissal from an Email's governed pair facts", () => {
         {
           purchaseId,
           state: "suggested",
+          choiceBasis: `v1:${"a".repeat(64)}`,
           accepted: false,
           changedSinceReview: false,
           replacesPurchaseIds: [],

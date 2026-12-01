@@ -19,11 +19,16 @@ import {
   vendorAccount,
 } from "~/server/db/schema";
 import {
-  emailLinkDecisionsReadForDecision,
   emailLinkDecisionsReadForEmails,
+  emailLinkDecisionHistoryReadForEmail,
+  emailLinkDecisionHistoryReadForEmails,
 } from "~/server/domains/email/repo/email-decision-sql";
 import { publishEmailLinkDecision } from "~/server/domains/email/repo/email-link-write";
-import { readExactOrderLinkCandidates } from "~/server/domains/email/repo/email-purchase-links";
+import {
+  emailPurchaseChoiceBasis,
+  readEmailPurchaseEvidence,
+  readExactOrderLinkCandidates,
+} from "~/server/domains/email/repo/email-purchase-links";
 import { writeEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
 import { reopenMissingOriginalResearchForOrders } from "~/server/domains/email/repo/missing-original-disposition";
 import { currentPurchaseLinkWait } from "~/server/domains/purchase-import/repo/purchase-link-choice";
@@ -44,7 +49,6 @@ export async function decideEmailPurchase(
   options: {
     eventId?: string;
     originalId?: string;
-    expectedDecisionId?: string;
   } = {},
 ) {
   const input = emailPurchaseDecisionInput.parse(raw);
@@ -90,39 +94,121 @@ export async function decideEmailPurchase(
         "MAIL_EVIDENCE_STALE",
         "Email evidence changed; refresh before deciding.",
       );
-    if (input.decision === "distinct") {
-      const expectedDecisionId =
-        input.expectedDecisionId ?? options.expectedDecisionId;
-      const wait = await currentPurchaseLinkWait(
-        database,
-        parseEntityId("email", mail.row.id),
-        input.expectedChecksum,
+    const historyView = emailLinkDecisionHistoryReadForEmail(
+      sql`${mail.row.id}::uuid`,
+    );
+    const historyLinks = await q
+      .select()
+      .from(historyView)
+      .where(eq(historyView.emailId, mail.row.id));
+    const basisMatches = historyLinks.filter(
+      (link) =>
+        link.emailId === mail.row.id &&
+        link.purchaseId === purchaseId &&
+        link.evidenceChecksum === input.expectedChecksum &&
+        link.eventId !== null &&
+        emailPurchaseChoiceBasis({
+          emailId: mail.row.id,
+          purchaseId: link.purchaseId,
+          eventId: link.eventId,
+          decisionId: link.id,
+        }) === input.choiceBasis,
+    );
+    const currentEvidence = await readEmailPurchaseEvidence(
+      database,
+      [parseEntityId("email", mail.row.id)],
+      null,
+    );
+    const currentBasisMatch = currentEvidence.find(
+      (link) =>
+        link.emailId === mail.row.id &&
+        link.purchaseId === purchaseId &&
+        link.eventId !== null &&
+        emailPurchaseChoiceBasis({
+          emailId: mail.row.id,
+          purchaseId: link.purchaseId,
+          eventId: link.eventId,
+          decisionId: link.decisionId,
+        }) === input.choiceBasis,
+    );
+    const candidateEvents = mail.row.orderMailId
+      ? await q
+          .select({ id: orderMailEvent.id })
+          .from(orderMailEvent)
+          .where(
+            and(
+              eq(orderMailEvent.orderMailId, mail.row.orderMailId),
+              isNull(orderMailEvent.supersededAt),
+            ),
+          )
+      : [];
+    const currentEventMatch = candidateEvents.find(
+      (event) =>
+        emailPurchaseChoiceBasis({
+          emailId: mail.row.id,
+          purchaseId,
+          eventId: event.id,
+          decisionId: null,
+        }) === input.choiceBasis,
+    );
+    const selectedHistoryLink = basisMatches[0] ?? null;
+    const latestTargetChoice = selectedHistoryLink
+      ? historyLinks
+          .filter(
+            (link) =>
+              link.emailId === mail.row.id &&
+              link.purchaseId === purchaseId &&
+              link.evidenceChecksum === input.expectedChecksum,
+          )
+          .sort(
+            (left, right) =>
+              (right.createdAt?.getTime() ?? 0) -
+                (left.createdAt?.getTime() ?? 0) ||
+              right.id.localeCompare(left.id),
+          )[0]
+      : null;
+    if (
+      selectedHistoryLink &&
+      latestTargetChoice?.id !== selectedHistoryLink.id
+    )
+      throw createAppError(
+        "MAIL_EVIDENCE_STALE",
+        "A newer Purchase-link choice exists; refresh before deciding.",
       );
-      const heldLinks = expectedDecisionId
-        ? emailLinkDecisionsReadForDecision(sql`${expectedDecisionId}`)
-        : null;
-      const [held] = heldLinks
-        ? await q
-            .select()
-            .from(heldLinks)
-            .where(eq(heldLinks.id, expectedDecisionId!))
-        : [];
-      if (
-        !wait?.validPrevious ||
-        !expectedDecisionId ||
-        !held?.active ||
-        held.emailId !== mail.row.id ||
-        held.purchaseId !== purchaseId ||
-        held.eventId !== (input.eventId ?? options.eventId) ||
-        held.evidenceChecksum !== input.expectedChecksum ||
-        held.decision !== "linked" ||
-        held.authority !== "automatic" ||
-        held.proposedBy !== "agent"
-      )
-        throw createAppError(
-          "MAIL_EVIDENCE_STALE",
-          "The member Purchase-link choice is no longer current; read the Email again.",
+    const selectedEventId =
+      selectedHistoryLink?.eventId ??
+      currentBasisMatch?.eventId ??
+      currentEventMatch?.id ??
+      null;
+    if (
+      !selectedEventId ||
+      (options.eventId && options.eventId !== selectedEventId)
+    )
+      throw createAppError(
+        "MAIL_EVIDENCE_STALE",
+        "The Email's Purchase-link choice changed; read it again before deciding.",
+      );
+    if (input.decision === "distinct") {
+      const currentChoice =
+        Boolean(currentBasisMatch) || selectedHistoryLink?.active === true;
+      if (!currentChoice) {
+        const wait = await currentPurchaseLinkWait(
+          database,
+          parseEntityId("email", mail.row.id),
+          input.expectedChecksum,
         );
+        if (
+          !wait?.validPrevious ||
+          !selectedHistoryLink ||
+          selectedHistoryLink.decision !== "linked" ||
+          selectedHistoryLink.authority !== "automatic" ||
+          selectedHistoryLink.proposedBy !== "agent"
+        )
+          throw createAppError(
+            "MAIL_EVIDENCE_STALE",
+            "The member Purchase-link choice is no longer current; read the Email again.",
+          );
+      }
     }
     const [target] = await q
       .select({
@@ -153,8 +239,8 @@ export async function decideEmailPurchase(
             and(
               eq(orderMailEvent.orderMailId, mail.row.orderMailId),
               isNull(orderMailEvent.supersededAt),
-              (input.eventId ?? options.eventId)
-                ? eq(orderMailEvent.id, input.eventId ?? options.eventId!)
+              selectedEventId
+                ? eq(orderMailEvent.id, selectedEventId)
                 : undefined,
             ),
           )
@@ -178,9 +264,9 @@ export async function decideEmailPurchase(
         emailId: mail.row.id,
       },
       "member",
-      (input.expectedDecisionId ?? options.expectedDecisionId)
+      selectedHistoryLink?.id && selectedHistoryLink.active
         ? {
-            decisionId: input.expectedDecisionId ?? options.expectedDecisionId!,
+            decisionId: selectedHistoryLink.id,
             emailId: mail.row.id,
           }
         : undefined,
@@ -263,19 +349,87 @@ export async function purchaseLinkQuestionActions(
   const links = emailLinkDecisionsReadForEmails(
     uuidArrayParam(emails.map((row) => row.id)),
   );
-  const candidates = await q
-    .select()
-    .from(links)
-    .where(
-      and(
+  const historyView = emailLinkDecisionHistoryReadForEmails(
+    uuidArrayParam(emails.map((row) => row.id)),
+  );
+  const [candidates, historyLinks] = await Promise.all([
+    q
+      .select()
+      .from(links)
+      .where(
+        and(
+          inArray(
+            links.emailId,
+            emails.map((row) => row.id),
+          ),
+          eq(links.active, true),
+        ),
+      ),
+    q
+      .select()
+      .from(historyView)
+      .where(
         inArray(
-          links.emailId,
+          historyView.emailId,
           emails.map((row) => row.id),
         ),
-        eq(links.active, true),
       ),
-    );
-  const targetIds = [...new Set(candidates.map((row) => row.purchaseId))];
+  ]);
+  const historicalOptions = await Promise.all(
+    emails.map(async (mail) => {
+      if (!mail.checksum) return [];
+      const wait = await currentPurchaseLinkWait(
+        db,
+        parseEntityId("email", mail.id),
+        mail.checksum,
+      );
+      const currentMemberChoices = historyLinks.filter(
+        (link) =>
+          link.emailId === mail.id &&
+          link.active &&
+          link.authority === "member" &&
+          ["linked", "dismissed", "distinct"].includes(link.decision),
+      );
+      const hasCurrentDistinctChoice = currentMemberChoices.some(
+        (link) =>
+          link.evidenceChecksum === mail.checksum &&
+          link.decision === "distinct",
+      );
+      if (!wait?.validPrevious && !hasCurrentDistinctChoice) return [];
+      return historyLinks.flatMap((link) => {
+        const memberChoice = currentMemberChoices.find(
+          (choice) => choice.purchaseId === link.purchaseId,
+        );
+        const agentLink =
+          link.decision === "linked" &&
+          link.authority === "automatic" &&
+          link.proposedBy === "agent";
+        const memberDistinct =
+          link.active &&
+          link.decision === "distinct" &&
+          link.authority === "member";
+        const currentLink = candidates.some(
+          (current) =>
+            current.emailId === mail.id &&
+            current.purchaseId === link.purchaseId,
+        );
+        return link.emailId === mail.id &&
+          link.evidenceChecksum === mail.checksum &&
+          Boolean(link.eventId) &&
+          (agentLink || memberDistinct) &&
+          (!memberChoice || memberChoice.id === link.id) &&
+          (!currentLink || memberDistinct)
+          ? [link]
+          : [];
+      });
+    }),
+  ).then((rows) => rows.flat());
+  const targetIds = [
+    ...new Set([
+      ...candidates.map((row) => row.purchaseId),
+      ...historicalOptions.map((row) => row.purchaseId),
+    ]),
+  ];
   const targets = targetIds.length
     ? await q
         .select({ id: purchase.id, shortcode: purchase.shortcode })
@@ -308,8 +462,12 @@ export async function purchaseLinkQuestionActions(
           };
           const valueFor = (decision: "linked" | "distinct") => ({
             purchaseId: parseShortcodeFor("purchase", target.shortcode),
-            eventId: link.eventId,
-            expectedDecisionId: link.id,
+            choiceBasis: emailPurchaseChoiceBasis({
+              emailId: row.id,
+              purchaseId: link.purchaseId,
+              eventId: link.eventId,
+              decisionId: link.id,
+            }),
             expectedChecksum: row.checksum,
             decision,
           });
@@ -325,7 +483,46 @@ export async function purchaseLinkQuestionActions(
               label: `Mark distinct from ${target.shortcode}`,
             },
           ];
-        });
+        })
+        .concat(
+          historicalOptions
+            .filter((link) => link.emailId === row.id)
+            .flatMap((link) => {
+              const target = targets.find(
+                (candidate) => candidate.id === link.purchaseId,
+              );
+              if (!target || !link.eventId) return [];
+              const common = {
+                channel: "assignment" as const,
+                kind: "set" as const,
+                subject: recordSubject("email", row.id),
+                field: "emailPurchaseLink",
+              };
+              const valueFor = (decision: "linked" | "distinct") => ({
+                purchaseId: parseShortcodeFor("purchase", target.shortcode),
+                choiceBasis: emailPurchaseChoiceBasis({
+                  emailId: row.id,
+                  purchaseId: link.purchaseId,
+                  eventId: link.eventId,
+                  decisionId: link.id,
+                }),
+                expectedChecksum: row.checksum,
+                decision,
+              });
+              return [
+                {
+                  ...common,
+                  value: valueFor("linked"),
+                  label: `Link to ${target.shortcode}`,
+                },
+                {
+                  ...common,
+                  value: valueFor("distinct"),
+                  label: `Mark distinct from ${target.shortcode}`,
+                },
+              ];
+            }),
+        );
       return actions.length ? [[row.shortcode, actions] as const] : [];
     }),
   );

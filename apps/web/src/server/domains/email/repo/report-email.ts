@@ -835,14 +835,14 @@ function linkCommands(
   shortcode: EmailShortcode,
   link: EmailPurchaseLink,
 ): ReportCommand[] {
+  if (!link.choiceBasis) return [];
   const request = (decision: "linked" | "dismissed" | "distinct") =>
     operationCommandRequest(purchaseImportContract, "emailPurchaseDecide", {
       id: shortcode,
       expectedChecksum: email.checksum,
       purchaseId: link.purchaseId,
+      choiceBasis: link.choiceBasis,
       decision,
-      ...(link.eventId ? { eventId: link.eventId } : {}),
-      ...(link.decisionId ? { expectedDecisionId: link.decisionId } : {}),
     });
   const replaces = link.replacesPurchaseIds.join(", ");
   const link_: ReportCommand = {

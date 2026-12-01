@@ -84,7 +84,7 @@ export const purchaseImportContract = defineContract(
     /** Link or dismiss one Email for one Purchase (Purchase, Vendor and Email pages). */
     emailPurchaseDecide: mutation({
       description:
-        "A member's review of one Email for one Purchase at the Email's checksum (`id` EML- code and checksum from purchase_import.mail_search or purchase_import_read.mail_read). `linked` links every order event of the Email that suggests or was decided for that Purchase, replacing another Purchase's link on those events, and marks the Email related; `dismissed` dismisses them. An import-accepted source cannot be dismissed. List an Email's pairs with entity_read on email (`purchaseLinks`) or the Email list filtered by purchaseId/vendorId.",
+        "A member's review of one Email for one Purchase at the Email's checksum and opaque choice basis from its current `purchaseLinks` (`id` EML- code and checksum from purchase_import.mail_search or purchase_import_read.mail_read). `linked` links every order event of the Email that suggests or was decided for that Purchase, replacing another Purchase's link on those events, and marks the Email related; `dismissed` dismisses them; `distinct` returns the Email to Agent research as a separate order. An import-accepted source cannot be dismissed. List an Email's pairs with entity_read on email (`purchaseLinks`) or the Email list filtered by purchaseId/vendorId.",
       command: { label: "Update Purchase link", confirmation: null },
       input: emailPurchaseDecisionInput,
       output: emailPurchaseDecisionOut,

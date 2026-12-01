@@ -469,6 +469,13 @@ supported matches stay unresolved. A cancellation or refund can attach evidence 
 A cancellation that prints the order's total and every line retracts an
 unsettled order's generated booking; partial, total-only, charged or settled
 cancellations, and refund Expenses, require review.
+For Email Purchase-link choices, pass the opaque `choiceBasis` returned with the
+current Email/Purchase pair and the current evidence checksum; do not send event
+or decision UUIDs. A member's `distinct` choice keeps that Purchase out of
+automatic link proposals across the Email's sibling events. On
+`MAIL_MEMBER_DECISION_REQUIRED`, retain the member's choice and research the
+Email as a separate order; the member can change the choice from the current
+Email grid action.
 Imported Products with identity, image or category gaps appear in the Research
 queue (the `research-queue` saved views); nothing starts research automatically.
 Preserve order-line URLs and original evidence. Product research starts from

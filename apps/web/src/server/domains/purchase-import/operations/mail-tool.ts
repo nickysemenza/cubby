@@ -48,6 +48,7 @@ import { entityIdentity } from "~/server/db/entity-identity-schema";
 import {
   databaseForTransaction,
   getDb,
+  unwrapDb,
   withTransaction,
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
@@ -100,7 +101,10 @@ import {
   mailHolderColumns,
   mailHolderOut,
 } from "~/server/domains/purchase-import/repo/mail-run-membership";
-import { mailOutcomeHistory } from "~/server/domains/purchase-import/repo/purchase-link-choice";
+import {
+  currentPurchaseLinkWait,
+  mailOutcomeHistory,
+} from "~/server/domains/purchase-import/repo/purchase-link-choice";
 import { learnAcceptedSender } from "~/server/domains/purchase-import/repo/sender-attribution";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { assertMemberSessionAssignment } from "~/server/domains/run/repo/member-session";
@@ -1341,6 +1345,7 @@ async function disposedUnrelatedMail(
   await mailImportRun(db, actor.runId);
   const [message] = await getDb(db)
     .select({
+      emailId: emailTable.id,
       ledgerPartyId: emailTable.ledgerPartyId,
       mailboxId: emailTable.mailboxId,
       messageId: emailTable.messageId,
@@ -1685,6 +1690,7 @@ export async function resolveMail(
     if (disposition.kind === "unrelated") {
       const disposed = await disposedUnrelatedMail(tdb, input, actor);
       if (disposed) {
+        await assertNoMemberDistinctForUnrelated(tdb, disposed);
         // A model's disposed negative is not yet the member's reviewed decision.
         if (!actor.runId)
           await settleMail(
@@ -1706,17 +1712,19 @@ export async function resolveMail(
         };
       }
     }
-    const importRun = await mailImportRun(tdb, actor.runId);
-    if (importRun)
-      await applyMailSourceAdmissions(tdb, importRun, admissions, {
-        requireAttribution: false,
-      });
     const { mail, importRunId } = await ownedMail(tdb, input, actor, "update");
     if (mail.rawChecksum !== input.checksum)
       throw createAppError(
         "MAIL_EVIDENCE_STALE",
         "This Email changed since it was read; read it again before resolving.",
       );
+    if (disposition.kind === "unrelated")
+      await assertNoMemberDistinctForUnrelated(tdb, mail);
+    const importRun = await mailImportRun(tdb, actor.runId);
+    if (importRun)
+      await applyMailSourceAdmissions(tdb, importRun, admissions, {
+        requireAttribution: false,
+      });
     await assertCurrentPurchaseLinkWait(tdb, mail, disposition);
     const reopenedAgentLink =
       !importRunId &&
@@ -1752,6 +1760,7 @@ export async function resolveMail(
           "MAIL_REQUEST_REFUSED",
           "Purchase links must resolve to distinct Purchases.",
         );
+      await assertNoMemberDistinctForTargets(tdb, mail, ids);
       const targets = await getDb(tdb)
         .select({
           id: purchase.id,
@@ -1778,6 +1787,7 @@ export async function resolveMail(
       await assertPurchaseLinkQuestion(tdb, {
         mail,
         purchaseIds: ids,
+        memberSessionReceipt: receiptMetadata.memberSessionReceipt,
       });
       const controlled = actor.runId
         ? await controlledMailScopeForRun(tdb, actor.runId)
@@ -2150,7 +2160,16 @@ async function reopenAmbiguousAgentLink(
     );
   const history = await mailOutcomeHistory(db, input.mail.emailId);
   const latest = history[0];
-  const priorAmbiguity = history[1];
+  const priorAmbiguity =
+    history[1]?.judgment.kind === "unresolved" &&
+    history[1].judgment.category === "identity_ambiguity"
+      ? history[1]
+      : history[1]?.judgment.kind === "unresolved" &&
+          history[1].judgment.question === "purchase_link" &&
+          history[2]?.judgment.kind === "unresolved" &&
+          history[2].judgment.category === "identity_ambiguity"
+        ? history[2]
+        : null;
   if (
     latest?.checksum !== input.mail.rawChecksum ||
     latest.judgment.kind !== "linked" ||
@@ -2161,11 +2180,12 @@ async function reopenAmbiguousAgentLink(
     priorAmbiguity.judgment.kind !== "unresolved" ||
     priorAmbiguity.judgment.category !== "identity_ambiguity" ||
     priorAmbiguity.producer?.kind !== "agent"
-  )
+  ) {
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
       "Only a session-created Agent link over a retained same-checksum ambiguity can be reopened.",
     );
+  }
   if (
     (await readEmailAcceptedSourceOrders(db, input.mail.emailId)).length ||
     (await readEmailFinancialAssociations(db, input.mail.emailId)).length
@@ -2254,33 +2274,29 @@ async function assertPurchaseLinkQuestion(
   input: {
     mail: RetainedMail;
     purchaseIds: readonly string[];
+    memberSessionReceipt: boolean;
   },
 ) {
-  const history = await mailOutcomeHistory(db, input.mail.emailId);
-  const latest = history[0];
-  if (
-    latest?.checksum !== input.mail.rawChecksum ||
-    latest.judgment.kind !== "unresolved" ||
-    latest.judgment.question !== "purchase_link"
-  )
-    return;
-  const previous = history[1];
-  if (
-    previous?.checksum !== input.mail.rawChecksum ||
-    previous.judgment.kind !== "unresolved" ||
-    previous.judgment.category !== "identity_ambiguity" ||
-    previous.producer?.kind !== "agent"
-  )
+  const wait = await currentPurchaseLinkWait(
+    db,
+    input.mail.emailId,
+    input.mail.rawChecksum,
+  );
+  if (!wait) return;
+  if (!wait.validPrevious)
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
-      "The current Purchase-link wait has no immediately preceding same-original identity ambiguity; a Member must review it.",
+      "The current Purchase-link wait has no same-original identity research and Agent link receipt; a Member must review it.",
     );
-  const wait = latest.judgment.waitingOn;
-  if (wait?.kind === "order" && wait.vendorId) {
+  const waitingOn =
+    wait.latest.judgment.kind === "unresolved"
+      ? wait.latest.judgment.waitingOn
+      : null;
+  if (waitingOn?.kind === "order" && waitingOn.vendorId) {
     const exact = await exactAcceptedOrderPurchase(db, {
       mail: input.mail,
-      orderId: wait.orderId,
-      vendorId: wait.vendorId,
+      orderId: waitingOn.orderId,
+      vendorId: waitingOn.vendorId,
     });
     if (
       exact &&
@@ -2296,15 +2312,24 @@ async function assertPurchaseLinkQuestion(
     .select()
     .from(links)
     .where(eq(links.active, true));
+  const memberChoices = currentLinks.filter(
+    (link) =>
+      link.authority === "member" &&
+      ["linked", "dismissed", "distinct"].includes(link.decision),
+  );
   if (
-    currentLinks.some(
+    memberChoices.length &&
+    !memberChoices.some(
       (link) =>
-        link.authority === "member" &&
         link.decision === "linked" &&
         input.purchaseIds.includes(link.purchaseId),
     )
   )
-    return;
+    throw createAppError(
+      "MAIL_MEMBER_DECISION_REQUIRED",
+      "A member's Purchase-link decision takes precedence over Agent research.",
+    );
+  if (input.memberSessionReceipt || memberChoices.length) return;
   throw createAppError(
     "MAIL_MEMBER_DECISION_REQUIRED",
     "This Email is held on an unresolved Purchase-link choice. A Member must choose the existing or distinct Purchase until exact order evidence settles the question.",
@@ -2328,6 +2353,50 @@ async function assertCurrentPurchaseLinkWait(
     throw createAppError(
       "MAIL_MEMBER_DECISION_REQUIRED",
       "This Email is waiting for a member's Purchase-link decision; unrelated and other agent outcomes cannot close it.",
+    );
+}
+
+async function memberDistinctTargets(
+  db: Database | DrizzleTransaction,
+  mail: Pick<RetainedMail, "emailId" | "rawChecksum">,
+) {
+  if (!mail.emailId || !mail.rawChecksum) return [];
+  const links = emailLinkDecisionsReadForEmail(sql`${mail.emailId}::uuid`);
+  const rows = await unwrapDb(db)
+    .select({ purchaseId: links.purchaseId })
+    .from(links)
+    .where(
+      and(
+        eq(links.active, true),
+        eq(links.authority, "member"),
+        eq(links.decision, "distinct"),
+        eq(links.evidenceChecksum, mail.rawChecksum),
+      ),
+    );
+  return [...new Set(rows.map((row) => row.purchaseId))];
+}
+
+async function assertNoMemberDistinctForUnrelated(
+  db: Database | DrizzleTransaction,
+  mail: Pick<RetainedMail, "emailId" | "rawChecksum">,
+) {
+  if ((await memberDistinctTargets(db, mail)).length)
+    throw createAppError(
+      "MAIL_MEMBER_DECISION_REQUIRED",
+      "A member marked this Email distinct from a Purchase; keep it in Agent research until the member changes that link decision.",
+    );
+}
+
+async function assertNoMemberDistinctForTargets(
+  db: Database | DrizzleTransaction,
+  mail: Pick<RetainedMail, "emailId" | "rawChecksum">,
+  purchaseIds: readonly string[],
+) {
+  const distinct = new Set<string>(await memberDistinctTargets(db, mail));
+  if (purchaseIds.some((purchaseId) => distinct.has(purchaseId)))
+    throw createAppError(
+      "MAIL_MEMBER_DECISION_REQUIRED",
+      "A member marked this Email distinct from the selected Purchase; research it as a separate order or ask the member to change the choice.",
     );
 }
 
@@ -2365,8 +2434,7 @@ async function exactAcceptedOrderPurchase(
         ? candidate.data.candidate?.orderId
         : null;
       return orderId &&
-        (row.purchaserId === null ||
-          row.purchaserId === input.mail.ledgerPartyId) &&
+        row.purchaserId === input.mail.ledgerPartyId &&
         normalizeOrderKey(orderId) === normalizeOrderKey(input.orderId)
         ? [row.purchaseId]
         : [];

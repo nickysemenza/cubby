@@ -102,13 +102,14 @@ export async function publishEmailLinkDecision(
       previous.proposedBy === input.proposedBy
     )
       return previous;
-    const member = current.find(
+    const memberChoice = current.find(
       (row) =>
         row.authority === "member" &&
-        (row.decision === "linked" || row.decision === "distinct") &&
-        row.eventId === eventId,
+        row.purchaseId === input.purchaseId &&
+        (["dismissed", "distinct"].includes(row.decision) ||
+          row.eventId === eventId),
     );
-    if (authority === "automatic" && member) return member;
+    if (authority === "automatic" && memberChoice) return memberChoice;
     const root = recordSubject("email", subject.emailId);
     const value = { ...input, eventId, originalId: subject.originalId };
     // A member changes the canonical target's choice, including choices made

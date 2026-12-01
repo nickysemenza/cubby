@@ -12,6 +12,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { email, orderMail, orderMailEvent, purchase } from "~/server/db/schema";
 import { eligibleTargets } from "~/server/domains/connection/repo/eligible-targets";
 import {
+  emailPurchaseChoiceBasis,
   emailSuggestedEvidenceSql,
   foldPurchaseLinks,
   readEmailPurchaseEvidence,
@@ -25,6 +26,7 @@ const retainedChoice = z.object({
   originalId: z.uuid(),
   eventId: z.uuid(),
   expectedChecksum: z.string(),
+  choiceBasis: z.string().regex(/^v1:[a-f0-9]{64}$/u),
 });
 const endpointPair = z.object({
   emailCode: z.string(),
@@ -253,6 +255,12 @@ export async function captureEmailConnectionBasis(
       originalId: original.id,
       eventId: event.id,
       expectedChecksum: source.checksum,
+      choiceBasis: emailPurchaseChoiceBasis({
+        emailId,
+        purchaseId,
+        eventId: event.id,
+        decisionId: chosen.decisionId,
+      }),
       original,
       event,
       evidence: evidence.sort((a, b) =>
@@ -278,6 +286,7 @@ export async function applyEmailConnection(
       id: parseShortcodeFor("email", candidate.source.entityId),
       purchaseId: parseShortcodeFor("purchase", candidate.target.entityId),
       expectedChecksum: dependencies.expectedChecksum,
+      choiceBasis: dependencies.choiceBasis,
       decision: "linked",
     },
     actor,
