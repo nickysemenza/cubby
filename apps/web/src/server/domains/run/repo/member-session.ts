@@ -268,7 +268,6 @@ export async function completeMemberSessionAssignment(
       const kernel = await import("~/server/kernel/api");
       await kernel.lockWrites(tx, {
         table: run,
-        entity: "run",
         ids: [assignment.runId],
         columns: ["status", "endedAt"],
       });
@@ -276,6 +275,12 @@ export async function completeMemberSessionAssignment(
         .update(run)
         .set({ status: "completed", endedAt: new Date() })
         .where(eq(run.id, assignment.runId));
+      await kernel.emitWrites(tx, {
+        table: run,
+        entity: "run",
+        ids: [assignment.runId],
+        columns: ["status", "endedAt"],
+      });
     }
     return { completed: true, runCompleted: !remaining };
   });

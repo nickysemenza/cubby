@@ -60,7 +60,9 @@ export function MemberSessionPanel({
       >
         Renew assignments
       </Button>
-      {records.length ? (
+      {read.data?.assignments.some(
+        (item) => item.state === "claimed" || item.state === "expired",
+      ) ? (
         <Button
           variant="outline"
           size="sm"

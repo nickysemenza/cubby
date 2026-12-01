@@ -9,6 +9,7 @@ import {
 } from "~/server/ai/fields/research-record";
 import { getDb } from "~/server/db/helpers/core";
 import { run } from "~/server/db/schema";
+import { expireStaleRuns } from "~/server/domains/purchase-import/operations/run-review";
 import { resolveForRead } from "~/server/kernel/api";
 
 import {
@@ -51,6 +52,11 @@ describe("Member session assignments", () => {
         now + 31 * 60_000,
       ),
     ).rejects.toThrow(/expired/);
+    const sweep = await expireStaleRuns(ctx.db, new Date(now + 31 * 60_000));
+    expect(sweep.expired).toBeGreaterThanOrEqual(1);
+    await expect(
+      heartbeatMemberSession(ctx.db, ctx.actor, winner.value.run),
+    ).rejects.toThrow(/not running/);
     const replacement = await startMemberSession(
       ctx.db,
       ctx.actor,

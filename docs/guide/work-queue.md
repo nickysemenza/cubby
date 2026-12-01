@@ -233,7 +233,9 @@ record after the lease expires or the Run ends. The session supplies its Run
 when recording supported research or mail outcomes. A record is complete only
 when that Run has a matching receipt and the record has no remaining Agent
 work. Incomplete queue inputs prevent completion. A copied prompt alone does
-not claim work, and these assignments do not claim provider Asks.
+not claim work, and these assignments do not claim provider Asks. End session
+releases outstanding assignments; the existing stale-Run sweep closes abandoned
+sessions after their leases expire.
 
 Email relevance decided by a rule, the decision model or the relevance model is
 final. Accepted Purchase evidence or a reviewed link for the current Email
