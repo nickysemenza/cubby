@@ -848,9 +848,11 @@ allocations. `purchase_import.mail_resolve` can link a lifecycle Email to
 several existing Purchases through `purchaseIds`.
 
 An unresolved `purchase_link` question names the Email's sole retained order ID
-and Vendor. Member-session links stay blocked while that typed question is
-current, unless exactly one live Purchase at the Vendor acquires the same
-order ID. A member can answer through the Email Purchase decision. If an
+and attributed Vendor. When the retained source has no Vendor id, a unique
+verified sender attribution can supply it; shared, disputed, excluded or
+unmapped senders cannot. Member-session links stay blocked while that typed
+question is current, unless exactly one live Purchase at the Vendor acquires
+the same order ID. A member can answer through the Email Purchase decision. If an
 Agent's session-created link superseded an earlier same-checksum ambiguity,
 `mail_resolve` can restore the unresolved question only while the active links
 are Agent-authored, with no accepted import, financial association or explicit

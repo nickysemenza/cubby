@@ -107,6 +107,7 @@ import {
   mailOutcomeHistory,
 } from "~/server/domains/purchase-import/repo/purchase-link-choice";
 import { learnAcceptedSender } from "~/server/domains/purchase-import/repo/sender-attribution";
+import { readSenderAttributions } from "~/server/domains/purchase-import/repo/sender-attribution-read";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { assertMemberSessionAssignment } from "~/server/domains/run/repo/member-session";
 import {
@@ -1532,6 +1533,7 @@ async function assertPurchaseLinkWait(
       orderKeys: emailTable.orderKeys,
       orderKeysChecksum: emailTable.mailKeysChecksum,
       checksum: emailTable.checksum,
+      sender: emailTable.sender,
       vendorId: orderMail.vendorId,
     })
     .from(emailTable)
@@ -1539,6 +1541,15 @@ async function assertPurchaseLinkWait(
     .where(eq(emailTable.id, input.emailId))
     .limit(1);
   const vendorId = await resolveOrThrow(db, "vendor", waitingOn.vendorId);
+  const senderAttribution =
+    source?.sender && !source.vendorId
+      ? (await readSenderAttributions(db, [source.sender]))[0]
+      : null;
+  const retainedVendorId =
+    source?.vendorId ??
+    (senderAttribution?.state === "verified" && senderAttribution.vendorId
+      ? await resolveOrThrow(db, "vendor", senderAttribution.vendorId)
+      : null);
   if (
     !source ||
     source.checksum !== input.checksum ||
@@ -1546,7 +1557,7 @@ async function assertPurchaseLinkWait(
     source.orderKeys?.length !== 1 ||
     normalizeOrderKey(source.orderKeys[0] ?? "") !==
       normalizeOrderKey(waitingOn.orderId) ||
-    source.vendorId !== vendorId
+    retainedVendorId !== vendorId
   )
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
