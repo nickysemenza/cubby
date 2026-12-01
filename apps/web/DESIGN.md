@@ -667,14 +667,15 @@ Progress is drawn by `ProgressMeter` from a `ProgressValue`; see Custom-built si
 One way to see what is happening to any record: each level answers one
 question, and a fact appears only at the highest level whose question it
 answers. A list row says the stage, who acts next and the first gap in six
-words or fewer. The detail header says why and what to do in three lines.
-Pending work without a computed gap shows its stage and counts; the no-gap
-completion sentence appears only when the stage is Done.
-The panel (`MachineryPanel`, one disclosure away from the count line) holds
+words or fewer. The machinery column says why and what to do at its top: the
+stage, the first gap as one sentence with its single action, and the Inputs,
+Asks, Decisions and Cost counts. Pending work without a computed gap shows its
+stage and counts; the no-gap completion sentence appears only when the stage
+is Done. The panel (`MachineryPanel`) follows in the column, open, and holds
 everything: every gap with its actions, queue position and ETA (or ETA
 unknown), attempts and next try; then every input in the order the reconciler
 used it, evidence linked by shortcode, answers with model, tier, cost, input
-hash and raw error under a Raw disclosure with Copy, decisions with channel,
+hash and raw error printed in place with Copy, decisions with channel,
 kind and what superseded them; then drift with its exact difference, ask
 count, estimated cost, Approve and Approve every change like this. A capped
 collection says "Showing 50 of 120". An unknown paid call says Cubby will not
@@ -722,5 +723,5 @@ shows nothing.
 Changes by Cubby reads audit provenance and offers entity-kind filtering alongside
 record scoping. A current automatic field value offers Keep and Wrong, clear it;
 these append independent Decisions and refuse a value changed since the displayed
-audit entry. Worker diagnostics on Run, Image and Location disclose the existing
-scope, Ask and Pass facts, with unknown durations stated explicitly.
+audit entry. The machinery column's Diagnostics on Run, Image and Location list the
+existing scope, Ask and Pass facts, with unknown durations stated explicitly.

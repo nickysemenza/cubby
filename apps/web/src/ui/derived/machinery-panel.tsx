@@ -24,8 +24,8 @@ import type { KernelGapAction } from "@cubby/schemas/kernel/stage";
 import type { ReactNode } from "react";
 
 import { formatInstant } from "~/lib/date-format";
-import { Disclosure } from "~/ui/layout/disclosure";
 import { Button } from "~/ui/primitives/button";
+import { Facts } from "~/ui/records/facts";
 import {
   CodeBlock,
   CodeBlockContent,
@@ -141,12 +141,10 @@ function GapDetail({
       ) : null}
       <GapActions gap={gap} onAction={onAction} pending={pending} />
       {gap.lastError?.raw ? (
-        <Disclosure summary="Raw error">
-          <Raw
-            label={`Error · ${gap.lastError.class}`}
-            value={gap.lastError.raw}
-          />
-        </Disclosure>
+        <Raw
+          label={`Error · ${gap.lastError.class}`}
+          value={gap.lastError.raw}
+        />
       ) : null}
     </div>
   );
@@ -190,26 +188,28 @@ function InputDetail({ input }: { input: MachineryInput }) {
         </p>
       ) : null}
       {answer ? (
-        <Disclosure summary="Raw">
-          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
-            <dt className="text-muted-foreground">Model</dt>
-            <dd className="break-words">{answer.model ?? "None"}</dd>
-            <dt className="text-muted-foreground">Tier</dt>
-            <dd className="break-words">{answer.tier ?? "None"}</dd>
-            <dt className="text-muted-foreground">Cost</dt>
-            <dd className="font-mono tabular-nums">
-              {answer.costMicros === null
-                ? "None"
-                : machineryCostLabel(answer.costMicros)}
-            </dd>
-          </dl>
-          <div className="grid gap-2 pt-2">
-            <Raw label="Input hash" value={answer.inputHash} />
-            {answer.rawError ? (
-              <Raw label="Raw error" value={answer.rawError} />
-            ) : null}
-          </div>
-        </Disclosure>
+        <>
+          <Facts
+            layout="inline"
+            className="text-xs"
+            facts={[
+              { label: "Model", value: answer.model ?? "None" },
+              { label: "Tier", value: answer.tier ?? "None" },
+              {
+                label: "Cost",
+                value:
+                  answer.costMicros === null
+                    ? "None"
+                    : machineryCostLabel(answer.costMicros),
+                className: "font-mono tabular-nums",
+              },
+            ]}
+          />
+          <Raw label="Input hash" value={answer.inputHash} />
+          {answer.rawError ? (
+            <Raw label="Raw error" value={answer.rawError} />
+          ) : null}
+        </>
       ) : null}
     </>
   );
@@ -262,12 +262,8 @@ function Drift({
           </Button>
         </div>
       ) : null}
-      <Disclosure summary="Proposal">
-        <div className="grid gap-2">
-          <Raw label="Proposal hash" value={drift.proposalHash} />
-          <Raw label="Inputs hash" value={drift.inputsHash} />
-        </div>
-      </Disclosure>
+      <Raw label="Proposal hash" value={drift.proposalHash} />
+      <Raw label="Inputs hash" value={drift.inputsHash} />
     </section>
   );
 }
@@ -276,7 +272,8 @@ function Drift({
  * Everything happening to one record or one field (ADR 0029 section 10):
  * every gap with its actions, every input in the order the reconciler used
  * it, then drift. Cubby's routine work sits here at the same weight as a
- * member's. Row status is always a visible word.
+ * member's. Row status is always a visible word. Nothing folds: raw values,
+ * hashes and errors print in place, each with Copy.
  */
 export function MachineryPanel({
   read,
@@ -378,21 +375,20 @@ export function MachineryPanel({
         />
       ) : null}
       {read.scopes.some((s) => s.error) ? (
-        <Disclosure summary="Scope errors">
-          <div className="grid gap-2">
-            {read.scopes.flatMap((s) =>
-              s.error
-                ? [
-                    <Raw
-                      key={`${s.kind}:${s.key}`}
-                      label={`${s.kind} · ${s.error.class}`}
-                      value={s.error.raw}
-                    />,
-                  ]
-                : [],
-            )}
-          </div>
-        </Disclosure>
+        <section aria-label="Scope errors" className="grid min-w-0 gap-2">
+          <h3 className="text-xs font-medium">Scope errors</h3>
+          {read.scopes.flatMap((s) =>
+            s.error
+              ? [
+                  <Raw
+                    key={`${s.kind}:${s.key}`}
+                    label={`${s.kind} · ${s.error.class}`}
+                    value={s.error.raw}
+                  />,
+                ]
+              : [],
+          )}
+        </section>
       ) : null}
       {read.truncated ? (
         <p className="text-xs text-muted-foreground">

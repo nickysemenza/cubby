@@ -313,7 +313,7 @@ export function AuditLogList({
       );
     return (
       <EmptyState
-        size="page"
+        size={record ? "inline" : "page"}
         icon={PulseIcon}
         description="Actions you take will appear here"
       >

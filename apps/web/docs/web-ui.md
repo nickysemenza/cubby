@@ -57,10 +57,11 @@ heading for the surface you are changing.
   level answers one question and a fact appears only at the highest level whose
   question it answers. A list row says the stage, who acts next and the first
   gap in six words or fewer, with an ETA only when the actor is a queue or
-  time. The detail header says why and what to do in three lines: the stage
-  line, the first gap as one sentence with its single action, and a count line
-  ("3 inputs · 2 asks · 1 decision · $0.004") that opens the machinery panel.
-  The panel (`ui/derived/machinery-panel.tsx`, read through
+  time. The machinery column (`record-machinery-column.tsx`) says why and what
+  to do at its top: the stage, the first gap as one sentence with its single
+  action, and the Inputs, Asks, Decisions and Cost counts; the narrow pane's
+  strip repeats the stage and the count line ("3 inputs · 2 asks · 1 decision ·
+  $0.004"). The panel, open below them, (`ui/derived/machinery-panel.tsx`, read through
   `entity/machinery/record-machinery.tsx`) lists every gap, then every input
   in the order the reconciler used it, then drift; raw model, tier, cost,
   input hash, error and payload sit inside each row with Copy. Cubby's routine
@@ -571,8 +572,8 @@ never call `PageWrapper` directly. Detail bodies use `DetailSections`
 (`~/entity/table/detail-page`) as children.
 
 - A record page passes `workspace` to `Page`: its identity (breadcrumb with the
-  previous and next step, cover, title, code, `KindTag`, `StateBadge` or the
-  machinery lines, commands, the context line and the AI summary) draws as the
+  previous and next step, cover, title, code, `KindTag` or the hero chip,
+  commands, the context line and the AI summary) draws as the
   record's identity row (`RecordTitleBar`) instead of a header block. A detail
   page whose body is one form omits `workspace` and keeps the header.
 - `DetailSections` renders `RecordWorkspace`, the record sheet: the identity
