@@ -115,7 +115,6 @@ export {
   enterHouseholdGate,
   householdWrite,
   HouseholdWriteBusyError,
-  reportHouseholdBusy,
 } from "./gate";
 export { OwnedColumnWriteError } from "~/server/db/owned-columns";
 export {

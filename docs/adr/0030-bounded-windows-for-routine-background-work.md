@@ -38,6 +38,28 @@ permits skip Postgres when their window is closed. Work requested by a member
 keeps its priority through continuations. Live claims, uncertain paid outcomes,
 funding rules and upstream quotas retain their existing guarantees.
 
+Routine Pass publications poll for the household write gate for up to 15 seconds.
+Once admitted, they hold it for at most 1.5 seconds. A member write waits up
+to two seconds. The gate precedes business and claim row locks, and nested
+writers inherit the transaction's limits. A refused admission preserves the
+checkpoint and attempt budget. Snapshot publication retries a smaller batch
+from the saved position after a timeout. A singleton that exhausts the holder
+budget remains eligible with backoff.
+
+Purchase import preparation infers immutable line roles after checking for a
+replay and before acquiring the gate. A refused prepare or commit leaves its
+operation ID available for the same request. A prepared file import awaiting
+its first commit stays open for the member. Run finalization reads back the
+booking receipt.
+
+Daily image backfill checks cloud and device lanes independently. A lane with
+pending jobs and zero successful current-source completions in the preceding
+ten minutes pauses admission. The maintenance step records the reason and
+Background Work reports which lanes are currently paused.
+
+A running Sweep with a missing, completed or cancelled execution Pass shows
+a stale execution reason in Run progress. A due or waiting Pass stays runnable.
+
 ## Cost and throughput
 
 Aim for a Neon bill below $75 per month, with public transfer within the 500 GB

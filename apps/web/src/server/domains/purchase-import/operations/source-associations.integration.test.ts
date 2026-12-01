@@ -409,6 +409,11 @@ describe("retained mail source associations", () => {
         checksum: "b".repeat(64),
       };
       const rolePort: DecisionPort = vi.fn<DecisionPort>(async (input) => {
+        const probe = await getDb(ctx.db).execute(
+          sql`SELECT pg_try_advisory_xact_lock(hashtextextended('cubby:household-write', 0)) AS free`,
+          "objects",
+        );
+        expect(probe).toEqual([{ free: true }]);
         const evidence = JSON.parse(input.state) as { name: string };
         const selected =
           evidence.name === "Workshop item" ? "c0" : uncertainRole;
@@ -456,28 +461,31 @@ describe("retained mail source associations", () => {
           allShipmentsDelivered: false,
         },
       };
-      const prepared = await preparePurchaseImport(
-        ctx.db,
-        {
-          _runExecution: { operationId: "prepare:role-classification" },
-          orders: [
-            {
-              stableOrderId: "role-classification-order",
-              itemOperationId: "role-classification-item",
-              vendorId: vendor.shortcode,
-              source,
-              evidenceChecksum: source.checksum,
-              extractionRevision: "synthetic-v1",
-              extraction: sourceExtraction,
-              lineIds: ["line-principal", "line-uncertain", "line-source"],
-              primaryDocumentImageId: null,
-              screenshotImageId: null,
-            },
-          ],
-        },
-        ctx.actor,
-        rolePort,
-      );
+      const prepare = () =>
+        preparePurchaseImport(
+          ctx.db,
+          {
+            _runExecution: { operationId: "prepare:role-classification" },
+            orders: [
+              {
+                stableOrderId: "role-classification-order",
+                itemOperationId: "role-classification-item",
+                vendorId: vendor.shortcode,
+                source,
+                evidenceChecksum: source.checksum,
+                extractionRevision: "synthetic-v1",
+                extraction: sourceExtraction,
+                lineIds: ["line-principal", "line-uncertain", "line-source"],
+                primaryDocumentImageId: null,
+                screenshotImageId: null,
+              },
+            ],
+          },
+          ctx.actor,
+          rolePort,
+        );
+      const prepared = await prepare();
+      expect(await prepare()).toEqual(prepared);
       expect(
         prepared.orders[0]?.lines.map((line) => line.requiresProductResolution),
       ).toEqual([true, false, false]);

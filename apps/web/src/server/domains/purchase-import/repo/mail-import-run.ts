@@ -133,6 +133,7 @@ import {
   type Claim,
   type PassPageTransaction,
 } from "~/server/kernel/api";
+import { passPageLimit } from "~/server/kernel/context";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
 
 import { mailReadContent } from "./gmail/read-content";
@@ -1503,7 +1504,7 @@ export async function importPendingEmails(
       RETAINED_STATEMENT_MS,
       RETAINED_PAGE_TRANSACTION_MS,
     );
-  const size = 50;
+  const size = options.resume ? 50 : passPageLimit(50);
   // includes-deleted: the UUID cursor advances past every row before eligibility checks.
   const page = await transaction((tx) =>
     getDb(tx)
@@ -1559,26 +1560,29 @@ export async function importPendingEmails(
     const remaining = rows.filter(
       (row) => !timedOut.has(row.id) && !finished.has(key(row)),
     );
-    if (!remaining.length) return;
-    try {
-      await admitItems(remaining);
-      for (const row of remaining) finished.add(key(row));
-    } catch (error) {
-      if (remaining.length === 1) {
-        recordItemError(remaining[0]!.id, error);
-        finished.add(key(remaining[0]!));
-        return;
-      }
-      rethrowPassPageControl(error);
-      // The batch rolled back. Admit individually so healthy siblings can
-      // progress and a timed-out source is checkpointed like any other failure.
-      for (const row of remaining) {
-        try {
-          await admitItems([row]);
-        } catch (itemError) {
-          recordItemError(row.id, itemError);
+    // A resumed page keeps its frozen boundary. Its individual publications
+    // can still shrink without losing the unprocessed suffix.
+    const batchSize = passPageLimit(50);
+    for (let start = 0; start < remaining.length; start += batchSize) {
+      const batch = remaining.slice(start, start + batchSize);
+      try {
+        await admitItems(batch);
+        for (const row of batch) finished.add(key(row));
+      } catch (error) {
+        rethrowPassPageControl(error);
+        if (batch.length === 1) {
+          recordItemError(batch[0]!.id, error);
+          finished.add(key(batch[0]!));
+          continue;
         }
-        finished.add(key(row));
+        for (const row of batch) {
+          try {
+            await admitItems([row]);
+          } catch (itemError) {
+            recordItemError(row.id, itemError);
+          }
+          finished.add(key(row));
+        }
       }
     }
   };

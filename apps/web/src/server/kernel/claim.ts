@@ -32,7 +32,11 @@ import {
   repositoryTransactionDatabase,
   type RepositoryQueryClient,
 } from "~/server/db/repository-access.boundary";
-import { classifyWorkFailure, type WorkFailure } from "~/server/kernel/failure";
+import {
+  classifyWorkFailure,
+  databaseBudgetExpired,
+  type WorkFailure,
+} from "~/server/kernel/failure";
 import {
   HOUSEHOLD_GATE_RETRY_MS,
   QueuedHouseholdGateBusyError,
@@ -203,6 +207,7 @@ export async function settleFailure(
   attempts: number,
   error: UnparsedError,
   wakeVersion?: number,
+  cappedPage = false,
 ): Promise<WorkFailure> {
   const failure = classifyWorkFailure(error);
   const raw = rawError(error);
@@ -242,6 +247,18 @@ export async function settleFailure(
             UPDATE "Pass" SET "claimToken" = NULL, "claimDeadline" = NULL,
               "availableAt" = now() + ${leaseInterval(HOUSEHOLD_GATE_RETRY_MS)},
               "waitCause" = NULL, "lastError" = ${raw}
+            WHERE ${owned}`);
+          return failure;
+        }
+        // A publisher that hit the short holder budget resumes the same cursor
+        // with fewer items. A singleton remains eligible even when the database
+        // repeatedly takes longer than its budget.
+        if (cappedPage && databaseBudgetExpired(error)) {
+          await q.execute(sql`
+            UPDATE "Pass" SET "claimToken" = NULL, "claimDeadline" = NULL,
+              "transientFailures" = "transientFailures" + 1,
+              "availableAt" = now() + ${backoffInterval(sql`"transientFailures" + 1`)},
+              "waitCause" = NULL, "lastError" = NULL
             WHERE ${owned}`);
           return failure;
         }
@@ -746,6 +763,7 @@ export type ClaimedPass = {
   key: string;
   cursor: unknown;
   attempts: number;
+  transientFailures: number;
   token: string;
   deadline: Date;
   recoveryAt: Date;
@@ -914,6 +932,7 @@ async function claimPassGroup(
         key: string;
         cursor: unknown;
         attempts: number;
+        transientFailures: number;
         deadline: string | null;
         recoveryAt: string;
         routine: boolean;
@@ -945,7 +964,7 @@ async function claimPassGroup(
     FROM picked WHERE p.name = picked.name AND p.key = picked.key
     RETURNING p.name, p.key, CASE WHEN jsonb_typeof(p.cursor) = 'object'
       THEN p.cursor - ${PASS_MEMBER_KEY}::text ${pass.restartFloorMs ? sql`- 'censusStartedAt'::text` : sql``}
-      ELSE p.cursor END AS cursor, p."wakeVersion", p.attempts, ${isoText(sql`p."claimDeadline"`)} AS deadline,
+      ELSE p.cursor END AS cursor, p."wakeVersion", p.attempts, p."transientFailures", ${isoText(sql`p."claimDeadline"`)} AS deadline,
       ${isoText(passRecoveryAt(sql`p`))} AS "recoveryAt", picked.routine`);
       const row = result.rows[0];
       return row?.deadline

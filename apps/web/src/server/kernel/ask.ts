@@ -55,10 +55,11 @@ import {
   settleFailure,
   type ClaimedAsk,
 } from "./claim";
+import { routineGate } from "./context";
 import type { AskKind, Json, Produced, ScopeRef, EvidenceRow } from "./define";
 import { markDirty } from "./dirty";
 import { askEnvelope, inputHashOf, type AskEnvelope } from "./envelope";
-import { enterHouseholdGate } from "./gate";
+import { enterHouseholdGate, type WriteMode } from "./gate";
 import { answerKey } from "./keys";
 import { rejectsContent, runProduce } from "./produce-ledger";
 import { KernelContractError } from "./reads";
@@ -404,11 +405,12 @@ async function commitAnswer(
   ask: { id: string; inputHash: string },
   produced: Produced<unknown>,
   runId: string | null,
+  mode: WriteMode,
   holder?: string,
 ): Promise<boolean> {
   return repositoryTransactionDatabase(db, async (tx) => {
     try {
-      await enterHouseholdGate(tx);
+      await enterHouseholdGate(tx, mode);
     } catch (error) {
       // Marked, not wrapped: every caller still observes the error it threw.
       if (error instanceof Object && findPgError(error)?.code === "55P03")
@@ -484,6 +486,7 @@ async function publishAnswer(
   ask: { id: string; inputHash: string; token: string },
   produced: Produced<unknown>,
   runId: string | null,
+  mode: WriteMode,
 ): Promise<void> {
   const deadline = Date.now() + HOSTED_PUBLISH_BUDGET_MS;
   let refused: unknown;
@@ -498,6 +501,7 @@ async function publishAnswer(
         ask,
         produced,
         runId,
+        mode,
         refused === undefined ? undefined : ask.token,
       );
       if (published) return;
@@ -697,6 +701,7 @@ async function executeClaimedCalls(
           entry.ask,
           replay,
           requesters.get(entry.ask.id) ?? null,
+          background || routineGate() ? "background" : "member",
         );
         results[index] = {
           status: "answered",
@@ -830,6 +835,7 @@ async function executeClaimedCalls(
           ask,
           produced,
           requesters.get(ask.id) ?? null,
+          background || routineGate() ? "background" : "member",
         );
         results[index] = { status: "answered", output: produced.output };
       } catch (error) {
@@ -989,6 +995,7 @@ export async function runQueuedAsks(
           ask,
           storedProduced.parse(JSON.parse(cached.value)),
           null,
+          "background",
         );
         continue;
       }
@@ -1059,6 +1066,7 @@ export async function expireAsks(
         row,
         storedProduced.parse(JSON.parse(cached.value)),
         null,
+        "background",
       );
     else if (cached.kind === "claimed")
       await askResponseClaims.release(row.inputHash, cached.token);
@@ -1250,7 +1258,7 @@ export async function settleExternalAsk<I, O>(
   return repositoryTransactionDatabase(db, async (tx) => {
     // The gate precedes the Ask row: commitAnswer and batch filing take the
     // gate before they touch Ask rows.
-    await enterHouseholdGate(tx);
+    await enterHouseholdGate(tx, "background");
     const q = repositoryQueries(tx);
     const result = await q.execute<{
       inputHash: string;
@@ -1297,6 +1305,7 @@ export async function settleExternalAsk<I, O>(
       { id: claim.id, inputHash: row.inputHash },
       { ...produced, output },
       options.runId ?? null,
+      "background",
     );
     await q.execute(
       sql`UPDATE "Answer" SET "claimToken"=${claim.token}::uuid,executor=${claim.executor} WHERE "inputHash"=${row.inputHash}`,

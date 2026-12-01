@@ -28,6 +28,7 @@ import {
   type StepContext,
   type StepDriver,
 } from "~/server/domains/run/service/step-run";
+import { passPageLimit } from "~/server/kernel/context";
 import { runFailureText } from "~/server/workflows/runs/lifecycle";
 
 /** Uploads abandoned after presign; the same threshold the presign cull uses. */
@@ -228,9 +229,9 @@ async function extractImages(
 }
 
 function imageBackfillStep(ports: MaintenancePorts): StepDriver {
-  const pageSize = ports.pageSize?.imageBackfill ?? 5;
   return {
     page: async ({ db, step, run }) => {
+      const pageSize = passPageLimit(ports.pageSize?.imageBackfill ?? 5);
       const after = z
         .object({ createdAt: z.string(), id: z.string() })
         .nullable()
@@ -240,12 +241,16 @@ function imageBackfillStep(ports: MaintenancePorts): StepDriver {
         after,
         runId: run.id,
       });
-      const last = page.images.at(-1);
       return {
         kind: "progress",
         delta: { done: page.scheduled },
-        ...(last ? { cursor: last.cursor } : {}),
-        done: page.images.length < pageSize,
+        meta: detail(
+          Object.fromEntries(
+            page.paused.map(({ lane, reason }) => [lane, reason]),
+          ),
+        ),
+        ...(page.next ? { cursor: page.next } : {}),
+        done: page.next === null,
       };
     },
   };

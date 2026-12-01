@@ -12,7 +12,6 @@ import {
 } from "~/server/db/database-runtime";
 import { notifyDatabaseChanges } from "~/server/db/freshness/client";
 import type { RepositoryQueryTransaction } from "~/server/db/repository-access.boundary";
-import { findPgError } from "~/server/errors/db-errors";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
 const transactionLog = createLogger("db-transaction");
@@ -379,18 +378,12 @@ export const withHouseholdWrite = async <T>(
   db: Database,
   fn: (tx: DrizzleTransaction) => Promise<T>,
 ): Promise<T> => {
-  const { openHouseholdWriteTransaction, HouseholdWriteBusyError } =
+  const { openHouseholdWriteTransaction } =
     await import("~/server/kernel/gate");
-  try {
-    return await withTransaction(db, async (tx) => {
-      await openHouseholdWriteTransaction(tx, "member");
-      return fn(tx);
-    });
-  } catch (error) {
-    if (findPgError(error)?.code === "55P03")
-      throw new HouseholdWriteBusyError(error);
-    throw error;
-  }
+  return withTransaction(db, async (tx) => {
+    await openHouseholdWriteTransaction(tx, "member");
+    return fn(tx);
+  });
 };
 
 /**

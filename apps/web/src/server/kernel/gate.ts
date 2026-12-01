@@ -20,28 +20,30 @@ import {
 import { findPgError } from "~/server/errors/db-errors";
 import { WorkRetryableError } from "~/server/kernel/work-errors";
 
+import { routineGate } from "./context";
+
 type Q = Pick<RepositoryQueryClient, "execute">;
 
 export type WriteMode = "background" | "member" | "queued";
 
+const ROUTINE_HOLD_MS = 1_500;
+const QUEUED_WAIT_MS = 15_000;
+
 const TIMEOUTS = {
   // A member waits at most 2 s behind a background apply.
   member: { lock: 2_000, statement: 15_000, idle: 20_000, transaction: 20_000 },
-  // Bulk background output that must finish its cycle under import load
-  // waits for a free gate behind every blocked writer, within one Pass page's
-  // transaction budget (`enterQueuedGate`).
   queued: {
-    lock: 15_000,
-    statement: 20_000,
-    idle: 30_000,
-    transaction: 22_000,
+    lock: 500,
+    statement: ROUTINE_HOLD_MS,
+    idle: ROUTINE_HOLD_MS,
+    transaction: ROUTINE_HOLD_MS,
   },
   background: {
     // A held member gate must produce 55P03 before the transaction deadline.
     lock: 500,
     statement: 20_000,
     idle: 30_000,
-    transaction: 1_500,
+    transaction: ROUTINE_HOLD_MS,
   },
 } satisfies Record<
   WriteMode,
@@ -75,25 +77,36 @@ const LIMITS_MARK = "cubby.write_limits";
  */
 const writeLimits = (mode: WriteMode) => {
   const limits = TIMEOUTS[mode];
+  // PostgreSQL leaves an already-running transaction timer at its original
+  // deadline when one positive setting replaces another. Capture the remaining
+  // budget before disarming and rearming it at the shorter deadline.
+  const transactionLimit =
+    mode === "member"
+      ? sql`set_config('transaction_timeout', ${String(limits.transaction)}, true)`
+      : sql`(WITH budget AS MATERIALIZED (
+        SELECT CASE WHEN current_setting('transaction_timeout')::interval = interval '0'
+          THEN ${limits.transaction}::int ELSE greatest(1, least(${limits.transaction},
+            ceil(extract(epoch FROM transaction_timestamp() + current_setting('transaction_timeout')::interval
+              - clock_timestamp()) * 1000)))::int END AS ms
+      ), disarmed AS MATERIALIZED (
+        SELECT ms, set_config('transaction_timeout', '0', true) AS reset FROM budget
+      ) SELECT set_config('transaction_timeout', ms::text, true) FROM disarmed WHERE reset IS NOT NULL)`;
   return sql`CASE WHEN coalesce(current_setting(${LIMITS_MARK}, true), '') = '' THEN
     set_config('lock_timeout', ${String(limits.lock)}, true)
     || set_config('statement_timeout', ${String(limits.statement)}, true)
     || set_config('idle_in_transaction_session_timeout', ${String(limits.idle)}, true)
-    || set_config('transaction_timeout', ${String(limits.transaction)}, true)
+    || ${transactionLimit}
     || set_config(${LIMITS_MARK}, ${mode}, true) ELSE '' END`;
 };
 
 const GATE_LOCK = sql`pg_advisory_xact_lock(hashtextextended('cubby:household-write', 0))`;
 
-/**
- * Take the household write gate as select-list items; re-entrant within a
- * transaction. Every statement that raises a `KeyRev` or locks a `ScopeDirty`
- * row for a mutation carries it, so a transaction holds the gate before its
- * first kernel lock. It applies a member write's limits first when the
- * transaction has none, so the lock wait is bounded and a dead Worker releases
- * the gate.
- */
-export const takeHouseholdGate = sql`${writeLimits("member")} AS limits, ${GATE_LOCK} AS gate`;
+const effectiveMode = (mode: WriteMode): WriteMode =>
+  mode === "member" && routineGate() ? "queued" : mode;
+
+// Inline revision statements are composed once. Render the limits in the
+// work context that executes the statement, preserving the outer timer.
+export const takeHouseholdGate = sql`${{ getSQL: () => writeLimits(routineGate() ? "background" : "member") }} AS limits, ${GATE_LOCK} AS gate`;
 
 /**
  * Top-level transactions whose first statement took the gate
@@ -151,20 +164,27 @@ async function enterGate(
   mode: WriteMode,
   nonblocking = false,
 ): Promise<boolean> {
+  mode = effectiveMode(mode);
   if (gateHeld(q)) return true;
   if (mode === "queued" && !nonblocking) return enterQueuedGate(q);
   const lock = nonblocking
     ? sql`pg_try_advisory_xact_lock(hashtextextended('cubby:household-write', 0))`
     : sql`${GATE_LOCK}::text IS NOT NULL`;
+  // Arm the queued holder's timer only after acquisition. Time spent polling
+  // owns no gate and has its own admission deadline.
+  const acquire =
+    mode === "queued"
+      ? sql`CASE WHEN ${lock} THEN ${writeLimits(mode)} IS NOT NULL
+          WHEN current_setting('idle_in_transaction_session_timeout')::interval = interval '0'
+          THEN set_config('idle_in_transaction_session_timeout', ${String(QUEUED_WAIT_MS)}, true) IS NULL
+          ELSE false END`
+      : sql`CASE WHEN ${writeLimits(mode)} IS NOT NULL THEN ${lock} END`;
   const state = await q.execute<{ ordered: boolean; acquired: boolean }>(sql`
     WITH state AS MATERIALIZED (SELECT ${holdsHouseholdGate} OR (
       pg_current_xact_id_if_assigned() IS NULL AND NOT EXISTS (
         SELECT 1 FROM pg_locks WHERE pid = pg_backend_pid() AND locktype = 'advisory'
-      )) AS ordered), limits AS MATERIALIZED (
-      SELECT ordered, CASE WHEN ordered THEN ${writeLimits(mode)} END AS limits FROM state
-    )
-    SELECT ordered, CASE WHEN ordered AND limits IS NOT NULL THEN ${lock} END AS acquired
-    FROM limits`);
+      )) AS ordered)
+    SELECT ordered, CASE WHEN ordered THEN ${acquire} END AS acquired FROM state`);
   if (!state.rows[0]?.ordered)
     throw new Error(
       "The household write gate must be the transaction's first lock; open householdWrite at the mutation boundary",
@@ -182,7 +202,7 @@ const QUEUED_POLL_MS = 50;
  * member write therefore waits for at most the page that holds the gate.
  */
 async function enterQueuedGate(q: Q): Promise<boolean> {
-  const until = Date.now() + TIMEOUTS.queued.lock;
+  const until = Date.now() + QUEUED_WAIT_MS;
   for (;;) {
     if (await enterGate(q, "queued", true)) return true;
     if (Date.now() >= until) throw new QueuedHouseholdGateBusyError();
@@ -217,6 +237,7 @@ export async function enterWriteTransaction(
     nonblockingGate?: boolean;
   },
 ): Promise<void> {
+  const mode = effectiveMode(options.mode);
   if (options.lane === "money" || options.nonblockingGate) {
     const acquired = await enterGate(q, options.mode, options.nonblockingGate);
     if (!acquired) throw new HouseholdWriteBusyError();
@@ -224,7 +245,7 @@ export async function enterWriteTransaction(
   }
   if (gateHeld(q)) return;
   await q.execute(
-    sql`SELECT ${writeLimits(options.mode)} AS limits, ${GATE_LOCK}::text IS NOT NULL AS gate`,
+    sql`SELECT ${writeLimits(mode)} AS limits, ${GATE_LOCK}::text IS NOT NULL AS gate`,
   );
 }
 
@@ -236,22 +257,15 @@ export async function openHouseholdWriteTransaction(
   q: Q,
   mode: WriteMode,
 ): Promise<void> {
-  await enterWriteTransaction(q, { lane: "money", mode });
-  const parent = parentTransaction(q);
-  if (parent && !("rollback" in parent)) gatedTransactions.add(q);
-}
-
-/** Report a lock timeout from member `work` as {@link HouseholdWriteBusyError}. */
-export async function reportHouseholdBusy<T>(
-  work: () => Promise<T>,
-): Promise<T> {
   try {
-    return await work();
+    await enterWriteTransaction(q, { lane: "money", mode });
   } catch (error) {
     if (findPgError(error)?.code === "55P03")
       throw new HouseholdWriteBusyError(error);
     throw error;
   }
+  const parent = parentTransaction(q);
+  if (parent && !("rollback" in parent)) gatedTransactions.add(q);
 }
 
 /**
@@ -261,12 +275,22 @@ export async function reportHouseholdBusy<T>(
 export async function householdWrite<T>(
   db: Database,
   work: (tx: Database) => Promise<T>,
-  options: { mode: WriteMode } = { mode: "member" },
+  options: {
+    mode?: WriteMode;
+    onAdmissionBusy?: (error: HouseholdWriteBusyError) => never;
+  } = {},
 ): Promise<T> {
-  const write = () =>
-    repositoryTransactionDatabase(db, async (tx) => {
-      await openHouseholdWriteTransaction(repositoryQueries(tx), options.mode);
-      return work(tx);
-    });
-  return options.mode === "member" ? reportHouseholdBusy(write) : write();
+  return repositoryTransactionDatabase(db, async (tx) => {
+    try {
+      await openHouseholdWriteTransaction(
+        repositoryQueries(tx),
+        options.mode ?? "member",
+      );
+    } catch (error) {
+      if (error instanceof HouseholdWriteBusyError)
+        options.onAdmissionBusy?.(error);
+      throw error;
+    }
+    return work(tx);
+  });
 }

@@ -28,18 +28,29 @@ import {
 /** The execution behind a Run's detail: its Pass, or the mail discovery Job. */
 async function readRunWorkflow(
   db: Database,
-  owner: { id: string; purpose: string },
+  owner: { id: string; purpose: string; status: string },
 ) {
   if (isPassRunPurpose(owner.purpose)) {
     const pass = await readRunPass(db, owner.id);
-    return pass
-      ? {
-          purpose: owner.purpose,
-          attempt: pass.generation ?? 0,
-          instanceId: `${RUN_EXECUTE_PASS}:${owner.id}`,
-          instance: { state: pass.state, error: pass.lastError },
-        }
-      : null;
+    // An unclaimed due or waiting Pass still owns durable work. Only a missing
+    // or terminal execution contradicts a running Sweep. Project the reason
+    // on read so a relaunch clears it without rewriting steps or claims.
+    const stale =
+      owner.purpose === "sweep" &&
+      owner.status === "running" &&
+      (!pass || pass.state === "done" || pass.state === "cancelled");
+    if (!pass && !stale) return null;
+    return {
+      purpose: owner.purpose,
+      attempt: pass?.generation ?? 0,
+      instanceId: `${RUN_EXECUTE_PASS}:${owner.id}`,
+      instance: stale
+        ? {
+            state: "stale",
+            error: `Running Sweep has a ${pass?.state ?? "missing"} execution Pass.`,
+          }
+        : { state: pass?.state ?? "stale", error: pass?.lastError ?? null },
+    };
   }
   return null;
 }

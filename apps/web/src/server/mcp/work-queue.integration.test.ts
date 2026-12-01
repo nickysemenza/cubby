@@ -186,6 +186,7 @@ describe("machinery.backgroundWork MCP read", () => {
         {
           name: "purchase.discovery",
           key: "synthetic-routine",
+          transientFailures: 1,
           availableAt: new Date("2099-01-01T00:00:00.000Z"),
         },
         ...[
@@ -289,6 +290,10 @@ describe("machinery.backgroundWork MCP read", () => {
       expect.arrayContaining([
         expect.objectContaining({
           label: "Field refresh",
+          reason: "Retry backoff",
+        }),
+        expect.objectContaining({
+          label: "purchase discovery",
           reason: "Retry backoff",
         }),
         expect.objectContaining({

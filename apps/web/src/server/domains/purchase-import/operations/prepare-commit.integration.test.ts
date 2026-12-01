@@ -2400,6 +2400,51 @@ describe("caller-driven purchase import writes", () => {
     ).toHaveLength(1);
   });
 
+  it("keeps a prepared file import retryable through busy admission and stale expiry", async () => {
+    const { vendor } = await memberImportWorld(ctx.db, ctx.actor);
+    const prepared = await prepareMemberImport(ctx.db, ctx.actor, {
+      key: "busy-retry",
+      orders: [
+        {
+          stableOrderId: "busy-retry",
+          vendorId: vendor.shortcode,
+          source: source("busy-retry", "b"),
+          extraction: {
+            status: "ready",
+            candidate: candidate("BUSY-RETRY", [service()]),
+          },
+        },
+      ],
+      defaultTrade: "other",
+    });
+    await withTransactionDatabase(ctx.db, async (holder) => {
+      await enterHouseholdGate(holder);
+      await expect(prepared.commit()).rejects.toMatchObject({
+        reason: "IMPORT_WRITE_BUSY",
+      });
+    });
+    expect(
+      await expireStaleRuns(ctx.db, new Date(Date.now() + 3 * 60 * 60_000)),
+    ).toMatchObject({ expired: 0 });
+    const held = Promise.withResolvers<void>();
+    const routine = withTransactionDatabase(ctx.db, async (holder) => {
+      // A caller may already have armed its longer page timer.
+      await repositoryQueries(holder).execute(
+        sql`SELECT set_config('transaction_timeout', '22000', true)`,
+      );
+      await enterHouseholdGate(holder, "queued");
+      held.resolve();
+      await repositoryQueries(holder).execute(sql`SELECT pg_sleep(3)`);
+    });
+    await held.promise;
+    const [committed] = await Promise.all([
+      prepared.commit(),
+      expect(routine).rejects.toThrow(/query|timeout|connection/i),
+    ]);
+    expect(committed.items[0]?.outcome).toBe("created");
+    await expect(prepared.commit()).resolves.toEqual(committed);
+  });
+
   it.each(["cancel", "expire"] as const)(
     "fences a cached commit after %s during attachment preparation without changing committed money",
     async (transition) => {
@@ -2469,6 +2514,21 @@ describe("caller-driven purchase import writes", () => {
             action: "cancel",
           });
         } else {
+          // An earlier business rejection leaves this abandoned Run eligible for expiry.
+          await getDb(ctx.db)
+            .insert(runOperation)
+            .values({
+              runId: (
+                await getDb(ctx.db)
+                  .select({ id: run.id })
+                  .from(run)
+                  .where(eq(run.shortcode, prepared.runId))
+              )[0]!.id,
+              operationId: "previous-rejection",
+              kind: "commit_purchase_import",
+              state: "failed",
+              inputFingerprint: "previous",
+            });
           expiry = await expireStaleRuns(
             ctx.db,
             new Date(Date.now() + 3 * 60 * 60_000),

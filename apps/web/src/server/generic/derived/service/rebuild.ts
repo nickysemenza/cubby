@@ -22,7 +22,11 @@ import {
   type SnapshotCursor,
 } from "~/server/generic/derived/repo/snapshot-state";
 import type { Claim, PassResult } from "~/server/kernel/api";
-import { classifyWorkFailure } from "~/server/kernel/failure";
+import { passPageLimit } from "~/server/kernel/context";
+import {
+  classifyWorkFailure,
+  databaseBudgetExpired,
+} from "~/server/kernel/failure";
 
 const diagnostic = (error: unknown) =>
   scrubErrorMessage(JSON.stringify(describeErrorCauses(error)));
@@ -59,18 +63,29 @@ export async function rebuildSnapshotPage(
     50,
     Math.max(1, compute.preparationBatchSize ?? 20),
   );
-  const limit = Math.max(
-    1,
-    Math.floor(
-      configured / 2 ** Math.floor((attempted.cursorAttempts - 1) / 3),
+  const limit = Math.min(
+    passPageLimit(configured),
+    Math.max(
+      1,
+      Math.floor(
+        configured / 2 ** Math.floor((attempted.cursorAttempts - 1) / 3),
+      ),
     ),
   );
+  const restorePreparationAttempt = () =>
+    recordSnapshotCursor(db, claim, {
+      ...attempted,
+      cursorAttempts: cursor.cursorAttempts,
+    });
   const ids = await enumerateSnapshotPage(
     db,
     declaration,
     attempted.afterId,
     limit,
-  );
+  ).catch(async (error: unknown) => {
+    if (databaseBudgetExpired(error)) await restorePreparationAttempt();
+    throw error;
+  });
   const last = ids.at(-1);
   const following = declarations[index + 1];
   const next =
@@ -139,10 +154,12 @@ export async function rebuildSnapshotPage(
     }
   } catch (error) {
     if (classifyWorkFailure(error).kind === "transient") {
-      await recordSnapshotCursor(db, claim, {
-        ...attempted,
-        error: diagnostic(error),
-      });
+      if (databaseBudgetExpired(error)) await restorePreparationAttempt();
+      else
+        await recordSnapshotCursor(db, claim, {
+          ...attempted,
+          error: diagnostic(error),
+        });
       throw error;
     }
     problem = diagnostic(error);
@@ -151,11 +168,7 @@ export async function rebuildSnapshotPage(
   return {
     cursor: output,
     done: next === null,
-    onGateBusy: () =>
-      recordSnapshotCursor(db, claim, {
-        ...attempted,
-        cursorAttempts: cursor.cursorAttempts,
-      }),
+    onPublicationRetry: restorePreparationAttempt,
     async publish(tx) {
       if (!problem) {
         try {

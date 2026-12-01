@@ -33,13 +33,9 @@ import {
   type ClaimedPass,
   type ClaimTarget,
 } from "./claim";
-import { withScopeWorkClass } from "./context";
+import { withPassPage } from "./context";
 import type { Claim, Json, Pass, PassResult } from "./define";
-import {
-  enterHouseholdGate,
-  QueuedHouseholdGateBusyError,
-  type WriteMode,
-} from "./gate";
+import { enterHouseholdGate, type WriteMode } from "./gate";
 import type { KernelRegistry } from "./registry";
 import { wakeAfterCommit, wakeAtDeadline } from "./wake";
 
@@ -270,11 +266,7 @@ export function fencedPublication<T>(
   });
 }
 
-function passClaim(
-  db: Database,
-  claimed: ClaimedPass,
-  mode: WriteMode = "member",
-): Claim {
+function passClaim(db: Database, claimed: ClaimedPass, mode: WriteMode): Claim {
   const target = {
     table: "Pass" as const,
     name: claimed.name,
@@ -328,8 +320,8 @@ async function publishPassPage<T>(
   try {
     return await publish();
   } catch (error) {
-    if (error instanceof QueuedHouseholdGateBusyError)
-      await result.onGateBusy?.();
+    if (classifyWorkFailure(error).kind === "transient")
+      await result.onPublicationRetry?.();
     throw error;
   }
 }
@@ -384,12 +376,14 @@ export async function runOnePass(
         name: claimed.name,
         key: claimed.key,
       };
-      const claim = passClaim(db, claimed, pass.gate ?? "member");
+      const mode = pass.gate ?? (claimed.routine ? "queued" : "member");
+      const claim = passClaim(db, claimed, mode);
       let wait: { at: string | null; wait: boolean } | undefined;
       try {
         // SAFETY: the cursor column holds the JSON the pass last returned.
-        const result = await withScopeWorkClass(
+        const result = await withPassPage(
           claim.workClass === "routine",
+          claimed.transientFailures,
           () => pass.run(db, claimed.cursor as Json | null, claim),
         );
         span.setAttribute("kernel.pass.result_done", result.done);
@@ -470,8 +464,10 @@ export async function runOnePass(
         const publish =
           publishPage &&
           ((tx: Database) =>
-            withScopeWorkClass(claim.workClass === "routine", () =>
-              publishPage(tx),
+            withPassPage(
+              claim.workClass === "routine",
+              claimed.transientFailures,
+              () => publishPage(tx),
             ));
         const published = await publishPassPage(result, () =>
           publish && result.availableAt !== null
@@ -483,7 +479,7 @@ export async function runOnePass(
                 // Register a dependency under the gate before locking the Pass.
                 // Settlement locks the same dependency before waking the Pass.
                 if (publish) {
-                  await enterHouseholdGate(tx, pass.gate ?? "member");
+                  await enterHouseholdGate(tx, mode);
                   await publish(tx);
                 }
                 await claim.fence(tx);
@@ -511,6 +507,7 @@ export async function runOnePass(
           claimed.attempts,
           error,
           claimed.wakeVersion,
+          mode === "queued",
         );
       }
       // The page's wait is a deadline it set; a delivery's own offer also covers it.

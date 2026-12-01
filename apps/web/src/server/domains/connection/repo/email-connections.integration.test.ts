@@ -11,7 +11,7 @@ import { describe, expect, it, vi } from "vitest";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import type { Database } from "~/server/db";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
-import { scopeState } from "~/server/db/kernel-schema";
+import { kernelPass, scopeState } from "~/server/db/kernel-schema";
 import { evidenceBinding, recordKey } from "~/server/db/schema";
 import { purchase as purchaseTable, vendorAccount } from "~/server/db/schema";
 import { email, orderMail, orderMailEvent } from "~/server/db/schema";
@@ -174,8 +174,9 @@ describe("fresh retained Email connection recommendations", () => {
         `);
         return [];
       });
+    const cursor = { after: "00000000-0000-0000-0000-000000000000" };
     try {
-      await kernel.startPass(ctx.db, emailPurchaseDiscoveryPass);
+      await kernel.startPass(ctx.db, emailPurchaseDiscoveryPass, { cursor });
       expect(await runOnePass(ctx.db, kernel.registry)).toBe(true);
       expect(
         (
@@ -183,7 +184,8 @@ describe("fresh retained Email connection recommendations", () => {
         )[0],
       ).toMatchObject({
         attempts: 0,
-        cursor: { after: null },
+        cursor,
+        transientFailures: 1,
         lastError: null,
       });
       expect(slowEmail).toHaveBeenCalledOnce();
@@ -191,7 +193,10 @@ describe("fresh retained Email connection recommendations", () => {
     } finally {
       slowEmail.mockRestore();
     }
-    await kernel.startPass(ctx.db, emailPurchaseDiscoveryPass);
+    await getDb(ctx.db)
+      .update(kernelPass)
+      .set({ availableAt: new Date(0) })
+      .where(eq(kernelPass.name, emailPurchaseDiscoveryPass.name));
     expect(await runOnePass(ctx.db, kernel.registry)).toBe(true);
     const [proposal] = await readEntityConnections(ctx.db, f.source);
     if (!proposal) throw new Error("Synthetic Email proposal missing");

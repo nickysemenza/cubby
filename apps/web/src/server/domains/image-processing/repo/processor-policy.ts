@@ -5,6 +5,7 @@ import {
 } from "@cubby/schemas/image-identification";
 import {
   imageProcessingJobKind,
+  type ImageProcessingJobKind,
   imageProcessingJobState,
   IMAGE_DESCRIPTION_PROMPT_REVISION,
   IMAGE_DESCRIPTION_RESULT_SCHEMA_REVISION,
@@ -70,6 +71,26 @@ export const IMAGE_IDENTIFICATION_PROCESSOR_REVISION = stableProcessorRevision(
     IMAGE_IDENTIFICATION_RESULT_SCHEMA_REVISION,
   ].join("/"),
 );
+
+/**
+ * Which executor runs a job, fixed by its identity: Apple devices run subject
+ * lifts, Apple descriptions and the JPEG preparation an AVIF cloud
+ * description needs; the server runs every other cloud call.
+ */
+export function imageProcessingLane(job: {
+  kind: ImageProcessingJobKind;
+  processorRevision: number;
+  contentType: string | null;
+}): "cloud" | "device" {
+  if (job.kind === "subject_lift") return "device";
+  if (
+    job.kind === "describe_image" &&
+    (job.processorRevision === IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION ||
+      job.contentType === "image/avif")
+  )
+    return "device";
+  return "cloud";
+}
 
 /** Current cloud evidence satisfies automatic attention for stopped Apple refusal or structured-output failures only. */
 export function appleFailureCoveredByCloudDescriptionSql(input: {

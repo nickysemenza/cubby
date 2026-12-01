@@ -29,6 +29,7 @@ import {
   startPass,
   type PassPageTransaction,
 } from "~/server/kernel/api";
+import { passPageLimit } from "~/server/kernel/context";
 
 import { announceMailDiscoveryVacancy } from "./lifecycle";
 
@@ -90,7 +91,7 @@ async function reconcileStuckRunPasses(
       AND (p."claimToken" IS NULL OR p."claimDeadline" <= now())
       AND (r.status = ${runStatus.enum.running}
         OR (r.status = ${runStatus.enum.paused_auth} AND r."failureCode" = 'execution_limit'))
-    LIMIT 100`);
+    LIMIT ${passPageLimit(100)}`);
     const kernel = await import("~/server/kernel/api");
     const write = {
       table: (await import("~/server/db/retained-tables")).run,

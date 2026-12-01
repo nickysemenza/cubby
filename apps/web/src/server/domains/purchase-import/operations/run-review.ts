@@ -371,6 +371,13 @@ function staleRunWhere(cutoff: Date) {
         or(isNull(runTable.heartbeatAt), lt(runTable.heartbeatAt, cutoff)),
       ),
     ),
+    // A prepared file import waits for its caller's resolutions. A gate refusal
+    // leaves no commit row, so age alone cannot distinguish it from review.
+    or(
+      ne(runTable.purpose, runPurpose.enum.file_import),
+      sql`NOT EXISTS (SELECT 1 FROM "RunOperation" o WHERE o."runId" = "Run".id AND o.kind = 'prepare_purchase_import' AND o.state = ${importOperationStatusOut.shape.state.enum.completed})`,
+      sql`EXISTS (SELECT 1 FROM "RunOperation" o WHERE o."runId" = "Run".id AND o.kind = 'commit_purchase_import')`,
+    ),
     notInArray(runTable.purpose, [...EXECUTED_RUN_PURPOSES]),
     or(
       ne(runTable.purpose, runPurpose.enum.photo_inventory),

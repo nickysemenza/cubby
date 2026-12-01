@@ -16,3 +16,20 @@ export const withScopeWorkClass = <T>(
   routine: boolean,
   work: () => Promise<T>,
 ): Promise<T> => routineScopeWork.run(routine, work);
+
+// A nested reconcile can change the class of the scopes it dirties. Its gate
+// and batch size still belong to the Pass which started the transaction.
+const passPage = new AsyncLocalStorage<{
+  routine: boolean;
+  failures: number;
+}>();
+export const withPassPage = <T>(
+  routine: boolean,
+  failures: number,
+  work: () => Promise<T>,
+) =>
+  passPage.run({ routine, failures }, () => withScopeWorkClass(routine, work));
+export const routineGate = () =>
+  isRoutineScopeWork() || passPage.getStore()?.routine === true;
+export const passPageLimit = (limit: number) =>
+  Math.max(1, Math.floor(limit / 2 ** (passPage.getStore()?.failures ?? 0)));

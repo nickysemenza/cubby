@@ -15,6 +15,7 @@ import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { STALE_STATEMENT_ACCOUNT } from "~/server/domains/financial-transaction/repo/bank-event";
+import { pausedImageAdmission } from "~/server/domains/image-processing/repo/device-backlog";
 import { loadRunController } from "~/server/domains/run/repo/control-scope";
 import { workRunVisibleTo } from "~/server/domains/run/repo/work-owners";
 import { CLASSIFY_HISTORY } from "~/server/domains/transaction-import/repo/statement-history";
@@ -49,10 +50,11 @@ export async function readBackgroundWork(
   },
   now: Date = new Date(),
 ): Promise<BackgroundWork> {
-  const [kernel, schedule, controller] = await Promise.all([
+  const [kernel, schedule, controller, pausedImageLanes] = await Promise.all([
     productionKernel(),
     readWorkSchedule(),
     viewer.runId ? undefined : loadRunController(db, viewer),
+    pausedImageAdmission(db, now),
   ]);
   const viewerCanRunNow = Boolean(controller);
   const observedAt = now.toISOString();
@@ -273,7 +275,7 @@ export async function readBackgroundWork(
           AND p.cursor->>'evidenceWait'='true' THEN 'statement_evidence' ELSE p."waitCause" END, p.attempts,
         p."maxAttempts", false, p."runId",
         target."scopeKind", target."scopeKey",
-        p."createdAt", ${passRoutine}, true, false, p."lastError" IS NOT NULL,
+        p."createdAt", ${passRoutine}, true, false, p."transientFailures" > 0 OR p."lastError" IS NOT NULL,
         (${viewerCanRunNow} AND ${passCanRunNow(sql`p`, sql`now()`, viewer.userId)})
       FROM "Pass" p JOIN passes ON passes.name=p.name
       LEFT JOIN pass_targets target ON target.name=p.name AND target.key=p.key
@@ -387,6 +389,7 @@ export async function readBackgroundWork(
   `);
   const snapshot = backgroundWork.parse({
     observedAt,
+    pausedImageLanes,
     schedule: {
       timeZone: WORK_WINDOW_TIME_ZONE,
       current: windows.current
