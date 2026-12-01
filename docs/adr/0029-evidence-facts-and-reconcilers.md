@@ -1107,7 +1107,9 @@ and approval cannot bypass the unresolved disagreement; evidence or a decision
 must first resolve it. The scope keeps the reconciler's gaps: an order whose
 new itemization contradicts recorded lines with equal totals is agent work
 (map each line by a `line-record` decision); unequal totals are a settlement
-conflict for a member.
+conflict for a member. A sole
+[total-only confirmation](../import-evidence-convergence.md#total-only-usd-confirmations)
+whose total equals the recorded priced lines is no contradiction.
 
 ### 12. Cutover migration
 
