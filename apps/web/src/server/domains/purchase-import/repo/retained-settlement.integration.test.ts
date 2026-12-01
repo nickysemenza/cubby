@@ -720,6 +720,24 @@ describe("settlement from retained order evidence", () => {
 
     await charge(setup.card.id, { amount: 41, postedDate: "2026-09-03" });
     expect(await needs(posted.id)).toEqual(["decision", "exclusive"]);
+
+    // An unattributed original still loses its authority when revised.
+    const revision = await syntheticOrder(
+      setup,
+      run,
+      "SYNTHETIC-PROOF",
+      42,
+      "f",
+    );
+    for (const id of [observation.id, revision.id]) {
+      await getDb(ctx.db)
+        .update(sourceOrderObservation)
+        .set({ ledgerPartyId: null })
+        .where(eq(sourceOrderObservation.id, id));
+    }
+    expect(await needs(posted.id)).toEqual(
+      expect.arrayContaining(["source", "owner"]),
+    );
   });
 
   async function syntheticOrder(

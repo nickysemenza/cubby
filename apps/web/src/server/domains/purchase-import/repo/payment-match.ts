@@ -1565,7 +1565,7 @@ export const paymentMatching: Pick<
 const orderProofRow = z.object({
   id: z.string(),
   head: z.boolean(),
-  purchaser: z.string(),
+  purchaser: z.string().nullable(),
   purchases: z.array(z.object({ orderId: z.string(), event: z.string() })),
   posting: z
     .object({
@@ -1649,7 +1649,7 @@ export async function orderProofDependencies(
   const rows = await q.execute<z.input<typeof orderProofRow>>(sql`
     SELECT c.id,
       NOT EXISTS (SELECT 1 FROM "SourceOrderObservation" r
-        WHERE r."ledgerPartyId" = o."ledgerPartyId" AND r."orderKey" = o."orderKey"
+        WHERE r."ledgerPartyId" IS NOT DISTINCT FROM o."ledgerPartyId" AND r."orderKey" = o."orderKey"
           AND (r."createdAt", r.id) > (o."createdAt", o.id))
       AND NOT EXISTS (SELECT 1 FROM "Decision" d
         WHERE d.channel = ${decisionChannel.enum.assignment} AND d.subject = c.event

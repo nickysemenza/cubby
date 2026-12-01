@@ -84,7 +84,7 @@ export type OrderProofRead = {
   orderedOn: string | null;
   vendorId: string;
   /** The source's member, or the member its Vendor Account names. */
-  purchaser: string;
+  purchaser: string | null;
   /** Live Purchases at the Vendor retaining that reference, by owning event. */
   refEvents: readonly string[];
   /** The destination event's own bank charge. */
@@ -140,7 +140,8 @@ export function orderProofGaps(
     !withinPostingDateWindow(posting.date, read.orderedOn)
   )
     gaps.add("date");
-  if (posting.purchaser !== read.purchaser) gaps.add("owner");
+  if (!read.purchaser || posting.purchaser !== read.purchaser)
+    gaps.add("owner");
   if (posting.merchantVendors.some((vendor) => vendor !== read.vendorId))
     gaps.add("merchant");
   if (
