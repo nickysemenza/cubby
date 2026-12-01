@@ -1421,6 +1421,16 @@ order number and goes through reviewed source reconciliation, which replaces
 the aggregate and reuses each unpriced acquisition once. The unpriced-line
 data-quality gap stays visible until then.
 
+A total-only confirmation that reaches a Purchase already holding priced item
+lines restates them when it is the order's only source, its printed total
+equals the sum of those lines, the Purchase has no aggregate Expense and no
+line decision is recorded. The recorded lines stay as they are, with their
+titles, costs, Products, quantities and attribution: no aggregate or unpriced
+line is added and no line mapping is asked. The header, payment evidence and
+settlement still follow the source, so a missing bank charge or unexplained
+settlement remains its own gap. An unequal total, a second source, a recorded
+aggregate or any line decision keeps the source-correspondence question.
+
 ### Purchases waiting for order details
 
 A Vendor's shipping or delivery notice that prints one order number, when no

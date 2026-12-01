@@ -72,6 +72,7 @@ import { recordSourceTransactionRecords } from "~/server/domains/transaction-imp
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { buildCrudServices } from "~/server/http/request-context";
+import { decide } from "~/server/kernel/api";
 import { computeBatch } from "~/server/kernel/compute";
 import { difference } from "~/server/kernel/diff";
 import { productionKernel } from "~/server/kernel/kernel";
@@ -934,6 +935,50 @@ describe("import order convergence", { timeout: 30_000 }, () => {
       eventKey: aggregate.id,
       basis: "proven",
     });
+
+    // A total-only confirmation restates recorded priced items only when its
+    // printed total equals their sum and no line decision says otherwise.
+    const mapping = "how the new source corresponds to recorded item spending";
+    const printUnpriced = (printedGrandTotal: number) =>
+      q
+        .update(schema.sourceOrderObservation)
+        .set({
+          extraction: {
+            status: "needs_review",
+            reason: "unpriced_itemization",
+            detail: "The confirmation prints no item prices.",
+            candidate: {
+              ...capture.extraction.candidate!,
+              orderedAt: purchase.date,
+              printedGrandTotal,
+              lines: capture.extraction.candidate!.lines.map((line) => ({
+                ...line,
+                amount: null,
+              })),
+            },
+          },
+        })
+        .where(eq(schema.sourceOrderObservation.id, capture.id));
+    await printUnpriced(41);
+    expect((await plan()).gaps).toContain(mapping);
+    await printUnpriced(Number(aggregate.cost) / 100);
+    const restated = await plan();
+    expect(restated.gaps).not.toContain(mapping);
+    expect(restated).toMatchObject({ inserts: [], removals: [] });
+    expect(restated.updates.map((row) => row.target.name)).not.toContain(
+      "Expense",
+    );
+    await decide(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "set",
+        subject: `purchaseEvent:${scope.key}`,
+        field: "line:0",
+        value: { kind: "expense_only" },
+        scopes: [scope],
+      },
+    ]);
+    expect((await plan()).gaps).toContain(mapping);
   });
 
   it.each(SOURCE_ORDERS.map((order) => [order]))(

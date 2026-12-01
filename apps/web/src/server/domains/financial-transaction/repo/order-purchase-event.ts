@@ -889,6 +889,7 @@ export function reconcileOrderPurchase(
         `line-record:${line.binding?.stableLineId ?? line.lineIndex}`,
       ),
   );
+  let recordedItemization = false;
   if (lineMatch.decision.kind === "conflict" && !mapped) {
     // Equal totals leave only which recorded line each source line is: an
     // agent maps them through line-record decisions. Unequal totals are a
@@ -899,23 +900,39 @@ export function reconcileOrderPurchase(
         recordedTotal === null || row.cost === null
           ? null
           : recordedTotal + row.cost;
-    if (
+    const sameTotal =
       accepted.totalMinor !== null &&
       recordedTotal !== null &&
-      accepted.totalMinor === recordedTotal
-    )
-      c.gap.evidence(
-        "how the new source corresponds to recorded item spending",
-        "agent",
+      accepted.totalMinor === recordedTotal;
+    // The only source prints a total and no item prices, and the recorded
+    // priced items already sum to it: the source restates them, so they stay
+    // as recorded and settlement continues. A recorded aggregate, a second
+    // source or any line decision keeps the mapping question.
+    recordedItemization =
+      sameTotal &&
+      accepted.policy.unpricedItemization &&
+      ownOrders.length === 1 &&
+      !!existingPurchase &&
+      !recordedLump &&
+      ![...scopeChoices.keys()].some(
+        (field) =>
+          field.startsWith("line:") || field.startsWith("line-record:"),
       );
-    else
-      c.gap.decision(
-        "how the new source corresponds to recorded item spending",
-      );
-    c.disagree("new source itemization contradicts recorded spending", {
-      asked: true,
-    });
-    return keepAcceptedManualGraph(input, c, manualSeeds);
+    if (!recordedItemization) {
+      if (sameTotal)
+        c.gap.evidence(
+          "how the new source corresponds to recorded item spending",
+          "agent",
+        );
+      else
+        c.gap.decision(
+          "how the new source corresponds to recorded item spending",
+        );
+      c.disagree("new source itemization contradicts recorded spending", {
+        asked: true,
+      });
+      return keepAcceptedManualGraph(input, c, manualSeeds);
+    }
   }
   const usedLines = new Set<string>();
   const purchaseId = existingPurchase
@@ -945,7 +962,36 @@ export function reconcileOrderPurchase(
           lines: accepted.lines,
         })
       : [];
-  if (accepted.policy.unpricedItemization && accepted.totalMinor !== null) {
+  const retained: OrderSeed[] = [];
+  if (recordedItemization)
+    for (const [target, kept] of [
+      [expenseRecords, keptExpenses],
+      [attributionRecords, keptAttributions],
+    ] as const)
+      for (const key of c.existing(target)) {
+        // A reviewed record decision still writes its own record below.
+        if (
+          seeds.some(
+            (seed) =>
+              seed.target === target &&
+              seed.naturalKey === key &&
+              !seed.baseline,
+          )
+        )
+          continue;
+        retainPurchaseValue(c, target, key);
+        kept.add(key);
+        retained.push(
+          ...manualSeeds.filter(
+            (seed) => seed.target === target && seed.naturalKey === key,
+          ),
+        );
+      }
+  if (
+    accepted.policy.unpricedItemization &&
+    accepted.totalMinor !== null &&
+    !recordedItemization
+  ) {
     const existingKey = oldLump
       ? ownKeyFor(c, expenseRecords, oldLump.id)
       : null;
@@ -976,7 +1022,7 @@ export function reconcileOrderPurchase(
       keptExpenses.add(key);
     }
   }
-  for (const order of allLines)
+  for (const order of recordedItemization ? [] : allLines)
     for (const line of order.lines) {
       const retainedLine = scopeChoices.get(
         `line-record:${line.binding?.stableLineId ?? line.lineIndex}`,
@@ -1469,5 +1515,6 @@ export function reconcileOrderPurchase(
   if (!matched.size) c.gap.evidence("the bank charge", sourceActor("the bank"));
   if (manualSeeds.length)
     keepUnchangedManualOrderBindings(input, c, manualSeeds);
+  if (retained.length) keepAcceptedManualBindings(input, c, retained);
   return c.done();
 }
