@@ -91,6 +91,7 @@ import {
   assertMemberDistinctForImport,
   mailOutcomeHistory,
 } from "~/server/domains/purchase-import/repo/purchase-link-choice";
+import { readSenderAttributions } from "~/server/domains/purchase-import/repo/sender-attribution-read";
 import { settleOrderEvidence } from "~/server/domains/purchase-import/repo/settle-order-evidence";
 import { deletePurchases } from "~/server/domains/purchase/repo/purchase";
 import {
@@ -1627,15 +1628,19 @@ describe("public mail tool", () => {
       const vendor = await insertWithShortcode(ctx.db, "vendor", {
         name: "Synthetic subscription seller",
         website: "https://shop.example",
+        orderEmailSenders: ["orders@shop.example"],
+        orderEmailSenderPolicies: { "orders@shop.example": "confirmed" },
       });
       const source = await retainedMailFixture(ctx.db, {
         ledgerPartyId: party.id,
         mailboxId,
         messageId: "ambiguous-order-link",
         checksum: "a".repeat(64),
-        vendorId: vendor.id,
         bodyText: "Order SYN-LINK-41 confirmation.",
       });
+      expect(
+        await readSenderAttributions(ctx.db, ["orders@shop.example"]),
+      ).toMatchObject([{ state: "verified", vendorId: vendor.shortcode }]);
       await getDb(ctx.db)
         .update(emailTable)
         .set({
