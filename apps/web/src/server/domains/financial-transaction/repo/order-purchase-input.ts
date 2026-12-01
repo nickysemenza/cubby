@@ -28,7 +28,6 @@ import { sqlEnumConstant } from "~/server/db/sql-enum";
 import type { Input } from "~/server/domains/financial-transaction/repo/purchase-event-input";
 import { orderBookingInput } from "~/server/domains/purchase-import/policy/order-booking";
 import { orderEventKey } from "~/server/domains/purchase-import/policy/payment-keys";
-import { paymentBankEventKey } from "~/server/domains/purchase-import/policy/payment-keys";
 import { recordedAttributionMargins } from "~/server/domains/purchase-import/policy/replacement-attributions";
 import { acceptedOrdersBoundTo } from "~/server/domains/purchase-import/repo/accepted-order-read";
 import { parseMailSourceKey } from "~/server/domains/purchase-import/repo/import-scope";
@@ -236,13 +235,11 @@ export async function loadOrderPurchaseInput(
   reads: ScopeReads,
   input: BankInput,
   productReferences: readonly string[],
+  {
+    eventBindings,
+    storedBindings,
+  }: { eventBindings: Binding[]; storedBindings: Binding[] },
 ): Promise<Input> {
-  const events = [input.key, paymentBankEventKey(input.key)];
-  // Same-tick reads of the same events share one statement.
-  const [eventBindings, storedBindings] = await Promise.all([
-    reads.bindings({ events }),
-    reads.bindings({ events, accepted: true }),
-  ]);
   const [facts, boundOrders, boundPayments] = await Promise.all([
     reads.facts(orderEvidence, [input.key]),
     reads.rows(
@@ -308,6 +305,12 @@ export async function loadOrderPurchaseInput(
         parties: input.parties,
       }),
     };
+  // The bank-input phase already read the expense, allocation and payment
+  // indexes of every loaded Purchase through this same scope reader.
+  const loadedPurchases = new Set<string>(input.purchases.map((row) => row.id));
+  const observedPurchaseIds = new Set<string>(
+    observations.flatMap((row) => (row.purchaseId ? [row.purchaseId] : [])),
+  );
   const [observedPayments, priorOrderPayments] = await Promise.all([
     reads.lookup(
       purchasePaymentEvidence,
@@ -317,7 +320,7 @@ export async function loadOrderPurchaseInput(
     reads.lookup(
       purchasePaymentEvidence,
       purchasePayments,
-      observations.flatMap((row) => (row.purchaseId ? [row.purchaseId] : [])),
+      [...observedPurchaseIds].filter((id) => !loadedPurchases.has(id)),
     ),
   ]);
   const payments = unique([
@@ -360,6 +363,9 @@ export async function loadOrderPurchaseInput(
       ),
     ]),
   ];
+  const additionalPurchaseIds = purchaseIds.filter(
+    (id) => !loadedPurchases.has(id),
+  );
   const [
     purchases,
     expenses,
@@ -370,13 +376,17 @@ export async function loadOrderPurchaseInput(
     ownedExpenses,
   ] = await Promise.all([
     reads.rows(purchase, purchaseIds),
-    reads.lookup(expense, purchaseExpenses, purchaseIds),
+    reads.lookup(expense, purchaseExpenses, additionalPurchaseIds),
     reads.lookup(
       financialTransactionAllocation,
       purchaseAllocations,
-      purchaseIds,
+      additionalPurchaseIds,
     ),
-    reads.lookup(purchasePaymentEvidence, purchasePayments, purchaseIds),
+    reads.lookup(
+      purchasePaymentEvidence,
+      purchasePayments,
+      additionalPurchaseIds.filter((id) => !observedPurchaseIds.has(id)),
+    ),
     reads.lookup(expense, unlinkedProductExpenses, [
       ...new Set([
         ...productReferences,

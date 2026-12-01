@@ -7,6 +7,7 @@ import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 import { STATEMENT_HISTORY_PASS } from "@cubby/schemas/statement-decision";
 import { minorToMoney, moneyToMinor } from "@cubby/shared";
 import { sql } from "drizzle-orm";
+import { groupBy, uniq } from "es-toolkit";
 
 import { shiftPlainDate } from "~/lib/household-date";
 import { sourceOccurrenceHasUnresolvedHistory } from "~/server/db/computed/source-occurrence-history-sql";
@@ -916,44 +917,57 @@ export function createBankEvent({
       const sources = new Set(
         loaded.map(([, input]) => input.occurrence?.source),
       );
-      await Promise.all(
-        loaded.map(async ([key, input]) => {
-          const head = input.observations.find(
-            (row) => row.id === input.occurrence?.currentObservationId,
-          );
-          if (
-            !head ||
-            owned.some((row) => row.scopeKey === key) ||
-            input.occurrence?.acceptedTransactionId ||
-            (!input.candidates.length && sources.size < 2)
-          )
-            return;
+      const unbooked = loaded.flatMap(([key, input]) => {
+        const head = input.observations.find(
+          (row) => row.id === input.occurrence?.currentObservationId,
+        );
+        return head &&
+          !owned.some((row) => row.scopeKey === key) &&
+          !input.occurrence?.acceptedTransactionId &&
+          (input.candidates.length || sources.size >= 2)
+          ? [{ key, input, head }]
+          : [];
+      });
+      const targetsByScope = new Map(
+        unbooked.map(
+          ({ key, input }) =>
+            [key, input.candidates.map((row) => row.id)] as const,
+        ),
+      );
+      const links = await reads.selectEach(
+        recordKey,
+        new Map(
+          [...targetsByScope].map(([key, ids]) => [
+            key,
+            ids.map((id) => `record:financialTransaction:${id}`),
+          ]),
+        ),
+        sql`${recordKey.scopeKind}='bankEvent' AND ${recordKey.entity}=${"financialTransaction"} AND ${recordKey.entityId}=ANY(${textArrayParam(uniq([...targetsByScope.values()].flat()))}::uuid[]) AND ${recordKey.mergedAt} IS NULL AND ${recordKey.rejectedAt} IS NULL`,
+      );
+      const linksByTarget = groupBy(
+        links.filter((link) => !link.scopeKey.startsWith("manual:")),
+        (link) => link.entityId,
+      );
+      const peerSets = await Promise.all(
+        unbooked.map(async ({ key, input, head }) => {
           const scoped = reads.for(key);
-          const targets = input.candidates.map((row) => row.id);
-          if (targets.length) {
-            const links = await scoped.select(
-              recordKey,
-              targets.map((id) => `record:financialTransaction:${id}`),
-              sql`${recordKey.scopeKind}='bankEvent' AND ${recordKey.entity}=${"financialTransaction"} AND ${recordKey.entityId}=ANY(${textArrayParam(targets)}::uuid[]) AND ${recordKey.mergedAt} IS NULL AND ${recordKey.rejectedAt} IS NULL`,
-            );
-            const occurrenceLinks = links.filter(
-              (link) => !link.scopeKey.startsWith("manual:"),
-            );
-            const linked = await scoped.rows(
-              sourceOccurrence,
-              occurrenceLinks.map((link) => link.scopeKey),
-            );
-            for (const link of occurrenceLinks) {
-              const row = linked.get(link.scopeKey);
-              if (
-                row &&
-                row.source === head.source &&
-                !row.deletedAt &&
-                !row.withdrawnAt &&
-                !row.supersededByOccurrenceId
-              )
-                input.sameSourceTargets.add(link.entityId);
-            }
+          const occurrenceLinks = input.candidates.flatMap(
+            (row) => linksByTarget[row.id] ?? [],
+          );
+          const linked = await scoped.rows(
+            sourceOccurrence,
+            occurrenceLinks.map((link) => link.scopeKey),
+          );
+          for (const link of occurrenceLinks) {
+            const row = linked.get(link.scopeKey);
+            if (
+              row &&
+              row.source === head.source &&
+              !row.deletedAt &&
+              !row.withdrawnAt &&
+              !row.supersededByOccurrenceId
+            )
+              input.sameSourceTargets.add(link.entityId);
           }
           const nearby = await scoped.lookup(
             sourceTransactionRecord,
@@ -975,35 +989,46 @@ export function createBankEvent({
               owners.get(row.occurrenceId)?.currentObservationId === row.id &&
               !row.deletedAt,
           );
-          const booked = others.length
-            ? await scoped.select(
-                recordKey,
-                others.map((row) =>
-                  scopeOwnerKey({ kind: "bankEvent", key: row.occurrenceId }),
-                ),
-                sql`${recordKey.scopeKind}='bankEvent' AND ${recordKey.entity}=${"financialTransaction"} AND ${recordKey.scopeKey}=ANY(${textArrayParam(others.map((row) => row.occurrenceId))})`,
-              )
-            : [];
-          for (const row of others) {
-            const owner = owners.get(row.occurrenceId)!;
-            if (
-              !owner.deletedAt &&
-              !owner.withdrawnAt &&
-              !owner.supersededByOccurrenceId &&
-              owner.disposition !== "ignored"
-            )
-              input.peers.push({
-                inBatch: keys.includes(owner.id),
-                owner,
-                observation: row,
-                transactionId:
-                  owner.acceptedTransactionId ??
-                  booked.find((b) => b.scopeKey === owner.id)?.entityId ??
-                  null,
-              });
-          }
+          return { key, input, owners, others };
         }),
       );
+      const peersByScope = new Map(
+        peerSets.map(
+          ({ key, others }) =>
+            [key, others.map((row) => row.occurrenceId)] as const,
+        ),
+      );
+      const booked = await reads.selectEach(
+        recordKey,
+        new Map(
+          [...peersByScope].map(([key, ids]) => [
+            key,
+            ids.map((id) => scopeOwnerKey({ kind: "bankEvent", key: id })),
+          ]),
+        ),
+        sql`${recordKey.scopeKind}='bankEvent' AND ${recordKey.entity}=${"financialTransaction"} AND ${recordKey.scopeKey}=ANY(${textArrayParam(uniq([...peersByScope.values()].flat()))})`,
+      );
+      const bookedByScope = groupBy(booked, (row) => row.scopeKey);
+      for (const { input, owners, others } of peerSets) {
+        for (const row of others) {
+          const owner = owners.get(row.occurrenceId)!;
+          if (
+            !owner.deletedAt &&
+            !owner.withdrawnAt &&
+            !owner.supersededByOccurrenceId &&
+            owner.disposition !== "ignored"
+          )
+            input.peers.push({
+              inBatch: keys.includes(owner.id),
+              owner,
+              observation: row,
+              transactionId:
+                owner.acceptedTransactionId ??
+                bookedByScope[owner.id]?.[0]?.entityId ??
+                null,
+            });
+        }
+      }
       // One read per descriptor, recorded only for the scopes that learn from
       // it. Learning stays within one provider account identity: another
       // member's account under the same descriptor teaches nothing.
