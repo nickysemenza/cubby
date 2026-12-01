@@ -1470,6 +1470,9 @@ When a member binds an accepted line to a Product, the writer closes an open
 source-line Product finding only when its producer fingerprint proves the same
 observation, line and reason and the live Expense still names that Product.
 Replacement findings use their exact Expense identity for the same check.
+An audit finding whose sole effect is a missing Product uses its exact Expense
+identity. The audit preserves separate identity, quantity and package questions;
+binding one Product cannot settle those questions.
 Replay applies the same check without duplicating a resolution. Other findings
 remain open until their own evidence is resolved.
 An older source-wide Product finding closes only when its retained source

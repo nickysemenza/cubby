@@ -1400,7 +1400,7 @@ async function settleAcceptedProductFindings(
         ),
       )
       .for("update");
-    const { resolveRunFindingRow } =
+    const { resolveRunFindingRow, settleMissingProductFindings } =
       await import("~/server/domains/run/repo/run-finding");
     const { reconciliationFingerprint } =
       await import("~/server/domains/purchase-import/repo/reconciliation-observations");
@@ -1477,6 +1477,16 @@ async function settleAcceptedProductFindings(
         ? await resolveOrThrow(db, "product", line.productId)
         : current?.productId;
       if (!selectedProduct || current?.productId !== selectedProduct) continue;
+      await settleMissingProductFindings(tx, {
+        expenseId: expenseRow.id,
+        actorUserId: actor.userId,
+        ledgerPartyId,
+        metadata: {
+          kind: "accepted_product_identity",
+          sourceOrderId: state.fact.id,
+          lineIndex: line.lineIndex,
+        },
+      });
       const prefix = `Product resolution is required for “${item.title}”: `;
       for (const finding of open) {
         if (!finding.summary.startsWith(prefix)) continue;

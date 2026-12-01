@@ -65,6 +65,7 @@ import {
   foldChargeInto,
   renameChargeOrderId,
 } from "~/server/domains/purchase/repo/purchase";
+import { settleMissingProductFindings } from "~/server/domains/run/repo/run-finding";
 import {
   assertClassificationPolicies,
   classificationFieldsToClear,
@@ -789,6 +790,12 @@ export const updateExpense = defineMutationWriter({
         // A Product or category change can put a Product where its spending
         // category forbids one.
         await validateProductPolicy(tx, { expenseIds: [state.id] });
+        if (resolvedProductId && actor.channel !== "system")
+          await settleMissingProductFindings(tx, {
+            expenseId: state.id,
+            actorUserId: actor.userId,
+            metadata: { kind: "expense_product_identity" },
+          });
         if (state.nestedBefore)
           await auditNestedChanges(
             tx,
@@ -864,6 +871,12 @@ export const updateExpense = defineMutationWriter({
         tx,
         resolved ? { purchaseId: resolved } : { expenseIds: [state.id] },
       );
+      if (resolvedProductId && actor.channel !== "system")
+        await settleMissingProductFindings(tx, {
+          expenseId: state.id,
+          actorUserId: actor.userId,
+          metadata: { kind: "expense_product_identity" },
+        });
       if (state.nestedBefore)
         await auditNestedChanges(
           tx,
