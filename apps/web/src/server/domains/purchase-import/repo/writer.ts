@@ -340,6 +340,7 @@ export function lineProductResolver(
     productId: ProductId;
     line: ExtractedPurchaseLine;
     isPrimary: boolean;
+    automatic: boolean;
   })[] = [];
 
   const emit = async (proposals: readonly ProductMatchProposal[]) => {
@@ -447,6 +448,7 @@ export function lineProductResolver(
     line: ExtractedPurchaseLine,
     source: string,
     reviewed: boolean,
+    automatic: boolean,
   ) => {
     const identifiers = learnedIdentifiers(line, source);
     if (!identifiers.length) return;
@@ -470,7 +472,12 @@ export function lineProductResolver(
       const key = learnedKey(identifier);
       const owner = pendingOwners.get(key) ?? owners.get(key);
       if (owner) {
-        if (owner !== productId)
+        if (owner !== productId) {
+          if (automatic)
+            throw new PurchaseProductExternalIdCollisionError({
+              ...identifier,
+              ownerProductId: parseEntityId("product", owner),
+            });
           proposals.push(
             collisionProposal(
               line,
@@ -479,13 +486,14 @@ export function lineProductResolver(
               parseEntityId("product", owner),
             ),
           );
+        }
         continue;
       }
       const slot = primarySlotKey(productId, identifier);
       const isPrimary = !primaries.has(slot) && !pendingPrimaries.has(slot);
       pendingOwners.set(key, productId);
       if (isPrimary) pendingPrimaries.add(slot);
-      pending.push({ ...identifier, productId, line, isPrimary });
+      pending.push({ ...identifier, productId, line, isPrimary, automatic });
     }
     await emit(proposals);
   };
@@ -530,7 +538,13 @@ export function lineProductResolver(
         if (!shortcode)
           throw new Error("The reviewed Product no longer exists.");
         shortcodes.set(reviewedId, shortcode);
-        await learn(reviewedId, line, source, true);
+        await learn(
+          reviewedId,
+          line,
+          source,
+          true,
+          decision.automatic ?? false,
+        );
         if (externalIdentity) byIdentity.set(externalIdentity, reviewedId);
         return reviewedId;
       }
@@ -570,7 +584,7 @@ export function lineProductResolver(
       });
       onCreated?.(created.id);
       shortcodes.set(created.id, created.shortcode);
-      await learn(created.id, line, source, false);
+      await learn(created.id, line, source, false, decision.automatic ?? false);
       if (externalIdentity) byIdentity.set(externalIdentity, created.id);
       byIdentity.set(titleKey, created.id);
       return created.id;
@@ -617,7 +631,10 @@ export function lineProductResolver(
             url: row.line.productUrl,
           });
         } catch (error) {
-          if (!(error instanceof PurchaseProductExternalIdCollisionError))
+          if (
+            row.automatic ||
+            !(error instanceof PurchaseProductExternalIdCollisionError)
+          )
             throw error;
           proposals.push(
             collisionProposal(
@@ -630,6 +647,19 @@ export function lineProductResolver(
         }
       }
       await emit(proposals);
+      const productIds = rows
+        .filter(
+          (row) => row.kind === "retailer_sku" && written.has(learnedKey(row)),
+        )
+        .map((row) => row.productId);
+      if (productIds.length)
+        await (
+          await import("~/server/domains/purchase-import/repo/retained-product-reconsideration")
+        ).reconsiderRetainedImportProductsAfterCommit(
+          tx,
+          options.actor,
+          productIds,
+        );
     },
   };
 }
@@ -642,6 +672,7 @@ export async function resolvePreparedImportProducts(
     lineIndex: number;
     line: ExtractedPurchaseLine;
     resolution: CommitPurchaseImportInput["resolutions"][number]["resolution"];
+    automatic?: boolean;
   }[],
   allowNew: boolean,
   actor: ActorContext,
@@ -768,6 +799,7 @@ export async function resolvePreparedImportProducts(
               ? await resolveOrThrow(db, "product", resolution.productId)
               : reused,
           promote: resolution.kind === "new" && !reused,
+          automatic: choice.automatic,
           distinctFrom,
           probability: 1,
           variantDoubt: false,

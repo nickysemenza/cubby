@@ -10,7 +10,7 @@ import type {
   RawProductPickerItem,
   RawProductResolveCandidate,
 } from "@cubby/schemas/product-raw-read";
-import { and, inArray, sql } from "drizzle-orm";
+import { and, sql } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import {
@@ -18,7 +18,7 @@ import {
   productBrandCodeSql,
 } from "~/server/db/computed/product-brand-sql";
 import { hasTextSql } from "~/server/db/computed/text-whitespace";
-import { getDb, unwrapDb } from "~/server/db/helpers/core";
+import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
 import { product } from "~/server/db/schema";
@@ -150,33 +150,74 @@ export const resolveProductNames = async (
   });
 };
 
-/** Ranked name/alias candidates only: semantic variant admission remains with the caller. */
-export const findProductNameCandidates = async (db: Database, name: string) => {
-  const [resolved] = await resolveNames(db, "product", [{ name }], {
-    create: false,
-  });
-  const ids = [
-    ...(resolved?.row ? [resolved.row.id] : []),
-    ...(resolved?.candidates.map(({ id }) => id) ?? []),
-  ];
-  if (ids.length === 0) return [];
-  const rows = await getDb(db)
-    .select({
-      id: product.id,
-      shortcode: product.shortcode,
-      name: product.name,
-      brandCode: productBrandCodeSql(product.brandId),
-      brandName: productBrandNameSql(product.brandId),
-      model: product.model,
-    })
-    .from(product)
-    .where(and(notDeleted(product), inArray(product.id, ids)));
+/** Batched name/alias candidates with exact and lexical results kept separate. */
+async function readProductNameMatches(
+  db: Database | DrizzleTransaction,
+  names: readonly string[],
+  includeLexical: boolean,
+) {
+  const queried = [...new Set(names)].filter((name) => name.trim());
+  const matches = queried.length
+    ? await resolveNames(
+        db,
+        "product",
+        queried.map((name) => ({ name })),
+        { create: false },
+      )
+    : [];
+  const idsByName = new Map(
+    queried.map((name, index) => {
+      const match = matches[index];
+      return [
+        name,
+        {
+          exact: Boolean(match?.row),
+          ids: [
+            ...(match?.row ? [match.row.id] : []),
+            ...(match?.row || includeLexical
+              ? (match?.candidates.map(({ id }) => id) ?? [])
+              : []),
+          ],
+        },
+      ];
+    }),
+  );
+  const ids = [...new Set([...idsByName.values()].flatMap(({ ids }) => ids))];
+  const rows = ids.length
+    ? await unwrapDb(db)
+        .select({
+          id: product.id,
+          shortcode: product.shortcode,
+          name: product.name,
+          brandCode: productBrandCodeSql(product.brandId),
+          brandName: productBrandNameSql(product.brandId),
+          model: product.model,
+        })
+        .from(product)
+        .where(
+          and(
+            notDeleted(product),
+            sql`${product.id} = ANY(${uuidArrayParam(ids)})`,
+          ),
+        )
+    : [];
   const byId = new Map(rows.map((row) => [row.id, row]));
-  return ids.flatMap((id) => {
-    const row = byId.get(id);
-    return row ? [row] : [];
-  });
-};
+  return new Map(
+    names.map((name) => {
+      const match = idsByName.get(name);
+      const candidates = (match?.ids ?? []).flatMap((id) => {
+        const row = byId.get(id);
+        return row ? [row] : [];
+      });
+      return [name, { candidates, exact: match?.exact ? candidates : [] }];
+    }),
+  );
+}
+
+export const findProductNameCandidatesByName = (
+  db: Database | DrizzleTransaction,
+  names: readonly string[],
+) => readProductNameMatches(db, names, true);
 
 /**
  * Live Products whose name or an alias equals `name` apart from letter case and
@@ -191,55 +232,12 @@ export const findExactProductNameMatches = async (
 export const findExactProductNameMatchesByName = async (
   db: Database | DrizzleTransaction,
   names: readonly string[],
-) => {
-  const queried = [...new Set(names)].filter((name) => name.trim());
-  // resolveNames answers each non-blank request in order.
-  const resolved = queried.length
-    ? await resolveNames(
-        db,
-        "product",
-        queried.map((name) => ({ name })),
-        { create: false },
-      )
-    : [];
-  const idsByName = new Map(
-    queried.map((name, index) => {
-      const match = resolved[index];
-      return [
-        name,
-        match?.row
-          ? [match.row.id, ...match.candidates.map(({ id }) => id)]
-          : [],
-      ];
-    }),
+) =>
+  new Map(
+    [...(await readProductNameMatches(db, names, false))].map(
+      ([name, { exact }]) => [name, exact],
+    ),
   );
-  const ids = [...new Set([...idsByName.values()].flat())];
-  const rows = ids.length
-    ? await unwrapDb(db)
-        .select({
-          id: product.id,
-          shortcode: product.shortcode,
-          name: product.name,
-          brandCode: productBrandCodeSql(product.brandId),
-          brandName: productBrandNameSql(product.brandId),
-        })
-        .from(product)
-        .where(
-          and(
-            notDeleted(product),
-            sql`${product.id} = ANY(${uuidArrayParam(ids)})`,
-          ),
-        )
-    : [];
-  return new Map(
-    names.map((name) => [
-      name,
-      (idsByName.get(name) ?? []).flatMap((id) =>
-        rows.filter((row) => row.id === id),
-      ),
-    ]),
-  );
-};
 
 /** Live lexical review fence: independent of embeddings and background indexing.
  * Brand plus two substantive item words ranks a possible duplicate, never proves a variant. */

@@ -82,6 +82,8 @@ export const lineExternalIdentity = (
 export type LineIdentityDecision = {
   productId: string | null;
   promote: boolean;
+  /** Automatic imports roll back if the exact identity changes during learning. */
+  automatic?: boolean;
   /**
    * The resolution affirmatively said this line is not a stocked item
    * (`expense_only`); distinct from a line left without a Product for lack of

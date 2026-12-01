@@ -36,6 +36,7 @@ import {
   setMailImport,
 } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import { readPurchaseAgentConversation } from "~/server/domains/purchase-import/service/agent-proxy";
+import { sweepImportedProductCategories } from "~/server/domains/purchase-import/service/import-category-sweep";
 import {
   findActivePurchaseAgentGrant,
   PURCHASE_AGENT_OAUTH_CLIENT_ID,
@@ -377,6 +378,11 @@ export const runHandlers = implementOperationDomain(runContract, {
         _runExecution: { run: runId, operationId },
       },
       context.actorContext,
+      undefined,
+      {
+        onProductsCreated: (productIds, parentRunId) =>
+          sweepImportedProductCategories(context, productIds, parentRunId),
+      },
     );
   },
   control: controlRunOperation,

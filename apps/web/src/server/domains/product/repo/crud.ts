@@ -1677,6 +1677,13 @@ export async function createProductRecord<TOutput>(
         );
       }
 
+      if (desiredExternalIds.some(({ kind }) => kind === "retailer_sku"))
+        await (
+          await import("~/server/domains/purchase-import/repo/retained-product-reconsideration")
+        ).reconsiderRetainedImportProductsAfterCommit(tx, actor, [
+          newProduct.id,
+        ]);
+
       if (pendingImageIds && pendingImageIds.length > 0) {
         // `pendingImageIds` are public `IMG-` codes; both the join-table write
         // and the read-back below key on `Image.id`, so resolve once and use
@@ -2108,6 +2115,10 @@ export async function updateProduct<TOutput>(
         });
       }
 
+      if (identifiersRequested || beforeProduct.name !== updated.name)
+        await (
+          await import("~/server/domains/purchase-import/repo/retained-product-reconsideration")
+        ).reconsiderRetainedImportProductsAfterCommit(tx, actor, [updated.id]);
       await recordChange(tx, { kind: "source", categories: ["product"] });
 
       if (readOutput) return readOutput(tx, updated);
