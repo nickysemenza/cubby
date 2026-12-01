@@ -5,7 +5,7 @@ import {
   type EmailPurchaseDecisionInput,
 } from "@cubby/schemas/email-actions";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -18,6 +18,7 @@ import {
 } from "~/server/db/schema";
 import { publishEmailLinkDecision } from "~/server/domains/email/repo/email-link-write";
 import { readExactOrderLinkCandidates } from "~/server/domains/email/repo/email-purchase-links";
+import { reopenMissingOriginalResearchForOrders } from "~/server/domains/email/repo/missing-original-disposition";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import {
@@ -82,7 +83,11 @@ export async function decideEmailPurchase(
         "Email evidence changed; refresh before deciding.",
       );
     const [target] = await q
-      .select({ row: purchase, owner: vendorAccount.ledgerPartyId })
+      .select({
+        row: purchase,
+        owner: vendorAccount.ledgerPartyId,
+        vendorId: vendorAccount.vendorId,
+      })
       .from(purchase)
       .leftJoin(
         vendorAccount,
@@ -134,6 +139,11 @@ export async function decideEmailPurchase(
         ? { decisionId: options.expectedDecisionId, emailId: mail.row.id }
         : undefined,
     );
+    if (input.decision === "linked" && target.row.orderId && target.vendorId)
+      await reopenMissingOriginalResearchForOrders(database, {
+        ledgerPartyId: mail.row.ledgerPartyId,
+        orders: [{ orderId: target.row.orderId, vendorId: target.vendorId }],
+      });
     if (input.decision === "linked")
       await decide(database, actor, [
         {
@@ -164,6 +174,40 @@ export async function linkExactOrderEmails(
   scope: { emailIds: readonly string[] } | { purchaseIds: readonly string[] },
 ): Promise<number> {
   const candidates = await readExactOrderLinkCandidates(db, scope);
+  const purchaseIds =
+    "purchaseIds" in scope
+      ? scope.purchaseIds
+      : [...new Set(candidates.map((row) => row.purchaseId))];
+  if (purchaseIds.length) {
+    const orders = await repositoryQueries(db)
+      .select({
+        orderId: purchase.orderId,
+        vendorId: vendorAccount.vendorId,
+        ledgerPartyId: sql<
+          string | null
+        >`coalesce(${purchase.purchaserOverrideId}, ${vendorAccount.ledgerPartyId})`,
+      })
+      .from(purchase)
+      .leftJoin(
+        vendorAccount,
+        and(
+          eq(vendorAccount.id, purchase.vendorAccountId),
+          isNull(vendorAccount.deletedAt),
+        ),
+      )
+      .where(
+        inArray(
+          purchase.id,
+          purchaseIds.map((id) => parseEntityId("purchase", id)),
+        ),
+      );
+    for (const order of orders)
+      if (order.orderId && order.vendorId && order.ledgerPartyId)
+        await reopenMissingOriginalResearchForOrders(db, {
+          ledgerPartyId: order.ledgerPartyId,
+          orders: [{ orderId: order.orderId, vendorId: order.vendorId }],
+        });
+  }
   const ids =
     "emailIds" in scope
       ? scope.emailIds

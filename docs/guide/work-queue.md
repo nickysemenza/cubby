@@ -150,6 +150,14 @@ something outside the household — and is separate from Owner: an automatic
 step can still wait on a member's evidence, and Waiting covers posting windows,
 the AI budget and paused Runs.
 
+Mail identity ambiguity goes to an agent session first while source or
+candidate research can change the match. A purchaser question and a current
+explicit member choice stay with the member at any age. A recent settlement
+conflict also stays with the member; an older unresolved settlement conflict
+starts with agent research. This age fallback remains a heuristic, not a
+member decision. Agent research does not grant authority to settle an
+unresolved member choice.
+
 A reconciliation investigation is actionable member work even when the
 automatic writer lacks evidence. Running status alone does not establish
 automatic execution: the Run source requires a Workflow-backed purpose or a

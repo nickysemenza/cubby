@@ -2842,10 +2842,14 @@ Entities without applicable weighted checks stay unassessed when it passes.
 
 A waiver (`DataException`, via `data_exception.set_exception`/`clear_exception`) records entity,
 check, reason and note, keyed by an `Entity(id, kind)` FK, for entities whose declaration sets
-`exceptions`. It turns that gap into `waived` until a member clears it; input changes, passing checks
-and commodity toggles never reopen it. Enabling exceptions requires an allowed-reason list per check
-(`EXCEPTION_REASONS` in `generic/data-quality/repo/exception-reasons.ts`, exposed as
-`exceptionReasons`). An exception goes with its entity when the entity is removed or merged away.
+`exceptions`. It turns that gap into `waived` until a member clears it; input changes and passing
+checks do not generally reopen it. Source owners may clear a waiver when new evidence invalidates
+its finding. Email's `email_original_missing` exception is limited to a confirmed deletion after
+retained and sibling sources are exhausted; restoring the original or recording a new event or
+linked order for the same member, vendor and exact order reference clears it. Enabling exceptions requires an
+allowed-reason list per check (`EXCEPTION_REASONS` in `generic/data-quality/repo/exception-reasons.ts`,
+exposed as `exceptionReasons`). An exception goes with its entity when the entity is removed or
+merged away.
 Recording a finding requires a nonblank explanation of what was checked and found, with source
 references where available; notes render Markdown source links on web and Apple, and controls never
 substitute the reason label for it. Clearing removes the finding and reopens the gap without blocking

@@ -640,7 +640,9 @@ async function queryWorkQueue(
     (unpublished ??= readSnapshotState(db).then((state) => {
       const finished = state.finishedAt ?? state.history.at(-1)?.finishedAt;
       return state.error
-        ? `Their derived inputs are unpublished; the derived-data pass failed: ${state.error}`
+        ? state.running
+          ? `Their derived inputs are unpublished. The derived-data pass is unfinished. Latest diagnostic: ${state.error}`
+          : `Their derived inputs are unpublished. The derived-data pass reported: ${state.error}`
         : `Their derived inputs are not published yet; the derived-data pass publishes them${finished ? ` (its last full pass finished ${finished})` : " (it has not finished a full pass)"}.`;
     }));
   return workQueueOutSchema.parse({

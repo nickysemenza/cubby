@@ -1524,6 +1524,7 @@ export const { definition, readSchemas } = defineEntityModel({
     // Relevance-conditional Email pipeline gaps; an unrelated Email can only
     // lack a member review.
     dataQuality: {
+      exceptions: true,
       // Rows the stored evaluator reads beyond its own row (ADR 0021).
       inputs: [
         {
@@ -1660,6 +1661,7 @@ export const { definition, readSchemas } = defineEntityModel({
           facet: "integrity",
           label: "Original",
           message: "The original content is not retained.",
+          exceptions: "inherit",
         },
         {
           id: "email_preview_missing",

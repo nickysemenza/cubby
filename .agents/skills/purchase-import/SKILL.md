@@ -293,7 +293,17 @@ charge is not a settlement until the settlement checks establish the match.
    When ownership changed after prepare, commit refuses with
    `MAIL_EVIDENCE_STALE`: prepare again under a new operation id and new
    `itemOperationId`s.
-4. Resolve every principal line. Prefer exact-variant identifiers: a
+4. Follow the prepared line's `requiresProductResolution`. Submit one explicit
+   resolution for every line marked `true`. A principal merchandise line
+   marked `false` may be omitted from `commit.resolutions` unless you are
+   intentionally recording an explicit `existing` or `new` choice. Cubby may
+   create its Product automatically only for a new order's primary merchandise
+   that is typed as a material or tool and has a stable Vendor SKU or ASIN with
+   no conflicting candidate. Commit rechecks live candidates before creating;
+   same-source replay preserves its existing binding, and an explicit choice
+   takes precedence over automatic creation.
+
+   For lines requiring a decision, prefer exact-variant identifiers: a
    per-variant retailer SKU, ASIN, UPC/GTIN, or exact manufacturer part number.
    A style, family, or model number shared by sizes or colors only ranks
    candidates. Then inspect Product aliases, names, and details. Before
@@ -335,8 +345,9 @@ charge is not a settlement until the settlement checks establish the match.
    Category with a reviewed `spending_classification_read.preview` then
    `spending_classification_write.apply` (`action: "expenses"`); left alone it
    lands in Uncategorized.
-5. Call `purchase_import.commit` with the preparation revision and every line
-   resolution. Do not use generic entity creation for imported Products or
+
+5. Call `purchase_import.commit` with the preparation revision and only the
+   required or intentionally explicit line resolutions. Do not use generic entity creation for imported Products or
    Expenses. A commit never starts Product research; unresolved Product facts
    wait in the Research queue. For an existing Purchase with exact manual
    item Expenses, explicit `new` or `existing` choices bind uniquely matching,

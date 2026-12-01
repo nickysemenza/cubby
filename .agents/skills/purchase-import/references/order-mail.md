@@ -21,6 +21,19 @@ back to their writer. Inspect classification progress before reviewing a retaine
 nor a new purchase. Funding pauses belong to the classifier Run. On resumption, inspect retained candidates from
 interrupted searches before repeating them.
 
+When Gmail confirms the original is deleted, keep the Email record and finish
+the exact-order search across retained and sibling messages before closing its
+`email_original_missing` research gap with `data_exception.set_exception`,
+reason `unavailable`. Use a free-form note that names the exact query and
+retained and sibling sources checked.
+The exception closes only this exhausted source gap; it does not resolve
+another Email's `waitingOn` dependency or dismiss its decision. A later related
+Email or restored original is new evidence: read its full retained content,
+confirm the order relationship and let the existing Mail and quality owners
+reopen eligible research. A new event for the same vendor and exact order
+reference also reopens the deleted Email's research. Do not infer that deletion itself supplies the
+missing order, purchaser or settlement facts.
+
 ## Record shipment evidence
 
 Purpose is direction relative to the household: incoming, outgoing or unknown.

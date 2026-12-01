@@ -74,6 +74,7 @@ import {
 } from "~/server/domains/email/repo/email-purchase-associations";
 import { writeUnreconciledEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
 import { loadEmailImportOutcomes } from "~/server/domains/email/repo/import-outcome";
+import { reopenMissingOriginalResearch } from "~/server/domains/email/repo/missing-original-disposition";
 import { attachFileToEntity } from "~/server/domains/image/repo/image-storage";
 import {
   readRetainedMail,
@@ -844,6 +845,11 @@ async function linkOrderMail(
         )
         .limit(1);
   if (!event) throw new Error("The Email event was not recorded.");
+  if (created)
+    await reopenMissingOriginalResearch(db, {
+      ledgerPartyId: input.mail.ledgerPartyId,
+      eventIds: [created.id],
+    });
   // A new event joins its original's read-index membership.
   if (created)
     await (

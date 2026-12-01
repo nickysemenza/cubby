@@ -42,6 +42,13 @@ page or web research. Use MCP for Cubby record reads and writes, and follow the
 selected skill for any Cubby UI review step. Follow its read-before-write,
 identity and verification steps.
 
+Route laptop and other authenticated retailer research to a Member session
+with the member's signed-in browser. A hosted Pi Mail Run can read retained
+evidence and use its existing bounded Code Mode read path, but cannot inspect
+the member's logged-in retailer page; do not start or retry Pi to perform
+interactive research. The purchase-import skill owns order, purchaser and
+settlement evidence regardless of device.
+
 ## Research and write
 
 Research the exact record and the fact that is missing. Prefer the evidence
@@ -61,6 +68,14 @@ When a fact cannot be found, record the sources and searches checked, mark that
 gap unavailable using the owning skill's supported exception, and report it.
 This closes the current queue gap without claiming the fact is known; new
 evidence can reopen the work.
+
+For a deleted Email original, first search the exact order in retained and
+sibling mail. Only after those sources are exhausted, close that Email's
+`email_original_missing` gap with `data_exception.set_exception`. Keep the
+Email and any dependent Evidence waits. Record reason `unavailable` and note
+the exact order query and retained and sibling sources checked. A restored
+original or a new event for the same vendor and exact order reference reopens
+the gap; deletion alone never resolves the dependency.
 
 ## Reconcile changed evidence
 
