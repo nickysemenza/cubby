@@ -200,18 +200,19 @@ describe("manufacturer_part identity", () => {
       }),
       ctx.actor,
     );
-    const distractors = await Promise.all(
-      Array.from({ length: 24 }, (_, index) =>
-        createProductFixture(
+    const products = [existing];
+    for (let index = 0; index < 24; index++) {
+      products.push(
+        await createProductFixture(
           ctx.db,
           makeProductInput({ name: `A ForgeTools impact drill ${index}` }),
           ctx.actor,
         ),
-      ),
-    );
+      );
+    }
     await refreshSearchDocuments(
       ctx.db,
-      [existing, ...distractors].map(({ entityId }) => ({
+      products.map(({ entityId }) => ({
         entityKind: "product",
         entityId,
       })),

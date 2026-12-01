@@ -3043,33 +3043,6 @@ export async function commitPurchaseImport(
               !order
             )
               continue;
-            for (const choice of input.resolutions) {
-              if (
-                choice.stableOrderId !== prepared.stableOrderId ||
-                choice.resolution.kind !== "unresolved"
-              )
-                continue;
-              const lineIndex = prepared.lineIds.indexOf(choice.stableLineId);
-              const line = observation.extraction.candidate?.lines[lineIndex];
-              if (!line || line.lineKind !== "principal") continue;
-              const review = await publishRunFinding(database, {
-                runId: scope.runId,
-                ledgerPartyId: scope.ledgerPartyId,
-                entityKind: "purchase",
-                entityId: saved.id,
-                kind: "product_unresolved",
-                summary: `Product resolution is required for “${line.title}”: ${choice.resolution.reason}`,
-                proposedFix: null,
-                evidenceFingerprint: await sha256Hex(
-                  JSON.stringify({
-                    observationId: observation.id,
-                    lineIndex,
-                    reason: choice.resolution.reason,
-                  }),
-                ),
-              });
-              item.findingCount += Number(review.created);
-            }
             const vendorId = order.vendorId ?? scope.vendorId;
             if (!vendorId)
               throw new Error("The accepted source Vendor is missing");

@@ -459,7 +459,6 @@ const runFindingKind = z.enum([
   "missing_line",
   "kit_double_booked",
   "variant_doubt",
-  "product_unresolved",
   "arrived",
   "refund_unbooked",
   "return_window",
@@ -490,7 +489,6 @@ export const RUN_FINDING_ROUTING = {
   missing_line: { label: "Order line missing", decision: null },
   kit_double_booked: { label: "Kit booked twice", decision: "money" },
   variant_doubt: { label: "Product variant unclear", decision: null },
-  product_unresolved: { label: "Order line needs its Product", decision: null },
   arrived: { label: "Delivered; ready to receive", decision: "stock" },
   refund_unbooked: { label: "Refund not booked", decision: "money" },
   return_window: { label: "Return window closing", decision: "personal" },
@@ -1193,7 +1191,6 @@ const importAuditFinding = z.object({
   summary: z.string().trim().min(1).max(1_000),
   probability: z.number().finite().min(0).max(1),
   proposedFix: proposedImportFix.nullable(),
-  missingProductExpenseId: entityIdSchema("expense").nullable().optional(),
 });
 
 // Model-output schemas carry no array bounds: Anthropic structured outputs
@@ -1215,7 +1212,6 @@ export const importAuditModelOutput = z.object({
       summary: z.string(),
       probability: z.number(),
       proposedFixJson: z.string().nullable(),
-      missingProductExpenseId: z.string().nullable(),
     }),
   ),
 });

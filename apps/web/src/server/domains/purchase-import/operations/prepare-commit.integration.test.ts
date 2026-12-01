@@ -33,6 +33,7 @@ import {
   withTransaction,
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   evidenceBinding,
   factKey,
@@ -80,6 +81,7 @@ import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { controlRun } from "~/server/domains/run/repo/run-control";
 import { loadRunDetail } from "~/server/domains/run/repo/run-detail";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
+import { expenseChecks } from "~/server/generic/data-quality/repo/checks/expense";
 import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 import { refreshSearchDocuments } from "~/server/generic/search/repo/search-document";
@@ -615,7 +617,7 @@ describe("caller-driven purchase import", () => {
       expect(purchaseId).toBeTruthy();
       expect(committed).toMatchObject({
         status: "needs_review",
-        items: [{ outcome, purchaseId, findingCount: booked ? 3 : 2 }],
+        items: [{ outcome, purchaseId, findingCount: 2 }],
       });
       const status = await purchaseImportOperationStatus(
         ctx.db,
@@ -3327,14 +3329,6 @@ describe("shared purchase-import prepare and commit", () => {
         productId: row.orderId === "historical-system" ? item.entityId : null,
       })),
     );
-    const findings = await getDb(ctx.db)
-      .select({ status: runFinding.status })
-      .from(runFinding)
-      .where(eq(runFinding.kind, "product_unresolved"));
-    expect(findings.map(({ status }) => status).sort()).toEqual([
-      "applied",
-      "open",
-    ]);
   });
 
   it("matches a photo-recorded barcode exactly when the order line SKU is that UPC", async () => {
@@ -4276,7 +4270,7 @@ describe("shared purchase-import prepare and commit", () => {
     },
   );
 
-  it("files product_unresolved for goods an applied replacement leaves unresolved", async () => {
+  it("exposes the Product gap for goods an applied replacement leaves unresolved", async () => {
     vi.spyOn(extraction, "auditPurchaseImportBatch").mockResolvedValue({
       findings: [],
     });
@@ -4343,17 +4337,20 @@ describe("shared purchase-import prepare and commit", () => {
     expect(await resolveRunFinding(ctx.db, input, ctx.actor)).toMatchObject({
       status: "applied",
     });
-    const unresolved = await getDb(ctx.db)
-      .select({ id: runFinding.id })
-      .from(runFinding)
+    const lines = await getDb(ctx.db)
+      .select({ id: expense.id })
+      .from(expense)
       .where(
-        and(
-          eq(runFinding.entityId, manualPurchase.id),
-          eq(runFinding.kind, "product_unresolved"),
-          eq(runFinding.status, "open"),
-        ),
+        and(eq(expense.purchaseId, manualPurchase.id), notDeleted(expense)),
       );
-    expect(unresolved).toHaveLength(1);
+    expect(
+      (
+        await expenseChecks.evaluate(
+          ctx.db,
+          lines.map((line) => line.id),
+        )
+      ).filter((line) => line.checks.expense_product_resolution === "gap"),
+    ).toHaveLength(1);
     expect(await getDb(ctx.db).select().from(inventoryEntry)).toEqual([]);
   });
 

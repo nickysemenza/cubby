@@ -86,7 +86,12 @@ export async function seedUnimportedOrderMail(
 ) {
   const db = getFixtureDb();
   const member = await ensureMemberParty(page, name);
-  const vendor = await insertWithShortcode(db, "vendor", { name });
+  const vendor = await insertWithShortcode(db, "vendor", {
+    name,
+    website: "https://herbs.example.test",
+  });
+  const recipient = process.env.E2E_TEST_USER_EMAIL;
+  if (!recipient) throw new Error("Synthetic confirmation needs its recipient");
   const itemTitle = `Synthetic herb packet from ${name}`;
   const events: Array<{
     eventId: string;
@@ -103,7 +108,7 @@ export async function seedUnimportedOrderMail(
     const metadata = {
       mailboxId: `synthetic-mailbox-${member.id}`,
       messageId: `synthetic-confirmation-${crypto.randomUUID()}`,
-      sender: "orders@example.test",
+      sender: "orders@herbs.example.test",
       subject:
         index === 1
           ? "Synthetic itemized confirmation"
@@ -116,7 +121,12 @@ export async function seedUnimportedOrderMail(
         ledgerPartyId: member.id,
         vendorId: vendor.id,
         rawChecksum: checksum,
-        content: { snippet: null, bodyHtml: null, bodyText },
+        content: {
+          snippet: null,
+          bodyHtml: null,
+          bodyText,
+          headers: { to: recipient },
+        },
       })
       .returning();
     if (!mail) throw new Error("Synthetic confirmation was not saved");

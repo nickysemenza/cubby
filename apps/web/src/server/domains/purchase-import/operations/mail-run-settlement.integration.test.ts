@@ -113,7 +113,7 @@ describe("Mail import settlement", () => {
     return { runId, first, next, committed, audit, preparation };
   }
 
-  it("continues a Mail batch after an unresolved principal commit and reviews its findings at batch end", async () => {
+  it("continues a Mail batch after an unresolved principal commit and completes at batch end", async () => {
     const { runId, next, committed, audit, preparation } =
       await unresolvedCommit("mail_import");
     expect(committed.status).toBe("running");
@@ -144,20 +144,12 @@ describe("Mail import settlement", () => {
         operationId: "settled:commit-findings",
         generation: null,
       }),
-    ).toMatchObject({ status: "needs_review" });
+    ).toMatchObject({ status: "completed" });
     const findings = await getDb(ctx.db)
       .select()
       .from(runFinding)
       .where(eq(runFinding.runId, runId));
-    expect(findings).toContainEqual(
-      expect.objectContaining({ kind: "product_unresolved", status: "open" }),
-    );
-    expect(findings).toContainEqual(
-      expect.objectContaining({
-        kind: "unresolved_targets",
-        summary: expect.stringContaining("product_unresolved"),
-      }),
-    );
+    expect(findings).toEqual([]);
     expect(audit).toHaveBeenCalledWith(
       expect.objectContaining({
         runId,
@@ -169,12 +161,11 @@ describe("Mail import settlement", () => {
   });
 
   it("keeps a member file import's unresolved principal commit terminal", async () => {
-    const { runId, committed, audit } = await unresolvedCommit("file_import");
-    expect(committed.status).toBe("needs_review");
+    const { runId, committed } = await unresolvedCommit("file_import");
+    expect(committed.status).toBe("completed");
     expect(
       (await getDb(ctx.db).select().from(run).where(eq(run.id, runId)))[0],
-    ).toMatchObject({ status: "needs_review", endedAt: expect.any(Date) });
-    expect(audit).toHaveBeenCalled();
+    ).toMatchObject({ status: "completed", endedAt: expect.any(Date) });
   });
 
   it.each(["review", "settlement"] as const)(
@@ -283,7 +274,7 @@ describe("Mail import settlement", () => {
         ledgerPartyId: party.id,
         entityKind: "run",
         entityId: runId,
-        kind: "product_unresolved",
+        kind: "variant_doubt",
         summary: "Synthetic commit identity needs review",
         proposedFix: null,
         evidenceFingerprint: "synthetic-open-commit-finding",
@@ -416,7 +407,7 @@ describe("Mail import settlement", () => {
       sibling: "completed",
       dismissGenuine: false,
       status: "needs_review",
-      open: ["product_unresolved"],
+      open: ["variant_doubt"],
     },
     {
       name: "a stale derived summary alone completes the old Run",
@@ -449,7 +440,7 @@ describe("Mail import settlement", () => {
             .select({ id: runFinding.id, kind: runFinding.kind })
             .from(runFinding)
             .where(eq(runFinding.runId, settled.runId))
-        ).filter((finding) => finding.kind === "product_unresolved");
+        ).filter((finding) => finding.kind === "variant_doubt");
         await resolveRunFinding(
           ctx.db,
           { id: genuine!.id, action: "dismiss" },
@@ -488,13 +479,13 @@ describe("Mail import settlement", () => {
       expect(await openFindings()).toEqual(open);
       expect(await preparation.commit()).toEqual(committed);
       expect(await transfers()).toHaveLength(1);
-      if (open[0] !== "product_unresolved") return;
+      if (open[0] !== "variant_doubt") return;
       // The derived summary went with the moved Email, so the genuine
       // finding's later dismissal completes the old Run.
       const [genuine] = await getDb(ctx.db)
         .select({ id: runFinding.id })
         .from(runFinding)
-        .where(eq(runFinding.kind, "product_unresolved"));
+        .where(eq(runFinding.kind, "variant_doubt"));
       await resolveRunFinding(
         ctx.db,
         { id: genuine!.id, action: "dismiss" },
@@ -628,7 +619,7 @@ describe("Mail import settlement", () => {
       expect(settled.findings).toContainEqual(
         expect.objectContaining({
           kind: "unresolved_targets",
-          summary: expect.stringMatching(/product_unresolved/u),
+          summary: expect.stringMatching(/variant_doubt/u),
         }),
       );
       // The derived summary only restates the genuine finding: resolving
@@ -636,7 +627,7 @@ describe("Mail import settlement", () => {
       const [genuine] = await getDb(ctx.db)
         .select({ id: runFinding.id })
         .from(runFinding)
-        .where(eq(runFinding.kind, "product_unresolved"));
+        .where(eq(runFinding.kind, "variant_doubt"));
       await resolveRunFinding(
         ctx.db,
         { id: genuine!.id, action: "dismiss" },

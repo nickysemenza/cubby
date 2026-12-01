@@ -362,13 +362,10 @@ export function planReconciliationLine(
   current: z.infer<typeof sourceOrderReconciliationReview>,
 ) {
   const { binding, line, existing } = entry;
-  const finding = line.lineKind === "principal" && productId === null;
+
   if (plan.resolution.kind === "attach_only")
     return {
       kind: "attach" as const,
-      entry,
-      productId,
-      finding,
       fields:
         existing &&
         ((!existing.productId && productId) || existing.purchaseId === null)
@@ -399,9 +396,6 @@ export function planReconciliationLine(
     }));
   return {
     kind: "replace" as const,
-    entry,
-    productId,
-    finding,
     fields,
     allocations,
     reuse: !!existing && !reused.has(existing.id),

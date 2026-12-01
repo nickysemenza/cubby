@@ -81,6 +81,7 @@ describe("stored Expense quality", () => {
     expect(filtered.data.map((line) => line.id)).toEqual([principal.output.id]);
     const queue = await readWorkQueue(ctx.db, {
       input: workQueueInput.parse({
+        executor: "agent",
         reason: "expense_product_resolution",
         pageSize: 1,
       }),

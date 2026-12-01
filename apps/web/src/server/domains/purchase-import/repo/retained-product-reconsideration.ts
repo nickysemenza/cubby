@@ -1,11 +1,8 @@
-import { suggestionStatus } from "@cubby/schemas/ai";
 import type { ActorContext } from "@cubby/schemas/context";
+import { dataCheck } from "@cubby/schemas/data-quality";
 import { entitySchema } from "@cubby/schemas/entity";
 import { costTypeSchema } from "@cubby/schemas/expense-fields";
-import {
-  expenseLineBasisSchema,
-  expenseLineKindSchema,
-} from "@cubby/schemas/expense-line-kind";
+import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import { externalIdKind } from "@cubby/schemas/external-id";
 import { parseShortcodeFor, type ProductId } from "@cubby/schemas/identifiers";
 import {
@@ -13,11 +10,7 @@ import {
   decisionChannel,
   decisionKind,
 } from "@cubby/schemas/kernel/stage";
-import {
-  type RunFindingRoutingKind,
-  type preparedProductResolution,
-} from "@cubby/schemas/purchase-import";
-import { sha256Hex } from "@cubby/shared/sha256";
+import type { preparedProductResolution } from "@cubby/schemas/purchase-import";
 import { createLogger } from "@cubby/worker-tracing";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
@@ -25,17 +18,12 @@ import { z } from "zod";
 import { scrubErrorMessage } from "~/lib/error-diagnostics";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { columnArrayParam } from "~/server/db/helpers/array-param";
-import {
-  databaseForTransaction,
-  runAfterCommit,
-  withTransaction,
-} from "~/server/db/helpers/core";
+import { runAfterCommit } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { runFinding } from "~/server/db/retained-tables";
-import { acceptedOrderLinesBoundToSql } from "~/server/domains/purchase-import/repo/accepted-order-read";
+import { acceptedOrderLinesForObservationsSql } from "~/server/domains/purchase-import/repo/accepted-order-read";
 import { commitAcceptedSourceOrderReconciliation } from "~/server/domains/purchase-import/repo/reconciliation-accepted";
-import { resolveRunFindingRow } from "~/server/domains/run/repo/run-finding";
+import { expenseProductExpectedSql } from "~/server/domains/purchase/repo/purchase-evidence-policy";
 import { householdWrite } from "~/server/kernel/api";
 
 const log = createLogger("retained-product-reconsideration");
@@ -44,9 +32,6 @@ const affectedLine = z.object({
   lineIndex: z.number().int().nonnegative(),
   productCode: z.string(),
   expenseCode: z.string(),
-  findingId: z.uuid(),
-  evidenceFingerprint: z.string(),
-  reason: z.string(),
 });
 
 /** One authoritative new issuer SKU can revisit an older automatic abstention. */
@@ -55,9 +40,12 @@ async function affectedLines(
   actor: ActorContext,
   productIds: readonly ProductId[],
 ) {
-  const purchases = acceptedOrderLinesBoundToSql(
-    (id) => sql`${id} IN (SELECT "entityId" FROM open_findings)`,
-  );
+  const acceptedLines = acceptedOrderLinesForObservationsSql(sql`
+    observation."ledgerPartyId" IN (SELECT id FROM "LedgerParty" party
+      WHERE party."userId"=${actor.userId} AND ${notDeleted("party")})
+    AND EXISTS (SELECT 1 FROM identifiers item WHERE item."vendorId"=observation."vendorId"
+      AND observation.extraction#>'{candidate,lines}' @> jsonb_build_array(jsonb_build_object('sku', item."externalId")))
+  `);
   const { rows } = await repositoryQueries(db).execute<
     z.infer<typeof affectedLine>
   >(sql`
@@ -75,26 +63,15 @@ async function affectedLines(
             AND conflict.kind IN (${externalIdKind.enum.retailer_sku},${externalIdKind.enum.asin}) AND conflict."entityId"<>identifier."entityId"
             AND ${notDeleted("conflict")}
         )
-    ), open_findings AS MATERIALIZED (
-      SELECT finding.* FROM ${runFinding} finding
-      JOIN "LedgerParty" party ON party.id=finding."ledgerPartyId"
-      JOIN "Purchase" target ON target.id=finding."entityId" AND ${notDeleted("target")}
-      WHERE target."vendorId" IN (SELECT "vendorId" FROM identifiers)
-        AND party."userId"=${actor.userId} AND ${notDeleted("party")}
-        AND finding.active AND finding.status=${suggestionStatus.enum.pending}
-        AND finding."entityKind"=${entitySchema.enum.purchase} AND finding.kind=${"product_unresolved" satisfies RunFindingRoutingKind}
-        AND finding."proposedFix" IS NULL
     )
     SELECT DISTINCT line."sourceOrderId", line."lineIndex", item.shortcode AS "productCode",
-      expense.shortcode AS "expenseCode", finding.id AS "findingId",
-      finding."evidenceFingerprint", choice.value->>'reason' AS reason
-    FROM ${purchases} line
-    JOIN open_findings finding ON finding."entityId"=line."purchaseId"
+      expense.shortcode AS "expenseCode"
+    FROM ${acceptedLines} line
     JOIN "SourceOrderObservation" observation ON observation.id=line."sourceOrderId"
-      AND observation."ledgerPartyId"=finding."ledgerPartyId"
+    JOIN "Purchase" target ON target.id=line."purchaseId" AND target."vendorId"=observation."vendorId" AND ${notDeleted("target")}
     JOIN "Expense" expense ON expense.id=line."expenseId" AND expense."purchaseId"=line."purchaseId"
-      AND expense."lineKind"=${expenseLineKindSchema.enum.principal} AND expense."lineBasis"=${expenseLineBasisSchema.enum.item_line}
       AND expense."productId" IS NULL AND ${notDeleted("expense")}
+      AND ${expenseProductExpectedSql("expense")}
     JOIN "RecordKey" purchase_owner ON purchase_owner."entityId"=line."purchaseId"
       AND purchase_owner.entity=${entitySchema.enum.purchase} AND purchase_owner."scopeKind"='purchaseEvent'
       AND purchase_owner."mergedAt" IS NULL AND purchase_owner."rejectedAt" IS NULL
@@ -107,7 +84,7 @@ async function affectedLines(
           (SELECT 'purchaseEvent:'||f.key FROM "FactKey" f WHERE f."factKind"='orderObservation'
             AND f."factId"=observation.id::text
             AND f.key LIKE 'order:'||observation."ledgerPartyId"::text||':%' LIMIT 1))
-        AND d.field='line:'||coalesce(observation."productBindings"->line."lineIndex"->>'stableLineId',line."lineIndex"::text)
+        AND d.field='line:'||line."lineKey"
       ORDER BY d.at DESC,d.id DESC LIMIT 1
     ) choice ON choice."actorKind"=${decisionActorKind.enum.system} AND choice.kind=${decisionKind.enum.set} AND choice.value->>'kind'=${"unresolved" satisfies z.infer<typeof preparedProductResolution>["kind"]}
     WHERE line."productId" IS NULL
@@ -115,6 +92,10 @@ async function affectedLines(
       AND line.extraction->'candidate'->'lines'->line."lineIndex"->>'costType' IN (${costTypeSchema.enum.tools},${costTypeSchema.enum.materials})
       AND coalesce((line.extraction->'candidate'->'lines'->line."lineIndex"->>'amount')::numeric,0) >= 0
       AND lower(trim(item.name))=lower(trim(line.extraction->'candidate'->'lines'->line."lineIndex"->>'title'))
+      AND NOT EXISTS (
+        SELECT 1 FROM "DataException" waiver WHERE waiver."entityId"=expense.id
+          AND waiver."check"=${dataCheck.enum.expense_product_resolution}
+      )
       AND NOT EXISTS (
         SELECT 1 FROM "Decision" held
         WHERE held.subject='expense:'||expense.id::text AND held.channel=${decisionChannel.enum.assignment}
@@ -132,54 +113,28 @@ export async function reconsiderRetainedImportProducts(
   if (!productIds.length) return;
   await householdWrite(db, async (database) => {
     for (const line of await affectedLines(database, actor, productIds)) {
-      if (
-        line.evidenceFingerprint !==
-        (await sha256Hex(
-          JSON.stringify({
-            observationId: line.sourceOrderId,
-            lineIndex: line.lineIndex,
-            reason: line.reason,
-          }),
-        ))
-      )
-        continue;
       try {
-        await withTransaction(database, async (tx) => {
-          const applied = await commitAcceptedSourceOrderReconciliation(
-            databaseForTransaction(tx),
-            {
-              sourceOrderId: line.sourceOrderId,
-              resolution: {
-                kind: "attach_only",
-                lines: [
-                  {
-                    lineIndex: line.lineIndex,
-                    expenseId: parseShortcodeFor("expense", line.expenseCode),
-                    productId: parseShortcodeFor("product", line.productCode),
-                  },
-                ],
-              },
+        await commitAcceptedSourceOrderReconciliation(
+          database,
+          {
+            sourceOrderId: line.sourceOrderId,
+            resolution: {
+              kind: "attach_only",
+              lines: [
+                {
+                  lineIndex: line.lineIndex,
+                  expenseId: parseShortcodeFor("expense", line.expenseCode),
+                  productId: parseShortcodeFor("product", line.productCode),
+                },
+              ],
             },
-            { ...actor, channel: "system" },
-          );
-          if (applied.alreadyApplied) return;
-          await resolveRunFindingRow(tx, line.findingId, {
-            verdict: "correct",
-            intent: "apply",
-            authority: "automatic",
-            actorUserId: null,
-            status: "applied",
-            metadata: {
-              kind: "retained_product_identity",
-              sourceOrderId: line.sourceOrderId,
-              lineIndex: line.lineIndex,
-            },
-          });
-        });
+          },
+          { ...actor, channel: "system" },
+        );
       } catch (error) {
         log.warn("Accepted source refused automatic Product binding", {
           sourceOrderId: line.sourceOrderId,
-          findingId: line.findingId,
+          lineIndex: line.lineIndex,
           error: scrubErrorMessage(String(error)),
         });
       }

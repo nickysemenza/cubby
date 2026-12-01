@@ -4,12 +4,13 @@ import type {
   MailboxScopedPosition,
   MailSearchState,
 } from "@cubby/schemas/mailbox-research";
+import { chunk, range } from "es-toolkit";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { account } from "~/server/db/auth.schema";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, withHouseholdWriteDatabase } from "~/server/db/helpers/core";
 import { user } from "~/server/db/schema";
 import { retainedMailFixture } from "~/server/domains/purchase-import/operations/order-import.fixtures";
 import { readMailCoverage } from "~/server/domains/purchase-import/repo/gmail/mail-coverage";
@@ -254,18 +255,20 @@ describe("vendor Mail search status", () => {
       subject: "Synthetic Cafe receipt",
     });
     // A mailbox with newer receipts must not consume another mailbox's sample.
-    await Promise.all(
-      Array.from({ length: 50 }, (_, index) =>
-        retainedMailFixture(ctx.db, {
-          ledgerPartyId: a.party.id,
-          mailboxId: a.mailboxId,
-          messageId: `synthetic-shared-receipt-${index}`,
-          checksum: "a".repeat(64),
-          sender: "Synthetic Cafe <noreply@order.online>",
-          subject: `Synthetic receipt ${index}`,
-        }),
-      ),
-    );
+    for (const batch of chunk(range(50), 10)) {
+      await withHouseholdWriteDatabase(ctx.db, async (db) => {
+        for (const index of batch) {
+          await retainedMailFixture(db, {
+            ledgerPartyId: a.party.id,
+            mailboxId: a.mailboxId,
+            messageId: `synthetic-shared-receipt-${index}`,
+            checksum: "a".repeat(64),
+            sender: "Synthetic Cafe <noreply@order.online>",
+            subject: `Synthetic receipt ${index}`,
+          });
+        }
+      });
+    }
     await retainedMailFixture(ctx.db, {
       ledgerPartyId: b.party.id,
       mailboxId: b.mailboxId,

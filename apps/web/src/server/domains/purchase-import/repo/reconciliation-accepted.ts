@@ -10,7 +10,6 @@ import {
   type PrepareSourceOrderReconciliationInput,
 } from "@cubby/schemas/purchase-import";
 import { minorToMoney } from "@cubby/shared";
-import { sha256Hex } from "@cubby/shared/sha256";
 import { and, eq, desc, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -21,7 +20,6 @@ import { outer } from "~/server/db/helpers/related";
 import { requested } from "~/server/db/helpers/requested";
 import { evidenceBinding, recordKey } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { runFinding } from "~/server/db/retained-tables";
 import {
   auditLog,
   expense,
@@ -1373,160 +1371,6 @@ async function acceptedSettlementPreview(
   };
 }
 
-/** Close only the exact source-line finding whose producer fingerprint proves its identity. */
-async function settleAcceptedProductFindings(
-  db: Database,
-  state: Awaited<ReturnType<typeof acceptedState>>,
-  actor: ActorContext,
-  resolution: Resolution,
-) {
-  if (actor.channel === "system") return;
-  const lines = resolution.lines.filter(
-    (line) => line.productId || line.newProduct,
-  );
-  const ledgerPartyId = state.fact.ledgerPartyId;
-  if (!lines.length || !ledgerPartyId) return;
-  await withTransaction(db, async (tx) => {
-    const open = await tx
-      .select()
-      .from(runFinding)
-      .where(
-        and(
-          eq(runFinding.entityKind, "purchase"),
-          eq(runFinding.entityId, state.target.id),
-          eq(runFinding.ledgerPartyId, ledgerPartyId),
-          eq(runFinding.kind, "product_unresolved"),
-          eq(runFinding.active, true),
-          eq(runFinding.status, "pending"),
-          isNull(runFinding.proposedFix),
-        ),
-      )
-      .for("update");
-    const { resolveRunFindingRow, settleMissingProductFindings } =
-      await import("~/server/domains/run/repo/run-finding");
-    const { reconciliationFingerprint } =
-      await import("~/server/domains/purchase-import/repo/reconciliation-observations");
-    // Older import findings identify the whole source, not one line. Their
-    // fingerprint cannot establish which of several lines was unresolved.
-    const principal = (state.fact.extraction.candidate?.lines ?? [])
-      .map((item, index) => ({ item, index }))
-      .filter(({ item }) => item.lineKind === "principal");
-    const principalBindings = principal.map(({ index }) =>
-      state.correspondence.find((binding) => binding.lineIndex === index),
-    );
-    const ids = principalBindings.flatMap((binding) =>
-      binding ? [binding.expenseId] : [],
-    );
-    if (
-      principal.length &&
-      ids.length === principal.length &&
-      new Set(ids).size === ids.length
-    ) {
-      const current = await tx
-        .select({ id: expense.id, productId: product.id })
-        .from(expense)
-        .innerJoin(
-          product,
-          and(eq(product.id, expense.productId), notDeleted(product)),
-        )
-        .where(
-          and(eq(expense.purchaseId, state.target.id), notDeleted(expense)),
-        );
-      if (
-        ids.every((id) =>
-          current.some((row) => row.id === id && row.productId !== null),
-        )
-      ) {
-        const legacyFingerprint = await sha256Hex(
-          JSON.stringify({
-            source: {
-              kind: state.fact.sourceKind,
-              externalKey: state.fact.sourceExternalKey,
-              checksum: state.fact.checksum,
-            },
-            kind: "product_unresolved",
-            purchaseId: state.target.id,
-            proposedFix: null,
-          }),
-        );
-        for (const finding of open.filter(
-          (row) => row.evidenceFingerprint === legacyFingerprint,
-        )) {
-          await resolveRunFindingRow(tx, finding.id, {
-            verdict: "correct",
-            intent: "apply",
-            actorUserId: actor.userId,
-            status: "applied",
-            metadata: {
-              kind: "accepted_product_source",
-              sourceOrderId: state.fact.id,
-            },
-          });
-        }
-      }
-    }
-    for (const line of lines) {
-      const item = state.fact.extraction.candidate?.lines[line.lineIndex];
-      const expenseRow = state.expenses.find(
-        (row) => row.shortcode === line.expenseId,
-      );
-      if (!item || !expenseRow) continue;
-      const [current] = await tx
-        .select({ productId: expense.productId })
-        .from(expense)
-        .where(and(eq(expense.id, expenseRow.id), notDeleted(expense)));
-      const selectedProduct = line.productId
-        ? await resolveOrThrow(db, "product", line.productId)
-        : current?.productId;
-      if (!selectedProduct || current?.productId !== selectedProduct) continue;
-      await settleMissingProductFindings(tx, {
-        expenseId: expenseRow.id,
-        actorUserId: actor.userId,
-        ledgerPartyId,
-        metadata: {
-          kind: "accepted_product_identity",
-          sourceOrderId: state.fact.id,
-          lineIndex: line.lineIndex,
-        },
-      });
-      const prefix = `Product resolution is required for “${item.title}”: `;
-      for (const finding of open) {
-        if (!finding.summary.startsWith(prefix)) continue;
-        const reason = finding.summary.slice(prefix.length);
-        const fingerprints = [
-          `replacement:${expenseRow.id}`,
-          await sha256Hex(
-            JSON.stringify({
-              observationId: state.fact.id,
-              lineIndex: line.lineIndex,
-              reason,
-            }),
-          ),
-          await reconciliationFingerprint({
-            observationId: state.fact.id,
-            expenseId: expenseRow.id,
-            lineIndex: line.lineIndex,
-            reason,
-          }),
-        ];
-        if (!fingerprints.includes(finding.evidenceFingerprint)) continue;
-        await resolveRunFindingRow(tx, finding.id, {
-          verdict: "correct",
-          intent: "apply",
-          actorUserId: actor.userId,
-          status: "applied",
-          metadata: {
-            kind: "accepted_product_identity",
-            sourceOrderId: state.fact.id,
-            lineIndex: line.lineIndex,
-          },
-        });
-      }
-    }
-  });
-}
-
-/** The existing line's Product override is a durable member decision; its money stays accepted. */
 export async function commitAcceptedSourceOrderReconciliation(
   db: Database,
   raw: CommitAcceptedSourceOrderReconciliationInput,
@@ -1692,12 +1536,6 @@ export async function commitAcceptedSourceOrderReconciliation(
         "Accepted Product association must preserve money, item ownership and settlement",
       );
     }
-    await settleAcceptedProductFindings(
-      database,
-      state,
-      actor,
-      input.resolution,
-    );
     if (authority)
       await withTransaction(database, async (tx) => {
         const { refreshPurchaseReviews } =
