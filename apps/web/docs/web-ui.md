@@ -296,7 +296,9 @@ there, not in a second list implementation. `cubby/no-raw-table` rejects raw
   navigation or inspection to it.
 - **`Table` primitives** (`~/ui/primitives/table`) are styling over a native
   table for embedded static data: they own borders, padding, hover and header
-  type, and pass `rowSpan`/`colSpan` through. `Table` is `table-fixed` and
+  type at `RTable`'s geometry (the row height as a minimum, 8px side padding,
+  hairline row rules, a strong rule above the footer), and pass
+  `rowSpan`/`colSpan` through. `Table` is `table-fixed` and
   `TableCell` `whitespace-nowrap`; pass `table-auto` or `whitespace-normal` for
   content-sized or prose cells, `border-b-0` to drop a divider.
 - **Raw `<table>`** is for matrices and cross-tabs (`CrossTabTable`,
@@ -335,6 +337,9 @@ two-line mode with a 22px header; on coarse pointers and hosted native
 workspaces 32px single and 54px double. Embedded tables are always single. The
 virtualizer places rows at that height, so a taller painted row makes scrolling
 jump; section headers match it. `DesktopDataRow` clips every cell to the height.
+Cells and headers have 8px side padding. Rows divide with 1px hairlines: no
+zebra striping and no resting vertical rules (a header shows its resize guide
+on hover).
 
 - Two-line mode (`rows=2` in URL search state, offered when the entity has
   subtitle-slot fields) draws the title and kind tag over the subtitle fields
@@ -353,6 +358,11 @@ jump; section headers match it. `DesktopDataRow` clips every cell to the height.
   filled pill. The choice reads the declared role and tone, never the spelling.
   An entity with `presentation.state` draws its state field with `StateBadge`
   instead, and one with `presentation.progress` draws it with `ProgressMeter`.
+- A record chip in a cell rests flat, its mark and name only; its outline
+  returns on the hovered or focused row (`table.css`, keyed off
+  `data-entity-pill`).
+- Money, counts and quantities sit right-aligned in tabular mono, with their
+  header and total on the same edge.
 - Inventory relation cells keep location and quantity in the two-line dense
   budget; supplemental stock context moves to hover and accessible text. A third
   line never overlaps the next row.
@@ -366,7 +376,7 @@ jump; section headers match it. `DesktopDataRow` clips every cell to the height.
   holds saved views and Find suggestions.
 - `TableFooterBar` is always visible on a page list, one row tall. It prints the
   record count ("20+ products" while uncounted), declared totals, unresolved
-  membership, suggestion status and "+N empty". Column sums print only when the
+  membership and suggestion status. Column sums print only when the
   list declares no totals, marked "(loaded)" while pages remain. Prior values
   stay dimmed during transitions; "Unavailable" means a failed read or a missing
   total.
@@ -380,6 +390,13 @@ jump; section headers match it. `DesktopDataRow` clips every cell to the height.
 - Generic lists hide Created and Updated unless sorted by them. Custom list
   projections return both audit timestamps; tree child rows use their own
   entity's timestamps.
+- A record's embedded table closes with a ruled totals row once it has two
+  rows: the row count under the identity and, under each money column, the
+  sum. A column whose field is derived from the row's own relations (a
+  Product's lifetime expense total) prints no sum there, because its values
+  also count records outside the host (`additiveForRecord` in
+  `ui/data-table/bulk/table-money.ts`); a host heading that totals a record
+  table applies the same rule.
 - An opt-in `printable` table renders its loaded filtered rows and open details
   through `StaticTable` outside the virtualized pane; it never fetches unloaded
   pages.
@@ -399,17 +416,15 @@ jump; section headers match it. `DesktopDataRow` clips every cell to the height.
 - Widths belong to the column kind (`COLUMN_KIND_WIDTHS` in
   `ui/data-table/column-kind-widths.ts`: a full width and a narrow one), never
   the entity. The record identity has no kind: it fits its title and takes
-  pane slack first; slack left over that is at most half the painted columns'
-  width justifies the unpinned columns, and more than that stays empty. State, progress and text kinds cap their
+  pane slack first; what is left is a trailing gutter, so row rules reach the
+  pane's edge and no column stretches. State, progress and text kinds cap their
   content at the kind width and end in an ellipsis; dates, ages and money fit
   their whole value. A table pane of 1100px or wider draws the full width class; a
-  narrower one steps each kind to its narrow width and optional columns leave
-  the default visible set; at any width default columns leave from the
-  trailing end while the rest overflow. `display.priority` (`essential`,
-  `default`, `optional`; undeclared: title, state and progress fields
-  essential, the rest default) decides which columns drop; essential never
-  drop, and a column the member shows in the session wins. Priority is not
-  persisted.
+  narrower one steps each kind to its narrow width.
+- No column leaves for width. A table wider than its pane scrolls sideways
+  inside it with the identity pinned: the pane (`data-slot="table-pane"`) has
+  inline-size containment, so its columns never widen a parent track or paint
+  past its card.
 - An undeclared width comes from the cell kind (`defaultColumnSize`).
   Read-only enum, boolean, date and timestamp fields carry their own kind so
   they size like editable twins. A field declares `display.width` only when its
@@ -418,13 +433,21 @@ jump; section headers match it. `DesktopDataRow` clips every cell to the height.
   painted body rows in one offscreen batch, skipping skeletons and `aria-busy`
   placeholders. Fits grow within a query scope and reset with it; unchanged cells
   keep their measurement, editors keep the previous fit and manual sizes win.
-  Fits stop at the kind's cap (`columnFitMax`); spare pane width goes only to
-  the identity column, up to 240px.
+  Fits stop at the kind's cap (`columnFitMax`: a column of links to one entity
+  at 168px); spare pane width goes only to the identity column, up to 240px.
 - Header labels (`HeaderLabel`) hold one line and paint their short form
   (`display.columnLabel`, or the entity icon for a count; `entity/column-header.ts`),
   keeping the full label as accessible name and tooltip.
-- Empty columns leave the painted grid (`emptyColumnIds`) until the footer's
-  "+N empty" brings them back; cell selection skips them.
+- Columns empty in every loaded row leave the painted grid (`emptyColumnIds`)
+  in page lists and record tables alike; a stored null the cell paints as its
+  field's effective value is not empty. Cell selection skips them.
+- `TableColumnCue({ table })` (`ui/data-table/table-column-cue.tsx`) draws
+  "+N empty", a menu that names and restores those columns, and "+N columns ›",
+  which counts the unpinned columns past the pane's end and scrolls the pane.
+  The table publishes both to a store keyed by its instance. The pane draws the
+  cue at the end of its header row; a host that places `TableColumnCue` in its
+  own heading takes over, and the header-row cue steps aside while it is
+  mounted.
 - Clipped values spill over neighbours instead of widening; see
   [clipped names](#clipped-names).
 - Select (32px), Image and the identity are structural leading columns, kept
@@ -437,7 +460,8 @@ One overlay (`useCellSpill`, mounted by the root route) lifts a clipped value
 over its neighbours on hover or focus. A container opts in with
 `data-spill-root`, naming its spill cells as a selector, or empty when it is the
 one cell: table panes (`TABLE_SPILL_CELLS`), picker option rows, selected chips
-and the closed choose field, and ref-link lists outside tables. A table cell's
+and the closed choose field, ref-link lists outside tables, document viewer file
+names, sidebar and navigator entries, and the shell's page title. A table cell's
 spill forwards presses to its source cell and copies rail controls; elsewhere
 the pointer passes through it. `data-cell-spill-off` exempts a control, and
 `data-cell-spill` or `data-cell-spill-text` mark a source that truncation

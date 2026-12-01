@@ -295,11 +295,8 @@ export const listViewId = (view: EntityListView): string =>
 // inline `z.enum([...])` lists as stored values, so these stay named tuples.
 const columnWidths = ["xs", "sm", "md", "lg", "xl"] as const;
 /**
- * Whether a list column survives a narrow table: `essential` never drops,
- * `optional` leaves the default visible set below the narrow breakpoint, and
- * `default` columns leave from the trailing end while the rest overflow.
- * Unset derives it: the title and the `presentation.state` and `progress`
- * fields are essential, every other column is default.
+ * The native list's column budget: an `optional` column leaves its default
+ * set. Web tables never drop a column for width; they scroll sideways.
  */
 const COLUMN_PRIORITIES = ["essential", "default", "optional"] as const;
 export type ColumnPriority = (typeof COLUMN_PRIORITIES)[number];
@@ -590,7 +587,7 @@ const buildMetadataSchemas = () => {
        * Mac table to a width range. `xl` is for long prose such as notes.
        */
       width: orNull(z.enum(columnWidths)),
-      /** List column priority at narrow widths; see `COLUMN_PRIORITIES`. */
+      /** Native list column budget; see `COLUMN_PRIORITIES`. */
       priority: orNull(z.enum(COLUMN_PRIORITIES)),
       /**
        * Where a field with no flat read key (`readKey: null`) is read

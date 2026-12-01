@@ -654,12 +654,9 @@ Three optional roles name the fields a record's state, progress and kind come fr
   is a tag in the title cell and detail header. Its option `explanation` (targets, exclusions,
   effects, dependencies, cost, recovery) folds behind the native kind tag; web does not draw it.
 
-`display.priority` (`essential`, `default`, `optional`) decides which columns leave a table instead
-of every column truncating: below 1100px of table width optional columns drop, and at any width
-default columns drop from the trailing end while the rest overflow. Essential columns never drop,
-and a column the member shows, sorts, filters, pins or resizes in the session stays. An undeclared
-priority is derived, so no entity has to declare one: the title column and the
-`presentation.state` and `presentation.progress` fields are essential, every other column default.
+`display.priority` (`essential`, `default`, `optional`) sets the native list's column budget: an
+optional column leaves its default set. Web tables never drop a column for width; a table wider
+than its pane scrolls sideways inside it.
 
 A select option's `description` is the tooltip of its pill wherever the value renders. A `number`
 field whose provenance is `derived` from one `{ entity, relation }` source links to that target's
