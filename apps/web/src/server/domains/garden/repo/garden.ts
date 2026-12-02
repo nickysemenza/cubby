@@ -898,7 +898,7 @@ const plantingReader = createEntityReader<
   GardenDb
 >({ entity: "planting", scaffold: plantingScaffold, output: rawPlantingOut });
 /** One live Planting by internal id; throws `PLANTING_NOT_FOUND`. */
-export const readPlantingById = plantingReader.getByID;
+const readPlantingById = plantingReader.getByID;
 /** Live Plantings by internal id in one batched read; missing ids are omitted. */
 export const readPlantingsByIds = async (db: GardenDb, ids: PlantingId[]) =>
   (await plantingScaffold.getByIds(db, ids)).data.map((row) =>
