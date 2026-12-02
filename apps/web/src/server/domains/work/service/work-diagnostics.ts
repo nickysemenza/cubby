@@ -204,8 +204,7 @@ export const diagnosticWorkSources = () => {
             error: publication?.error ?? null,
             computedAt: publication?.computedAt ?? null,
           });
-        if (scope.recordRowsOnly || count === undefined || !publication)
-          return null;
+        if (count === undefined || !publication) return null;
         if (privateDiagnosticKeys.has(definition.key))
           return storedPrivateDiagnosticCandidates(db, source, publication);
         if (count === 0) return null;

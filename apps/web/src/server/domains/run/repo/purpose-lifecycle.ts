@@ -15,11 +15,7 @@ type RunInput = (typeof run.$inferSelect)["input"];
  * One row of a Run's roster: what its detail shows, what a restart copies
  * and, while `state` is unresolved, what a retry carries.
  */
-export type RunTargetPage = { size: number; after?: [string, string] };
-
 export type RunTargetRow = {
-  /** Source ordering key for the next read of this roster. */
-  seek?: [string, string];
   readonly id: string;
   readonly entityKind: "image" | "purchase" | "product" | "run" | "email";
   readonly entityId: string;
@@ -48,7 +44,6 @@ export type RunPurposeLifecycle = {
   readonly targets: (
     client: DrizzleClient | DrizzleTransaction,
     runId: RunId,
-    page?: RunTargetPage,
   ) => Promise<RunTargetRow[]>;
   /**
    * Moves work to a successor. `carried` is every target for a restart and

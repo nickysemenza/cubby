@@ -15,8 +15,6 @@ import { dirname, join, relative, resolve } from "node:path";
 
 export const repositoryOwners = [
   "src/server/generic/push/repo/admission.ts",
-  "src/server/db/work-read-budget.ts",
-  "src/server/generic/work-queue/repo/work-read.ts",
   "src/server/kernel/publication.ts",
   "src/server/kernel/work-errors.ts",
   "src/server/kernel/pass-timing.ts",
@@ -32,7 +30,6 @@ export const repositoryOwners = [
   "src/server/domains/image-processing/repo/waiting-classifier.ts",
   "src/server/generic/embedding/repo/vectorize-sync.ts",
   "src/server/lib/sha256-text.ts",
-  "src/server/lib/json-cursor.ts",
   "src/server/domains/transaction-import/repo/statement-policy-wire.ts",
   "src/server/domains/financial-transaction/policy/spending-category.ts",
   "src/server/domains/purchase-import/policy/replacement-lines.ts",

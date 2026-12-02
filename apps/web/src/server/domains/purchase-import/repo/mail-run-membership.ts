@@ -1,9 +1,6 @@
 import { emailImportAttempts } from "@cubby/schemas/email-fields";
-import { entitySchema } from "@cubby/schemas/entity";
 import { runEntityId, type RunId } from "@cubby/schemas/identifiers";
-import { emailStatus } from "@cubby/schemas/mailbox-research";
 import { agentFailureCode } from "@cubby/schemas/purchase-agent-services";
-import { runTargetState } from "@cubby/schemas/purchase-import";
 import {
   MAIL_RUN_ROSTER_LIMIT,
   mailResearchRunInput,
@@ -21,7 +18,6 @@ import {
   notInArray,
   or,
   sql,
-  type SQL,
 } from "drizzle-orm";
 import { z } from "zod";
 
@@ -146,36 +142,6 @@ export async function readMailSourceTransfers(
     }),
   );
 }
-
-/** The frozen source roster, evaluated against applicable outcomes and checksum-matched transfers. */
-export const mailTargetFacts = (runId: SQL) => sql`
-  WITH owner AS (SELECT roster.id, roster.input->'sources' AS sources FROM "Run" roster WHERE roster.id=${runId}),
-  receipts AS MATERIALIZED (SELECT "operationId", result->'target' AS target FROM "RunOperation"
-    WHERE "runId"=${runId} AND kind='target_outcome' AND state=${runTargetState.enum.completed}::text),
-  transfers AS MATERIALIZED (SELECT source->>'orderMailId' AS key, source->>'checksum' AS checksum, result->>'toRunId' AS destination
-    FROM "RunOperation" CROSS JOIN LATERAL jsonb_array_elements(result->'sources') source
-    WHERE "runId"=${runId} AND kind=${MAIL_SOURCE_TRANSFER_OPERATION} AND state=${runTargetState.enum.completed}::text)
-  SELECT email.id, email.id AS "entityId", ${entitySchema.enum.email}::text AS "entityKind", email.shortcode AS "entityCode",
-    source->>'orderMailId' AS "workKey", (ordinal-1)::int AS position, source->>'checksum' AS "targetFingerprint",
-    CASE WHEN transfer.destination IS NOT NULL THEN ${runTargetState.enum.skipped}::text WHEN receipt.target IS NOT NULL THEN receipt.target->>'state'
-      WHEN email."runId"=owner.id AND email.status=${runTargetState.enum.completed}::text THEN ${runTargetState.enum.completed}::text
-      WHEN email."runId"=owner.id AND email.status=${emailStatus.enum.researching}::text THEN ${runTargetState.enum.pending}::text ELSE ${runTargetState.enum.unresolved}::text END AS state,
-    CASE WHEN receipt.target IS NOT NULL THEN receipt.target->>'outcome' WHEN email."runId"=owner.id AND email.status=${runTargetState.enum.completed}::text THEN ${"verified"}::text END AS outcome,
-    CASE WHEN transfer.destination IS NOT NULL THEN concat('Imported by ',coalesce(destination.shortcode,'another Run'),'.')
-      WHEN receipt.target IS NOT NULL THEN receipt.target->>'warning'
-      WHEN email."runId" IS NULL THEN 'Returned to Mail discovery after this Run ended.'
-      WHEN email."runId"<>owner.id THEN concat('Moved to ',coalesce(destination.shortcode,'another Run'),'.')
-      ELSE email."classificationReason" END AS warning,
-    CASE WHEN receipt.target IS NOT NULL THEN (receipt.target->>'completedAt')::timestamptz AT TIME ZONE 'UTC'
-      WHEN email."runId"=owner.id AND email.status=${runTargetState.enum.completed}::text THEN email."updatedAt" END AS "completedAt"
-  FROM owner CROSS JOIN LATERAL jsonb_array_elements(owner.sources) WITH ORDINALITY frozen(source,ordinal)
-  JOIN "Email" email ON email."orderMailId"=(source->>'orderMailId')::uuid
-  LEFT JOIN LATERAL (SELECT target FROM receipts WHERE target->>'workKey'=source->>'orderMailId'
-    AND (target->>'targetFingerprint'=source->>'checksum' OR ("operationId" LIKE 'migrated-target:%'
-      AND target->>'entityKind'=${entitySchema.enum.run}::text AND target->>'entityId'=owner.id::text AND target->>'sourceKind'=${"mail_message"}::text
-      AND target->>'sourceExternalKey'=source->>'orderMailId')) ORDER BY target->>'completedAt' DESC NULLS LAST,"operationId" LIMIT 1) receipt ON true
-  LEFT JOIN transfers transfer ON email."runId" IS DISTINCT FROM owner.id AND transfer.key=source->>'orderMailId' AND transfer.checksum=source->>'checksum'
-  LEFT JOIN "Run" destination ON destination.id=coalesce(transfer.destination::uuid,email."runId")`;
 
 /**
  * The admitted source roster is Run input: admission freezes it and a

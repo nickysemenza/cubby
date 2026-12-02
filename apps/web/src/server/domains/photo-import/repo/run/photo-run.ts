@@ -31,16 +31,7 @@ import {
 } from "@cubby/schemas/purchase-import";
 import { runTargetEntityKind } from "@cubby/schemas/run-fields";
 import { PHOTO_RUN_IMAGE_LIMIT } from "@cubby/shared/client-constants";
-import {
-  and,
-  asc,
-  count,
-  eq,
-  inArray,
-  isNull,
-  sql,
-  type SQL,
-} from "drizzle-orm";
+import { and, count, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
 
 import type {
   PhotoImportFinalizeInput,
@@ -74,7 +65,6 @@ import {
 } from "~/server/domains/photo-import/repo/photo-import-commit";
 import { finalizeImportedImages } from "~/server/domains/photo-import/repo/photo-import-finalize";
 import { dispatchStartedRun } from "~/server/domains/run/repo/coordinator-dispatch";
-import type { RunTargetPage } from "~/server/domains/run/repo/purpose-lifecycle";
 import type {
   RunPurposeLifecycle,
   RunTargetRow,
@@ -631,16 +621,10 @@ export async function claimPhotoInventoryWork(db: Database, runId: RunId) {
 function photoRunTargets(
   client: DrizzleClient | DrizzleTransaction,
   runId: RunId,
-  page?: RunTargetPage,
 ): Promise<RunTargetRow[]> {
-  const query = client
+  return client
     .select({
       id: photoRunImage.id,
-      ...(page && {
-        seek: sql<
-          [string, string]
-        >`jsonb_build_array(${photoRunImage.position}::text, ${photoRunImage.id}::text)`,
-      }),
       entityKind: sql<"image">`${runTargetEntityKind.enum.image}`,
       entityId: photoRunImage.imageId,
       entityCode: image.shortcode,
@@ -660,20 +644,8 @@ function photoRunTargets(
     })
     .from(photoRunImage)
     .innerJoin(image, eq(image.id, photoRunImage.imageId))
-    .where(
-      and(
-        eq(photoRunImage.runId, runId),
-        page?.after
-          ? sql`(${photoRunImage.position},${photoRunImage.id}) > (${page.after[0]}::int,${page.after[1]}::uuid)`
-          : undefined,
-      ),
-    )
-    .orderBy(
-      ...(page
-        ? [asc(photoRunImage.position), asc(photoRunImage.id)]
-        : photoRunImageOrder()),
-    );
-  return page ? query.limit(page.size) : query;
+    .where(eq(photoRunImage.runId, runId))
+    .orderBy(...photoRunImageOrder());
 }
 
 /** A successor reprocesses the carried photos from `pending`. */

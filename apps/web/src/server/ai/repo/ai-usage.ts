@@ -315,8 +315,22 @@ const runUsageCursor = jsonCursor(
   { invalid: "Invalid AI usage cursor" },
 );
 
-/** Resolve authoritative Run, descendant and image-job usage once for each read. */
-async function runUsageScope(db: Database, runId: RunId) {
+/**
+ * Recorded calls attributed to a Run, its descendants and their image jobs.
+ * Indexed membership sets deduplicate calls carrying both run and job lineage.
+ */
+export async function listAiUsageForRun(
+  db: Database,
+  runId: RunId,
+  options: { cursor?: string | null; limit?: number } = {},
+) {
+  const limit = z
+    .number()
+    .int()
+    .min(1)
+    .max(100)
+    .parse(options.limit ?? 25);
+  const cursor = options.cursor ? runUsageCursor.decode(options.cursor) : null;
   const database = getDb(db);
   const scope = sql`WITH RECURSIVE run_scope(id) AS (
     SELECT id FROM "Run" WHERE id = ${runId} AND ${notDeleted("Run")}
@@ -369,60 +383,15 @@ async function runUsageScope(db: Database, runId: RunId) {
   ) ELSE ${standard ? aiUsage.standardCost : aiUsage.chargedCost} END`;
   const charged = answerCost(false),
     standard = answerCost(true);
-  return {
-    attributed,
-    charged,
-    standard,
-    externalCoverage,
-    missingImageCoverage,
-  };
-}
-
-function usageTotals(
-  db: Database,
-  { attributed, charged, standard }: Awaited<ReturnType<typeof runUsageScope>>,
-) {
-  return getDb(db)
-    .select(aiCostSummarySql(charged, standard))
-    .from(aiUsage)
-    .where(attributed);
-}
-
-/** Discovery summaries need only attributed totals, without usage rows or a model breakdown. */
-export async function summarizeAiUsageForRun(db: Database, runId: RunId) {
-  const [totals] = await usageTotals(db, await runUsageScope(db, runId));
-  return totals!;
-}
-
-/**
- * Recorded calls attributed to a Run, its descendants and their image jobs.
- * Indexed membership sets deduplicate calls carrying both run and job lineage.
- */
-export async function listAiUsageForRun(
-  db: Database,
-  runId: RunId,
-  options: { cursor?: string | null; limit?: number } = {},
-) {
-  const limit = z
-    .number()
-    .int()
-    .min(1)
-    .max(100)
-    .parse(options.limit ?? 25);
-  const cursor = options.cursor ? runUsageCursor.decode(options.cursor) : null;
-  const database = getDb(db);
-  const scope = await runUsageScope(db, runId);
-  const {
-    attributed,
-    charged,
-    standard,
-    externalCoverage,
-    missingImageCoverage,
-  } = scope;
   const tokenSum = (column: AnyColumn) =>
     sql<number>`coalesce(sum(${column}), 0)::int`;
   const [totals, rows, coverage, tokensByModel] = await Promise.all([
-    usageTotals(db, scope),
+    database
+      .select({
+        ...aiCostSummarySql(charged, standard),
+      })
+      .from(aiUsage)
+      .where(and(attributed)),
     database
       .select({
         id: aiUsage.id,

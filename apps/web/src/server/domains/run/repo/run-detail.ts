@@ -26,16 +26,7 @@ import {
   runInputsErased,
   runRetirementReason,
 } from "@cubby/schemas/run-fields";
-import {
-  and,
-  asc,
-  desc,
-  eq,
-  inArray,
-  notInArray,
-  sql,
-  type SQL,
-} from "drizzle-orm";
+import { and, asc, desc, eq, inArray, notInArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { RunDetail, RunLogEntry } from "~/contracts/run.contract";
@@ -55,7 +46,6 @@ import {
   runOperation,
   vendorAccount,
 } from "~/server/db/schema";
-import type { RunTargetPage } from "~/server/domains/run/repo/purpose-lifecycle";
 import {
   runPurposeLifecycle,
   type RunTargetRow,
@@ -73,14 +63,8 @@ import { listRunTargetOutcomes, readMailRunGapCategories } from "./run-target";
 async function receiptTargets(
   client: DrizzleClient | DrizzleTransaction,
   runId: RunId,
-  page?: RunTargetPage,
 ) {
-  const receipts = await listRunTargetOutcomes(
-    client,
-    [runId],
-    undefined,
-    page,
-  );
+  const receipts = await listRunTargetOutcomes(client, [runId]);
   const identities = receipts.length
     ? await client
         .select({ id: entityIdentity.id, shortcode: entityIdentity.shortcode })
@@ -132,21 +116,19 @@ async function receiptTargets(
 async function runTargets(
   client: DrizzleClient | DrizzleTransaction,
   run: { id: RunId; purpose: string },
-  page?: RunTargetPage,
 ): Promise<RunTargetRow[]> {
   const lifecycle = await runPurposeLifecycle(run.purpose);
   return lifecycle
-    ? lifecycle.targets(client, run.id, page)
-    : receiptTargets(client, run.id, page);
+    ? lifecycle.targets(client, run.id)
+    : receiptTargets(client, run.id);
 }
 
 /** The authoritative roster and latest applicable outcomes used by shared Run progress. */
 export function readRunProgressTargets(
   db: Database,
   run: { id: RunId; purpose: string },
-  page?: RunTargetPage,
 ) {
-  return runTargets(getDb(db), run, page);
+  return runTargets(getDb(db), run);
 }
 
 /**
@@ -174,44 +156,6 @@ const publicRunOperations = (runId: RunId) =>
     eq(runOperation.runId, runId),
     notInArray(runOperation.kind, [...PRIVATE_OPERATION_KINDS]),
   );
-
-/** Public receipt metadata only. The full result belongs to the selected operation. */
-export async function readSnapshotOperations(
-  db: Database,
-  runId: RunId,
-  page: RunTargetPage,
-  errorsOnly = false,
-) {
-  const rows = await getDb(db)
-    .select({
-      ...PUBLIC_OPERATION_COLUMNS,
-      seek: sql<
-        [string, string]
-      >`jsonb_build_array(${runOperation.startedAt}::text,${runOperation.id}::text)`,
-    })
-    .from(runOperation)
-    .where(
-      and(
-        publicRunOperations(runId),
-        page.after
-          ? sql`(${runOperation.startedAt},${runOperation.id}) > (${page.after[0]}::timestamp,${page.after[1]}::uuid)`
-          : undefined,
-        errorsOnly ? sql`${runOperation.error} IS NOT NULL` : undefined,
-      ),
-    )
-    .orderBy(asc(runOperation.startedAt), asc(runOperation.id))
-    .limit(page.size);
-  return rows.map((row) => ({
-    ...row,
-    startedAt: row.startedAt.toISOString(),
-    completedAt: iso(row.completedAt),
-  }));
-}
-
-export function snapshotOperationCount(runId: SQL) {
-  return sql<number>`(SELECT count(*)::int FROM ${runOperation} WHERE ${runOperation.runId} = ${runId}
-    AND ${notInArray(runOperation.kind, [...PRIVATE_OPERATION_KINDS])})`;
-}
 
 const iso = (value: Date | null) => value?.toISOString() ?? null;
 

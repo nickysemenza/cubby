@@ -1295,10 +1295,12 @@ export function listScaffold<
         context = ListContext.empty,
         readContext,
         membership,
+        project,
       }: {
         context?: ListContext;
         readContext?: QualityReadContext;
         membership?: "certain" | "possible";
+        project?: (value: SQL) => SQL;
       } = {},
     ): ListFilterPlan {
       if (
@@ -1325,9 +1327,12 @@ export function listScaffold<
             filters,
             context.withRead(readContext),
             membership,
+            project,
           ),
           ...(scored
-            ? dataQualityFilterPredicates(scored, table, filters)
+            ? dataQualityFilterPredicates(scored, table, filters).map((value) =>
+                value && project ? project(value) : value,
+              )
             : []),
           ...auditDateWhereConditions(
             {
@@ -1338,7 +1343,9 @@ export function listScaffold<
           ),
           // The declared related-view filters (`related-<key>`, `<prefix>Id`,
           // `<prefix>PresenceFilter`, `<prefix>Search`) for every list.
-          ...relatedWhereConditions(entity, filters, table.id),
+          ...relatedWhereConditions(entity, filters, table.id).map((value) =>
+            value && project ? project(value) : value,
+          ),
           // The kernel's `filters.ids` restriction, by canonical shortcode.
           listIdsCondition(table.shortcode, filters),
           ...staticScope,
@@ -1403,6 +1410,7 @@ export function listScaffold<
       filters: Filters,
       context: ListContext = ListContext.empty,
       membership: "certain" | "possible" = "certain",
+      project?: (value: SQL) => SQL,
     ): Array<SQL | undefined> {
       const values = options?.populationFilters
         ? Object.fromEntries(
@@ -1417,6 +1425,7 @@ export function listScaffold<
         table,
         values,
         {
+          project,
           derived: derivedSql,
           rows: rowsSql,
           context,

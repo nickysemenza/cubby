@@ -189,10 +189,8 @@ Both pools time out a checkout after three seconds. Sweep selection reads each
 record snapshot in turn. Inside a write transaction, member lookups and
 database-backed services use its connection. The second strong connection
 admits upload reservations that must survive rollback. The cached binding serves
-bounded-stale reads. Work reads execute their queries in order on the bound
-connection. A browser Work operation caps each binding at one connection with a
-three-second checkout deadline. Other HTTP invocations can open two connections
-on each binding so ordinary browser reads can overlap page enrichment. Its pools close
+bounded-stale reads. Other HTTP invocations can open two connections on each binding
+so ordinary browser reads can overlap page enrichment. Its pools close
 once the response body finishes (or the handler throws, without delaying the
 error) and every `waitUntil` task it registered has settled (`withRequestDb`);
 an upgraded socket keeps pg's idle timeout. Four database sockets leave two of

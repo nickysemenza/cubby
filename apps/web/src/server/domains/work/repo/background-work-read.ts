@@ -6,15 +6,13 @@ import {
 import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import { RUN_ASK_OUTCOME_WAIT } from "@cubby/schemas/run-fields";
 import { getTableColumns, getTableName, sql } from "drizzle-orm";
-import { z } from "zod";
 
 import { quietHoursEnd } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { workReadPageSize } from "~/server/db/work-read-budget";
 import { STALE_STATEMENT_ACCOUNT } from "~/server/domains/financial-transaction/repo/bank-event";
-import { runControllerExists } from "~/server/domains/run/repo/control-scope";
+import { loadRunController } from "~/server/domains/run/repo/control-scope";
 import {
   preparedImportWaitingSql,
   PREPARED_IMPORT_WAIT,
@@ -37,74 +35,6 @@ import { evidenceVisibleTo } from "~/server/kernel/define";
 import { productionKernel } from "~/server/kernel/kernel";
 import { passFreeAt, passRoutineSql } from "~/server/kernel/pass-timing";
 import { isoText } from "~/server/kernel/sql-time";
-import { jsonCursor } from "~/server/lib/json-cursor";
-
-const workPosition = jsonCursor(
-  z.object({
-    viewer: z.string(),
-    group: z.string().nullable(),
-    section: z.enum(["items", "groups"]),
-    rank: z.number().int(),
-    at: z.string().nullable(),
-    created: z.string(),
-    id: z.string(),
-  }),
-  { prefix: "background1.", invalid: "Invalid background work cursor" },
-);
-
-const targetPosition = jsonCursor(
-  z.object({
-    viewer: z.string(),
-    item: z.string(),
-    group: z.string().nullable(),
-    record: z.string(),
-    run: z.string(),
-  }),
-  { prefix: "targets1.", invalid: "Invalid work target cursor" },
-);
-
-function backgroundPosition(
-  token: string | undefined,
-  section: "groups" | "items",
-  viewer: string,
-  group?: string,
-) {
-  if (!token) return null;
-  const at = workPosition.decode(token);
-  if (
-    at.viewer !== viewer ||
-    at.section !== section ||
-    at.group !== (group ?? null)
-  )
-    throw new Error(
-      "Background work cursor belongs to another member or group",
-    );
-  return at;
-}
-
-type WorkTarget = NonNullable<BackgroundWork["targetPage"]>["items"][number];
-function targetPage(
-  rows: WorkTarget[],
-  limit: number,
-  viewer: string,
-  item?: string,
-  group?: string,
-) {
-  if (!item) return {};
-  const items = rows.slice(0, limit);
-  const last = items.at(-1);
-  const nextCursor =
-    rows.length > limit && last
-      ? targetPosition.encode({
-          viewer,
-          item,
-          group: group ?? null,
-          record: last.record?.id ?? "",
-          run: last.run?.id ?? "",
-        })
-      : null;
-  return { targetPage: { items, nextCursor } };
-}
 
 /** Metadata only. Frozen provider inputs, cursors and raw failures stay in their owning reads. */
 export async function readBackgroundWork(
@@ -112,39 +42,17 @@ export async function readBackgroundWork(
   viewer: ActorContext,
   input: {
     limit?: number;
-    cursor?: string;
-    groupCursor?: string;
-    groupsOnly?: boolean;
-    groupLimit?: number;
+    offset?: number;
     itemId?: string;
-    targetItemId?: string;
-    targetCursor?: string;
     groupKey?: string;
   },
   now: Date = new Date(),
 ): Promise<BackgroundWork> {
-  const kernel = await productionKernel();
-  const item = backgroundPosition(
-    input.cursor,
-    "items",
-    viewer.userId,
-    input.groupKey,
-  );
-  const group = backgroundPosition(
-    input.groupCursor,
-    "groups",
-    viewer.userId,
-    input.groupKey,
-  );
-  const { limit: requested = 25, groupLimit: requestedGroups = 25 } = input;
-  const groupLimit = workReadPageSize(requestedGroups);
-  const limit = workReadPageSize(requested);
-  const priority = sql`CASE state WHEN ${"active"}::text THEN 0 WHEN ${"eligible"}::text THEN 1 ELSE 2 END`;
-  const itemTuple = sql`(${priority}, coalesce("availableAt",'infinity'::timestamp), "createdAt", "itemId")`;
-  const groupTuple = sql`(${priority}, coalesce("nextEligibleAt",'infinity'::timestamp), "groupId")`;
-  const viewerCanRunNow = viewer.runId
-    ? sql`false`
-    : runControllerExists(db, viewer);
+  const [kernel, controller] = await Promise.all([
+    productionKernel(),
+    viewer.runId ? undefined : loadRunController(db, viewer),
+  ]);
+  const viewerCanRunNow = Boolean(controller);
   const observedAt = now.toISOString();
   const observed = sql`${observedAt}::timestamp`;
   const kinds = [...kernel.registry.reconcilers.keys()];
@@ -205,17 +113,7 @@ export async function readBackgroundWork(
     ),
   ];
   // A targeted control lookup resolves the same visibility rules for just its candidate.
-  const itemId = input.itemId ?? input.targetItemId;
-  const target = input.targetCursor
-    ? targetPosition.decode(input.targetCursor)
-    : null;
-  if (
-    target &&
-    (target.viewer !== viewer.userId ||
-      target.item !== itemId ||
-      target.group !== (input.groupKey ?? null))
-  )
-    throw new Error("Target cursor belongs to another work item or viewer");
+  const itemId = input.itemId;
   const scopeItem = itemId
     ? sql`AND md5('scope:' || d."scopeKind" || ':' || d."scopeKey")=${itemId}`
     : sql``;
@@ -227,19 +125,6 @@ export async function readBackgroundWork(
     : sql``;
   const groupId = sql`md5(jsonb_build_array(kind, name, label, routine, state, reason)::text)`;
   const read = await repositoryQueries(db).execute<{
-    targetRows: WorkTarget[];
-    nextItem: {
-      rank: number;
-      at: string | null;
-      created: string;
-      id: string;
-    } | null;
-    nextGroup: {
-      rank: number;
-      at: string | null;
-      created: string;
-      id: string;
-    } | null;
     items: unknown;
     groups: unknown;
     count: number;
@@ -290,12 +175,10 @@ export async function readBackgroundWork(
       UNION SELECT "scopeKind", "scopeKey" FROM candidate_ask_links
       UNION SELECT "scopeKind", "scopeKey" FROM pass_targets
       UNION SELECT 'bankEvent',id::text FROM history_rows
-    ), scope_evidence AS MATERIALIZED (
-      SELECT c."scopeKind", c."scopeKey", input->${"fact"}::text->>${"kind"}::text AS kind, input->${"fact"}::text->>${"id"}::text AS id
+    ), candidate_evidence AS MATERIALIZED (
+      SELECT DISTINCT input->${"fact"}::text->>${"kind"}::text AS kind, input->${"fact"}::text->>${"id"}::text AS id
       FROM candidate_scopes c JOIN "ScopeState" s USING ("scopeKind", "scopeKey")
       CROSS JOIN LATERAL jsonb_array_elements(s.inputs) input WHERE input->>${"kind"}::text=${"evidence"}::text
-    ), candidate_evidence AS MATERIALIZED (
-      SELECT DISTINCT kind,id FROM scope_evidence
     ), candidate_records AS MATERIALIZED (
       SELECT c."scopeKind", c."scopeKey", k.entity, k."entityId" AS id FROM candidate_scopes c
       JOIN "RecordKey" k USING ("scopeKind", "scopeKey") WHERE k."mergedAt" IS NULL AND k."rejectedAt" IS NULL
@@ -326,28 +209,26 @@ export async function readBackgroundWork(
       WHERE ${notDeleted("r")} AND ${workRunVisibleTo(sql`r`, viewer.userId)}
     ), hidden_facts AS (${hiddenFacts}),
     hidden_scopes AS (
-      SELECT ref."scopeKind", ref."scopeKey" FROM scope_evidence ref JOIN hidden_facts h USING (kind,id)
+      SELECT DISTINCT c."scopeKind", c."scopeKey" FROM candidate_scopes c JOIN "ScopeState" s USING ("scopeKind", "scopeKey")
+      CROSS JOIN LATERAL jsonb_array_elements(s.inputs) input
+      JOIN hidden_facts h ON h.kind=input->${"fact"}::text->>${"kind"}::text AND h.id=input->${"fact"}::text->>${"id"}::text
+      WHERE input->>${"kind"}::text=${"evidence"}::text
       UNION
       SELECT target."scopeKind", target."scopeKey" FROM candidate_records target
-      JOIN LATERAL (
-        SELECT email."ledgerPartyId" FROM "Email" email WHERE email.id=target.id AND ${notDeleted("email")} OFFSET 0
-      ) email ON target.entity=${"email"}::text
+      JOIN "Email" email ON target.entity=${"email"}::text AND target.id=email.id
       LEFT JOIN "LedgerParty" party ON party.id=email."ledgerPartyId" AND ${notDeleted("party")}
-      WHERE party."userId" IS DISTINCT FROM ${viewer.userId}
+      WHERE ${notDeleted("email")} AND party."userId" IS DISTINCT FROM ${viewer.userId}
       UNION
       SELECT target."scopeKind", target."scopeKey" FROM candidate_records target
       WHERE target.entity=${"run"}::text AND NOT EXISTS (SELECT 1 FROM visible_runs r WHERE r.id=target.id)
-    ), visible_ask_links AS MATERIALIZED (
-      SELECT s."askId", s."runId", s."scopeKind", s."scopeKey", s."createdAt"
+    ), first_visible_ask_link AS (
+      SELECT DISTINCT ON (s."askId") s."askId", s."runId", s."scopeKind", s."scopeKey"
       FROM candidate_ask_links s
       LEFT JOIN visible_runs requester ON requester.id=s."runId"
       WHERE NOT EXISTS (
         SELECT 1 FROM hidden_scopes h WHERE h."scopeKind"=s."scopeKind" AND h."scopeKey"=s."scopeKey"
       ) AND (s."runId" IS NULL OR requester.id IS NOT NULL)
-    ), first_visible_ask_link AS (
-      SELECT DISTINCT ON (s."askId") s.* FROM visible_ask_links s
-      ORDER BY s."askId", (s."runId" IS NOT NULL OR EXISTS (SELECT FROM candidate_records r
-        WHERE r."scopeKind"=s."scopeKind" AND r."scopeKey"=s."scopeKey")) DESC, s."createdAt", s."scopeKind", s."scopeKey"
+      ORDER BY s."askId", s."createdAt", s."scopeKind", s."scopeKey"
     ), immediate_ask_runs AS MATERIALIZED (
       SELECT requester."runId"
       FROM (SELECT DISTINCT "runId" FROM candidate_ask_links WHERE "runId" IS NOT NULL) requester
@@ -414,9 +295,11 @@ export async function readBackgroundWork(
       LEFT JOIN visible_runs r ON r.id=w."runId"
       LEFT JOIN first_record entity ON entity."scopeKind"=w."scopeKind" AND entity."scopeKey"=w."scopeKey"
       WHERE (w."runId" IS NULL OR r.id IS NOT NULL)
-      -- first_record is drawn from candidate_records; hidden_scopes checks every one of its Email owners.
       AND NOT EXISTS (SELECT 1 FROM hidden_scopes h WHERE h."scopeKind"=w."scopeKind" AND h."scopeKey"=w."scopeKey")
-
+      AND NOT EXISTS (
+        SELECT 1 FROM "Email" mail JOIN "LedgerParty" owner ON owner.id=mail."ledgerPartyId"
+        WHERE ${notDeleted("mail")} AND ${notDeleted("owner")} AND mail.id=entity.id AND entity.kind=${"email"}::text AND owner."userId" IS DISTINCT FROM ${viewer.userId}
+      )
     ), classified AS (
       SELECT *, CASE WHEN NOT uncertain AND "claimToken" IS NOT NULL AND "claimDeadline">${observed} THEN ${"active"}::text
         WHEN runnable AND (NOT routine OR ${routineAdmissionOpen}) AND attempts<maximum AND NOT uncertain AND "availableAt"<=${observed} THEN ${"eligible"}::text
@@ -459,22 +342,17 @@ export async function readBackgroundWork(
       SELECT kind, name, label, routine, state, reason, "recordKind", "recordCode", "runCode", "availableAt",
         runnable, uncertain, attempts, maximum, "itemId", "canRunNow",
         ${groupId} AS "groupId"
-      FROM selected ${itemId || input.groupKey ? sql`WHERE false` : sql``}
+      FROM selected ${input.itemId ? sql`WHERE false` : sql``}
     ), group_rollups AS (
       SELECT "groupId", kind, name, label, routine, state, reason, count(*)::int AS count,
         count(*) FILTER (WHERE "recordCode" IS NULL AND "runCode" IS NULL)::int AS unknown,
         count(*) FILTER (WHERE "canRunNow")::int AS actionable,
         min("availableAt") FILTER (WHERE runnable AND NOT uncertain AND attempts<maximum AND state<>${"active"}::text) AS "nextEligibleAt"
       FROM for_group GROUP BY "groupId", kind, name, label, routine, state, reason
-    ), group_candidates AS MATERIALIZED (
-      SELECT * FROM group_rollups ${group ? sql`WHERE ${groupTuple} > (${group.rank}::int,coalesce(${group.at}::timestamp,'infinity'::timestamp),${group.id}::text)` : sql``}
-      ORDER BY ${groupTuple} LIMIT ${groupLimit + 1}
-    ), group_page AS MATERIALIZED (
-      SELECT * FROM group_candidates ORDER BY ${groupTuple} LIMIT ${groupLimit}
     ), distinct_group_targets AS (
       SELECT DISTINCT ON ("groupId", "recordKind", "recordCode", "runCode")
         "groupId", "recordKind", "recordCode", "runCode", "availableAt", "itemId", "canRunNow"
-      FROM for_group JOIN (SELECT "groupId" FROM group_page) retained USING ("groupId") WHERE "recordCode" IS NOT NULL OR "runCode" IS NOT NULL
+      FROM for_group WHERE "recordCode" IS NOT NULL OR "runCode" IS NOT NULL
       ORDER BY "groupId", "recordKind", "recordCode", "runCode", "canRunNow" DESC, "availableAt", "itemId"
     ), ranked_group_targets AS (
       SELECT *, row_number() OVER (PARTITION BY "groupId"
@@ -486,32 +364,13 @@ export async function readBackgroundWork(
         ${"itemId"}::text, "itemId", ${"canRunNow"}::text, "canRunNow"
       ) ORDER BY rank) AS samples
       FROM ranked_group_targets WHERE rank<=3 GROUP BY "groupId"
-    ), item_candidates AS MATERIALIZED (
-      SELECT * FROM selected WHERE ${!input.groupsOnly}
-      ${itemId ? sql`AND "itemId"=${itemId}` : sql``}
-      ${item ? sql`AND ${itemTuple} > (${item.rank}::int,coalesce(${item.at}::timestamp,'infinity'::timestamp),${item.created}::timestamp,${item.id}::text)` : sql``}
-      ORDER BY ${itemTuple} LIMIT ${limit + 1}
-    ), page AS MATERIALIZED (
-      SELECT * FROM item_candidates ORDER BY ${itemTuple} LIMIT ${limit}
-    ), targets AS (
-      SELECT DISTINCT rec.kind AS entity,rec.shortcode AS record, vr.shortcode AS run FROM page
-      JOIN visible_ask_links l ON page.kind=${"ask"}::text AND l."askId"::text=page.key
-      LEFT JOIN candidate_records cr ON cr."scopeKind"=l."scopeKind" AND cr."scopeKey"=l."scopeKey"
-      LEFT JOIN "Entity" rec ON rec.id=cr.id AND rec.kind=cr.entity AND ${notDeleted("rec")} AND rec."mergedIntoId" IS NULL
-      LEFT JOIN visible_runs vr ON vr.id=l."runId"
-      WHERE ${Boolean(input.targetItemId)} AND (rec.shortcode IS NOT NULL OR vr.shortcode IS NOT NULL)
-      UNION SELECT "recordKind","recordCode","runCode" FROM page WHERE ${Boolean(input.targetItemId)} AND kind<>${"ask"}::text AND ("recordCode" IS NOT NULL OR "runCode" IS NOT NULL)
-    ), target_page AS (
-      SELECT * FROM targets ${target ? sql`WHERE (coalesce(record,''),coalesce(run,'')) > (${target.record}::text,${target.run}::text)` : sql``}
-      ORDER BY coalesce(record,''),coalesce(run,'') LIMIT ${limit + 1}
+    ), page AS (
+      SELECT * FROM selected
+      ${input.itemId ? sql`WHERE "itemId"=${input.itemId}` : sql``}
+      ORDER BY CASE state WHEN ${"active"}::text THEN 0 WHEN ${"eligible"}::text THEN 1 ELSE 2 END,
+        "availableAt", "createdAt", kind, name, key LIMIT ${input.limit ?? 50} OFFSET ${input.offset ?? 0}
     )
-    SELECT coalesce((SELECT jsonb_agg(jsonb_build_object('record', CASE WHEN record IS NOT NULL THEN jsonb_build_object('entity',entity,'id',record) END,
-      ${"run"}::text, CASE WHEN run IS NOT NULL THEN jsonb_build_object('entity',${"run"}::text,'id',run) END) ORDER BY coalesce(record,''),coalesce(run,'')) FROM target_page),'[]'::jsonb) AS "targetRows",
-      (SELECT count(*)::int FROM selected) AS count,
-      (SELECT jsonb_build_object('rank',${priority},'at',"availableAt"::text,'created',"createdAt"::text,'id',"itemId")
-        FROM page WHERE (SELECT count(*) FROM item_candidates)>${limit} ORDER BY ${itemTuple} DESC LIMIT 1) AS "nextItem",
-      (SELECT jsonb_build_object('rank',${priority},'at',"nextEligibleAt"::text,'created','','id',"groupId")
-        FROM group_page WHERE (SELECT count(*) FROM group_candidates)>${groupLimit} ORDER BY ${groupTuple} DESC LIMIT 1) AS "nextGroup",
+    SELECT (SELECT count(*)::int FROM selected) AS count,
       (SELECT ${isoText(sql`min(at)`)} FROM (
         SELECT CASE WHEN settling THEN greatest("availableAt", ${observed}) ELSE "availableAt" END AS at
         FROM classified WHERE state=${"waiting"}::text AND NOT routine AND NOT uncertain
@@ -525,56 +384,20 @@ export async function readBackgroundWork(
         ${"actor"}::text, CASE WHEN g.kind=${"run"}::text OR g.name IN (${"image.process"}, ${"image.process.lift"}) THEN ${"agent"}::text END, ${"state"}::text, g.state, ${"reason"}::text, g.reason, ${"count"}::text, g.count, ${"unknownTargetCount"}::text, g.unknown,
         ${"canRunNowCount"}::text, g.actionable, ${"nextEligibleAt"}::text, ${isoText(sql`g."nextEligibleAt"`)}, ${"samples"}::text, coalesce(s.samples, '[]'::jsonb)
       ) ORDER BY CASE g.state WHEN ${"active"}::text THEN 0 WHEN ${"eligible"}::text THEN 1 ELSE 2 END,
-        g."nextEligibleAt", g."groupId")
-      FROM group_page g LEFT JOIN group_samples s USING ("groupId")), '[]'::jsonb) AS groups,
+        g."nextEligibleAt", g.label, g.reason, g."groupId")
+      FROM group_rollups g LEFT JOIN group_samples s USING ("groupId")), '[]'::jsonb) AS groups,
       coalesce((SELECT jsonb_agg(jsonb_build_object(
         ${"id"}::text, "itemId", ${"kind"}::text, kind, ${"label"}::text, label,
         ${"workClass"}::text, CASE WHEN routine THEN ${"routine"}::text ELSE ${"immediate"}::text END,
         ${"actor"}::text, CASE WHEN kind=${"run"}::text OR name IN (${"image.process"}, ${"image.process.lift"}) THEN ${"agent"}::text END, ${"state"}::text, state, ${"reason"}::text, reason, ${"canRunNow"}::text, "canRunNow",
-        'targets', coalesce((SELECT jsonb_agg(sample.target ORDER BY sample.target::text) FROM (
-          SELECT DISTINCT jsonb_build_object('record', CASE WHEN rec.shortcode IS NOT NULL THEN jsonb_build_object('entity',rec.kind,'id',rec.shortcode) END,
-            ${"run"}::text, CASE WHEN vr.shortcode IS NOT NULL THEN jsonb_build_object('entity',${"run"}::text,'id',vr.shortcode) END) AS target
-          FROM visible_ask_links l LEFT JOIN candidate_records cr USING ("scopeKind","scopeKey")
-          LEFT JOIN "Entity" rec ON rec.id=cr.id AND rec.kind=cr.entity AND ${notDeleted("rec")} AND rec."mergedIntoId" IS NULL
-          LEFT JOIN visible_runs vr ON vr.id=l."runId" WHERE page.kind=${"ask"} AND l."askId"::text=page.key AND (rec.shortcode IS NOT NULL OR vr.shortcode IS NOT NULL)
-          ORDER BY target LIMIT 3
-        ) sample), '[]'::jsonb),
         ${"eligibleAt"}::text, CASE WHEN NOT runnable OR uncertain OR attempts>=maximum THEN NULL ELSE ${isoText(sql`"availableAt"`)} END,
         ${"record"}::text, CASE WHEN "recordCode" IS NULL THEN NULL ELSE jsonb_build_object(${"entity"}::text, "recordKind", ${"id"}::text, "recordCode") END,
         ${"run"}::text, CASE WHEN "runCode" IS NULL THEN NULL ELSE jsonb_build_object(${"entity"}::text, ${"run"}::text, ${"id"}::text, "runCode") END
-      ) ORDER BY CASE state WHEN ${"active"}::text THEN 0 WHEN ${"eligible"}::text THEN 1 ELSE 2 END, "availableAt", "createdAt", "itemId") FROM page), '[]'::jsonb) AS items
+      ) ORDER BY CASE state WHEN ${"active"}::text THEN 0 WHEN ${"eligible"}::text THEN 1 ELSE 2 END, "availableAt", "createdAt", kind, name, key) FROM page), '[]'::jsonb) AS items
   `);
   const eligibleAt = (at: Date, workClass: string) =>
     workClass === "routine" ? (quietHoursEnd(at) ?? at) : at;
-  const continuation = (
-    section: "items" | "groups",
-    value:
-      | NonNullable<(typeof read.rows)[number]["nextItem"]>
-      | null
-      | undefined,
-  ) =>
-    value
-      ? workPosition.encode({
-          ...value,
-          section,
-          viewer: viewer.userId,
-          group: input.groupKey ?? null,
-        })
-      : null;
   const snapshot = backgroundWork.parse({
-    ...targetPage(
-      read.rows[0]?.targetRows ?? [],
-      limit,
-      viewer.userId,
-      input.targetItemId,
-      input.groupKey,
-    ),
-    ...(((read.rows[0]?.nextItem && limit < requested) ||
-      (read.rows[0]?.nextGroup && groupLimit < requestedGroups)) && {
-      partialReason: "time_budget",
-    }),
-    nextCursor: continuation("items", read.rows[0]?.nextItem),
-    nextGroupCursor: continuation("groups", read.rows[0]?.nextGroup),
     observedAt,
     items: read.rows[0]?.items ?? [],
     groups: read.rows[0]?.groups ?? [],

@@ -1,6 +1,5 @@
-import { runShortcode } from "@cubby/schemas/identifiers";
 import { ledgerPartyKind } from "@cubby/schemas/ledger-party";
-import { and, eq, isNull, sql, type SQL } from "drizzle-orm";
+import { isNull, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -33,21 +32,6 @@ export const workRunVisibleTo = (
       )
     ) END
 )`;
-
-export function visibleWorkRun(code: string, viewer: string) {
-  return and(
-    eq(run.shortcode, runShortcode.parse(code)),
-    notDeleted(run),
-    workRunVisibleTo(sql`${run}`, viewer),
-  );
-}
-
-export function visibleWorkRunSource(code: string, viewer: string) {
-  return {
-    code,
-    selection: sql`SELECT ${run.id} AS id FROM ${run} WHERE ${visibleWorkRun(code, viewer)}`,
-  };
-}
 
 /** Retained Run controls require the live member/login and current source account
  * to agree. Both bulk candidates and per-finding lookups use this policy. */

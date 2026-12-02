@@ -280,6 +280,7 @@ const predicateValue = (
 
 /** Derived SQL and prepared request data a scaffold passes to its filters. */
 interface DerivedFilterInput {
+  readonly project?: (value: SQL) => SQL;
   readonly derived: AnyDerivedSql;
   /** Repository row sets' relations. */
   readonly rows?: AnyRowsSql;
@@ -307,7 +308,7 @@ const derivedValueTest =
         key,
         input?.context ?? ListContext.empty,
       );
-      return condition(value);
+      return condition(input?.project ? input.project(value) : value);
     }
     const matched = condition(sql`value_set."value"`);
     return matched === undefined
@@ -414,7 +415,7 @@ const derivedRangePredicate = (
   return rangeOrPresence(
     // Unbounded reads no value, so an unrequested prepare stays unread.
     match
-      ? match
+      ? (input?.project?.(match) ?? match)
       : low === undefined && high === undefined
         ? undefined
         : test((column) =>
@@ -479,7 +480,7 @@ const derivedFilterPredicates = (
           }
         : parsed,
     );
-    return [predicate];
+    return [predicate && input?.project ? input.project(predicate) : predicate];
   }
   if (field.shape === "value") {
     const test = derivedValueTest(entity, table, derivedKey, input);
@@ -523,7 +524,7 @@ const derivedFilterPredicates = (
         return [
           or(
             match
-              ? match
+              ? (input?.project?.(match) ?? match)
               : list &&
                   test(
                     (column) => sql`${column} = ANY(${columnArrayParam(list)})`,
@@ -983,7 +984,15 @@ export function declaredFilterPredicates<Filters extends object>(
     {
       label: entity,
       descriptors: descriptorsFor(entity),
-      column: (descriptor, key) => storedColumn(entity, table, descriptor, key),
+      column: (descriptor, key) => {
+        const column = storedColumn(entity, table, descriptor, key);
+        return derivedInput?.project &&
+          descriptorValueKeys(descriptor).some(
+            (key) => values[key] !== undefined,
+          )
+          ? { ...column, value: derivedInput.project(sql`${column.value}`) }
+          : column;
+      },
       subtree: entitySubtreeToggle(entity),
       extra: (values, excluding, mode) => {
         const input =
@@ -1022,8 +1031,12 @@ export function declaredFilterPredicates<Filters extends object>(
                   descriptor,
                   input,
                 );
-                const outcome = readiness
-                  ? sql`CASE WHEN ${readiness} THEN COALESCE(${predicate}, false) ELSE NULL::boolean END`
+                const available =
+                  readiness && input?.project
+                    ? input.project(readiness)
+                    : readiness;
+                const outcome = available
+                  ? sql`CASE WHEN ${available} THEN COALESCE(${predicate}, false) ELSE NULL::boolean END`
                   : predicate;
                 return mode === "certain"
                   ? sql`(${outcome}) IS TRUE`

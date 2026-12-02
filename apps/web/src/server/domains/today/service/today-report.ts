@@ -17,10 +17,9 @@ import {
 } from "~/contracts/today.contract";
 import { formatCurrency } from "~/lib/number-format";
 import type { Database } from "~/server/db";
-import { emailNeedsYouSources } from "~/server/domains/work/service/member-holds";
+import { memberNeedsYouAdditional } from "~/server/domains/work/service/member-holds";
 import { readWorkQueue } from "~/server/domains/work/service/work-queue-read";
 import { listSuggestionPage } from "~/server/generic/suggestions/repo/suggestion-list";
-import { workRead } from "~/server/generic/work-queue/repo/work-read";
 import { jsonCursor } from "~/server/lib/json-cursor";
 
 type WorkRow = z.output<typeof workQueueOutSchema>["items"][number];
@@ -31,7 +30,7 @@ type TodayInput = z.output<typeof todayNeedsYouInput>;
  * reads at its page maximum; its per-kind counts cover the rows read when the
  * member's Review view holds more.
  */
-const CAP = { work: 100, clusters: 100, suggestions: 100 };
+const CAP = { work: 100, clusters: 100, suggestions: 200 };
 
 /** Work queue reasons with a dedicated Today kind; the rest are Member holds. */
 const WORK_KINDS = {
@@ -47,6 +46,17 @@ const WORK_KINDS = {
 type WorkKind = (typeof WORK_KINDS)[keyof typeof WORK_KINDS];
 const workKindOf = (key: string): WorkKind | undefined =>
   Object.entries(WORK_KINDS).find(([reason]) => reason === key)?.[1];
+/** Suggestions are read per Suggestion, not per record. */
+const WORK_FAMILIES = [
+  "research",
+  "email",
+  "reconciliation",
+  "execution",
+  "account",
+  "finding",
+  "problem",
+] as const;
+
 const TIER = {
   statement_match: "money",
   transfer_pair: "money",
@@ -294,39 +304,21 @@ type TodayRead = {
 };
 
 /** Today's holds share the kernel cluster read and the owning domain actions. */
-export function readTodayNeedsYou(
-  args: TodayRead,
-): Promise<TodayNeedsYouOutput> {
-  return workRead(args.db, (db) => readTodayRows({ ...args, db }));
-}
-
-async function readTodayRows({
+export async function readTodayNeedsYou({
   db,
   memberPartyId,
   input,
   now = new Date(),
 }: TodayRead): Promise<TodayNeedsYouOutput> {
   const generatedAt = now.toISOString();
-  const work = await readWorkQueue(db, {
-    input: {
-      view: "human",
-      executor: "human",
-      reason: Object.keys(WORK_KINDS),
-      pageSize: CAP.work,
-    },
-    summaryOnly: true,
-    memberPartyId,
-    memberOnly: true,
-  });
-  const reviewingSuggestions = input.kind?.includes("suggestion") ?? false;
-  const suggestions = await listSuggestionPage(
-    db,
-    {
-      status: "pending",
-      limit: CAP.suggestions,
-    },
-    { reviewOptional: reviewingSuggestions },
-  );
+  const [work, suggestions] = await Promise.all([
+    readWorkQueue(db, {
+      input: { view: "human", family: [...WORK_FAMILIES], pageSize: CAP.work },
+      memberPartyId,
+      memberOnly: true,
+    }),
+    listSuggestionPage(db, { status: "pending", limit: CAP.suggestions }),
+  ]);
 
   const rows: TodayRow[] = [];
   const counts = z
@@ -354,7 +346,7 @@ async function readTodayRows({
   const clusters = await kernel.needsYou(db, {
     limit: CAP.clusters,
     memberPartyId,
-    ...(await emailNeedsYouSources(db, memberPartyId)),
+    additional: await memberNeedsYouAdditional(db, memberPartyId),
   });
   for (const item of clusters.items)
     add({
@@ -381,8 +373,9 @@ async function readTodayRows({
           : recordOpen(item.shortcode),
       source: { cluster: item.cluster.key },
     });
-  counts.member_hold = clusters.clusterCount;
+  counts.member_hold = Math.max(counts.member_hold, clusters.clusterCount);
 
+  const reviewingSuggestions = input.kind?.includes("suggestion") ?? false;
   for (const suggestion of suggestions.items) {
     if (
       suggestion.family === "field" ||

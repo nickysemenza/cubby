@@ -72,22 +72,14 @@ export const machineryContract = defineContract(
     backgroundWork: query({
       exposure: "capability",
       description:
-        "Read authorized work grouped by target and wait reason, including Pacific quiet hours. Pass a returned group’s id as groupKey to page through that group’s items. Pass targetItemId to page through its visible records and Runs with targetCursor. Eligibility gives the earliest opportunity to start.",
+        "Read the Pacific-time schedule and authorized work grouped by target and wait reason. Pass a returned group’s id as groupKey to page through that group’s items. Eligibility gives the earliest opportunity to start.",
       input: z.strictObject({
         groupKey: z
           .string()
           .regex(/^[0-9a-f]{32}$/)
           .optional(),
-        limit: z.number().int().min(1).max(100).default(25),
-        cursor: z.string().min(1).optional(),
-        groupCursor: z.string().min(1).optional(),
-        groupLimit: z.number().int().min(1).max(100).default(25),
-        groupsOnly: z.boolean().optional(),
-        targetItemId: z
-          .string()
-          .regex(/^[0-9a-f]{32}$/)
-          .optional(),
-        targetCursor: z.string().min(1).optional(),
+        limit: z.number().int().min(1).max(100).optional(),
+        offset: z.number().int().nonnegative().optional(),
       }),
       output: backgroundWork,
       cache: { tags: [] },
@@ -105,8 +97,8 @@ export const machineryContract = defineContract(
       description:
         "Records with a gap supplied by a member, one row per cluster (same entity, gap and offered actions), oldest first; each row carries its cluster's key, size and first records. With `cluster`, that cluster's records instead; with `group`, one reason and record type's; with `summary`, counts by reason and record type. With `actor: agent`, includes agent-supplied kernel gaps and member-visible Email import research from the Work queue.",
       input: z.strictObject({
-        limit: z.number().int().min(1).max(100).default(25),
-        cursor: z.string().min(1).optional(),
+        limit: z.number().int().min(1).max(100).optional(),
+        offset: z.number().int().nonnegative().optional(),
         cluster: z.string().min(1).optional(),
         actor: z.enum(["you", "agent", "evidence"]).optional(),
         group: needsYouGroup.optional(),
@@ -125,20 +117,16 @@ export const machineryContract = defineContract(
           .enum(["agent_work", "evidence_wait"])
           .default("agent_work"),
         order: z.enum(["valuable", "oldest"]).default("valuable"),
-        cursor: z.string().min(1).optional(),
-        limit: z.number().int().min(1).max(100).default(25),
+        pageIndex: z.number().int().min(0).default(0),
+        pageSize: z.number().int().min(1).max(100).default(25),
       }),
       output: recordGapsPage,
       cache: { tags: ENTITY_ROOT_TAGS, profile: "live-status" },
     }),
     runWork: query({
       exposure: "internal",
-      description: "Page the scopes, Asks and Passes carrying this Run.",
-      input: z.strictObject({
-        runId: runShortcode,
-        cursor: z.string().optional(),
-        limit: z.number().int().min(1).max(100).default(25),
-      }),
+      description: "Scopes, asks and passes carrying this Run.",
+      input: z.strictObject({ runId: runShortcode }),
       output: runWork,
       cache: { tags: ENTITY_ROOT_TAGS, profile: "live-status" },
     }),

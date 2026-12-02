@@ -41,16 +41,14 @@ describe("DatabaseRuntimeResolver", () => {
   };
 
   it.each([
-    [false, false, 2, 2],
-    [true, false, 2, 1],
-    [false, true, 1, 1],
-    [true, true, 1, 1],
+    [false, 2],
+    [true, 1],
   ] as const)(
-    "routes MCP=%s work=%s with strong=%i and cached=%i slots",
-    (mcp, singleConnectionPerRole, strongMax, staleMax) => {
+    "routes both HTTP bindings independently with MCP=%s and a cached cap of %i",
+    (mcp, max) => {
       const { calls, resolver } = resolverFor({
         kind: "http",
-        connections: { ...connections, mcp, singleConnectionPerRole },
+        connections: { ...connections, mcp },
         runtimes: {},
       });
       expect(calls).toEqual([]);
@@ -62,12 +60,12 @@ describe("DatabaseRuntimeResolver", () => {
       expect(calls).toEqual([
         {
           connectionString: connections.strong,
-          maxConnections: strongMax,
+          maxConnections: 2,
           role: "strong",
         },
         {
           connectionString: connections.boundedStale,
-          maxConnections: staleMax,
+          maxConnections: max,
           role: "bounded-stale",
         },
       ]);

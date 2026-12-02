@@ -2,12 +2,6 @@ import { fromPartial } from "@total-typescript/shoehorn";
 import type pg from "pg";
 import { describe, expect, it, vi } from "vitest";
 
-import {
-  acquireWithinReadBudget,
-  withWorkReadBudget,
-  workReadPageSize,
-} from "~/server/db/work-read-budget";
-
 import * as tracing from "../observability/tracing";
 import { withDatabaseOperationMetrics } from "./db-observability";
 import {
@@ -51,36 +45,6 @@ describe("node-postgres tracing adapters", () => {
       reason: "DATABASE_CONNECTION_TIMEOUT",
     });
     expect(query).not.toHaveBeenCalled();
-  });
-
-  it("shrinks a near-deadline page and releases a late database checkout", async () => {
-    vi.useFakeTimers();
-    try {
-      const client = { release: vi.fn() };
-      const delayed = Promise.withResolvers<typeof client>();
-      await withWorkReadBudget(async () => {
-        expect(workReadPageSize(25)).toBe(25);
-        const outcome = acquireWithinReadBudget(() => delayed.promise).catch(
-          (error: unknown) => error,
-        );
-
-        await vi.advanceTimersByTimeAsync(4200);
-        expect(workReadPageSize(25)).toBe(5);
-        await vi.advanceTimersByTimeAsync(1400);
-        expect(await outcome).toEqual(
-          expect.objectContaining({
-            reason: "DATABASE_CONNECTION_TIMEOUT",
-            code: "SERVICE_UNAVAILABLE",
-          }),
-        );
-        delayed.resolve(client);
-        await vi.advanceTimersByTimeAsync(0);
-        expect(client.release).toHaveBeenCalledOnce();
-      });
-      expect(workReadPageSize(25)).toBe(25);
-    } finally {
-      vi.useRealTimers();
-    }
   });
 
   it("attributes queued queries to isolated callers through enrichment spans", async () => {
