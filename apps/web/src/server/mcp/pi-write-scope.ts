@@ -809,12 +809,15 @@ async function checkProductMerge(
     );
   const acceptedOrders = sourceId
     ? await readEmailAcceptedSourceOrders(db, sourceId)
-    : claims
-        .filter((claim) => claim.exactVariant)
-        .map((claim) => ({
-          sourceOrderId: claim.sourceOrderId,
-          purchaseDeleted: false,
-        }));
+    : null;
+  const exact = claims.filter((claim) => claim.exactVariant);
+  const covers = (sourceOrderId: string) =>
+    acceptedOrders
+      ? acceptedOrders.some(
+          (order) =>
+            !order.purchaseDeleted && order.sourceOrderId === sourceOrderId,
+        )
+      : exact.some((claim) => claim.sourceOrderId === sourceOrderId);
   const originals = await q
     .select({ observation: importSourceOrder.acceptedObservationId })
     .from(importSourceProduct)
@@ -824,26 +827,27 @@ async function checkProductMerge(
     )
     .where(eq(importSourceProduct.productId, retire));
   requireAssigned(
-    originals.every((original) =>
-      acceptedOrders.some(
-        (order) => order.sourceOrderId === original.observation,
-      ),
+    originals.every(
+      (original) =>
+        !!original.observation &&
+        (acceptedOrders
+          ? acceptedOrders.some(
+              (order) => order.sourceOrderId === original.observation,
+            )
+          : covers(original.observation)),
     ),
   );
-  const matched = claims.some(
-    (claim) =>
-      claim.exactVariant &&
-      acceptedOrders.some(
-        (order) =>
-          !order.purchaseDeleted && order.sourceOrderId === claim.sourceOrderId,
-      ) &&
-      keys.some(
-        (key) =>
-          key.source === claim.source &&
-          key.kind === claim.kind &&
-          key.externalId === claim.value,
-      ),
-  );
+  const keyMatches = (claim: (typeof exact)[number]) =>
+    covers(claim.sourceOrderId) &&
+    keys.some(
+      (key) =>
+        key.source === claim.source &&
+        key.kind === claim.kind &&
+        key.externalId === claim.value,
+    );
+  const matched =
+    exact.length > 0 &&
+    (sourceId ? exact.some(keyMatches) : exact.every(keyMatches));
   if (!matched && !claimed)
     throw new PiCohortEvidenceWait(
       "Waiting for a shared exact Product variant identifier. A new accepted source line reopens the merge.",

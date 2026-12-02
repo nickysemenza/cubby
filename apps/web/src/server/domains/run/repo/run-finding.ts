@@ -245,7 +245,21 @@ export async function publishCohortWait(
 ) {
   const key = { runId, operationId: "cohort" };
   const cohort = await readOperation(getDb(db), key);
-  const { cause } = z.object({ cause: z.string() }).parse(cohort?.result);
+  const { cause, findingId } = z
+    .object({ cause: z.string(), findingId: z.uuid().optional() })
+    .parse(cohort?.result);
+  if (reason === "unsupported" && findingId) {
+    const [prior] = await getDb(db)
+      .select({
+        id: runFinding.id,
+        open: sql<boolean>`${runFindingStatusSql} = ${runFindingStatus.enum.open}`,
+      })
+      .from(runFinding)
+      .where(
+        and(eq(runFinding.id, findingId), eq(runFinding.ledgerPartyId, party)),
+      );
+    if (prior) return { ...prior, created: false };
+  }
   const finding = await publishRunFinding(db, {
     runId,
     ledgerPartyId: party,
