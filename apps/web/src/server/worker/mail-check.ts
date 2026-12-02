@@ -11,6 +11,7 @@ import { NEEDS_YOU_DECIDE, startPass } from "~/server/kernel/api";
 import { releaseParkedProbes } from "~/server/kernel/claim";
 import { wakeAfterCommit } from "~/server/kernel/wake";
 import {
+  agentAdmissionPass,
   mailboxDiscoveryPass,
   purchaseDiscoveryPass,
 } from "~/server/workflows/purchase-discovery-pass";
@@ -30,6 +31,7 @@ export function startMailCheck(db: Database, key: string): Promise<boolean> {
         ? ["configuration", "rendition", "sweep_turn"]
         : ["configuration", "rendition", "stopped", "sweep_turn"],
     );
+    await startPass(tx, agentAdmissionPass, { revive: true });
     await startPass(tx, mailboxDiscoveryPass);
     const morningKey = key.slice(0, -2) + "07";
     const firstCheck =

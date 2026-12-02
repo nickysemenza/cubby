@@ -44,6 +44,11 @@ it("keeps idle nights database-free and reaches local 07:00 across both DST chan
 it("files one set of daytime mail work for a duplicate check", async () => {
   expect(await startMailCheck(ctx.db, "2026-01-15/07")).toBe(true);
   expect(await startMailCheck(ctx.db, "2026-01-15/07")).toBe(false);
+  // Gap admission can claim its own Pass while the census still owes its first page.
+  for (const name of ["purchase.discovery", "agent-work.admission"])
+    expect(await readPasses(ctx.db, { name })).toMatchObject([
+      { doneAt: null },
+    ]);
   expect(
     await readPasses(ctx.db, { name: "purchase.mailbox-discovery" }),
   ).toHaveLength(1);

@@ -361,8 +361,24 @@ describe("Member session assignments", () => {
     const daylight = vi.spyOn(clock, "quietHoursEnd").mockReturnValue(null);
     try {
       // The diagnostic snapshot has never been published; independent prepared work is still eligible.
-      expect(await admitAgentWork(ctx.db)).toBeInstanceOf(Date);
-      await admitAgentWork(ctx.db);
+      const gaps = await import("~/server/domains/work/service/record-gaps");
+      const read = gaps.readRecordGaps;
+      const partial = vi
+        .spyOn(gaps, "readRecordGaps")
+        .mockImplementation(async (...args) => {
+          const page = await read(...args);
+          return { ...page, partialReason: "incomplete_sources" };
+        });
+      try {
+        expect(await admitAgentWork(ctx.db)).toMatchObject({
+          reason: "Admitted a cohort",
+        });
+      } finally {
+        partial.mockRestore();
+      }
+      expect((await admitAgentWork(ctx.db)).reason).toContain(
+        "already running",
+      );
       const owners = await getDb(ctx.db)
         .select()
         .from(run)

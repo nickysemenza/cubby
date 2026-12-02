@@ -110,7 +110,7 @@ async function selectCohort(
           readRecordGaps(database, scope.id, {
             workClass: "agent_work",
             order: "valuable",
-            limit: 100,
+            limit: cause ? 20 : 100,
             cause,
             cursor,
           }),
@@ -121,7 +121,7 @@ async function selectCohort(
           nextCursor: null,
           partialReason: "time_budget",
         }),
-        !cause,
+        true,
       ),
     );
   const groups: Group[] = [];
@@ -201,11 +201,7 @@ async function selectCohort(
     let after: string | null = null;
     do {
       const batch = await group.page(after ?? undefined);
-      if (batch.partial) {
-        incomplete = true;
-        available.clear();
-        break;
-      }
+      incomplete ||= Boolean(batch.partial);
       for (const row of batch.records)
         if (!held.has(row.id)) available.set(row.id, row.basis);
       after = batch.nextCursor;
@@ -246,8 +242,10 @@ async function selectCohort(
 /** Return a daytime deadline only when admission still owes a read. */
 export async function admitAgentWork(db: Database) {
   const morning = quietHoursEnd();
-  if (morning) return morning;
-  if (await readAutomaticAiStop(db)) return;
+  if (morning) return { reason: "Quiet hours", at: morning };
+  if (await readAutomaticAiStop(db))
+    return { reason: "Automatic AI work was stopped", at: null };
+  const reasons = new Set<string>();
   let partial = false;
   const members = await getDb(db)
     .select({ id: ledgerParty.id, userId: ledgerParty.userId })
@@ -258,22 +256,28 @@ export async function admitAgentWork(db: Database) {
     if (
       !member.userId ||
       !(await findActivePurchaseAgentGrant(db, member.userId))
-    )
+    ) {
+      reasons.add("No active Pi grant for this member");
       continue;
+    }
     const scope = { id: member.id, userId: member.userId };
     const previous = await lastCohort(db, scope);
     if (
       previous &&
       ["running", "paused", "paused_auth"].includes(previous.status)
-    )
+    ) {
+      reasons.add("A cohort is already running or paused");
       continue;
+    }
     if (
       previous &&
       !previous.memberControlled &&
       !previous.progress &&
       !previous.evidenceChanged
-    )
+    ) {
+      reasons.add("The previous cohort needs new source evidence");
       continue;
+    }
     const selectedAt = new Date();
     const { best: next, incomplete } = await selectCohort(
       db,
@@ -281,9 +285,16 @@ export async function admitAgentWork(db: Database) {
       previous?.id,
     );
     partial ||= incomplete;
-    if (!next) continue;
+    if (!next) {
+      reasons.add(
+        incomplete
+          ? "Waiting for remaining cause counts or record pages"
+          : "No eligible unleased cohort with new work",
+      );
+      continue;
+    }
     const actor = buildActorContext(scope.userId, "system");
-    await householdWrite(db, async (tx) => {
+    const admitted = await householdWrite(db, async (tx) => {
       const current = await lastCohort(tx, scope);
       if (
         current?.id !== previous?.id ||
@@ -321,11 +332,16 @@ export async function admitAgentWork(db: Database) {
         Date.now(),
         next,
       );
+      return true;
     });
-    break;
+    if (admitted) return { reason: "Admitted a cohort", at: null };
+    reasons.add("The selection or admission authority changed before leasing");
+    partial = true;
   }
+  const reason = [...reasons].join(". ") || "No eligible member";
   if (partial) {
     const retry = new Date(Date.now() + 30 * 60_000);
-    return quietHoursEnd(retry) ?? retry;
+    return { reason, at: quietHoursEnd(retry) ?? retry };
   }
+  return { reason, at: null };
 }
