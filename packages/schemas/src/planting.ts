@@ -1,5 +1,3 @@
-import { z } from "zod";
-
 import { dateBound, dateRangeFields } from "./base-entity";
 import { plantingFilterFields as plantingBaseFilterFields } from "@cubby/schemas/entities/planting";
 
@@ -15,4 +13,3 @@ export const plantingFilterFields = {
     },
   }),
 };
-export const plantingFiltersSchema = z.object(plantingFilterFields);

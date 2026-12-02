@@ -120,7 +120,7 @@ export interface GatewayControlHeaders {
 }
 
 /** The documented `cf-aig-*` headers for the controls a caller chose. */
-export function gatewayControlHeaders(
+function gatewayControlHeaders(
   controls: GatewayControls,
 ): GatewayControlHeaders {
   const headers: GatewayControlHeaders = {

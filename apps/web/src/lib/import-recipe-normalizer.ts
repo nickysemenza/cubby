@@ -32,7 +32,7 @@ type NormalizedImportYield = Pick<
   "yield" | "servings"
 > & { servingsFromYield: NormalizedImportRecipe["servings"] };
 
-export const importRecipeUrl = (url: string | undefined): string | null =>
+const importRecipeUrl = (url: string | undefined): string | null =>
   /^https?:\/\//i.test(url ?? "") ? (url ?? null) : null;
 
 /**

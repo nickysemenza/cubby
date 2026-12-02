@@ -13,7 +13,7 @@ import {
 } from "./error-diagnostics";
 import { OperationError } from "./operation-error";
 
-export const SUPERSEDED_VIEW_TRANSITION_MESSAGE =
+const SUPERSEDED_VIEW_TRANSITION_MESSAGE =
   "Old view transition aborted by new view transition.";
 
 const unparsedErrorSchema = z.unknown();

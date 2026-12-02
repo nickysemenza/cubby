@@ -18,7 +18,7 @@ const AVATAR_TONES = [
  * A stable category slot for a person: the same party keeps its color on
  * every surface and across reloads, independent of list order.
  */
-export function avatarToneIndex(id: string): number {
+function avatarToneIndex(id: string): number {
   let hash = 0;
   for (let index = 0; index < id.length; index += 1)
     hash = (Math.imul(hash, 31) + id.charCodeAt(index)) | 0;

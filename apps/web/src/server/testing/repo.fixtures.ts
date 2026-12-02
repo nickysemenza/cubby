@@ -17,7 +17,6 @@ import {
   type IngredientShortcode,
   type PlantId,
   type PlantShortcode,
-  type RecipeId,
   type VendorId,
   type VendorShortcode,
   parseEntityId,
@@ -31,7 +30,6 @@ import { rawInventoryList } from "@cubby/schemas/inventory-raw-read";
 import type { ProductFilters } from "@cubby/schemas/product";
 import { rawProductList } from "@cubby/schemas/product-raw-read";
 import type { ExpenseCreateInput } from "@cubby/schemas/project";
-import type { RecipeTotals } from "@cubby/schemas/recipe-shared";
 import type { SearchableEntity } from "@cubby/schemas/search";
 import { and, eq, inArray, sql, getTableColumns } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
@@ -55,7 +53,6 @@ import {
   product,
   productCategory,
   purchase,
-  recipe,
   user,
   vendor,
 } from "~/server/db/schema";
@@ -65,10 +62,7 @@ import {
 } from "~/server/entity-kernel/repo/entity-identity-writer";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
-import {
-  createIngredient,
-  findOrCreateIngredient,
-} from "../domains/ingredient/repo/crud";
+import { createIngredient } from "../domains/ingredient/repo/crud";
 import {
   createInventoryEntry,
   inventoryScaffold,
@@ -80,7 +74,6 @@ import {
   productScaffold,
 } from "../domains/product/repo/crud";
 import { createRecipe } from "../domains/recipe/repo/crud";
-import type { CookbookImportContext } from "../domains/recipe/repo/import-recipe-convert";
 
 // Shared fixture builders for the repo integration tests. Each factory states
 // the irrelevant scaffolding fields once so a test only spells out the values
@@ -422,20 +415,6 @@ export const seedSearchDocumentsFixtureRaw = async (
   `);
 };
 
-/** Model the coordinated cache cutover without invoking authored-row update hooks. */
-export const setRecipeTotalsFixtureRaw = async (
-  db: Database,
-  id: RecipeId,
-  totals: RecipeTotals | null,
-  computedAt: Date | null,
-): Promise<void> => {
-  await getDb(db).execute(sql`UPDATE ${recipe}
-    SET "totals" = ${totals == null ? null : JSON.stringify(totals)}::jsonb,
-        "totalsComputedAt" = ${computedAt},
-        "totalsPublishedAt" = ${computedAt}
-    WHERE ${recipe.id} = ${id}`);
-};
-
 export const createIngredientFixture = retainEntityId(
   "ingredient",
   createIngredient,
@@ -692,15 +671,6 @@ export const makeCookbookExtraction = (
   ),
 });
 
-/** The context the import loop threads through `upsertCookbookRecipeFromCookbook`. */
-export const makeCookbookImportContext = (
-  extraction: CookbookExtraction,
-): CookbookImportContext => ({
-  titleToId: new Map(),
-  extraction,
-  ingredientIdByName: new Map(),
-});
-
 export const createIngredients = (
   db: Database,
   names: string[],
@@ -714,59 +684,6 @@ export const createIngredients = (
     },
     Promise.resolve([]),
   );
-
-// The 1 cup = 120 g conversion every stock-seed product carries, so an `onHand`
-// in grams is costable/convertible.
-const CUP_TO_GRAM = {
-  a: { value: 1, unit: "cup" },
-  b: { value: 120, unit: "g" },
-  source: null,
-};
-
-/** Seed an ingredient backed by a "Test <name>" product (1 cup = 120 g) with
- * `onHand` stock at a "Pantry-<name>" location — the shared ingredient+stock setup
- * for the meal/suggestions/availability suites. Returns the ingredient. */
-export const seedIngredientWithStock = async (
-  db: Database,
-  opts: { name: string; onHand: Amount },
-  actor: ActorContext,
-) => {
-  const ingredient = await findOrCreateIngredient(db, opts.name);
-  const location = await createLocation(
-    db,
-    makeLocationInput({ name: `Pantry-${opts.name}` }),
-    actor,
-  );
-  if (!location) throw new Error("seed: location not created");
-  const productInput = makeProductInput({
-    name: `Test ${opts.name}`,
-
-    ingredientId: parseShortcodeFor("ingredient", ingredient.shortcode),
-    unitMappings: [CUP_TO_GRAM],
-  });
-  const product = await createProduct(
-    db,
-    { ...productInput, ingredientId: ingredient.id },
-    actor,
-  );
-  const [productId, locationId] = await Promise.all([
-    resolveLiveShortcode(db, product.id, "product"),
-    resolveLiveShortcode(db, location.id, "location"),
-  ]);
-  if (!productId || !locationId) {
-    throw new Error("seed: created product/location could not be resolved");
-  }
-  await createInventoryEntry(
-    db,
-    {
-      productId: parseEntityId("product", productId),
-      locationId: parseEntityId("location", locationId),
-      amount: opts.onHand,
-    },
-    actor,
-  );
-  return ingredient;
-};
 
 /**
  * An uploaded Image row ready to attach via `pendingImageIds`.

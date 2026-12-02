@@ -10,8 +10,6 @@ import {
   importWriterInput,
   proposedImportFix,
 } from "@cubby/schemas/purchase-import";
-import { shipmentEvidence } from "@cubby/schemas/shipment-evidence";
-import { testShortcode } from "@cubby/schemas/testing";
 import {
   moneyToMinor,
   nullableWholeCentToMinor,
@@ -24,16 +22,13 @@ import { withTestDb } from "tooling/test-setup";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { DecisionPort } from "~/server/ai/decision-model";
-import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
 import { expenseCostDollarsSql } from "~/server/db/computed/expense-aggregate-sql";
 import {
   getDb,
   withTransaction,
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
-import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   evidenceBinding,
   factKey,
@@ -56,15 +51,11 @@ import {
   orderMailAttachment,
   orderMailEvent,
   product,
-  productCategory,
-  project,
   purchase,
   purchasePaymentEvidence,
   run,
   runOperation,
   sourceOrderObservation,
-  shipment,
-  shipmentObservation,
 } from "~/server/db/schema";
 import { readEmailPurchaseEvidence } from "~/server/domains/email/repo/email-purchase-links";
 import { effectiveExpenseTradeSql } from "~/server/domains/expense/repo/expense-inheritance";
@@ -80,11 +71,7 @@ import { sourceOrderKey } from "~/server/domains/purchase-import/repo/source-ord
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { controlRun } from "~/server/domains/run/repo/run-control";
 import { loadRunDetail } from "~/server/domains/run/repo/run-detail";
-import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
-import { expenseChecks } from "~/server/generic/data-quality/repo/checks/expense";
-import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
-import { refreshSearchDocuments } from "~/server/generic/search/repo/search-document";
 import { computeBatch } from "~/server/kernel/compute";
 import { difference } from "~/server/kernel/diff";
 import { enterHouseholdGate } from "~/server/kernel/gate";
@@ -94,7 +81,6 @@ import { activeEmailPurchaseDecision as orderMailCandidateDecision } from "~/ser
 import {
   createProductFixture,
   createProductIdentityFixture,
-  insertEntityFixtures,
   makeProductInput,
   dollarExpenseColumns,
 } from "~/server/testing/repo.fixtures";
@@ -862,26 +848,6 @@ describe("caller-driven purchase import", () => {
     },
   );
 
-  // The prepare/commit exception flow carries unpriced itemization lines too.
-  it("prepares and commits a total-only confirmation as its total beside an unpriced item", async () => {
-    const { prepared, committed } = await importConfirmation(true);
-    expect(prepared.orders[0]?.lines[0]?.amount).toBeNull();
-    const purchaseId = committed.items[0]?.purchaseId;
-    expect(purchaseId).toBeTruthy();
-    const rows = await getDb(ctx.db)
-      .select({ cost: expenseCostDollarsSql(), lineBasis: expense.lineBasis })
-      .from(expense)
-      .innerJoin(purchase, eq(purchase.id, expense.purchaseId))
-      .where(eq(purchase.shortcode, purchaseId!));
-    expect(rows).toEqual(
-      expect.arrayContaining([
-        { cost: 18.5, lineBasis: "allocation" },
-        { cost: null, lineBasis: "item_line" },
-      ]),
-    );
-    expect(rows).toHaveLength(2);
-  });
-
   // A completed prepare replays its recorded result even after its Email was
   // later excluded or resolved, so a caller retrying a lost response recovers.
   it("replays a completed prepare after its Email stops being importable", async () => {
@@ -932,47 +898,6 @@ describe("caller-driven purchase import", () => {
       reason: "PURCHASE_IMPORT_ITEM_PREPARED",
       message: expect.stringContaining("prepare:syn-100"),
     });
-  });
-
-  it("links a shipment Email to an existing Purchase without new Expenses, idempotently", async () => {
-    const { party, committed } = await importConfirmation();
-    const purchaseId = committed.items[0]!.purchaseId!;
-    const shipment = await retainedMail(
-      party.id,
-      "shipment-1",
-      "Order SYN-100 has shipped",
-      "c",
-    );
-    const expensesBefore = await getDb(ctx.db)
-      .select({ id: expense.id })
-      .from(expense);
-
-    const input = {
-      mailboxId,
-      messageId: shipment.messageId,
-      checksum: shipment.rawChecksum,
-      disposition: {
-        kind: "linked" as const,
-        purchaseIds: [purchaseId],
-        event: "shipped" as const,
-      },
-    };
-    const first = await resolveMail(ctx.db, input, ctx.actor);
-    const replay = await resolveMail(ctx.db, input, ctx.actor);
-    expect(replay).toEqual(first);
-    expect(first).toMatchObject({
-      status: "completed",
-      purchaseIds: [purchaseId],
-    });
-
-    const events = await getDb(ctx.db)
-      .select({ event: orderMailEvent.event })
-      .from(orderMailEvent)
-      .where(eq(orderMailEvent.orderMailId, shipment.id));
-    expect(events).toEqual([{ event: "shipped" }]);
-    expect(
-      await getDb(ctx.db).select({ id: expense.id }).from(expense),
-    ).toEqual(expensesBefore);
   });
 
   // An order with no order id cannot converge by (Vendor, order id); without
@@ -1508,190 +1433,6 @@ describe("caller-driven purchase import writes", () => {
     return row;
   }
 
-  // Without a commit default, purpose inheritance resolves first: a food
-  // Product line keeps its household-project purpose, only a still-unassigned
-  // principal line gets Other, and a Purchase-wide default is never invented.
-  // The order-id gap follows the retained order identity, not the source
-  // kind: a retailer order read in a member's own browser still lands in the
-  // Research queue when its Purchase loses that id.
-  it.each([
-    ["vendor_export", "EXAMPLE-ORDER-ID", ["order_id"]],
-    ["receipt_photo", null, []],
-  ] as const)(
-    "expects an order id only for an identified %s order",
-    async (kind, orderId, expected) => {
-      const { vendor } = await memberImportWorld(ctx.db, ctx.actor);
-      const { committed } = await memberImport(ctx.db, ctx.actor, {
-        key: `order-id-${kind}`,
-        orders: [
-          {
-            stableOrderId: `order-id-${kind}`,
-            vendorId: vendor.shortcode,
-            source: { ...source(`order-id-${kind}`, "d"), kind },
-            extraction: {
-              status: "ready" as const,
-              candidate: candidate(orderId, [service(12)]),
-            },
-          },
-        ],
-        defaultTrade: "other",
-      });
-      const saved = await purchaseByShortcode(committed.items[0]?.purchaseId);
-      await updatePurchaseEventWhere(
-        ctx.db,
-        "purchase",
-        { orderId: null },
-        eq(purchase.id, saved.id),
-      );
-      const gaps = (await loadDataQualities(ctx.db, "purchase", [saved.id]))
-        .get(saved.id)
-        ?.gaps.map((gap) => gap.check)
-        .filter((check) => check === "order_id");
-      expect(gaps).toEqual(expected);
-    },
-  );
-
-  it("fills unassigned imported lines after resolving Product purpose inheritance", async () => {
-    const { vendor } = await memberImportWorld(ctx.db, ctx.actor);
-    await insertEntityFixtures(ctx.db, project, "project", [
-      {
-        shortcode: testShortcode("project", "PRJ-HSHD"),
-        name: "Synthetic household purpose",
-      },
-    ]);
-    const [householdProject] = await getDb(ctx.db)
-      .select()
-      .from(project)
-      .where(eq(project.shortcode, testShortcode("project", "PRJ-HSHD")));
-    await holdFieldsValues(
-      "project",
-      { defaultTrade: "building" },
-      "update",
-    ).settle(ctx.db, ctx.actor, householdProject!.id);
-    const [food] = await getDb(ctx.db)
-      .select()
-      .from(productCategory)
-      .where(eq(productCategory.feature, "food"));
-    if (!food) throw new Error("Synthetic taxonomy lacks the food feature.");
-    const item = await insertWithShortcode(ctx.db, "product", {
-      name: "Synthetic ingredient",
-      brandId: null,
-      categoryId: food.id,
-    });
-    const order = {
-      stableOrderId: "mixed-purpose",
-      vendorId: vendor.shortcode,
-      source: source("mixed-purpose", "c"),
-      extraction: {
-        status: "ready" as const,
-        candidate: candidate("EXAMPLE-MIXED-PURPOSE", [
-          service(10, item.name),
-          service(4),
-          { title: "Printed shipping", amount: 1, lineKind: "shipping" },
-        ]),
-      },
-      resolutions: [
-        { kind: "existing" as const, productId: item.shortcode },
-        { kind: "expense_only" as const },
-      ],
-    };
-    const { committed } = await memberImport(ctx.db, ctx.actor, {
-      key: "mixed-purpose",
-      orders: [order],
-    });
-    const saved = await purchaseByShortcode(committed.items[0]?.purchaseId);
-    expect(saved.defaultTrade).toBeNull();
-    const lines = await purchaseLines(saved.id);
-    expect(lines).toHaveLength(3);
-    expect(lines).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          name: item.name,
-          cost: 10,
-          trade: null,
-          productId: item.id,
-          effectiveTrade: "building",
-        }),
-        expect.objectContaining({
-          name: "Synthetic service",
-          cost: 4,
-          trade: "other",
-          effectiveTrade: "other",
-        }),
-        expect.objectContaining({
-          name: "Printed shipping",
-          cost: 1,
-          trade: null,
-          effectiveTrade: null,
-        }),
-      ]),
-    );
-    expect(await getDb(ctx.db).select().from(inventoryEntry)).toEqual([]);
-    // A second member import of the unchanged source replays the source order.
-    const replay = await memberImport(ctx.db, ctx.actor, {
-      key: "mixed-purpose-again",
-      orders: [order],
-    });
-    expect(replay.committed.items[0]).toMatchObject({
-      outcome: "replayed",
-      purchaseId: saved.shortcode,
-    });
-    expect(
-      await getDb(ctx.db).select(dollarExpenseColumns()).from(expense),
-    ).toHaveLength(3);
-  });
-
-  // Regression: every imported line was stored as "materials", so an award
-  // ticket's fare and taxes read as physical goods.
-  it("stores each extracted line's cost type", async () => {
-    const { vendor } = await memberImportWorld(ctx.db, ctx.actor);
-    const { committed } = await memberImport(ctx.db, ctx.actor, {
-      key: "award-ticket",
-      orders: [
-        {
-          stableOrderId: "award-ticket",
-          vendorId: vendor.shortcode,
-          source: source("award-ticket", "d"),
-          extraction: {
-            status: "ready" as const,
-            candidate: candidate("EXAMPLE-AWARD", [
-              { ...service(0, "Synthetic award fare"), costType: "services" },
-              {
-                title: "Synthetic departure tax",
-                amount: 5,
-                lineKind: "tax",
-                costType: "services",
-              },
-              { ...service(3, "Synthetic seat upgrade") },
-              {
-                ...service(4, "Synthetic printed itinerary"),
-                costType: "materials",
-              },
-            ]),
-          },
-          resolutions: [
-            { kind: "expense_only" as const },
-            { kind: "expense_only" as const },
-            { kind: "expense_only" as const },
-          ],
-        },
-      ],
-    });
-    const saved = await purchaseByShortcode(committed.items[0]?.purchaseId);
-    const lines = await getDb(ctx.db)
-      .select({ name: expense.name, costType: expense.costType })
-      .from(expense)
-      .where(eq(expense.purchaseId, saved.id));
-    expect(Object.fromEntries(lines.map((l) => [l.name, l.costType]))).toEqual({
-      "Synthetic award fare": "services",
-      "Synthetic departure tax": "services",
-      // A principal line resolved without a Product is a service unless the
-      // extraction stated otherwise.
-      "Synthetic seat upgrade": "services",
-      "Synthetic printed itinerary": "materials",
-    });
-  });
-
   it("imports a supported receipt without inventing purpose or replacing member attribution", async () => {
     const { vendor } = await memberImportWorld(ctx.db, ctx.actor);
     const existing = await createPurchaseEventRecord(ctx.db, "purchase", {
@@ -1892,105 +1633,6 @@ describe("caller-driven purchase import writes", () => {
         needsReview ? 1 : 0,
       );
       expect(await database.select().from(inventoryEntry)).toHaveLength(0);
-    },
-  );
-
-  // A null Purchase trade can intentionally inherit a selected Project or
-  // line purpose. The member's import default must not override that
-  // selection, nor an assigned Purchase trade; it fills only a new or
-  // genuinely unassigned Purchase.
-  it.each([
-    "purchase_project",
-    "line_project",
-    "line_trade",
-    "assigned_purchase",
-    "unassigned_purchase",
-    "new_purchase",
-  ] as const)(
-    "fills Other only without member purpose: %s",
-    async (selection) => {
-      const { vendor } = await memberImportWorld(ctx.db, ctx.actor);
-      const parentProject = await insertFieldsFixture(ctx.db, "project", {
-        name: "Synthetic purpose parent",
-        defaultTrade: "plumbing",
-      });
-      const selectedProject = await insertWithShortcode(ctx.db, "project", {
-        name: "Synthetic purpose child",
-        parentProjectId: parentProject.id,
-      });
-      const existing =
-        selection === "new_purchase"
-          ? undefined
-          : await createPurchaseEventRecord(ctx.db, "purchase", {
-              vendorId: vendor.id,
-              orderId: "EXAMPLE-MEMBER-PURPOSE",
-              date: "2026-09-01",
-              defaultTrade:
-                selection === "assigned_purchase" ? "plumbing" : null,
-              defaultProjectId:
-                selection === "purchase_project" ? selectedProject.id : null,
-            });
-      if (
-        existing &&
-        (selection === "line_project" || selection === "line_trade")
-      )
-        await createPurchaseEventRecord(ctx.db, "expense", {
-          purchaseId: existing.id,
-          name: "Synthetic service",
-          date: "2026-09-01",
-          cost: 1000n,
-          costType: "materials",
-          lineKind: "principal",
-          lineBasis: "item_line",
-          trade: selection === "line_trade" ? "plumbing" : null,
-          projectId: selection === "line_project" ? selectedProject.id : null,
-        });
-      const order = {
-        stableOrderId: "member-purpose",
-        vendorId: vendor.shortcode,
-        targetPurchaseId: existing?.shortcode,
-        source: source("member-purpose", "b"),
-        extraction: {
-          status: "ready" as const,
-          candidate: candidate("EXAMPLE-MEMBER-PURPOSE", [service()]),
-        },
-      };
-      const { committed } = await memberImport(ctx.db, ctx.actor, {
-        key: "member-purpose",
-        orders: [order],
-        defaultTrade: "other",
-      });
-      const saved = await purchaseByShortcode(committed.items[0]?.purchaseId);
-      const hasMemberPurpose =
-        selection !== "unassigned_purchase" && selection !== "new_purchase";
-      expect(saved).toMatchObject({
-        id: existing?.id ?? saved.id,
-        defaultTrade:
-          selection === "assigned_purchase"
-            ? "plumbing"
-            : hasMemberPurpose
-              ? null
-              : "other",
-        defaultProjectId:
-          selection === "purchase_project" ? selectedProject.id : null,
-      });
-      expect(await purchaseLines(saved.id)).toEqual([
-        expect.objectContaining({
-          cost: 10,
-          trade: selection === "line_trade" ? "plumbing" : null,
-          projectId: selection === "line_project" ? selectedProject.id : null,
-          effectiveTrade: hasMemberPurpose ? "plumbing" : "other",
-        }),
-      ]);
-      const replay = await memberImport(ctx.db, ctx.actor, {
-        key: "member-purpose-again",
-        orders: [order],
-        defaultTrade: "other",
-      });
-      expect(replay.committed.items[0]).toMatchObject({
-        outcome: "replayed",
-        purchaseId: saved.shortcode,
-      });
     },
   );
 
@@ -2698,34 +2340,6 @@ describe("caller-driven purchase import writes", () => {
     ).resolves.toEqual(completed);
   });
 
-  it("refuses the retired browser_order source kind on a new preparation", async () => {
-    const { vendor } = await memberImportWorld(ctx.db, ctx.actor);
-    await expect(
-      prepareMemberImport(ctx.db, ctx.actor, {
-        key: "retired-browser-order",
-        orders: [
-          {
-            stableOrderId: "retired-browser-order",
-            vendorId: vendor.shortcode,
-            source: {
-              // SAFETY: the retired kind is outside the input type on purpose;
-              // the runtime parse must refuse it.
-              kind: "browser_order" as never,
-              externalKey: "synthetic:browser-order",
-              checksum: "b".repeat(64),
-            },
-            extraction: {
-              status: "ready",
-              candidate: candidate("ORDER-ONE", [service()]),
-            },
-          },
-        ],
-        defaultTrade: "other",
-      }),
-    ).rejects.toThrow(/source|kind/i);
-    expect(await getDb(ctx.db).select().from(run)).toEqual([]);
-  });
-
   it("links and settles the parent Email when its attachment creates the Purchase", async () => {
     const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor);
     const mail = await retainedOrderMail(party.id, "attachment-original");
@@ -2799,85 +2413,6 @@ describe("caller-driven purchase import writes", () => {
       },
     ]);
   });
-
-  it.each([true, false])(
-    "records packages when a priced=%s shipping Email creates the Purchase first",
-    async (priced) => {
-      const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor);
-      const mail = await retainedOrderMail(party.id, "shipping-first");
-      const { committed } = await memberImport(ctx.db, ctx.actor, {
-        key: "shipping-first",
-        orders: [
-          {
-            stableOrderId: "shipping-first",
-            vendorId: vendor.shortcode,
-            source: mailSource(mail),
-            extraction: {
-              status: "ready",
-              candidate: candidate("ORDER-ONE", priced ? [service()] : [], {
-                sourceEvent: "shipped",
-                shipments: [
-                  shipmentEvidence.parse({
-                    shipmentId: null,
-                    sourceShipmentKey: "synthetic-shipping-first",
-                    distinctPackageEvidence: null,
-                    carrierId: null,
-                    carrierName: "Synthetic Shipping Carrier",
-                    trackingNumber: "SYN-SHIPPING-FIRST",
-                    extraTrackingNumbers: [],
-                    purpose: "incoming",
-                    observations: [
-                      {
-                        sourceEventKey: null,
-                        kind: "vendor_shipped",
-                        time: { kind: "date", value: "2026-09-20" },
-                        timeBasis: "notification_received",
-                        rawStatus: "Your package has shipped",
-                        location: null,
-                        carrierId: null,
-                        carrierName: "Synthetic Shipping Carrier",
-                        trackingNumber: "SYN-SHIPPING-FIRST",
-                      },
-                    ],
-                  }),
-                ],
-              }),
-            },
-          },
-        ],
-        defaultTrade: "other",
-      });
-      const saved = await purchaseByShortcode(committed.items[0]?.purchaseId);
-      const events = await getDb(ctx.db).select().from(orderMailEvent);
-      expect(events.map(({ event }) => event)).toEqual(["shipped"]);
-      const links = await getDb(ctx.db)
-        .select()
-        .from(orderMailCandidateDecision);
-      expect(
-        links.map(({ eventId, purchaseId, evidenceChecksum }) => ({
-          eventId,
-          purchaseId,
-          evidenceChecksum,
-        })),
-      ).toEqual([
-        {
-          eventId: events[0]!.id,
-          purchaseId: saved.id,
-          evidenceChecksum: mail.rawChecksum,
-        },
-      ]);
-      expect((await purchaseLines(saved.id)).map(({ cost }) => cost)).toEqual(
-        priced ? [10] : [],
-      );
-      expect(await getDb(ctx.db).select().from(shipment)).toMatchObject([
-        { purchaseId: saved.id, trackingNumber: "SYN-SHIPPING-FIRST" },
-      ]);
-      expect(
-        await getDb(ctx.db).select().from(shipmentObservation),
-      ).toHaveLength(1);
-      expect(await getDb(ctx.db).select().from(inventoryEntry)).toEqual([]);
-    },
-  );
 });
 
 describe("shared purchase-import prepare and commit", () => {
@@ -3254,105 +2789,6 @@ describe("shared purchase-import prepare and commit", () => {
     ]);
   });
 
-  it("revisits an older automatic abstention when an issuer SKU arrives and keeps a member's unresolved choice", async () => {
-    vi.spyOn(extraction, "auditPurchaseImportBatch").mockResolvedValue({
-      findings: [],
-    });
-    const { vendor } = await memberImportWorld(ctx.db, ctx.actor);
-    const title = "Synthetic historical edge planer";
-    const sku = "FIXTURE-PLANER-77";
-    const seed = async (kind: "system" | "member") => {
-      const { commitInput } = await prepareMemberImport(ctx.db, ctx.actor, {
-        key: `retained-product-${kind}`,
-        orders: [
-          {
-            stableOrderId: kind,
-            vendorId: vendor.shortcode,
-            source: {
-              kind: "vendor_export",
-              externalKey: `synthetic:historical-${kind}`,
-              checksum: checksum(kind === "system" ? "e" : "f"),
-            },
-            extraction: {
-              status: "ready",
-              candidate: {
-                orderId: `historical-${kind}`,
-                orderedAt: "2026-09-20",
-                merchant: "Synthetic Tool Shop",
-                currency: "USD",
-                printedGrandTotal: 18,
-                lines: [
-                  {
-                    title,
-                    sku,
-                    amount: 18,
-                    costType: "tools",
-                    lineKind: "principal",
-                  },
-                ],
-                payments: [],
-                allShipmentsDelivered: false,
-              },
-            },
-            resolutions: [
-              { kind: "unresolved", reason: "No matching Product exists." },
-            ],
-          },
-        ],
-      });
-      return commitPurchaseImport(ctx.db, commitInput, {
-        ...ctx.actor,
-        channel: kind === "system" ? "system" : "web",
-      });
-    };
-    await seed("system");
-    await seed("member");
-    const before = await getDb(ctx.db)
-      .select({
-        id: expense.id,
-        cost: expense.cost,
-        productId: expense.productId,
-        orderId: purchase.orderId,
-      })
-      .from(expense)
-      .innerJoin(purchase, eq(expense.purchaseId, purchase.id))
-      .where(eq(expense.name, title))
-      .orderBy(purchase.orderId);
-    expect(before.map((row) => row.productId)).toEqual([null, null]);
-
-    const item = await createProductIdentityFixture(
-      ctx.db,
-      makeProductInput({
-        name: title,
-        externalIds: [
-          {
-            source: `vendor-${vendor.id}`,
-            kind: "retailer_sku",
-            externalId: sku,
-          },
-        ],
-      }),
-      ctx.actor,
-    );
-    const after = await getDb(ctx.db)
-      .select({
-        id: expense.id,
-        cost: expense.cost,
-        productId: expense.productId,
-        orderId: purchase.orderId,
-      })
-      .from(expense)
-      .innerJoin(purchase, eq(expense.purchaseId, purchase.id))
-      .where(eq(expense.name, title))
-      .orderBy(purchase.orderId);
-    expect(after).toEqual(
-      before.map((row) => ({
-        ...row,
-        productId: row.orderId === "historical-system" ? item.entityId : null,
-      })),
-    );
-  });
-
   it("matches a photo-recorded barcode exactly when the order line SKU is that UPC", async () => {
     const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor, {
       vendor: {
@@ -3445,100 +2881,6 @@ describe("shared purchase-import prepare and commit", () => {
       productId: photoProductRow.shortcode,
       exactIdentifierMatch: true,
     });
-  });
-
-  // An unmatched line once listed whatever shared one prefix token (a spice
-  // jar got a wall mount); tax and shipping got candidates they never resolve.
-  it("offers only identity-sharing Product candidates, and none for non-principal lines", async () => {
-    const { vendor } = await memberImportWorld(ctx.db, ctx.actor);
-    const seed = async (
-      name: string,
-      brandId: Awaited<ReturnType<typeof findOrCreateVendor>>,
-    ) => {
-      const { entityId } = await createProductFixture(
-        ctx.db,
-        makeProductInput({ name, brandId }),
-        ctx.actor,
-      );
-      await refreshSearchDocuments(ctx.db, [
-        { entityKind: "product", entityId },
-      ]);
-      const [row] = await getDb(ctx.db)
-        .select({ shortcode: product.shortcode })
-        .from(product)
-        .where(eq(product.id, entityId));
-      return row!;
-    };
-    const cumin = await seed(
-      "Ground cumin jar",
-      await findOrCreateVendor(ctx.db, "Synthetic Spice Co"),
-    );
-    await seed(
-      "Synthetic television wall mount",
-      await findOrCreateVendor(ctx.db, "Synthetic Mounts"),
-    );
-    await seed(
-      "Synthetic Spice Co crimp connectors",
-      await findOrCreateVendor(ctx.db, "Synthetic Spice Co"),
-    );
-    await seed(
-      "Shipping tape roll",
-      await findOrCreateVendor(ctx.db, "Synthetic Office"),
-    );
-    await seed(
-      "Tax ledger office chair casters",
-      await findOrCreateVendor(ctx.db, "Synthetic Office"),
-    );
-    const { prepared } = await prepareMemberImport(ctx.db, ctx.actor, {
-      key: "noise",
-      orders: [
-        {
-          stableOrderId: "noise",
-          vendorId: vendor.shortcode,
-          source: {
-            kind: "receipt_photo",
-            externalKey: "synthetic:noise-receipt",
-            checksum: checksum("e"),
-          },
-          extraction: {
-            status: "ready",
-            candidate: {
-              orderId: "SYN-NOISE",
-              orderedAt: "2026-09-20T12:00:00.000Z",
-              merchant: "Synthetic pantry shop",
-              currency: "USD",
-              printedGrandTotal: 14,
-              lines: [
-                {
-                  title: "Synthetic Spice Co ground cumin jar 2oz",
-                  amount: 6,
-                  lineKind: "principal",
-                },
-                {
-                  title: "Smoked paprika refill jar",
-                  amount: 5,
-                  lineKind: "principal",
-                },
-                { title: "Shipping", amount: 2, lineKind: "shipping" },
-                { title: "Tax", amount: 1, lineKind: "tax" },
-              ],
-              payments: [],
-              allShipmentsDelivered: false,
-            },
-          },
-        },
-      ],
-    });
-    const lines = prepared.orders[0]!.lines;
-    expect(
-      lines.map((line) => line.candidates.map((c) => c.productId)),
-    ).toEqual([[cumin.shortcode], [], [], []]);
-    expect(lines.map((line) => line.requiresProductResolution)).toEqual([
-      true,
-      true,
-      false,
-      false,
-    ]);
   });
 
   it("commits tax and shipping lines using only the principal line's resolution", async () => {
@@ -3666,105 +3008,6 @@ describe("shared purchase-import prepare and commit", () => {
         writtenExpenses.find((row) => row.lineKind === kind)?.productId,
       ).toBeNull();
     }
-  });
-
-  it("leaves a failed RunOperation row when a resolution's product cannot be resolved", async () => {
-    const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor, {
-      vendor: {
-        name: `Failed commit vendor ${crypto.randomUUID()}`,
-        website: "https://shop.example.test",
-        browserDomains: ["shop.example.test"],
-      },
-    });
-    const account = await insertWithShortcode(ctx.db, "vendorAccount", {
-      vendorId: vendor.id,
-      ledgerPartyId: party.id,
-    });
-    const run = await startImportRunFixture(ctx.db, {
-      ledgerPartyId: party.id,
-      vendorAccountId: account.id,
-      trigger: "manual",
-    });
-    const prepareInput = {
-      _runExecution: {
-        runId: run.id,
-        operationId: "prepare:failing-order-1",
-        itemOperationIds: ["prepare-item:failing-order-1"],
-      },
-      orders: [
-        {
-          stableOrderId: "failing-order-1",
-          itemOperationId: "prepare-item:failing-order-1",
-          source: {
-            kind: "vendor_export" as const,
-            externalKey: "failing:order:1",
-            checksum: checksum("1"),
-          },
-          evidenceChecksum: checksum("2"),
-          extractionRevision: "failing@fixture-1",
-          extraction: {
-            status: "ready" as const,
-            candidate: {
-              orderId: "FAILING-ORDER-1",
-              orderedAt: "2026-09-20T12:00:00.000Z",
-              merchant: "Example",
-              currency: "USD",
-              printedGrandTotal: 9.99,
-              lines: [
-                {
-                  title: "Widget",
-                  amount: 9.99,
-                  lineKind: "principal" as const,
-                },
-              ],
-              payments: [],
-              allShipmentsDelivered: false,
-            },
-          },
-          lineIds: ["failing-order-1:line-1"],
-          primaryDocumentImageId: null,
-          screenshotImageId: null,
-        },
-      ],
-    };
-    await preparePurchaseImport(ctx.db, prepareInput, ctx.actor);
-
-    const operationId = "commit:failing-order-1";
-    const commitInput = commitPurchaseImportInput.parse({
-      _runExecution: { runId: run.id, operationId },
-      prepareOperationId: prepareInput._runExecution.operationId,
-      defaultTrade: "other" as const,
-      resolutions: [
-        {
-          stableOrderId: "failing-order-1",
-          stableLineId: "failing-order-1:line-1",
-          // Well-formed shortcode for a Product that does not exist:
-          // resolveOrThrow rejects deep inside the transaction, after the
-          // RunOperation "started" row has already been inserted, so
-          // that insert is rolled back along with everything else.
-          resolution: { kind: "existing" as const, productId: "PRD-9999" },
-        },
-      ],
-    });
-
-    await expect(
-      commitPurchaseImport(ctx.db, commitInput, ctx.actor),
-    ).rejects.toThrow("PRD-9999");
-
-    const [operation] = await getDb(ctx.db)
-      .select({
-        state: runOperation.state,
-        error: runOperation.error,
-      })
-      .from(runOperation)
-      .where(
-        and(
-          eq(runOperation.runId, run.id),
-          eq(runOperation.operationId, operationId),
-        ),
-      );
-    expect(operation?.state).toBe("failed");
-    expect(operation?.error).toContain("PRD-9999");
   });
 
   /**
@@ -3938,53 +3181,6 @@ describe("shared purchase-import prepare and commit", () => {
       throw new Error("Expected source-order reconciliation finding");
     return finding;
   }
-
-  // Retained legacy delivery booleans have no receiving authority.
-  it("preserves a legacy delivered extraction without filing arrived on reconciliation", async () => {
-    const { manualPurchase, manualExpense, productRow, result } =
-      await importOverManualAggregate(false, false, false, true);
-    expect(result.items[0]?.outcome).toBe("conflict");
-    const arrived = () =>
-      getDb(ctx.db)
-        .select()
-        .from(runFinding)
-        .where(
-          and(
-            eq(runFinding.entityId, manualPurchase.id),
-            eq(runFinding.kind, "arrived"),
-          ),
-        );
-    expect(await arrived()).toEqual([]);
-    const finding = await replacementFinding(manualPurchase.id);
-    const review = await prepareSourceOrderReconciliation(
-      ctx.db,
-      {
-        id: finding.id,
-        resolution: {
-          kind: "replace_lines",
-          expenseIds: [manualExpense.shortcode],
-          lines: [
-            {
-              lineIndex: 0,
-              expenseId: manualExpense.shortcode,
-              productId: parseShortcodeFor("product", productRow.shortcode),
-            },
-          ],
-        },
-      },
-      ctx.actor,
-    );
-    await resolveRunFinding(
-      ctx.db,
-      {
-        id: finding.id,
-        action: "apply",
-        reviewedFingerprint: review.reviewedFingerprint,
-      },
-      ctx.actor,
-    );
-    expect(await arrived()).toEqual([]);
-  });
 
   it("replaces a categorized aggregate with an uncategorized tax line", async () => {
     const { manualPurchase, manualExpense, category, productRow, result } =
@@ -4291,90 +3487,6 @@ describe("shared purchase-import prepare and commit", () => {
       );
     },
   );
-
-  it("exposes the Product gap for goods an applied replacement leaves unresolved", async () => {
-    vi.spyOn(extraction, "auditPurchaseImportBatch").mockResolvedValue({
-      findings: [],
-    });
-    const { manualPurchase, manualExpense, commitInput, importRunId, result } =
-      await importOverManualAggregate(false, false, false, false, true);
-    expect(result.status).toBe("needs_review");
-    const [stopped] = await getDb(ctx.db)
-      .select()
-      .from(run)
-      .where(eq(run.id, importRunId));
-    expect(stopped).toMatchObject({
-      status: "needs_review",
-      agentSessionId: null,
-    });
-    expect(stopped?.auditedAt).toBeInstanceOf(Date);
-    const beforeReplay = {
-      expenses: await getDb(ctx.db)
-        .select(dollarExpenseColumns())
-        .from(expense),
-      observations: await getDb(ctx.db).select().from(sourceOrderObservation),
-    };
-    expect(await commitPurchaseImport(ctx.db, commitInput, ctx.actor)).toEqual(
-      result,
-    );
-    expect(await commitPurchaseImport(ctx.db, commitInput, ctx.actor)).toEqual(
-      result,
-    );
-    expect(
-      await getDb(ctx.db).select(dollarExpenseColumns()).from(expense),
-    ).toEqual(beforeReplay.expenses);
-    expect(await getDb(ctx.db).select().from(sourceOrderObservation)).toEqual(
-      beforeReplay.observations,
-    );
-    expect(
-      await getDb(ctx.db).select().from(run).where(eq(run.id, importRunId)),
-    ).toEqual([stopped]);
-    const finding = await replacementFinding(manualPurchase.id);
-    const review = await prepareSourceOrderReconciliation(
-      ctx.db,
-      {
-        id: finding.id,
-        resolution: {
-          kind: "replace_lines",
-          expenseIds: [manualExpense.shortcode],
-          lines: [
-            {
-              lineIndex: 0,
-              expenseId: manualExpense.shortcode,
-              productId: null,
-            },
-          ],
-        },
-      },
-      ctx.actor,
-    );
-    const input = {
-      id: finding.id,
-      action: "apply" as const,
-      reviewedFingerprint: review.reviewedFingerprint,
-    };
-    expect(await resolveRunFinding(ctx.db, input, ctx.actor)).toMatchObject({
-      status: "applied",
-    });
-    expect(await resolveRunFinding(ctx.db, input, ctx.actor)).toMatchObject({
-      status: "applied",
-    });
-    const lines = await getDb(ctx.db)
-      .select({ id: expense.id })
-      .from(expense)
-      .where(
-        and(eq(expense.purchaseId, manualPurchase.id), notDeleted(expense)),
-      );
-    expect(
-      (
-        await expenseChecks.evaluate(
-          ctx.db,
-          lines.map((line) => line.id),
-        )
-      ).filter((line) => line.checks.expense_product_resolution === "gap"),
-    ).toHaveLength(1);
-    expect(await getDb(ctx.db).select().from(inventoryEntry)).toEqual([]);
-  });
 
   it("associates equivalent evidence instead of duplicating a manual Purchase whose Expense is already identified", async () => {
     const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor, {

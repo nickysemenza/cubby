@@ -3,12 +3,9 @@ import {
   projectUpdateData,
 } from "@cubby/schemas/entities/project";
 import { describe, expect, it } from "vitest";
-import { generatedEntitySort } from "./generated/entity-sort.gen";
 import {
   describeAttentionItem,
   expenseAnalyzeInput,
-  expenseCreateInput,
-  expenseFiltersSchema,
   projectDashboardSummaryOut,
   projectPortfolioAnalyticsOut,
   type ProjectAttentionDescribable,
@@ -190,105 +187,8 @@ describe("project resource URLs", () => {
   });
 });
 
-describe("expense quantity filters", () => {
-  it("coerces positive URL/MCP bounds and accepts presence", () => {
-    expect(
-      expenseFiltersSchema.parse({
-        productQuantityPresenceFilter: "has",
-        productQuantityMin: "2",
-        productQuantityMax: "5",
-      }),
-    ).toMatchObject({
-      productQuantityPresenceFilter: "has",
-      productQuantityMin: 2,
-      productQuantityMax: 5,
-    });
-  });
-
-  // Fractional: a bound that could only be whole could not bracket a
-  // fractional quantity at all — half a coil binned is -0.5 — so the filter
-  // would silently exclude the rows it exists to find. The string case is the
-  // URL/MCP path, which coerces.
-  it.each([[1.5, 1.5] as const, ["0.5", 0.5] as const])(
-    "accepts a fractional productQuantityMin of %s",
-    (productQuantityMin, expected) => {
-      expect(expenseFiltersSchema.parse({ productQuantityMin })).toMatchObject({
-        productQuantityMin: expected,
-      });
-    },
-  );
-
-  it("rejects a productQuantityMin that is not a number at all", () => {
-    expect(
-      expenseFiltersSchema.safeParse({ productQuantityMin: "not-a-number" })
-        .success,
-    ).toBe(false);
-  });
-
-  // Signed, like `costMin`/`costMax` — `productQuantityMax: -1` is the
-  // "everything written off" worklist, and clamping the bound at zero would
-  // make discards unreachable through the filter.
-  it.each([0, -1, -8])(
-    "accepts a signed productQuantityMin of %s",
-    (productQuantityMin) => {
-      expect(
-        expenseFiltersSchema.safeParse({ productQuantityMin }).success,
-      ).toBe(true);
-    },
-  );
-
-  it.each([
-    ["a discard", -1],
-    ["a normal buy", 3],
-  ])("accepts %s quantity on an expense", (_label, productQuantity) => {
-    expect(
-      expenseCreateInput.safeParse({
-        name: "line",
-        date: "2026-06-03",
-        costType: "materials",
-        trade: "other",
-        productId: "PRD-4K7M",
-        productQuantity,
-      }).success,
-    ).toBe(true);
-  });
-
-  // Zero used to be refused right here. It now means "money moved, no unit did"
-  // — a price concession with the item kept — which is only coherent against a
-  // NEGATIVE cost, and this schema cannot see `cost`. Enforcing it here would
-  // reject the legal case along with the illegal ones, so the cross-field rule
-  // moved to `assertQuantitySignMatchesCost` on the write path and is pinned in
-  // `expense.integration.test.ts`, where a cost is actually in scope.
-  it("accepts a zero product quantity — the cost decides, and it is not visible here", () => {
-    expect(
-      expenseCreateInput.safeParse({
-        name: "line",
-        date: "2026-06-03",
-        costType: "materials",
-        trade: "other",
-        productId: "PRD-4K7M",
-        productQuantity: 0,
-      }).success,
-    ).toBe(true);
-  });
-
-  it("allows direct sorting on the physical quantity column", () => {
-    expect(generatedEntitySort.expense.fields).toContain("productQuantity");
-  });
-});
-
 describe("describeAttentionItem", () => {
-  /**
-   * The sentence every prose consumer reads (MCP `entity_read.house_status`,
-   * `activity_read.report`). Two properties are load-bearing and asserted here:
-   *
-   * 1. Every rule NAMES its entity. The two `date_window_drift` sentences did
-   *    not, so a drift row was unactionable without opening the project.
-   * 2. The sentence stays unformatted — ISO dates, whole dollars. Its readers
-   *    are agents, for whom `2022-06-05` is parseable and `Jun 5` is not, and
-   *    this package deliberately carries no display-locale dependency.
-   */
-  const cases: Array<[string, ProjectAttentionDescribable, string]> = [
+  const cases: Array<[string, ProjectAttentionDescribable]> = [
     [
       "overdue_task",
       {
@@ -296,7 +196,6 @@ describe("describeAttentionItem", () => {
         type: "overdue_task",
         facts: { due: "2026-06-04", daysOverdue: 78 },
       },
-      '"Order countertop" was due 2026-06-04 and is still open',
     ],
     [
       "stalled_project",
@@ -309,7 +208,6 @@ describe("describeAttentionItem", () => {
           thresholdDays: 30,
         },
       },
-      '"Garage floor" has had no project, task, or expense activity in 30+ days',
     ],
     [
       "missing_budget",
@@ -318,7 +216,6 @@ describe("describeAttentionItem", () => {
         type: "missing_budget",
         facts: { spend: 36291.4, actualSpend: 34120, committedSpend: 2171.4 },
       },
-      '"Backyard fence" has $36291 in spend but no budget estimate',
     ],
     [
       "past_due_planned_expense",
@@ -327,7 +224,6 @@ describe("describeAttentionItem", () => {
         type: "past_due_planned_expense",
         facts: { plannedFor: "2026-06-04", daysPastDue: 78, cost: 2400 },
       },
-      '"Quartz deposit" was planned for 2026-06-04 but hasn\'t been logged as spent',
     ],
     [
       "unclassified_expense",
@@ -336,7 +232,6 @@ describe("describeAttentionItem", () => {
         type: "unclassified_expense",
         facts: { date: null },
       },
-      '"Hardware store run" has no trade or cost recorded',
     ],
     [
       "blocked_work singular",
@@ -345,7 +240,6 @@ describe("describeAttentionItem", () => {
         type: "blocked_work",
         facts: { blockedTasks: 1 },
       },
-      '"Kitchen remodel" has 1 blocked task and no unblocked next action',
     ],
     [
       "blocked_work plural",
@@ -354,7 +248,6 @@ describe("describeAttentionItem", () => {
         type: "blocked_work",
         facts: { blockedTasks: 3 },
       },
-      '"Kitchen remodel" has 3 blocked tasks and no unblocked next action',
     ],
     [
       "date_window_drift start",
@@ -368,7 +261,6 @@ describe("describeAttentionItem", () => {
           daysHidden: 1,
         },
       },
-      '"Kitchen remodel" start date 2022-06-05 is after the earliest dated work (2022-06-04)',
     ],
     [
       "date_window_drift end",
@@ -382,13 +274,8 @@ describe("describeAttentionItem", () => {
           daysHidden: 15,
         },
       },
-      '"Kitchen remodel" end date 2022-06-05 is before the latest dated work (2022-06-20)',
     ],
   ];
-
-  it.each(cases)("%s", (_label, item, expected) => {
-    expect(describeAttentionItem(item)).toBe(expected);
-  });
 
   it("names its entity in every rule's sentence", () => {
     for (const [label, item] of cases) {

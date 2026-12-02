@@ -1,4 +1,3 @@
-import { sha256Hex } from "@cubby/shared/sha256";
 import {
   and,
   eq,
@@ -22,23 +21,6 @@ import {
 import { suggestionTable } from "~/server/db/retained-tables";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
-
-/** JSON metadata on both statement and transfer-pair Suggestions. */
-
-/**
- * Versioned positional input deliberately avoids free-form JSON key ordering.
- * A schema change bumps the kind/version rather than silently missing a prior
- * dismissal.
- */
-export async function suggestionCandidateKey(
-  kind: string,
-  values: readonly (string | number | boolean | null)[],
-): Promise<string> {
-  const tuple = [kind, ...values]
-    .map((value) => String(value ?? ""))
-    .join("\u001f");
-  return `v1:${await sha256Hex(tuple)}`;
-}
 
 /** Evidence is immutable and can be very wide; nothing that moves a Suggestion reads it. */
 const { evidence: _evidence, ...stateColumns } =

@@ -92,7 +92,8 @@ export type LocationValuationSummaryOut = z.infer<
   typeof locationValuationSummaryOut
 >;
 
-export { locationListRefOut } from "./location-fields";
+/** @public Names a generated native model. */
+export { locationListRefOut };
 export type LocationListRefOut = z.infer<typeof locationListRefOut>;
 
 const locationAncestorOut = locationListRefOut;

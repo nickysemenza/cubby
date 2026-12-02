@@ -74,7 +74,7 @@ export function wrapAiGatewayError(
   );
 }
 
-export function isAiGatewayRateLimit(error: UnparsedError): boolean {
+function isAiGatewayRateLimit(error: UnparsedError): boolean {
   return describeErrorCauses(error).causes.some(
     (cause) =>
       cause.status === 429 ||

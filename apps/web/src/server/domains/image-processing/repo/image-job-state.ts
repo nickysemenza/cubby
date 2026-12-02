@@ -9,16 +9,12 @@ import {
 import { and, eq, isNull, lte, or, sql } from "drizzle-orm";
 
 import { imageProcessingJob } from "~/server/db/image-processing-schema";
-import {
-  classifyWaiting,
-  classifyWaitingSql,
-} from "~/server/domains/image-processing/repo/waiting-classifier";
+import { classifyWaiting } from "~/server/domains/image-processing/repo/waiting-classifier";
 
 const STATE = imageProcessingJobState.enum;
 
 const column = (alias: string, name: string) =>
   sql`${sql.identifier(alias)}.${sql.identifier(name)}`;
-const at = (now: Date) => sql`${now.toISOString()}::timestamp`;
 
 /** Read the outcome and the current Ask's live claim together. */
 export const imageJobDisplayStateSql = (alias = "ImageProcessingJob") => {
@@ -43,17 +39,6 @@ export const imageJobClaimable = () =>
       lte(imageProcessingJob.leaseUntil, sql`clock_timestamp()`),
     ),
   );
-
-/** Open rows by what they wait on, for Run rollups over many rows. */
-export const imageJobWaitingOnReasonSql = (alias: string, now: Date) => {
-  const c = (name: string) => column(alias, name);
-  return classifyWaitingSql({
-    leased: sql`${c("leaseUntil")} > ${at(now)}`,
-    waitReason: c("waitReason"),
-    later: sql`${c("runAt")} > ${at(now)}`,
-    deviceLane: sql`${c("lane")} = ${"device"}`,
-  });
-};
 
 /** What one open row waits on, in the shape every waiting-on surface reads. */
 export function imageJobWaitingOn(

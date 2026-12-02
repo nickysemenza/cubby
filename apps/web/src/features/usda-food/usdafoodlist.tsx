@@ -90,7 +90,7 @@ const USDA_SORT_FIELDS = new Map<string, USDAFoodSortField>([
   ["linkedProducts", "linkedProducts"],
 ]);
 
-export const withUSDAListIdentity = <
+const withUSDAListIdentity = <
   TFood extends { fdc_id: number; foodInfo: { description: string } },
 >(
   food: TFood,

@@ -58,7 +58,7 @@ const linkedItem = (
  * The transaction evidence behind a computed settlement. Evidence only: nothing here moves spend,
  * and the one verb opens a review that allocates only on an explicit, validated save.
  */
-export const composeFinancialSettlementSection = (
+const composeFinancialSettlementSection = (
   purchase: Pick<RawPurchaseOut, "id" | "financialReconciliation">,
   linked: readonly RawFinancialTransactionOut[],
 ) => {

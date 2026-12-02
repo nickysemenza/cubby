@@ -2,7 +2,6 @@ import type { ActorContext } from "@cubby/schemas/context";
 import { entityRefKey } from "@cubby/schemas/entity";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import { parseEntityRef } from "@cubby/schemas/identifiers";
-import type { ProductBulkStockTrackedInput } from "@cubby/schemas/product";
 import { parseShortcode } from "@cubby/shared";
 
 import type { Database } from "~/server/db";
@@ -70,35 +69,6 @@ export const bulkUpdateFor =
       updatedIds: await resolveAllOrThrow(db, entity, updatedShortcodes),
     };
   };
-
-export const bulkStockTrackedThroughKernel = async (
-  db: Database,
-  input: ProductBulkStockTrackedInput,
-  actor: ActorContext,
-) =>
-  (
-    await bulkUpdateFor("product")(
-      db,
-      input.ids,
-      { stockTracked: input.stockTracked },
-      actor,
-    )
-  ).updatedShortcodes.map((id) => ({ id }));
-
-export const reparentThroughKernel = async (
-  db: Database,
-  ids: readonly string[],
-  parentId: string | null,
-  actor: ActorContext,
-) => {
-  const refs = parentId ? [parseEntityRef("location", parentId)] : [];
-  const found = await lookupShortcodes(db, refs);
-  const parentCode = parentId
-    ? (parseShortcode(parentId)?.shortcode ??
-      found.get(entityRefKey("location", parentId)))
-    : null;
-  return bulkUpdateFor("location")(db, ids, { parentId: parentCode }, actor);
-};
 
 /** Delete through the kernel: the declared policy inside its transaction. */
 export const deleteThroughKernel = (

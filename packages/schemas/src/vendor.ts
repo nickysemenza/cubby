@@ -44,7 +44,6 @@ export const vendorFilterFields = {
   logoPresenceFilter: presenceFilter,
 };
 export const vendorFiltersSchema = z.object(vendorFilterFields);
-export type VendorFilters = z.infer<typeof vendorFiltersSchema>;
 
 const vendorOptionsOut = z.array(
   z.object({

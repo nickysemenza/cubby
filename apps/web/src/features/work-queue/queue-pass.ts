@@ -53,7 +53,7 @@ export function settledIds(progress: PassProgress): ReadonlySet<string> {
   return new Set([...progress.completed, ...progress.skipped]);
 }
 
-export function isSettled(progress: PassProgress, id: string): boolean {
+function isSettled(progress: PassProgress, id: string): boolean {
   return progress.completed.has(id) || progress.skipped.has(id);
 }
 

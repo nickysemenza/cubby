@@ -443,6 +443,7 @@ const invalidFinancialJsonSchema = z.discriminatedUnion("entity", [
 // manual dry-run/fix-all actions in Settings → Maintenance instead.
 const sectionTotalsSchema = z.record(z.string(), z.number().int());
 
+/** @public Names a generated native model. */
 export const runFindingProblemSchema = z.object({
   id: z.uuid(),
   /** The record the finding is about (`RunFinding.entityKind`); null for a code-less tombstone. */

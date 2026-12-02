@@ -1,13 +1,9 @@
-import type { MealKind, MealType } from "@cubby/schemas/meal-classification";
+import type { MealType } from "@cubby/schemas/meal-classification";
 import { BreadIcon } from "@phosphor-icons/react/dist/csr/Bread";
-import { CircleDashedIcon } from "@phosphor-icons/react/dist/csr/CircleDashed";
 import { CookieIcon } from "@phosphor-icons/react/dist/csr/Cookie";
 import { CookingPotIcon } from "@phosphor-icons/react/dist/csr/CookingPot";
-import { ForkKnifeIcon } from "@phosphor-icons/react/dist/csr/ForkKnife";
 import { IceCreamIcon } from "@phosphor-icons/react/dist/csr/IceCream";
 import { MoonIcon } from "@phosphor-icons/react/dist/csr/Moon";
-import { RepeatIcon } from "@phosphor-icons/react/dist/csr/Repeat";
-import { ShoppingBagIcon } from "@phosphor-icons/react/dist/csr/ShoppingBag";
 import { SunIcon } from "@phosphor-icons/react/dist/csr/Sun";
 import { SunHorizonIcon } from "@phosphor-icons/react/dist/csr/SunHorizon";
 import type { Icon } from "@phosphor-icons/react/lib";
@@ -41,25 +37,6 @@ const MEAL_TYPE_ICONS = {
 /** What an unslotted meal shows — the generic glyph the calendar used for all meals. */
 const UNSLOTTED_MEAL_ICON: Icon = CookingPotIcon;
 
-/**
- * Kind glyphs, and `cooked` is deliberately absent.
- *
- * Nearly every meal is cooked, so marking it would put a glyph on everything
- * and distinguish nothing — the marker only earns its place on the exception.
- * Same rule as the ICS description, which names the kind only when it isn't
- * `cooked`.
- */
-const MEAL_KIND_ICONS = {
-  leftovers: RepeatIcon,
-  eating_out: ForkKnifeIcon,
-  takeout: ShoppingBagIcon,
-  other: CircleDashedIcon,
-} satisfies Record<Exclude<MealKind, "cooked">, Icon>;
-
 /** The slot glyph, or the generic pot when unslotted. */
 export const mealTypeIcon = (mealType: MealType | null): Icon =>
   mealType ? MEAL_TYPE_ICONS[mealType] : UNSLOTTED_MEAL_ICON;
-
-/** The kind glyph, or null for `cooked` — see `MEAL_KIND_ICONS`. */
-export const mealKindIcon = (mealKind: MealKind): Icon | null =>
-  mealKind === "cooked" ? null : MEAL_KIND_ICONS[mealKind];

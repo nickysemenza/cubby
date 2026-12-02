@@ -23,7 +23,7 @@ import { loadProductQuantitySummaries } from "~/server/domains/product/repo/quan
  * parts: a half-present kit accounts for zero, leaving the shortfall to the
  * variance cue.
  */
-export const kitsAccountedByParts = (
+const kitsAccountedByParts = (
   components: readonly { quantity: number; onHandUnits: number | null }[],
 ): number | null => {
   if (components.length === 0) return null;
@@ -53,7 +53,7 @@ const amountLabel = (amount: Amount): string => {
   return wasm.format_amount_labeled(request);
 };
 
-export const describeAddToInventory = (input: {
+const describeAddToInventory = (input: {
   expectedQuantity: number;
   ownOnHandUnits: number | null;
   components: readonly { quantity: number; onHandUnits: number | null }[];

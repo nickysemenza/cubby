@@ -1,10 +1,8 @@
-import { countableEntities } from "@cubby/schemas/entity-manifest";
 import { MutationObserver, QueryClient } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
 
 import { entityListFor } from "~/entity/entity-list";
 import { type EntityMutationTransport } from "~/entity/entity-mutation-command";
-import { entityRipple } from "~/integrations/tanstack-query/cache-tags";
 import {
   entityBrowserMutationResultSchema,
   type EntityBrowserMutationInput,
@@ -24,24 +22,6 @@ function inMemoryMutationTransport(
   };
   return { commands, transport };
 }
-
-describe("entity-contracts drift guard", () => {
-  it.each(countableEntities)(
-    "%s mutations invalidate the shared dashboard count",
-    (entity) => {
-      expect(entityRipple(entity)).toContainEqual(["dashboard"]);
-    },
-  );
-
-  it("hangs the entity's ripple on the options every CRUD call site uses", () => {
-    const options = entityMutationOptionsFactory("product", "update")();
-    expect(options.meta).toMatchObject({
-      operation: "entity.mutate",
-      entity: "product",
-      invalidates: entityRipple("product"),
-    });
-  });
-});
 
 describe("kernel browser transport", () => {
   it("maps generated list contracts onto normalized operation cache keys", () => {

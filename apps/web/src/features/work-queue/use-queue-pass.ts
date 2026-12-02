@@ -106,7 +106,7 @@ interface UseQueuePassOptions<TStop extends QueueStop, TExtra> {
   extra?: TExtra;
 }
 
-export function parseStoredQueuePass<TExtra>(
+function parseStoredQueuePass<TExtra>(
   raw: string,
   persistence: QueuePassPersistence<TExtra>,
 ): StoredQueuePass<TExtra> | null {

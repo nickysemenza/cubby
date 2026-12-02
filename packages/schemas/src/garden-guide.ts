@@ -58,6 +58,7 @@ const gardenGuide = z.object({
   notes: z.string().min(1).nullable(),
 });
 
+/** @public Names a generated native model. */
 export const gardenGuidesDocument = z
   .object({
     schemaVersion: z.literal(1),

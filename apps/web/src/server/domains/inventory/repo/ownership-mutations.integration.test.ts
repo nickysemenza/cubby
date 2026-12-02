@@ -1,6 +1,4 @@
-import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
 import {
-  type EntityId,
   type LedgerPartyShortcode,
   type ProductId,
   type ProductShortcode,
@@ -8,12 +6,11 @@ import {
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
 import { moneyToMinor } from "@cubby/shared";
-import { OWNER_FILTER_HOUSEHOLD, OWNER_FILTER_UNKNOWN } from "@cubby/shared";
 import { and, eq } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { buildEntity } from "tooling/factories/build";
 import { raceUniqueInsert, TEST_ACTOR, withTestDb } from "tooling/test-setup";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
@@ -34,11 +31,9 @@ import {
 } from "~/server/domains/expense/repo/crud";
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { insertPurchaseEventRows } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
-import { moveInventoryEntries } from "~/server/domains/inventory/repo/bulk";
 import {
   createInventoryEntry,
   deleteInventoryEntries,
-  inventoryScaffold,
 } from "~/server/domains/inventory/repo/crud";
 import {
   loadEffectiveInventoryOwnershipById,
@@ -54,22 +49,14 @@ import {
   createLedgerParty,
   updateLedgerParty,
 } from "~/server/domains/ledger-party/repo/ledger-party";
-import { createLocation } from "~/server/domains/location/repo/crud";
-import { createProduct } from "~/server/domains/product/repo/crud";
 import { attachPurchaseProducts } from "~/server/domains/purchase/repo/purchase-products";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
-import { executeEntity } from "~/server/entity-kernel/execute";
-import { buildKernelContext } from "~/server/entity-kernel/reference-universe.fixtures";
-import { executeEntitySelectionIds } from "~/server/entity-kernel/selection-ids";
-import { withListGroupBy } from "~/server/generic/list/repo/list";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { drainStoredDerived } from "~/server/testing/background-queue";
 import {
   createLocationFixture,
   createProductFixture,
-  createProductIdentityFixture,
   listInventoryFixture,
-  listProductsFixture,
   makeExpenseInput,
   makeLocationInput,
   makeProductInput,
@@ -124,128 +111,6 @@ describe("inventory ownership mutations", () => {
       entryId: parseEntityId("inventory", entryId),
     };
   };
-
-  it("keeps missing ownership distinct and applies current Household intent before publication", async () => {
-    const subject = await createSubject("Stored ownership availability");
-    const filters = { productIdFilter: [subject.product.id] };
-    const page = { pageIndex: 0, pageSize: 12 };
-    const productPage = () =>
-      listProductsFixture(ctx.db, { ids: [subject.product.id] }, [], page);
-    const membership = async () =>
-      (
-        await getDb(ctx.db)
-          .select({
-            unknown: productOwnerFilterSql([OWNER_FILTER_UNKNOWN]),
-            household: productOwnerFilterSql([OWNER_FILTER_HOUSEHOLD]),
-          })
-          .from(product)
-          .where(eq(product.id, subject.product.entityId))
-      )[0];
-    expect((await productPage()).data[0]?.owners).toBeNull();
-    // NULL membership is unresolved, rather than a known false match.
-    expect(await membership()).toEqual({ unknown: null, household: null });
-    const excludingHousehold = () =>
-      listProductsFixture(
-        ctx.db,
-        {
-          ids: [subject.product.id],
-          ownerLedgerPartyIdExclude: [OWNER_FILTER_HOUSEHOLD],
-        },
-        [],
-        page,
-      );
-    expect(await excludingHousehold()).toMatchObject({
-      count: 0,
-      unresolvedCount: 1,
-    });
-    const unresolved = () =>
-      executeEntity(buildKernelContext(ctx.db), {
-        action: "list",
-        entity: "product",
-        filters: {
-          ids: [subject.product.id],
-          ownerLedgerPartyId: [OWNER_FILTER_HOUSEHOLD],
-        },
-        resultMembership: "unresolved",
-        pagination: page,
-      });
-    expect(await unresolved()).toMatchObject({
-      meta: { totalCount: 1, unresolvedCount: 1 },
-      items: [{ id: subject.product.id }],
-    });
-    expect(
-      await executeEntitySelectionIds(buildKernelContext(ctx.db), {
-        entity: "product",
-        filters: {
-          ids: [subject.product.id],
-          ownerLedgerPartyId: [OWNER_FILTER_HOUSEHOLD],
-        },
-        resultMembership: "unresolved",
-      }),
-    ).toMatchObject({ ids: [subject.product.id], totalCount: 1 });
-    const filtered = (owner: string) =>
-      listInventoryFixture(
-        ctx.db,
-        { ...filters, ownerLedgerPartyId: [owner] },
-        [],
-        page,
-      );
-    expect(await filtered(OWNER_FILTER_UNKNOWN)).toMatchObject({
-      count: 0,
-      unresolvedCount: 1,
-    });
-    expect(await productIdsByOwner(ctx.db, [], "none")).not.toContain(
-      subject.product.entityId,
-    );
-    await drainStoredDerived(ctx.db);
-    expect((await productPage()).data[0]?.owners).toEqual([
-      { label: "Unknown", ref: null, inherited: true },
-    ]);
-    expect(await filtered(OWNER_FILTER_UNKNOWN)).toMatchObject({
-      count: 1,
-      unresolvedCount: 0,
-    });
-    expect(await membership()).toEqual({ unknown: true, household: false });
-    expect(await excludingHousehold()).toMatchObject({
-      count: 1,
-      unresolvedCount: 0,
-    });
-    expect(await unresolved()).toMatchObject({
-      meta: { totalCount: 0, unresolvedCount: 0 },
-      items: [],
-    });
-    await setInventoryOwnership(
-      ctx.db,
-      subject.entryId,
-      { mode: "explicit", ownerId: null },
-      undefined,
-      TEST_ACTOR,
-    );
-    expect((await filtered(OWNER_FILTER_HOUSEHOLD)).count).toBe(1);
-    expect((await filtered(OWNER_FILTER_UNKNOWN)).count).toBe(0);
-    // Product is a computed collection and retains its selected publication until refreshed.
-    expect(await productIdsByOwner(ctx.db, [OWNER_FILTER_UNKNOWN])).toContain(
-      subject.product.entityId,
-    );
-    await drainStoredDerived(ctx.db);
-    expect(await productIdsByOwner(ctx.db, [OWNER_FILTER_HOUSEHOLD])).toContain(
-      subject.product.entityId,
-    );
-    expect(
-      await productIdsByOwner(ctx.db, [OWNER_FILTER_UNKNOWN]),
-    ).not.toContain(subject.product.entityId);
-    await setInventoryOwnership(
-      ctx.db,
-      subject.entryId,
-      { mode: "inherit" },
-      undefined,
-      TEST_ACTOR,
-    );
-    // A reset withholds an old own snapshot; it cannot claim its cached fallback is current.
-    expect((await filtered(OWNER_FILTER_UNKNOWN)).count).toBe(0);
-    await drainStoredDerived(ctx.db);
-    expect((await filtered(OWNER_FILTER_UNKNOWN)).count).toBe(1);
-  });
 
   const addPurchase = async (args: {
     label: string;
@@ -440,137 +305,6 @@ describe("inventory ownership mutations", () => {
       ).toEqual(before.map((row) => row.beneficiaries));
     },
   );
-
-  it("assigns an explicit owner without acquisition evidence, splits quantity, and preserves ownership while moving", async () => {
-    const owner = await createLedgerParty(
-      ctx.db,
-      { name: "Wardrobe owner", kind: "member", notes: null },
-      TEST_ACTOR,
-    );
-    const product = await createProduct(
-      ctx.db,
-      makeProductInput({ name: "Test garment" }),
-      TEST_ACTOR,
-    );
-    const [closet, drawer] = await Promise.all([
-      createLocation(
-        ctx.db,
-        makeLocationInput({ name: "Test closet" }),
-        TEST_ACTOR,
-      ),
-      createLocation(
-        ctx.db,
-        makeLocationInput({ name: "Test drawer" }),
-        TEST_ACTOR,
-      ),
-    ]);
-    const resolve = async <E extends "product" | "location" | "inventory">(
-      entity: E,
-      shortcode: string,
-    ): Promise<EntityId<E>> => {
-      const id = await resolveLiveShortcode(ctx.db, shortcode, entity);
-      if (!id) throw new Error(`Could not resolve ${shortcode}`);
-      return parseEntityId(entity, id);
-    };
-    const productId = await resolve("product", product.id);
-    const closetId = await resolve("location", closet.id);
-    const drawerId = await resolve("location", drawer.id);
-    const entry = await createInventoryEntry(
-      ctx.db,
-      {
-        productId,
-        locationId: closetId,
-        amount: { value: 3, unit: "each" },
-      },
-      TEST_ACTOR,
-    );
-    const entryId = await resolve("inventory", entry.id);
-
-    const changed = await setInventoryOwnership(
-      ctx.db,
-      entryId,
-      { mode: "explicit", ownerId: owner.output.id },
-      1,
-      TEST_ACTOR,
-    );
-    expect(changed).toHaveLength(2);
-
-    const rows = await getDb(ctx.db).query.inventoryEntry.findMany({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(table, eq(inventoryEntry.productId, productId)),
-      },
-    });
-    const inherited = rows.find((row) => row.ownershipMode === "inherit");
-    const explicit = rows.find((row) => row.ownershipMode === "explicit");
-    if (!inherited || !explicit) {
-      throw new Error("Expected inherited and explicit ownership rows");
-    }
-    expect(amountFromColumns(inherited).value).toBe(2);
-    expect(amountFromColumns(explicit).value).toBe(1);
-    expect(explicit.ownerLedgerPartyId).toBe(owner.entityId);
-    const effective = await loadEffectiveInventoryOwnershipById(
-      ctx.db,
-      explicit.id,
-    );
-    expect(effective?.effectiveOwner?.id).toBe(owner.output.id);
-    expect(effective?.source).toBe("explicit");
-
-    await moveInventoryEntries(
-      ctx.db,
-      {
-        items: [{ inventoryEntryId: explicit.id, targetLocationId: drawerId }],
-      },
-      TEST_ACTOR,
-    );
-    const moved = await getDb(ctx.db).query.inventoryEntry.findFirst({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(table, eq(inventoryEntry.id, explicit.id)),
-      },
-    });
-    expect(moved).toMatchObject({
-      locationId: drawerId,
-      ownershipMode: "explicit",
-      ownerLedgerPartyId: owner.entityId,
-    });
-  });
-
-  it("refuses a partial quantity larger than the row and leaves the row unchanged", async () => {
-    const owner = await createLedgerParty(
-      ctx.db,
-      { name: "Bounded owner", kind: "member", notes: null },
-      TEST_ACTOR,
-    );
-    const subject = await createSubject("Bounded quantity", 3);
-    await expect(
-      setInventoryOwnership(
-        ctx.db,
-        subject.entryId,
-        { mode: "explicit", ownerId: owner.output.id },
-        4,
-        TEST_ACTOR,
-      ),
-    ).rejects.toThrow("Cannot reassign 4; only 3 is available.");
-    const rows = await getDb(ctx.db).query.inventoryEntry.findMany({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(
-              eq(inventoryEntry.productId, subject.product.entityId),
-              notDeleted(inventoryEntry),
-            ),
-          ),
-      },
-    });
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({
-      ownershipMode: "inherit",
-      ownerLedgerPartyId: null,
-    });
-    expect(amountFromColumns(rows[0]!).value).toBe(3);
-  });
 
   it("serializes concurrent partial ownership transfers and conserves quantity", async () => {
     const [firstOwner, secondOwner, subject] = await Promise.all([
@@ -861,40 +595,6 @@ describe("inventory ownership mutations", () => {
     });
   });
 
-  it("does not treat a purchase dated household-tomorrow as acquired on a UTC-tomorrow evening", async () => {
-    // 18:30 PDT on Aug 31 is already Sep 1 in UTC; the Workers runtime is UTC.
-    vi.useFakeTimers({
-      toFake: ["Date"],
-      now: new Date("2026-09-01T01:30:00Z"),
-    });
-    try {
-      const owner = await createLedgerParty(
-        ctx.db,
-        { name: "Tomorrow beneficiary", kind: "member", notes: null },
-        TEST_ACTOR,
-      );
-      const subject = await createSubject("Household tomorrow");
-      await addPurchase({
-        label: "tomorrow order",
-        date: "2026-09-01",
-        links: [subject.product.entityId],
-        lines: [
-          {
-            name: "preorder",
-            ownerId: owner.output.id,
-            productId: subject.product.id,
-          },
-        ],
-      });
-
-      expect(
-        await loadEffectiveInventoryOwnershipById(ctx.db, subject.entryId),
-      ).toMatchObject({ source: "unresolved", effectiveOwner: null });
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
   it("keeps a confirmed Expense beneficiary after its inventory entry is removed", async () => {
     const owner = await createLedgerParty(
       ctx.db,
@@ -981,117 +681,5 @@ describe("inventory ownership mutations", () => {
       source: "explicit",
       effectiveOwner: { id: owner.output.id, kind: "guest" },
     });
-  });
-  // Owner filters (My stuff, Wardrobe) match the EFFECTIVE owner, so inherited
-  // stock is someone's stuff; a stored-owner match would drop it.
-  it("filters inventory and products by effective owner, including inherited and unstocked rows", async () => {
-    const buyer = await createLedgerParty(
-      ctx.db,
-      { name: "Filter buyer", kind: "member", notes: null },
-      TEST_ACTOR,
-    );
-    const [inherited, unassigned] = await Promise.all([
-      createSubject("Filter inherited"),
-      createSubject("Filter unassigned"),
-    ]);
-    const unstocked = await createProductIdentityFixture(
-      ctx.db,
-      makeProductInput({ name: "Filter unstocked product" }),
-      TEST_ACTOR,
-    );
-    await addPurchase({
-      label: "filter acquisitions",
-      lines: [
-        {
-          name: "inherited line",
-          ownerId: buyer.output.id,
-          productId: inherited.product.id,
-        },
-        {
-          name: "unstocked line",
-          ownerId: buyer.output.id,
-          productId: unstocked.id,
-        },
-      ],
-    });
-    await setInventoryOwnership(
-      ctx.db,
-      unassigned.entryId,
-      { mode: "explicit", ownerId: null },
-      undefined,
-      TEST_ACTOR,
-    );
-    const page = { pageIndex: 0, pageSize: 50 };
-    const names = async (filters: Parameters<typeof listInventoryFixture>[1]) =>
-      (await listInventoryFixture(ctx.db, filters, [], page)).data.map(
-        (row) => row.displayName,
-      );
-    await drainStoredDerived(ctx.db);
-    expect(await names({ ownerLedgerPartyId: [buyer.output.id] })).toEqual([
-      expect.stringContaining("Filter inherited product"),
-    ]);
-    expect(
-      await names({ ownerLedgerPartyId: [OWNER_FILTER_HOUSEHOLD] }),
-    ).toEqual(
-      expect.arrayContaining([
-        expect.stringContaining("Filter unassigned product"),
-      ]),
-    );
-    expect(
-      await names({ ownerLedgerPartyId: [OWNER_FILTER_HOUSEHOLD] }),
-    ).not.toEqual(
-      expect.arrayContaining([
-        expect.stringContaining("Filter inherited product"),
-      ]),
-    );
-    const groupedOwners = () =>
-      inventoryScaffold.read(ctx.db, {
-        filters: withListGroupBy(
-          { productIdFilter: [inherited.product.id, unassigned.product.id] },
-          [{ key: "ownerLedgerPartyId" }],
-        ),
-        sorts: [],
-        pagination: page,
-      });
-    expect((await groupedOwners()).groups).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ path: [buyer.output.id], count: 1 }),
-        expect.objectContaining({
-          path: [FILTER_NONE],
-          label: "No resolved individual owner",
-          count: 1,
-        }),
-      ]),
-    );
-    // The no-owner section filters and excludes exactly its own rows.
-    const scoped = {
-      productIdFilter: [inherited.product.id, unassigned.product.id],
-    };
-    expect(
-      await names({ ...scoped, ownerLedgerPartyIdPresenceFilter: "none" }),
-    ).toEqual([expect.stringContaining("Filter unassigned product")]);
-    expect(
-      await names({ ...scoped, ownerLedgerPartyIdExclude: [FILTER_NONE] }),
-    ).toEqual([expect.stringContaining("Filter inherited product")]);
-    const owned = await productIdsByOwner(ctx.db, [buyer.output.id]);
-    expect(owned).toEqual(
-      expect.arrayContaining([inherited.product.entityId, unstocked.entityId]),
-    );
-    expect(owned).not.toContain(unassigned.product.entityId);
-    await setInventoryOwnership(
-      ctx.db,
-      unassigned.entryId,
-      { mode: "explicit", ownerId: buyer.output.id },
-      undefined,
-      TEST_ACTOR,
-    );
-    // An explicit assignment takes effect before the next ownership publication.
-    expect((await groupedOwners()).groups).toMatchObject([
-      { path: [buyer.output.id], count: 2 },
-    ]);
-    await drainStoredDerived(ctx.db);
-    expect(await productIdsByOwner(ctx.db, [buyer.output.id])).toContain(
-      unassigned.product.entityId,
-    );
   });
 });

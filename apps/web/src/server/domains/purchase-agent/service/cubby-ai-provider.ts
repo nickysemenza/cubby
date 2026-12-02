@@ -77,7 +77,7 @@ const responseToolBatch = z.object({
   tools: z.array(z.unknown()).min(1),
 });
 
-export function withSequentialToolCalls(
+function withSequentialToolCalls(
   route: ChatGatewayProvider,
   body: GatewayQuery,
 ): GatewayQuery {
@@ -134,7 +134,7 @@ const breakpoints = (value: unknown): number =>
  * messages) so it is read from cache instead of re-written. OpenAI requests
  * key their prompt cache to the coordinator purpose, shared across Runs.
  */
-export function withWorkItemCaching(
+function withWorkItemCaching(
   route: ChatGatewayProvider,
   body: GatewayQuery,
   cacheKey: string | undefined,

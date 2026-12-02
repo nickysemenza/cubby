@@ -39,7 +39,7 @@ const searchableItems: SearchItem[] = sidebarSections.flatMap((section) =>
       ],
     })),
 );
-export function filterWorkspaceDestinations(query: string): SearchItem[] {
+function filterWorkspaceDestinations(query: string): SearchItem[] {
   const needle = query.trim().toLocaleLowerCase();
   return needle
     ? searchableItems.filter(({ item, section, keywords }) =>

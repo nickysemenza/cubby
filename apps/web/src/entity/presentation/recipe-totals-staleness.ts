@@ -7,7 +7,7 @@ import type { NutritionTotals } from "@cubby/schemas/nutrition";
 
 // How long after a recipe's last edit we still assume the background drain is
 // about to fill its totals. Past this window, expose manual recomputation.
-export const TOTALS_STALE_AFTER_MS = 5 * 60 * 1000;
+const TOTALS_STALE_AFTER_MS = 5 * 60 * 1000;
 
 /**
  * Raw missing totals and projected pending estimates share the recovery rule.

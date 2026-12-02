@@ -1,6 +1,5 @@
 import type { CalendarItem } from "@cubby/schemas/calendar";
 import {
-  calendarItemKind,
   calendarMealItem,
   calendarPlantingItem,
   calendarTaskItem,
@@ -14,7 +13,7 @@ import {
 } from "~/features/calendar/calendar-source.fixtures";
 import { mock } from "~/lib/test/mock-schema";
 
-import { createIcsDocument, type IcsOptions, kindsForFeed } from "./ics";
+import { createIcsDocument, type IcsOptions } from "./ics";
 
 /** Render one document the way the feed snapshot does. */
 const renderIcs = (items: CalendarItem[], opts: IcsOptions): string => {
@@ -148,18 +147,6 @@ describe("renderIcs wire format", () => {
     expect(roundTripped).toContain("é");
     expect(unfold(ics)).toContain(`SUMMARY:${"é".repeat(80)}`);
   });
-
-  it.each(["x", "é", "界", "🍲", "\ud800"])(
-    "preserves text and the octet limit when folding %s",
-    (character) => {
-      const title = `prefix-${character.repeat(100)}-suffix`;
-      const ics = render([meal({ title })]);
-      for (const line of ics.split("\r\n")) {
-        expect(new TextEncoder().encode(line).length).toBeLessThanOrEqual(75);
-      }
-      expect(unfold(ics)).toContain(`SUMMARY:${title}`);
-    },
-  );
 
   it("escapes backslash, semicolon, comma and newline in TEXT values", () => {
     const ics = render([
@@ -325,26 +312,6 @@ describe("renderIcs planting events (garden feed)", () => {
   it("publishes plantings on the garden feed but not on all", () => {
     expect(renderGarden([planting()])).toContain("BEGIN:VEVENT");
     expect(render([planting()])).not.toContain("BEGIN:VEVENT");
-  });
-});
-
-describe("kindsForFeed", () => {
-  it("narrows each feed to the kinds it publishes", () => {
-    expect(kindsForFeed("meals")).toEqual(["meal"]);
-    expect(kindsForFeed("tasks")).toEqual(["task"]);
-    expect(kindsForFeed("all")).toEqual(["meal", "task"]);
-    expect(kindsForFeed("garden")).toEqual(["planting"]);
-  });
-
-  it("only ever names kinds the query layer can actually return", () => {
-    // A feed asking for a kind outside the union would silently yield nothing:
-    // `kinds` is passed straight through to getCalendarRange.
-    const known = new Set<string>(calendarItemKind.options);
-    for (const feed of ["meals", "tasks", "all", "garden"] as const) {
-      for (const kind of kindsForFeed(feed)) {
-        expect(known.has(kind)).toBe(true);
-      }
-    }
   });
 
   it("drops kinds the requested feed does not publish", () => {

@@ -17,17 +17,13 @@ import { labelField } from "./label-field.js";
 import { imageShortcode, ledgerPartyShortcode } from "../identifier-fields.js";
 import { z } from "zod";
 import { dateTime } from "../codec";
-export const generatedImageStatusValues = [
-  "PENDING",
-  "UPLOADED",
-  "FAILED",
-] as const;
-export const generatedImageRenderStatusValues = [
+const generatedImageStatusValues = ["PENDING", "UPLOADED", "FAILED"] as const;
+const generatedImageRenderStatusValues = [
   "unverified",
   "verified",
   "failed",
 ] as const;
-export const generatedImageStorageStatusValues = [
+const generatedImageStorageStatusValues = [
   "unverified",
   "available",
   "missing",

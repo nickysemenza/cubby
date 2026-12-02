@@ -104,7 +104,7 @@ export function pathToNode(
  * This is the cycle guard for reparenting: you may not drop a location onto
  * itself or any of its own descendants.
  */
-export function isSelfOrDescendant(
+function isSelfOrDescendant(
   roots: LocationTreeNode[],
   rootId: LocationShortcode,
   candidateId: LocationShortcode,
@@ -234,21 +234,4 @@ export function applyItemMove(
     });
 
   return transform(roots);
-}
-
-/**
- * Children at the end of a Miller-columns `path`. Empty path → the root list.
- * `[a]` → children of a. Returns [] if any id in the path is missing.
- */
-export function childrenOf(
-  roots: LocationTreeNode[],
-  path: LocationShortcode[],
-): LocationTreeNode[] {
-  let level = roots;
-  for (const id of path) {
-    const node = level.find((n) => n.id === id);
-    if (!node) return [];
-    level = node.children ?? [];
-  }
-  return level;
 }

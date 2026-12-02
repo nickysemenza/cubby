@@ -18,7 +18,7 @@ import { gardenGuideKeys, plantingGuides } from "./garden-guides";
  */
 
 /** Crops with practice but no citable source window yet. */
-export const gardenPracticeOnlyKeys = [
+const gardenPracticeOnlyKeys = [
   "asian-greens",
   "broccoli-raab",
   "cilantro",

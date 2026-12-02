@@ -27,7 +27,7 @@ const NOTES = {
  * What the paperwork said against what the lines add up to. A stated total is a cue, never spend:
  * the two are compared, not reconciled into each other.
  */
-export const composeReconciliationSection = (
+const composeReconciliationSection = (
   purchase: Pick<
     RawPurchaseOut,
     "statedTotal" | "expenseTotal" | "reconciliation"

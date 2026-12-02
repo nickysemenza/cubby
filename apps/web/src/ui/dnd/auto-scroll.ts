@@ -1,4 +1,4 @@
-export interface DndPoint {
+interface DndPoint {
   x: number;
   y: number;
 }
@@ -12,7 +12,7 @@ export interface DndAutoScrollOptions {
   onScroll?: (container: HTMLElement) => void;
 }
 
-export interface DndScrollVelocity {
+interface DndScrollVelocity {
   x: number;
   y: number;
 }
@@ -33,7 +33,7 @@ function edgeVelocity(
   return 0;
 }
 
-export function computeDndScrollVelocity(
+function computeDndScrollVelocity(
   rect: Pick<DOMRect, "left" | "right" | "top" | "bottom">,
   point: DndPoint,
   {
@@ -65,7 +65,7 @@ function containsPoint(element: HTMLElement, point: DndPoint): boolean {
 }
 
 /** Prefer the deepest registered scroll region under the pointer. */
-export function findDndScrollContainer(
+function findDndScrollContainer(
   containers: Iterable<HTMLElement | null>,
   point: DndPoint,
 ): HTMLElement | null {

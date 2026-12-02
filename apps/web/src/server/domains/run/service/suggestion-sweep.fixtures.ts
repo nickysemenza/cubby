@@ -3,16 +3,9 @@ import {
   type VendorId,
   type VendorShortcode,
 } from "@cubby/schemas/identifiers";
-import type { ProductCategoryFeature } from "@cubby/schemas/product-category-fields";
-import type { SupportedDecisionModel } from "@cubby/shared/ai/models";
-import {
-  taxonomyId,
-  taxonomyShortcode,
-} from "tooling/product-category-fixtures";
+import { taxonomyId } from "tooling/product-category-fixtures";
 import type { TestDbContext } from "tooling/test-setup";
 
-import type { DecisionPort } from "~/server/ai/decision-model";
-import type { ReferenceSuggestSpec } from "~/server/ai/field-suggest/registry";
 import type { Database } from "~/server/db";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -23,9 +16,6 @@ import {
 import { createTestRequestContext } from "~/server/testing/request-context";
 
 type Ctx = Pick<TestDbContext, "db" | "actor">;
-
-export const PRIMARY_MODEL =
-  "typesafe/jev" as const satisfies SupportedDecisionModel;
 
 export const kernelCtx = (ctx: Ctx) =>
   entityKernelContextSchema.parse(
@@ -57,55 +47,3 @@ export const productFixture = (
   } = {},
 ) =>
   createProductFixture(ctx.db, makeProductInput({ name, ...input }), ctx.actor);
-
-/** The single category the decision roster offers, so every decision proposes it. */
-const SUGGESTED_CATEGORY: ProductCategoryFeature = "food";
-
-type CategoryCandidate = { id: string; title: string };
-const categorySpec: ReferenceSuggestSpec<CategoryCandidate> = {
-  kind: "reference",
-  entity: "productCategory",
-  rules: "Choose the category.",
-  maxCandidates: 5,
-  roster: async () => [
-    { id: taxonomyShortcode(SUGGESTED_CATEGORY), title: "Synthetic food" },
-  ],
-  idOf: (candidate) => candidate.id,
-  labelOf: (candidate) => candidate.title,
-  renderLine: ({ id, title }) => `${id} | ${title}`,
-  subject: (basis) => `Product: ${basis.name ?? ""}`,
-};
-
-const decisionAt =
-  (confidence: number): DecisionPort =>
-  async (input) => {
-    const keys = Object.keys(input.questions.selection.criteria);
-    const choice = keys[0]!;
-    return {
-      answers: {
-        selection: {
-          type: "choice",
-          choice,
-          confidence,
-          probabilities: Object.fromEntries(
-            keys.map((key) => [
-              key,
-              key === choice
-                ? confidence
-                : (1 - confidence) / Math.max(1, keys.length - 1),
-            ]),
-          ),
-        },
-      },
-    };
-  };
-
-/** Real field-suggest path for `product.categoryId` with a scripted the decision model. */
-export const categoryPorts = (confidence = 0.97) => ({
-  suggestPorts: {
-    decisionPort: decisionAt(confidence),
-    registry: { "product.categoryId": categorySpec },
-  },
-});
-
-/** Existing review journeys use the production key reader and field hydrator. */

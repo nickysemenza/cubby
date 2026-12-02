@@ -23,7 +23,7 @@ const PAST_DAYS = 60;
 const FUTURE_DAYS = 305;
 // Leave room below Durable Object storage's per-value ceiling for the document
 // metadata stored alongside the rendered body.
-export const MAX_CALENDAR_DOCUMENT_BYTES = 2 * 1024 * 1024 - 4 * 1024;
+const MAX_CALENDAR_DOCUMENT_BYTES = 2 * 1024 * 1024 - 4 * 1024;
 
 export interface CalendarSnapshot extends CalendarRefreshResult {
   documents: Record<IcsFeed, StoredCalendarDocument>;

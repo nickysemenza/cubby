@@ -270,7 +270,7 @@ export async function findSimilarEntities(
 }
 
 /** Share seed and hit validation within one page without reconstructing the corpus. */
-export async function findSimilarEntitiesPage(
+async function findSimilarEntitiesPage(
   db: Database,
   vectorStore: VectorStorePort,
   seeds: readonly SearchableEntityRef[],

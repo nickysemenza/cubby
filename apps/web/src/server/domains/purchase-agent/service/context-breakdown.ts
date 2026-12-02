@@ -21,8 +21,6 @@ const MAX_CALLS_PER_SCOPE = 256;
 const MAX_SCOPES = 64;
 const CHARS_PER_ESTIMATED_TOKEN = 4;
 
-export type { ContextBreakdown, ContextSections };
-
 export type ReportedUsage = { inputTokens: number; cachedTokens: number };
 
 const emptySections = (): ContextSections => ({
@@ -244,7 +242,7 @@ type ScaledEntry = ({ fixed: FixedKey } | { tool: string }) & {
  * Proportional integer scaling (largest remainder) so the sections sum to
  * exactly `inputTokens`.
  */
-export function scaleContextSections(
+function scaleContextSections(
   sections: ContextSections,
   inputTokens: number,
 ): ContextSections {

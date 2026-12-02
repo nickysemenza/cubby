@@ -158,7 +158,7 @@ export const getLocationValuationSummary = async (
  * inventory item (location, valuation, product name) and every non-deleted
  * location (id, parentId, and the price of the SKU it is).
  */
-export const loadLocationValuationInputs = async (
+const loadLocationValuationInputs = async (
   db: Database | DrizzleTransaction,
   entryValuations?: InventoryValuations,
 ): Promise<{

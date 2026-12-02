@@ -30,9 +30,6 @@ export async function readImageExecutions(db: Database, jobId: string) {
   }));
 }
 
-export const readImageExecution = async (db: Database, jobId: string) =>
-  (await readImageExecutions(db, jobId))[0];
-
 /** Put a row's execution columns where an earlier claim or failure would have left them. */
 export const updateImageExecution = async (
   db: Database,

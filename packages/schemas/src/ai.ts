@@ -141,7 +141,7 @@ export const detectedInventoryItemSchema = z.object(
 );
 export type DetectedInventoryItem = z.infer<typeof detectedInventoryItemSchema>;
 
-export const MAX_DETECTED_INVENTORY_ITEMS = 20;
+const MAX_DETECTED_INVENTORY_ITEMS = 20;
 
 const rawDetectedProductMatchSchema = z.object({
   id: productShortcode,
@@ -716,6 +716,7 @@ export type FieldSuggestionRemoval = z.infer<
   typeof fieldSuggestionRemovalSchema
 >;
 
+/** @public Names a generated native model. */
 export const fieldSuggestionSchema = z.object({
   suggestionId: suggestionChildHandle.optional(),
   financeReview: financeCategoryReviewSchema.optional(),
@@ -751,6 +752,8 @@ export type FieldSuggestion = z.infer<typeof fieldSuggestionSchema>;
  * answer: `invalid_choice` (the model picked outside the offered roster twice)
  * or `unknown_outcome` (an earlier send of the same question ended without a
  * recorded answer, so it is not sent again). Neither carries a proposal.
+ *
+ * @public Names a generated native model.
  */
 export const fieldSuggestionOutcomeSchema = z.discriminatedUnion("kind", [
   z.object({

@@ -206,6 +206,8 @@ const searchProductGroupSchema = z.object({
 /**
  * UI-only relational search projection. Flat SearchHit remains the canonical
  * MCP, picker, and entity-kernel contract.
+ *
+ * @public Names a generated native model.
  */
 export const searchResultGroupSchema = z.discriminatedUnion("kind", [
   searchEntityGroupSchema,

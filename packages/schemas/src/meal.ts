@@ -91,6 +91,7 @@ export const mealFilterFields = {
 export const mealFiltersSchema = z.object(mealFilterFields);
 export type MealFilters = z.infer<typeof mealFiltersSchema>;
 
+/** @public Names a generated native model. */
 export const mealPreparationYieldBasis = z.discriminatedUnion("kind", [
   z.object({
     kind: z.enum(["actual", "estimated", "recipe"]),

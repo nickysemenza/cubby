@@ -38,7 +38,7 @@ import { purchaseQualityLinkDecisionsSql } from "~/server/generic/data-quality/r
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 /** Bump when the rules or their declared scoring metadata change. */
-export const PURCHASE_QUALITY_RULES_VERSION = 5;
+const PURCHASE_QUALITY_RULES_VERSION = 5;
 type PurchaseQualityRecord = Awaited<
   ReturnType<typeof loadPurchaseQualityRecords>
 >[number];

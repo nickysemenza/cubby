@@ -73,7 +73,7 @@ export const estimateLabel = (
 export const mealCostLabel = (cost: MeasureEstimate): string =>
   estimateLabel(cost, "cost");
 
-export const totalTimeLabel = (
+const totalTimeLabel = (
   times: Pick<RecipeTimes, "total" | "totalMinutes"> | null | undefined,
 ): string | null => formatRecipeTime(times?.total, times?.totalMinutes);
 

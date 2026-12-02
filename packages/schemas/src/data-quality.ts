@@ -31,7 +31,6 @@ export {
 } from "./generated/data-quality-checks.gen";
 export { qualityStatusOf, type QualityTerm } from "./data-quality-score";
 export {
-  dataExceptionReason,
   dataExceptionReasonLabel,
   dataQuality,
   dataQualityException,
@@ -43,6 +42,8 @@ export {
   type DataQualityGap,
   type DataQualityStatus,
 } from "./data-quality-shape";
+/** @public Names a generated native model. */
+export { dataExceptionReason };
 
 type ExceptionEntityMap = typeof dataQualityExceptionEntities;
 /** Entities whose declaration enables `DataException` records (ADR 0006). */

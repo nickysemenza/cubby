@@ -84,7 +84,7 @@ export const relatedBranchOutput = z.object({
   nextOffset: z.number().int().nonnegative().nullable(),
 });
 
-export const relatedSummaryRelationKeys = [
+const relatedSummaryRelationKeys = [
   "vendor.products",
   "vendor.projects",
   "purchase.projects",

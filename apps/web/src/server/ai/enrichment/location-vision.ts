@@ -94,7 +94,7 @@ const productionLocationVisionAiPort: LocationVisionAiPort = {
  * does not hold is ignored, so a stale id reads as "no images" rather than
  * analyzing someone else's photo.
  */
-export function selectDetectionImages<T extends { id: string }>(
+function selectDetectionImages<T extends { id: string }>(
   images: readonly T[],
   imageIds?: readonly string[],
 ): T[] {
@@ -164,7 +164,7 @@ function inventoryNameTokens(name: string): Set<string> {
   return new Set(normalized);
 }
 
-export function isDetectedItemCoveredByInventoryName(
+function isDetectedItemCoveredByInventoryName(
   detectedName: string,
   inventoryName: string,
 ): boolean {

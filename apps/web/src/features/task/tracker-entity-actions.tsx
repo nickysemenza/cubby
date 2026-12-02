@@ -36,7 +36,7 @@ const asExpense = (row: EntityActionRow): ExpenseActionRow | null => {
   return parsed.success ? parsed.data : null;
 };
 
-export function useMarkExpensePurchasedAction(): EntityActionHandles {
+function useMarkExpensePurchasedAction(): EntityActionHandles {
   const [target, setTarget] = useState<ExpenseActionRow | null>(null);
   const disabledReason = (expense: ExpenseActionRow) => {
     const effectiveExpenseLineKind = fieldValueOf(expense.fields.lineKind);
@@ -93,7 +93,7 @@ export function useMarkExpensePurchasedAction(): EntityActionHandles {
   };
 }
 
-export function useCreateProjectFromTasksAction(): EntityActionHandles {
+function useCreateProjectFromTasksAction(): EntityActionHandles {
   const [taskIds, setTaskIds] = useState<TaskShortcode[]>([]);
   return {
     run: async (rows) => {

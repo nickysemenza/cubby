@@ -19,7 +19,7 @@ import { DenseCellContext } from "~/ui/values/stacked-value";
 import type { HomeAsOfWindow } from "./home-as-of-window";
 import { HomeList, HomeRow, HomeRowsLoading } from "./home-list";
 
-export interface TodayMealsOperations {
+interface TodayMealsOperations {
   upcomingSummary: typeof meal.upcomingSummary;
 }
 

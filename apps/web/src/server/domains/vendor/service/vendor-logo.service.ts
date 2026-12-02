@@ -47,7 +47,7 @@ interface VendorLogoCandidatePorts {
   inspect: typeof inspectImageFile;
 }
 
-export interface VendorLogoPorts<
+interface VendorLogoPorts<
   TDatabase,
   TActor,
   TOutput,
@@ -258,7 +258,7 @@ const productionVendorLogoPorts: VendorLogoPorts<
 };
 
 /** Bind the logo workflow to real infrastructure or an explicit in-memory port. */
-export function createVendorLogoService<TDatabase, TActor, TOutput, TEntityId>(
+function createVendorLogoService<TDatabase, TActor, TOutput, TEntityId>(
   ports: VendorLogoPorts<TDatabase, TActor, TOutput, TEntityId>,
 ) {
   return {

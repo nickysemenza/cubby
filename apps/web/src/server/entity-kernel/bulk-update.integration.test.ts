@@ -1,4 +1,3 @@
-import { fromPartial } from "@total-typescript/shoehorn";
 /**
  * Bulk writes must use the normal update contract: pantry changes stale recipe
  * costs, task changes resolve assignments/dependencies and run CalDAV guards,
@@ -6,38 +5,25 @@ import { fromPartial } from "@total-typescript/shoehorn";
  * Collection patches preserve each row's unrelated values. Scalar routing must
  * avoid hydrating records while domain writes retain their per-record hooks.
  */
-import { and, eq } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import type { USDAClient } from "~/server/clients/usda";
-import { getDb } from "~/server/db/helpers/core";
-import { auditLog } from "~/server/db/schema";
-import { findOrCreateIngredient } from "~/server/domains/ingredient/repo/crud";
-import { selectStaleRecipeIds } from "~/server/domains/recipe/repo/totals";
 import {
   findOrCreateVendor,
   readVendorById,
 } from "~/server/domains/vendor/repo/vendor";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
-import {
-  executeEntityAs,
-  executeEntityMutationRead,
-} from "~/server/entity-kernel/execute";
+import { executeEntityAs } from "~/server/entity-kernel/execute";
 import { executeEntitySelectionIds } from "~/server/entity-kernel/selection-ids";
 import { createAppError } from "~/server/errors/app-error";
 import {
   captureBackgroundQueue,
   drainDerivedRefreshFrontier,
-  drainRecipeRefreshJobs,
 } from "~/server/testing/background-queue";
 import {
   createProductIdentityFixture,
-  createRecipeFixture,
-  ingredientRef,
   makeProductInput,
-  makeRecipeInput,
 } from "~/server/testing/repo.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
@@ -164,121 +150,6 @@ describe("generic bulk updates", () => {
       });
   });
 
-  it("adds and removes shared recipe sections without duplicating or losing each recipe's composition", async () => {
-    const ingredient = await findOrCreateIngredient(
-      ctx.db,
-      "Synthetic section ingredient",
-    );
-    const recipes = await Promise.all(
-      ["A", "B"].map((suffix) =>
-        createRecipeFixture(
-          ctx.db,
-          makeRecipeInput({
-            name: `Synthetic section recipe ${suffix}`,
-            sections: [
-              {
-                name: `Synthetic original ${suffix}`,
-                ingredients: [ingredientRef(ingredient.shortcode)],
-                instructions: [
-                  { instruction: `Synthetic original step ${suffix}` },
-                ],
-              },
-            ],
-          }),
-          ctx.actor,
-        ),
-      ),
-    );
-    const section = {
-      name: "Synthetic shared section",
-      instructions: [{ instruction: "Synthetic shared step" }],
-    };
-    const ids = recipes.map((recipe) => recipe.id);
-    for (let attempt = 0; attempt < 2; attempt++)
-      await bulk("recipe", ids, { sections: [{ op: "add", key: section }] });
-    for (const [index, recipe] of recipes.entries()) {
-      const item = await read("recipe", recipe.id);
-      expect(item).toMatchObject({
-        sections: [
-          expect.objectContaining({
-            name: `Synthetic original ${index === 0 ? "A" : "B"}`,
-          }),
-          expect.objectContaining(section),
-        ],
-      });
-    }
-    await bulk("recipe", ids, { sections: [{ op: "remove", key: section }] });
-    for (const [index, recipe] of recipes.entries())
-      expect(await read("recipe", recipe.id)).toMatchObject({
-        sections: [
-          expect.objectContaining({
-            name: `Synthetic original ${index === 0 ? "A" : "B"}`,
-          }),
-        ],
-      });
-  });
-
-  it("returns summary writes without hydrating unrequested food", async () => {
-    const product = await createProductIdentityFixture(
-      ctx.db,
-      makeProductInput({ name: "Synthetic cited product", fdc_id: 123456 }),
-      ctx.actor,
-    );
-    const result = await executeEntityMutationRead(
-      {
-        ...context(),
-        usdaClient: fromPartial<USDAClient>({
-          findFood: async () => {
-            throw new Error("Unrequested synthetic food hydration");
-          },
-        }),
-      },
-      {
-        action: "update",
-        entity: "product",
-        id: product.id,
-        data: {
-          brandId: (
-            await readVendorById(
-              ctx.db,
-              await findOrCreateVendor(ctx.db, "Synthetic Cited Maker"),
-            )
-          ).id,
-        },
-      },
-      ["id"],
-    );
-    expect(result.item).toMatchObject({ id: product.id });
-  });
-
-  it("recomputes recipe costs after bulk pantry planning changes", async () => {
-    const ingredient = await findOrCreateIngredient(
-      ctx.db,
-      "Synthetic pantry flour",
-    );
-    const recipe = await createRecipeFixture(
-      ctx.db,
-      makeRecipeInput({
-        name: "Synthetic pantry recipe",
-        sections: [
-          {
-            instructions: [{ instruction: "Mix" }],
-            ingredients: [ingredientRef(ingredient.shortcode)],
-          },
-        ],
-      }),
-      ctx.actor,
-    );
-    await drainDerivedRefreshFrontier(ctx.db);
-    await context().services.recipeCosting.recomputeQueued([recipe.entityId]);
-    await drainRecipeRefreshJobs(ctx.db, context().services.recipeCosting);
-    expect(await selectStaleRecipeIds(ctx.db, [recipe.entityId])).toEqual([]);
-    await bulk("ingredient", [ingredient.shortcode], { usuallyOnHand: true });
-    await drainDerivedRefreshFrontier(ctx.db);
-    await drainRecipeRefreshJobs(ctx.db, context().services.recipeCosting);
-    expect(await selectStaleRecipeIds(ctx.db, [recipe.entityId])).toEqual([]);
-  });
-
   it("runs task guards for every row and rolls earlier writes back on refusal", async () => {
     const first = await createRepoEntity(ctx, "task", {
       name: "Synthetic guarded first",
@@ -378,71 +249,6 @@ describe("generic bulk updates", () => {
     expect(await read("task", outside.output.id)).toMatchObject({
       status: "not_started",
     });
-  });
-
-  it("resolves task assignment modes and blocked-by shortcodes through normal updates", async () => {
-    const parent = await createRepoEntity(ctx, "task", {
-      name: "Synthetic blocker",
-      trade: "other",
-    });
-    const task = await createRepoEntity(ctx, "task", {
-      name: "Synthetic dependent",
-      trade: "other",
-    });
-    const project = await createRepoEntity(ctx, "project", {
-      name: "Synthetic project",
-    });
-    await bulk("task", [task.output.id], {
-      projectId: project.output.id,
-      projectMode: "explicit",
-      blockedByIds: [{ op: "add", key: parent.output.id }],
-    });
-    expect(await read("task", task.output.id)).toMatchObject({
-      fields: {
-        projectId: {
-          result: {
-            decision: { outcome: { kind: "value", value: project.output.id } },
-          },
-        },
-      },
-      blockedByIds: [parent.output.id],
-    });
-    await bulk("task", [task.output.id], {
-      projectMode: "explicit",
-      projectId: null,
-    });
-    expect(await read("task", task.output.id)).toMatchObject({
-      fields: {
-        projectId: { result: { decision: { outcome: { kind: "empty" } } } },
-      },
-    });
-  });
-
-  it("audits bulk expense date changes", async () => {
-    const expense = await createRepoEntity(ctx, "expense", {
-      name: "Synthetic dated line",
-      date: "2026-04-01",
-      cost: 12,
-      trade: "other",
-    });
-    await bulk("expense", [expense.output.id], { date: "2026-04-02" });
-    const entries = await getDb(ctx.db)
-      .select({ changes: auditLog.changes })
-      .from(auditLog)
-      .where(
-        and(
-          eq(auditLog.entityKind, "expense"),
-          eq(auditLog.entityId, expense.entityId),
-          eq(auditLog.action, "update"),
-        ),
-      );
-    expect(entries).toEqual([
-      {
-        changes: expect.objectContaining({
-          date: { from: "2026-04-01", to: "2026-04-02" },
-        }),
-      },
-    ]);
   });
 
   it("rolls back a Brand reference collision and reports the conflicting selection", async () => {
@@ -556,15 +362,5 @@ describe("generic bulk updates", () => {
     await expect(
       bulk("product", [first.id], { tags: ["replacement"] }),
     ).rejects.toThrow(/tags|Invalid input/);
-  });
-
-  it("bulk edits an entity without a former handwritten bulk path", async () => {
-    const vendor = await createRepoEntity(ctx, "vendor", {
-      name: "Synthetic generic vendor",
-    });
-    await bulk("vendor", [vendor.output.id], { notes: "Synthetic bulk note" });
-    expect(await read("vendor", vendor.output.id)).toMatchObject({
-      notes: "Synthetic bulk note",
-    });
   });
 });

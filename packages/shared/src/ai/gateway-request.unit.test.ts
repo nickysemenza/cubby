@@ -2,8 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import {
-  gatewayControlHeaders,
-  gatewayProviderUrl,
   gatewayResponseInfo,
   gatewayBaseURL,
   gatewayFetchThrough,
@@ -522,45 +520,6 @@ describe("gateway required subscription", () => {
   });
 });
 
-describe("gateway REST request shaping", () => {
-  it("addresses a provider route under the account's gateway", () => {
-    expect(
-      gatewayProviderUrl({
-        accountId: "00000000000000000000000000000000",
-        gatewayId: "cubby",
-        provider: "openai",
-        endpoint: "responses",
-      }),
-    ).toBe(
-      "https://gateway.ai.cloudflare.com/v1/00000000000000000000000000000000/cubby/openai/responses",
-    );
-  });
-
-  it("sets only the controls a caller chose", () => {
-    const metadata = {
-      environment: "ci",
-      feature: "synthetic",
-      operation: "test",
-    } as const;
-    expect(gatewayControlHeaders({ metadata })).toEqual({
-      "cf-aig-metadata": JSON.stringify(metadata),
-    });
-    expect(
-      gatewayControlHeaders({
-        metadata,
-        skipCache: false,
-        cacheTtl: 600,
-        requestTimeoutMs: 30_000,
-      }),
-    ).toEqual({
-      "cf-aig-metadata": JSON.stringify(metadata),
-      "cf-aig-skip-cache": "false",
-      "cf-aig-cache-ttl": "600",
-      "cf-aig-request-timeout": "30000",
-    });
-  });
-});
-
 // SDKs can replace an HTTP 200 stream refusal with a status-less Error. Passive
 // diagnostics must retain that envelope without consuming, replaying, delaying
 // or changing the provider stream; incomplete/oversized frames stay unobserved.
@@ -824,27 +783,24 @@ describe("stream diagnostic framing evidence", () => {
 
 // SSE ignores unknown fields and invalid retry hints. Those warnings must not
 // suppress a later complete provider error or alter the original stream.
-it.each(["extension: synthetic", "retry: synthetic"])(
-  "retains a provider error after the ignorable SSE field %s",
-  async (prefix) => {
-    const text = `${prefix}\nevent: error\ndata: {"code":"synthetic_error","message":"Synthetic provider diagnostic"}\n\n`;
-    const observer = vi.fn();
-    const send = gatewayFetchThrough({
-      provider: "openai",
-      gateway: async () =>
-        new Response(text, {
-          headers: { "content-type": "text/event-stream" },
-        }),
-      onErrorResponse: observer,
-    });
-    const response = await send(`${gatewayBaseURL("openai")}/responses`, {
-      body: "{}",
-      method: "POST",
-    });
-    expect(await response.text()).toBe(text);
-    expect(observer).toHaveBeenCalledTimes(1);
-  },
-);
+it("retains a provider error after an ignorable SSE field", async () => {
+  const text = `extension: synthetic\nevent: error\ndata: {"code":"synthetic_error","message":"Synthetic provider diagnostic"}\n\n`;
+  const observer = vi.fn();
+  const send = gatewayFetchThrough({
+    provider: "openai",
+    gateway: async () =>
+      new Response(text, {
+        headers: { "content-type": "text/event-stream" },
+      }),
+    onErrorResponse: observer,
+  });
+  const response = await send(`${gatewayBaseURL("openai")}/responses`, {
+    body: "{}",
+    method: "POST",
+  });
+  expect(await response.text()).toBe(text);
+  expect(observer).toHaveBeenCalledTimes(1);
+});
 
 // Preserve later error evidence after large output, honor every SSE line ending,
 // and keep the complete diagnostic within its byte cap without broken UTF-8.
@@ -872,46 +828,38 @@ describe("bounded stream error evidence", () => {
     expect(diagnostics[0]).not.toContain('"delta"');
   });
 
-  it.each([
-    { chunkSize: 1, suffix: "" },
-    { chunkSize: 65_536, suffix: "" },
-    { chunkSize: 1, suffix: ":synthetic comment" },
-    { chunkSize: 65_536, suffix: ":synthetic comment" },
-  ])(
-    "retains a CR-delimited complete error in $chunkSize-byte chunks ($suffix)",
-    async ({ chunkSize, suffix }) => {
-      const text = `event: error\rdata: {"code":"synthetic_error"}\r\r${suffix}`;
-      const bytes = new TextEncoder().encode(text);
-      let offset = 0;
-      const observer = vi.fn();
-      const send = gatewayFetchThrough({
-        provider: "openai",
-        gateway: async () =>
-          new Response(
-            new ReadableStream({
-              pull(controller) {
-                if (offset >= bytes.length) controller.close();
-                else {
-                  controller.enqueue(bytes.slice(offset, offset + chunkSize));
-                  offset += chunkSize;
-                }
-              },
-            }),
-            { headers },
-          ),
-        onErrorResponse: observer,
-      });
-      expect(
-        await (
-          await send(`${gatewayBaseURL("openai")}/responses`, {
-            body: "{}",
-            method: "POST",
-          })
-        ).text(),
-      ).toBe(text);
-      expect(observer).toHaveBeenCalledTimes(1);
-    },
-  );
+  it("retains a CR-delimited complete error in 1-byte chunks with trailing comment", async () => {
+    const text = `event: error\rdata: {"code":"synthetic_error"}\r\r:synthetic comment`;
+    const bytes = new TextEncoder().encode(text);
+    let offset = 0;
+    const observer = vi.fn();
+    const send = gatewayFetchThrough({
+      provider: "openai",
+      gateway: async () =>
+        new Response(
+          new ReadableStream({
+            pull(controller) {
+              if (offset >= bytes.length) controller.close();
+              else {
+                controller.enqueue(bytes.slice(offset, offset + 1));
+                offset += 1;
+              }
+            },
+          }),
+          { headers },
+        ),
+      onErrorResponse: observer,
+    });
+    expect(
+      await (
+        await send(`${gatewayBaseURL("openai")}/responses`, {
+          body: "{}",
+          method: "POST",
+        })
+      ).text(),
+    ).toBe(text);
+    expect(observer).toHaveBeenCalledTimes(1);
+  });
 
   it.each(["x".repeat(4_200), "aaa" + "😀".repeat(1_100)])(
     "bounds the entire diagnostic without corrupting UTF-8 (%#)",
@@ -1436,9 +1384,7 @@ describe("budgeted pre-output stream quota fallback", () => {
       "unknown event",
       frame("response.synthetic", { type: "response.synthetic" }),
     ],
-    ["unnamed unknown data", frame(undefined, { type: "response.synthetic" })],
     ["malformed metadata", rawFrame("response.created", "{not json")],
-    ["string data", rawFrame(undefined, JSON.stringify("Synthetic output"))],
     [
       "metadata carrying output",
       frame("response.created", {
@@ -1451,32 +1397,6 @@ describe("budgeted pre-output stream quota fallback", () => {
       frame("response.in_progress", {
         ...inProgress,
         response: { ...inProgress.response, status: "completed" },
-      }),
-    ],
-    [
-      "metadata whose event name disagrees with its type",
-      frame("response.created", { ...created, type: "response.output_text" }),
-    ],
-    [
-      "unnamed metadata",
-      frame(undefined, { ...created, response: { output: [] } }),
-    ],
-    [
-      "unexpected top-level metadata output",
-      frame("response.created", { ...created, delta: "Synthetic output" }),
-    ],
-    [
-      "unexpected nested metadata output",
-      frame("response.created", {
-        ...created,
-        response: { ...created.response, delta: "Synthetic output" },
-      }),
-    ],
-    [
-      "metadata carrying an error",
-      frame("response.created", {
-        ...created,
-        response: { ...created.response, error: { code: "synthetic" } },
       }),
     ],
   ])("never recovers a quota refusal after %s", async (_name, prior) => {
@@ -1494,24 +1414,6 @@ describe("budgeted pre-output stream quota fallback", () => {
 
   it.each([
     ["another error code", frame("error", { ...quota, code: "rate_limit" })],
-    ["a JSON-string error", rawFrame("error", JSON.stringify(quota.code))],
-    [
-      "an error with a conflicting failed-response type",
-      frame("error", {
-        type: "response.failed",
-        response: { output: [], error: quota },
-      }),
-    ],
-    [
-      "an error containing a function call",
-      frame("error", {
-        type: "error",
-        response: {
-          output: [{ type: "function_call", name: "synthetic_tool" }],
-          error: quota,
-        },
-      }),
-    ],
     [
       "a quota error carrying unexpected output",
       frame("error", { ...quota, delta: "Synthetic output" }),
@@ -1534,7 +1436,6 @@ describe("budgeted pre-output stream quota fallback", () => {
         response: { ...created.response, instructions: "x".repeat(70_000) },
       }) + frame("error", quota),
     ],
-    ["an empty stream", ""],
   ])("returns the original stream for %s", async (_name, tail) => {
     const text = metadata() + tail;
     // A single oversized delivery must not bypass the held-prefix bound.

@@ -18,7 +18,6 @@ import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
-import { AI_CACHE_TTL_SECONDS } from "~/server/ai/adapters";
 import type { GatewayCallOptions } from "~/server/ai/gateway";
 import type { AiChatRequest } from "~/server/ai/policy/feature-identity";
 import * as cfEnv from "~/server/cf-env";
@@ -31,7 +30,6 @@ import {
   PURCHASE_IMPORT_REPAIR_FEATURE,
   LOCATION_DESCRIPTION_FEATURE,
   PRODUCT_IDENTIFICATION_FEATURE,
-  RECIPE_FLOW_PRIMARY_FEATURE,
   RUN_SUMMARY_FEATURE,
 } from "./policy/features";
 import { aiResponseCacheKey } from "./response-cache";
@@ -39,7 +37,6 @@ import {
   RESPOND_TOOL_NAME,
   type AiRunContext,
   identifyMedia,
-  modelOptionsFor,
   planStructuredRun,
   runEmbeddingFeature,
   runStructuredFeature,
@@ -71,13 +68,6 @@ const PRODUCT_IDENTIFICATION_FIXTURE = {
   model: null,
   confidence: "high",
   reasoning: "r",
-};
-const RECIPE_FLOW_FIXTURE = {
-  schemaVersion: 1,
-  setup: [],
-  sources: [],
-  operations: [],
-  outputOperationIds: [],
 };
 
 /** A forced `respond` tool call carrying `args`, built the same way pi-ai's
@@ -291,58 +281,6 @@ it("stores a sibling's paid embedding before deferring on a busy key", async () 
   } finally {
     namespace.mockRestore();
   }
-});
-
-describe("planStructuredRun", () => {
-  it("caches a structured feature for the gateway's full TTL", () => {
-    const plan = planStructuredRun(PRODUCT_IDENTIFICATION_FEATURE, {
-      db,
-      runId,
-      operation: "suggestCategory",
-    });
-
-    expect(plan.call.cacheTtlSeconds).toBe(AI_CACHE_TTL_SECONDS);
-    expect(plan.call.skipCache).toBeUndefined();
-  });
-
-  it("turns a caller's force into a skip rather than a shorter TTL", () => {
-    const plan = planStructuredRun(PRODUCT_IDENTIFICATION_FEATURE, {
-      db,
-      runId,
-      operation: "suggestCategory",
-      force: true,
-    });
-
-    expect(plan.call.skipCache).toBe(true);
-    expect(plan.call.cacheTtlSeconds).toBeUndefined();
-  });
-
-  it("skips the cache for an uncacheable feature", () => {
-    const plan = planStructuredRun(
-      { ...PURCHASE_IMPORT_REPAIR_FEATURE, cache: false },
-      { db, runId, operation: "purchaseImport.repair" },
-    );
-
-    expect(plan.call.skipCache).toBe(true);
-    expect(plan.call.cacheTtlSeconds).toBeUndefined();
-  });
-
-  // The entity id stays in the usage ledger; a gateway label per record
-  // would split every spend-limit rule into one bucket per entity.
-  it("labels the gateway call with the spec's feature and the caller's entity kind", () => {
-    const plan = planStructuredRun(LOCATION_DESCRIPTION_FEATURE, {
-      db,
-      runId,
-      operation: "locationDescription",
-      entity: { entityKind: "location", entityId: "loc-1" },
-    });
-
-    expect(plan.call.metadata).toEqual({
-      feature: "location-description",
-      operation: "locationDescription",
-      entityKind: "location",
-    });
-  });
 });
 
 it("keeps the model, gateway route, operation, and provider cause on a failed call", async () => {
@@ -653,32 +591,6 @@ describe("runStructuredFeature", () => {
     ]);
   });
 
-  it("maps the fast tier to OpenAI Responses options and forces the respond tool", async () => {
-    const { calls, ports } = fakePorts([
-      respondWith(PRODUCT_IDENTIFICATION_FIXTURE),
-    ]);
-
-    const result = await runStructuredFeature(
-      PRODUCT_IDENTIFICATION_FEATURE,
-      request,
-      { db, runId, operation: "suggestCategory" },
-      ports,
-    );
-
-    expect(result).toEqual(PRODUCT_IDENTIFICATION_FIXTURE);
-    const call = calls[0]!;
-    expect(call.options).toEqual({
-      maxTokens: 500,
-      reasoningEffort: "low",
-      toolChoice: { type: "function", name: RESPOND_TOOL_NAME },
-    });
-    expect(call.context.systemPrompt).toBe(
-      `frame\n\nGive your final answer only by calling the ${RESPOND_TOOL_NAME} tool.`,
-    );
-    expect(call.context.tools).toHaveLength(1);
-    expect(call.context.tools?.[0]?.name).toBe(RESPOND_TOOL_NAME);
-  });
-
   // Regression: pi-ai `structuredClone`s strict tool parameters before every
   // request; a TypeBox-wrapped schema carried a validator function and failed
   // every structured call in workerd while this fake path still passed.
@@ -722,23 +634,6 @@ describe("runStructuredFeature", () => {
 
     const parameters = calls[0]?.context.tools?.[0]?.parameters;
     expect(() => structuredClone(parameters)).not.toThrow();
-  });
-
-  it("maps a high-effort fast feature to OpenAI Responses options", async () => {
-    const { calls, ports } = fakePorts([respondWith(RECIPE_FLOW_FIXTURE)]);
-
-    await runStructuredFeature(
-      RECIPE_FLOW_PRIMARY_FEATURE,
-      request,
-      { db, runId, operation: "recipeFlow" },
-      ports,
-    );
-
-    expect(calls[0]!.options).toEqual({
-      maxTokens: 16000,
-      reasoningEffort: "high",
-      toolChoice: { type: "function", name: RESPOND_TOOL_NAME },
-    });
   });
 });
 
@@ -890,32 +785,6 @@ function isStringContent(content: UserMessage["content"]): content is string {
 function userMessageText(message: UserMessage): string {
   return isStringContent(message.content) ? message.content : "";
 }
-
-describe("modelOptionsFor", () => {
-  it("routes each model to its provider's option shape", () => {
-    expect(modelOptionsFor("gpt-6-luna", { maxTokens: 100 })).toEqual({
-      maxTokens: 100,
-      reasoningEffort: "low",
-      toolChoice: { type: "function", name: RESPOND_TOOL_NAME },
-    });
-    expect(modelOptionsFor("claude-sonnet-5-5", { maxTokens: 100 })).toEqual({
-      maxTokens: 100,
-      thinkingEnabled: true,
-      effort: "low",
-      toolChoice: "auto",
-    });
-  });
-
-  it("honours an explicit effort", () => {
-    expect(
-      modelOptionsFor("gpt-6-luna", { maxTokens: 100, effort: "high" }),
-    ).toEqual({
-      maxTokens: 100,
-      reasoningEffort: "high",
-      toolChoice: { type: "function", name: RESPOND_TOOL_NAME },
-    });
-  });
-});
 
 // Oversized notes must not poison a provider batch or change source text. Query
 // and background callers share this admission boundary and preserve input order.

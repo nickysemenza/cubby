@@ -77,5 +77,3 @@ export function resolveMobileRoute(pathname: string): MobileRouteDescriptor {
     tab: inventoryOwned ? "inventory" : "more",
   };
 }
-
-export const mobileInventoryPrefixesForTest = INVENTORY_PREFIXES;

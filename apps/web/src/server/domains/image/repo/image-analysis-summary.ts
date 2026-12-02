@@ -35,7 +35,7 @@ const localAnalysisRowSchema = z.object({
 });
 
 /** The identification input has already passed the retained reader's freshness and live-Product guards. */
-export function composeImageAnalysisSummary(
+function composeImageAnalysisSummary(
   localRaw: unknown,
   descriptionRaw: unknown,
   identification?: ImageIdentificationResult,

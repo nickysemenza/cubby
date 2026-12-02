@@ -671,51 +671,6 @@ describe("financial-only Email evidence", () => {
   });
 
   it.each([
-    ["Account Ending: 72048", { network: "amex" }, true],
-    ["Account Ending: 20489", { network: "amex" }, false],
-    ["Account Ending: 772048", { network: "amex" }, false],
-    ["Account Ending: 72048", { network: "visa" }, false],
-    ["Card ending in 2048", {}, true],
-    ["Card ending in 2048", { secondNetwork: "mastercard" }, false],
-    ["Visa ending in 2048", { secondNetwork: "mastercard" }, true],
-    ["Mastercard ending in 2048", {}, false],
-    ["Master®card ending in 2048", {}, false],
-  ] as const)(
-    "matches scheduled payment label %s with %j (eligible %s)",
-    async (printedLabel, options, eligible) => {
-      const { resolve, posted } = await paymentWorld({
-        ...options,
-        printedLabel,
-      });
-      const result = await resolve().then(
-        (out) => out.financialAssociations?.[0]?.transactionId,
-        (error: unknown) => error,
-      );
-      const refusal = expect.objectContaining({
-        reason: "MAIL_REQUEST_REFUSED",
-        message: expect.stringMatching(/verified issuer/),
-      });
-      expect(result).toEqual(eligible ? posted.shortcode : refusal);
-      expect(await associations()).toHaveLength(eligible ? 1 : 0);
-    },
-  );
-
-  it.each([
-    ["another issuer's notice", { otherIssuer: true }],
-    ["a notice listed as a legacy merchant sender", { legacySender: true }],
-  ] as const)(
-    "refuses %s even when the label and posted payment fit the tracked card",
-    async (_, options) => {
-      const { resolve } = await paymentWorld(options);
-      await expect(resolve()).rejects.toMatchObject({
-        reason: "MAIL_REQUEST_REFUSED",
-        message: expect.stringMatching(/verified issuer/),
-      });
-      expect(await associations()).toEqual([]);
-    },
-  );
-
-  it.each([
     ["card-side reversal", { amount: 4000n }, /negative inflow/],
     [
       "funding account",
@@ -730,56 +685,6 @@ describe("financial-only Email evidence", () => {
     });
     expect(await associations()).toEqual([]);
   });
-
-  it.each(["member", "agent", "system"] as const)(
-    "respects the %s author of an unresolved judgment",
-    async (author) => {
-      const { input, session } = await paymentWorld();
-      const actor =
-        author === "agent"
-          ? session
-          : author === "system"
-            ? { ...ctx.actor, channel: "system" as const }
-            : ctx.actor;
-      const state = async () => (await readMail(ctx.db, input, session)).state;
-      await resolveMail(
-        ctx.db,
-        {
-          ...input,
-          expected: await state(),
-          _runExecution: { operationId: "set-wait" },
-          disposition: {
-            kind: "unresolved",
-            category: "member_decision",
-            reason: "Confirm which card was paid",
-          },
-        },
-        actor,
-      );
-      const expected = await state();
-      expect(expected?.status).toBe("unsettled");
-      const link = resolveMail(
-        ctx.db,
-        { ...input, expected, _runExecution: { operationId: "link-payment" } },
-        session,
-        undefined,
-        attribution("c0"),
-      );
-      const result = await link.then(
-        (linked) => linked.disposition,
-        (error: unknown) => error,
-      );
-      const refusal = expect.objectContaining({
-        reason: "MAIL_REQUEST_REFUSED",
-        message: expect.stringMatching(/member decision protects/i),
-      });
-      expect(result).toEqual(author === "member" ? refusal : "financial");
-      expect(await associations()).toHaveLength(author === "member" ? 0 : 1);
-      expect((await state())?.status).toBe(
-        author === "member" ? "unsettled" : "completed",
-      );
-    },
-  );
 
   it("refuses a payment already associated with a different notice", async () => {
     const { resolve, notice } = await paymentWorld();

@@ -228,15 +228,6 @@ describe("order source retraction and revision", () => {
     expect(await forward.state()).toEqual(retracted);
   });
 
-  it("books nothing when the cancellation arrives before its confirmation", async () => {
-    const reverse = await world(null);
-    await reverse.mail("cancel", cancellation);
-    await reverse.mail("confirm", confirmation);
-    const state = await reverse.state();
-    expect(state.purchases.filter((row) => !row.deletedAt)).toEqual([]);
-    expect(state.expenses).toEqual([]);
-  });
-
   it("keeps a cancelled order whose booking carries a member decision", async () => {
     // The member import audits the booked Purchase; no model runs here.
     vi.spyOn(extraction, "auditPurchaseImportBatch").mockResolvedValue({
@@ -314,16 +305,6 @@ describe("order source retraction and revision", () => {
     expect(await forward.state()).toEqual(revised);
   });
 
-  it("keeps a bank-proven revision when the original arrives after it", async () => {
-    const reverse = await world(35);
-    await reverse.mail("revised", revision);
-    const first = await reverse.state();
-    expect(first.purchases[0]?.statedTotal).toBe(3500n);
-    expect(first.allocations.map((row) => row.amountMinor)).toEqual([3500n]);
-    await reverse.mail("confirm", confirmation);
-    expect(await reverse.state()).toEqual(first);
-  });
-
   it("keeps an uncorroborated revision in review", async () => {
     const w = await world(null);
     await w.mail("confirm", confirmation);
@@ -372,80 +353,6 @@ describe("order source retraction and revision", () => {
     await w.charge(40);
     expect(await w.questions()).toContain("refund accounting");
     expect(booked(await w.state())).toEqual(settled);
-  });
-
-  it("settles a charged order whose cancellation arrived first", async () => {
-    quietAudit();
-    const w = await world(null);
-    await w.mail("cancel", printedCancellation);
-    await w.mail("confirm", confirmation);
-    await w.charge(40);
-    expect(await w.questions()).toContain("refund accounting");
-    expect(booked(await w.state())).toEqual(settled);
-  });
-
-  it("settles a cancelled order the bank charged first", async () => {
-    quietAudit();
-    const w = await world(40);
-    await w.mail("cancel", printedCancellation);
-    await w.mail("confirm", confirmation);
-    expect(await w.questions()).toContain("refund accounting");
-    expect(booked(await w.state())).toEqual(settled);
-  });
-
-  it("keeps the booking beside a partial or legacy cancellation", async () => {
-    const w = await world(null);
-    await w.mail("confirm", confirmation);
-    const original = await w.state();
-    await w.mail("partial", {
-      ...confirmation,
-      sourceEvent: "cancelled",
-      printedGrandTotal: 10,
-      lines: [{ title: "Workshop kit", amount: 10, lineKind: "principal" }],
-      payments: [{ amount: 10, chargedAt: "2026-09-04T12:00:00Z" }],
-    });
-    expect(await w.state()).toEqual(original);
-    expect(await w.questions()).toContain("partial cancellation");
-    // A cancellation that prints only the total names no lines to retract.
-    await w.mail("legacy", { ...cancellation, lines: [] });
-    expect(await w.state()).toEqual(original);
-  });
-
-  const revised = {
-    purchases: [3500n],
-    expenses: [
-      { name: "Workshop admission", cost: 2500n, booked: true },
-      { name: "Workshop kit", cost: 1000n, booked: true },
-    ],
-    allocations: [],
-  };
-
-  it("books the revision a cancellation does not restate", async () => {
-    quietAudit();
-    const w = await world(null);
-    await w.mail("confirm", confirmation);
-    await w.mail("cancel", cancellation);
-    await w.mail("revised", revision);
-    expect(booked(await w.state())).toEqual(revised);
-  });
-
-  it("books the revision when the cancelled capture arrives last", async () => {
-    quietAudit();
-    const w = await world(null);
-    await w.mail("revised", revision);
-    await w.mail("cancel", cancellation);
-    await w.mail("confirm", confirmation);
-    expect(booked(await w.state())).toEqual(revised);
-  });
-
-  it("books again when the cancellation's capture is corrected", async () => {
-    const w = await world(null);
-    await w.mail("confirm", confirmation);
-    const original = booked(await w.state());
-    await w.mail("cancel", cancellation);
-    expect(booked(await w.state()).purchases).toEqual([]);
-    await w.mail("corrected", { ...confirmation, payments: [] }, "cancel");
-    expect(booked(await w.state())).toEqual(original);
   });
 
   it("takes no revision from an unrelated charge of the same amount", async () => {

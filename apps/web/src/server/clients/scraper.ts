@@ -62,7 +62,7 @@ export const htmlToImportRecipe = (html: string, url: string): ImportRecipe => {
 // The scraper's WASM output → the shared `ImportRecipe` carrier. Yield arrives
 // already structured (`{value, unit}`) — the union's object branch; the import
 // converter uses it directly without re-parsing.
-export const scrapedToImportRecipe = (w: WScrapedRecipe): ImportRecipe => {
+const scrapedToImportRecipe = (w: WScrapedRecipe): ImportRecipe => {
   return {
     meta: {
       title: w.name,

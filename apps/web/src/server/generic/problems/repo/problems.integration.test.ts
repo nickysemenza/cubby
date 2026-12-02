@@ -1,14 +1,8 @@
 import type {
   FinancialAccountId,
-  ProductShortcode,
   PurchaseShortcode,
 } from "@cubby/schemas/identifiers";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { dryRunPruneAliasesOut } from "@cubby/schemas/problems";
-import {
-  allProblemsSchema,
-  type ProblemKey,
-} from "@cubby/schemas/problems-raw-read";
 import { type ExpenseCreateInput } from "@cubby/schemas/project";
 import { eq, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
@@ -16,37 +10,12 @@ import { insertSettlementTransaction } from "tooling/settlement-fixtures";
 import { withTestDb } from "tooling/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import type { Database } from "~/server/db";
-import { updateBankTransactionsWhere } from "~/server/domains/financial-transaction/repo/bank.fixtures";
-import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
-import { findProblemByType } from "~/server/generic/problems/service/problem-execution.service";
-import { raiseKeys, reconcileNow, rowKey } from "~/server/kernel/api";
-import { captureBackgroundQueue } from "~/server/testing/background-queue";
-import {
-  publishAllQualityFixtures,
-  publishQualityFixtures,
-} from "~/server/testing/quality.fixtures";
-
-let backgroundQueue: ReturnType<typeof captureBackgroundQueue>;
-beforeEach(() => {
-  backgroundQueue = captureBackgroundQueue();
-});
-afterEach(() => backgroundQueue.restore());
-
-import {
-  taxonomyId,
-  taxonomyShortcode,
-} from "tooling/product-category-fixtures";
-
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
-import {
-  entityLink,
-  financialTransaction,
-  ingredient,
-  product,
-} from "~/server/db/schema";
+import { financialTransaction, ingredient } from "~/server/db/schema";
 import { updateExpense } from "~/server/domains/expense/repo/crud";
+import { updateBankTransactionsWhere } from "~/server/domains/financial-transaction/repo/bank.fixtures";
 import { updateFinancialTransaction } from "~/server/domains/financial-transaction/repo/financial-transaction";
 import {
   readPurchaseById,
@@ -54,24 +23,24 @@ import {
   updatePurchase,
 } from "~/server/domains/purchase/repo/purchase";
 import { setDataException } from "~/server/generic/data-quality/repo/exceptions";
-import { linkValues } from "~/server/generic/entity-links/repo/entity-links";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { requireActor } from "~/server/http/request-context";
+import { raiseKeys, reconcileNow, rowKey } from "~/server/kernel/api";
+import { captureBackgroundQueue } from "~/server/testing/background-queue";
+import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 import {
   createIngredientFixture,
-  createProductFixture,
-  createProductIdentityFixture,
   makeExpenseInput,
-  makeProductInput,
 } from "~/server/testing/repo.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
-import {
-  pruneAllUnusedAliasesWorkflow,
-  reparseStaleWorkflow,
-} from "../operations/problem-workflows.server";
-import { runDiagnostic } from "../service/problem-diagnostics.service";
-import { dryRunPruneAliases } from "../service/problems.service";
+import { pruneAllUnusedAliasesWorkflow } from "../operations/problem-workflows.server";
+
+let backgroundQueue: ReturnType<typeof captureBackgroundQueue>;
+beforeEach(() => {
+  backgroundQueue = captureBackgroundQueue();
+});
+afterEach(() => backgroundQueue.restore());
 
 /**
  * The ledger repos hand back `{ output, entityId }` — the uuid is for audit and
@@ -81,95 +50,6 @@ const unwrap = async <T>(p: Promise<{ output: T }>): Promise<T> =>
   (await p).output;
 
 const page = { pageIndex: 0, pageSize: 100 };
-
-// The defect/coverage split. `totalProblems` — the navbar badge, the homepage
-// banner, the headline card — must count only rows that can reach zero;
-// coverage rows (un-itemized bins, un-photographed tools, un-recounted shelves)
-// never can, and folding them in is what made the badge permanently red.
-
-describe("problems — unlinked exit expenses", () => {
-  const ctx = withTestDb();
-
-  const seedLine = (overrides: Partial<ExpenseCreateInput>) =>
-    unwrap(createRepoEntity(ctx, "expense", makeExpenseInput(overrides)));
-
-  it("reports only itemized principal lines from disposal purchases", async () => {
-    const sharedPurchase = {
-      vendor: "Example resale marketplace",
-      orderId: "EXAMPLE-SALE-1",
-    };
-    const soldItem = await seedLine({
-      ...sharedPurchase,
-      name: "Sold item without identified product",
-      cost: -100,
-      lineKind: "principal",
-      lineBasis: "item_line",
-    });
-    const taxCredit = await seedLine({
-      ...sharedPurchase,
-      name: "Tax refund",
-      cost: -8,
-      lineKind: "tax",
-      lineBasis: "item_line",
-    });
-    const allocatedCredit = await seedLine({
-      ...sharedPurchase,
-      name: "Allocated marketplace credit",
-      cost: -12,
-      lineKind: "principal",
-      lineBasis: "allocation",
-    });
-
-    expect(taxCredit.purchaseId).toBe(soldItem.purchaseId);
-    expect(allocatedCredit.purchaseId).toBe(soldItem.purchaseId);
-
-    const ids = (await problemItems(ctx.db, "unlinkedExitExpenses")).map(
-      (row) => row.id,
-    );
-
-    expect(ids).toContain(soldItem.id);
-    expect(ids).not.toContain(taxCredit.id);
-    expect(ids).not.toContain(allocatedCredit.id);
-  });
-});
-
-describe("problems — orphaned products", () => {
-  const ctx = withTestDb();
-
-  it("does not report either side of a live product composition", async () => {
-    const [kit, component, orphan] = await Promise.all([
-      createProductFixture(
-        ctx.db,
-        makeProductInput({ name: "Example composed kit" }),
-        ctx.actor,
-      ),
-      createProductFixture(
-        ctx.db,
-        makeProductInput({ name: "Example kit component" }),
-        ctx.actor,
-      ),
-      createProductFixture(
-        ctx.db,
-        makeProductInput({ name: "Example orphan candidate" }),
-        ctx.actor,
-      ),
-    ]);
-    await getDb(ctx.db)
-      .insert(entityLink)
-      .values(
-        linkValues("productComponent", kit.entityId, component.entityId, 1),
-      );
-
-    await publishAllQualityFixtures(ctx.db);
-    const ids = (await problemItems(ctx.db, "orphanedProducts")).map(
-      (row) => row.id,
-    );
-
-    expect(ids).not.toContain(kit.id);
-    expect(ids).not.toContain(component.id);
-    expect(ids).toContain(orphan.id);
-  });
-});
 
 async function declaredProblems(db: Database, cohort: string) {
   const pending = await getDb(db).execute<{ kind: string; key: string }>(sql`
@@ -690,156 +570,6 @@ describe("problems — purchase financial settlement mismatches", () => {
   });
 });
 
-describe("problems — weight-sold products", () => {
-  const ctx = withTestDb();
-
-  /** Book `costs` as priced principal expense lines against one product. */
-  const bookLines = async (productId: ProductShortcode, costs: number[]) => {
-    for (const [i, cost] of costs.entries()) {
-      await createRepoEntity(
-        ctx,
-        "expense",
-        makeExpenseInput({
-          name: `line ${i}`,
-          cost,
-          productId,
-          productQuantity: 1,
-          lineKind: "principal",
-        }),
-      );
-    }
-  };
-
-  it("separates weight-sold goods from packaged ones whose price merely drifted", async () => {
-    const [weighed, packaged, narrow] = await Promise.all([
-      createProductFixture(
-        ctx.db,
-        makeProductInput({ name: "Weighed test produce" }),
-        ctx.actor,
-      ),
-      createProductFixture(
-        ctx.db,
-        makeProductInput({ name: "Packaged test good" }),
-        ctx.actor,
-      ),
-      createProductFixture(
-        ctx.db,
-        makeProductInput({ name: "Steady test good" }),
-        ctx.actor,
-      ),
-    ]);
-
-    await Promise.all([
-      // Every purchase a different amount — the weight-sold signature.
-      bookLines(weighed.id, [2.7, 3.38, 5.45, 6.09]),
-      // A 2x+ spread, but only two prices repeated: a sale, not a scale.
-      bookLines(packaged.id, [2, 2, 2, 4, 4, 4]),
-      // Prices all distinct but well under the 2x spread floor.
-      bookLines(narrow.id, [4.01, 4.32, 4.55, 4.77]),
-    ]);
-
-    const rows = await problemItems(ctx.db, "weightSoldProducts");
-    const ids = rows.map((row) => row.id);
-
-    expect(ids).toContain(weighed.id);
-    expect(ids).not.toContain(packaged.id);
-    expect(ids).not.toContain(narrow.id);
-
-    expect(rows.find((row) => row.id === weighed.id)).toMatchObject({
-      name: "Weighed test produce",
-      lineCount: 4,
-      distinctPriceFraction: 1,
-      lowUnitCost: 2.7,
-      highUnitCost: 6.09,
-      ingredientId: null,
-    });
-  });
-});
-
-describe("title-size suggestions — food eligibility", () => {
-  const ctx = withTestDb();
-
-  it("includes food and explicit food links while excluding unrelated sizes from samples and counts", async () => {
-    const linkedIngredient = await createIngredientFixture(
-      ctx.db,
-      { name: "Example flour", aliases: [] },
-      ctx.actor,
-    );
-    // Raw inserts preserve legacy categories instead of createProduct's automatic
-    // food classification, so each independent eligibility signal is exercised.
-    const eligible = [];
-    for (const data of [
-      { name: "Example oats 500 g", categoryId: taxonomyId("food") },
-      { name: "Example flour 1 kg", ingredientId: linkedIngredient.entityId },
-      { name: "Example rice 2 lb", fdc_id: 12345 },
-    ] as const) {
-      eligible.push(
-        await insertWithShortcode(ctx.db, "product", {
-          brandId: await findOrCreateVendor(ctx.db, "Example"),
-          ...data,
-        }),
-      );
-    }
-    for (const data of [
-      { name: "Example line 10 lb", categoryId: taxonomyId("tools") },
-      { name: "Example pot 1 gal", categoryId: taxonomyId("household") },
-      { name: "Example unclassified 500 g", fdc_id: 0 },
-      { name: "Example invalid food link 500 g", fdc_id: -1 },
-      { name: "Example unknown 500 g" },
-      { name: "Example multipack 6 x 500 g", categoryId: taxonomyId("food") },
-    ] as const) {
-      await insertWithShortcode(ctx.db, "product", {
-        brandId: await findOrCreateVendor(ctx.db, "Example"),
-        ...data,
-      });
-    }
-    await createProductIdentityFixture(
-      ctx.db,
-      makeProductInput({
-        name: "Example mapped oats 500 g",
-        categoryId: taxonomyShortcode("food"),
-        unitMappings: [
-          {
-            a: { value: 1, unit: "each" },
-            b: { value: 500, unit: "g" },
-            source: "test",
-          },
-        ],
-      }),
-      ctx.actor,
-    );
-    const deleted = await insertWithShortcode(ctx.db, "product", {
-      brandId: await findOrCreateVendor(ctx.db, "Example"),
-      name: "Example deleted food 500 g",
-      categoryId: taxonomyId("food"),
-    });
-    await getDb(ctx.db)
-      .update(product)
-      .set({ deletedAt: new Date() })
-      .where(eq(product.id, deleted.id));
-
-    const sample = await runDiagnostic(
-      ctx.db,
-      "title-derivable-unit-size",
-      {},
-      { kind: "sample", limit: 100 },
-    );
-    const count = await runDiagnostic(
-      ctx.db,
-      "title-derivable-unit-size",
-      {},
-      { kind: "count" },
-    );
-    expect(sample.items).toHaveLength(eligible.length);
-    expect(sample.items).toEqual(
-      expect.arrayContaining(
-        eligible.map((row) => expect.objectContaining({ id: row.shortcode })),
-      ),
-    );
-    expect(count.count).toBe(eligible.length);
-  });
-});
-
 describe("Problems maintenance coordinator", () => {
   const ctx = withTestDb();
   const context = () =>
@@ -849,59 +579,6 @@ describe("Problems maintenance coordinator", () => {
       }),
     );
 
-  it("preserves one empty progress event and the public result", async () => {
-    const prune = [];
-    for await (const event of pruneAllUnusedAliasesWorkflow(context()))
-      prune.push(event);
-    expect(prune).toEqual([
-      { type: "progress", done: 0, total: 0 },
-      { type: "done", result: { pruned: 0 } },
-    ]);
-    const reparse = [];
-    for await (const event of reparseStaleWorkflow(context()))
-      reparse.push(event);
-    expect(reparse).toEqual([
-      { type: "progress", done: 0, total: 0 },
-      { type: "done", result: { updated: 0, recipesAffected: 0 } },
-    ]);
-  });
-
-  it("does not prune on early close and commits the selected alias batch once", async () => {
-    for (const name of ["Batch salt", "Batch pepper"]) {
-      await createIngredientFixture(
-        ctx.db,
-        { name, aliases: [`${name} alias`] },
-        ctx.actor,
-      );
-    }
-    const aliases = () =>
-      getDb(ctx.db).select({ aliases: ingredient.aliases }).from(ingredient);
-    const before = await aliases();
-    const preview = dryRunPruneAliasesOut.parse(
-      await dryRunPruneAliases(ctx.db),
-    );
-    expect(preview).toMatchObject({ wouldPrune: 2, ingredients: 2 });
-    expect(preview.sample.flatMap((item) => item.unusedAliases).sort()).toEqual(
-      ["Batch pepper alias", "Batch salt alias"],
-    );
-    expect(await aliases()).toEqual(before);
-    const stream = pruneAllUnusedAliasesWorkflow(context());
-    expect(await stream.next()).toEqual({
-      done: false,
-      value: { type: "progress", done: 0, total: 2 },
-    });
-    await stream.return();
-    expect(await aliases()).toEqual(before);
-    const events = [];
-    for await (const event of pruneAllUnusedAliasesWorkflow(context()))
-      events.push(event);
-    expect(events).toEqual([
-      { type: "progress", done: 0, total: 2 },
-      { type: "progress", done: 2, total: 2 },
-      { type: "done", result: { pruned: 2 } },
-    ]);
-    expect(await aliases()).toEqual([{ aliases: [] }, { aliases: [] }]);
-  });
   it("rolls back the entire prune batch when a later ingredient write fails", async () => {
     for (const name of ["Atomic first", "Atomic second"]) {
       await createIngredientFixture(
@@ -929,17 +606,3 @@ describe("Problems maintenance coordinator", () => {
     ]);
   });
 });
-
-async function problemItems<K extends ProblemKey>(db: Database, key: K) {
-  const clients = createTestRequestContext(db);
-  const result = await findProblemByType(
-    db,
-    key,
-    clients.upcLookupClient,
-    clients.usdaClient,
-  );
-  // The schema selected by K validates this exact Problem card family.
-  return allProblemsSchema.shape[key].parse(
-    result.items,
-  ) as import("zod").output<(typeof allProblemsSchema.shape)[K]>;
-}

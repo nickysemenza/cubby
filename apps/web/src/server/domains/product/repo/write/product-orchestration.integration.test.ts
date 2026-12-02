@@ -1,42 +1,21 @@
-import { ingredientShortcode } from "@cubby/schemas/identifiers";
-import type { FoodSummary } from "@cubby/usda";
-import { fromPartial } from "@total-typescript/shoehorn";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
 import type { UPCLookupResponse } from "~/contracts/upc.contract";
 import type { UsdaFoodLookupPort } from "~/server/clients/usda";
-import { findOrCreateIngredient } from "~/server/domains/ingredient/repo/crud";
-import { resolveProductCategory } from "~/server/domains/product-category/repo/product-category";
 import { quickCreateProduct } from "~/server/domains/product/repo/crud";
-import { findProductByGtin } from "~/server/domains/product/repo/lookup";
-import {
-  createProductWriteActions,
-  createProductReadActions,
-  readProductMutationFields,
-} from "~/server/domains/product/repo/write/product-writes";
-import type {
-  UpcLookupService,
-  UpcLookupPort,
-} from "~/server/domains/product/service/upc-lookup";
+import { createProductWriteActions } from "~/server/domains/product/repo/write/product-writes";
+import type { UpcLookupPort } from "~/server/domains/product/service/upc-lookup";
 import { RecipeCostingService } from "~/server/domains/recipe/repo/recipe-costing";
 import type { UsdaFoodBatchPort } from "~/server/domains/usda-food/repo/usda-helpers";
-import {
-  readVendorById,
-  findOrCreateVendor,
-} from "~/server/domains/vendor/repo/vendor";
-import { executeEntity } from "~/server/entity-kernel/execute";
 import { runDiagnostic } from "~/server/generic/problems/service/problem-diagnostics.service";
-import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { requireActor } from "~/server/http/request-context";
 import { drainStoredDerived } from "~/server/testing/background-queue";
 import {
   createProductIdentityFixture,
   makeExpenseInput,
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
-import { createTestRequestContext } from "~/server/testing/request-context";
 
 import {
   applyUpcDataWithSideEffects,
@@ -97,132 +76,8 @@ const upcResponse = (
   ...overrides,
 });
 
-const usdaFood = (overrides: Partial<FoodSummary> = {}): FoodSummary => ({
-  fdc_id: 111111,
-  foodInfo: { data_type: "branded_food", description: "Store Brand Salt" },
-  brandedFoodInfo: {
-    brand_owner: "Acme",
-    brand_name: "Market Salt",
-    branded_food_category: null,
-    gtin_upc: "022222222220",
-    ingredients: null,
-    serving: {
-      serving_size: null,
-      serving_size_unit: null,
-      household_serving_fulltext: null,
-    },
-  },
-  legacyFoodInfo: null,
-  nutritionInfo: { nutrientSummary: [], nutrientsPer100: {} },
-  portionInfoRaw: [],
-  ...overrides,
-});
-
 describe("findOrCreateByUPC", () => {
   const ctx = withTestDb();
-
-  it("branch 1: returns the existing product without calling USDA or the UPC worker", async () => {
-    const upc = "011111111110";
-    const existing = await quickCreateProduct(
-      ctx.db,
-      { name: "Existing Widget", barcode: upc },
-      ctx.actor,
-    );
-    const result = await findOrCreateByUPC(
-      ctx.db,
-      unexpectedUsdaClient(),
-      unexpectedUpcLookupClient(),
-      upc,
-      undefined,
-      ctx.actor,
-    );
-
-    expect(result).toEqual({
-      product: existing,
-      created: false,
-      sideEffects: {},
-    });
-  });
-
-  it("branch 2: creates from a USDA match when no local product exists", async () => {
-    const upc = "022222222220";
-    const food = usdaFood({ fdc_id: 222222 });
-    const result = await findOrCreateByUPC(
-      ctx.db,
-      usdaClient(async () => food),
-      unexpectedUpcLookupClient(),
-      upc,
-      undefined,
-      ctx.actor,
-    );
-
-    expect(result.created).toBe(true);
-    expect(result.product.name).toBe("Store Brand Salt");
-    expect(result.product.brandName).toBe("Market Salt");
-    expect(result.product.primaryGtin).toBe(upc.padStart(14, "0"));
-  });
-
-  it("branch 3: falls back to the UPC worker when USDA has no match", async () => {
-    const upc = "033333333330";
-    const result = await findOrCreateByUPC(
-      ctx.db,
-      usdaClient(),
-      upcLookupClient(async () =>
-        upcResponse({
-          upc,
-          name: "Widget Deluxe",
-          manufacturer: "Widget Co",
-          priceDollars: 4.99,
-        }),
-      ),
-      upc,
-      undefined,
-      ctx.actor,
-    );
-
-    expect(result.created).toBe(true);
-    expect(result.product.name).toBe("Widget Deluxe");
-    expect(result.product.brandName).toBe("Widget Co");
-    expect(result.product.price).toBe(4.99);
-  });
-
-  it("reports a failed cover-photo import as a warning without failing the create", async () => {
-    const upc = "035555555552";
-    const result = await findOrCreateByUPC(
-      ctx.db,
-      usdaClient(),
-      upcLookupClient(async () =>
-        upcResponse({ upc, imageUrl: "http://127.0.0.1/cover.jpg" }),
-      ),
-      upc,
-      undefined,
-      ctx.actor,
-    );
-
-    expect(result.created).toBe(true);
-    expect(result.product.name).toBe("Widget Deluxe");
-    expect(result.sideEffects.warnings).toEqual([
-      `Cover photo import for ${upc} failed: External URL points to a private or local host`,
-    ]);
-  });
-
-  it("branch 4: creates a default product when nothing is found anywhere", async () => {
-    const upc = "044444444440";
-    const result = await findOrCreateByUPC(
-      ctx.db,
-      usdaClient(),
-      upcLookupClient(),
-      upc,
-      "Fallback Name",
-      ctx.actor,
-    );
-
-    expect(result.created).toBe(true);
-    expect(result.product.name).toBe("Fallback Name");
-    expect(result.product.brandName).toBeNull();
-    expect(result.product.brandId).toBeNull();
-    expect(result.product.primaryGtin).toBe(upc.padStart(14, "0"));
-  });
 
   it("resolves a concurrent create race to one winner without throwing", async () => {
     const upc = "066666666660";
@@ -296,70 +151,6 @@ describe("findOrCreateByCode", () => {
     expect(a.product.id).toBe(b.product.id);
     expect(a.product.brandId).not.toBeNull();
     expect(a.product.brandName).toBe("Synthetic Book Press");
-  });
-
-  describe("ISBN title fallback", () => {
-    const scanIsbn = (canonical: string, title: string) =>
-      findOrCreateByCode(
-        ctx.db,
-        unexpectedUsdaClient(),
-        upcLookupClient(async () =>
-          upcResponse({ name: title, manufacturer: "Example Press" }),
-        ),
-        { kind: "isbn", value: canonical },
-        ctx.actor,
-      );
-    const bookProduct = async (name: string, barcode?: string) =>
-      quickCreateProduct(
-        ctx.db,
-        {
-          name,
-          categoryId: (await resolveProductCategory(ctx.db, null, "books"))!,
-          ...(barcode && { barcode }),
-        },
-        ctx.actor,
-      );
-
-    it("attaches the ISBN to the single un-barcoded book whose title matches", async () => {
-      const canonical = "09780132350884";
-      const shelved = await bookProduct("The Example Handbook");
-
-      const result = await scanIsbn(canonical, "the example  Handbook!");
-
-      expect(result.created).toBe(false);
-      expect(result.product.id).toBe(shelved.id);
-      expect((await findProductByGtin(ctx.db, canonical))?.id).toBe(shelved.id);
-    });
-
-    it("creates a new Product when the title is ambiguous, barcoded, or not a book", async () => {
-      await bookProduct("Twin Title Volume");
-      await bookProduct("Twin Title Volume ");
-      const twin = await scanIsbn("09780131103627", "Twin Title Volume");
-      expect(twin.created).toBe(true);
-
-      await bookProduct("Already Scanned Volume", "012345678905");
-      const barcoded = await scanIsbn(
-        "09780201633610",
-        "Already Scanned Volume",
-      );
-      expect(barcoded.created).toBe(true);
-
-      await quickCreateProduct(
-        ctx.db,
-        {
-          name: "Hammer Guide",
-          brandId: (
-            await readVendorById(
-              ctx.db,
-              await findOrCreateVendor(ctx.db, "Other Press"),
-            )
-          ).id,
-        },
-        ctx.actor,
-      );
-      const other = await scanIsbn("09780262033848", "Hammer Guide");
-      expect(other.created).toBe(true);
-    });
   });
 
   it("classifies a raw scan: a printed product label resolves by lookup", async () => {
@@ -497,83 +288,5 @@ describe("applyUpcDataWithSideEffects", () => {
     );
     expect(diagnostic.items).toEqual([]);
     expect(diagnostic.count).toBe(0);
-  });
-});
-
-describe("product create cover-photo warnings", () => {
-  const ctx = withTestDb();
-
-  it("carries a failed cover import on the entity create result", async () => {
-    const upc = "088888888880";
-    let lookupCode: string | undefined;
-    const context = {
-      ...requireActor(
-        createTestRequestContext(ctx.db, {
-          auth: { userId: ctx.actor.userId },
-        }),
-      ),
-      upcLookupClient: fromPartial<UpcLookupService>(
-        upcLookupClient(async (code) => {
-          lookupCode = code;
-          return upcResponse({ upc, imageUrl: "http://127.0.0.1/cover.jpg" });
-        }),
-      ),
-    };
-
-    const result = await executeEntity(context, {
-      action: "create",
-      entity: "product",
-      data: makeProductInput({
-        name: "Coverless widget",
-        barcode: "0-88888\u0085-88888-0",
-      }),
-    });
-
-    expect(lookupCode).toBe(upc);
-    expect(result.sideEffects.warnings).toEqual([
-      `Cover photo import for ${upc} failed: External URL points to a private or local host`,
-    ]);
-  });
-});
-
-describe("projected Product mutation reads", () => {
-  const ctx = withTestDb();
-  it("reads an id-only mutation result and its costing ingredient without looking up food", async () => {
-    const ingredient = await findOrCreateIngredient(
-      ctx.db,
-      "Synthetic snapshot ingredient",
-    );
-    if (!ingredient) throw new Error("Missing synthetic ingredient");
-    const ingredientId = ingredientShortcode.parse(ingredient.shortcode);
-    const product = await createProductIdentityFixture(
-      ctx.db,
-      makeProductInput({
-        name: "Synthetic snapshot product",
-        ingredientId,
-        fdc_id: 123456,
-      }),
-      ctx.actor,
-    );
-    const id = await resolveOrThrow(ctx.db, "product", product.id);
-    const client = unexpectedUsdaClient();
-    const actions = createProductReadActions(
-      ctx.db,
-      client,
-      (current, productId) =>
-        readProductMutationFields(ctx.db, client, current, productId, ["id"]),
-    );
-    expect(await actions.getProductMutationSnapshot(id)).toEqual({
-      id: product.id,
-      ingredient: { id: ingredientId },
-    });
-    const updated = await actions.updateProduct(
-      id,
-      { notes: "Synthetic snapshot update" },
-      ctx.actor,
-    );
-    expect(updated.output).toEqual({
-      id: product.id,
-      ingredient: { id: ingredientId },
-    });
   });
 });

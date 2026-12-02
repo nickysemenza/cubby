@@ -23,7 +23,7 @@ type ValidKeyboardTarget = (
   targetData: Data | undefined,
 ) => boolean;
 
-export function resolveActivatorDistance(
+function resolveActivatorDistance(
   immediate: boolean,
   distance: string | undefined,
 ): "immediate" | number | undefined {

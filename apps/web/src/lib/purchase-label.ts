@@ -30,7 +30,7 @@ type PurchaseLabelInput = {
  * their clickable identity cell uses this helper to avoid printing the same
  * label twice. Compact relation surfaces keep using {@link purchaseLabel}.
  */
-export function purchaseIdentityLabel(purchase: PurchaseLabelInput): string {
+function purchaseIdentityLabel(purchase: PurchaseLabelInput): string {
   // `vendorName` is null only when the vendor row was soft-deleted, which the
   // repo refuses while live charges point at it — so this is a belt-and-braces
   // fallback, never the normal path.

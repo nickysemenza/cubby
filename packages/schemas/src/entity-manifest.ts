@@ -202,23 +202,13 @@ const isEntity = (value: string): value is Entity =>
 
 export const allEntities: readonly Entity[] =
   Object.keys(entityManifest).filter(isEntity);
-export const entityReferences = (entity: Entity): readonly Entity[] => [
-  ...new Set(
-    entityManifest[entity].relationships.map(
-      (relationship) => relationship.target,
-    ),
-  ),
-];
 
 export {
   auditableEntities,
   browserRoutedEntities,
-  countableEntities,
   coverEntities,
-  embeddableEntities,
   galleryEntities,
   logoEntities,
-  searchableEntities,
   shortcodeEntities,
 } from "./generated/entity-roster.gen";
 export { isAuditableEntity, isGalleryEntity } from "./entity-roster-runtime";

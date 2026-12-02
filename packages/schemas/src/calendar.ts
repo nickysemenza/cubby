@@ -66,6 +66,7 @@ function calendarRangeDays(value: {
   );
 }
 
+/** @public Names a generated native model. */
 export const calendarItemKind = z.enum([
   "meal",
   "task",
@@ -403,6 +404,7 @@ export const calendarSources = {
   planting: { dates: readonly (keyof z.infer<typeof plantingOut>)[] };
 };
 
+/** @public Names a generated native model. */
 export const calendarFiltersInput = z.object(calendarFilterFields).strict();
 export type CalendarFiltersInput = z.infer<typeof calendarFiltersInput>;
 

@@ -85,8 +85,7 @@ interface RowFields {
 const LIVE_STATUSES: ReadonlySet<string> = new Set(ACTIVE_RUN_STATUSES);
 
 /** A Run that still has an active workflow or can resume from a pause. */
-export const isLiveRunStatus = (status: string): boolean =>
-  LIVE_STATUSES.has(status);
+const isLiveRunStatus = (status: string): boolean => LIVE_STATUSES.has(status);
 
 const toneForState = (state: string): Tone | undefined => {
   if (state === "completed") return "positive";

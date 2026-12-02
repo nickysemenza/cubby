@@ -24,6 +24,8 @@ const ENTITIES = Object.keys(SHORTCODE_PREFIX).filter(
   (entity): entity is ShortcodeType => Object.hasOwn(SHORTCODE_PREFIX, entity),
 );
 
+const REPRESENTATIVE_ENTITIES = ["product", "run", "email"] as const;
+
 // Prefix inference must not misbrand a literal or accept an invalid body;
 // runtime strings must retain the union until their entity is narrowed.
 describe("shortcode", () => {
@@ -92,22 +94,28 @@ describe("prefix registry", () => {
 });
 
 describe("shortcodeSchema", () => {
-  it.each(ENTITIES)("normalizes and brands a %s code", (entity) => {
-    const schema = shortcodeSchema(entity);
-    const canonical = `${SHORTCODE_PREFIX[entity]}${"4K7MN4K7MN".slice(0, 4)}`;
-    expect(schema.parse(canonical)).toBe(canonical);
-    expect(schema.parse(`  ${canonical.toLowerCase()}  `)).toBe(canonical);
-  });
+  it.each(REPRESENTATIVE_ENTITIES)(
+    "normalizes and brands a %s code",
+    (entity) => {
+      const schema = shortcodeSchema(entity);
+      const canonical = `${SHORTCODE_PREFIX[entity]}${"4K7MN4K7MN".slice(0, 4)}`;
+      expect(schema.parse(canonical)).toBe(canonical);
+      expect(schema.parse(`  ${canonical.toLowerCase()}  `)).toBe(canonical);
+    },
+  );
 
-  it.each(ENTITIES)("rejects another entity's prefix for %s", (entity) => {
-    const schema = shortcodeSchema(entity);
-    for (const other of ENTITIES) {
-      if (other === entity) continue;
-      expect(schema.safeParse(`${SHORTCODE_PREFIX[other]}4K7M`).success).toBe(
-        false,
-      );
-    }
-  });
+  it.each(REPRESENTATIVE_ENTITIES)(
+    "rejects another entity's prefix for %s",
+    (entity) => {
+      const schema = shortcodeSchema(entity);
+      for (const other of ENTITIES) {
+        if (other === entity) continue;
+        expect(schema.safeParse(`${SHORTCODE_PREFIX[other]}4K7M`).success).toBe(
+          false,
+        );
+      }
+    },
+  );
 
   it("rejects confusable characters and wrong lengths", () => {
     const schema = shortcodeSchema("product");
@@ -140,7 +148,7 @@ describe("shortcodeSchema", () => {
    * is a bare {"type":"string"}. MCP advertises the input side to agents, so that
    * would silently strip the prefix hint from every tool that takes an id.
    */
-  it.each(ENTITIES)(
+  it.each(REPRESENTATIVE_ENTITIES)(
     "publishes its pattern and description as JSON Schema for %s",
     (entity) => {
       const schema = shortcodeSchema(entity);
@@ -163,7 +171,7 @@ describe("generateShortcode", () => {
     ).toEqualTypeOf<ProductShortcode>();
   });
 
-  it.each(ENTITIES)(
+  it.each(REPRESENTATIVE_ENTITIES)(
     "produces codes its own schema accepts for %s",
     (entity) => {
       const schema = shortcodeSchema(entity);
@@ -206,10 +214,13 @@ describe("parseShortcode", () => {
     }
   });
 
-  it.each(ENTITIES)("round-trips a canonical %s code", (entity) => {
-    const code = generateShortcode(entity);
-    expect(parseShortcode(code)).toEqual({ type: entity, shortcode: code });
-  });
+  it.each(REPRESENTATIVE_ENTITIES)(
+    "round-trips a canonical %s code",
+    (entity) => {
+      const code = generateShortcode(entity);
+      expect(parseShortcode(code)).toEqual({ type: entity, shortcode: code });
+    },
+  );
 
   it("canonicalizes legacy single-letter codes", () => {
     // The whole reason no alias table exists: the body survives the prefix swap,

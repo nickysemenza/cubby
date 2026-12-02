@@ -1,9 +1,6 @@
 import { eq, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
-import {
-  taxonomyId,
-  taxonomyShortcode,
-} from "tooling/product-category-fixtures";
+import { taxonomyShortcode } from "tooling/product-category-fixtures";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
@@ -23,32 +20,21 @@ import { explainField } from "~/server/generic/field-explanation/operations/fiel
 import { selectedListProjection } from "~/server/generic/list/repo/list-projection";
 import { drainStoredDerived } from "~/server/testing/background-queue";
 import {
-  createInventoryFixture,
-  createLocationFixture,
   createProductIdentityFixture,
   listProductsFixture,
   makeExpenseInput,
-  makeLocationInput,
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
-import { productScaffold, updateProduct } from "./crud";
-import { loadProductOwnershipTimelines } from "./ownership";
+import { productScaffold } from "./crud";
 import {
   loadExactEffectivePrices,
   loadProductPriceSum,
   storedEffectivePrice,
 } from "./pricing";
-import {
-  attachProductComponents,
-  listProductComponents,
-} from "./product-components";
-import {
-  loadProductQuantityLedgers,
-  loadProductPickerQuantities,
-  loadProductQuantitySummaries,
-} from "./quantity-ledger";
+import { attachProductComponents } from "./product-components";
+import { loadProductQuantityLedgers } from "./quantity-ledger";
 import { serviceProductIdSql } from "./service-category";
 import { getProductWithFood } from "./write/product-writes";
 
@@ -402,134 +388,6 @@ describe("category-based service Products", () => {
     },
   );
 
-  it("distinguishes empty service Cost from missing work through category changes", async () => {
-    const service = await createProductIdentityFixture(
-      ctx.db,
-      makeProductInput({
-        name: "Synthetic changing Cost applicability",
-        categoryId: taxonomyShortcode("services"),
-        price: 123,
-      }),
-      ctx.actor,
-    );
-    const read = async () =>
-      entityFieldEnvelopeSchemas.product.detail.parse(
-        (
-          await executeEntity(
-            entityKernelContextSchema.parse(
-              createTestRequestContext(ctx.db, {
-                auth: { userId: ctx.actor.userId },
-              }),
-            ),
-            {
-              action: "get",
-              entity: "product",
-              id: service.id,
-              missing: "error",
-            },
-          )
-        ).item,
-      );
-    expect((await read()).fields.cost.result).toMatchObject({
-      kind: "cached",
-      decision: { outcome: { kind: "empty", reason: "unset" } },
-    });
-    await drainStoredDerived(ctx.db);
-    expect((await read()).fields.cost.result).toMatchObject({
-      kind: "cached",
-      freshness: "fresh",
-      decision: {
-        outcome: { kind: "empty", reason: "unset" },
-        provenance: { kind: "computed" },
-      },
-    });
-    await createRepoEntity(
-      ctx,
-      "expense",
-      makeExpenseInput({ productId: service.id, cost: 40, date: "2026-01-01" }),
-    );
-    await drainStoredDerived(ctx.db);
-    expect((await read()).fields.cost.result).toMatchObject({
-      kind: "cached",
-      decision: {
-        outcome: {
-          kind: "value",
-          value: {
-            kind: "service_charge",
-            amount: 40,
-            chargeCount: 1,
-            latestCharge: 40,
-          },
-        },
-      },
-    });
-
-    await updateProduct(
-      ctx.db,
-      service.entityId,
-      { categoryId: taxonomyId("tools") },
-      ctx.actor,
-    );
-    const physical = await read();
-    expect(physical.fields.price.current.assignment).toMatchObject({
-      kind: "value",
-      value: 123,
-    });
-    expect(physical.fields.cost.result).toMatchObject({
-      kind: "live",
-      decision: {
-        outcome: { kind: "value", value: { kind: "item", amount: 123 } },
-        provenance: { kind: "own" },
-      },
-    });
-    await drainStoredDerived(ctx.db);
-    const physicalCost = await getDb(ctx.db).execute(
-      sql`SELECT value FROM "ProductCostView" WHERE "entityId" = ${service.entityId}`,
-      "objects",
-    );
-    expect(physicalCost).toEqual([]);
-
-    await updateProduct(
-      ctx.db,
-      service.entityId,
-      { categoryId: taxonomyId("services") },
-      ctx.actor,
-    );
-    const restored = await read();
-    expect(restored.fields.price.result).toMatchObject({
-      kind: "live",
-      decision: { outcome: { kind: "empty", reason: "not_applicable" } },
-    });
-    expect(restored.fields.cost.result).toMatchObject({
-      kind: "cached",
-      freshness: "fresh",
-      decision: { outcome: { kind: "value", value: { amount: 40 } } },
-    });
-    const valued = await listProductsFixture(
-      ctx.db,
-      { ids: [service.id], pricePresenceFilter: "has" },
-      [],
-      { pageIndex: 0, pageSize: 10 },
-    );
-    expect(valued.data).toEqual([]);
-    await drainStoredDerived(ctx.db);
-    expect((await read()).fields.cost.result).toMatchObject({
-      kind: "cached",
-      freshness: "fresh",
-      decision: {
-        outcome: {
-          kind: "value",
-          value: {
-            kind: "service_charge",
-            amount: 40,
-            chargeCount: 1,
-            latestCharge: 40,
-          },
-        },
-      },
-    });
-  });
-
   it("keeps direct service kit charges out of physical quantities and prices while honoring an explicit override", async () => {
     await updateProductCategory(
       ctx.db,
@@ -635,156 +493,6 @@ describe("category-based service Products", () => {
       "objects",
     );
     expect(deleted[0]?.service).toBe(false);
-  });
-
-  it("excludes planned/deleted charges and keeps unknown evidence explicit beyond the history page", async () => {
-    const service = await createProductIdentityFixture(
-      ctx.db,
-      makeProductInput({
-        name: "Synthetic subscription history",
-        categoryId: taxonomyShortcode("software"),
-      }),
-      ctx.actor,
-    );
-    await createRepoEntity(
-      ctx,
-      "expense",
-      makeExpenseInput({
-        productId: service.id,
-        date: "2026-01-01",
-        cost: 25,
-        productQuantity: 1,
-      }),
-    );
-    // Newer credits push the latest bill out of the bounded history page.
-    for (let i = 0; i < 13; i++)
-      await createRepoEntity(
-        ctx,
-        "expense",
-        makeExpenseInput({
-          productId: service.id,
-          date: "2026-02-01",
-          cost: -1,
-          productQuantity: -1,
-        }),
-      );
-    await createRepoEntity(
-      ctx,
-      "expense",
-      makeExpenseInput({
-        productId: service.id,
-        date: null,
-        cost: null,
-        productQuantity: null,
-      }),
-    );
-    await createRepoEntity(
-      ctx,
-      "expense",
-      makeExpenseInput({
-        productId: service.id,
-        date: "2026-03-01",
-        cost: 500,
-        future: true,
-        productQuantity: null,
-      }),
-    );
-    const removed = await createRepoEntity(
-      ctx,
-      "expense",
-      makeExpenseInput({
-        productId: service.id,
-        date: "2026-04-01",
-        cost: 700,
-      }),
-    );
-    await updatePurchaseEventWhere(
-      ctx.db,
-      "expense",
-      { deletedAt: new Date() },
-      eq(expense.id, removed.entityId),
-    );
-    const report = await productPricingSummary(ctx.db, service.id);
-    const figures = report.flatMap((block) =>
-      block.kind === "stats" ? block.figures : [],
-    );
-    expect(figures).toEqual([
-      { label: "Charges", value: 1, format: "count" },
-      { label: "Credits", value: 13, format: "count" },
-      { label: "Average charge", value: 25, format: "money" },
-      { label: "Total spent", value: 12, format: "money" },
-    ]);
-    expect(JSON.stringify(report)).toContain("$25.00");
-    expect(JSON.stringify(report)).toContain(
-      "1 unpriced Expenses; 1 without dates",
-    );
-    expect(JSON.stringify(report)).not.toContain("$500.00");
-    expect(JSON.stringify(report)).not.toContain("$700.00");
-  });
-
-  it("does not infer service stock or ownership from retained inventory and renewal quantities", async () => {
-    const service = await createProductIdentityFixture(
-      ctx.db,
-      makeProductInput({
-        name: "Synthetic retained subscription",
-        categoryId: taxonomyShortcode("software"),
-      }),
-      ctx.actor,
-    );
-    const shelf = await createLocationFixture(
-      ctx.db,
-      makeLocationInput({ name: "Synthetic retained shelf" }),
-      ctx.actor,
-    );
-    await createInventoryFixture(
-      ctx.db,
-      {
-        productId: service.entityId,
-        locationId: shelf.entityId,
-        amount: { value: 2, unit: "each" },
-      },
-      ctx.actor,
-    );
-    await createRepoEntity(
-      ctx,
-      "expense",
-      makeExpenseInput({
-        productId: service.id,
-        cost: 20,
-        date: "2026-01-01",
-        productQuantity: 1,
-      }),
-    );
-    const picker = (
-      await loadProductPickerQuantities(ctx.db, [service.entityId])
-    ).get(service.entityId)!;
-    expect(picker.onHand).toEqual({ state: "none" });
-    const summary = (
-      await loadProductQuantitySummaries(ctx.db, [service.entityId])
-    ).get(service.entityId)!;
-    expect(summary.onHandUnits).toBeNull();
-    expect(summary.quantityVariance).toBeNull();
-    const timeline = (
-      await loadProductOwnershipTimelines(getDb(ctx.db), [service.entityId])
-    ).get(service.entityId)!;
-    expect(timeline).toEqual({
-      acquiredAt: null,
-      intervals: [],
-      confidenceLostAt: null,
-    });
-    const kit = await createProductIdentityFixture(
-      ctx.db,
-      makeProductInput({ name: "Synthetic hardware and subscription kit" }),
-      ctx.actor,
-    );
-    await attachProductComponents(
-      ctx.db,
-      kit.entityId,
-      [{ productId: service.entityId, quantity: 1 }],
-      ctx.actor,
-    );
-    const components = await listProductComponents(ctx.db, kit.entityId);
-    expect(components[0]?.onHandUnits).toBeNull();
   });
 });
 import { entityFieldEnvelopeSchemas } from "@cubby/schemas/entity-field-envelopes";

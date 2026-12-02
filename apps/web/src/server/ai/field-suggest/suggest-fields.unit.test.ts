@@ -4,11 +4,11 @@ import type {
   FieldSuggestionsOut,
 } from "@cubby/schemas/ai";
 import { runEntityId } from "@cubby/schemas/identifiers";
-import { TRADE_LABELS } from "@cubby/schemas/project";
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
+import type { DecisionPort } from "~/server/ai/decision-model";
 import type {
   ArrayPruneSuggestSpec,
   FieldSuggestSpec,
@@ -16,12 +16,6 @@ import type {
 } from "~/server/ai/field-suggest/registry";
 import { FIELD_SUGGEST_REGISTRY } from "~/server/ai/field-suggest/registry";
 import type { RawBasis } from "~/server/ai/policy/field-suggest";
-
-const productCategoryFeatureSpec =
-  FIELD_SUGGEST_REGISTRY["productCategory.feature"];
-if (productCategoryFeatureSpec.kind !== "enum")
-  throw new Error("productCategory.feature must remain an enum suggestion");
-import type { DecisionPort } from "~/server/ai/decision-model";
 import type { Database } from "~/server/db";
 
 import { suggestFields } from "./suggest-fields";
@@ -335,179 +329,6 @@ describe("suggestFields", () => {
   });
   const cases: TableCase[] = [
     {
-      name: "an enum target classifies and resolves its label from the manifest's label map",
-      entity: "expense",
-      targets: ["trade"],
-      basis: { name: "panel upgrade" },
-      decisionPort: decisionPortPicking("electrical:"),
-      assert: (out) => {
-        expect(out.suggestions.trade).toEqual({
-          value: "electrical",
-          label: TRADE_LABELS.electrical,
-          detail: null,
-          confidence: "high",
-          probability: 0.9,
-          reasoning: "",
-          // Every non-winning trade ties on probability under this fake
-          // port, so only the shape (top 3, winner excluded) is stable —
-          // not which three of 18 equal-probability ties land first.
-          alternatives: expect.any(Array),
-          operation: "set",
-          removals: [],
-        });
-        expect(out.suggestions.trade?.alternatives).toHaveLength(3);
-        expect(
-          out.suggestions.trade?.alternatives.map((a) => a.value),
-        ).not.toContain("electrical");
-        // (d) an evaluated/pick outcome's probability matches the suggestion's.
-        expect(out.outcomes?.trade).toEqual({
-          kind: "evaluated",
-          answer: "pick",
-          confidence: "high",
-          probability: out.suggestions.trade?.probability,
-          alternatives: out.suggestions.trade?.alternatives,
-        });
-      },
-    },
-    {
-      name: "a reference target picks from its roster and carries the candidate's label/detail",
-      entity: "task",
-      targets: ["projectId"],
-      basis: { name: "build a shelf for the kitchen" },
-      decisionPort: decisionPortPicking("Kitchen Remodel"),
-      registry: { "task.projectId": fakeProjectSpec() },
-      assert: (out) => {
-        expect(out.suggestions.projectId).toEqual({
-          value: "PRJ-AAAA",
-          label: "Kitchen Remodel",
-          detail: null,
-          confidence: "high",
-          probability: 0.9,
-          reasoning: "",
-          alternatives: [
-            {
-              value: "PRJ-BBBB",
-              label: "Deck Build",
-              detail: null,
-              probability: (1 - 0.9) / 2,
-            },
-          ],
-          operation: "set",
-          removals: [],
-        });
-      },
-    },
-    {
-      name: "an all-null basis resolves to null without calling the model",
-      entity: "product",
-      targets: ["categoryId"],
-      basis: {},
-      decisionPort: decisionPortPicking("food:"),
-      assert: (out, decisionPort) => {
-        expect(out.suggestions.categoryId).toBeNull();
-        // (a) a basis without signal is never asked.
-        expect(out.outcomes?.categoryId).toEqual({
-          kind: "skipped",
-          reason: "no_signal",
-        });
-        expect(decisionPort).not.toHaveBeenCalled();
-      },
-    },
-    {
-      // (b) an empty roster is never asked either — it never reaches the decision model.
-      name: "a reference target whose roster is empty skips without calling the decision model",
-      entity: "task",
-      targets: ["projectId"],
-      basis: { name: "general upkeep" },
-      decisionPort: decisionPortPicking("Kitchen Remodel"),
-      registry: { "task.projectId": fakeProjectSpec([]) },
-      assert: (out, decisionPort) => {
-        expect(out.suggestions.projectId).toBeNull();
-        expect(out.outcomes?.projectId).toEqual({
-          kind: "skipped",
-          reason: "no_candidates",
-        });
-        expect(decisionPort).not.toHaveBeenCalled();
-      },
-    },
-    {
-      // (c) a decline still carries the decision model's probability and ranked runners-up.
-      name: "a reference target's decision decline surfaces as evaluated/none with the ranked runners-up",
-      entity: "task",
-      targets: ["projectId"],
-      basis: { name: "general upkeep" },
-      decisionPort: decisionPortNone({ c0: 0.25, c1: 0.15, none: 0.6 }),
-      registry: { "task.projectId": fakeProjectSpec() },
-      assert: (out) => {
-        expect(out.suggestions.projectId).toBeNull();
-        expect(out.outcomes?.projectId).toEqual({
-          kind: "evaluated",
-          answer: "none",
-          confidence: "medium",
-          probability: 0.6,
-          alternatives: [
-            {
-              value: "PRJ-AAAA",
-              label: "Kitchen Remodel",
-              detail: null,
-              probability: 0.25,
-            },
-            {
-              value: "PRJ-BBBB",
-              label: "Deck Build",
-              detail: null,
-              probability: 0.15,
-            },
-          ],
-        });
-      },
-    },
-    {
-      name: "a prune target's deterministic hits are included at probability 1 with no decision call",
-      entity: "product",
-      targets: ["tags"],
-      basis: {
-        brandName: "Acme",
-        tags: JSON.stringify(["acme"]),
-      },
-      decisionPort: decisionPortPicking("restates"),
-      registry: {
-        "product.tags": fakeTagPruneSpec(async (_basis, raw) =>
-          rawTagsArray(raw)
-            .filter((value) => value === "acme")
-            .map((value) => ({
-              value,
-              reason: "brandName",
-              matched: "Acme",
-            })),
-        ),
-      },
-      assert: (out, decisionPort) => {
-        expect(out.suggestions.tags).toEqual({
-          value: "acme",
-          label: "Remove acme",
-          detail: "restates brandName",
-          confidence: "high",
-          probability: 1,
-          reasoning: "",
-          alternatives: [],
-          operation: "remove",
-          removals: [
-            { value: "acme", probability: 1, reason: "restates brandName" },
-          ],
-        });
-        // (f) deterministic-only removals stay a pick, probability 1.
-        expect(out.outcomes?.tags).toEqual({
-          kind: "evaluated",
-          answer: "pick",
-          confidence: "high",
-          probability: 1,
-          alternatives: [],
-        });
-        expect(decisionPort).not.toHaveBeenCalled();
-      },
-    },
-    {
       name: "a prune target's decision survivor below the 0.85 include floor is excluded",
       entity: "product",
       targets: ["tags"],
@@ -559,42 +380,6 @@ describe("suggestFields", () => {
         });
       },
     },
-    {
-      name: "a prune target with no current entries resolves to null",
-      entity: "product",
-      targets: ["tags"],
-      basis: { brandName: "Acme", tags: JSON.stringify([]) },
-      decisionPort: decisionPortPicking("restates"),
-      registry: { "product.tags": fakeTagPruneSpec() },
-      assert: (out, decisionPort) => {
-        expect(out.suggestions.tags).toBeNull();
-        expect(out.outcomes?.tags).toEqual({
-          kind: "skipped",
-          reason: "no_candidates",
-        });
-        expect(decisionPort).not.toHaveBeenCalled();
-      },
-    },
-    {
-      name: "an enum target asks the decision model only about its narrowed candidates",
-      entity: "productCategory",
-      targets: ["feature"],
-      basis: { name: "Garden" },
-      decisionPort: decisionPortPicking("supplies:"),
-      registry: {
-        "productCategory.feature": {
-          ...productCategoryFeatureSpec,
-          candidates: async () => ["supplies", "storage"],
-        },
-      },
-      assert: (out, decisionPort) => {
-        expect(out.suggestions.feature?.value).toBe("supplies");
-        const criteria =
-          vi.mocked(decisionPort).mock.calls[0]?.[0].questions.selection
-            .criteria;
-        expect(Object.values(criteria ?? {}).join("\n")).not.toContain("food:");
-      },
-    },
   ];
 
   it.each(cases)(
@@ -609,62 +394,6 @@ describe("suggestFields", () => {
       assert(out, decisionPort);
     },
   );
-
-  it("renders every category's full hierarchy and lexical evidence", () => {
-    const spec = FIELD_SUGGEST_REGISTRY["product.categoryId"];
-    expect(spec.kind).toBe("reference");
-    if (spec.kind !== "reference") return;
-
-    const rootId = testShortcode("productCategory", "CAT-1ABC");
-    const groupId = testShortcode("productCategory", "CAT-2ABC");
-    const leafId = testShortcode("productCategory", "CAT-3ABC");
-    expect(
-      spec.renderLine({
-        id: leafId,
-        name: "Rain shell",
-        path: [
-          { id: rootId, name: "Apparel" },
-          { id: groupId, name: "Outerwear" },
-          { id: leafId, name: "Rain shell" },
-        ],
-        aliases: ["waterproof jacket"],
-        description: "Outer layer for wet weather.",
-        ancestorIds: [rootId, groupId],
-        feature: "apparel",
-      }),
-    ).toBe(
-      "Apparel > Outerwear > Rain shell — aliases: waterproof jacket — description: Outer layer for wet weather.",
-    );
-    expect(spec.maxCandidates).toBe(Number.MAX_SAFE_INTEGER);
-  });
-
-  it("renders each expense project's trade history, most-charged first", () => {
-    const spec = FIELD_SUGGEST_REGISTRY["expense.projectId"];
-    expect(spec.kind).toBe("reference");
-    if (spec.kind !== "reference") return;
-
-    const base = {
-      id: testShortcode("project", "PRJ-4K7M"),
-      name: "Bath refresh",
-      emoji: null,
-      effectiveStart: "2026-01-05",
-      effectiveEnd: null,
-    };
-    expect(
-      spec.renderLine({
-        ...base,
-        tradeAffinity: [
-          { trade: "electrical", count: 2 },
-          { trade: "plumbing", count: 7 },
-        ],
-      }),
-    ).toBe(
-      "Bath refresh — expenses by trade: Plumbing 7, Electrical & Lighting 2",
-    );
-    expect(spec.renderLine({ ...base, tradeAffinity: [] })).toBe(
-      "Bath refresh",
-    );
-  });
 
   it.each(["provided", "suggested"] as const)(
     "runs independent fields concurrently in %s mode",

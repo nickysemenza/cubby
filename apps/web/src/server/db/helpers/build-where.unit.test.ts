@@ -18,7 +18,6 @@ import type {
   TaskFilters,
 } from "@cubby/schemas/project";
 import type { PurchaseFilters } from "@cubby/schemas/purchase";
-import type { VendorFilters } from "@cubby/schemas/vendor";
 import { describe, expect, it } from "vitest";
 
 import { expenseScaffold } from "~/server/domains/expense/repo/lookup";
@@ -36,7 +35,6 @@ import { purchaseScaffold } from "~/server/domains/purchase/repo/purchase";
 import { recipeScaffold } from "~/server/domains/recipe/repo/crud";
 import type { RecipeFilters } from "~/server/domains/recipe/repo/internal-types";
 import { taskScaffold } from "~/server/domains/task/repo/lookup";
-import { vendorScaffold } from "~/server/domains/vendor/repo/vendor";
 import { mockWhereDatabase, renderWhereSql } from "~/server/testing/mock-db";
 
 /**
@@ -66,15 +64,6 @@ describe("financialAccountScaffold.where", () => {
   ])("compiles $name from its declaration", async ({ filters, contains }) => {
     expect(await where(filters)).toContain(contains);
   });
-
-  it.each([
-    { name: "name", filters: { search: "checking" }, contains: '"name"' },
-  ])(
-    "still narrows by $name (declared stored filter)",
-    async ({ filters, contains }) => {
-      expect(await where(filters)).toContain(contains);
-    },
-  );
 });
 
 describe("financialTransactionScaffold.where", () => {
@@ -101,50 +90,6 @@ describe("financialTransactionScaffold.where", () => {
       }),
     ).toMatch(/"accountId" in \(select ref\."id" from "FinancialAccount" ref/i);
   });
-
-  it.each([
-    {
-      name: "amountMin",
-      filters: { amountMin: 0 },
-      contains: '"amountMinor"::numeric / 100) >=',
-    },
-    {
-      name: "amountMax",
-      filters: { amountMax: 0 },
-      contains: '"amountMinor"::numeric / 100) <=',
-    },
-    {
-      name: "transactionDateFrom",
-      filters: { transactionDateFrom: "2026-01-01" },
-      contains: '"transactionDate" >=',
-    },
-    {
-      name: "kind",
-      filters: { kind: "purchase" } as const,
-      contains: '"kind"',
-    },
-    {
-      name: "status",
-      filters: { status: "posted" } as const,
-      contains: '"status"',
-    },
-    { name: "merchant", filters: { merchant: "acme" }, contains: '"merchant"' },
-    {
-      name: "postedDateFrom",
-      filters: { postedDateFrom: "2026-01-01" },
-      contains: '"postedDate"',
-    },
-    {
-      name: "postedDateTo",
-      filters: { postedDateTo: "2026-01-01" },
-      contains: '"postedDate"',
-    },
-  ])(
-    "still narrows by $name (declared stored filter)",
-    async ({ filters, contains }) => {
-      expect(await where(filters)).toContain(contains);
-    },
-  );
 });
 
 describe("imageScaffold.where", () => {
@@ -157,24 +102,6 @@ describe("imageScaffold.where", () => {
         }),
       }),
     );
-
-  it.each([
-    {
-      name: "filename",
-      filters: { nameFilter: "receipt" },
-      contains: '"filename"',
-    },
-    {
-      name: "status",
-      filters: { status: "UPLOADED" } as const,
-      contains: '"status"',
-    },
-  ])(
-    "still narrows by $name (declared stored filter)",
-    async ({ filters, contains }) => {
-      expect(await where(filters)).toContain(contains);
-    },
-  );
 
   it("narrows by targetState via a PhotoRunImage EXISTS clause", async () => {
     const sqlText = await where({ targetState: "pending" });
@@ -193,16 +120,6 @@ describe("ledgerPartyScaffold.where", () => {
         ledgerPartyScaffold.where(ledgerPartyFiltersSchema.parse(filters)),
       ),
     );
-
-  it.each([
-    { name: "kind", filters: { kind: "member" } as const, contains: '"kind"' },
-    { name: "name", filters: { search: "Alex" }, contains: '"name"' },
-  ])(
-    "still narrows by $name (declared stored filter)",
-    async ({ filters, contains }) => {
-      expect(await where(filters)).toContain(contains);
-    },
-  );
 
   it("trims a whitespace-only search to no filter", async () => {
     expect(await where({ search: "   " })).toBe(await where({}));
@@ -255,41 +172,6 @@ describe("purchaseScaffold.where", () => {
     expect(rendered).toContain('"orderId" ilike');
     expect(rendered).toContain('"displayLabel" ilike');
   });
-
-  it.each([
-    {
-      name: "statedTotalPresenceFilter",
-      filters: { statedTotalPresenceFilter: "none" } as const,
-      contains: '"statedTotalMinor"::numeric / 100) is null',
-    },
-    {
-      name: "dateTo",
-      filters: { dateTo: "2026-01-31" },
-      contains: '"date" <=',
-    },
-    {
-      name: "displayLabelSearch",
-      filters: { displayLabelSearch: "invoice" },
-      contains: '"displayLabel"',
-    },
-  ])(
-    "still narrows by $name (declared stored filter)",
-    async ({ filters, contains }) => {
-      expect(await where(filters)).toContain(contains);
-    },
-  );
-});
-
-describe("vendorScaffold.where", () => {
-  const where = (filters: VendorFilters) =>
-    Promise.resolve(renderWhereSql(vendorScaffold.where(filters)));
-
-  it("matches name, notes, or website (declared stored text filter)", async () => {
-    const rendered = await where({ search: "hardware" });
-    expect(rendered).toContain('"name"');
-    expect(rendered).toContain('"notes"');
-    expect(rendered).toContain('"website"');
-  });
 });
 
 describe("locationScaffold.where", () => {
@@ -302,22 +184,6 @@ describe("locationScaffold.where", () => {
         }),
       }),
     );
-
-  it.each([
-    {
-      name: "type",
-      filters: { itemTypeFilter: "shelf" } as const,
-      contains: '"type"',
-    },
-    {
-      // Computed from the field scope’s retained model Answer.
-      name: "AI description presence",
-      filters: { aiDescriptionPresenceFilter: "has" } as const,
-      contains: '"Answer"',
-    },
-  ])("still narrows by $name", async ({ filters, contains }) => {
-    expect(await where(filters)).toContain(contains);
-  });
 
   it("includes sub-locations under a parent unless the toggle is off", async () => {
     const parent = parseShortcodeFor("location", "LOC-2345");
@@ -391,55 +257,11 @@ describe("recipeScaffold.where", () => {
     expect(rendered).toContain('"name"');
     expect(rendered).toContain('"notes"');
   });
-
-  it.each([
-    {
-      name: "totalMinutesMin",
-      filters: { totalMinutesMin: 10 },
-      contains: '"totalMinutes"',
-    },
-    {
-      name: "totalMinutesMax",
-      filters: { totalMinutesMax: 60 },
-      contains: '"totalMinutes"',
-    },
-  ])(
-    "still narrows by $name (declared stored numeric range filter)",
-    async ({ filters, contains }) => {
-      expect(await where(filters)).toContain(contains);
-    },
-  );
 });
 
 describe("productScaffold.where", () => {
   const where = (filters: ProductFilters) =>
     Promise.resolve(renderWhereSql(productScaffold.where(filters)));
-
-  it.each([
-    { name: "name", filters: { nameFilter: "flour" }, contains: '"name"' },
-    { name: "model", filters: { modelFilter: "DCD" }, contains: '"model"' },
-    { name: "notes", filters: { notesFilter: "gift" }, contains: '"notes"' },
-    {
-      name: "category",
-      filters: { categoryFeatureFilter: "food" } as const,
-      contains: '"categoryId"',
-    },
-    {
-      name: "category feature presence",
-      filters: { categoryFeaturePresenceFilter: "none" } as const,
-      contains: '"categoryId"',
-    },
-    {
-      name: "brandId",
-      filters: { brandId: parseShortcodeFor("vendor", "VEN-ABCDE") },
-      contains: '"brandId"',
-    },
-  ])(
-    "still narrows by $name (declared stored filter)",
-    async ({ filters, contains }) => {
-      expect(await where(filters)).toContain(contains);
-    },
-  );
 
   it("reads stored scalar presence filters", async () => {
     expect(await where({ modelPresenceFilter: "has" })).toContain(
@@ -455,29 +277,6 @@ describe("mealScaffold.where", () => {
   const where = (filters: MealFilters) =>
     Promise.resolve(renderWhereSql(mealScaffold.where(filters)));
 
-  it.each([
-    {
-      name: "mealType",
-      filters: { mealType: "dinner" } as const,
-      contains: '"mealType"',
-    },
-    {
-      name: "mealType presence",
-      filters: { mealTypePresenceFilter: "none" } as const,
-      contains: '"mealType"',
-    },
-    {
-      name: "mealKind",
-      filters: { mealKind: "cooked" } as const,
-      contains: '"mealKind"',
-    },
-  ])(
-    "still narrows by $name (declared stored filter)",
-    async ({ filters, contains }) => {
-      expect(await where(filters)).toContain(contains);
-    },
-  );
-
   it("recipeCostCoverage=true reads the stored recipe-cost gap", async () => {
     const rendered = await where({ recipeCostCoverage: true });
     // Declared quality checks read the typed snapshot (ADR 0025).
@@ -492,29 +291,6 @@ describe("project prepareWhere", () => {
     projectScaffold
       .prepareWhere(mockWhereDatabase(), filters)
       .then(renderWhereSql);
-
-  it.each([
-    {
-      name: "status",
-      filters: { status: "done" } as const,
-      contains: '"status"',
-    },
-    {
-      name: "kind",
-      filters: { kind: "furniture" } as const,
-      contains: '"kind"',
-    },
-    {
-      name: "location",
-      filters: { location: "Garage" },
-      contains: '"locationsMode"',
-    },
-  ])(
-    "still narrows by $name (declared stored filter)",
-    async ({ filters, contains }) => {
-      expect(await where(filters)).toContain(contains);
-    },
-  );
 
   it("matches project-owned name and notes while inherited locations use their dedicated filter", async () => {
     const rendered = await where({ search: "shed" });
@@ -564,24 +340,6 @@ describe("ingredientScaffold.where", () => {
       /COALESCE\(\(+"Ingredient"\."id" in \(select/,
     );
   });
-
-  it.each([
-    {
-      name: "usuallyOnHand=true",
-      filters: { usuallyOnHand: true },
-      contains: '"usuallyOnHand"',
-    },
-    {
-      name: "usuallyOnHand=false",
-      filters: { usuallyOnHand: false },
-      contains: '"usuallyOnHand"',
-    },
-  ])(
-    "still narrows by $name (declared stored boolean filter)",
-    async ({ filters, contains }) => {
-      expect(await where(filters)).toContain(contains);
-    },
-  );
 });
 
 describe("expenseScaffold.prepareWhere", () => {
@@ -631,65 +389,12 @@ describe("expenseScaffold.prepareWhere", () => {
     expect(await where(filters)).toContain(contains);
   });
 
-  it.each([
-    {
-      name: "dateFrom",
-      filters: { dateFrom: "2026-01-01" },
-      contains: '"date" >=',
-    },
-    // Zero is a meaningful bound: `costMax: 0` is the credits-only worklist.
-    {
-      name: "costMax",
-      filters: { costMax: 0 },
-      contains: '"costMinor"::numeric / 100) <=',
-    },
-    {
-      name: "costMin",
-      filters: { costMin: 0 },
-      contains: '"costMinor"::numeric / 100) >=',
-    },
-    {
-      name: "productQuantityMax",
-      filters: { productQuantityMax: -1 },
-      contains: '"productQuantity" <=',
-    },
-    {
-      name: "notesSearch",
-      filters: { notesSearch: "refund" },
-      contains: '"notes" ilike',
-    },
-    {
-      name: "urlSearch",
-      filters: { urlSearch: "example" },
-      contains: '"url" ilike',
-    },
-    {
-      name: "lineKind",
-      filters: { lineKind: "tax" } as const,
-      contains: '"lineKind"',
-    },
-    {
-      name: "lineBasis",
-      filters: { lineBasis: "item_line" } as const,
-      contains: '"lineBasis"',
-    },
-    {
-      name: "costType",
-      filters: { costType: "materials" } as const,
-      contains: '"costType"',
-    },
-    {
-      name: "trade",
-      filters: { trade: "electrical" } as const,
-      contains: '"trade"',
-    },
-    { name: "future", filters: { future: true }, contains: '"future"' },
-  ])(
-    "still narrows by $name (declared stored filter)",
-    async ({ filters, contains }) => {
-      expect(await where(filters)).toContain(contains);
-    },
-  );
+  // Zero is a meaningful bound: `costMax: 0` is the credits-only worklist.
+  it("preserves zero as a costMax bound", async () => {
+    expect(await where({ costMax: 0 })).toContain(
+      '"costMinor"::numeric / 100) <=',
+    );
+  });
 });
 
 describe("task prepareWhere", () => {

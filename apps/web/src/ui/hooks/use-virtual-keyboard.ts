@@ -27,7 +27,7 @@ export function useAppViewportBounds() {
   }, []);
 }
 
-export function detectSoftwareKeyboard(
+function detectSoftwareKeyboard(
   layoutHeight: number,
   viewportHeight: number,
   viewportOffsetTop = 0,

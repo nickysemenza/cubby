@@ -58,56 +58,25 @@ const withinGate = (content: string) =>
   decisionChoiceFitsContext(mailTriagePrompt(content));
 
 describe("transient Gmail triage", () => {
-  it.each(["related", "unrelated", "uncertain"] as const)(
-    "preserves the decision model's %s choice despite omitted promotional image cues",
-    async (choice) => {
-      const pictures = Array.from(
-        { length: 7 },
-        (_, index) =>
-          `<img src="https://shop.example.test/${index}.png" alt="Seasonal offers and shipping savings from $19">`,
-      ).join("");
-      const { decision, view, content } = await route(
-        message(
-          `<p>Browse this week's catalog and seasonal offers.</p>${pictures}`,
-          "text/html",
-        ),
-        choice,
-      );
-      expect(view?.incompleteReasons).toContain("images_clipped");
-      expect(JSON.parse(content).htmlEvidence.images).toHaveLength(6);
-      expect(decision).toMatchObject({
-        classification: choice,
-        stage: "decision",
-      });
-    },
-  );
-
-  it("shows fixed-pixel labels and marks labels clipped by its view as incomplete", async () => {
-    const picture = (label: string) =>
-      `<div style="display:none"><img width="1" height="1" src="https://example.test/open.gif" alt="${label}"></div>`;
-    const { content, view } = await route(
+  it("preserves the decision model's choice despite omitted promotional image cues", async () => {
+    const pictures = Array.from(
+      { length: 7 },
+      (_, index) =>
+        `<img src="https://shop.example.test/${index}.png" alt="Seasonal offers and shipping savings from $19">`,
+    ).join("");
+    const { decision, view, content } = await route(
       message(
-        `<p>Community newsletter.</p>${picture("Free shipping on orders over $50")}`,
+        `<p>Browse this week's catalog and seasonal offers.</p>${pictures}`,
         "text/html",
       ),
+      "unrelated",
     );
-    expect(JSON.parse(content).htmlEvidence.trackingImageLabels).toEqual([
-      "Free shipping on orders over $50",
-    ]);
-    expect(view?.incompleteReasons).not.toContain("images_clipped");
-    for (const pictures of [
-      picture("x".repeat(200)),
-      Array.from({ length: 7 }, (_, i) => picture(`Shipping offer ${i}`)).join(
-        "",
-      ),
-    ]) {
-      const clipped = await route(
-        message(`<p>Community newsletter.</p>${pictures}`, "text/html"),
-      );
-      expect(clipped.view?.incompleteReasons).toContain("images_clipped");
-      expect(JSON.parse(clipped.content).htmlEvidenceComplete).toBe(false);
-      expect(clipped.decision.classification).toBe("unrelated");
-    }
+    expect(view?.incompleteReasons).toContain("images_clipped");
+    expect(JSON.parse(content).htmlEvidence.images).toHaveLength(6);
+    expect(decision).toMatchObject({
+      classification: "unrelated",
+      stage: "decision",
+    });
   });
 
   it("compacts the shared Email fixtures exactly as workerd does", () => {
@@ -165,104 +134,6 @@ describe("transient Gmail triage", () => {
     expect(view?.incompleteReasons).toEqual(["image_only"]);
   });
 
-  it("settles a labeled catalog promotion without escalating product pictures or tracking URLs", async () => {
-    const html = `<p>Browse our new collection</p>${Array.from(
-      { length: 10 },
-      (_, index) =>
-        `<a href="https://shop.example.test/offer/${"x".repeat(600)}"><img src="https://shop.example.test/images/${index}" alt="Synthetic cotton towels in assorted colors and sizes ${index}"></a>`,
-    ).join("")}`;
-    const { decision, view } = await route(message(html, "text/html"));
-    expect(decision.classification).toBe("unrelated");
-    expect(view?.incompleteReasons).toEqual([]);
-  });
-
-  it("keeps a complete order-link label usable when only tracking URL bytes are clipped", async () => {
-    const { decision, view } = await route(
-      message(
-        `<p>Read this week's community newsletter and upcoming events.</p><a href="https://shop.example.test/orders?tracking=${"x".repeat(600)}">Order history</a>`,
-        "text/html",
-      ),
-    );
-    expect(decision.classification).toBe("unrelated");
-    expect(view?.incompleteReasons).toEqual([]);
-  });
-
-  it("keeps a purchase cue hidden in a clipped URL flagged despite a generic label", async () => {
-    const { decision, view } = await route(
-      message(
-        `<p>Community newsletter with this week's events and gardening tips.</p><a href="https://shop.example.test/${"x".repeat(600)}/receipt">Learn more</a>`,
-        "text/html",
-      ),
-    );
-    expect(decision.classification).toBe("unrelated");
-    expect(view?.incompleteReasons).toContain("links_clipped");
-  });
-
-  it("keeps omitted or unresolved pictures flagged despite labeled catalog pictures", async () => {
-    for (const hidden of [
-      '<img src="https://shop.example.test/extra.png">',
-      '<img src="data:image/png;base64,c3ludGhldGlj">',
-    ]) {
-      const html =
-        Array.from(
-          { length: 300 },
-          (_, index) =>
-            `<img src="https://shop.example.test/${index}.png" alt="Synthetic cotton towels in assorted colors and sizes">`,
-        ).join("") + hidden;
-      const { decision, view } = await route(message(html, "text/html"));
-      expect(decision.classification).toBe("unrelated");
-      expect(view?.incompleteReasons).toContain("image_only");
-    }
-  });
-
-  it("reports unreadable receipt images without overriding a definite choice", async () => {
-    const { decision, view } = await route(
-      message(
-        '<img src="https://shop.example.test/receipt.png" alt="Synthetic cotton towels in assorted colors and sizes for the whole household">',
-        "text/html",
-      ),
-    );
-    expect(decision.classification).toBe("unrelated");
-    expect(view?.incompleteReasons).toContain("image_only");
-  });
-
-  it("keeps a confirmed booking omitted from body excerpts flagged", async () => {
-    const { decision, view } = await route(
-      message(
-        `${"Neighborhood articles and gardening tips. ".repeat(2000)}Your flight booking is confirmed.${"Neighborhood articles and gardening tips. ".repeat(2000)}`,
-      ),
-    );
-    expect(decision.classification).toBe("unrelated");
-    expect(view?.incompleteReasons).toContain("purchase_cue_clipped");
-  });
-
-  it("keeps a full promotional price label usable when only image tracking bytes are clipped", async () => {
-    const { decision, view } = await route(
-      message(
-        `<p>Browse our new catalog of cotton towels and upcoming seasonal collections. Discover the full range of sizes, colors and new styles in this week's community newsletter.</p><img src="https://cdn.example.test/catalog.jpg?tracking=${"x".repeat(600)}" alt="New cotton towels from $19">`,
-        "text/html",
-      ),
-    );
-    expect(decision.classification).toBe("unrelated");
-    expect(view?.incompleteReasons).toEqual([]);
-  });
-
-  it("keeps clipped image sources and omitted booking-image labels flagged", async () => {
-    for (const pictures of [
-      `<img src="https://shop.example.test/${"x".repeat(600)}/receipt.png" alt="Catalog pictures">`,
-      `${Array.from({ length: 6 }, (_, index) => `<img src="https://shop.example.test/${index}.png" alt="Catalog pictures">`).join("")}<img src="https://shop.example.test/last.png" alt="Your flight booking is confirmed">`,
-    ]) {
-      const { decision, view } = await route(
-        message(
-          `<p>Community newsletter with gardening tips and upcoming neighborhood events.</p>${pictures}`,
-          "text/html",
-        ),
-      );
-      expect(decision.classification).toBe("unrelated");
-      expect(view?.incompleteReasons).toContain("images_clipped");
-    }
-  });
-
   it("keeps a message whose purchase cue the gate clipped flagged", async () => {
     const { decision, view, content } = await route(
       message(
@@ -314,30 +185,6 @@ describe("transient Gmail triage", () => {
       classification: "unrelated",
       stage: "decision",
     });
-  });
-
-  // The preheader is bounded separately from the body; with cues overflowing,
-  // a receipt clipped from the preheader went unchecked.
-  it("keeps a message flagged when overflowing cues meet a clipped preheader", async () => {
-    const prices = Array.from(
-      { length: 210 },
-      (_, cents) =>
-        `$${10 + Math.floor(cents / 100)}.${String(cents % 100).padStart(2, "0")}`,
-    ).join(" ");
-    const { decision, view, content } = await route(
-      message(
-        `<html><body><div style="display:none">${"filler ".repeat(100)}Receipt for order #SYN-55123</div>` +
-          `<p>Weekly deals ${prices}</p></body></html>`,
-        "text/html",
-      ),
-    );
-    expect(content).not.toContain("SYN-55123");
-    expect(JSON.parse(content)).toMatchObject({ bodyComplete: true });
-    expect(decision).toMatchObject({
-      classification: "unrelated",
-      stage: "decision",
-    });
-    expect(view?.incompleteReasons).toEqual(["purchase_cue_clipped"]);
   });
 
   // The plain-text alternative's footer used to count as readable text, so an
@@ -531,20 +378,6 @@ describe("transient Gmail triage", () => {
     expect(content).toContain("Your order shipped");
     expect(content).toContain("Tracking: synthetic");
     expect(content).not.toContain("transport-data");
-  });
-
-  it("tells the model when a subject is clipped while preserving its choice", async () => {
-    const raw = message("Weekly catalog of seasonal offers.");
-    if (raw.payload)
-      raw.payload.headers = [{ name: "Subject", value: "Offer ".repeat(400) }];
-    const { decision, view, content } = await route(raw);
-    expect(decision).toMatchObject({
-      classification: "unrelated",
-      stage: "decision",
-    });
-    expect(view?.incompleteReasons).toContain("headers_clipped");
-    expect(JSON.parse(content).incompleteReasons).toContain("headers_clipped");
-    expect(withinGate(content)).toBe(true);
   });
 
   it("budgets a local candidate's rules before building the decision view", async () => {

@@ -28,7 +28,7 @@ const milestoneFields = [
 ] as const;
 
 /** Preserve one record row while rendering each known lifecycle date. */
-export function calendarScheduleRows(data: CalendarScheduleOut): ScheduleRow[] {
+function calendarScheduleRows(data: CalendarScheduleOut): ScheduleRow[] {
   const tasks: ScheduleRow[] = data.tasks.map((task) => {
     const first = task.due?.start ?? task.due?.end ?? null;
     const last = effectiveTaskDueDate(task);
