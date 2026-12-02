@@ -62,7 +62,6 @@ async function storedKeys(
     suggestionId: row.id,
     status: "pending",
     fingerprint: row.fingerprint,
-    clean: false,
     strength: row.conflict ? "weak" : "medium",
     impact: [],
     createdAt: new Date(row.createdAt),
@@ -153,7 +152,6 @@ export const product_pairFamily: SuggestionFamilyDeclaration<"product_pair"> = {
     );
   },
   outcomes: outcomes("product_pair"),
-  acceptAsIs: () => null,
   ...suggestionReviewFamilies.product_pair,
   ...declareAffectedRecords({
     roles: ["subject", "other"],

@@ -30,6 +30,8 @@ import type { CreditRefusal } from "./gateway-egress-contract";
  * admissions, so the request-path bundle carries only the budget reads.
  */
 
+export const AUTOMATIC_PAID_RETRY_LIMIT_CENTS = 100;
+
 /** The refusal a background plan call receives once the plan's window budget is spent. */
 export async function planBudgetRefusal(db: Database): Promise<string | null> {
   const status = await readAiBudget(db);

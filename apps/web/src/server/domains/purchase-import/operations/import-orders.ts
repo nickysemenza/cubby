@@ -1,4 +1,8 @@
-import { actorInRun, type ActorContext } from "@cubby/schemas/context";
+import {
+  actorInRun,
+  systemActor,
+  type ActorContext,
+} from "@cubby/schemas/context";
 import type { ExpenseLineKind } from "@cubby/schemas/expense-line-kind";
 import {
   type LedgerPartyId,
@@ -50,6 +54,7 @@ import {
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
+import { withKernelApply } from "~/server/db/kernel-apply-context";
 import { recordKey, evidenceBinding } from "~/server/db/kernel-schema";
 import { checkPiWriteScope } from "~/server/db/pi-write-context";
 import {
@@ -134,6 +139,7 @@ import {
   setOperationResult,
 } from "~/server/domains/run/repo/run-operation";
 import { createAppError } from "~/server/errors/app-error";
+import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import {
@@ -1954,6 +1960,8 @@ export async function commitPurchaseImport(
         > = [];
         /** Each mail order's proven purchaser, by prepared order id. */
         const purchaserParties = new Map<string, LedgerPartyId>();
+        const standingPurchasers = new Map<string, string>();
+        // oxlint-disable-next-line complexity -- order, purchaser and replay checks precede every accepted evidence write.
         async function loadPreparedEvidence() {
           const batchReceipts: BatchReceipt[] = [];
           for (const { order, lines } of stored) {
@@ -2112,35 +2120,49 @@ export async function commitPurchaseImport(
             const purchaser = observedOrders.find(
               (row) => row.stableOrderId === order.stableOrderId,
             );
-            const binding =
+            const proof =
               mail && !exactReplay
-                ? await assertPurchaserBinding(database, {
+                ? await readPurchaserProof(database, {
                     vendorId,
-                    actorUserId: actor.userId,
-                    accountId: scope.vendorAccountId,
-                    proof: await readPurchaserProof(database, {
-                      vendorId,
-                      sourcePartyId: scope.ledgerPartyId,
-                      mail,
-                      htmlText: purchaserHtml.get(mail.id) ?? null,
-                      owner: ownerContext,
-                      judgment: purchaser?.judgment ?? null,
-                      session:
-                        purchaser?.authenticated && !actor.runId
-                          ? {
-                              partyId: scope.ledgerPartyId,
-                              url: purchaser.authenticated.url,
-                              quote: purchaser.authenticated.quote,
-                            }
-                          : null,
-                      orderId: extraction.candidate.orderId,
-                      email: {
-                        emailId: mail.emailId,
-                        checksum: mail.rawChecksum,
-                      },
-                    }),
+                    sourcePartyId: scope.ledgerPartyId,
+                    mail,
+                    htmlText: purchaserHtml.get(mail.id) ?? null,
+                    owner: ownerContext,
+                    judgment: purchaser?.judgment ?? null,
+                    session:
+                      purchaser?.authenticated && !actor.runId
+                        ? {
+                            partyId: scope.ledgerPartyId,
+                            url: purchaser.authenticated.url,
+                            quote: purchaser.authenticated.quote,
+                          }
+                        : null,
+                    orderId: extraction.candidate.orderId,
+                    allowStanding:
+                      [...mailSources.values()].filter(
+                        (source) => source?.id === mail.id,
+                      ).length === 1,
+                    email: {
+                      emailId: mail.emailId,
+                      checksum: mail.rawChecksum,
+                    },
                   })
                 : null;
+            const binding = proof
+              ? await assertPurchaserBinding(database, {
+                  vendorId,
+                  actorUserId: actor.userId,
+                  accountId: scope.vendorAccountId,
+                  proof,
+                })
+              : null;
+            if (
+              binding &&
+              proof &&
+              "basis" in proof &&
+              proof.basis === "standing_vendor_account"
+            )
+              standingPurchasers.set(order.id, binding.accountId);
             if (binding) {
               await assertTargetOwnedBy(database, {
                 vendorId,
@@ -2863,7 +2885,9 @@ export async function commitPurchaseImport(
                       row.scope.key !== key &&
                       row.scope.key !== orderEventKey(observation) &&
                       gap.kind === "decision" &&
-                      gap.input === PAYMENT_REVIEW_QUESTIONS.chargeChoice),
+                      gap.input.startsWith(
+                        PAYMENT_REVIEW_QUESTIONS.chargeChoice,
+                      )),
                 ),
             );
           const acceptedReplay =
@@ -3097,6 +3121,40 @@ export async function commitPurchaseImport(
             (row) => row.shortcode === item.purchaseId,
           );
           if (!saved) throw new Error("Imported Purchase is missing");
+          const standing = standingPurchasers.get(order.id);
+          if (standing && item.outcome !== "replayed") {
+            const [applied] = await getDb(database)
+              .select({ accountId: purchase.vendorAccountId })
+              .from(purchase)
+              .where(and(eq(purchase.id, saved.id), notDeleted(purchase)));
+            if (applied?.accountId !== standing)
+              throw new Error(
+                "The Purchase did not retain its proven Vendor Account",
+              );
+            await withKernelApply(
+              {
+                scope: { kind: "purchaseEvent", key: saved.id },
+                version: 0,
+                rule: "standing-vendor-purchaser",
+                inputs: [
+                  {
+                    kind: "email",
+                    id: mail.emailId,
+                    checksum: mail.rawChecksum,
+                  },
+                ],
+              },
+              () =>
+                logAuditEntries(database, systemActor(), [
+                  {
+                    entityKind: "purchase",
+                    entityId: saved.id,
+                    action: "update",
+                    changes: { vendorAccountId: { from: null, to: standing } },
+                  },
+                ]),
+            );
+          }
           const extraction = importExtractionOutcome.parse(order.extraction);
           const target = {
             event: extraction.candidate?.sourceEvent ?? "confirmation",

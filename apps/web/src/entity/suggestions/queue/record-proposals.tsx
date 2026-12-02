@@ -9,10 +9,8 @@ import { useSectionEmpty } from "~/ui/data-table/detail-section-state";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { useHydratedLoading } from "~/ui/hooks/use-hydrated";
 import { Stack } from "~/ui/layout/stack";
-import { Button } from "~/ui/primitives/button";
 import { RecordList, RecordRow } from "~/ui/records/record-list";
 
-import { useAcceptClean } from "./accept-clean";
 import { recordSuggestionScope } from "./record-scope";
 import { ScopedListPager } from "./scoped-list-pager";
 import {
@@ -23,7 +21,7 @@ import { SuggestionEvidence } from "./suggestion-evidence";
 import { SuggestionReviewProvider } from "./suggestion-review-context";
 import { FAMILY_LABEL, RecordLink, WhatChanges } from "./suggestion-values";
 
-/** Record surfaces are scopes of the queue, with its actions and bulk authority. */
+/** Record surfaces are scopes of the queue, with the same review actions. */
 export function RecordProposals({ id }: { id: string }) {
   const navigate = useNavigate();
   const pathname = useLocation({ select: (location) => location.pathname });
@@ -33,12 +31,6 @@ export function RecordProposals({ id }: { id: string }) {
     suggestions.list.queryOptions({ ...scope, offset, limit: 50 }),
   );
   const loading = useHydratedLoading(query.isLoading);
-  const accept = useAcceptClean(
-    (suggestionId) =>
-      query.data?.items.find((row) => row.suggestionId === suggestionId)
-        ?.record,
-  );
-  const clean = query.data?.meta.cleanCount ?? 0;
   useSectionEmpty(query.isSuccess && query.data.items.length === 0);
   return (
     <section aria-label="Pending suggestions">
@@ -50,23 +42,6 @@ export function RecordProposals({ id }: { id: string }) {
             onRetry={() => void query.refetch()}
           />
         ) : null}
-        {clean > 0 ? (
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={accept.running}
-            onClick={() =>
-              accept.confirm({
-                label: "This record",
-                count: clean,
-                filters: scope,
-              })
-            }
-          >
-            Accept {clean} clean
-          </Button>
-        ) : null}
-        {accept.dialogs}
         <SuggestionReviewProvider
           scope={id}
           onApplied={async ({ source, destination }) => {

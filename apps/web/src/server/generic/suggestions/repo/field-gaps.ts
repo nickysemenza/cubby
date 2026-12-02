@@ -208,7 +208,6 @@ export function fieldFacts(
       confidence: pending ? sql`s.proposal->>'confidence'` : sql`1`,
       disposition: sql`${"needs_you"}`,
       strength: sql`${suggestionStrength.enum.weak}`,
-      clean: sql`'false'`,
       impact: sql`0`,
     },
   };

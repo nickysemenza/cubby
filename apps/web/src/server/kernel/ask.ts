@@ -26,6 +26,7 @@ import { z } from "zod";
 import type { UnparsedError } from "~/lib/error-utils";
 import { askResponseClaims } from "~/server/ai/response-cache";
 import type { Database } from "~/server/db/database";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { answer } from "~/server/db/kernel-schema";
@@ -347,7 +348,7 @@ const answerWakeFloored = sql`(p."waitCause" = ${kernelWaitCause.enum.in_flight}
  */
 async function wakeWaitingPasses(
   q: Q,
-  askId: string,
+  askId: string | readonly string[],
   options: { member?: boolean } = {},
 ): Promise<number> {
   const woken = await q.execute<{ woken: number }>(sql`
@@ -357,7 +358,7 @@ async function wakeWaitingPasses(
       "wakeVersion" = p."wakeVersion" + 1
       ${options.member ? sql`, cursor = ${promotedPassCursorSql(sql`p.cursor`)}` : sql``}
     FROM "AskScope" s
-    WHERE s."askId" = ${askId}::uuid AND s."cancelledAt" IS NULL AND s."scopeKind" = ${PASS_WAITER}
+    WHERE s."askId" = ANY(${uuidArrayParam(typeof askId === "string" ? [askId] : askId)}) AND s."cancelledAt" IS NULL AND s."scopeKind" = ${PASS_WAITER}
       AND s."scopeKey" = p.name || ':' || p.key AND p."doneAt" IS NULL AND p."waitCause" IS DISTINCT FROM ${kernelWaitCause.enum.funding}
     RETURNING 1 AS woken`);
   return woken.rows.length;
@@ -371,59 +372,72 @@ async function wakeWaitingPasses(
 export async function settleAskOutcome(
   tx: Database,
   registry: KernelRegistry,
-  inputHash: string,
+  input: string | readonly string[],
   outcome: AskOutcome,
   actor: DecisionActorKind,
-  paidBatchAuthorized = false,
+  paidBatchAuthorized: boolean | "automatic" = false,
 ): Promise<void> {
+  const inputHashes = typeof input === "string" ? [input] : input;
+  if (!inputHashes.length) return;
+  if (typeof input !== "string" && !paidBatchAuthorized)
+    throw new KernelContractError("A retry batch requires a confirmed quote.");
   const retry =
-    outcome === "retry" && !paidBatchAuthorized
-      ? await unknownAskRetry(tx, inputHash)
+    outcome === "retry" && !paidBatchAuthorized && typeof input === "string"
+      ? await unknownAskRetry(tx, input)
       : null;
   if (retry === "priced_batch")
     throw new KernelContractError(
       "Answer the priced retry batch in Work Overview.",
     );
-  if (outcome === "retry" && paidBatchAuthorized && actor !== "member")
+  if (
+    outcome === "retry" &&
+    paidBatchAuthorized &&
+    (paidBatchAuthorized === "automatic"
+      ? actor !== "system"
+      : actor !== "member")
+  )
     throw new KernelContractError("A member must authorize the retry charge.");
-  const canRetryUnknown = paidBatchAuthorized || retry === "included";
+  const canRetryUnknown = Boolean(paidBatchAuthorized) || retry === "included";
   const q = repositoryQueries(tx);
   const updated = await q.execute<{ id: string }>(
     outcome === "retry"
       ? sql`UPDATE "Ask" SET state = ${ASK.queued}, attempts = 0, "cancelledAt" = NULL, "sentAt" = NULL, "includedRoute" = NULL,
             "claimToken" = NULL, "claimDeadline" = NULL, "waitCause" = NULL, "availableAt" = now()
-          WHERE "inputHash" = ${inputHash}
+          WHERE "inputHash" = ANY(${textArrayParam(inputHashes)})
             AND ((state = ${ASK.unknown} AND ("cancelledAt" IS NULL OR ${retry === "included"}) AND ${canRetryUnknown}) OR (state = ${ASK.queued}
               AND ("cancelledAt" IS NOT NULL OR attempts >= "maxAttempts")))
             AND NOT coalesce("claimDeadline" > now(), false)
           RETURNING id`
       : sql`UPDATE "Ask" SET "cancelledAt" = coalesce("cancelledAt", now()),
             "claimToken" = NULL, "claimDeadline" = NULL
-          WHERE "inputHash" = ${inputHash} AND state IN (${ASK.queued}, ${ASK.unknown})
+          WHERE "inputHash" = ANY(${textArrayParam(inputHashes)}) AND state IN (${ASK.queued}, ${ASK.unknown})
           RETURNING id`,
   );
-  const ask = updated.rows[0];
-  if (!ask)
+  const askIds = updated.rows.map((row) => row.id);
+  if (askIds.length !== inputHashes.length)
     throw new KernelContractError(
-      `The ask ${inputHash} is not in a state that "${outcome}" applies to.`,
+      `The selected Ask is not in a state that "${outcome}" applies to.`,
     );
-  const passes = await wakeWaitingPasses(q, ask.id, {
+  const passes = await wakeWaitingPasses(q, askIds, {
     member: actor === "member",
   });
   const dirtied = await markDirty(q, registry, {
-    keys: [answerKey(inputHash)],
-    discovers: await waitingScopes(q, ask.id),
+    keys: inputHashes.map(answerKey),
+    discovers: await waitingScopes(q, askIds),
     reason: `ask:${outcome}`,
-    routine: false,
+    routine: actor === "system",
   });
   if (passes || dirtied.count || outcome === "retry") await wakeAfterCommit(tx);
 }
 
 /** Scopes waiting on an ask, so its settlement dirties them. */
-async function waitingScopes(q: Q, askId: string): Promise<ScopeRef[]> {
+async function waitingScopes(
+  q: Q,
+  askId: string | readonly string[],
+): Promise<ScopeRef[]> {
   const result = await q.execute<{ kind: string; key: string }>(sql`
     SELECT "scopeKind" AS kind, "scopeKey" AS key FROM "AskScope"
-    WHERE "askId" = ${askId}::uuid AND "cancelledAt" IS NULL AND "scopeKind" <> ${RUN_WAITER}`);
+    WHERE "askId" = ANY(${uuidArrayParam(typeof askId === "string" ? [askId] : askId)}) AND "cancelledAt" IS NULL AND "scopeKind" <> ${RUN_WAITER}`);
   return result.rows;
 }
 

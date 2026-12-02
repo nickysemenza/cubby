@@ -30,6 +30,7 @@ import {
   email,
   financialAccount,
   financialTransaction,
+  financialTransactionAllocation,
   purchasePaymentEvidence,
   orderMailEvent,
   sourceOrderObservation,
@@ -39,12 +40,16 @@ import {
 import { originalEvents } from "~/server/domains/email/repo/email-read-indexes";
 import { soleCardAccessSql } from "~/server/domains/financial-account/repo/purchaser";
 import { allocationSetViolation } from "~/server/domains/financial-transaction/policy/allocation-set";
-import { POSTING_WINDOW_DAYS } from "~/server/domains/financial-transaction/policy/settlement-window";
+import {
+  POSTING_WINDOW_DAYS,
+  withinPostingInstantWindow,
+} from "~/server/domains/financial-transaction/policy/settlement-window";
 import {
   amountPayments,
   orderPayments,
   purchasePayments,
   transactionAmounts,
+  transactionAllocations,
   vendorMerchants,
 } from "~/server/domains/financial-transaction/repo/money-read-indexes";
 import { combinedChargeAllocations } from "~/server/domains/purchase-import/policy/combined-charge";
@@ -110,6 +115,7 @@ export type PaymentMatchInput = {
   vendors: (typeof vendor.$inferSelect)[];
   manuals: (typeof manualEntry.$inferSelect)[];
   recordDecisions: (typeof decision.$inferSelect)[];
+  recordedAllocations: (typeof financialTransactionAllocation.$inferSelect)[];
   bindings: Binding[];
   emailPurchaseChoices: ReadonlyMap<string, string>;
   totals: Map<string, bigint | null>;
@@ -486,6 +492,9 @@ function paymentChoices(
           const purchaseId = c.reference("purchase", row.purchaseId);
           if (purchaseId) byOwner.set(purchaseId, { ...row, purchaseId });
         }
+        for (const row of input.recordedAllocations)
+          if (!row.deletedAt && row.transactionId === transaction.id)
+            byOwner.set(row.purchaseId, row);
         const recorded = [...byOwner.values()];
         allocation = {
           owners: new Set(recorded.map((row) => row.purchaseId)),
@@ -595,6 +604,34 @@ function planOrder(
     matches,
     partial,
   };
+}
+
+function chargeChoiceReason(
+  plan: Extract<ReturnType<typeof planOrder>, { kind: "planned" }>,
+) {
+  const [charge] = plan.candidates;
+  if (!charge || plan.candidates.length !== 1)
+    return "more than one charge could match the retained payment";
+  const [payment] = plan.payments;
+  if (!payment || plan.payments.length !== 1)
+    return "the other payments do not have a complete match";
+  if (payment.amountMinor !== charge.amountMinor) return "the amounts differ";
+  if (
+    (payment.tender === "stored_value" && !charge.storedValue) ||
+    (payment.tender === "card" && charge.storedValue)
+  )
+    return "the retained tender differs from the charge account";
+  if (
+    payment.cardLastFour &&
+    !charge.cardLastFours.includes(payment.cardLastFour)
+  )
+    return "the retained card digits are missing from the charge account";
+  if (
+    payment.chargedAt &&
+    !withinPostingInstantWindow(charge.occurredAt, payment.chargedAt)
+  )
+    return "the charge date is outside the retained payment’s posting window";
+  return "a complete payment identity is missing";
 }
 
 function contenderReview(input: PaymentMatchInput, c: Pure) {
@@ -709,6 +746,11 @@ export const paymentMatching: Pick<
       "deletedAt",
     ]),
     source.table(vendor, ["name", "aliases", "deletedAt"], [vendorMerchants]),
+    source.table(
+      financialTransactionAllocation,
+      ["transactionId", "purchaseId", "amountMinor", "deletedAt"],
+      [transactionAllocations],
+    ),
     source.table(vendorAccount, ["ledgerPartyId", "deletedAt"]),
     source.table(recordKey, ["scopeKind", "scopeKey", "entity", "entityId"]),
     source.table(
@@ -1192,6 +1234,11 @@ export const paymentMatching: Pick<
             ]),
             closure.scoped.lookup(manualEntry, manualAllocations, ids),
             closure.scoped.lookup(decision, decidedAllocations, ids),
+            closure.scoped.lookup(
+              financialTransactionAllocation,
+              transactionAllocations,
+              ids,
+            ),
             closure.scoped.rows(vendorAccount, [
               ...new Set(accountChoicesOf[index]!.values()),
             ]),
@@ -1239,6 +1286,7 @@ export const paymentMatching: Pick<
           merchants,
           manuals,
           recorded,
+          recordedAllocations,
           vendorAccounts,
           bindings,
         ] = scopedReads[index]!;
@@ -1299,6 +1347,7 @@ export const paymentMatching: Pick<
             vendors,
             manuals,
             recordDecisions: recorded,
+            recordedAllocations,
             bindings,
             emailPurchaseChoices: emailPurchaseChoicesOf[index]!,
             totals,
@@ -1379,9 +1428,18 @@ export const paymentMatching: Pick<
         for (const order of events.values()) {
           const plan = planFor(order);
           if (plan.kind !== "planned") continue;
-          for (const id of new Set(
-            plan.matches?.map((match) => match.transactionId),
-          )) {
+          for (const id of new Set([
+            ...(plan.matches?.map((match) => match.transactionId) ?? []),
+            ...(!plan.matches && !plan.partial && plan.payments.length === 1
+              ? plan.candidates
+                  .filter(
+                    (candidate) =>
+                      completePaymentMatches(plan.payments, [candidate]) !==
+                      null,
+                  )
+                  .map((candidate) => candidate.id)
+              : []),
+          ])) {
             const contenders = contendersByTransaction.get(id) ?? [];
             contenders.push(order);
             contendersByTransaction.set(id, contenders);
@@ -1425,9 +1483,10 @@ export const paymentMatching: Pick<
           ),
         );
       if (ambiguous) {
+        const reason = chargeChoiceReason(plan);
         publishPaymentReview(() =>
-          c.gap.choose(PAYMENT_REVIEW_QUESTIONS.chargeChoice, {
-            holdKind: "settlement_conflict",
+          c.gap.choose(`${PAYMENT_REVIEW_QUESTIONS.chargeChoice}: ${reason}`, {
+            holdKind: "identity_ambiguity",
             actions: (plan.partial
               ? plan.candidates
               : choicesFor(order).eligible
@@ -1451,7 +1510,7 @@ export const paymentMatching: Pick<
         );
         continue;
       }
-      let competing = false;
+      let competing: "amount" | "identity" | null = null;
       for (const match of plan.matches ?? []) {
         const contenders = contendersFor(match.transactionId);
         if (contenders.length <= 1) {
@@ -1467,39 +1526,47 @@ export const paymentMatching: Pick<
               recordSubject("financialTransaction", match.transactionId),
             )?.kind !== "same"
           )
-            competing = true;
+            competing = "amount";
           continue;
         }
         if (requiresContenderReview(match.transactionId, order, contenders))
-          competing = true;
+          competing = "identity";
       }
       if (competing) {
         publishPaymentReview(() =>
-          c.gap.choose(PAYMENT_REVIEW_QUESTIONS.ownerChoice, {
-            holdKind: "settlement_conflict",
-            actions: (plan.matches ?? []).flatMap((match) => [
-              {
-                channel: "identity" as const,
-                kind: "same" as const,
-                subject: event,
-                field: recordSubject(
-                  "financialTransaction",
-                  match.transactionId,
-                ),
-                label: "Same payment",
-              },
-              {
-                channel: "identity" as const,
-                kind: "distinct" as const,
-                subject: event,
-                field: recordSubject(
-                  "financialTransaction",
-                  match.transactionId,
-                ),
-                label: "Different payment",
-              },
-            ]),
-          }),
+          c.gap.choose(
+            competing === "amount"
+              ? "the accepted payment and the printed order total disagree"
+              : `${PAYMENT_REVIEW_QUESTIONS.ownerChoice}: the charge also matches another order`,
+            {
+              holdKind:
+                competing === "amount"
+                  ? "settlement_conflict"
+                  : "identity_ambiguity",
+              actions: (plan.matches ?? []).flatMap((match) => [
+                {
+                  channel: "identity" as const,
+                  kind: "same" as const,
+                  subject: event,
+                  field: recordSubject(
+                    "financialTransaction",
+                    match.transactionId,
+                  ),
+                  label: "Same payment",
+                },
+                {
+                  channel: "identity" as const,
+                  kind: "distinct" as const,
+                  subject: event,
+                  field: recordSubject(
+                    "financialTransaction",
+                    match.transactionId,
+                  ),
+                  label: "Different payment",
+                },
+              ]),
+            },
+          ),
         );
         continue;
       }

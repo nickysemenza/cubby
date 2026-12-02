@@ -20,6 +20,7 @@ export const kernelAuditProvenance = z.object({
   scope: z.object({ kind: z.string(), key: z.string() }),
   version: z.number().int().nonnegative(),
   inputs: z.array(z.json()),
+  rule: z.string().optional(),
 });
 export type KernelAuditProvenance = z.infer<typeof kernelAuditProvenance>;
 

@@ -18,15 +18,6 @@ const strength = {
   kind: "multiselect",
   options: options(["strong", "medium", "weak"]),
 } as const;
-const clean = {
-  columnId: "clean",
-  label: "Clean",
-  kind: "multiselect",
-  options: [
-    { value: "true", label: "Clean" },
-    { value: "false", label: "Needs review" },
-  ],
-} as const;
 const date = {
   columnId: "date",
   label: "Date",
@@ -63,7 +54,7 @@ const merchant = {
 } as const;
 
 const filters = {
-  all: [strength, clean],
+  all: [strength],
   field: [
     {
       columnId: "entity",
@@ -126,7 +117,6 @@ const filters = {
       range: "number",
     },
     strength,
-    clean,
   ],
 } as const satisfies Record<string, readonly RelationFilter[]>;
 
@@ -138,10 +128,9 @@ export type SuggestionFilterSearchKey =
   | `${Extract<ViewFilter, { nullable: {} }>["columnId"]}Presence`;
 
 const commonSorts = [
-  { key: "ready", label: "Clean first · strongest · newest" },
+  { key: "ready", label: "Strongest · newest" },
   { key: "impact", label: "Most impact" },
   { key: "strength", label: "Strength", column: "strengthRank" },
-  { key: "clean", label: "Clean" },
   { key: "createdAt", label: "Created" },
 ] as const;
 

@@ -3,7 +3,6 @@ import { useQuery } from "@tanstack/react-query";
 import {
   functionalUpdate,
   type ColumnFiltersState,
-  type RowSelectionState,
 } from "@tanstack/react-table";
 import { useMemo, useState } from "react";
 
@@ -11,18 +10,11 @@ import type { RunDecision } from "~/contracts/run-detail.contract";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { SuggestionActions } from "~/entity/suggestions/queue/suggestion-actions";
 import { SuggestionEvidence } from "~/entity/suggestions/queue/suggestion-evidence";
-import { acceptItem } from "~/entity/suggestions/queue/suggestion-review";
-import { useSuggestionReview } from "~/entity/suggestions/queue/suggestion-review-context";
 import { SuggestionReviewProvider } from "~/entity/suggestions/queue/suggestion-review-context";
-import {
-  WhatChanges,
-  ImpactLabels,
-} from "~/entity/suggestions/queue/suggestion-values";
 import RTable from "~/entity/table/table";
 import { suggestions } from "~/integrations/tanstack-query/generated/domains/suggestions.gen";
 import { formatCount } from "~/lib/number-format";
 import { Picker } from "~/ui/combobox/picker";
-import { buildSelectColumn } from "~/ui/data-table/row-selection";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
@@ -31,7 +23,6 @@ import { attachCubbyColumnMeta } from "~/ui/data-table/table-meta";
 import { useLocalTable } from "~/ui/data-table/use-local-table";
 import { EmptyState } from "~/ui/feedback/empty-state";
 import { useHydratedLoading } from "~/ui/hooks/use-hydrated";
-import { Disclosure } from "~/ui/layout/disclosure";
 import { SidePanel, useTableRowStep } from "~/ui/overlays/side-panel";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/text/description";
@@ -89,7 +80,6 @@ function DecisionLedgerBody({
   onFacet,
   caption,
   actionableRows,
-  reviewReady,
 }: {
   rows: readonly RunDecision[];
   total: number;
@@ -98,7 +88,6 @@ function DecisionLedgerBody({
   onFacet: (facet: string | null) => void;
   caption?: string;
   actionableRows?: readonly SuggestionListRow[];
-  reviewReady?: (rows: SuggestionListRow[]) => Promise<number>;
 }) {
   const attentionFor = (row: RunDecision) =>
     row.active &&
@@ -131,9 +120,6 @@ function DecisionLedgerBody({
     [admitted, attention, attentionIds, facet],
   );
   const arrivals = rows.filter((row) => !admittedIds.includes(row.id));
-  const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
-  const [reviewing, setReviewing] = useState(false);
-  const [reviewMessage, setReviewMessage] = useState<string | null>(null);
   const [otherFilters, setOtherFilters] = useState<ColumnFiltersState>([]);
   const [openId, setOpenId] = useState<string | null>(null);
   const filters = useMemo(
@@ -143,7 +129,6 @@ function DecisionLedgerBody({
   const columns = useMemo(
     () =>
       createCubbyColumnCollection<RunDecision>((add) => {
-        if (reviewReady) add(buildSelectColumn<RunDecision>());
         add(
           helper.accessor((row) => presenter.facetOf(row).key, {
             id: "status",
@@ -191,7 +176,7 @@ function DecisionLedgerBody({
           ),
         );
       }),
-    [presenter, reviewReady],
+    [presenter],
   );
   const search = useMemo(
     () => ({
@@ -206,13 +191,6 @@ function DecisionLedgerBody({
     columns,
     getRowId: decisionId,
     search,
-    selection: reviewReady
-      ? {
-          rowSelection,
-          onRowSelectionChange: (update) =>
-            setRowSelection(functionalUpdate(update, rowSelection)),
-        }
-      : undefined,
     columnFilters: filters,
     onColumnFiltersChange: (update) => {
       const next = functionalUpdate(update, filters);
@@ -222,59 +200,6 @@ function DecisionLedgerBody({
     },
   });
   const shown = table.getFilteredRowModel().rows;
-  const selectedIds = Object.keys(rowSelection).filter(
-    (id) => rowSelection[id],
-  );
-  const scoped = selectedIds.length
-    ? admitted.filter((row) => selectedIds.includes(row.id))
-    : shown.map((row) => row.original);
-  const readyFor = (row: RunDecision) =>
-    row.active && row.status === "pending"
-      ? actionableRows?.find(
-          (item) =>
-            item.suggestionId === row.id &&
-            item.clean &&
-            item.actions.some(
-              (action) => action.verb === "accept" && !action.ownerOnly,
-            ) &&
-            acceptItem(item) !== null,
-        )
-      : undefined;
-  const readyScope = scoped.flatMap((row) => {
-    const item = readyFor(row);
-    return item ? [item] : [];
-  });
-  const impacts = [
-    ...new Map(
-      readyScope
-        .flatMap((row) => row.impact)
-        .map((impact) => [`${impact.kind}:${impact.label}`, impact]),
-    ).values(),
-  ];
-  const eligible =
-    !selectedIds.length || readyScope.length === selectedIds.length;
-  const applyReady = async () => {
-    if (!reviewReady || reviewing || !eligible || !readyScope.length) return;
-    const snapshot = readyScope;
-    const actedIds = new Set(snapshot.map((row) => row.suggestionId));
-    setReviewing(true);
-    try {
-      const failures = await reviewReady(snapshot);
-      setReviewMessage(
-        failures
-          ? `${failures} reviews failed. Open evidence to inspect the errors and retry.`
-          : `${snapshot.length} recommendations accepted.`,
-      );
-      if (!failures)
-        setRowSelection((current) =>
-          Object.fromEntries(
-            Object.entries(current).filter(([id]) => !actedIds.has(id)),
-          ),
-        );
-    } finally {
-      setReviewing(false);
-    }
-  };
   const open = admitted.find((row) => row.id === openId);
   const close = () => setOpenId(null);
   return (
@@ -322,49 +247,6 @@ function DecisionLedgerBody({
           </Button>
         ) : null}
       </div>
-      {reviewReady ? (
-        <div className="mb-2 space-y-2">
-          <p className="text-xs text-muted-foreground">
-            {selectedIds.length
-              ? `${selectedIds.length} selected decisions override the filtered view.`
-              : "Scope: ready recommendations in the filtered, loaded view."}{" "}
-            {readyScope.length} clean recommendations can be accepted.
-            {!eligible
-              ? " Every selected decision must be clean and offer acceptance."
-              : ""}
-          </p>
-          {readyScope.length ? (
-            <div>
-              <p className="text-xs text-muted-foreground">
-                On accept:{" "}
-                {impacts.map((impact) => impact.label).join(" · ") ||
-                  "Apply the recorded recommendations"}
-              </p>
-              <Disclosure
-                summary={`Review changes and impact for ${readyScope.length} recommendations`}
-              >
-                <ul className="space-y-2 py-2 text-xs">
-                  {readyScope.map((row) => (
-                    <li key={row.id}>
-                      <WhatChanges row={row} />
-                      <ImpactLabels impact={row.impact} />
-                    </li>
-                  ))}
-                </ul>
-              </Disclosure>
-            </div>
-          ) : null}
-          <Button
-            size="sm"
-            disabled={reviewing || !eligible || !readyScope.length}
-            onClick={() => void applyReady()}
-          >
-            Accept {readyScope.length} ready{" "}
-            {selectedIds.length ? "selected" : "in view"}
-          </Button>
-          {reviewMessage ? <StatusText>{reviewMessage}</StatusText> : null}
-        </div>
-      ) : null}
       <RTable
         table={table}
         embedded
@@ -447,7 +329,7 @@ function RunDecisionQueue({
           Other decisions retain their source links and evidence.
         </Description>
       ) : null}
-      <QueueDecisionLedger
+      <DecisionLedgerBody
         {...props}
         actionableRows={query.data?.items ?? EMPTY_ACTIONS}
       />
@@ -464,18 +346,6 @@ export function DecisionLedger({
     <RunDecisionQueue key={runId} runId={runId} poll={poll} {...props} />
   ) : (
     <DecisionLedgerBody {...props} />
-  );
-}
-
-function QueueDecisionLedger(props: LedgerProps) {
-  const review = useSuggestionReview();
-  return (
-    <DecisionLedgerBody
-      {...props}
-      reviewReady={async (rows) =>
-        (await review.review(rows, (row) => acceptItem(row))).length
-      }
-    />
   );
 }
 

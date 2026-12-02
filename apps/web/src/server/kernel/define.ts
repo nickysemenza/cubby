@@ -4,6 +4,7 @@
  * resulting values. Nothing registers itself; `workflows/kernel-modules.ts`
  * lists every module explicitly.
  */
+import type { AuditFieldChange, AuditEntityKind } from "@cubby/schemas/audit";
 import type { ActorContext } from "@cubby/schemas/context";
 import type { EdgeDefinition } from "@cubby/schemas/entity-definitions/edges";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
@@ -32,6 +33,8 @@ import type { z } from "zod";
 
 import type { Database } from "~/server/db/database";
 
+import type { Computed } from "./compute";
+import type { Difference } from "./diff";
 import type { Reads } from "./reads";
 import type { ColumnValues } from "./row";
 
@@ -442,6 +445,7 @@ export type DecisionInForce = {
 };
 
 export type GapOptions = {
+  cohort?: string;
   since?: Date | null;
   actions?: readonly KernelGapAction[];
 };
@@ -654,7 +658,24 @@ export type Reconciler<In = unknown> = {
  * lane fills nothing and every rewrite of its accepted records waits on a
  * member.
  */
+export type KeyedMatch = {
+  rule: string;
+  receipt?: {
+    entityKind: AuditEntityKind;
+    entityId: string;
+    changes: Record<string, AuditFieldChange>;
+  };
+  verify(): Promise<void>;
+};
+
 export type DriftPolicy = {
+  /** Authorize only this exact publication, under the apply gate. Verify it again after writes. */
+  keyedMatch?(
+    tx: Database,
+    computed: Computed,
+    diff: Difference,
+  ): Promise<KeyedMatch | null>;
+
   /** Prove an isolated insert and return the facts it must preserve. */
   provesInsert?(
     tx: Database,

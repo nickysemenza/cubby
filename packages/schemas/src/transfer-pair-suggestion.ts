@@ -160,10 +160,7 @@ export const transferPairJudgment = z.object({
   blockers: z.array(transferPairBlocker),
   /** Human-readable reasons, one per blocker. */
   reasons: z.array(z.string()),
-  /**
-   * Bulk-acceptable by a member's Accept clean: no blockers. Both legs' labels
-   * are necessary but never sufficient, and never authorize an apply.
-   */
+  /** The statement judgment has no blockers; publication checks both legs again. */
   clean: z.boolean(),
   /** Whether a reviewed apply can proceed, and the refusal when it cannot. */
   apply: z.object({

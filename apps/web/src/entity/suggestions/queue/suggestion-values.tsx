@@ -2,7 +2,6 @@ import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import { suggestionListFamily } from "@cubby/schemas/suggestion-list";
 import type {
-  SuggestionImpact,
   SuggestionListRow,
   SuggestionRecordRef,
 } from "@cubby/schemas/suggestion-list";
@@ -17,8 +16,6 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { renderSuggestedListFieldValue } from "~/entity/display/entity-display";
 import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
 import { formatCurrency } from "~/lib/number-format";
-import { ChipCluster } from "~/ui/records/chip-cluster";
-import { Badge } from "~/ui/reui/badge";
 import { NoneValue } from "~/ui/text/none-value";
 
 /** Older saved projections retain their original provider observation. */
@@ -27,38 +24,6 @@ export const FAMILY_LABEL = mapRecord(
   suggestionListFamily.options,
   (family) => suggestionReviewFamilies[family].label,
 );
-
-/** DESIGN.md action channel: create blue, attach graphite inset, change ochre, remove destructive. */
-
-/** What accepting restores or risks, each as its server-worded label. */
-/** Impact chips; cautions lead so the "+N" never hides one. */
-export function ImpactLabels({ impact }: { impact: SuggestionImpact[] }) {
-  if (!impact.length) return <NoneValue />;
-  const ordered = [
-    ...impact.filter((item) => item.kind === "caution"),
-    ...impact.filter((item) => item.kind !== "caution"),
-  ];
-  // One line: the first label, then "+N" naming the rest. Wrapped badges were
-  // clipped mid-line by the 32px row.
-  return (
-    <ChipCluster
-      lines={1}
-      limit={1}
-      items={ordered.map((item) => ({
-        key: `${item.kind}:${item.label}`,
-        label: item.label,
-        node: (
-          <Badge
-            className="max-w-full min-w-0 shrink"
-            variant={item.kind === "caution" ? "warning" : "outline"}
-          >
-            <span className="truncate">{item.label}</span>
-          </Badge>
-        ),
-      }))}
-    />
-  );
-}
 
 /** A record by shortcode, always as its named link with the entity's mark. */
 export function RecordLink({

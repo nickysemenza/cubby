@@ -25,7 +25,13 @@ import { setCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
 import { decision, factKey, scopeDirty } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { product, productCategory, project, vendor } from "~/server/db/schema";
+import {
+  auditLog,
+  product,
+  productCategory,
+  project,
+  vendor,
+} from "~/server/db/schema";
 import { kernelCtx } from "~/server/domains/run/service/suggestion-sweep.fixtures";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import {
@@ -38,6 +44,7 @@ import {
   createInMemoryVectorizeIndex,
   productionVectorStore,
 } from "~/server/generic/embedding/service/semantic/vector-store";
+import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { reviewSuggestion } from "~/server/generic/suggestions/repo/review";
 import {
   createKernel,
@@ -45,6 +52,7 @@ import {
   defineAsk,
   defineModule,
   emitWrites,
+  reconcileNow,
   startPass,
   withAsk,
 } from "~/server/kernel/api";
@@ -71,6 +79,7 @@ import { applyFieldAuthorityAction } from "./repo/field-actions";
 import { fieldAnswer, type FieldAnswer } from "./repo/field-answer";
 import { readFieldGuess } from "./repo/field-origin";
 import { fieldsPlans } from "./repo/plan";
+import { readResearchBasis, recordFieldResearch } from "./research-record";
 
 const RUN = { budgetMs: 20_000 };
 
@@ -474,6 +483,61 @@ describe("fields scope", () => {
     expect(
       await readFieldGuess(ctx.db, "project", project.entityId, "emoji"),
     ).toMatchObject({ value: "🛠️", confidence: 0.7 });
+  });
+
+  it("receipts a sourced automatic fill once and honors its ordinary correction", async () => {
+    await insertWithShortcode(ctx.db, "ledgerParty", {
+      kind: "member",
+      name: "Synthetic researcher",
+      userId: ctx.actor.userId,
+    });
+    const created = await createRepoEntity(ctx, "project", {
+      name: "Synthetic garden repair",
+      kind: "household",
+    });
+    const field = {
+      entity: "project",
+      id: created.output.id,
+      field: "emoji",
+    } as const;
+    const { basis } = await readResearchBasis(ctx.db, field);
+    const scope = { kind: FIELDS_SCOPE, key: `project:${created.entityId}` };
+    await recordFieldResearch(
+      ctx.db,
+      ctx.actor,
+      {
+        ...field,
+        basis,
+        value: "🛠️",
+        confidence: 0.99,
+        sources: [
+          { note: "The synthetic project brief uses the repair symbol" },
+        ],
+        model: "synthetic-field-research",
+      },
+      async () => {},
+    );
+    const receipts = () =>
+      getDb(ctx.db)
+        .select()
+        .from(auditLog)
+        .where(
+          and(
+            eq(auditLog.entityId, created.entityId),
+            sql`${auditLog.provenance}->>'rule' = 'supported-field-fill'`,
+          ),
+        );
+    await reconcileNow(ctx.db, [scope]);
+    expect((await stored(created.entityId)).emoji).toBe("🛠️");
+    await reconcileNow(ctx.db, [scope]);
+    expect(await receipts()).toHaveLength(1);
+    await applyFieldAuthorityAction(ctx.db, ctx.actor, {
+      ...field,
+      action: "clear",
+    });
+    await reconcileNow(ctx.db, [scope]);
+    expect((await stored(created.entityId)).emoji).toBeNull();
+    expect(await receipts()).toHaveLength(1);
   });
 
   it("fills an open field, keeps a person's value, and never reapplies a ruled-out value", async () => {

@@ -1,5 +1,6 @@
 import {
   auditEntitySchema,
+  paidRetryAuditSubjects,
   type AuditEntityKind,
   type AuditJsonValue,
   type AuditLogListOut,
@@ -27,6 +28,7 @@ import {
   lt,
   lte,
   or,
+  sql,
   type SQL,
 } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
@@ -35,6 +37,7 @@ import { z } from "zod";
 import type { Database } from "~/server/db";
 import { oauthClient } from "~/server/db/auth.schema";
 import { EDGE_KEY_TARGET_ENTITY } from "~/server/db/entity-incoming-edges";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { eqAny } from "~/server/db/helpers/query";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
@@ -182,10 +185,11 @@ export async function getAuditLog(
     cursor?: string; // Opaque composite cursor from `encodeAuditCursor`
   },
 ): Promise<AuditLogListOut> {
-  // Migration 0007 kept each Run's retired dispatch counter as a `run` row.
-  // Run is not an audit subject, so reads expose only auditable kinds.
+  // Retry receipts are the only visible audit rows on these work subjects.
   const conditions: SQL[] = [
     inArray(auditLog.entityKind, auditEntitySchema.options),
+    sql`(${auditLog.entityKind} <> ALL(${textArrayParam(paidRetryAuditSubjects)})
+      OR ${auditLog.provenance}->>'rule' = 'paid-retry-under-one-dollar')`,
   ];
 
   if (params.entityKind) {

@@ -50,7 +50,6 @@ export const recommendationFamily: SuggestionFamilyDeclaration<"recommendation">
                 status: "pending",
                 fingerprint: row.fingerprint,
                 strength: connectionStrength(row.evidence),
-                clean: false,
                 impact: connectionImpact[row.relation],
                 createdAt,
                 matchedRules: [],
@@ -110,7 +109,6 @@ export const recommendationFamily: SuggestionFamilyDeclaration<"recommendation">
       resolved: 0,
       fields: [],
     }),
-    acceptAsIs: () => null,
     ...declareAffectedRecords({
       roles: ["source", "target"],
       forward: () => sql`'[]'::jsonb`,

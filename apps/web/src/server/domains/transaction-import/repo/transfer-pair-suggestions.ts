@@ -18,7 +18,6 @@ export const transferPairSuggestions: SuggestionFamilyDeclaration<"transfer_pair
       resolved: 0,
       fields: [],
     }),
-    acceptAsIs: () => null,
     ...declareAffectedRecords({
       roles: ["outflow", "inflow"],
       forward: () => sql`'[]'::jsonb`,

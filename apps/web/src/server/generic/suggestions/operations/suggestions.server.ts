@@ -4,7 +4,6 @@ import { suggestionsContract } from "~/contracts/suggestions.contract";
 import type { Database } from "~/server/db";
 import { unwrapDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import {
-  acceptCleanSuggestions,
   listSuggestionPage,
   suggestionCountsByFamily,
 } from "~/server/generic/suggestions/repo/suggestion-list";
@@ -37,7 +36,5 @@ export const suggestionsHandlers = implementOperationDomain(
       suggestionRead(context.db, (db) => listSuggestionPage(db, input)),
     counts: (context, input) =>
       suggestionRead(context.db, (db) => suggestionCountsByFamily(db, input)),
-    acceptClean: (context, input) =>
-      acceptCleanSuggestions(context.db, context, input),
   },
 );

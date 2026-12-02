@@ -866,6 +866,48 @@ async function limitRetainedAdmission(
   await limitPassPageTransaction(tx, RETAINED_STATEMENT_MS);
 }
 
+async function admitStandingPurchaserWait(
+  db: Database,
+  sources: readonly RetainedMail[],
+  wait: MailImportAdmission["waitRecheck"],
+) {
+  if (!wait?.evidence.startsWith("standing-purchaser:")) return true;
+  const [source, other] = sources;
+  if (!source || other) return false;
+  const { readStandingPurchaserRecheck } = await import("./purchaser-evidence");
+  const standing = await readStandingPurchaserRecheck(
+    db,
+    source.emailId,
+    source.rawChecksum,
+    wait.outcomeId,
+  );
+  return standing?.evidence === wait.evidence;
+}
+
+async function admissionRevision(
+  input: MailImportAdmission,
+  sources: readonly RetainedMail[],
+) {
+  if (input.senderRecheck) return senderRecheckRevision(input.senderRecheck);
+  if (input.sourceRecheck)
+    return sha256Hex(
+      JSON.stringify([
+        "retained-source",
+        sources.map((source) => [source.id, source.rawChecksum]).sort(),
+      ]),
+    );
+  if (input.waitRecheck)
+    return sha256Hex(
+      JSON.stringify([
+        "waiting-on",
+        input.waitRecheck.outcomeId,
+        input.waitRecheck.evidence,
+      ]),
+    );
+  if (input.capabilityRecheck)
+    return sha256Hex(JSON.stringify(["importer", MAIL_IMPORT_SKILL_REVISION]));
+}
+
 export async function admitMailImport(
   db: Database,
   input: MailImportAdmission,
@@ -995,29 +1037,16 @@ export async function admitMailImport(
               !source.vendorId || source.vendorId === parent?.vendorId,
           )
         : selected;
-      if (!sources.length) return [];
-      const senderRevision = input.senderRecheck
-        ? await senderRecheckRevision(input.senderRecheck)
-        : input.sourceRecheck
-          ? await sha256Hex(
-              JSON.stringify([
-                "retained-source",
-                sources.map((source) => [source.id, source.rawChecksum]).sort(),
-              ]),
-            )
-          : input.waitRecheck
-            ? await sha256Hex(
-                JSON.stringify([
-                  "waiting-on",
-                  input.waitRecheck.outcomeId,
-                  input.waitRecheck.evidence,
-                ]),
-              )
-            : input.capabilityRecheck
-              ? await sha256Hex(
-                  JSON.stringify(["importer", MAIL_IMPORT_SKILL_REVISION]),
-                )
-              : undefined;
+      if (
+        !sources.length ||
+        !(await admitStandingPurchaserWait(
+          databaseForTransaction(tx),
+          sources,
+          input.waitRecheck,
+        ))
+      )
+        return [];
+      const senderRevision = await admissionRevision(input, sources);
       let newEvidenceAt: Date | undefined = input.waitRecheck?.settledAt;
       // After the member lock, so an exclusion that committed while this
       // attempt waited is the proof this attempt uses.
@@ -1396,6 +1425,12 @@ const purchaserAnsweredSql = sql`SELECT * FROM (
     AND account."vendorId"::text = newest.result #>> '{mailOutcome,purchaserGroup,vendorId}'
     AND account."standingMailPurchaser" AND ${notDeleted("account")}
   ) matched ORDER BY at DESC, evidence DESC LIMIT 1`;
+
+const canRecoverPurchaserGroup = sql`
+  newest.result #> '{mailOutcome,purchaserGroup}' IS NULL
+  AND EXISTS (SELECT FROM "VendorAccount" account
+    WHERE account."ledgerPartyId" = ${emailTable.ledgerPartyId}
+      AND account."standingMailPurchaser" AND ${notDeleted("account")})`;
 
 /** No live Mail import holds the Email: its stamp names none, or an ended one. */
 const noLiveMailImportHolder = sql`NOT EXISTS (SELECT 1 FROM "Run" holder
@@ -1844,12 +1879,13 @@ export async function importPendingEmails(
           getDb(tx)
             .select({
               id: orderMail.id,
+              emailId: emailTable.id,
               rawChecksum: orderMail.rawChecksum,
               outcomeId: sql<string>`newest.result #>> '{mailOutcome,id}'`.as(
                 "outcomeId",
               ),
-              settledAt: sql<string>`settled.at::text`.as("settledAt"),
-              evidence: sql<string>`settled.evidence`.as("evidence"),
+              settledAt: sql<string | null>`settled.at::text`.as("settledAt"),
+              evidence: sql<string | null>`settled.evidence`.as("evidence"),
             })
             .from(emailTable)
             .innerJoin(
@@ -1864,10 +1900,7 @@ export async function importPendingEmails(
               sql`true`,
             )
             .innerJoin(run, sql`${run.id} = newest."runId"`)
-            .innerJoin(
-              sql`LATERAL (${purchaserAnsweredSql}) settled`,
-              sql`true`,
-            )
+            .leftJoin(sql`LATERAL (${purchaserAnsweredSql}) settled`, sql`true`)
             .where(
               and(
                 pageIds,
@@ -1884,15 +1917,34 @@ export async function importPendingEmails(
                 noLiveMailImportHolder,
                 notDeleted(emailTable),
                 retainedEmailImportContentCondition(),
-                sql`settled.at > newest."completedAt" OR starts_with(settled.evidence, ${"standing-purchaser:"})`,
-                unattemptedSenderMapping(waitRecheckRevisionSql),
+                sql`(settled.evidence IS NULL AND (${canRecoverPurchaserGroup}))
+                  OR ((settled.at > newest."completedAt")
+                    AND (${unattemptedSenderMapping(waitRecheckRevisionSql)}))`,
               ),
             )
             .orderBy(asc(emailTable.createdAt), asc(emailTable.id)),
         );
         for (const row of answered)
-          await admitBatch([row], () =>
-            admit({
+          await admitBatch([row], async () => {
+            let evidence = row.evidence;
+            let settledAt = row.settledAt
+              ? new Date(row.settledAt.replace(" ", "T") + "Z")
+              : null;
+            if (!evidence) {
+              const { readStandingPurchaserRecheck } =
+                await import("./purchaser-evidence");
+              const standing = await readStandingPurchaserRecheck(
+                db,
+                row.emailId,
+                row.rawChecksum,
+                row.outcomeId,
+              );
+              if (!standing) return [];
+              evidence = standing.evidence;
+              settledAt = standing.updatedAt;
+            }
+            if (!settledAt) return [];
+            return admit({
               ledgerPartyId: target.ledgerPartyId,
               userId: actorId,
               mailboxId: target.mailboxId,
@@ -1903,11 +1955,11 @@ export async function importPendingEmails(
               ],
               waitRecheck: {
                 outcomeId: row.outcomeId,
-                settledAt: new Date(row.settledAt.replace(" ", "T") + "Z"),
-                evidence: row.evidence,
+                settledAt,
+                evidence,
               },
-            }),
-          );
+            });
+          });
       });
       await runStage(3, async () => {
         const outdated = await transaction((tx) =>

@@ -1010,7 +1010,7 @@ describe("scheduled Gmail discovery", () => {
         const pricedOffer = async () => {
           await repositoryQueries(ctx.db).execute(sql`
             INSERT INTO "AiUsage" (feature, provider, model, operation, "standardCost", "durationMs")
-            VALUES (${feature.feature}, 'fixture', 'synthetic', 'test', 0.06, 1)
+            VALUES (${feature.feature}, 'fixture', 'synthetic', 'test', 1.00, 1)
           `);
           const work = await machineryHandlers.operations.needsYou({
             data: {},
@@ -1021,7 +1021,7 @@ describe("scheduled Gmail discovery", () => {
             (item) =>
               item.holdKind === "paid_spend" &&
               item.actions.some(
-                (action) => action.label === "Retry batch (estimated $0.06)",
+                (action) => action.label === "Retry batch (estimated $1.00)",
               ),
           );
           if (!batch)

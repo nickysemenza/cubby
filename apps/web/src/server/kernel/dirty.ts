@@ -153,7 +153,9 @@ export async function markDirty(
       ORDER BY targets.kind, targets.key
       ON CONFLICT ("scopeKind", "scopeKey") DO UPDATE SET
         seq = "ScopeDirty".seq + 1,
-        reason = excluded.reason,
+        -- A peer's committed change requires a fresh computation even when
+        -- another invalidation joins the same pending visit.
+        reason = CASE WHEN "ScopeDirty".reason = 'follow-up' THEN "ScopeDirty".reason ELSE excluded.reason END,
         routine = "ScopeDirty".routine AND excluded.routine,
         attempts = 0,
         "lastError" = NULL,

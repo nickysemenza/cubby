@@ -1178,7 +1178,12 @@ states for the other settled amounts.
   visit, preserving their records and outstanding work.
 - A member's edit can wait up to 2 seconds behind a background apply.
 - Every uncached producer call adds two Neon commits, `sent` and the Answer.
-- A priced retry batch asks for one decision and shows its estimated charge.
+- A priced retry batch below $1 uses the household's automatic approval within
+  funding and stop controls. Its receipt records the quoted price. A batch at
+  $1 or more asks for one decision and shows its estimated charge.
+- A fenced unique match can add a transfer pair or a charge settlement to an
+  accepted scope. The rule authorizes only the named edge and checks the
+  movement and existing spending in the apply transaction.
 - A merge can turn one shortcode into a redirect to another.
 - The dirty queue and the dependency index bring back mark-and-drain. The
   bound on scope kinds in section 2 is what keeps it from growing into the

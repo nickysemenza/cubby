@@ -10,7 +10,6 @@ import {
   type ConnectionProposal,
   type ConnectionRelation,
 } from "@cubby/schemas/entity-connections";
-import { type suggestionReviewInput } from "@cubby/schemas/suggestion";
 import {
   type SuggestionColumnValue,
   type SuggestionCountsOut,
@@ -34,14 +33,13 @@ type ShortcodeEntity = SuggestionRecordRef["entity"];
 
 /**
  * One Suggestion's list facts, read for every row in scope before any row is
- * hydrated: Strength, clean, Impact and its family's declared relation columns.
+ * hydrated: Strength, Impact and its family's declared relation columns.
  */
 export type SuggestionKey = {
   family: SuggestionListFamily;
   suggestionId: string;
   status: z.infer<typeof suggestionStatus>;
   fingerprint: string | null;
-  clean: boolean;
   strength: SuggestionStrength;
   impact: SuggestionImpact[];
   createdAt: Date;
@@ -65,18 +63,15 @@ export const suggestionIdScope = (
 
 export type SuggestionPendingCounts = Pick<
   SuggestionCountsOut["families"][number],
-  "pending" | "clean" | "strong" | "medium" | "weak"
+  "pending" | "strong" | "medium" | "weak"
 >;
 
 export const emptyPendingCounts = (): SuggestionPendingCounts => ({
   pending: 0,
-  clean: 0,
   strong: 0,
   medium: 0,
   weak: 0,
 });
-
-type ReviewItem = z.input<typeof suggestionReviewInput>;
 
 /** What a review must name: the stored fingerprint, or the row itself when it has none. */
 export const reviewKey = (row: {
@@ -122,7 +117,7 @@ type SuggestionOutcomes = {
 /**
  * Presentation for one Suggestion family. Candidate matching, freshness
  * rechecks and apply authority stay with the family's review handler in
- * `suggestion-review.ts`; this adds listing, Strength, Impact and clean.
+ * `suggestion-review.ts`; this adds listing, Strength and Impact.
  */
 export type SuggestionFamilyPresentation<F extends SuggestionListFamily> = {
   /**
@@ -153,8 +148,6 @@ export type SuggestionFamilyPresentation<F extends SuggestionListFamily> = {
     filters: SuggestionListFilters,
     records?: SuggestionFamilyQuery["records"],
   ) => Promise<SuggestionOutcomes>;
-  /** The review item that accepts a clean row exactly as recommended. */
-  acceptAsIs: (row: RowOf<F>) => ReviewItem | null;
 };
 
 export const verbs = (...list: Action["verb"][]): Action[] =>
@@ -175,7 +168,6 @@ export const keyBase = (key: SuggestionKey) => ({
   suggestionId: key.suggestionId,
   fingerprint: reviewKey(key),
   strength: key.strength,
-  clean: key.clean,
   impact: key.impact,
   matchedRules: key.matchedRules,
   automaticRule: key.automaticRule,
@@ -198,8 +190,6 @@ for (const [entity, checks] of Object.entries(dataChecksByEntity))
     const key = `${entity}.${placement.field}`;
     fieldChecks.set(key, [...(fieldChecks.get(key) ?? []), check]);
   }
-
-/** Accept as is: the recommended action; an attach always names its candidate. */
 
 // ------------------------------------------------------------ recommendation
 

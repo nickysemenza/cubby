@@ -1,6 +1,4 @@
 import {
-  acceptCleanSuggestionsInput,
-  type acceptCleanSuggestionsOut,
   suggestionCountsInput,
   suggestionCountsOut,
   suggestionListFamily,
@@ -21,7 +19,6 @@ import {
   gt,
   isNull,
   lt,
-  notInArray,
   or,
   sql,
   type SQL,
@@ -31,10 +28,8 @@ import { z } from "zod";
 import type { Database } from "~/server/db";
 import { getDb, unwrapDb } from "~/server/db/helpers/core";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { compileDeclaredFilters } from "~/server/generic/list/repo/declared-filters";
 import { resolveShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { reviewSuggestionBatch } from "~/server/generic/suggestions/repo/review";
 import { suggestionFamilies } from "~/server/generic/suggestions/repo/suggestion-family-declarations";
 import {
   type SuggestionFactQuery,
@@ -80,7 +75,6 @@ function suggestionKeyFacts(key: SuggestionKey) {
     family: key.family,
     strength: key.strength,
     strengthRank: STRENGTH_RANK[key.strength],
-    clean: String(key.clean),
     createdAt: key.createdAt.toISOString(),
     impact: key.impact.filter((impact) => impact.qualityCheck).length,
     ...Object.fromEntries(
@@ -107,7 +101,6 @@ const FACT_COLUMNS = [
     "family",
     "strength",
     "strengthRank",
-    "clean",
     "createdAt",
     "impact",
     "month",
@@ -238,7 +231,7 @@ function factNeeds(
 }
 
 function sortColumns(by: string) {
-  const ready = ["clean", "strengthRank", "createdAt"];
+  const ready = ["strengthRank", "createdAt"];
   return by === "ready"
     ? ready
     : by === "impact"
@@ -255,10 +248,9 @@ async function preparedFacts(
   db: Database,
   filters: SuggestionListFilters,
   needs: ReadonlySet<string>,
-  cleanOnly = false,
 ) {
   const { families, touching, matchedFamilies, familyScope } =
-    await scopedFamilyQuery(db, filters, cleanOnly);
+    await scopedFamilyQuery(db, filters);
   const selected = families.filter(
     (family) =>
       family === "field" ||
@@ -435,15 +427,8 @@ async function familyQuery(
 const familiesOf = (filters: SuggestionListFilters) =>
   filters.family ? [filters.family] : suggestionListFamily.options;
 
-async function scopedFamilyQuery(
-  db: Database,
-  filters: SuggestionListFilters,
-  cleanOnly = false,
-) {
-  const families = familiesOf(filters).filter(
-    (family) =>
-      !cleanOnly || (family !== "field" && family !== "recommendation"),
-  );
+async function scopedFamilyQuery(db: Database, filters: SuggestionListFilters) {
+  const families = familiesOf(filters);
   const query = await familyQuery(db, filters);
   const storedFamilies = families.filter(
     (family) => family !== "field" && family !== "recommendation",
@@ -515,7 +500,7 @@ export async function listSuggestionPage(
     throw new Error(
       "Cursor was issued for another order; restart without a cursor",
     );
-  const needs = factNeeds(filters, order, ["clean"]);
+  const needs = factNeeds(filters, order);
   const { relation } = await preparedFacts(db, filters, needs);
   const pageQuery = selectFacts(db, sql`suggestion_facts`, undefined, order, {
     limit: input.limit + 1,
@@ -529,14 +514,12 @@ export async function listSuggestionPage(
       vector: SuggestionColumnValue[];
     }[];
     total: number;
-    clean: number;
   }>(sql`
     WITH suggestion_facts AS MATERIALIZED (
       SELECT * FROM ${relation} WHERE ${and(...predicates(filters)) ?? sql`true`}
     )
     SELECT (SELECT coalesce(jsonb_agg(page), '[]'::jsonb) FROM (${pageQuery.getSQL()}) page) AS entries,
-      count(*)::int AS total,
-      count(*) FILTER (WHERE clean = 'true')::int AS clean
+      count(*)::int AS total
     FROM suggestion_facts
   `);
   const totals = result.rows[0];
@@ -554,7 +537,6 @@ export async function listSuggestionPage(
       pageIndex: Math.floor(input.offset / input.limit),
       pageSize: input.limit,
       totalCount: totals?.total ?? 0,
-      cleanCount: totals?.clean ?? 0,
     },
     next:
       more && last
@@ -567,7 +549,7 @@ export async function listSuggestionPage(
   });
 }
 
-/** Per-family counts; pending, clean and Strength follow every filter. */
+/** Per-family counts; pending and Strength follow every filter. */
 export async function suggestionCountsByFamily(
   db: Database,
   raw: z.input<typeof suggestionCountsInput> = {},
@@ -579,7 +561,7 @@ export async function suggestionCountsByFamily(
   const { families, relation, familyScope } = await preparedFacts(
     db,
     filters,
-    factNeeds(filters, [], ["clean", "strength", "entity", "field"]),
+    factNeeds(filters, [], ["strength", "entity", "field"]),
   );
   const familyColumn = relationColumn("family");
   const fieldFamily = sqlEnumConstant(suggestionListFamily, "field");
@@ -597,7 +579,6 @@ export async function suggestionCountsByFamily(
       entity: fieldEntity,
       field: fieldName,
       pending: sql<number>`count(*)::int`,
-      clean: sql<number>`count(*) FILTER (WHERE ${relationColumn("clean")} = 'true')::int`,
       strong: strengthCount("strong"),
       medium: strengthCount("medium"),
       weak: strengthCount("weak"),
@@ -616,7 +597,6 @@ export async function suggestionCountsByFamily(
   for (const row of pendingRows) {
     const counts = pendingByFamily.get(row.family) ?? emptyPendingCounts();
     counts.pending += row.pending;
-    counts.clean += row.clean;
     counts.strong += row.strong;
     counts.medium += row.medium;
     counts.weak += row.weak;
@@ -671,83 +651,4 @@ export async function suggestionCountsByFamily(
   return suggestionCountsOut.parse({
     families: counts,
   });
-}
-
-const acceptAsIs = (row: SuggestionListRow) => {
-  // SAFETY: the row discriminant selects the declaration for that exact row family.
-  return suggestionFamilies[row.family].acceptAsIs(row as never);
-};
-
-/**
- * Accepts up to `limit` clean Suggestions as recommended. The clean set is
- * re-listed here rather than taken from the caller, and each item carries the
- * fingerprint it was listed under, so a Suggestion republished in between
- * (new evidence, maybe no longer clean) is refused rather than applied.
- */
-export async function acceptCleanSuggestions(
-  db: Database,
-  context: EntityKernelContext,
-  raw: z.input<typeof acceptCleanSuggestionsInput>,
-) {
-  const input = acceptCleanSuggestionsInput.parse(raw);
-  const filters = { ...input.filters, status: "pending" as const };
-  const order: SortTerm[] = [{ by: "ready", direction: "desc" }];
-  const { relation } = await preparedFacts(
-    db,
-    filters,
-    factNeeds(filters, order),
-    true,
-  );
-  const entries = await selectFacts(
-    db,
-    relation,
-    filters,
-    order,
-    { limit: input.limit, offset: 0 },
-    [
-      sql`${relationColumn("clean")} = 'true'`,
-      input.skip.length
-        ? notInArray(relationColumn("id"), input.skip)
-        : undefined,
-    ],
-  );
-  const hydrated = await pagedRows(db, entries, filters);
-  const rows = entries.flatMap((entry) => {
-    const row = hydrated.get(entry.id);
-    return row ? [row] : [];
-  });
-  const results: z.infer<typeof acceptCleanSuggestionsOut> = [];
-  const settledPairs = new Set<string>();
-  for (const row of rows) {
-    // SAFETY: the row discriminant selects the matching family's callback.
-    const pairKey =
-      suggestionFamilies[row.family].pairKey?.(row as never) ?? null;
-    if (pairKey && settledPairs.has(pairKey)) {
-      results.push({
-        suggestionId: row.suggestionId,
-        ok: true,
-        applied: false,
-        status: "settled_by_pair",
-        reason: "The same transfer pair was accepted earlier in this batch.",
-      });
-      continue;
-    }
-    const item = acceptAsIs(row);
-    if (!item) {
-      results.push({
-        suggestionId: row.suggestionId,
-        ok: false,
-        error: "No longer clean under the current rules; review it on its own.",
-      });
-      continue;
-    }
-    const [result] = await reviewSuggestionBatch(db, context, {
-      items: [item],
-    });
-    if (result) {
-      results.push(result);
-      if (result.ok && result.applied && pairKey) settledPairs.add(pairKey);
-    }
-  }
-  return results;
 }

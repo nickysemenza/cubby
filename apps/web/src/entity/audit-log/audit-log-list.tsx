@@ -159,6 +159,70 @@ interface AuditLogListProps {
   session?: AuditLogSession;
 }
 
+const changeRuleLabel = (rule: string) => {
+  switch (rule) {
+    case "unique-own-account-transfer":
+      return "Own-account transfer pairs";
+    case "unique-charge-settlement":
+      return "Charge and order matches";
+    case "standing-vendor-purchaser":
+      return "Standing Vendor Account purchasers";
+    case "paid-retry-under-one-dollar":
+      return "Paid retries under $1";
+    case "supported-field-fill":
+      return "Supported field fills";
+    default:
+      return rule || "Other changes";
+  }
+};
+
+function RuleHistory({
+  entries,
+  showEntityLink,
+  showTransferLegs,
+  footer,
+}: {
+  entries: readonly AuditGroup[number][];
+  showEntityLink: boolean;
+  showTransferLegs: boolean;
+  footer: ReactNode;
+}) {
+  const byRule = new Map<string, AuditGroup>();
+  for (const entry of entries) {
+    const rule = entry.provenance?.rule ?? "";
+    if (
+      !showTransferLegs &&
+      rule === "unique-own-account-transfer" &&
+      entry.entityKind === "financialTransaction"
+    )
+      continue;
+    const group = byRule.get(rule);
+    if (group) group.push(entry);
+    else byRule.set(rule, [entry]);
+  }
+  return (
+    <RecordList
+      variant="timeline"
+      aria-label="Changes by Cubby"
+      footer={footer}
+    >
+      {[...byRule].map(([rule, changes]) => (
+        <Fragment key={rule}>
+          <RecordHeading label={changeRuleLabel(rule)} />
+          {foldAuditEntries(changes).map((group) => (
+            <Fragment key={group[0]!.entryKey}>
+              <AuditRecordRow group={group} showEntityLink={showEntityLink} />
+              {group.map((entry) => (
+                <CubbyFieldActions key={entry.entryKey} entry={entry} />
+              ))}
+            </Fragment>
+          ))}
+        </Fragment>
+      ))}
+    </RecordList>
+  );
+}
+
 export function AuditLogList({
   extra,
   cubbyChanges = false,
@@ -341,7 +405,14 @@ export function AuditLogList({
       </Button>
     </Row>
   ) : null;
-  const list = (
+  const list = cubbyChanges ? (
+    <RuleHistory
+      entries={entries}
+      showEntityLink={showEntityLink}
+      showTransferLegs={!!entityKind || !!entityId}
+      footer={loadMore}
+    />
+  ) : (
     <RecordList variant="timeline" aria-label="Activity" footer={loadMore}>
       {days.map((day) => (
         <Fragment key={day.label}>
@@ -359,11 +430,6 @@ export function AuditLogList({
                   group={item.group}
                   showEntityLink={showEntityLink}
                 />
-                {cubbyChanges
-                  ? item.group.map((entry) => (
-                      <CubbyFieldActions key={entry.entryKey} entry={entry} />
-                    ))
-                  : null}
               </Fragment>
             ) : (
               <Fragment key={item.key}>{item.node}</Fragment>

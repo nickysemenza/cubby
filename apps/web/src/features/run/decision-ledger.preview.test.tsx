@@ -1,12 +1,9 @@
-import type { SuggestionListRow } from "@cubby/schemas/suggestion-list";
-import { render, screen, waitFor, within } from "@testing-library/react";
-import { fromPartial } from "@total-typescript/shoehorn";
+import { render, screen, within } from "@testing-library/react";
 import { useState } from "react";
 import { expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
 
 import type { RunDecision } from "~/contracts/run-detail.contract";
-import { acceptItem } from "~/entity/suggestions/queue/suggestion-review";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
 import { DecisionLedger } from "./decision-ledger";
@@ -118,75 +115,6 @@ it("preserves attention rows and the inspector after resolution while arrivals w
     expect(
       await screen.findByRole("row", { name: new RegExp(blockedRow.id) }),
     ).toBeVisible();
-  } finally {
-    harness.dispose();
-  }
-});
-
-it("selected clean decisions override filtered-ready scope and retain review fingerprints", async () => {
-  await page.viewport(1440, 1200);
-  const harness = createBrowserTestHarness();
-  try {
-    const rows = [
-      decision("00000000-0000-4000-8000-000000000011"),
-      decision("00000000-0000-4000-8000-000000000012"),
-      decision("00000000-0000-4000-8000-000000000013"),
-    ];
-    const queue = rows.map((row, index) =>
-      fromPartial<SuggestionListRow>({
-        id: row.id,
-        suggestionId: row.id,
-        family: "product_pair",
-        clean: index < 2,
-        fingerprint: `synthetic-fingerprint-${index}`,
-        actions: [{ verb: "accept", ownerOnly: false }],
-        impact: [{ kind: "resolves", label: `Impact ${index}` }],
-        evidence: { description: `Change ${index}` },
-      }),
-    );
-    const requests: ReturnType<typeof acceptItem>[] = [];
-    render(
-      <DecisionLedger
-        rows={rows}
-        total={3}
-        presenter={presenter}
-        facet={null}
-        onFacet={() => {}}
-        actionableRows={queue}
-        reviewReady={async (scope) => {
-          requests.push(...scope.map((row) => acceptItem(row)));
-          return 0;
-        }}
-      />,
-      { wrapper: harness.wrapper },
-    );
-    expect(
-      await screen.findByRole("button", { name: "Accept 2 ready in view" }),
-    ).toBeEnabled();
-    const row = screen.getByRole("row", {
-      name: new RegExp(rows[0]?.id ?? "missing"),
-    });
-    await userEvent.click(
-      within(row).getByRole("checkbox", { name: "Select row" }),
-    );
-    expect(await screen.findByText(/On accept: Impact 0/)).toBeVisible();
-    await userEvent.type(
-      screen.getByPlaceholderText("Search account, amount, ID"),
-      rows[1]?.id ?? "missing",
-    );
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("row", {
-          name: new RegExp(rows[0]?.id ?? "missing"),
-        }),
-      ).toBeNull(),
-    );
-    await userEvent.click(
-      screen.getByRole("button", { name: "Accept 1 ready selected" }),
-    );
-    expect(requests).toHaveLength(1);
-    expect(requests[0]?.suggestionId).toBe(rows[0]?.id);
-    expect(requests[0]?.expectedFingerprint).toBe("synthetic-fingerprint-0");
   } finally {
     harness.dispose();
   }

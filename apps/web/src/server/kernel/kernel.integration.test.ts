@@ -13,6 +13,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
  */
 import { z } from "zod";
 
+import { setAiBudget } from "~/server/ai/budget";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import type { Database } from "~/server/db/database";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
@@ -46,6 +47,10 @@ import {
 import { manualTransactionEvidence } from "~/server/domains/financial-transaction/repo/manual-evidence";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { mailOwnerUserIdSql } from "~/server/domains/purchase-import/repo/order-evidence";
+import {
+  resumeAutomaticAi,
+  stopAutomaticAi,
+} from "~/server/domains/run/repo/automatic-ai-stop";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import {
   cancelRunWork,
@@ -4189,7 +4194,7 @@ describe("evidence-facts kernel", () => {
     ]);
     await q.execute(sql`
       INSERT INTO "AiUsage" (feature, provider, model, operation, "standardCost", "durationMs")
-      VALUES (${metered.feature}, 'fixture', 'synthetic', 'test', 0.06, 1)
+      VALUES (${metered.feature}, 'fixture', 'synthetic', 'test', 0.50, 1)
     `);
     const paid = await meteredKernel.needsYou(ctx.db, { memberPartyId: null });
     expect(paid.items).toMatchObject([
@@ -4199,7 +4204,7 @@ describe("evidence-facts kernel", () => {
         gapKind: "answer",
         since: expect.any(String),
         actions: [
-          { label: "Retry batch (estimated $0.12)", value: "retry" },
+          { label: "Retry batch (estimated $1.00)", value: "retry" },
           { label: "Give up on batch", value: "abandoned" },
         ],
       },
@@ -4232,6 +4237,69 @@ describe("evidence-facts kernel", () => {
     expect(
       (await meteredKernel.needsYou(ctx.db, { memberPartyId: null })).items,
     ).toEqual([]);
+  });
+
+  it("records one 99 cent batch of three exhausted retries when funding and automatic work allow it", async () => {
+    const produce = vi.fn(async () => ({ output: "synthetic answer" }));
+    const metered = defineAsk({
+      feature: "fixture.paid-recovery",
+      producer: "model",
+      promptVersion: "synthetic",
+      input: z.string(),
+      output: z.string(),
+      maxAttempts: 1,
+      produce,
+    });
+    const { registry, run, needsYou } = createKernel([
+      defineModule({ name: "paidRecovery", asks: [metered] }),
+    ]);
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic automatic retry target",
+    });
+    const q = repositoryQueries(ctx.db);
+    await q.execute(sql`
+      WITH filed AS (
+        INSERT INTO "Ask" ("inputHash", feature, producer, "promptVersion", input, state, attempts)
+        SELECT 'synthetic-paid-exhausted-' || n, ${metered.feature}, ${metered.producer}, ${metered.promptVersion},
+          jsonb_build_object('input', 'synthetic claim ' || n, 'promptVersion', 'synthetic'),
+          ${ASK.queued}, 1 FROM generate_series(1, 3) n
+        RETURNING id
+      )
+      INSERT INTO "AskScope" ("askId", "scopeKind", "scopeKey")
+      SELECT id, ${"record"}, ${`vendor:${vendor.id}`} FROM filed
+    `);
+    await q.execute(sql`
+      UPDATE "Ask" SET "maxAttempts" = 1 WHERE feature = ${metered.feature};
+    `);
+    await q.execute(sql`
+      INSERT INTO "AiUsage" (feature, provider, model, operation, "standardCost", "durationMs")
+      VALUES (${metered.feature}, 'fixture', 'synthetic', 'test', 0.33, 1)
+    `);
+    await setAiBudget(ctx.db, { paidLimitUsd: 0.5, planLimitUsd: 2 });
+    await run(ctx.db, RUN);
+    expect(produce).not.toHaveBeenCalled();
+    await setAiBudget(ctx.db, { paidLimitUsd: 1, planLimitUsd: 2 });
+    await stopAutomaticAi(ctx.db, ctx.actor);
+    await run(ctx.db, RUN);
+    expect(produce).not.toHaveBeenCalled();
+    expect((await needsYou(ctx.db, { memberPartyId: null })).items).toEqual([]);
+    expect(
+      (await q.select().from(auditLog).where(eq(auditLog.entityId, vendor.id)))
+        .length,
+    ).toBe(0);
+    await resumeAutomaticAi(ctx.db);
+    await run(ctx.db, RUN);
+    expect(registry.asks.get(metered.feature)).toBeDefined();
+    expect(produce).toHaveBeenCalledTimes(3);
+    await run(ctx.db, RUN);
+    expect(
+      await q.select().from(auditLog).where(eq(auditLog.entityId, vendor.id)),
+    ).toMatchObject([
+      {
+        provenance: { rule: "paid-retry-under-one-dollar" },
+        changes: { retryQuote: { to: 0.99 }, requests: { to: 3 } },
+      },
+    ]);
   });
 
   it("fences a shared decision first requested by another scope in an earlier round", async () => {

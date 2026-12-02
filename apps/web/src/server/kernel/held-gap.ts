@@ -61,11 +61,17 @@ export function classifiedGapSql(
   const holdKind = sql`CASE
     WHEN jsonb_array_length(${actions}) = 0 OR ${content("actor")} <> 'you' THEN NULL
     WHEN ${content("input")} = ${HELD_BASELINE_INPUT} THEN ${driftHold}
+    WHEN ${content("workClass")} = ${work.member_hold}
+      AND ${content("holdKind")} = ${hold.settlement_conflict}
+      AND ((${scopeKind} = 'transferPair' AND ${content("input")} = 'which opposite bank event is the same transfer')
+        OR (${scopeKind} = 'purchaseEvent' AND ${scopeKey} LIKE 'payment:%'
+          AND ${content("input")} = 'which bank charge pays this order'))
+      THEN ${hold.identity_ambiguity}
     WHEN ${content("workClass")} = ${work.member_hold} THEN ${content("holdKind")}
     WHEN ${content("workClass")} IS NOT NULL OR ${content("kind")} <> ${kind.decision} OR ${scopeKind} = 'fields' THEN NULL
     WHEN ${actions} @> '[{"channel":"identity"}]'::jsonb
       THEN CASE WHEN ${scopeKind} = 'transferPair' OR (${scopeKind} = 'purchaseEvent' AND ${scopeKey} LIKE 'payment:%')
-        THEN ${hold.settlement_conflict} ELSE ${hold.duplicate} END
+        THEN ${hold.identity_ambiguity} ELSE ${hold.duplicate} END
     WHEN EXISTS (SELECT FROM jsonb_array_elements(${actions}) action
       WHERE action->>'field' IN ('accountId', 'vendorId', 'purchaseId', ${"link"}::text) OR action->>'field' LIKE 'link:%')
       THEN ${hold.identity_ambiguity}
@@ -73,7 +79,7 @@ export function classifiedGapSql(
   return sql`SELECT (${gap}) || jsonb_build_object(
       'workClass', CASE WHEN classification.hold IS NOT NULL THEN ${work.member_hold}
         WHEN ${content("workClass")} IS NOT NULL THEN ${content("workClass")}
-        WHEN ${content("kind")} IN (${kind.evidence}, ${kind.time}) AND ${content("actor")} <> ${"agent"}::text THEN ${work.evidence_wait}
+        WHEN ${content("kind")} IN (${kind.evidence}, ${kind.time}) THEN ${work.evidence_wait}
         WHEN ${content("kind")} = ${kind.answer} AND ${content("actor")} <> 'you' THEN ${work.evidence_wait}
         ELSE ${work.agent_work} END,
       'holdKind', classification.hold,

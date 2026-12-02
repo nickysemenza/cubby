@@ -13,6 +13,7 @@ import { sha256Hex } from "@cubby/shared/sha256";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { createRepoEntity } from "tooling/factories/repo";
+import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it, vi } from "vitest";
 
@@ -53,9 +54,11 @@ import { loadRunDetail } from "~/server/domains/run/repo/run-detail";
 import { insertOperation } from "~/server/domains/run/repo/run-operation";
 import { getRunWorkProgress } from "~/server/domains/run/repo/work-progress";
 import { kernelCtx } from "~/server/domains/run/service/suggestion-sweep.fixtures";
+import { machineryHandlers } from "~/server/domains/work/operations/machinery.server";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { withErrorReporting } from "~/server/errors/report-error";
 import { reviewSuggestion } from "~/server/generic/suggestions/repo/review";
+import { systemPrincipal } from "~/server/http/authenticate";
 import { createKernel, defineModule } from "~/server/kernel/api";
 import { runOnePass } from "~/server/kernel/pass";
 import { readPasses } from "~/server/kernel/pass.fixtures";
@@ -151,6 +154,135 @@ describe("mail research admission", () => {
     if (!mail) throw new Error("Synthetic mail fixture did not persist");
     return { party, mail };
   }
+
+  it("answers live purchaser groups for older mail once and readmits only their verified originals", async () => {
+    const { party, mail } = await source();
+    const next = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      mailboxId: mail.mailboxId,
+      messageId: "synthetic-second-direct-receipt",
+      sender: mail.sender,
+      checksum: "b".repeat(64),
+    });
+    const forwarded = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      mailboxId: mail.mailboxId,
+      messageId: "synthetic-forwarded-receipt",
+      sender: mail.sender,
+      subject: "Fwd: Synthetic receipt",
+      checksum: "c".repeat(64),
+    });
+    const originals = [mail, next, forwarded];
+    await getDb(ctx.db).insert(account).values({
+      id: crypto.randomUUID(),
+      accountId: mail.mailboxId,
+      providerId: "google",
+      userId: ctx.actor.userId,
+      updatedAt: new Date(),
+    });
+    await setMailImport(ctx.db, { mailboxId: mail.mailboxId, enabled: true });
+    const [holder] = await startMailImport(ctx.db, {
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      messageIds: originals.map(({ id }) => id),
+    });
+    const holderId = parseEntityId("run", holder!.runId);
+    for (const original of originals)
+      await settleMail(ctx.db, {
+        mail: original,
+        importRunId: holderId,
+        status: "unsettled",
+        detail: "Synthetic purchaser question",
+        judgment: {
+          kind: "unresolved",
+          category: "identity_ambiguity",
+          question: "purchaser",
+          reason: "Synthetic purchaser question",
+        },
+      });
+    await getDb(ctx.db)
+      .update(run)
+      .set({
+        status: "needs_review",
+        endedAt: new Date(),
+      })
+      .where(eq(run.id, holderId));
+    const vendor = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic receipt shop",
+      website: "https://shop.example",
+    });
+    const request = {
+      principal: systemPrincipal({
+        ...buildKernelContext(ctx.db, ctx.actor.userId),
+        actorContext: ctx.actor,
+      }),
+      headers: new Headers(),
+      signal: new AbortController().signal,
+    };
+    const read = async () => {
+      const result = await machineryHandlers.operations.needsYou({
+        data: {},
+        request,
+      });
+      if (!result.ok) throw new Error(result.error.message);
+      return result.data;
+    };
+    const before = (await read()).items.filter(
+      (row) => row.reconciler === "email:import-gap",
+    );
+    expect(before).toHaveLength(2);
+    const group = before.find((row) => row.descendantCount === 2)!;
+    expect(group.cluster.count).toBe(2);
+    const answer = group.actions.find(
+      (action) => action.field === "groupAnswer",
+    )!;
+    const { label: _label, ...decision } = answer;
+    const result = await machineryHandlers.operations.decide({
+      data: {
+        entity: group.entity,
+        id: group.shortcode,
+        decisions: [decision],
+        basis: {
+          input: group.firstGap,
+          since: group.since,
+          actions: group.actions,
+        },
+      },
+      request,
+    });
+    if (!result.ok) throw new Error(result.error.message);
+    const saved = await getDb(ctx.db).select().from(vendorAccount);
+    expect(saved).toContainEqual(
+      expect.objectContaining({
+        vendorId: vendor.entityId,
+        ledgerPartyId: party.id,
+        standingMailPurchaser: true,
+      }),
+    );
+    expect(
+      (await read()).items.filter(
+        (row) => row.reconciler === "email:import-gap",
+      ),
+    ).toMatchObject([
+      { entity: "email", descendantCount: null, cluster: { count: 1 } },
+    ]);
+    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+    const installed = await getDb(ctx.db)
+      .select()
+      .from(emailTable)
+      .where(
+        inArray(
+          emailTable.id,
+          originals.map(({ emailId }) => emailId),
+        ),
+      );
+    expect(
+      installed
+        .filter((row) => row.runId !== holderId)
+        .map((row) => row.id)
+        .sort(),
+    ).toEqual([mail.emailId, next.emailId].sort());
+  });
   // Any ended holder readmits only on a new evidence revision: readmitting
   // from failed or retired holders without one re-spent coordinators.
   it.each([

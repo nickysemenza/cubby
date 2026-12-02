@@ -38,6 +38,9 @@ import { ASK, STAGE } from "./vocab";
 const clusterKeySql = (entity: SQL, scopeKind: SQL, gap: SQL) => sql`coalesce(
   (SELECT action->'value'->>'groupKey' FROM jsonb_array_elements(coalesce((${gap})->'actions', '[]'::jsonb)) action
     WHERE action->>'field' = ${GROUP_ANSWER_FIELD} LIMIT 1),
+  CASE WHEN (${gap})->>'cohort' IS NOT NULL THEN md5(jsonb_build_array(
+    ${entity}::text, ${scopeKind}::text, (${gap})->>'kind', (${gap})->>'holdKind', (${gap})->>'cohort'
+  )::text) END,
   md5((
   jsonb_build_array(${entity}::text, ${scopeKind}::text, (${gap})->>'kind', (${gap})->>${"input"},
     (SELECT coalesce(jsonb_agg(jsonb_build_array(a->>'channel', a->>'kind', a->>${"field"}, a->>${"label"})
@@ -370,6 +373,9 @@ export async function readNeedsYou(
           'since', page.since,
           'firstGap', page."firstGap",
           'actions', page.gap->'actions',
+          'descendantCount', CASE WHEN page.gap->'actions' @>
+            jsonb_build_array(jsonb_build_object('field', ${GROUP_ANSWER_FIELD}::text))
+            THEN page.cluster_count END,
           'reconciler', page."scopeKind", 'gapKind', page.gap->>'kind',
           'workClass', page.gap->>'workClass', 'holdKind', page.gap->>'holdKind',
           'cluster', jsonb_build_object('key', page.cluster, ${"count"}::text, page.cluster_count, 'sample', samples.sample)

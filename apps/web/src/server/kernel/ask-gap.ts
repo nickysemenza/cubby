@@ -4,11 +4,16 @@ import type { KernelGap, KernelGapAction } from "@cubby/schemas/kernel/stage";
 import { sql } from "drizzle-orm";
 
 import { formatCurrency } from "~/lib/number-format";
+import { roundTo } from "~/lib/round-to";
+import { AUTOMATIC_PAID_RETRY_LIMIT_CENTS } from "~/server/ai/funding";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { storedContentRejection } from "~/server/kernel/ask-rejection";
+import {
+  askStuckSql,
+  storedContentRejection,
+} from "~/server/kernel/ask-rejection";
 import { isoText } from "~/server/kernel/sql-time";
 
 import { isIncludedAskRoute } from "./define";
@@ -202,7 +207,7 @@ export async function unknownAskRetry(db: Database, inputHash: string) {
 export async function readAskRetryWork(
   db: Database,
   registry: KernelRegistry,
-  memberPartyId: string | null,
+  memberPartyId: string | null | undefined,
 ) {
   const rows = await repositoryQueries(db).execute<{
     feature: string;
@@ -213,13 +218,27 @@ export async function readAskRetryWork(
     entity: string;
     abandoned: boolean;
     shortcode: string;
+    entityId: string;
+    billingOwner: string | null;
+    automaticallyRetried: boolean;
   }>(sql`
     SELECT a.feature, a."inputHash", a.input->'input' AS input, a."includedRoute",
       ${isoText(sql`coalesce(a."sentAt", a."createdAt")`)} AS since,
-      target.kind AS entity, target.shortcode, a."cancelledAt" IS NOT NULL AS abandoned
+      target.kind AS entity, target.shortcode, target.id AS "entityId",
+      CASE target.kind
+        WHEN ${entitySchema.enum.email} THEN
+          (SELECT m."ledgerPartyId" FROM "Email" m WHERE m.id = target.id AND ${notDeleted("m")})
+        WHEN ${entitySchema.enum.run} THEN
+          (SELECT r."ledgerPartyId" FROM "Run" r WHERE r.id = target.id AND ${notDeleted("r")})
+      END AS "billingOwner",
+      a."cancelledAt" IS NOT NULL AS abandoned,
+      EXISTS (SELECT FROM "Decision" d
+        WHERE d.subject = 'ask:' || a."inputHash" AND d.slot = ${ASK_OUTCOME_FIELD}
+          AND d."actorKind" = ${"system"} AND d.kind = ${"set"} AND d.value = '"retry"'::jsonb)
+        AS "automaticallyRetried"
     FROM "Ask" a
     CROSS JOIN LATERAL (
-      SELECT e.kind, e.shortcode FROM "AskScope" waiter
+      SELECT e.kind, e.shortcode, e.id FROM "AskScope" waiter
       CROSS JOIN LATERAL (
         SELECT CASE WHEN pg_input_is_valid(split_part(waiter."scopeKey", ':', 2), ${"uuid"})
           THEN split_part(waiter."scopeKey", ':', 2)::uuid END AS id,
@@ -235,17 +254,18 @@ export async function readAskRetryWork(
       JOIN "Entity" e ON e.id = ref.id AND e.kind = ref.kind
       WHERE waiter."askId" = a.id AND waiter."cancelledAt" IS NULL
         AND ${notDeleted("e")} AND e."mergedIntoId" IS NULL AND e.shortcode IS NOT NULL
-        AND (e.kind <> ${entitySchema.enum.email}::text OR EXISTS (
-          SELECT FROM "Email" mail WHERE mail.id = e.id AND ${notDeleted("mail")} AND mail."ledgerPartyId" = ${memberPartyId}::uuid
+        AND (${memberPartyId === undefined} OR e.kind <> ${entitySchema.enum.email}::text OR EXISTS (
+          SELECT FROM "Email" mail WHERE mail.id = e.id AND ${notDeleted("mail")} AND mail."ledgerPartyId" = ${memberPartyId ?? null}::uuid
         ))
-        AND (e.kind <> ${entitySchema.enum.run}::text OR EXISTS (
+        AND (${memberPartyId === undefined} OR e.kind <> ${entitySchema.enum.run}::text OR EXISTS (
           SELECT FROM "Run" run WHERE run.id = e.id AND ${notDeleted("run")}
-            AND (run."ledgerPartyId" IS NULL OR run."ledgerPartyId" = ${memberPartyId}::uuid)
+            AND (run."ledgerPartyId" IS NULL OR run."ledgerPartyId" = ${memberPartyId ?? null}::uuid)
         ))
       ORDER BY (e.kind = ${entitySchema.enum.run}::text), (e.kind = 'imageJob'), e.kind, e.shortcode
       LIMIT 1
     ) target
-    WHERE a.state = ${ASK.unknown}
+    WHERE (${askStuckSql(sql`a`)} OR (a.state = ${ASK.unknown} AND a."cancelledAt" IS NOT NULL))
+      AND NOT coalesce(a."claimDeadline" > now(), false)
     ORDER BY since, a."inputHash"`);
   const candidates = rows.rows.map((row) => {
     const declaration = registry.asks.get(row.feature);
@@ -310,43 +330,76 @@ export async function readAskRetryWork(
       });
       continue;
     }
-    const group = `${row.feature}:${feature}`;
+    const group = JSON.stringify([
+      row.billingOwner,
+      row.feature,
+      feature,
+      row.automaticallyRetried,
+    ]);
     const batch = grouped.get(group);
     if (batch) batch.rows.push(row);
     else grouped.set(group, { price, rows: [row] });
   }
-  const paid = [...grouped].map(([group, batch]) => {
-    const [first] = batch.rows;
-    const inputHashes = batch.rows.map((row) => row.inputHash).sort();
-    const dollars = formatCurrency(
-      Math.ceil(batch.price * inputHashes.length * 100) / 100,
-    );
-    const basis = hashCanonical([group, inputHashes, dollars]);
-    const action = (value: AskOutcome, label: string): KernelGapAction => ({
-      channel: "assignment",
-      kind: "set",
-      subject: `ask-batch:${basis}`,
-      field: ASK_BATCH_FIELD,
-      value,
-      label,
-    });
-    return {
-      inputHashes,
-      item: {
-        entity: first.entity,
-        shortcode: first.shortcode,
-        firstGap: `Retry ${inputHashes.length} requests for ${first.label} (estimated ${dollars})`,
-        since: first.since,
-        reconciler: first.feature,
-        gapKind: "answer" as const,
-        workClass: "member_hold" as const,
-        holdKind: "paid_spend" as const,
-        actions: [
-          action("retry", `Retry batch (estimated ${dollars})`),
-          action("abandoned", "Give up on batch"),
-        ] satisfies [KernelGapAction, ...KernelGapAction[]],
-      },
-    };
-  });
-  return { paid, other };
+  const batches = await Promise.all(
+    [...grouped].map(async ([group, batch]) => {
+      const [first] = batch.rows;
+      const inputHashes = batch.rows.map((row) => row.inputHash).sort();
+      const cents = Math.ceil(
+        roundTo(batch.price * inputHashes.length * 100, 8),
+      );
+      const dollars = formatCurrency(cents / 100);
+      const basis = await hashCanonical([group, inputHashes, cents]);
+      const action = (value: AskOutcome, label: string): KernelGapAction => ({
+        channel: "assignment",
+        kind: "set",
+        subject: `ask-batch:${basis}`,
+        field: ASK_BATCH_FIELD,
+        value,
+        label,
+      });
+      return {
+        inputHashes,
+        cents,
+        basis,
+        entityId: first.entityId,
+        automaticallyRetried: batch.rows.some(
+          (row) => row.automaticallyRetried,
+        ),
+        item: {
+          entity: first.entity,
+          shortcode: first.shortcode,
+          firstGap: `Retry ${inputHashes.length} requests for ${first.label} (estimated ${dollars})`,
+          since: first.since,
+          reconciler: first.feature,
+          gapKind: "answer" as const,
+          workClass: "member_hold" as const,
+          holdKind: "paid_spend" as const,
+          actions: [
+            action("retry", `Retry batch (estimated ${dollars})`),
+            action("abandoned", "Give up on batch"),
+          ] satisfies [KernelGapAction, ...KernelGapAction[]],
+        },
+      };
+    }),
+  );
+  const paid = batches.filter(
+    ({ cents }) => cents >= AUTOMATIC_PAID_RETRY_LIMIT_CENTS,
+  );
+  const automatic = batches.filter(
+    ({ cents, automaticallyRetried }) =>
+      cents < AUTOMATIC_PAID_RETRY_LIMIT_CENTS && !automaticallyRetried,
+  );
+  for (const { cents, automaticallyRetried, item } of batches)
+    if (cents < AUTOMATIC_PAID_RETRY_LIMIT_CENTS) {
+      const { actions: _actions, ...row } = item;
+      other.push({
+        ...row,
+        firstGap: automaticallyRetried
+          ? "A provider outcome after the automatic paid retry"
+          : "Funding for the automatic retry batch",
+        workClass: "evidence_wait" as const,
+        holdKind: null,
+      });
+    }
+  return { paid, automatic, other };
 }
