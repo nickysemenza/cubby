@@ -1009,7 +1009,7 @@ async function acquireEligible(
       ),
     });
 
-    const value = (await serialize(() =>
+    const publishCurrent = () =>
       publishGmailEvidence<GmailAcquisitionOutcome>(
         db,
         publication,
@@ -1173,8 +1173,8 @@ async function acquireEligible(
             }),
           };
         },
-      ),
-    )) ?? { kind: "skipped" };
+      );
+    const value = (await serialize(publishCurrent)) ?? { kind: "skipped" };
     outcome = { kind: "success", value };
   } catch (error) {
     outcome = { kind: "failed", error };

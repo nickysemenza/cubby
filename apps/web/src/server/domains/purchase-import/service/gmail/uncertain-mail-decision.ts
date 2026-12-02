@@ -110,7 +110,7 @@ function retainUncertainMailDecision(
   if (result.relevance === "unrelated") {
     // A printed price or a support link alone cannot establish a transaction.
     const completedShipment =
-      /\b(?:your (?:order|package|parcel)|order [\w#-]+)\b[^.\n!?]{0,90}\b(?:has shipped|was shipped|has been delivered|was delivered|is out for delivery)\b/iu;
+      /\b(?:(?:your (?:order|package|parcel)|order [\w#-]+)\b[^.\n!?]{0,90}\b(?:has shipped|was shipped|shipped today|has been delivered|was delivered|is out for delivery)|we shipped (?:your|order\b))\b/iu;
     if (completedShipment.test(body))
       return { disposition: "exception", reason: "ambiguous" };
   }
