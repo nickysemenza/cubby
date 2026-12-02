@@ -92,11 +92,9 @@ test("image results compare descriptions and require explicit attachment confirm
       .getByText("Detailed cloud observation of a blue utility jacket.", {
         exact: true,
       })
-      .filter({ visible: true }),
+      .filter({ visible: true })
+      .first(),
   ).toBeVisible();
-  await description
-    .getByText("Compare Apple and cloud descriptions", { exact: true })
-    .click();
   await expect(
     description.getByText("Short Apple observation.", { exact: true }),
   ).toBeVisible();

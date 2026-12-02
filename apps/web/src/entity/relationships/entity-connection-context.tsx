@@ -8,7 +8,11 @@ import { entityGraph } from "~/integrations/tanstack-query/generated/domains/ent
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { Section } from "~/ui/layout/section";
 
-import { ConnectionPaths, connectionRefs } from "./connection-paths";
+import {
+  ambiguousConnectionLabels,
+  ConnectionRecordLink,
+  connectionRefs,
+} from "./connection-paths";
 
 /** Only declared useful paths become headline context; generic graph reachability does not. */
 export function EntityConnectionContext({
@@ -86,13 +90,18 @@ function ResolvedContext({
               <div className="mb-1 text-muted-foreground">
                 {view.title} · {view.totalCount}
               </div>
-              <ol className="space-y-2">
+              <div className="flex flex-wrap gap-1">
                 {view.items.map((item) => (
-                  <li key={item.target.entityId}>
-                    <ConnectionPaths paths={item.paths} compact />
-                  </li>
+                  <span key={item.target.entityId}>
+                    <ConnectionRecordLink
+                      node={item.target}
+                      disambiguate={ambiguousConnectionLabels(
+                        view.items.map((entry) => entry.target),
+                      ).has(item.target.label)}
+                    />
+                  </span>
                 ))}
-              </ol>
+              </div>
               <Link
                 to="/connections"
                 search={{
