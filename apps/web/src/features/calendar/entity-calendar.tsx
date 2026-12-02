@@ -53,29 +53,29 @@ export function entityCalendar(kind: CalendarItemKind) {
       [navigate],
     );
     return (
-      <>
-        <ManifestFilterBar
-          specs={specs}
-          search={search}
-          filterOptions={filterOptions}
-          onSearchChange={onSearchChange}
-        />
-        <UnifiedCalendar
-          period={period}
-          date={calendarDateParam.parse(search.calendarDate)}
-          lockedKinds={kinds}
-          filters={filters}
-          periodActions={
-            kind === "meal" && period === "week"
-              ? (range) => <CopyLastWeekButton weekStart={range.startDate} />
-              : undefined
-          }
-          onPeriodChange={(next) =>
-            navigate({ period: next === "month" ? undefined : next }, REPLACE)
-          }
-          onDateChange={(next) => navigate({ calendarDate: next }, REPLACE)}
-        />
-      </>
+      <UnifiedCalendar
+        period={period}
+        date={calendarDateParam.parse(search.calendarDate)}
+        lockedKinds={kinds}
+        filters={filters}
+        filterBar={
+          <ManifestFilterBar
+            specs={specs}
+            search={search}
+            filterOptions={filterOptions}
+            onSearchChange={onSearchChange}
+          />
+        }
+        periodActions={
+          kind === "meal" && period === "week"
+            ? (range) => <CopyLastWeekButton weekStart={range.startDate} />
+            : undefined
+        }
+        onPeriodChange={(next) =>
+          navigate({ period: next === "month" ? undefined : next }, REPLACE)
+        }
+        onDateChange={(next) => navigate({ calendarDate: next }, REPLACE)}
+      />
     );
   };
 }

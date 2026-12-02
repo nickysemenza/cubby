@@ -370,10 +370,10 @@ function ReadOnlyCalendarItem({
 }) {
   return (
     <Stack gap="sm">
-      {/* Spending facts below restate the rich row, so only other sources show it. */}
+      {/* Spending facts below restate the card, so only other sources show it. */}
       {item.kind !== "expense" && item.kind !== "purchase" && (
         <div className="border-y py-2">
-          <CalendarItemPresentation item={item} variant="rich" />
+          <CalendarItemPresentation item={item} variant="card" />
         </div>
       )}
       <FactsDensityProvider density="compact">

@@ -77,8 +77,12 @@ function getCalendarPeriodRange(anchor: Date, period: CalendarViewPeriod) {
       visibleEnd: activeEnd,
     };
   }
+  // Only the weeks the month touches: four to six rows, never a padding week.
   const visibleStart = startOfWeek(activeStart, { weekStartsOn: 0 });
-  const visibleEnd = addDays(visibleStart, 42);
+  const visibleEnd = addWeeks(
+    startOfWeek(addDays(activeEnd, -1), { weekStartsOn: 0 }),
+    1,
+  );
   return { activeStart, activeEnd, visibleStart, visibleEnd };
 }
 

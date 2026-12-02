@@ -8,15 +8,12 @@ interface EventCalendarI18nConfig {
   labels: {
     addEvent: string;
     allDay: string;
-    more: (count: number) => string;
-    week: (weekNumber: number) => string;
     continues: string;
   };
   formats: {
     monthTitle: string;
     monthDayHeader: string;
     monthDayHeaderNarrow: string;
-    moreDayHeader: string;
     monthCellAriaLabel: string;
     monthCellDay: string;
     eventTime: string;
@@ -28,8 +25,8 @@ interface EventCalendarI18nConfig {
     formatEventAriaLabel?: (title: string, timeLabel: string, continues: boolean) => string;
   };
 }
-const DEFAULT_LABELS: EventCalendarI18nConfig["labels"] = { addEvent: "Add event", allDay: "All day", more: (count) => `+${count} more`, week: (weekNumber) => `W${weekNumber}`, continues: "continues" };
-const DEFAULT_FORMATS: EventCalendarI18nConfig["formats"] = { monthTitle: "MMMM yyyy", monthDayHeader: "EEE", monthDayHeaderNarrow: "EEEEE", moreDayHeader: "EEEE, MMMM d", monthCellAriaLabel: "PPPP", monthCellDay: "d", eventTime: "h:mm a" };
+const DEFAULT_LABELS: EventCalendarI18nConfig["labels"] = { addEvent: "Add event", allDay: "All day", continues: "continues" };
+const DEFAULT_FORMATS: EventCalendarI18nConfig["formats"] = { monthTitle: "MMMM yyyy", monthDayHeader: "EEE", monthDayHeaderNarrow: "EEEEE", monthCellAriaLabel: "PPPP", monthCellDay: "d", eventTime: "h:mm a" };
 function functions(cfg: Pick<EventCalendarI18nConfig, "labels" | "formats">): EventCalendarI18nConfig["functions"] { return { formatTitle: (view, { date, activeRange, locale }) => {
   // A fortnight straddles months as often as not, so its label has to name the
   // range; every other view is titled by the month containing the anchor.

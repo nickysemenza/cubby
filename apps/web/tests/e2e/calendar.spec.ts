@@ -3,10 +3,10 @@ import { seedTaskPrerequisite } from "./fixtures/catalog";
 import { gotoAuthenticatedPage } from "./support/e2e-helpers";
 import { expect, test } from "./support/e2e-test";
 
-test("calendar overview opens day events in the record inspector", async ({
+test("calendar planner opens day events in the record inspector", async ({
   page,
 }, testInfo) => {
-  const name = `e2e overview task ${testInfo.workerIndex}-${Date.now()}`;
+  const name = `e2e planner task ${testInfo.workerIndex}-${Date.now()}`;
   await seedTaskPrerequisite(page, {
     name,
     due: { start: "2028-02-28", end: "2028-03-03" },
@@ -19,7 +19,7 @@ test("calendar overview opens day events in the record inspector", async ({
 
   await page.getByRole("combobox", { name: "Calendar period" }).click();
   await page.getByRole("option", { name: "Year", exact: true }).click();
-  const grid = page.getByTestId("calendar-overview");
+  const grid = page.getByTestId("calendar-planner");
   await expect(grid).toBeVisible();
   await expect(grid.getByRole("button", { name: /February 29/ })).toBeVisible();
   await grid.getByRole("button", { name: /February 29/ }).click();

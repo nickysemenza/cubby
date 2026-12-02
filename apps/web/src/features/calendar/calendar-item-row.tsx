@@ -1,26 +1,30 @@
 import type { CalendarItem } from "@cubby/schemas/calendar";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import type { ImageUrlSummary } from "@cubby/schemas/image-summary";
+import { CircleDashedIcon } from "@phosphor-icons/react/dist/csr/CircleDashed";
 import { cn } from "cn";
-import { createContext, useContext } from "react";
+import type { CSSProperties } from "react";
 
 import { EntityCover } from "~/entity/components/entity-cover";
 import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
 import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
 import { InheritedMarker } from "~/entity/fields/field-resolution";
-import { formatCurrency } from "~/lib/number-format";
-import { estimateStatusText, formatEstimate } from "~/lib/nutrition-format";
 import { useHouseholdToday } from "~/lib/use-household-today";
 import { FieldValueMark } from "~/ui/derived/value-mark";
-import { Badge } from "~/ui/reui/badge";
 
 import {
+  type CalendarMoneyTone,
   calendarItemPresentation,
-  spendingContextText,
 } from "./calendar-kind-registry";
-import { itemSpanLabel } from "./calendar-span";
 
-type CalendarItemPresentationVariant = "month" | "detail" | "rich";
+type CalendarItemPresentationVariant = "card" | "row";
+
+const MONEY_TONE = {
+  default: "text-foreground",
+  muted: "text-muted-foreground",
+  warning: "text-warning-ink",
+  destructive: "text-destructive",
+  positive: "text-positive",
+} satisfies Record<CalendarMoneyTone, string>;
 
 function CalendarBeneficiaries({
   item,
@@ -85,67 +89,7 @@ function CalendarBeneficiaries({
   );
 }
 
-function calendarItemCost(item: CalendarItem) {
-  if (
-    (item.kind === "expense" || item.kind === "purchase") &&
-    item.cost != null
-  )
-    return formatCurrency(item.cost);
-  if (
-    item.kind === "meal" &&
-    !(
-      item.mealTotals.cost.status === "unavailable" &&
-      item.mealTotals.cost.reason === "empty"
-    )
-  )
-    return formatEstimate(item.mealTotals.cost, "cost");
-  return null;
-}
-
-function MealCalories({ item }: { item: CalendarItem }) {
-  if (item.kind !== "meal") return null;
-  // Like the meal's cost, an unavailable kcal figure is left to the
-  // inspector; a pending one still says so.
-  const kcal = item.mealTotals.kcal;
-  if (kcal.status === "unavailable") return null;
-  return (
-    <span title={estimateStatusText(kcal) ?? undefined}>
-      {formatEstimate(kcal, "kcal", "kcal")}
-    </span>
-  );
-}
-
-function CalendarItemPresentation({
-  item,
-  variant,
-}: {
-  item: CalendarItem;
-  variant: CalendarItemPresentationVariant;
-}) {
-  const resolvedImage = useEntityDisplayImage({
-    entityKind: item.kind,
-    entityId: item.id,
-  });
-  const image =
-    resolvedImage ??
-    fieldValueOf(item.source.fields.displayImages)?.[0] ??
-    null;
-  if (variant === "month")
-    return <CalendarItemCompact item={item} image={image} />;
-  // "detail" is the fortnight density: the rich two-line block with a thumbnail
-  // shrunk to one line of text, so a 2x7 grid column still fits the title.
-  return (
-    <CalendarItemRich
-      item={item}
-      image={image}
-      compact={variant === "detail"}
-    />
-  );
-}
-
-/** Whether the calendar shows more than one source, so chips carry their source dot. */
-const CalendarMultiSourceContext = createContext(false);
-
+/** A spending record's amount in its money tone, for headers outside the card. */
 function CalendarItemAmount({
   item,
   className,
@@ -153,186 +97,179 @@ function CalendarItemAmount({
   item: CalendarItem;
   className?: string;
 }) {
-  if (
-    (item.kind !== "expense" && item.kind !== "purchase") ||
-    item.cost == null
-  )
-    return null;
-  const refund = item.kind === "purchase" && item.occurrence === "refund";
+  const today = useHouseholdToday();
+  if (item.kind !== "expense" && item.kind !== "purchase") return null;
+  const { money } = calendarItemPresentation(item, today).card;
+  if (!money) return null;
   return (
     <span
       className={cn(
         "shrink-0 font-mono tabular-nums",
-        refund && "text-positive",
+        MONEY_TONE[money.tone],
         className,
       )}
     >
-      {formatCurrency(item.cost)}
+      {money.text}
     </span>
   );
 }
 
-function CalendarItemCompact({
+/**
+ * One calendar record. The card is three lines: mark, title and money; then
+ * context; then detail and any record gap. The row is the same record on one
+ * line, for day lists and bars. Both draw the record's 2px kind edge unless
+ * `edge` is false, as inside a tinted bar that already carries the colour.
+ */
+function CalendarItemPresentation({
   item,
-  image,
+  variant,
+  edge = true,
 }: {
   item: CalendarItem;
-  image: ImageUrlSummary | null;
+  variant: CalendarItemPresentationVariant;
+  edge?: boolean;
 }) {
   const today = useHouseholdToday();
-  const multiSource = useContext(CalendarMultiSourceContext);
+  const resolvedImage = useEntityDisplayImage({
+    entityKind: item.kind,
+    entityId: item.id,
+  });
   const presentation = calendarItemPresentation(item, today);
-  const Icon = presentation.icon;
-  const span = itemSpanLabel(item, today);
-  const context =
-    item.kind === "expense" || item.kind === "purchase"
-      ? spendingContextText(item)
-      : item.kind === "task"
-        ? item.assignedProjectName
-        : null;
-  return (
-    <>
-      {multiSource && (
-        // Outside a grid chip (day lists) there is no inherited event color.
-        <span
-          aria-hidden
-          className="size-1.5 shrink-0 rounded-full"
-          style={{
-            backgroundColor: `var(--ec-event-color, ${presentation.event.color})`,
-          }}
-        />
+  const { card, event } = presentation;
+  const image = card.image
+    ? (resolvedImage ??
+      fieldValueOf(item.source.fields.displayImages)?.[0] ??
+      null)
+    : null;
+  const Mark = card.mark;
+  const mark = image ? (
+    <EntityCover
+      images={[image]}
+      entity={presentation.entity}
+      size={14}
+      placeholder="none"
+      alt=""
+    />
+  ) : (
+    <Mark
+      className="size-3.5 shrink-0"
+      aria-hidden={card.markLabel ? undefined : true}
+      aria-label={card.markLabel}
+      role={card.markLabel ? "img" : undefined}
+    />
+  );
+  const money = card.money && (
+    <span
+      className={cn(
+        "shrink-0 font-mono text-xs tabular-nums",
+        MONEY_TONE[card.money.tone],
       )}
-      {image ? (
-        <EntityCover images={[image]} entity={item.kind} size={14} alt="" />
-      ) : (
-        <Icon className="size-3.5 shrink-0" aria-hidden />
-      )}
-      <span className="min-w-0 truncate" title={item.title}>
-        {item.title}
+    >
+      {card.money.text}
+    </span>
+  );
+  const edgeProps = edge
+    ? {
+        className: cn("border-s-2 ps-1.5", event.dashed && "border-dashed"),
+        style: { borderColor: event.color } satisfies CSSProperties,
+      }
+    : { className: undefined, style: undefined };
+
+  if (variant === "row") {
+    return (
+      <span
+        data-slot="calendar-item-row"
+        className={cn(
+          "flex min-w-0 flex-1 items-center gap-1",
+          edgeProps.className,
+        )}
+        style={edgeProps.style}
+      >
+        {mark}
+        <span className="min-w-0 truncate font-medium" title={item.title}>
+          {item.title}
+        </span>
+        {/* Shrinks eight times faster than the title and leaves narrow columns. */}
+        {card.context && (
+          <span
+            className="min-w-0 shrink-[8] truncate text-muted-foreground @max-[10rem]:hidden"
+            title={card.context}
+          >
+            {card.context}
+          </span>
+        )}
+        <span className="ms-auto flex shrink-0 items-center gap-1">
+          <CalendarBeneficiaries item={item} compact />
+          {money}
+        </span>
       </span>
-      {/* Shrinks eight times faster than the title and leaves narrow columns. */}
-      {context && (
+    );
+  }
+
+  return (
+    <span
+      data-slot="calendar-item-card"
+      className={cn(
+        "flex min-w-0 flex-1 flex-col py-px pe-1",
+        edge ? edgeProps.className : "ps-1",
+      )}
+      style={edgeProps.style}
+    >
+      <span className="flex min-w-0 items-center gap-1 text-sm leading-4">
+        {mark}
         <span
-          className="min-w-0 shrink-[8] truncate text-muted-foreground @max-[10rem]:hidden"
-          title={context}
+          className="min-w-0 flex-1 truncate font-medium"
+          title={item.title}
         >
-          {context}
+          {item.title}
+        </span>
+        {money}
+      </span>
+      {card.context && (
+        <span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
+          <span className="min-w-0 flex-1 truncate" title={card.context}>
+            {card.context}
+          </span>
+          <CalendarBeneficiaries item={item} compact />
         </span>
       )}
-      <span className="ml-auto flex shrink-0 items-center gap-1">
-        <CalendarBeneficiaries item={item} compact />
-        {presentation.compactBadge && (
-          <Badge
-            variant={presentation.compactBadge.variant}
-            className="h-3.5 max-w-24 px-1 text-3xs"
-            title={presentation.compactBadge.label}
-          >
-            {presentation.compactBadge.label}
-          </Badge>
-        )}
-        {/* A project bar's length already shows its dates; it keeps only its
-            name and status. */}
-        {span && item.kind !== "project" && (
-          <span className="text-muted-foreground tabular-nums">{span}</span>
-        )}
-        <CalendarItemAmount item={item} />
-      </span>
-    </>
-  );
-}
-
-function CalendarItemRich({
-  item,
-  image,
-  compact = false,
-}: {
-  item: CalendarItem;
-  image: ImageUrlSummary | null;
-  /** Fortnight density: a smaller image and a one-line title. */
-  compact?: boolean;
-}) {
-  const today = useHouseholdToday();
-  const presentation = calendarItemPresentation(item, today);
-  const Icon = presentation.icon;
-  const { metadata } = presentation;
-  // A meal's cost shows unless unavailable; the dash for an unavailable cost
-  // is the inspector's to explain.
-  const mealCost =
-    item.kind === "meal" && item.mealTotals.cost.status !== "unavailable"
-      ? calendarItemCost(item)
-      : null;
-  return (
-    <div className="flex min-w-0 flex-1 items-start gap-1.5">
-      {/* The image names the record; without one the kind icon leads the
-          title instead of a placeholder square. */}
-      {image ? (
-        <EntityCover
-          images={[image]}
-          entity={presentation.entity}
-          fit="contain"
-          size={compact ? 20 : 28}
-          placeholder="none"
-          alt=""
-        />
-      ) : null}
-      <div className="min-w-0 flex-1">
-        <div className="flex min-w-0 items-start gap-1">
-          {!image && <Icon className="mt-px size-3.5 shrink-0" aria-hidden />}
-          <span
-            className={cn(
-              "min-w-0 flex-1 leading-4 font-medium",
-              compact ? "truncate" : "line-clamp-2",
-            )}
-            title={item.title}
-          >
-            {item.title}
-          </span>
-        </div>
-        <div className="mt-0.5 flex min-w-0 items-center gap-1 text-2xs leading-4 text-muted-foreground">
-          {presentation.richBadge && (
-            <Badge
-              variant={presentation.richBadge.variant}
-              className="h-3.5 max-w-28 px-1 text-3xs"
+      {(card.gap || card.detail) && (
+        <span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
+          {card.gap && (
+            <span
+              className="flex min-w-0 shrink items-center gap-0.5 text-warning-ink"
+              title={card.gap}
             >
-              {presentation.richBadge.label}
-            </Badge>
+              <CircleDashedIcon className="size-3 shrink-0" aria-hidden />
+              <span className="truncate">{card.gap}</span>
+            </span>
           )}
-          <CalendarBeneficiaries item={item} compact />
-          <span className="min-w-0 flex-1 truncate" title={metadata}>
-            {metadata}
-          </span>
-          <span className="flex shrink-0 items-center gap-1 font-mono tabular-nums">
-            <MealCalories item={item} />
-            {mealCost && <span className="text-foreground">{mealCost}</span>}
-            <CalendarItemAmount item={item} className="text-foreground" />
-          </span>
-        </div>
-      </div>
-    </div>
+          {card.detail && (
+            <span className="min-w-0 flex-1 truncate" title={card.detail}>
+              {card.detail}
+            </span>
+          )}
+        </span>
+      )}
+    </span>
   );
 }
 
 const itemMetadata = (item: CalendarItem): string =>
   calendarItemPresentation(item).metadata;
 
-const calendarItemTriggerClassName = (item: CalendarItem) =>
-  cn(
-    "flex min-h-11 w-full items-center gap-2 border-b px-2 py-2 text-left text-sm outline-none last:border-b-0 hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset md:min-h-0",
-    item.kind === "expense" && item.future && "text-warning-ink",
-  );
+/** A phone agenda line: the card, a touch target tall. */
+const calendarItemTriggerClassName =
+  "flex min-h-11 w-full items-center border-b px-2 py-1.5 text-left outline-none last:border-b-0 hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset md:min-h-0";
 
-/** A ledger line in a day list: the grid chip's row, a touch target tall on phones. */
-const calendarDayLineClassName = (item: CalendarItem) =>
-  cn(
-    "flex min-h-11 w-full min-w-0 items-center gap-1.5 rounded-sm px-2 text-left text-xs outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset md:min-h-7",
-    item.kind === "expense" && item.future && "text-warning-ink",
-  );
+/** A line in a day list: the record's row, a touch target tall on phones. */
+const calendarDayLineClassName =
+  "flex min-h-11 w-full min-w-0 items-center rounded-sm px-2 text-left text-xs outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset md:min-h-7";
 
 export {
   calendarDayLineClassName,
   CalendarItemAmount,
   CalendarItemPresentation,
-  CalendarMultiSourceContext,
   calendarItemTriggerClassName,
   itemMetadata,
 };

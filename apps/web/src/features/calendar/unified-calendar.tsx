@@ -5,26 +5,22 @@ import {
   type CalendarDaySummary,
   type CalendarItem,
   type CalendarItemKind,
-  type CalendarRangeInput,
 } from "@cubby/schemas/calendar";
 import type { EntityRef } from "@cubby/schemas/entity";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { addDays } from "date-fns";
 import type { ComponentProps } from "react";
 import {
-  type CSSProperties,
   type ReactNode,
   Suspense,
   useCallback,
   useEffect,
-  useId,
   useMemo,
   useState,
 } from "react";
 import { toast } from "sonner";
-import { z } from "zod";
 
 import { useEntityCommands } from "~/entity/editing/use-entity-commands";
 import {
@@ -43,7 +39,6 @@ import { Picker } from "~/ui/combobox/picker";
 import { showErrorToast } from "~/ui/feedback/error-details";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { useHydratedLoading } from "~/ui/hooks/use-hydrated";
-import { useLocalStorage } from "~/ui/hooks/use-local-storage";
 import { useIsMobile } from "~/ui/hooks/use-mobile";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
@@ -53,14 +48,11 @@ import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
 import { Button } from "~/ui/primitives/button";
 import { createPopoverHandle, PopoverTrigger } from "~/ui/primitives/popover";
 import { Spinner } from "~/ui/primitives/spinner";
-import { Switch } from "~/ui/primitives/switch";
 import { KeyNumbers } from "~/ui/records/key-numbers";
 import {
+  EventCalendarGrid,
   type EventCalendarRenderEventProps,
   type EventCalendarRenderEventRoot,
-  FortnightEventCalendar,
-  MonthEventCalendar,
-  WeekEventCalendar,
 } from "~/ui/reui/event-calendar/event-calendar";
 import type {
   CalendarEvent,
@@ -77,11 +69,10 @@ import { CalendarItemInspector } from "./calendar-item-inspector";
 import {
   calendarDayLineClassName,
   CalendarItemPresentation,
-  CalendarMultiSourceContext,
   calendarItemTriggerClassName,
 } from "./calendar-item-row";
 import { calendarItemPresentation } from "./calendar-kind-registry";
-import { CalendarOverview } from "./calendar-overview";
+import { CalendarOngoingStrip } from "./calendar-ongoing-strip";
 import {
   formatCalendarPeriodTitle,
   getCalendarPeriodRange,
@@ -90,9 +81,9 @@ import {
   shiftCalendarPeriod,
   type CalendarViewPeriod,
 } from "./calendar-period";
+import { CalendarPlanner } from "./calendar-planner";
+import { calendarRead, prefetchCalendarRead } from "./calendar-read";
 import { CalendarSchedule } from "./calendar-schedule";
-import { EMPTY_DAY_SUMMARY, WeekSummaryGrid } from "./calendar-week-summary";
-import { useViewportFill } from "./use-viewport-fill";
 
 const CALENDAR_ACTIVATION = {
   touchDelayMs: 350,
@@ -107,12 +98,18 @@ function defaultCreateKind(source?: CalendarSourceKind): CreatableKind {
 }
 const NO_ITEMS: CalendarItem[] = [];
 const NO_DAY_SUMMARIES: Record<string, CalendarDaySummary> = {};
+const EMPTY_DAY_SUMMARY: CalendarDaySummary = {
+  actualSpend: 0,
+  plannedSpend: 0,
+  mealKcal: { status: "unavailable", reason: "empty" },
+  taskCount: 0,
+  itemIds: [],
+};
 const GRID_PERIOD_OPTIONS = [
   { value: "week", label: "Week" },
-  { value: "fortnight", label: "Fortnight" },
+  { value: "fortnight", label: "2 weeks" },
   { value: "month", label: "Month" },
 ] as const;
-const ALIGN_WEEKDAYS_SCHEMA = z.boolean();
 const DATE_PERIOD_GROUP = { id: "dates", label: "Date grid", order: 0 };
 const PERIOD_OPTIONS = [
   ...GRID_PERIOD_OPTIONS.map((option) => ({
@@ -128,27 +125,16 @@ const PERIOD_OPTIONS = [
     group: { id: "schedule", label: "Timeline", order: 1 },
   },
 ] as const;
-// SAFETY: the calendar's custom properties also drive lane placement and drag
-// geometry; compact styling must not scale the painted chips independently.
-const MONTH_DENSITY = {
-  "--ec-month-row-min-h": "6rem",
-  "--ec-month-empty-row-min-h": "3rem",
-  "--ec-month-bar-h": "1.375rem",
-  "--ec-week-rail-w": "8.5rem",
-} as CSSProperties;
-/**
- * Fortnight keeps a taller unit for two-line metadata. A crossing bar is one
- * line of text and takes one unit; a single-day chip carries two lines and takes two. The
- * row floor is four chip lanes, so a quiet fortnight is not two screens of
- * empty paper and a busy one still grows.
- */
-// SAFETY: React CSSProperties has no index signature for the calendar's
-// custom properties; these three values are consumed only by event-calendar CSS.
-const FORTNIGHT_DENSITY = {
-  "--ec-month-row-min-h": "14rem",
-  "--ec-month-bar-h": "3.5rem",
-  "--ec-month-span-h": "1.75rem",
-} as CSSProperties;
+/** How a period names itself in the previous and next buttons. */
+const PERIOD_NOUNS = {
+  week: "week",
+  fortnight: "2 weeks",
+  month: "month",
+  quarter: "3 months",
+  "half-year": "6 months",
+  year: "year",
+  schedule: "month",
+} satisfies Record<CalendarViewPeriod, string>;
 
 const LazyCalendarCreateDialog = browserOnlyLazy<
   ComponentProps<typeof CalendarCreateDialogComponent>
@@ -174,12 +160,6 @@ const KIND_LABELS = {
   planting: "Plantings",
 } satisfies Record<CalendarItemKind, string>;
 
-// No second color map. A calendar chip and the entity's own chrome are the
-// same claim about the same record, and keeping two hand-written maps let them
-// drift: before this, `task` and `project` were exactly swapped between them
-// and only `expense` agreed. DESIGN.md sanctions one categorical hue channel
-// (the project Gantt); this is the entity accent ladder, not a second one.
-
 type CreateKind = CreatableKind | null;
 
 interface UnifiedCalendarProps {
@@ -191,6 +171,8 @@ interface UnifiedCalendarProps {
    * Omitted by embedded surfaces that pin their own kinds.
    */
   filters?: CalendarFilters;
+  /** The page's filter control, drawn on the navigation row. */
+  filterBar?: ReactNode;
   /**
    * A kind set imposed by the surrounding page (the /meals calendar tab).
    * Sent to the SERVER as `kinds` rather than filtered in React: a
@@ -225,85 +207,74 @@ const canDropCalendarEvent = (
 const toEvent = (
   item: CalendarItem,
   today: string,
-): CalendarEvent<CalendarItem> => ({
-  ...calendarItemPresentation(item, today).event,
-  id: calendarItemKey(item),
-  title: item.title,
-  start: householdCalendarDate(item.startDate),
-  end: householdCalendarDate(item.endDateExclusive),
-  allDay: true,
-  readOnly: item.interaction === "read-only",
-  draggable: item.interaction === "move",
-  data: item,
-});
-
-function CalendarMonthChip({
-  occurrence,
-}: EventCalendarRenderEventProps<CalendarItem>) {
-  const item = occurrence.event.data;
-  if (!item) return occurrence.event.title;
-  return <CalendarItemPresentation item={item} variant="month" />;
-}
+): CalendarEvent<CalendarItem> => {
+  const { color, priority } = calendarItemPresentation(item, today).event;
+  return {
+    color,
+    priority,
+    id: calendarItemKey(item),
+    title: item.title,
+    start: householdCalendarDate(item.startDate),
+    end: householdCalendarDate(item.endDateExclusive),
+    allDay: true,
+    readOnly: item.interaction === "read-only",
+    draggable: item.interaction === "move",
+    data: item,
+  };
+};
 
 const spansDays = (item: CalendarItem) =>
   item.endDateExclusive !==
   formatPlainDate(addDays(parsePlainDate(item.startDate), 1));
 
-function CalendarWeekCard({
+const lastDayOf = (item: CalendarItem) =>
+  formatPlainDate(addDays(parsePlainDate(item.endDateExclusive), -1));
+
+/**
+ * A single-day record is a card that flows in its cell; a 2-4 day record is a
+ * one-line tinted bar; an ongoing record draws only where it starts or ends.
+ */
+function CalendarGridEvent({
   occurrence,
+  segment,
 }: EventCalendarRenderEventProps<CalendarItem>) {
   const item = occurrence.event.data;
   if (!item) return occurrence.event.title;
+  if (!spansDays(item))
+    return <CalendarItemPresentation item={item} variant="card" />;
+  if (!isOngoingItem(item))
+    return <CalendarItemPresentation item={item} variant="row" edge={false} />;
+  const starts = !segment.continuesBefore;
+  const ends = !segment.continuesAfter;
   return (
-    <CalendarItemPresentation
-      item={item}
-      variant={spansDays(item) ? "month" : "rich"}
-    />
+    <span className="flex min-w-0 flex-1 items-center gap-1">
+      {!starts && <span aria-hidden>←</span>}
+      <span className="min-w-0 truncate font-medium text-foreground">
+        {item.title}
+      </span>
+      <span className="shrink-0">
+        {starts && !ends
+          ? "starts →"
+          : `ends ${formatCalendarDay(lastDayOf(item), "monthDay")}`}
+      </span>
+    </span>
   );
 }
 
-// Same rule the week card uses: a bar repeated across a row stays one compact
-// line, and only single-day chips spend the extra height on a second line.
-function CalendarFortnightChip({
-  occurrence,
-}: EventCalendarRenderEventProps<CalendarItem>) {
-  const item = occurrence.event.data;
-  if (!item) return occurrence.event.title;
-  return (
-    <CalendarItemPresentation
-      item={item}
-      variant={spansDays(item) ? "month" : "detail"}
-    />
-  );
-}
+const useScheduleQuery = (read: ReturnType<typeof calendarRead>) =>
+  useQuery({
+    ...calendar.schedule.queryOptions(read.input),
+    enabled: read.kind === "schedule",
+  });
 
-const scheduleQueryInput = (
-  startDate: string,
-  endDateExclusive: string,
-  filters?: CalendarFilters,
-  lockedKinds?: CalendarSourceKind[],
-): CalendarRangeInput => {
-  const selectedKinds = (lockedKinds ?? filters?.kinds)?.filter(
-    (kind) => kind === "task" || kind === "planting",
-  );
-  const input: CalendarRangeInput = {
-    startDate,
-    endDateExclusive,
-    filters: {
-      task: filters?.filters?.task,
-      planting: filters?.filters?.planting,
-    },
-  };
-  if (selectedKinds?.length) {
-    input.kinds = [selectedKinds[0]!, ...selectedKinds.slice(1)];
-  }
-  return input;
-};
-
-function CalendarScheduleRead({ input }: { input: CalendarRangeInput }) {
-  const { data, isPending, isError, error, refetch } = useQuery(
-    calendar.schedule.queryOptions(input),
-  );
+function CalendarScheduleRead({
+  query,
+  window,
+}: {
+  query: ReturnType<typeof useScheduleQuery>;
+  window: { startDate: string; endDate: string };
+}) {
+  const { data, isPending, isError, error, refetch } = query;
   const loading = useHydratedLoading(isPending);
   if (loading) return <CalendarLoading label="Loading schedule…" />;
   return (
@@ -311,17 +282,7 @@ function CalendarScheduleRead({ input }: { input: CalendarRangeInput }) {
       {isError && (
         <CalendarRangeError error={error} onRetry={() => void refetch()} />
       )}
-      {data && (
-        <CalendarSchedule
-          data={data}
-          window={{
-            startDate: input.startDate,
-            endDate: formatPlainDate(
-              addDays(parsePlainDate(input.endDateExclusive), -1),
-            ),
-          }}
-        />
-      )}
+      {data && <CalendarSchedule data={data} window={window} />}
     </>
   );
 }
@@ -331,6 +292,7 @@ export function UnifiedCalendar({
   date,
   day,
   filters,
+  filterBar,
   lockedKinds,
   onPeriodChange,
   onDateChange,
@@ -338,17 +300,12 @@ export function UnifiedCalendar({
   periodActions,
 }: UnifiedCalendarProps) {
   const isMobile = useIsMobile();
-  const alignmentId = useId();
+  const queryClient = useQueryClient();
   const period =
     isMobile && isLongCalendarPeriod(requestedPeriod)
       ? "month"
       : requestedPeriod;
   const longPeriod = isLongCalendarPeriod(period);
-  const [alignWeekdays, setAlignWeekdays] = useLocalStorage(
-    "calendar.align-weekdays",
-    ALIGN_WEEKDAYS_SCHEMA,
-    true,
-  );
   const { inspectRow, PreviewSheet } = useEntityPreview();
   const today = householdLocalDate();
   useHouseholdToday(today);
@@ -366,50 +323,41 @@ export function UnifiedCalendar({
       endDateExclusive: formatPlainDate(periodRange.activeEnd),
     };
   }, [periodRange]);
-  const visibleRange = useMemo(() => {
-    return {
-      start: periodRange.visibleStart,
-      end: periodRange.visibleEnd,
-      startDate: formatPlainDate(periodRange.visibleStart),
-      endDateExclusive: formatPlainDate(periodRange.visibleEnd),
-    };
-  }, [periodRange]);
-  const periodDays = useMemo(
-    () =>
-      period === "week"
-        ? Array.from({ length: 7 }, (_, offset) =>
-            formatPlainDate(addDays(activePeriod.start, offset)),
-          )
-        : [],
-    [activePeriod.start, period],
+  const visibleStartDate = formatPlainDate(periodRange.visibleStart);
+  const read = useMemo(
+    () => calendarRead({ period, anchorDate, filters, lockedKinds }),
+    [period, anchorDate, filters, lockedKinds],
   );
-  const range = useMemo(
-    () => ({
-      startDate: visibleRange.startDate,
-      endDateExclusive: visibleRange.endDateExclusive,
-      ...filters,
-      ...(lockedKinds ? { kinds: lockedKinds } : {}),
-    }),
-    [filters, lockedKinds, visibleRange],
-  );
-  const scheduleRange = useMemo(
-    () =>
-      scheduleQueryInput(
-        activePeriod.startDate,
-        activePeriod.endDateExclusive,
-        filters,
-        lockedKinds,
-      ),
-    [activePeriod, filters, lockedKinds],
-  );
-  const { data, isPending, isError, error, refetch } = useQuery({
-    ...calendar.range.queryOptions(range),
-    enabled: period !== "schedule",
+  const rangeQuery = useQuery({
+    ...calendar.range.queryOptions(read.input),
+    enabled: read.kind === "range",
   });
+  const scheduleQuery = useScheduleQuery(read);
+  const { data, isPending, isError, error, refetch } = rangeQuery;
+  const settled =
+    read.kind === "range" ? !rangeQuery.isPending : !scheduleQuery.isPending;
+  // The neighbouring periods load once this one has, so stepping is instant.
+  useEffect(() => {
+    if (!settled) return;
+    for (const direction of [-1, 1] as const) {
+      void prefetchCalendarRead(
+        queryClient,
+        calendarRead({
+          period,
+          anchorDate: formatPlainDate(
+            shiftCalendarPeriod(parsePlainDate(anchorDate), period, direction),
+          ),
+          filters,
+          lockedKinds,
+        }),
+      );
+    }
+  }, [anchorDate, filters, lockedKinds, period, queryClient, settled]);
   // Query keys own date/filter scope. Same-scope refetches retain their data;
   // another range must never masquerade as the newly selected calendar.
   const isLoading = useHydratedLoading(isPending);
-  const items = data?.items ?? NO_ITEMS;
+  const items = (isLoading ? undefined : data?.items) ?? NO_ITEMS;
+  const summaries = (isLoading ? undefined : data?.days) ?? NO_DAY_SUMMARIES;
   const imageRefs = useMemo<EntityRef[]>(
     () => items.map((item) => ({ entityKind: item.kind, entityId: item.id })),
     [items],
@@ -430,9 +378,17 @@ export function UnifiedCalendar({
     () => items.map((item) => toEvent(item, today)),
     [items, today],
   );
-  const [events, setEvents] =
-    useState<CalendarEvent<CalendarItem>[]>(sourceEvents);
-  useEffect(() => setEvents(sourceEvents), [sourceEvents]);
+  // A drag shows its result until the next read replaces the events it moved.
+  const [moved, setMoved] = useState<{
+    source: CalendarEvent<CalendarItem>[];
+    events: CalendarEvent<CalendarItem>[];
+  } | null>(null);
+  const events = moved?.source === sourceEvents ? moved.events : sourceEvents;
+  const onEventsChange = useCallback(
+    (next: CalendarEvent<CalendarItem>[]) =>
+      setMoved({ source: sourceEvents, events: next }),
+    [sourceEvents],
+  );
 
   const mealCommands = useEntityCommands("meal");
   const taskCommands = useEntityCommands("task");
@@ -485,11 +441,11 @@ export function UnifiedCalendar({
         .then(() => toast.success(`${label} updated`))
         .catch((cause: unknown) => {
           showErrorToast(cause);
-          setEvents(sourceEvents);
+          setMoved(null);
         });
       return true;
     },
-    [expenseCommands, mealCommands, sourceEvents, taskCommands],
+    [expenseCommands, mealCommands, taskCommands],
   );
 
   const renderEventRoot = useCallback<
@@ -506,9 +462,9 @@ export function UnifiedCalendar({
       <PopoverTrigger
         handle={editorHandle}
         payload={item}
-        className={calendarItemTriggerClassName(item)}
+        className={calendarItemTriggerClassName}
       >
-        <CalendarItemPresentation item={item} variant="rich" />
+        <CalendarItemPresentation item={item} variant="card" />
       </PopoverTrigger>
     ),
     [editorHandle],
@@ -531,8 +487,8 @@ export function UnifiedCalendar({
   // comparison here — native renders the same buckets.
   const itemIncludesDay = useCallback(
     (item: CalendarItem, day: string) =>
-      data?.days[day]?.itemIds.includes(calendarItemKey(item)) ?? false,
-    [data],
+      summaries[day]?.itemIds.includes(calendarItemKey(item)) ?? false,
+    [summaries],
   );
   const selectedItems = useMemo(
     () =>
@@ -542,14 +498,12 @@ export function UnifiedCalendar({
     [items, selectedDay, itemIncludesDay],
   );
   const selectedSummary = selectedDay
-    ? (data?.days[selectedDay] ?? EMPTY_DAY_SUMMARY)
+    ? (summaries[selectedDay] ?? EMPTY_DAY_SUMMARY)
     : EMPTY_DAY_SUMMARY;
-  const summaries = data?.days ?? NO_DAY_SUMMARIES;
-  const multiSource = useMemo(
-    () =>
-      new Set(
-        items.map((item) => (item.kind === "purchase" ? "expense" : item.kind)),
-      ).size > 1,
+  // Ongoing records are named once, in the strip, rather than in every day.
+  const ongoingItems = useMemo(() => items.filter(isOngoingItem), [items]);
+  const agendaItems = useMemo(
+    () => items.filter((item) => !isOngoingItem(item)),
     [items],
   );
   const periodSpend = useMemo(() => {
@@ -582,39 +536,6 @@ export function UnifiedCalendar({
     [items, summaries],
   );
   const showWeekRail = periodSpend.actual !== 0 || periodSpend.planned !== 0;
-  const [monthFrame, monthSize] = useViewportFill<HTMLDivElement>();
-  const weekFit = useMemo(
-    () =>
-      period === "month"
-        ? fitMonthWeeks(
-            visibleRange.start,
-            visibleRange.end,
-            items,
-            summaries,
-            monthSize.height,
-          )
-        : undefined,
-    [period, visibleRange, items, summaries, monthSize.height],
-  );
-  // Returning false keeps the engine's own "+N more" popover closed: the day
-  // sheet is the one overflow surface on this page.
-  const openDay = (moreDay: Date) => {
-    setSelectedDay(formatPlainDate(moreDay));
-    return false as const;
-  };
-  const calendarInteractionProps = {
-    events,
-    date: anchor,
-    timeZone: HOUSEHOLD_TIMEZONE,
-    activation: CALENDAR_ACTIVATION,
-    loading: isLoading,
-    renderEventRoot,
-    onEventsChange: setEvents,
-    onEventUpdate: persistMove,
-    canDropEvent: canDropCalendarEvent,
-    onSlotClick: (slot: { date: Date }) =>
-      setSelectedDay(formatPlainDate(slot.date)),
-  };
   const periodTitle = formatCalendarPeriodTitle(
     period === "month" ? anchor : activePeriod.start,
     period,
@@ -626,332 +547,252 @@ export function UnifiedCalendar({
         shiftCalendarPeriod(parsePlainDate(anchorDate), period, direction),
       ),
     );
+  const gridPeriod =
+    period === "week" || period === "fortnight" || period === "month"
+      ? period
+      : null;
 
   return (
     <EntityDisplayImagesProvider refs={imageRefs} seeded={seededImages}>
-      <CalendarMultiSourceContext.Provider value={multiSource}>
-        <Stack gap="sm">
-          <Row align="center" wrap gap="xs">
-            <PrevNextButtons
-              previous={{
-                label: `Previous ${period}`,
-                onClick: () => shiftAnchor(-1),
-              }}
-              next={{ label: `Next ${period}`, onClick: () => shiftAnchor(1) }}
+      <Stack gap="sm">
+        <Row align="center" wrap gap="xs">
+          <PrevNextButtons
+            previous={{
+              label: `Previous ${PERIOD_NOUNS[period]}`,
+              onClick: () => shiftAnchor(-1),
+            }}
+            next={{
+              label: `Next ${PERIOD_NOUNS[period]}`,
+              onClick: () => shiftAnchor(1),
+            }}
+          >
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              className="text-xs"
+              onClick={() => onDateChange(undefined)}
             >
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                className="text-xs"
-                onClick={() => onDateChange(undefined)}
-              >
-                Today
-              </Button>
-            </PrevNextButtons>
-            <h2 className="font-heading text-sm font-semibold">
-              {periodTitle}
-            </h2>
-            {period !== "schedule" && data && showWeekRail && (
-              <KeyNumbers
-                layout="inline"
-                label="Spend this period"
-                items={[
-                  {
-                    label: "recorded",
-                    value: formatCurrency(periodSpend.actual),
-                    money: true,
-                  },
-                  ...(periodSpend.planned
-                    ? [
-                        {
-                          label: "planned",
-                          value: formatCurrency(periodSpend.planned),
-                          money: true,
-                          tone: "warning" as const,
-                        },
-                      ]
-                    : []),
-                ]}
+              Today
+            </Button>
+          </PrevNextButtons>
+          <h2 className="font-heading text-lg font-semibold">{periodTitle}</h2>
+          {period !== "schedule" && data && showWeekRail && (
+            <KeyNumbers
+              layout="inline"
+              label="Spend this period"
+              items={[
+                {
+                  label: "recorded",
+                  value: formatCurrency(periodSpend.actual),
+                  money: true,
+                },
+                ...(periodSpend.planned
+                  ? [
+                      {
+                        label: "planned",
+                        value: formatCurrency(periodSpend.planned),
+                        money: true,
+                        tone: "warning" as const,
+                      },
+                    ]
+                  : []),
+              ]}
+            />
+          )}
+          <Row align="center" gap="xs" wrap className="ml-auto">
+            {filterBar}
+            <PeriodActions render={periodActions} range={activePeriod} />
+            <Picker
+              mode="choose"
+              label="Calendar period"
+              options={
+                lockedKinds
+                  ? GRID_PERIOD_OPTIONS
+                  : isMobile
+                    ? PERIOD_OPTIONS.filter(
+                        (option) => !isLongCalendarPeriod(option.value),
+                      )
+                    : PERIOD_OPTIONS
+              }
+              value={period}
+              onValueChange={(v) => {
+                const next = PERIOD_OPTIONS.find(
+                  (option) => option.value === v,
+                );
+                if (next) onPeriodChange(next.value);
+              }}
+            />
+          </Row>
+        </Row>
+
+        {period === "schedule" ? (
+          <CalendarScheduleRead
+            query={scheduleQuery}
+            window={{
+              startDate: read.input.startDate,
+              endDate: formatPlainDate(
+                addDays(parsePlainDate(read.input.endDateExclusive), -1),
+              ),
+            }}
+          />
+        ) : (
+          <>
+            {isError && (
+              <CalendarRangeError
+                error={error}
+                onRetry={() => void refetch()}
               />
             )}
-            <Row align="center" gap="xs" className="ml-auto">
-              <PeriodActions render={periodActions} range={activePeriod} />
-              {longPeriod && (
-                <label
-                  htmlFor={alignmentId}
-                  className="hidden items-center gap-2 text-xs md:flex"
-                >
-                  <Switch
-                    id={alignmentId}
-                    checked={alignWeekdays}
-                    onCheckedChange={setAlignWeekdays}
-                  />
-                  Align weekdays
-                </label>
-              )}
-              <Picker
-                mode="choose"
-                label="Calendar period"
-                options={
-                  lockedKinds
-                    ? GRID_PERIOD_OPTIONS
-                    : isMobile
-                      ? PERIOD_OPTIONS.filter(
-                          (option) => !isLongCalendarPeriod(option.value),
-                        )
-                      : PERIOD_OPTIONS
-                }
-                value={period}
-                onValueChange={(v) => {
-                  const next = PERIOD_OPTIONS.find(
-                    (option) => option.value === v,
-                  );
-                  if (next) onPeriodChange(next.value);
-                }}
-              />
-            </Row>
-          </Row>
-
-          {period === "schedule" ? (
-            <CalendarScheduleRead input={scheduleRange} />
-          ) : isLoading ? (
-            <CalendarLoading label="Loading calendar…" />
-          ) : isError ? (
-            <CalendarRangeError error={error} onRetry={() => void refetch()} />
-          ) : null}
-
-          {period !== "schedule" &&
-            !isLoading &&
-            data &&
-            items.length === 0 && (
+            {!isMobile && !isLoading && data && items.length === 0 && (
               <output className="text-sm text-muted-foreground">
                 No events in this period.
               </output>
             )}
-
-          {/* Both trees render; the BREAKPOINT decides, not JS. `useIsMobile`
-            reports false on the server, so a JS-only switch would paint the
-            seven-column grid on a phone until hydration — the same trap
-            `RTable` documents at length. */}
-          {period !== "schedule" && !isLoading && data && (
-            <>
-              <div className="md:hidden">
-                <CalendarAgenda
-                  items={items}
-                  includesDay={itemIncludesDay}
-                  range={activePeriod}
-                  today={today}
-                  showAllDays={period !== "month"}
-                  onDayClick={setSelectedDay}
-                  renderDayMeta={(agendaDay) => (
-                    <DaySpend summary={summaries[agendaDay]} />
-                  )}
-                  renderItem={renderAgendaItem}
-                  emptyMessage={
-                    <Description>
-                      Nothing planned this {period}.{" "}
-                      <button
-                        type="button"
-                        className="inline-flex min-h-11 items-center underline hover:text-primary md:min-h-0"
-                        onClick={() =>
-                          setCreateKind(
-                            defaultCreateKind(
-                              (lockedKinds ?? filters?.kinds)?.[0],
-                            ),
-                          )
-                        }
-                      >
-                        Add something
-                      </button>
-                      .
-                    </Description>
-                  }
-                />
-              </div>
-
-              {longPeriod ? (
-                <CalendarOverview
-                  start={activePeriod.start}
-                  end={activePeriod.end}
-                  events={sourceEvents}
-                  summaries={data.days}
-                  today={today}
-                  aligned={alignWeekdays}
-                  selectedDay={selectedDay}
-                  onDayChange={setSelectedDay}
-                  onInspect={(item) =>
-                    inspectRow({
-                      original: { id: item.id, entityKind: item.kind },
-                    })
-                  }
-                />
-              ) : period === "month" ? (
-                <div ref={monthFrame} className="hidden md:block">
-                  <MonthEventCalendar<CalendarItem>
-                    {...calendarInteractionProps}
-                    renderEvent={CalendarMonthChip}
+            {isMobile ? (
+              isLoading ? (
+                <CalendarLoading label="Loading calendar…" />
+              ) : (
+                data && (
+                  <Stack gap="xs">
+                    {ongoingItems.length > 0 && (
+                      <div className="border border-b-0">
+                        <CalendarOngoingStrip
+                          items={ongoingItems}
+                          viewStart={activePeriod.startDate}
+                          today={today}
+                          handle={editorHandle}
+                        />
+                      </div>
+                    )}
+                    <CalendarAgenda
+                      items={agendaItems}
+                      includesDay={itemIncludesDay}
+                      range={activePeriod}
+                      today={today}
+                      showAllDays={period !== "month"}
+                      onDayClick={setSelectedDay}
+                      renderDayMeta={(agendaDay) => (
+                        <DaySpend summary={summaries[agendaDay]} />
+                      )}
+                      renderItem={renderAgendaItem}
+                      emptyMessage={
+                        <Description>
+                          Nothing planned this {PERIOD_NOUNS[period]}.{" "}
+                          <button
+                            type="button"
+                            className="inline-flex min-h-11 items-center underline hover:text-primary md:min-h-0"
+                            onClick={() =>
+                              setCreateKind(
+                                defaultCreateKind(
+                                  (lockedKinds ?? filters?.kinds)?.[0],
+                                ),
+                              )
+                            }
+                          >
+                            Add something
+                          </button>
+                          .
+                        </Description>
+                      }
+                    />
+                  </Stack>
+                )
+              )
+            ) : longPeriod ? (
+              <CalendarPlanner
+                start={activePeriod.startDate}
+                end={activePeriod.endDateExclusive}
+                items={items}
+                summaries={summaries}
+                today={today}
+                selectedDay={selectedDay}
+                onDayChange={setSelectedDay}
+                onInspect={(item) =>
+                  inspectRow({
+                    original: { id: item.id, entityKind: item.kind },
+                  })
+                }
+              />
+            ) : (
+              gridPeriod && (
+                // The frame paints while the read is pending: dates, headers
+                // and the strip's place hold still when the events arrive.
+                <div
+                  className="flex min-w-0 flex-col border"
+                  aria-busy={isLoading || undefined}
+                >
+                  <CalendarOngoingStrip
+                    items={ongoingItems}
+                    viewStart={visibleStartDate}
+                    today={today}
+                    handle={editorHandle}
+                  />
+                  <EventCalendarGrid<CalendarItem>
+                    period={gridPeriod}
+                    events={events}
+                    date={anchor}
+                    timeZone={HOUSEHOLD_TIMEZONE}
+                    activation={CALENDAR_ACTIVATION}
+                    loading={isLoading}
+                    renderEvent={CalendarGridEvent}
+                    renderEventRoot={renderEventRoot}
                     renderDayMeta={renderDayMeta}
                     renderWeekRail={showWeekRail ? renderWeekRail : undefined}
-                    weekFit={weekFit}
-                    className="overflow-hidden border [&_[data-slot=event-calendar-event]]:gap-1 [&_[data-slot=event-calendar-event]]:px-1 [&_[data-slot=event-calendar-event]]:py-0.5 [&_[data-slot=event-calendar-event]]:leading-4 [&_[data-slot=event-calendar-month-bar-overlay]]:pt-1 [&_[data-slot=event-calendar-month-cell-content]]:min-h-0 [&_[data-slot=event-calendar-month-cell-content]]:pt-1 [&_[data-slot=event-calendar-month-day-number]]:size-4 [&_[data-slot=event-calendar-month-day-number]]:text-2xs [&_[role=columnheader]]:py-1 [&_[role=columnheader]]:text-2xs"
-                    style={MONTH_DENSITY}
-                    onMoreClick={openDay}
+                    onEventsChange={onEventsChange}
+                    onEventUpdate={persistMove}
+                    canDropEvent={canDropCalendarEvent}
+                    onSlotClick={(slot) =>
+                      setSelectedDay(formatPlainDate(slot.date))
+                    }
+                    className="border-0"
                   />
                 </div>
-              ) : period === "fortnight" ? (
-                <FortnightEventCalendar<CalendarItem>
-                  {...calendarInteractionProps}
-                  renderEvent={CalendarFortnightChip}
-                  renderDayMeta={renderDayMeta}
-                  className="hidden overflow-hidden border md:block"
-                  style={FORTNIGHT_DENSITY}
-                  onMoreClick={openDay}
-                />
-              ) : (
-                <div className="hidden overflow-hidden border md:block">
-                  <WeekSummaryGrid
-                    days={periodDays}
-                    summaries={data?.days ?? NO_DAY_SUMMARIES}
-                    today={today}
-                    onDayClick={setSelectedDay}
-                  />
-                  <WeekEventCalendar<CalendarItem>
-                    {...calendarInteractionProps}
-                    renderEvent={CalendarWeekCard}
-                    className="border-0 border-t"
-                  />
-                </div>
-              )}
-            </>
-          )}
-        </Stack>
-
-        {period !== "schedule" && !longPeriod && !isLoading && data && (
-          <CalendarDaySheet
-            day={selectedDay}
-            items={selectedItems}
-            summary={selectedSummary}
-            onOpenChange={(open) => {
-              if (!open) setSelectedDay(undefined);
-            }}
-            onCreate={setCreateKind}
-            renderItem={(item) => (
-              <PopoverTrigger
-                handle={editorHandle}
-                payload={item}
-                className={calendarDayLineClassName(item)}
-                onClick={() => {
-                  // Close the day sheet after the editor popover has anchored to this trigger.
-                  requestAnimationFrame(() => setSelectedDay(undefined));
-                }}
-              >
-                <CalendarItemPresentation item={item} variant="month" />
-              </PopoverTrigger>
+              )
             )}
-          />
+          </>
         )}
+      </Stack>
 
-        <CalendarItemInspector handle={editorHandle} />
-        <PreviewSheet />
+      {gridPeriod && data && (
+        <CalendarDaySheet
+          day={selectedDay}
+          items={selectedItems}
+          summary={selectedSummary}
+          onOpenChange={(open) => {
+            if (!open) setSelectedDay(undefined);
+          }}
+          onCreate={setCreateKind}
+          renderItem={(item) => (
+            <PopoverTrigger
+              handle={editorHandle}
+              payload={item}
+              className={calendarDayLineClassName}
+              onClick={() => {
+                // Close the day sheet after the editor popover has anchored to this trigger.
+                requestAnimationFrame(() => setSelectedDay(undefined));
+              }}
+            >
+              <CalendarItemPresentation item={item} variant="row" />
+            </PopoverTrigger>
+          )}
+        />
+      )}
 
-        {createKind ? (
-          <Suspense fallback={null}>
-            <LazyCalendarCreateDialog
-              kind={createKind}
-              date={selectedDay}
-              onOpenChange={onCreateOpenChange}
-            />
-          </Suspense>
-        ) : null}
-      </CalendarMultiSourceContext.Provider>
+      <CalendarItemInspector handle={editorHandle} />
+      <PreviewSheet />
+
+      {createKind ? (
+        <Suspense fallback={null}>
+          <LazyCalendarCreateDialog
+            kind={createKind}
+            date={selectedDay}
+            onOpenChange={onCreateOpenChange}
+          />
+        </Suspense>
+      ) : null}
     </EntityDisplayImagesProvider>
   );
-}
-
-// Month geometry in px, matching MONTH_DENSITY and the month view's cell: a
-// 24px day row plus 4px inset, 22px lanes, and a 16px "+N more" line.
-const MONTH_CELL_BASE = 28;
-const MONTH_LANE = 22;
-const MONTH_MORE = 16;
-const MONTH_HEADER = 26;
-const MONTH_BUSY_MIN = 96;
-const MONTH_EMPTY_MIN = 48;
-
-/**
- * Week row heights that end the month at the window's bottom edge. Each week
- * asks for the lanes its busiest day needs (long spans share one fold lane);
- * when the window is short, the tallest asks are trimmed to a common level,
- * and spare height goes to the weeks with events.
- */
-function fitMonthWeeks(
-  start: Date,
-  end: Date,
-  items: readonly CalendarItem[],
-  summaries: Record<string, CalendarDaySummary>,
-  available: number,
-) {
-  const byKey = new Map(items.map((item) => [calendarItemKey(item), item]));
-  const weeks: { lanes: number; empty: boolean }[] = [];
-  for (let cursor = start; cursor < end; cursor = addDays(cursor, 7)) {
-    const long = new Set<string>();
-    let busiest = 0;
-    let empty = true;
-    for (let offset = 0; offset < 7; offset++) {
-      const ids =
-        summaries[formatPlainDate(addDays(cursor, offset))]?.itemIds ?? [];
-      if (ids.length) empty = false;
-      let short = 0;
-      for (const id of ids) {
-        const item = byKey.get(id);
-        if (item && isOngoingItem(item)) long.add(id);
-        else short++;
-      }
-      busiest = Math.max(busiest, short);
-    }
-    weeks.push({
-      lanes: busiest + (long.size >= 2 ? 1 : long.size),
-      empty,
-    });
-  }
-  const minimum = (week: (typeof weeks)[number]) =>
-    week.empty ? MONTH_EMPTY_MIN : MONTH_BUSY_MIN;
-  const ask = (week: (typeof weeks)[number]) =>
-    Math.max(minimum(week), MONTH_CELL_BASE + week.lanes * MONTH_LANE);
-  const body = available - MONTH_HEADER;
-  const heightsAt = (level: number) =>
-    weeks.map((week) => Math.max(minimum(week), Math.min(ask(week), level)));
-  const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
-  let heights = weeks.map(ask);
-  if (sum(heights) > body) {
-    let low = 0;
-    let high = Math.max(...heights);
-    while (high - low > 1) {
-      const level = (low + high) / 2;
-      if (sum(heightsAt(level)) > body) high = level;
-      else low = level;
-    }
-    heights = heightsAt(low);
-  } else {
-    const busy = weeks.filter((week) => !week.empty).length;
-    const spare = busy ? (body - sum(heights)) / busy : 0;
-    heights = heights.map((height, index) =>
-      weeks[index]!.empty ? height : height + spare,
-    );
-  }
-  return weeks.map((week, index) => {
-    const height = Math.floor(heights[index]!);
-    const fits = MONTH_CELL_BASE + week.lanes * MONTH_LANE <= height;
-    return {
-      height,
-      cap: fits
-        ? Math.max(1, week.lanes)
-        : Math.max(
-            1,
-            Math.floor((height - MONTH_CELL_BASE - MONTH_MORE) / MONTH_LANE),
-          ),
-    };
-  });
 }
 
 const sumSpend = (
