@@ -8,7 +8,7 @@ import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 import { STATEMENT_HISTORY_PASS } from "@cubby/schemas/statement-decision";
 import { minorToMoney, moneyToMinor } from "@cubby/shared";
 import { sql } from "drizzle-orm";
-import { groupBy, uniq } from "es-toolkit";
+import { groupBy, pick, uniq } from "es-toolkit";
 
 import { shiftPlainDate } from "~/lib/household-date";
 import { sourceOccurrenceHasUnresolvedHistory } from "~/server/db/computed/source-occurrence-history-sql";
@@ -87,36 +87,34 @@ import {
 export const STALE_STATEMENT_ACCOUNT =
   "Waiting for fresh acceptance of the current statement account";
 
-export const bankTransactionWrites = writes(
-  financialTransaction,
-  [
-    "accountId",
-    "kind",
-    "status",
-    "amount",
-    "transactionDate",
-    "postedDate",
-    "merchant",
-    "rawDescription",
-    "sourceCategory",
-    "notes",
-    "spendingCategoryId",
-    "itemizationExpectation",
+const bankColumns = [
+  "accountId",
+  "kind",
+  "status",
+  "amount",
+  "transactionDate",
+  "postedDate",
+  "merchant",
+  "rawDescription",
+  "sourceCategory",
+  "notes",
+  "spendingCategoryId",
+  "itemizationExpectation",
+] as const;
+
+export const bankTransactionWrites = writes(financialTransaction, bankColumns, {
+  entity: "financialTransaction",
+  merge: mergeBankEvents,
+  remove: policyRemoval("financialTransaction"),
+  keys: (row) =>
+    row.amount == null ? [] : [paymentAmountKey(BigInt(String(row.amount)))],
+  discovers: (row) => [
+    { kind: "purchaseEvent", key: row.id },
+    ...(typeof row.kind === "string" && isTransferPairKind(row.kind)
+      ? [{ kind: "transferPair", key: row.id }]
+      : []),
   ],
-  {
-    entity: "financialTransaction",
-    merge: mergeBankEvents,
-    remove: policyRemoval("financialTransaction"),
-    keys: (row) =>
-      row.amount == null ? [] : [paymentAmountKey(BigInt(String(row.amount)))],
-    discovers: (row) => [
-      { kind: "purchaseEvent", key: row.id },
-      ...(typeof row.kind === "string" && isTransferPairKind(row.kind)
-        ? [{ kind: "transferPair", key: row.id }]
-        : []),
-    ],
-  },
-);
+});
 
 import {
   STATEMENT_TRANSACTION_KIND_FEATURE,
@@ -1368,6 +1366,13 @@ export function createBankEvent({
                   !offered.some((candidate) => candidate.id === account.id),
               ),
             ];
+        if (contradictsAccount && choices.length < 2) {
+          c.gap.evidence(
+            "the account to retain for the accepted statement",
+            "agent",
+          );
+          return retained(c);
+        }
         c.gap.choose(inputName, {
           holdKind: "identity_ambiguity",
           ...(contradictsAccount && key ? { cohort: key } : {}),
@@ -1413,18 +1418,25 @@ export function createBankEvent({
       if (!resolved || contradictsAccount) return accountGap();
       if (!observation && !manual)
         return accountGap("the current source observation");
-      const values = deriveBankValues({
-        input,
-        observation,
-        manual,
-        resolved,
-        kindAssigned: assigned("kind") !== null,
-        dateAssigned,
-        bulk,
-        fill: !existing,
-        retainedDates,
-        c,
-      });
+      const replay =
+        accepted &&
+        observation &&
+        accepted.accountId === resolved.id &&
+        !(c.evidenceChanged ?? observation.createdAt > accepted.createdAt);
+      const values = replay
+        ? pick(accepted, bankColumns)
+        : deriveBankValues({
+            input,
+            observation,
+            manual,
+            resolved,
+            kindAssigned: assigned("kind") !== null,
+            dateAssigned,
+            bulk,
+            fill: !existing,
+            retainedDates,
+            c,
+          });
       if (!values) return retained(c);
       if (manual && naturalKey === legacyManualKey) {
         Object.assign(values, {

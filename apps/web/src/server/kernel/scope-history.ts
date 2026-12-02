@@ -136,9 +136,6 @@ export function changesAcceptedInput(
     [];
   if (prior.some(([key, rev]) => Number(history.revisions[key] ?? 0) !== rev))
     return true;
-  const facts = ledger.observationsOf(scope.key);
-  const previous = new Map(history.basis?.facts);
-  const knownContent = new Set([...previous.values()].flat());
   const cutoff = Date.parse(history.reconciledAt ?? "");
   // A loader may depend on a shared answer before it can construct its own
   // question. That dependency can settle without an Ask link to this scope.
@@ -151,6 +148,18 @@ export function changesAcceptedInput(
       )
   )
     return true;
+  return changesAcceptedEvidence(history, ledger, scope);
+}
+
+export function changesAcceptedEvidence(
+  history: History,
+  ledger: KeyLedger,
+  scope: ScopeRef,
+) {
+  const facts = ledger.observationsOf(scope.key);
+  const previous = new Map(history.basis?.facts);
+  const knownContent = new Set([...previous.values()].flat());
+  const cutoff = Date.parse(history.reconciledAt ?? "");
   for (const [key, observed] of facts) {
     const recorded = previous.get(key);
     const older = recorded

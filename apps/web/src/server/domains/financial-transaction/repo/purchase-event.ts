@@ -59,10 +59,6 @@ import {
   recordedSpendingOutcome,
   type CapacityRead,
 } from "~/server/domains/financial-transaction/policy/recorded-spending";
-import {
-  decideSpendingCandidates,
-  PURCHASE_CANDIDATE_DAYS,
-} from "~/server/domains/financial-transaction/policy/spending-candidates";
 import { spendingCategoryForDiscovery } from "~/server/domains/financial-transaction/policy/spending-category";
 import { spendingBlocker } from "~/server/domains/financial-transaction/policy/spending-prerequisites";
 import {
@@ -136,6 +132,8 @@ import {
   bookingExpenses,
   transactionCandidates,
   amountPayments,
+  purchaseRemainderBands,
+  purchasesForCharge,
   purchasePayments,
   orderPayments,
   vendorMerchants,
@@ -145,7 +143,14 @@ import { loadOrderPurchaseInput } from "./order-purchase-input";
 import { provenOrderSettlement } from "./proven-order-settlement";
 import { purchaseMoneyFacts } from "./purchase-money-facts";
 
+const PURCHASE_CANDIDATE_DAYS = 14;
+
 type ChargeRoutingInput = Input & {
+  reviewPurchaseIds: ReadonlySet<string>;
+  sourcesByTransaction: ReadonlyMap<
+    string,
+    readonly (typeof sourceOccurrence.$inferSelect)[]
+  >;
   vendorAccounts: readonly (typeof vendorAccount.$inferSelect)[];
   peerCharges: readonly (typeof financialTransaction.$inferSelect)[];
   peerAllocations: readonly (typeof financialTransactionAllocation.$inferSelect)[];
@@ -208,7 +213,7 @@ const tableReads = [
   source.table(
     purchase,
     purchaseRecords.columns as (keyof typeof purchase.$inferSelect)[],
-    [vendorPurchases],
+    [vendorPurchases, purchaseRemainderBands],
   ),
   // SAFETY: the target declares columns of this exact table.
   source.table(
@@ -439,6 +444,27 @@ function graph(
         ];
       }),
   };
+}
+
+function distinctBankEvents(
+  own: readonly (typeof sourceOccurrence.$inferSelect)[],
+  other: readonly (typeof sourceOccurrence.$inferSelect)[],
+) {
+  return own.some((a) =>
+    other.some(
+      (b) =>
+        a.id !== b.id &&
+        a.source === b.source &&
+        ((a.identityKind === "provider" &&
+          b.identityKind === "provider" &&
+          a.identityScope === b.identityScope &&
+          a.providerIdentity !== b.providerIdentity) ||
+          (a.identityKind === "positioned" &&
+            b.identityKind === "positioned" &&
+            a.physicalImportId === b.physicalImportId &&
+            a.physicalPosition !== b.physicalPosition)),
+    ),
+  );
 }
 
 /** The same amount/date edges drive discovery in both directions. */
@@ -931,6 +957,57 @@ export function createPurchaseEvent({
           ),
         ),
       );
+      const vendorsOf = (key: string) =>
+        unique([
+          ...namedVendors.get(key)!,
+          ...retainedVendors.get(key)!.values(),
+          ...referencedVendors.get(key)!.values(),
+        ]);
+      const booked = (key: string) =>
+        ownAllocationsByScope.get(key)?.some((row) => !row.deletedAt);
+      const purchaseRequests = keys.flatMap((key) => {
+        const transaction = transactionRows.get(key);
+        const day = transaction?.transactionDate ?? transaction?.postedDate;
+        return transaction && day && !booked(key)
+          ? vendorsOf(key).map(({ id }) => ({
+              key,
+              vendor: id,
+              amount: String(transaction.amount),
+              day,
+              refund: transaction.kind === "refund",
+            }))
+          : [];
+      });
+      const candidatesByCharge = purchaseRequests.length
+        ? await reads.prepareEach<{ key: string; id: string }>(
+            new Map(
+              keys.map((key) => [
+                key,
+                purchaseRequests
+                  .filter((request) => request.key === key)
+                  .flatMap(({ vendor, amount, day }) => [
+                    ...Array.from(
+                      { length: PURCHASE_CANDIDATE_DAYS * 2 + 1 },
+                      (_, i) =>
+                        indexKey(
+                          vendorPurchases.name,
+                          `${vendor}:${shiftPlainDate(day, i - PURCHASE_CANDIDATE_DAYS)}`,
+                        ),
+                    ),
+                    ...(BigInt(amount) > 0n
+                      ? [
+                          indexKey(
+                            purchaseRemainderBands.name,
+                            `${vendor}:${amount.length}`,
+                          ),
+                        ]
+                      : []),
+                  ]),
+              ]),
+            ),
+            purchasesForCharge(purchaseRequests, PURCHASE_CANDIDATE_DAYS),
+          )
+        : [];
       const inputs = await Promise.all(
         keys.map(async (key) => {
           const scoped = reads.for(key);
@@ -951,43 +1028,11 @@ export function createPurchaseEvent({
           const ownIds = (table: string) =>
             ownSeeds.filter((row) => row.table === table).map((row) => row.id);
           const currentAllocations = ownAllocationsByScope.get(key) ?? [];
-          const currentChoices = choicesOf(key);
-          const vendors = unique([
-            ...namedVendors.get(key)!,
-            ...retainedVendors.get(key)!.values(),
-            ...referencedVendors.get(key)!.values(),
-          ]);
-          const names = namesOf(key);
-          const retainedIds = new Set(
-            currentAllocations.flatMap((row) => {
-              const purchase = retainedPurchases.get(key)!.get(row.purchaseId);
-              return purchase?.vendorId ? [purchase.vendorId] : [];
-            }),
-          );
-          const selected = new Set(
-            currentChoices
-              .filter((row) => row.field === "vendorId")
-              .flatMap((row) =>
-                typeof row.value === "string" ? [row.value] : [],
-              ),
-          );
-          const relevantVendors = vendors.filter(
-            (row) =>
-              retainedIds.has(row.id) ||
-              selected.has(row.id) ||
-              selected.has(row.shortcode) ||
-              [row.name, ...row.aliases].some((name) =>
-                names.has(statementMerchantKey(name)),
-              ),
-          );
-          // A booked charge reads no candidates: its decision needs only its
-          // own booking and the Purchases a member names, so a new Purchase
-          // never wakes settled history.
-          const booked = currentAllocations.some((row) => !row.deletedAt);
+          const vendors = vendorsOf(key);
+          const alreadyBooked = booked(key);
           const date = transaction?.transactionDate ?? transaction?.postedDate;
           const orderEvents = [key, paymentBankEventKey(key)];
           const [
-            candidatePurchases,
             exactPayments,
             ownedPurchases,
             bindings,
@@ -995,25 +1040,12 @@ export function createPurchaseEvent({
             storedBindings,
           ] = await Promise.all([
             scoped.lookup(
-              purchase,
-              vendorPurchases,
-              booked || !date
-                ? []
-                : relevantVendors.flatMap((row) =>
-                    Array.from(
-                      { length: PURCHASE_CANDIDATE_DAYS * 2 + 1 },
-                      (_, index) =>
-                        `${row.id}:${shiftPlainDate(date, index - PURCHASE_CANDIDATE_DAYS)}`,
-                    ),
-                  ),
-            ),
-            scoped.lookup(
               purchasePaymentEvidence,
               amountPayments,
-              transaction && !booked ? [String(transaction.amount)] : [],
+              transaction && !alreadyBooked ? [String(transaction.amount)] : [],
             ),
             scoped.rows(purchase, [
-              ...(key.startsWith("order:") ? [] : [key]),
+              ...(!transaction && !key.startsWith("order:") ? [key] : []),
               ...ownIds("Purchase"),
               ...referenceIdsOf(key, "purchase"),
               ...decidedPurchasesOf(key),
@@ -1032,13 +1064,25 @@ export function createPurchaseEvent({
               accepted: true,
             }),
           ]);
+          const reviewPurchaseIds = new Set([
+            ...candidatesByCharge
+              .filter((row) => row.key === key)
+              .map((row) => row.id),
+            ...exactPayments.flatMap((row) =>
+              row.purchaseId &&
+              date &&
+              (!row.chargedAt ||
+                Math.abs(
+                  plainDateDaysBetween(householdLocalDate(row.chargedAt), date),
+                ) <= 3)
+                ? [row.purchaseId]
+                : [],
+            ),
+          ]);
           const purchaseIds = [
             ...new Set([
-              ...candidatePurchases.map((row) => row.id),
+              ...reviewPurchaseIds,
               ...ownedPurchases.keys(),
-              ...exactPayments.flatMap((row) =>
-                row.purchaseId ? [row.purchaseId] : [],
-              ),
               ...currentAllocations.map((row) => row.purchaseId),
             ]),
           ];
@@ -1134,174 +1178,216 @@ export function createPurchaseEvent({
               ),
               manuals: ownManuals,
             } satisfies Omit<BankInput, "accounts" | "parties">,
-            { eventBindings, storedBindings },
+            { eventBindings, storedBindings, reviewPurchaseIds },
           ] as const;
         }),
       );
-      const chargeIds = keys.filter((key) => !key.startsWith("order:"));
+      const transactionIds = new Map(
+        inputs.map(([key, input]) => {
+          const charge = input.transactions.find((row) => row.id === key);
+          return [
+            key,
+            charge
+              ? input.transactions
+                  .filter((row) => row.amount === charge.amount)
+                  .map((row) => row.id)
+              : [],
+          ] as const;
+        }),
+      );
       const owners = await reads.selectEach(
         recordKey,
         new Map(
-          keys.map((key) => [
+          [...transactionIds].map(([key, ids]) => [
             key,
-            key.startsWith("order:")
-              ? []
-              : [`record:financialTransaction:${key}`],
+            ids.map((id) => `record:financialTransaction:${id}`),
           ]),
         ),
-        sql`${recordKey.scopeKind}='bankEvent' AND ${recordKey.entity}=${"financialTransaction"} AND ${recordKey.entityId}=ANY(${textArrayParam(chargeIds)}::uuid[])`,
+        sql`${recordKey.scopeKind}='bankEvent' AND ${recordKey.entity}=${"financialTransaction"}
+          AND ${recordKey.entityId}=ANY(${textArrayParam([...new Set([...transactionIds.values()].flat())])}::uuid[])`,
       );
-      const [ownedOccurrences, acceptingOccurrences] = await Promise.all([
-        each((key, scoped) =>
-          scoped.rows(
-            sourceOccurrence,
-            owners
-              .filter(
-                (row) =>
-                  row.entityId === key && !row.scopeKey.startsWith("manual:"),
-              )
-              .map((row) => row.scopeKey),
-          ),
-        ),
-        each((key, scoped) =>
-          scoped.lookup(
-            sourceOccurrence,
-            acceptedOccurrences,
-            key.startsWith("order:") ? [] : [key],
-          ),
-        ),
-      ]);
       return new Map(
         await Promise.all(
-          inputs.map(async ([key, input, orderBindings]) => {
-            const canonical = [...ownedOccurrences.get(key)!.values()];
-            const statementOwners = unique([
-              ...canonical,
-              ...acceptingOccurrences.get(key)!,
-            ]);
-            const scoped = reads.for(key);
-            const statementHeads = await scoped.rows(
-              sourceTransactionRecord,
-              statementOwners.flatMap((row) =>
-                row.currentObservationId ? [row.currentObservationId] : [],
-              ),
-            );
-            const charge = input.transactions.find((row) => row.id === key);
-            const date = charge?.transactionDate ?? charge?.postedDate;
-            const peerCharges =
-              charge?.kind === "purchase" &&
-              date &&
-              input.purchases.some((row) => !row.deletedAt && row.orderId) &&
-              !input.allocations.some(
-                (row) => !row.deletedAt && row.transactionId === key,
-              )
-                ? await scoped.lookup(
-                    financialTransaction,
-                    transactionCandidates,
-                    Array.from({ length: 13 }, (_, offset) =>
-                      amountDayValue(
-                        charge.amount,
-                        shiftPlainDate(date, offset - 6),
-                      ),
+          inputs.map(
+            async ([key, input, { reviewPurchaseIds, ...orderBindings }]) => {
+              const scoped = reads.for(key);
+              const ids = transactionIds.get(key)!;
+              const links = owners.filter(
+                (row) =>
+                  ids.some((id) => id === row.entityId) &&
+                  !row.scopeKey.startsWith("manual:"),
+              );
+              const [ownedOccurrences, acceptingOccurrences] =
+                await Promise.all([
+                  scoped.rows(
+                    sourceOccurrence,
+                    links.map((row) => row.scopeKey),
+                  ),
+                  scoped.lookup(sourceOccurrence, acceptedOccurrences, ids),
+                ]);
+              const sourcesByTransaction = new Map(
+                ids.map((id) => [
+                  id,
+                  unique([
+                    ...links.flatMap((link) => {
+                      const occurrence = ownedOccurrences.get(link.scopeKey);
+                      return link.entityId === id && occurrence
+                        ? [occurrence]
+                        : [];
+                    }),
+                    ...acceptingOccurrences.filter(
+                      (row) => row.acceptedTransactionId === id,
                     ),
-                  )
-                : [];
-            const [
-              accounts,
-              ,
-              vendorAccounts,
-              peerAllocations,
-              bookedExpenses,
-            ] = await Promise.all([
-              scoped.lookup(
-                financialAccount,
-                accountCore,
-                [...input.transactions, ...peerCharges].map(
-                  (row) => row.accountId,
+                  ]).filter(
+                    (row) =>
+                      !row.deletedAt &&
+                      !row.supersededByOccurrenceId &&
+                      row.disposition !== "ignored" &&
+                      !row.withdrawnAt &&
+                      !row.replacementObservationId,
+                  ),
+                ]),
+              );
+              const canonical = links.flatMap((link) => {
+                const occurrence = ownedOccurrences.get(link.scopeKey);
+                return link.entityId === key && occurrence ? [occurrence] : [];
+              });
+              const statementOwners = unique([
+                ...canonical,
+                ...acceptingOccurrences.filter(
+                  (row) => row.acceptedTransactionId === key,
                 ),
-              ),
-              scoped.lookup(
-                financialAccount,
-                accountAliases,
-                [...statementHeads.values()].map((head) => {
-                  const provider = statementProviderAccountId(
-                    head.source,
-                    head.providerAccountId,
-                    head.providerData,
-                  );
-                  return provider
-                    ? externalAlias(head.source, provider)
-                    : descriptionAlias(head.source, head.accountDescriptor);
-                }),
-              ),
-              scoped.rows(
-                vendorAccount,
-                input.purchases.flatMap((row) =>
-                  row.vendorAccountId ? [row.vendorAccountId] : [],
+              ]);
+              const statementHeads = await scoped.rows(
+                sourceTransactionRecord,
+                statementOwners.flatMap((row) =>
+                  row.currentObservationId ? [row.currentObservationId] : [],
                 ),
-              ),
-              scoped.lookup(
-                financialTransactionAllocation,
-                transactionAllocations,
-                peerCharges.map((row) => row.id),
-              ),
-              scoped.lookup(
-                expense,
-                bookingExpenses,
-                charge && peerCharges.length ? [charge.shortcode] : [],
-              ),
-            ]);
-            const parties = await scoped.rows(ledgerParty, [
-              ...referenceIdsOf(key, "ledgerParty"),
-              ...accounts.flatMap((row) =>
-                [row.ledgerPartyId, row.primaryCardholderId].filter(
-                  (id): id is NonNullable<typeof id> => !!id,
-                ),
-              ),
-              ...input.attributions.flatMap((row) =>
-                row.ledgerPartyId ? [row.ledgerPartyId] : [],
-              ),
-            ]);
-            const account = accounts.find(
-              (row) => row.id === charge?.accountId,
-            );
-            const party = account?.ledgerPartyId
-              ? parties.get(account.ledgerPartyId)
-              : null;
-            const purchaserChoices =
-              charge && account && (!party || party.kind === "guest")
-                ? await scoped.prepare([ledgerParty], async (database) =>
-                    repositoryQueries(database)
-                      .select()
-                      .from(ledgerParty)
-                      .where(
-                        sql`${notDeleted(ledgerParty)} AND ${ledgerParty.kind} = ${"member"} AND ${ledgerParty.userId} IS NOT NULL`,
+              );
+              const charge = input.transactions.find((row) => row.id === key);
+              const date = charge?.transactionDate ?? charge?.postedDate;
+              const peerCharges =
+                charge?.kind === "purchase" &&
+                date &&
+                input.purchases.some((row) => !row.deletedAt && row.orderId) &&
+                !input.allocations.some(
+                  (row) => !row.deletedAt && row.transactionId === key,
+                )
+                  ? await scoped.lookup(
+                      financialTransaction,
+                      transactionCandidates,
+                      Array.from({ length: 13 }, (_, offset) =>
+                        amountDayValue(
+                          charge.amount,
+                          shiftPlainDate(date, offset - 6),
+                        ),
                       ),
-                  )
-                : [];
-            return [
-              key,
-              {
-                ...(await loadOrderPurchaseInput(
-                  scoped,
-                  {
-                    ...input,
-                    accounts,
-                    parties: unique([...parties.values(), ...purchaserChoices]),
-                    occurrences: canonical,
-                  },
-                  referenceIdsOf(key, "product"),
-                  orderBindings,
-                )),
-                vendorAccounts: [...vendorAccounts.values()],
-                peerCharges,
+                    )
+                  : [];
+              const [
+                accounts,
+                ,
+                vendorAccounts,
                 peerAllocations,
-                bookedExpenses: bookedExpenses.filter((row) => !row.deletedAt),
-                statementHeads: [...statementHeads.values()],
-                statementOwners,
-              },
-            ] as const;
-          }),
+                bookedExpenses,
+              ] = await Promise.all([
+                scoped.lookup(
+                  financialAccount,
+                  accountCore,
+                  [...input.transactions, ...peerCharges].map(
+                    (row) => row.accountId,
+                  ),
+                ),
+                scoped.lookup(
+                  financialAccount,
+                  accountAliases,
+                  [...statementHeads.values()].map((head) => {
+                    const provider = statementProviderAccountId(
+                      head.source,
+                      head.providerAccountId,
+                      head.providerData,
+                    );
+                    return provider
+                      ? externalAlias(head.source, provider)
+                      : descriptionAlias(head.source, head.accountDescriptor);
+                  }),
+                ),
+                scoped.rows(
+                  vendorAccount,
+                  input.purchases.flatMap((row) =>
+                    row.vendorAccountId ? [row.vendorAccountId] : [],
+                  ),
+                ),
+                scoped.lookup(
+                  financialTransactionAllocation,
+                  transactionAllocations,
+                  peerCharges.map((row) => row.id),
+                ),
+                scoped.lookup(
+                  expense,
+                  bookingExpenses,
+                  charge && peerCharges.length ? [charge.shortcode] : [],
+                ),
+              ]);
+              const parties = await scoped.rows(ledgerParty, [
+                ...referenceIdsOf(key, "ledgerParty"),
+                ...accounts.flatMap((row) =>
+                  [row.ledgerPartyId, row.primaryCardholderId].filter(
+                    (id): id is NonNullable<typeof id> => !!id,
+                  ),
+                ),
+                ...input.attributions.flatMap((row) =>
+                  row.ledgerPartyId ? [row.ledgerPartyId] : [],
+                ),
+              ]);
+              const account = accounts.find(
+                (row) => row.id === charge?.accountId,
+              );
+              const party = account?.ledgerPartyId
+                ? parties.get(account.ledgerPartyId)
+                : null;
+              const purchaserChoices =
+                charge && account && (!party || party.kind === "guest")
+                  ? await scoped.prepare([ledgerParty], async (database) =>
+                      repositoryQueries(database)
+                        .select()
+                        .from(ledgerParty)
+                        .where(
+                          sql`${notDeleted(ledgerParty)} AND ${ledgerParty.kind} = ${"member"} AND ${ledgerParty.userId} IS NOT NULL`,
+                        ),
+                    )
+                  : [];
+              return [
+                key,
+                {
+                  ...(await loadOrderPurchaseInput(
+                    scoped,
+                    {
+                      ...input,
+                      accounts,
+                      parties: unique([
+                        ...parties.values(),
+                        ...purchaserChoices,
+                      ]),
+                      occurrences: canonical,
+                    },
+                    referenceIdsOf(key, "product"),
+                    orderBindings,
+                  )),
+                  reviewPurchaseIds,
+                  sourcesByTransaction,
+                  vendorAccounts: [...vendorAccounts.values()],
+                  peerCharges,
+                  peerAllocations,
+                  bookedExpenses: bookedExpenses.filter(
+                    (row) => !row.deletedAt,
+                  ),
+                  statementHeads: [...statementHeads.values()],
+                  statementOwners,
+                },
+              ] as const;
+            },
+          ),
         ),
       );
     },
@@ -1949,55 +2035,62 @@ export function createPurchaseEvent({
       );
       const candidateDecision = (id: string) =>
         c.decision("identity", identitySubject, recordSubject("purchase", id));
-      const candidates = decideSpendingCandidates(
-        {
-          date,
-          amountMinor: transaction.amount,
-          refund: transaction.kind === "refund",
-          vendorId: vendorRow.id,
-        },
-        input.purchases
-          .filter((row) => !row.deletedAt && row.id !== existingPurchaseId)
-          .map((row) => ({
-            ...row,
-            decided: !!candidateDecision(row.id),
-            payments: input.payments
-              .filter((payment) => payment.purchaseId === row.id)
-              .map((payment) => ({
-                amountMinor: payment.amountMinor,
-                chargedDate: payment.chargedAt
-                  ? householdLocalDate(payment.chargedAt)
-                  : null,
-              })),
-          })),
-      ).filter(
-        (candidate) => candidateDecision(candidate.id)?.kind !== "distinct",
-      );
-      const same = candidates.filter(
-        (candidate) => candidateDecision(candidate.id)?.kind === "same",
-      );
-      const candidateCapacity = (candidate: (typeof candidates)[number]) =>
-        availableSpendingMinor(
-          graph(input, candidate.id),
-          transaction.amount,
-          transaction.id,
-        );
-      const capacities = new Map(
-        candidates.map((candidate) => [
-          candidate.id,
-          candidateCapacity(candidate),
-        ]),
-      );
-      const unresolved = candidates.filter((candidate) => {
-        const remaining = capacities.get(candidate.id)!;
-        return (
-          candidate.decided ||
-          (remaining !== null &&
+      const candidates = input.purchases
+        .flatMap((row) => {
+          if (row.deletedAt || row.id === existingPurchaseId) return [];
+          const decision = candidateDecision(row.id);
+          if (
+            decision?.kind === "distinct" ||
+            (!decision &&
+              (row.vendorId !== vendorRow.id ||
+                !input.reviewPurchaseIds.has(row.id)))
+          )
+            return [];
+          const capacity = graph(input, row.id);
+          const remaining = availableSpendingMinor(
+            capacity,
+            transaction.amount,
+            transaction.id,
+          );
+          const uncertainCopy =
+            remaining === 0n &&
+            capacity.settlements.some(
+              (leg) =>
+                leg.transactionId !== transaction.id &&
+                leg.transactionAmountMinor === transaction.amount &&
+                !distinctBankEvents(
+                  input.sourcesByTransaction.get(transaction.id) ?? [],
+                  input.sourcesByTransaction.get(leg.transactionId) ?? [],
+                ),
+            );
+          const fits =
+            remaining !== null &&
             (transaction.amount < 0n
               ? remaining <= transaction.amount
-              : remaining >= transaction.amount))
-        );
-      });
+              : remaining >= transaction.amount);
+          const undatedPayment = input.payments.some(
+            (payment) =>
+              payment.purchaseId === row.id &&
+              payment.amountMinor === transaction.amount &&
+              payment.chargedAt === null,
+          );
+          return [
+            {
+              ...row,
+              decision,
+              remaining,
+              fits,
+              hardBlock: uncertainCopy || (undatedPayment && !fits),
+            },
+          ];
+        })
+        .sort((a, b) => a.id.localeCompare(b.id));
+      const same = candidates.filter(
+        ({ decision }) => decision?.kind === "same",
+      );
+      const unresolved = candidates.filter(
+        ({ fits, decision }) => fits || decision?.kind === "same",
+      );
       const explicitPurchase =
         typeof value("purchaseId") === "string"
           ? c.reference("purchase", String(value("purchaseId")))
@@ -2044,7 +2137,9 @@ export function createPurchaseEvent({
         retained(c);
         return c.done();
       }
+      const hardBlock = candidates.find((candidate) => candidate.hardBlock);
       const automatic =
+        !hardBlock &&
         !recorded.length &&
         !existingPurchase &&
         !same.length &&
@@ -2089,136 +2184,61 @@ export function createPurchaseEvent({
       }
       const targetPurchase =
         explicitPurchase ?? (same.length === 1 ? same[0]!.id : null);
-      if (
-        same.length > 1 ||
-        (!targetPurchase && unresolved.length && value("purchaseId") !== null)
-      ) {
-        const actions = unresolved.flatMap<KernelGapAction>((candidate) => [
-          {
-            channel: "identity",
-            kind: "same",
-            subject: identitySubject,
-            field: recordSubject("purchase", candidate.id),
-            label: `Same Purchase: ${candidate.shortcode}`,
-          },
-          {
-            channel: "identity",
-            kind: "distinct",
-            subject: identitySubject,
-            field: recordSubject("purchase", candidate.id),
-            label: `Distinct Purchase: ${candidate.shortcode}`,
-          },
-        ]);
-        const bankAccount = input.accounts.find(
-          (account) =>
-            account.id === transaction.accountId && !account.deletedAt,
+      const evidence =
+        hardBlock ??
+        candidates.find(
+          ({ fits, remaining }) =>
+            fits ||
+            remaining === null ||
+            (remaining !== 0n && remaining < 0n === transaction.amount < 0n),
         );
-        const memberOwned = input.parties.some(
-          (party) =>
-            party.id === bankAccount?.ledgerPartyId &&
-            party.kind === "member" &&
-            party.userId !== null &&
-            !party.deletedAt,
-        );
-        const liveSource = input.statementOwners.filter(
-          (row) =>
-            !row.deletedAt &&
-            !row.supersededByOccurrenceId &&
-            row.disposition !== "ignored" &&
-            !row.withdrawnAt &&
-            !row.replacementObservationId,
-        );
-        const posted = input.statementHeads.some(
-          (row) =>
-            !row.deletedAt &&
-            row.providerStatus === "posted" &&
-            row.amount === transaction.amount &&
-            (row.statementDate === transaction.transactionDate ||
-              row.statementDate === transaction.postedDate) &&
-            liveSource.some((owner) => owner.currentObservationId === row.id),
-        );
-        const providerHeads = input.statementHeads.filter((head) => {
-          const provider = statementProviderAccountId(
-            head.source,
-            head.providerAccountId,
-            head.providerData,
-          );
-          return (
+      if (!targetPurchase && value("purchaseId") !== null && evidence) {
+        const heads = input.statementHeads.filter(
+          (head) =>
             !head.deletedAt &&
-            !!head.providerTransactionId &&
-            !!provider &&
             head.amount === transaction.amount &&
             (head.statementDate === transaction.transactionDate ||
               head.statementDate === transaction.postedDate) &&
-            bankAccount?.sourceAliases.some(
-              (alias) =>
-                alias.source === head.source &&
-                alias.externalAccountId === provider,
-            ) &&
-            liveSource.some(
-              (owner) =>
-                owner.identityKind === "provider" &&
-                owner.reviewState === "ready" &&
-                owner.disposition === "open" &&
-                owner.providerIdentity === head.providerTransactionId &&
-                (owner.accountId === null ||
-                  owner.accountId === bankAccount?.id) &&
-                owner.currentObservationId === head.id,
-            )
-          );
-        });
-        if (!same.length && !posted && !providerHeads.length) {
-          if (liveSource.length)
-            c.gap.evidence(
-              "the posted statement for this charge",
-              sourceActor("the bank"),
-            );
-          retained(c);
-          return c.done();
-        }
-        const claimable = providerHeads.some(
-          (head) => head.providerStatus === null,
+            input.sourcesByTransaction
+              .get(transaction.id)
+              ?.some((owner) => owner.currentObservationId === head.id),
         );
+        const purchaseLabel = `Purchase ${evidence.shortcode}`;
         if (
-          !same.length &&
-          transaction.kind === "purchase" &&
-          memberOwned &&
-          providerHeads.length === 1 &&
-          !posted &&
-          (claimable ||
-            providerHeads.some((head) => head.providerStatus === "pending"))
+          !hardBlock &&
+          unresolved.length >= 2 &&
+          (same.length > 1 ||
+            heads.some((head) => head.providerStatus !== "pending"))
         ) {
-          c.gap.evidence(
-            "the posted statement for this charge",
-            claimable ? "agent" : sourceActor("the bank"),
-            { actions },
-          );
-        } else {
           c.gap.choose(
             "whether this charge and the candidate Purchase are the same or distinct",
             {
               holdKind: "duplicate",
-              actions,
+              actions: unresolved.flatMap<KernelGapAction>((candidate) =>
+                (["same", "distinct"] as const).map((kind) => ({
+                  channel: "identity",
+                  kind,
+                  subject: identitySubject,
+                  field: recordSubject("purchase", candidate.id),
+                  label: `${kind === "same" ? "Same" : "Distinct"} Purchase: ${candidate.shortcode}`,
+                })),
+              ),
               cohort: JSON.stringify([vendorRow.shortcode, account.shortcode]),
             },
           );
+        } else if (
+          heads.length &&
+          heads.every((head) => head.providerStatus === "pending")
+        ) {
+          c.gap.evidence(
+            `the bank posting for the charge that may match ${purchaseLabel}`,
+            sourceActor("the bank"),
+          );
+        } else {
+          c.gap.agent(
+            `whether this charge duplicates spending on ${purchaseLabel}`,
+          );
         }
-        retained(c);
-        return c.done();
-      }
-      if (
-        !targetPurchase &&
-        value("purchaseId") !== null &&
-        [...capacities.values()].some(
-          (remaining) =>
-            remaining === null ||
-            (remaining < 0n === transaction.amount < 0n && remaining !== 0n),
-        )
-      ) {
-        c.gap.evidence(
-          "the priced spending and payment evidence that covers this charge",
-          "agent",
-        );
         retained(c);
         return c.done();
       }

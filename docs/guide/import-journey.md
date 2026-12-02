@@ -113,11 +113,13 @@ when available. An accepted bank record keeps its financial account, and an
 accepted booking keeps its Vendor. A conflicting standing alias or an explicit
 identity decision can change that outcome.
 
-A charge's duplicate question offers same-Vendor Purchases within 14 days of
-the charge, or with an exact retained payment within three days. The charge
-must fit the remaining amount under the settlement rule. A manual charge
-without statement evidence has no duplicate Purchase question. When settlement
-depends on a missing fact, the charge names the evidence it needs.
+Review considers nearby same-Vendor Purchases within 14 days, exact retained
+payments within three days, exact undated payments, and older partially paid
+Purchases whose priced remainder can cover the charge. The member chooses
+between multiple fitting Purchases. A single plausible Purchase, a manual
+charge without statement evidence, or a fully settled Purchase that may
+carry a copy of the same bank event stays visible as Agent work. A bank
+posting wait requires a statement that explicitly reports a pending charge.
 
 Automatically apply uniquely supported matches, booking and itemized
 replacement when identity, attribution and money reconcile under the writer's

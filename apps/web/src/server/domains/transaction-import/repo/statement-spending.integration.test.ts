@@ -53,6 +53,7 @@ import {
 } from "~/server/db/schema";
 import {
   purchase as purchaseTable,
+  purchasePaymentEvidence,
   sourceTransactionRecord,
   sourceOccurrence,
   vendor as vendorTable,
@@ -80,7 +81,7 @@ import {
   insertManyWithShortcode,
   insertWithShortcode,
 } from "~/server/generic/shortcode/repo/shortcode-utils";
-import { householdWrite, emitWrites, machinery } from "~/server/kernel/api";
+import { householdWrite, emitWrites } from "~/server/kernel/api";
 import {
   decide,
   needsYou,
@@ -110,7 +111,7 @@ describe("statement spending review and re-import", () => {
     knownVendor = true,
     rawDescription = "SYNTHETIC ORCHARD",
     dateKind: "posted" | "transaction" | "unknown" = "posted",
-    providerStatus: "posted" | "pending" = "posted",
+    providerStatus: "posted" | "pending" | null = "posted",
   ) {
     const owner = await createRepoIdentity(ctx, "ledgerParty", {
       name: "Synthetic statement member",
@@ -2249,7 +2250,7 @@ describe("statement spending review and re-import", () => {
         .sort(),
     ).toEqual(
       rows
-        .slice(0, 2)
+        .filter((row) => row.accountDescriptor === "Synthetic card 4242")
         .map((row) => row.occurrenceId)
         .sort(),
     );
@@ -2303,41 +2304,108 @@ describe("statement spending review and re-import", () => {
     ]);
   });
 
-  it("asks once for a recurring charge's two nearby Purchases that can take it", async () => {
-    const setup = await fixture("recurring-purchase");
+  async function addSpending(
+    setup: Awaited<ReturnType<typeof fixture>>,
+    date: string,
+    cost: number,
+    paid = 0,
+  ) {
     const [seller] = await getDb(ctx.db)
       .select()
       .from(vendorTable)
       .where(eq(vendorTable.name, "Synthetic Orchard"));
-    const addPurchase = async (date: string, cost: number, paid: number) => {
-      const purchase = await createRepoIdentity(ctx, "purchase", {
-        vendorId: seller!.shortcode,
-        date,
+    const { output: purchase } = await createRepoIdentity(ctx, "purchase", {
+      vendorId: seller!.shortcode,
+      date,
+    });
+    await createRepoIdentity(ctx, "expense", {
+      name: "Synthetic recurring purchase",
+      purchaseId: purchase.id,
+      date,
+      cost,
+      lineKind: "principal",
+      costType: "materials",
+      trade: "other",
+    });
+    if (paid)
+      await createRepoIdentity(ctx, "financialTransaction", {
+        accountId: setup.account.output.id,
+        amount: paid,
+        kind: "purchase",
+        status: "posted",
+        postedDate: date,
+        allocations: [{ purchaseId: purchase.id, amount: paid }],
       });
-      await createRepoIdentity(ctx, "expense", {
-        name: "Synthetic recurring purchase",
-        purchaseId: purchase.output.id,
-        date,
-        cost,
-        lineKind: "principal",
-        costType: "materials",
-        trade: "other",
-      });
-      if (paid)
-        await createRepoIdentity(ctx, "financialTransaction", {
-          accountId: setup.account.output.id,
-          amount: paid,
-          kind: "purchase",
-          status: "posted",
-          postedDate: date,
-          allocations: [{ purchaseId: purchase.output.id, amount: paid }],
+    return purchase.id;
+  }
+
+  it.each([
+    "older open remainder",
+    "undated payment",
+    "fully settled bank copy",
+  ])(
+    "keeps a possible duplicate unbooked for Agent work ($0)",
+    async (kind) => {
+      const setup = await fixture(
+        null,
+        "member",
+        60,
+        true,
+        undefined,
+        "posted",
+        null,
+      );
+      const partial = kind === "older open remainder";
+      const copy = kind === "fully settled bank copy";
+      const code = await addSpending(
+        setup,
+        copy ? "2026-04-27" : "2026-04-01",
+        partial ? 100 : 60,
+        partial ? 40 : copy ? 60 : 0,
+      );
+      if (kind === "undated payment") {
+        const [purchase] = await getDb(ctx.db)
+          .select()
+          .from(purchaseTable)
+          .where(eq(purchaseTable.shortcode, code));
+        await getDb(ctx.db).insert(purchasePaymentEvidence).values({
+          purchaseId: purchase!.id,
+          amountMinor: 6000n,
+          tender: "card",
+          evidenceIndex: 0,
         });
-      return purchase.output.id;
-    };
-    await addPurchase("2026-04-04", 52.5, 10);
-    await addPurchase("2026-05-03", 40, 10);
-    const first = await addPurchase("2026-05-03", 52.5, 10);
-    const second = await addPurchase("2026-05-05", 42.5, 0);
+      }
+      const before = await liveMoney();
+      // The booked leg is a separate retained transaction, with no provider proof
+      // tying it to the later copy or establishing that the two are distinct.
+      const applied = await applyKernelCharge(setup);
+      expect(applied.status).toBe("waiting");
+      const charge = await resolveForRead(ctx.db, applied.transactionId!);
+      const [outcome] = await reconcileNow(
+        ctx.db,
+        [{ kind: "purchaseEvent", key: charge!.id }],
+        { sweep: true },
+      );
+      expect(outcome?.gaps).toEqual([
+        expect.objectContaining({
+          actor: "agent",
+          input: expect.stringContaining(code),
+          actions: [],
+        }),
+      ]);
+      expect(await liveMoney()).toEqual({
+        ...before,
+        transactions: before.transactions + 1,
+      });
+    },
+  );
+
+  it("asks once for a recurring charge's two nearby Purchases that can take it", async () => {
+    const setup = await fixture("recurring-purchase");
+    await addSpending(setup, "2026-04-04", 70, 50);
+    await addSpending(setup, "2026-05-03", 40, 10);
+    const first = await addSpending(setup, "2026-05-03", 52.5, 10);
+    const second = await addSpending(setup, "2026-05-05", 42.5);
     expect((await applyKernelCharge(setup)).status).toBe("waiting");
     const [charge] = await getDb(ctx.db)
       .select()
@@ -2384,94 +2452,18 @@ describe("statement spending review and re-import", () => {
     expect(await ledgerRows()).toEqual(before);
   });
 
-  it("keeps an ambiguous kernel charge unbooked until a same decision", async () => {
-    const setup = await fixture();
-    const [seller] = await getDb(ctx.db)
-      .select()
-      .from(vendorTable)
-      .where(eq(vendorTable.name, "Synthetic Orchard"));
-    const purchase = await createRepoIdentity(ctx, "purchase", {
-      vendorId: seller!.shortcode,
-      date: "2026-05-04",
-    });
-    await createRepoIdentity(ctx, "expense", {
-      name: "Synthetic accepted receipt",
-      purchaseId: purchase.output.id,
-      date: "2026-05-04",
-      cost: 42.5,
-      lineKind: "principal",
-      costType: "materials",
-      trade: "other",
-    });
-    const applied = await applyKernelCharge(setup);
-    expect(applied.status).toBe("waiting");
-    const [transaction] = await getDb(ctx.db)
-      .select()
-      .from(financialTransaction);
-    expect(
-      await getDb(ctx.db).select().from(financialTransactionAllocation),
-    ).toHaveLength(0);
-    const read = await machinery(ctx.db, ctx.actor, {
-      entity: "financialTransaction",
-      id: transaction!.id,
-    });
-    const action = read.gaps.items
-      .flatMap((gap) => gap.actions)
-      .find((action) => action.kind === "same");
-    expect(action).toBeDefined();
-    expect(
-      read.gaps.items.find((gap) => gap.actions.includes(action!))?.actor,
-    ).toBe("you");
-    await decide(ctx.db, ctx.actor, [
-      {
-        channel: "identity",
-        kind: "same",
-        subject: action!.subject,
-        field: action!.field,
-      },
-    ]);
-    const result = await reconcileNow(ctx.db, [
-      { kind: "purchaseEvent", key: transaction!.id },
-    ]);
-    expect(result[0]?.gaps).toEqual([]);
-    const rows = await ledgerRows();
-    expect(rows.purchases).toHaveLength(1);
-    expect(rows.expenses).toHaveLength(1);
-    expect(rows.allocations).toHaveLength(1);
-    expect(rows.allocations[0]?.amountMinor).toBe(4250n);
-    await expectFixedPoint();
-  });
   it("honours a recorded split when its kernel charge is rerun", async () => {
     const setup = await fixture("kernel-split");
-    const [seller] = await getDb(ctx.db)
-      .select()
-      .from(vendorTable)
-      .where(eq(vendorTable.name, "Synthetic Orchard"));
-    const purchases = [];
-    for (const [index, cost] of [25, 17.5].entries()) {
-      const purchase = await createRepoIdentity(ctx, "purchase", {
-        vendorId: seller!.shortcode,
-        date: "2026-05-04",
-      });
-      await createRepoIdentity(ctx, "expense", {
-        name: `Synthetic split ${index}`,
-        purchaseId: purchase.output.id,
-        date: "2026-05-04",
-        cost,
-        lineKind: "principal",
-        costType: "materials",
-        trade: "other",
-      });
-      purchases.push(purchase.output.id);
-    }
+    const first = await addSpending(setup, "2026-05-04", 25);
+    const second = await addSpending(setup, "2026-05-04", 17.5);
     const applied = await applyKernelCharge(setup, "create");
     await updateFinancialTransaction(
       ctx.db,
       applied.transactionId!,
       {
         allocations: [
-          { purchaseId: purchases[0]!, amount: 25 },
-          { purchaseId: purchases[1]!, amount: 17.5 },
+          { purchaseId: first, amount: 25 },
+          { purchaseId: second, amount: 17.5 },
         ],
       },
       ctx.actor,
@@ -2639,55 +2631,6 @@ describe("statement spending review and re-import", () => {
     expect(await ledgerRows()).toEqual(before);
   });
 
-  it("holds a blank merchant a kernel baseline protects instead of filling it", async () => {
-    const setup = await fixture("kernel-baseline-fill");
-    await applyKernelCharge(setup);
-    const initial = await ledgerRows();
-    const [occurrence] = await getDb(ctx.db).select().from(sourceOccurrence);
-    const transactionId = initial.transactions[0]!.id;
-    await getDb(ctx.db).insert(evidenceBinding).values({
-      factKind: "sourceOccurrence",
-      factId: occurrence!.id,
-      eventKey: transactionId,
-      basis: "baseline",
-      scopeKind: "bankEvent",
-      scopeKey: occurrence!.id,
-    });
-    // The accepted transaction recorded no merchant.
-    await householdWrite(ctx.db, (tx) =>
-      withKernelApply(null, async () => {
-        await getDb(tx)
-          .update(financialTransaction)
-          .set({ merchant: null })
-          .where(eq(financialTransaction.id, transactionId));
-      }),
-    );
-    const purchaseBindings = () =>
-      getDb(ctx.db)
-        .select()
-        .from(evidenceBinding)
-        .where(eq(evidenceBinding.scopeKind, "purchaseEvent"));
-    const bound = await purchaseBindings();
-    await emitWrites(ctx.db, {
-      table: sourceOccurrence,
-      ids: [occurrence!.id],
-      columns: ["currentObservationId"],
-    });
-    await reconcileNow(ctx.db, [{ kind: "bankEvent", key: occurrence!.id }]);
-    const [transaction] = await getDb(ctx.db)
-      .select()
-      .from(financialTransaction)
-      .where(eq(financialTransaction.id, transactionId));
-    expect(transaction?.merchant).toBeNull();
-    expect(
-      await getDb(ctx.db)
-        .select({ key: drift.scopeKey })
-        .from(drift)
-        .where(eq(drift.scopeKey, occurrence!.id)),
-    ).toHaveLength(1);
-    expect(await purchaseBindings()).toEqual(bound);
-  });
-
   it("writes no ledger rows when a kernel baseline disagrees with a revised statement", async () => {
     const setup = await fixture("kernel-baseline");
     await applyKernelCharge(setup);
@@ -2738,7 +2681,7 @@ describe("statement spending review and re-import", () => {
       },
     ]);
     await reconcileNow(ctx.db, [bankScope]);
-    const before = await ledgerRows();
+    let before = await ledgerRows();
     expect(before.transactions[0]?.transactionDate).toBeNull();
     await decide(ctx.db, ctx.actor, [
       {
@@ -2790,6 +2733,22 @@ describe("statement spending review and re-import", () => {
       sweep: true,
     });
     expect(statusMissing?.gaps).toEqual([]);
+    expect(await ledgerRows()).toEqual(before);
+    expect(await getDb(ctx.db).select().from(drift)).toEqual([]);
+    await updateFinancialTransaction(
+      ctx.db,
+      parseShortcodeFor(
+        "financialTransaction",
+        before.transactions[0]!.shortcode,
+      ),
+      { merchant: "Synthetic accepted merchant" },
+      ctx.actor,
+    );
+    before = await ledgerRows();
+    const [merchantReplay] = await reconcileNow(ctx.db, [bankScope], {
+      sweep: true,
+    });
+    expect(merchantReplay?.gaps).toEqual([]);
     expect(await ledgerRows()).toEqual(before);
     expect(await getDb(ctx.db).select().from(drift)).toEqual([]);
     await decide(ctx.db, ctx.actor, [
@@ -3178,27 +3137,15 @@ describe("statement spending review and re-import", () => {
 
   it("links a charge to an existing Purchase only where its lines leave room", async () => {
     const setup = await fixture("capacity-link", "member", 43.5);
-    const [seller] = await getDb(ctx.db)
-      .select()
-      .from(vendorTable)
-      .where(eq(vendorTable.name, "Synthetic Orchard"));
-    const target = await createRepoIdentity(ctx, "purchase", {
-      vendorId: seller!.shortcode,
+    const target = await addSpending(setup, "2026-05-04", 40);
+    await createRepoIdentity(ctx, "expense", {
+      name: "Synthetic shipping",
+      purchaseId: target,
       date: "2026-05-04",
+      lineKind: "shipping",
+      costType: "materials",
+      trade: "other",
     });
-    for (const [name, cost, lineKind] of [
-      ["Synthetic priced line", 40, "principal"],
-      ["Synthetic shipping", null, "shipping"],
-    ] as const)
-      await createRepoIdentity(ctx, "expense", {
-        name,
-        purchaseId: target.output.id,
-        date: "2026-05-04",
-        cost,
-        lineKind,
-        costType: "materials",
-        trade: "other",
-      });
     const applied = await applyKernelCharge(setup);
     expect(applied.status).toBe("waiting");
     const [transaction] = await getDb(ctx.db)
@@ -3208,7 +3155,7 @@ describe("statement spending review and re-import", () => {
     const [purchaseRow] = await getDb(ctx.db)
       .select()
       .from(purchaseTable)
-      .where(eq(purchaseTable.shortcode, target.output.id));
+      .where(eq(purchaseTable.shortcode, target));
     await decide(ctx.db, ctx.actor, [
       {
         channel: "identity",
@@ -3507,27 +3454,11 @@ describe("statement spending review and re-import", () => {
       scopeKind: "purchaseEvent",
       scopeKey: transaction!.id,
     });
-    const [seller] = await getDb(ctx.db)
-      .select()
-      .from(vendorTable)
-      .where(eq(vendorTable.name, "Synthetic Orchard"));
-    const target = await createRepoIdentity(ctx, "purchase", {
-      vendorId: seller!.shortcode,
-      date: "2026-05-04",
-    });
-    await createRepoIdentity(ctx, "expense", {
-      name: "Synthetic receipt line",
-      purchaseId: target.output.id,
-      date: "2026-05-04",
-      cost: 42.5,
-      lineKind: "principal",
-      costType: "materials",
-      trade: "other",
-    });
+    const target = await addSpending(setup, "2026-05-04", 42.5);
     const [purchaseRow] = await getDb(ctx.db)
       .select()
       .from(purchaseTable)
-      .where(eq(purchaseTable.shortcode, target.output.id));
+      .where(eq(purchaseTable.shortcode, target));
     const scope = { kind: "purchaseEvent", key: transaction!.id };
     await decide(ctx.db, ctx.actor, [
       {

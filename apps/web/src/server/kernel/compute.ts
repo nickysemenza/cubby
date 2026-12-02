@@ -77,6 +77,7 @@ import {
   type KernelRegistry,
 } from "./registry";
 import {
+  changesAcceptedEvidence,
   changesAcceptedInput,
   readScopeHistory,
   retainedRequest,
@@ -413,12 +414,16 @@ async function computeBatchInPhase(
         });
         continue;
       }
+      const prior = history.get(scope.key);
       const pure = createPure(registry, reconciler, {
         scope,
         shortcodeOwners,
         entityReferences: new Map(entityReferences),
         owned: owned.get(scope.key) ?? [],
-        bindings: history.get(scope.key)?.bindings ?? [],
+        bindings: prior?.bindings ?? [],
+        evidenceChanged: prior?.reconciledAt
+          ? changesAcceptedEvidence(prior, ledger, scope)
+          : null,
         answers,
         answerText: (envelope) =>
           answerText(envelope, retainedFor(envelope, scope.key)?.inputHash),
@@ -893,6 +898,7 @@ function createPure(
     entityReferences: Map<string, EntityReference>;
     owned: readonly OwnedRecord[];
     bindings: readonly Binding[];
+    evidenceChanged: boolean | null;
     answerText(envelope: AskEnvelope): string;
     answers: ReadonlyMap<string, AnswerRead>;
     decisions: ReadonlyMap<string, readonly DecisionRow[]>;
@@ -1299,6 +1305,7 @@ function createPure(
         ...(options?.decision ? { decision: options.decision } : {}),
       });
     },
+    evidenceChanged: state.evidenceChanged,
     existingBindings() {
       if (!writesBindings)
         throw new KernelContractError(
