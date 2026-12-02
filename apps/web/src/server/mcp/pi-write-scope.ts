@@ -1,6 +1,7 @@
 import { financialSettlementAllocationInput } from "@cubby/schemas/financial-booking";
 import type { RunId, EmailId, ProductId } from "@cubby/schemas/identifiers";
 import { runEntityId } from "@cubby/schemas/identifiers";
+import { imageAttachExistingInput } from "@cubby/schemas/image";
 import type { AgentToolArguments } from "@cubby/schemas/import-run-agent";
 import { GROUP_ANSWER_FIELD, groupAnswer } from "@cubby/schemas/kernel/stage";
 import { decisionActorKind } from "@cubby/schemas/kernel/stage";
@@ -12,6 +13,7 @@ import {
   preparePurchaseImportInput,
   commitPurchaseImportInput,
 } from "@cubby/schemas/purchase-import";
+import { runStatus } from "@cubby/schemas/run-fields";
 import {
   recordShipmentEvidenceInput,
   type RetainedShipmentEvidence,
@@ -21,7 +23,7 @@ import { escapeRegExp } from "es-toolkit";
 import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
-import { getDb } from "~/server/db/helpers/core";
+import { boundTransaction, getDb } from "~/server/db/helpers/core";
 import {
   PiCohortEvidenceWait,
   PiEvidenceHold,
@@ -41,6 +43,7 @@ import {
   purchase,
   product,
   financialTransaction,
+  sourceTransactionRecord,
   vendor,
   entityExternalId,
 } from "~/server/db/schema";
@@ -120,6 +123,7 @@ export async function assertPiWriteScope(
   delegation: RunDelegation,
   action: string,
   args: AgentToolArguments,
+  script?: { claim: string; deadline: number },
 ) {
   const q = getDb(db);
   const id = runEntityId.parse(delegation.runId);
@@ -158,6 +162,13 @@ export async function assertPiWriteScope(
     !(await findActivePurchaseAgentGrant(db, owner.userId, delegation.grantId))
   )
     throw notAssigned();
+  const { latestWorkClaim } =
+    await import("~/server/domains/run/repo/run-operation");
+  const latest = await latestWorkClaim(q, id);
+  if (script)
+    requireAssigned(
+      latest?.id === script.claim && Date.now() < script.deadline,
+    );
   // The shared action validates retained evidence and the target under the gate.
   if (
     owner.purpose !== "agent_work" &&
@@ -165,49 +176,20 @@ export async function assertPiWriteScope(
     standingAnswerRequest.safeParse(args).success
   )
     return;
-  if (action === "ai.stop_automatic_work") return;
+  if (action === "ai.stop_automatic_work") {
+    // A record cohort cannot change automatic admission for the whole household.
+    requireAssigned(owner.purpose !== "agent_work");
+    return;
+  }
   if (action === "run.lifecycle" && args.controlAction === "cancel") {
     requireAssigned(args.runId === owner.shortcode);
     return;
   }
-  const [latest] = await q
-    .select({
-      id: runOperation.id,
-      result: runOperation.result,
-      completedAt: runOperation.completedAt,
-    })
-    .from(runOperation)
-    .where(
-      and(
-        eq(runOperation.runId, id),
-        eq(runOperation.kind, "claim_next_work"),
-        eq(runOperation.state, "completed"),
-      ),
-    )
-    .orderBy(sql`${runOperation.completedAt} DESC, ${runOperation.id} DESC`)
-    .limit(1);
+  const dependencies = new Set<string>();
   async function unchanged(records: string[]) {
     if (!latest?.completedAt || !records.length) throw notAssigned();
-    if (owner?.purpose === "agent_work") {
-      const [other] = await q
-        .select({ id: runOperation.id })
-        .from(runOperation)
-        .innerJoin(run, eq(run.id, runOperation.runId))
-        .where(
-          and(
-            sql`${run.id} <> ${id}`,
-            eq(run.status, "running"),
-            isNull(run.retiredAt),
-            isNull(run.deletedAt),
-            eq(runOperation.kind, "member_session_assignment"),
-            eq(runOperation.state, "started"),
-            sql`${runOperation.updatedAt} + interval '30 minutes' > clock_timestamp()`,
-            inArray(sql<string>`${runOperation.result}->>'entityId'`, records),
-          ),
-        )
-        .limit(1);
-      requireAssigned(!other);
-    }
+    if (owner?.purpose === "agent_work")
+      for (const record of records) dependencies.add(record);
     const [outside] = await q
       .select({ id: auditLog.id })
       .from(auditLog)
@@ -221,8 +203,8 @@ export async function assertPiWriteScope(
       .limit(1);
     requireAssigned(!outside);
   }
-  if (owner.purpose === "agent_work")
-    return checkCohortScope(
+  if (owner.purpose === "agent_work") {
+    await checkCohortScope(
       db,
       id,
       { shortcode: owner.shortcode, userId: owner.userId },
@@ -231,6 +213,13 @@ export async function assertPiWriteScope(
       args,
       unchanged,
     );
+    if (dependencies.size) {
+      const { claimWriteDependencies } =
+        await import("~/server/domains/run/repo/member-session");
+      await claimWriteDependencies(db, id, [...dependencies]);
+    }
+    return;
+  }
   if (owner.purpose === "photo_inventory") {
     if (!latest || !photoClaim.safeParse(latest.result).success)
       throw notAssigned();
@@ -455,6 +444,182 @@ async function checkMailScope(
   throw notAssigned();
 }
 
+async function checkCohortCreation(
+  db: Database,
+  userId: NonNullable<typeof run.$inferSelect.actorUserId>,
+  records: string[],
+  action: string,
+  args: AgentToolArguments,
+  assigned: (records: { entity: string; id: string }[]) => Promise<void>,
+  unchanged: (ids: string[]) => Promise<void>,
+) {
+  const q = getDb(db);
+  if (action === "entity.create" && args.entity === "vendor") {
+    const { name } = z
+      .strictObject({ name: z.string().trim().min(1) })
+      .parse(args.data);
+    const [source] = await q
+      .select({
+        id: sourceTransactionRecord.id,
+        code: sourceTransactionRecord.shortcode,
+      })
+      .from(sourceTransactionRecord)
+      .where(
+        and(
+          inArray(sourceTransactionRecord.shortcode, records),
+          eq(sourceTransactionRecord.merchant, name),
+          isNull(sourceTransactionRecord.deletedAt),
+        ),
+      )
+      .limit(1);
+    if (!source) throw noProof();
+    await assigned([{ entity: "sourceTransactionRecord", id: source.code }]);
+    await unchanged([source.id]);
+    const { importVendorCandidates } =
+      await import("~/server/domains/purchase-import/repo/import-vendor");
+    requireProof(
+      (await importVendorCandidates(db, { name, sender: null })).length === 0,
+    );
+    return;
+  }
+  if (action === "entity.create" && args.entity === "product") {
+    const {
+      name,
+      externalIds: [identity],
+    } = z
+      .strictObject({
+        name: z.string().min(1),
+        externalIds: z.tuple([
+          z.strictObject({
+            source: z.string(),
+            kind: z.literal("retailer_sku"),
+            externalId: z.string().min(1),
+            isPrimary: z.literal(true).optional(),
+          }),
+        ]),
+      })
+      .parse(args.data);
+    // Use the latest preparation of a leased file import. Exact seller SKU,
+    // title and a principal line bind this creation to one sourced variant.
+    const [proof, duplicate] = await q
+      .select({
+        line: importPreparedLine.line,
+        vendorId: importPreparedOrder.vendorId,
+        code: run.shortcode,
+        id: run.id,
+      })
+      .from(importPreparedLine)
+      .innerJoin(
+        importPreparedOrder,
+        eq(importPreparedOrder.id, importPreparedLine.preparedOrderId),
+      )
+      .innerJoin(run, eq(run.id, importPreparedOrder.runId))
+      .where(
+        and(
+          inArray(run.shortcode, records),
+          eq(run.purpose, "file_import"),
+          eq(run.status, "running"),
+          eq(run.actorUserId, userId),
+          isNull(run.deletedAt),
+          isNull(run.retiredAt),
+          sql`${importPreparedLine.line}->>'title' = ${name} AND ${importPreparedLine.line}->>'sku' = ${identity.externalId}`,
+          sql`${importPreparedOrder.prepareOperationId} = (SELECT "operationId" FROM "RunOperation" WHERE "runId" = ${run.id}
+          AND kind = 'prepare_purchase_import' AND state = ${runStatus.enum.completed} ORDER BY "completedAt" DESC, id DESC LIMIT 1)`,
+        ),
+      )
+      .limit(2);
+    const tx = boundTransaction(db);
+    if (!tx || !proof?.vendorId || duplicate) throw noProof();
+    await assigned([{ entity: "run", id: proof.code }]);
+    await unchanged([proof.id]);
+    const line = extractedPurchaseLine.parse(proof.line);
+    requireProof(line.lineKind === "principal");
+    const [issuer] = await lookupProductIdentifierSources(db, [
+      { vendorId: proof.vendorId },
+    ]);
+    requireProof(issuer?.source === identity.source);
+    const { assertNewLineProductIdentity } =
+      await import("~/server/domains/purchase-import/repo/writer");
+    return assertNewLineProductIdentity(tx, line, proof.vendorId, []);
+  }
+  if (action === "entity.resolve") {
+    const ingredient = args.entity === "ingredient";
+    const name = ingredient
+      ? z
+          .strictObject({
+            entity: z.literal("ingredient"),
+            names: z.tuple([z.string()]),
+          })
+          .parse(args).names[0]
+      : z
+          .strictObject({
+            entity: z.literal("plant"),
+            plants: z.tuple([z.strictObject({ name: z.string() })]),
+          })
+          .parse(args).plants[0].name;
+    const { categoryFeatureSql } =
+      await import("~/server/domains/product-category/repo/category-feature");
+    const [row] = await q
+      .select({ id: product.id, code: product.shortcode })
+      .from(product)
+      .where(
+        and(
+          inArray(product.shortcode, records),
+          eq(product.name, name),
+          isNull(product.deletedAt),
+          isNull(ingredient ? product.ingredientId : product.growsPlantId),
+          categoryFeatureSql(
+            sql`${product.categoryId}`,
+            ingredient ? "food" : "planting",
+          ),
+        ),
+      )
+      .limit(1);
+    if (!row) throw noProof();
+    await assigned([{ entity: "product", id: row.code }]);
+    // Resolve the name only. A link on the source Product is a researched field
+    // with its own basis, vetoes, member precedence and auto-apply threshold.
+    return unchanged([row.id]);
+  }
+  if (action === "entity.create" && args.entity === "vendorAccount") {
+    const account = z
+      .strictObject({
+        vendorId: z.string(),
+        ledgerPartyId: z.string(),
+        standingMailPurchaser: z.literal(false).optional(),
+        inventoryOwnerDefaultEnabled: z.literal(false).optional(),
+      })
+      .parse(args.data);
+    const originals = await q
+      .select({
+        emailId: email.id,
+        code: email.shortcode,
+        checksum: email.checksum,
+      })
+      .from(email)
+      .where(and(inArray(email.shortcode, records), isNull(email.deletedAt)));
+    if (!originals.length) throw noProof();
+    const vendorId = await resolveOrThrow(db, "vendor", account.vendorId);
+    const partyId = await resolveOrThrow(
+      db,
+      "ledgerParty",
+      account.ledgerPartyId,
+    );
+    const { provenAccountForEmail } =
+      await import("~/server/domains/purchase-import/repo/purchaser-evidence");
+    for (const original of originals) {
+      if (!original.checksum) continue;
+      const proof = await provenAccountForEmail(db, original);
+      if (proof?.vendorId === vendorId && proof.partyId === partyId) {
+        await assigned([{ entity: "email", id: original.code }]);
+        return unchanged([original.emailId, vendorId, partyId]);
+      }
+    }
+    throw noProof();
+  }
+  throw notAssigned();
+}
+
 async function checkCohortScope(
   db: Database,
   id: RunId,
@@ -492,6 +657,37 @@ async function checkCohortScope(
         (action === "run.member_session_heartbeat" ||
           selected.has(String(args.record))),
     );
+    return;
+  }
+  if (action === "entity.create" || action === "entity.resolve")
+    return checkCohortCreation(
+      db,
+      owner.userId,
+      claim.data.records,
+      action,
+      args,
+      assigned,
+      unchanged,
+    );
+  if (action === "image.attach_existing") {
+    const { imageId, targetId, role } = imageAttachExistingInput.parse(args);
+    // A singular cover or logo can detach and retire a third image.
+    requireAssigned(!role || role === "attachment");
+    requireAssigned(selected.has(imageId) && selected.has(targetId));
+    const { resolveForRead } = await import("~/server/kernel/api");
+    const target = await resolveForRead(db, targetId);
+    const image = await resolveForRead(db, imageId);
+    if (
+      target?.shortcode !== targetId ||
+      image?.shortcode !== imageId ||
+      image.entity !== "image"
+    )
+      throw notAssigned();
+    await assigned([
+      { entity: target.entity, id: targetId },
+      { entity: "image", id: imageId },
+    ]);
+    await unchanged([target.id, image.id]);
     return;
   }
   if (action === "entity.merge") {

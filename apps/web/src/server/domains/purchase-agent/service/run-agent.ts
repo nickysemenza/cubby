@@ -475,6 +475,7 @@ export class PurchaseImportRunAgent
       unavailable: () => this.services().escalationUnavailable(),
     });
     const webResearch = coordinatorWebResearch({
+      cohort: purpose === "agent_work",
       store: {
         read: (key) => this.readState(key),
         write: (key, value) => this.writeState(key, value),
@@ -920,7 +921,7 @@ export class PurchaseImportRunAgent
     );
     const mcpTools = await this.agentEnv.mcpTools();
     const readCode =
-      purpose === "mail_import" && this.agentEnv.readCodeSandbox !== undefined;
+      manifest.readCode && this.agentEnv.readCodeSandbox !== undefined;
     this.registry.install(
       cubbyMcpExtension(
         mcpTools,
@@ -934,7 +935,9 @@ export class PurchaseImportRunAgent
     if (readCode && this.agentEnv.readCodeSandbox) {
       const { readCodeExtension } = await import("./read-code");
       this.registry.install(
-        readCodeExtension(await this.agentEnv.readCodeSandbox()),
+        readCodeExtension(await this.agentEnv.readCodeSandbox(), purpose, () =>
+          this.services().latestWorkClaim(),
+        ),
       );
     }
     if (workflow.skills)
@@ -1181,6 +1184,12 @@ export class PurchaseImportRunAgent
   private async askWebResearch(
     request: WebResearchRequest,
   ): Promise<{ text: string } | { refused: string }> {
+    const subject = await this.services().publicResearchSubject(request.record);
+    if (!subject)
+      return {
+        refused:
+          "Waiting for a verified public seller website or maker identity. Published identity evidence reopens this lookup.",
+      };
     const target = cubbyAgentModel(STANDARD_MODEL, this.agentEnv.fixedModel);
     const resolved = this.piModels?.getModel(target.provider, target.modelId);
     if (!resolved)
@@ -1196,11 +1205,7 @@ export class PurchaseImportRunAgent
           {
             role: "user",
             timestamp: Date.now(),
-            content: [
-              `Purpose: ${request.purpose}`,
-              `Facts:\n${request.facts ?? "(none)"}`,
-              `Question: ${request.question}`,
-            ].join("\n\n"),
+            content: `Identify the seller or maker whose official home page is ${subject.home}.${subject.gtin ? ` Identify its product with GTIN ${subject.gtin}.` : ""} Cite a literal excerpt on that home page.`,
           },
         ],
       },
@@ -1218,7 +1223,46 @@ export class PurchaseImportRunAgent
       .flatMap((part) => (part.type === "text" ? [part.text] : []))
       .join("\n")
       .trim();
-    return text ? { text } : { refused: "Web research returned no text" };
+    if (!text) return { refused: "Web research returned no text" };
+    const { parseWebResearchAnswer } = await import("./web-research");
+    const cited = parseWebResearchAnswer(text);
+    if (!cited?.sources.some((source) => source.url === subject.home))
+      return {
+        refused:
+          "Waiting for a citation on the verified seller website. A sourced maker page reopens research.",
+      };
+    try {
+      const page = await this.services().readPublicResearchPage(request.record);
+      if (
+        !page ||
+        new URL(page.url).hostname.replace(/^www\./u, "") !==
+          new URL(subject.home).hostname.replace(/^www\./u, "")
+      )
+        return {
+          refused: "The public identity changed while verifying the citation.",
+        };
+      const sources = cited.sources.filter(
+        (source) =>
+          source.url === subject.home && page.text.includes(source.quote),
+      );
+      if (sources.length)
+        return {
+          text: JSON.stringify({
+            answer: sources.map((source) => source.quote).join(" "),
+            sources: sources.map((source) => ({
+              ...source,
+              title: new URL(page.url).hostname,
+              url: page.url,
+            })),
+          }),
+        };
+    } catch {
+      // SILENT: access refusal and timeout leave the same named evidence wait below.
+    }
+    return {
+      refused:
+        "Waiting for the quoted text on a readable public seller page. A new public source reopens this lookup.",
+    };
   }
 
   async onRequest(request: Request): Promise<Response> {

@@ -293,6 +293,12 @@ function agentWorkHeadline(
   isPhotoRun: boolean,
   proposedGroups?: number,
 ): string {
+  if (run.purpose === "agent_work") {
+    if (run.status === "completed") return "Cohort complete";
+    return ACTIVE_STATUSES.has(run.status)
+      ? "Working on assigned records"
+      : "Cohort stopped";
+  }
   if (run.status === "completed")
     return isPhotoRun ? "Photo review complete" : "Purchase import complete";
   if (run.status === "failed" || run.status === "dispatch_failed")
@@ -305,6 +311,18 @@ function agentWorkHeadline(
 
 /** The line under the headline, in the unit the run works in. */
 function agentWorkDetail(run: RunDetail, settledGroups?: number) {
+  if (run.cohortOutcomes) {
+    const { settled, waitsCreated, findingsRaised, refusals } =
+      run.cohortOutcomes;
+    return [
+      `${settled} records settled`,
+      `${waitsCreated} evidence waits created`,
+      `${findingsRaised} findings raised`,
+      ...Object.entries(refusals).map(
+        ([reason, count]) => `${count} refused (${reason})`,
+      ),
+    ].join(" · ");
+  }
   if (run.purpose === "photo_inventory") {
     const photos = run.targets.filter(
       (target) => target.targetType === "image",

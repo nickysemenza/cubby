@@ -40,6 +40,11 @@ const BLOCKED_IPV6_RANGES = ["::/128", "::1/128", "fe80::/10", "fc00::/7"].map(
   (range) => ipaddr.IPv6.parseCIDR(range),
 );
 
+/** A DNS answer for a socket that must reach the public Internet. */
+export function isPublicInternetAddress(value: string): boolean {
+  return ipaddr.isValid(value) && ipaddr.process(value).range() === "unicast";
+}
+
 function isPrivateIp(host: string): boolean {
   const normalized = host.replace(/^\[/, "").replace(/\]$/, "");
   if (!ipaddr.isValid(normalized)) return false;

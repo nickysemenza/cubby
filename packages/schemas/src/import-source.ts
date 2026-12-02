@@ -40,6 +40,10 @@ export const purchaseImportRunExecution = z
      * the agent host, signed into the run-bound delegation, and overwritten
      * from that signature server-side; any other caller's value is dropped.
      */
+    /** A script may narrow a write to the claim and deadline at its start. */
+    script: z
+      .strictObject({ claim: z.uuid(), deadline: z.number().int().positive() })
+      .optional(),
     generation: z.string().min(1).max(200).optional(),
   })
   .refine((value) => !(value.runId && value.run), {

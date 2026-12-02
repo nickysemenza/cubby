@@ -188,6 +188,40 @@ async function loadPreparedReviewRows(db: Database, runId: RunId) {
     );
 }
 
+function cohortOutcomes(
+  operations: Pick<
+    typeof runOperation.$inferSelect,
+    "kind" | "state" | "result" | "error"
+  >[],
+  raised: number,
+) {
+  const refusals: Record<string, number> = {};
+  let settled = 0;
+  let waitsCreated = 0;
+  for (const operation of operations) {
+    if (
+      operation.kind === "member_session_assignment" &&
+      operation.state === "completed"
+    )
+      settled++;
+    if (operation.kind === "cohort_refusal" && operation.error)
+      refusals[operation.error] = (refusals[operation.error] ?? 0) + 1;
+    if (
+      operation.state === "failed" &&
+      z
+        .object({ createdEvidenceWait: z.literal(true) })
+        .safeParse(operation.result).success
+    )
+      waitsCreated++;
+  }
+  return {
+    settled,
+    waitsCreated,
+    findingsRaised: raised - waitsCreated,
+    refusals,
+  };
+}
+
 function projectPreparedOrders(
   rows: Awaited<ReturnType<typeof loadPreparedReviewRows>>,
   operations: Pick<
@@ -528,6 +562,9 @@ export async function loadRunDetail(
       startedAt: operation.startedAt.toISOString(),
       completedAt: iso(operation.completedAt),
     })),
+    ...(header.purpose === "agent_work" && {
+      cohortOutcomes: cohortOutcomes(operations, findings.length),
+    }),
     preparedOrders: projectPreparedOrders(preparedOrders, operations),
     targets: targets.map((target) => ({
       id: target.id,

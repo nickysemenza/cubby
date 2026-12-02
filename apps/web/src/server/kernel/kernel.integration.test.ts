@@ -4204,7 +4204,9 @@ describe("evidence-facts kernel", () => {
     await settle(kernel);
     expect(await state()).toEqual({ nextActor: null, gaps: [] });
 
+    let maximumUsd: number | null = null;
     const metered = defineAsk({
+      retryMaximumUsd: async () => maximumUsd,
       feature: "fixture.paid-retry",
       producer: "model",
       promptVersion: "synthetic",
@@ -4244,10 +4246,7 @@ describe("evidence-facts kernel", () => {
         actions: [],
       },
     ]);
-    await q.execute(sql`
-      INSERT INTO "AiUsage" (feature, provider, model, operation, "standardCost", "durationMs")
-      VALUES (${metered.feature}, 'fixture', 'synthetic', 'test', 0.50, 1)
-    `);
+    maximumUsd = 0.5;
     await publishOwedAskRetries(ctx.db, meteredKernel.registry);
     const paid = await meteredKernel.needsYou(ctx.db, { memberPartyId: null });
     expect(paid.items).toMatchObject([
@@ -4257,7 +4256,7 @@ describe("evidence-facts kernel", () => {
         gapKind: "answer",
         since: expect.any(String),
         actions: [
-          { label: "Retry batch (estimated $1.00)", value: "retry" },
+          { label: "Retry batch (up to $1.00)", value: "retry" },
           { label: "Give up on batch", value: "abandoned" },
         ],
       },
@@ -4299,6 +4298,7 @@ describe("evidence-facts kernel", () => {
       return { output: "synthetic answer" };
     });
     const metered = defineAsk({
+      retryMaximumUsd: async () => 0.33,
       feature: "fixture.paid-recovery",
       producer: "model",
       promptVersion: "synthetic",
@@ -4327,10 +4327,6 @@ describe("evidence-facts kernel", () => {
     `);
     await q.execute(sql`
       UPDATE "Ask" SET "maxAttempts" = 1 WHERE feature = ${metered.feature};
-    `);
-    await q.execute(sql`
-      INSERT INTO "AiUsage" (feature, provider, model, operation, "standardCost", "durationMs")
-      VALUES (${metered.feature}, 'fixture', 'synthetic', 'test', 0.33, 1)
     `);
     await setAiBudget(ctx.db, { paidLimitUsd: 0.5, planLimitUsd: 2 });
     await run(ctx.db, RUN);

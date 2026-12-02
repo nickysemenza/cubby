@@ -30,7 +30,7 @@ const scope = new AsyncLocalStorage<{
   readQueryEmbedding?: QueryEmbeddingReader;
   inputs: CapturedInput[];
   questions: z.infer<typeof preparedQuestion>[];
-  expected?: readonly z.infer<typeof preparedQuestion>[];
+  expected?: z.infer<typeof preparedQuestion>[];
 }>();
 
 /** Preparation uses the live roster/rendering path, but makes no transport or usage call. */
@@ -91,17 +91,18 @@ export async function captureAiInput(
     },
     input: z.json().parse(input),
   });
-  if (
-    current.expected &&
-    !current.expected.some(
+  if (current.expected) {
+    const index = current.expected.findIndex(
       (expected) => canonicalJson(expected) === canonicalJson(question),
-    )
-  )
-    throw refusedBeforeSending(
-      new WorkEvidenceObsoleteError(
-        "The prepared field question changed before send",
-      ),
     );
+    if (index < 0)
+      throw refusedBeforeSending(
+        new WorkEvidenceObsoleteError(
+          "The prepared field question changed before send",
+        ),
+      );
+    current.expected.splice(index, 1);
+  }
   current.questions.push(question);
   current.inputs.push({
     feature: feature.feature,
@@ -131,7 +132,7 @@ export async function withAiInputs<T>(
       options.readQueryEmbedding ?? parent?.readQueryEmbedding,
     inputs: new Array<CapturedInput>(),
     questions: new Array<z.infer<typeof preparedQuestion>>(),
-    expected: options.expected,
+    expected: options.expected ? [...options.expected] : undefined,
   };
   const result = await scope.run(store, work);
   if (parent && options.captureToParent !== false) {

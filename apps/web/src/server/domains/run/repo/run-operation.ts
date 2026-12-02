@@ -12,7 +12,7 @@
 import { type RunId, runEntityId } from "@cubby/schemas/identifiers";
 import type { purchaseImportDebugEvent } from "@cubby/schemas/purchase-import-debug";
 import { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import type { z } from "zod";
 
 import type { DrizzleClient, DrizzleTransaction } from "~/server/db";
@@ -26,6 +26,26 @@ type OperationState = "started" | "completed" | "failed";
 
 /** The JSON a caller replays; its shape is owned by the writing site. */
 type OperationResult = typeof runOperation.$inferInsert.result;
+
+export async function latestWorkClaim(client: Client, runId: RunId) {
+  const [claim] = await client
+    .select({
+      id: runOperation.id,
+      result: runOperation.result,
+      completedAt: runOperation.completedAt,
+    })
+    .from(runOperation)
+    .where(
+      and(
+        eq(runOperation.runId, runId),
+        eq(runOperation.kind, "claim_next_work"),
+        eq(runOperation.state, "completed"),
+      ),
+    )
+    .orderBy(desc(runOperation.completedAt), desc(runOperation.id))
+    .limit(1);
+  return claim;
+}
 
 const matchesKey = (key: OperationKey) =>
   and(

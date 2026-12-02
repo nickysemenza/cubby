@@ -25,7 +25,8 @@ import type { MailAttemptEvidence } from "./mail-attempts";
 import {
   CLAIM_IMPORT_WORK_TOOL,
   CUBBY_MCP_TOOL_PREFIX,
-  codeReadableTool,
+  codeCatalogTool,
+  ScriptAdmission,
 } from "./tool-protocol";
 
 // The transport needs a URL. No request leaves the Worker: `mcpFetch` hands
@@ -51,7 +52,10 @@ function structuredReadResult(
   value: unknown,
 ): ToolExecutionResult {
   if (result.isError) return result;
-  const data = z.record(z.string(), z.json()).parse(value);
+  const parsed = z.record(z.string(), z.json()).safeParse(value);
+  const data = parsed.success
+    ? parsed.data
+    : { value: z.json().parse(value ?? null) };
   if (
     new TextEncoder().encode(JSON.stringify(data)).byteLength >
     STRUCTURED_READ_MAX_BYTES
@@ -340,7 +344,7 @@ export function cubbyMcpExtension(
         parameters: tool.inputSchema,
         replay: "safe",
         ...(structuredReads &&
-        codeReadableTool(`${CUBBY_MCP_TOOL_PREFIX}${tool.name}`)
+        codeCatalogTool(`${CUBBY_MCP_TOOL_PREFIX}${tool.name}`)
           ? { structuredOutputSchema: STRUCTURED_READ_SCHEMA }
           : {}),
         ...(tool.name === "purchase_import_read"
@@ -350,7 +354,24 @@ export function cubbyMcpExtension(
           // pi validated `raw` against the object schema above.
           if (!isJsonObject(raw))
             throw new Error(`${tool.name} arguments must be an object`);
-          const args = raw;
+          let args = raw;
+          const task = await api.getTask(api.taskId, context);
+          const script = task?.owner
+            ? await api.snapshot(ScriptAdmission, task.owner, context)
+            : undefined;
+          if (script) {
+            if (Date.now() >= script.deadline || script.stopped)
+              throw new Error("Script admission expired");
+            args = {
+              ...raw,
+              _runExecution: {
+                operationId: `script:${await sha256Hex(String(api.taskId))}`,
+                ...(script.claim && {
+                  script: { claim: script.claim, deadline: script.deadline },
+                }),
+              },
+            };
+          }
           const response = await invoke(
             tool.name,
             await stampGeneration(
@@ -362,12 +383,13 @@ export function cubbyMcpExtension(
           );
           const result =
             structuredReads &&
-            codeReadableTool(`${CUBBY_MCP_TOOL_PREFIX}${tool.name}`)
+            codeCatalogTool(`${CUBBY_MCP_TOOL_PREFIX}${tool.name}`)
               ? cubbyToolResult(response, true)
               : cubbyToolResult(response);
           // A settled Mail source continues with the next durable claim, as
           // `import_extracted_order` does, instead of a claim-only model turn.
           if (
+            script ||
             !runId ||
             result.isError ||
             tool.name !== "purchase_import" ||

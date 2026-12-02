@@ -1,4 +1,5 @@
 import { runEntityId } from "@cubby/schemas/identifiers";
+import type { AgentToolArguments } from "@cubby/schemas/import-run-agent";
 import type { CubbyMcpMutationAction } from "@cubby/schemas/mcp-tools";
 import { purchaseImportRunExecution } from "@cubby/schemas/purchase-import";
 import { sha256Hex } from "@cubby/shared/sha256";
@@ -17,6 +18,7 @@ import {
   failOperation,
   insertOperation,
   readOperation,
+  setOperationResult,
 } from "~/server/domains/run/repo/run-operation";
 import { createAppError } from "~/server/errors/app-error";
 import type { Principal, RunDelegation } from "~/server/http/authenticate";
@@ -42,6 +44,47 @@ const SELF_GOVERNED_ACTIONS = new Set<string>([
 
 export const purchaseAgentSelfGoverned = (action: string) =>
   SELF_GOVERNED_ACTIONS.has(action);
+
+/** The failed write has rolled back. Count its typed refusal once per logical request. */
+export async function recordCohortRefusal(
+  principal: Principal,
+  action: string,
+  args: AgentToolArguments,
+  reason: string,
+) {
+  const delegation = principal.delegation;
+  if (!delegation?.generation) return;
+  const db = getDb(principal.context.db);
+  const [owner] = await db
+    .select({
+      purpose: runTable.purpose,
+      user: runTable.actorUserId,
+      generation: runTable.dispatchEventId,
+    })
+    .from(runTable)
+    .where(eq(runTable.id, runEntityId.parse(delegation.runId)));
+  if (
+    owner?.purpose !== "agent_work" ||
+    owner.user !== principal.context.actorContext.userId ||
+    owner.generation !== delegation.generation
+  )
+    return;
+  const fingerprint = await sha256Hex(
+    JSON.stringify([delegation.generation, action, args, reason]),
+  );
+  await insertOperation(
+    db,
+    {
+      runId: runEntityId.parse(delegation.runId),
+      operationId: `refusal:${fingerprint}`,
+      kind: "cohort_refusal",
+      state: "failed",
+      inputFingerprint: fingerprint,
+      error: reason,
+    },
+    { ifAbsent: true },
+  );
+}
 
 const purchaseAgentArguments = z.json();
 /**
@@ -271,13 +314,16 @@ export async function executePurchaseAgentMutation<T>(input: {
       ) {
         const { publishCohortWait } =
           await import("~/server/domains/run/repo/run-finding");
-        await publishCohortWait(
+        const finding = await publishCohortWait(
           transactionDb,
           run.id,
           run.party,
           error.message,
           error.message,
         );
+        await setOperationResult(database, operationKey, {
+          createdEvidenceWait: finding.created,
+        });
         await failOperation(database, operationKey, error.message);
         return { refusal: error.message };
       }

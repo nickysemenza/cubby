@@ -79,7 +79,13 @@ type OperationRef = z.input<typeof purchaseAgentOperationRef>;
 
 /** One Run's services. No method takes a Run: the host bound it. */
 export interface RunServices {
-  /** True once the Run's coordinator was destroyed; it never executes again. */
+  publicResearchSubject(
+    record?: string,
+  ): Promise<{ home: string; gtin: string | null } | null>;
+  readPublicResearchPage(
+    record: string | undefined,
+  ): Promise<{ url: string; text: string } | null>;
+  latestWorkClaim(): Promise<string | null>;
   coordinatorRetired(): Promise<boolean>;
   /**
    * Refuse to destroy the coordinator of a Run that has not settled; `current`

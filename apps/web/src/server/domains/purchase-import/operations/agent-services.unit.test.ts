@@ -6,6 +6,7 @@
 import { DrizzleQueryError } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 
+import { readPublicSellerPage } from "../service/public-page";
 import { admissionRead } from "./agent-services";
 
 const queryFailure = (code: string, message: string) =>
@@ -59,5 +60,17 @@ describe("admissionRead", () => {
       throw new Error("Run is no longer executable.");
     }, noWait).catch((error: unknown) => error);
     expect(String(refusal)).toBe("Error: Run is no longer executable.");
+  });
+});
+
+describe("Research page admission", () => {
+  it("refuses a nonpublic DNS answer and private URL components before connecting", async () => {
+    const resolve = async () => ["203.0.113.1", "10.0.0.1"];
+    await expect(
+      readPublicSellerPage("https://seller.test/", resolve),
+    ).rejects.toThrow(/public address/);
+    await expect(
+      readPublicSellerPage("https://seller.test/?order=synthetic", resolve),
+    ).rejects.toThrow(/private path or query/);
   });
 });

@@ -11,10 +11,7 @@ the same source account, merchant, or mailbox owner and Vendor. Expand it to
 inspect the records. The answer saves a source alias, Vendor alias, or standing
 purchaser on a Vendor Account. Edit that fact from the owning record to correct
 the group. Exact bulk answers apply to the records selected on the page.
-A paid retry batch estimated below $1 is admitted automatically within the
-household budget while automatic AI work is running. A batch quoted at $1 or
-more appears with its price and a retry action. A repeat failure after an
-automatic retry waits for the provider outcome. Ambiguous charge matches appear
+A first paid send or retry batch with a verified maximum below $1 can use one automatic authorization from the current six-hour UTC funding window. A maximum of $1 or more requires a priced member decision. An unknown maximum waits for pricing evidence. After an uncertain authorized send the cohort waits for the provider outcome. Ambiguous charge matches appear
 together by Vendor and account, with exact answers for each charge.
 Home, Work, sidebar and MCP read the same population.
 Approving a change to

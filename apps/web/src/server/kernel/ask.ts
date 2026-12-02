@@ -739,6 +739,108 @@ function includedRouteOf({ kind, input }: ClaimedEntry) {
     : null;
 }
 
+/** A reservation authorizes one producer invocation per Ask. Recheck its price and
+ * window at the send fence. A claim that loses the fence spends nothing. */
+async function markFundedAsksSent(
+  db: Database,
+  registry: KernelRegistry,
+  entries: readonly ClaimedEntry[],
+  ready: { index: number }[],
+) {
+  const q = repositoryQueries(db);
+  const hashes = ready.map(({ index }) => entries[index]!.ask.inputHash);
+  const { rows: shares } = await q.execute<{
+    hash: string;
+    id: string;
+    micros: number;
+    start: string;
+    used: boolean;
+  }>(sql`
+    SELECT substring(d.subject from 5) AS hash, d.id, (d.value->>'micros')::integer AS micros,
+      d.value->>'windowStart' AS start, EXISTS (SELECT FROM "Decision" c WHERE c.other=d.id::text AND c.slot='pricedRetrySent' AND c."actorKind"=${"system"}) AS used
+    FROM "Decision" d WHERE d.subject=ANY(${textArrayParam(hashes.map((hash) => "ask:" + hash))})
+      AND d.channel=${"assignment"} AND d.slot='pricedRetrySend' AND d."actorKind"=${"system"}
+      AND NOT EXISTS (SELECT FROM "Decision" m WHERE m.subject=d.subject AND m.channel=${"assignment"}
+        AND m.slot=${ASK_OUTCOME_FIELD} AND m.at>=d.at AND m."actorKind"=${"member"})`);
+  const byHash = new Map(shares.map((s) => [s.hash, s]));
+  const quotes = new Map<string, number>();
+  const { pricedCohort } = await import("~/server/ai/policy/priced-cohort");
+  for (const { index } of ready) {
+    const { kind, input, ask } = entries[index]!;
+    if (!byHash.has(ask.inputHash) || !kind.retryMaximumUsd) continue;
+    const parsed = kind.input.safeParse(input);
+    const price = parsed.success
+      ? pricedCohort(await kind.retryMaximumUsd(parsed.data))
+      : null;
+    if (price && price.kind !== "unknown")
+      quotes.set(ask.inputHash, price.micros);
+  }
+  const mark = async (tx: Database) => {
+    const marked = await repositoryQueries(tx).execute<{ id: string }>(sql`
+    UPDATE "Ask" a SET state = ${ASK.sent}, "sentAt" = now(), "includedRoute" = r.route, "waitCause" = NULL, executor = NULL
+    FROM jsonb_to_recordset(${JSON.stringify(
+      ready.map(({ index }) => ({
+        id: entries[index]!.ask.id,
+        token: entries[index]!.ask.token,
+        route: includedRouteOf(entries[index]!),
+      })),
+    )}::jsonb) AS r(id uuid, token uuid, route text)
+    WHERE a.id = r.id AND a."claimToken" = r.token AND a.state = ${ASK.queued}
+      AND a."claimDeadline" > now() AND a."cancelledAt" IS NULL
+      AND (a."includedRoute" IS NULL OR a."includedRoute" = r.route)
+    RETURNING a.id`);
+
+    const sent = new Set(marked.rows.map((row) => row.id));
+    if (!shares.length) return sent;
+    const { aiBudgetWindow } = await import("~/server/ai/budget-window");
+    const window = aiBudgetWindow().start.toISOString();
+    for (const { index } of ready) {
+      const { ask } = entries[index]!;
+      const share = byHash.get(ask.inputHash);
+      if (!share || !sent.has(ask.id)) continue;
+      const cost = quotes.get(ask.inputHash);
+      if (!share.used && cost !== undefined && cost <= share.micros) {
+        const funded =
+          share.start === window ||
+          (await (
+            await import("~/server/ai/priced-cohort")
+          ).reservePricedCohort(
+            tx,
+            `transfer:${share.id}:${window}`,
+            share.micros / 1_000_000,
+          )) === "reserved";
+        if (!funded) {
+          await repositoryQueries(tx)
+            .execute(sql`UPDATE "Ask" SET state=${ASK.queued},"waitCause"=${kernelWaitCause.enum.funding},
+            "sentAt"=NULL, "availableAt"=${aiBudgetWindow().end},"claimToken"=NULL,"claimDeadline"=NULL WHERE id=${ask.id}::uuid`);
+          sent.delete(ask.id);
+          continue;
+        }
+        const consumed = await repositoryQueries(tx).execute<{
+          id: string;
+        }>(sql`
+          INSERT INTO "Decision" (channel,subject,slot,kind,other,value,"actorKind")
+          SELECT ${"assignment"},${"ask:" + ask.inputHash},'pricedRetrySent',${"set"},${share.id},
+            jsonb_build_object('window',${window}::text),${"system"}
+          WHERE NOT EXISTS (SELECT FROM "Decision" WHERE other=${share.id} AND slot='pricedRetrySent' AND "actorKind"=${"system"})
+          RETURNING id`);
+        if (consumed.rows.length) continue;
+      }
+      await settleUncertainSends(
+        tx,
+        registry,
+        sql`a.id=${ask.id}::uuid AND a."claimToken"=${ask.token}::uuid`,
+        "The original paid request remains uncertain; the reserved retry was used or its price changed.",
+      );
+      sent.delete(ask.id);
+    }
+    return sent;
+  };
+  if (!shares.length) return mark(db);
+  const { householdWrite } = await import("./gate");
+  return householdWrite(db, mark);
+}
+
 /**
  * Run claimed asks: admission, the response cache's in-flight claims, one
  * `sent` statement for the batch, the calls, then each Answer committed. A
@@ -847,21 +949,7 @@ async function executeClaimedCalls(
     }
   }
   if (!ready.length) return results;
-  // One statement marks the batch sent before any request leaves.
-  const marked = await q.execute<{ id: string }>(sql`
-    UPDATE "Ask" a SET state = ${ASK.sent}, "sentAt" = now(), "includedRoute" = r.route, "waitCause" = NULL, executor = NULL
-    FROM jsonb_to_recordset(${JSON.stringify(
-      ready.map(({ index }) => ({
-        id: entries[index]!.ask.id,
-        token: entries[index]!.ask.token,
-        route: includedRouteOf(entries[index]!),
-      })),
-    )}::jsonb) AS r(id uuid, token uuid, route text)
-    WHERE a.id = r.id AND a."claimToken" = r.token AND a.state = ${ASK.queued}
-      AND a."claimDeadline" > now() AND a."cancelledAt" IS NULL
-      AND (a."includedRoute" IS NULL OR a."includedRoute" = r.route)
-    RETURNING a.id`);
-  const sent = new Set(marked.rows.map((row) => row.id));
+  const sent = await markFundedAsksSent(db, registry, entries, ready);
   await Promise.all(
     ready.map(async ({ index, cacheToken }) => {
       const entry = entries[index]!;

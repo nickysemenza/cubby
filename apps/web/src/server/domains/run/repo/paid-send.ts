@@ -5,13 +5,16 @@ import { and, desc, eq, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import { formatCurrency } from "~/lib/number-format";
+import { pricedCohort } from "~/server/ai/policy/priced-cohort";
 import type { Database } from "~/server/db/database";
-import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import { getDb } from "~/server/db/helpers/core";
 import { run, runOperation } from "~/server/db/schema";
 import { findActivePurchaseAgentGrant } from "~/server/domains/run/repo/agent-auth";
 import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
+import { householdWrite } from "~/server/kernel/gate";
 
 import { assertExecutableRun } from "./execution-context";
+import { readOperation } from "./run-operation";
 import {
   completeOperation,
   insertOperation,
@@ -75,10 +78,15 @@ export async function reserveAgentPaidSend(
   runId: RunId,
   basis: string,
   quote: { maxCostUsd: number; model: string } | null,
-  checkBudget: (db: Database) => Promise<void>,
+  reserveQuote: (
+    tx: Database,
+    basis: string,
+    ceiling: number,
+    approved?: { runId: RunId },
+  ) => Promise<"reserved" | "consumed" | "budget">,
   sessionActor?: ActorContext,
 ) {
-  const refusal = await withTransactionDatabase(db, async (tx) => {
+  const refusal = await householdWrite(db, async (tx) => {
     const q = getDb(tx);
     const [owner] = await q
       .select()
@@ -118,7 +126,7 @@ export async function reserveAgentPaidSend(
           updatedAt: new Date(),
         })
         .where(eq(run.id, runId));
-    if (!quote) {
+    if (!quote || pricedCohort(quote.maxCostUsd).kind === "unknown") {
       const message = "Paid request has no verified maximum price.";
       await park(message);
       return message;
@@ -135,12 +143,63 @@ export async function reserveAgentPaidSend(
       quote.maxCostUsd <= state.maxCostUsd
     ) {
       if (state.approvedBy) {
-        await checkBudget(tx);
+        const fundingBasis = `member-offer:${runId}:${offer.operationId}`;
+        const result = await reserveQuote(tx, fundingBasis, quote.maxCostUsd, {
+          runId,
+        });
+        if (result !== "reserved") {
+          const message =
+            "Waiting for household funding for the approved maximum.";
+          if (!session)
+            await (
+              await import("./execution-context")
+            ).pauseExecutionRun(tx, runId, message);
+          else await park(message);
+          return message;
+        }
         await completeOperation(q, offer, state);
-        return null;
+        return { fundingBasis };
       }
       await park(state.message);
       return state.message;
+    }
+    if (pricedCohort(quote.maxCostUsd).kind === "automatic") {
+      // Rephrasing a request cannot buy another automatic send for this cohort.
+      const cohort =
+        owner.purpose === "agent_work"
+          ? await readOperation(q, { runId, operationId: "cohort" })
+          : null;
+      if (
+        !session &&
+        (await (
+          await import("./automatic-ai-stop")
+        ).readAutomaticAiStop(tx, true))
+      )
+        throw new Error("A member stopped automatic AI work.");
+      if (owner.purpose === "agent_work" && !cohort)
+        throw new Error("The Run has no priced cohort.");
+      const fundingBasis = cohort?.inputFingerprint ?? `run:${runId}`;
+      const consumed = await reserveQuote(tx, fundingBasis, quote.maxCostUsd);
+      if (consumed === "reserved") {
+        await insertOperation(q, {
+          runId,
+          operationId: crypto.randomUUID(),
+          kind: offerKind,
+          state: "completed",
+          inputFingerprint: basis,
+          result: { maxCostUsd: quote.maxCostUsd, authorization: "automatic" },
+        });
+        return { fundingBasis };
+      }
+      const message =
+        consumed === "budget"
+          ? "Waiting for the next household funding window to reserve the priced batch."
+          : "Waiting for the provider outcome after the automatic authorization for this cohort.";
+      if (consumed === "budget" && !session) {
+        const { pauseExecutionRun } = await import("./execution-context");
+        await pauseExecutionRun(tx, runId, message);
+      } else await park(message);
+      return message;
     }
     const operationId = crypto.randomUUID();
     const price = formatCurrency(Math.ceil(quote.maxCostUsd * 100) / 100);
@@ -155,5 +214,6 @@ export async function reserveAgentPaidSend(
     await park(message);
     return message;
   });
-  if (refusal) throw new Error(refusal);
+  if (typeof refusal === "string") throw new Error(refusal);
+  return refusal?.fundingBasis;
 }

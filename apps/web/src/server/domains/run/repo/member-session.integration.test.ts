@@ -346,6 +346,12 @@ describe("Member session assignments", () => {
       const { assertPiWriteScope } =
         await import("~/server/mcp/pi-write-scope");
       for (const [action, args] of [
+        ["maintenance.rebuild_derived", {}],
+        ["maintenance.run", {}],
+        ["maintenance.repair_image_dimensions", {}],
+        ["maintenance.backfill_image_search", {}],
+        ["maintenance.classify_image_provenance", {}],
+        ["ai.stop_automatic_work", {}],
         ["machinery.decide", { entity: "financialTransaction", id: "outside" }],
         [
           "entity.merge",
@@ -368,6 +374,28 @@ describe("Member session assignments", () => {
           assertPiWriteScope(ctx.db, delegation, action, args),
         ).rejects.toThrow("not assigned");
       }
+      const denied = await call(
+        "maintenance",
+        "rebuild_derived",
+        {},
+        "outside:rebuild",
+      );
+      expect(denied.isError).toBe(true);
+      const accountWithoutProof = await assertPiWriteScope(
+        ctx.db,
+        delegation,
+        "entity.create",
+        {
+          entity: "vendorAccount",
+          data: {
+            vendorId: "synthetic-vendor",
+            ledgerPartyId: "synthetic-member",
+          },
+        },
+      ).catch((error: unknown) => error);
+      expect(accountWithoutProof).toMatchObject({
+        reason: "MACHINERY_DECISION_NOT_OFFERED",
+      });
       const committed = await call(
         "run",
         "commit_prepared",

@@ -136,6 +136,14 @@ const runDetail = z
         orderId: z.string().nullable(),
       }),
     ),
+    cohortOutcomes: z
+      .object({
+        settled: z.number().int().nonnegative(),
+        waitsCreated: z.number().int().nonnegative(),
+        findingsRaised: z.number().int().nonnegative(),
+        refusals: z.record(z.string(), z.number().int().positive()),
+      })
+      .optional(),
     findings: z.array(
       z.object({
         id: z.string().min(1),

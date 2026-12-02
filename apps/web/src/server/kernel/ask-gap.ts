@@ -5,9 +5,8 @@ import { sql, type SQL } from "drizzle-orm";
 
 import { formatCurrency } from "~/lib/number-format";
 import { roundTo } from "~/lib/round-to";
-import { AUTOMATIC_PAID_RETRY_LIMIT_CENTS } from "~/server/ai/funding";
+import { pricedCohort } from "~/server/ai/policy/priced-cohort";
 import type { Database } from "~/server/db/database";
-import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { openAskWorkWhere } from "~/server/db/kernel-schema";
 import type { RepositoryQueryInput } from "~/server/db/repository-access.boundary";
@@ -254,6 +253,8 @@ export async function readAskRetryWork(
     shortcode: string;
     entityId: string;
     billingOwner: string | null;
+    cohort: string | null;
+    distinctCohorts: number;
     automaticallyRetried: boolean;
   }>(sql`
     SELECT a.feature, a."inputHash", a.input->'input' AS input, a."includedRoute",
@@ -265,9 +266,11 @@ export async function readAskRetryWork(
         WHEN ${entitySchema.enum.run} THEN
           (SELECT r."ledgerPartyId" FROM "Run" r WHERE r.id = target.id AND ${notDeleted("r")})
       END AS "billingOwner",
-      EXISTS (SELECT FROM "Decision" d
+      funding.cohort, funding.n AS "distinctCohorts",
+      (EXISTS (SELECT FROM "Decision" spent WHERE spent.subject = 'priced-cohort:' || funding.cohort AND spent.slot = 'automaticSpendReservation'
+        AND spent."actorKind" = ${"system"}) OR EXISTS (SELECT FROM "Decision" d
         WHERE d.subject = 'ask:' || a."inputHash" AND d.slot = ${ASK_OUTCOME_FIELD}
-          AND d."actorKind" = ${"system"} AND d.kind = ${"set"} AND d.value = '"retry"'::jsonb)
+          AND d."actorKind" = ${"system"} AND d.kind = ${"set"} AND d.value = '"retry"'::jsonb))
         AS "automaticallyRetried"
     FROM (
       SELECT * FROM "Ask" a
@@ -276,6 +279,15 @@ export async function readAskRetryWork(
         AND NOT coalesce(a."claimDeadline" > now(), false)
       OFFSET 0
     ) a
+    CROSS JOIN LATERAL (
+      SELECT min(key) AS cohort, count(DISTINCT key)::int AS n FROM (
+        SELECT coalesce(c."inputFingerprint", 'run:' || r.id::text) AS key
+        FROM "AskScope" s JOIN "Run" r ON r.id = s."runId"
+        LEFT JOIN "RunOperation" c ON c."runId" = r.id AND c."operationId" = 'cohort'
+        WHERE s."askId" = a.id AND s."cancelledAt" IS NULL
+          AND r.purpose IN (${"agent_work"}, ${"photo_inventory"}, ${"mail_import"}, ${"member_session"})
+      ) owners
+    ) funding
     CROSS JOIN LATERAL (${askRetryTarget(sql`a.id`, memberPartyId)}) target
     ORDER BY since, a."inputHash"`);
   const candidates = rows.rows.map((row) => {
@@ -288,39 +300,41 @@ export async function readAskRetryWork(
       priceFeature: included ? null : retryUsageFeature(registry, row),
     };
   });
-  const features = [
-    ...new Set(
-      candidates.flatMap(({ priceFeature }) =>
-        priceFeature ? [priceFeature] : [],
-      ),
-    ),
-  ];
-  const prices = features.length
-    ? await repositoryQueries(db).execute<{
-        feature: string;
-        price: number | null;
-      }>(sql`
-          SELECT wanted.feature, (
-            SELECT percentile_disc(0.5) WITHIN GROUP (ORDER BY recent."standardCost")
-            FROM (
-              SELECT u."standardCost" FROM "AiUsage" u
-              WHERE u.feature = wanted.feature AND u."standardCost" > 0
-              ORDER BY u."createdAt" DESC LIMIT 25
-            ) recent
-          ) AS price FROM unnest(${textArrayParam(features)}) wanted(feature)`)
-    : { rows: [] };
-  const metered = new Map(
-    prices.rows.map(({ feature, price }) => [feature, price]),
-  );
   const grouped = new Map<
     string,
-    { price: number; rows: [(typeof candidates)[number], ...typeof candidates] }
+    {
+      price: number;
+      allocations: { hash: string; micros: number }[];
+      rows: [(typeof candidates)[number], ...typeof candidates];
+    }
   >();
   const other = [];
   for (const row of candidates) {
+    if (row.distinctCohorts > 1) {
+      other.push({
+        entityId: row.entityId,
+        inputHashes: [row.inputHash],
+        targets: [{ hash: row.inputHash, id: row.entityId }],
+        entity: row.entity,
+        shortcode: row.shortcode,
+        firstGap: "A single funding cohort for this shared request",
+        since: row.since,
+        reconciler: row.feature,
+        gapKind: "answer" as const,
+        workClass: "evidence_wait" as const,
+        holdKind: null,
+      });
+      continue;
+    }
     const feature = row.priceFeature;
-    const price = feature ? metered.get(feature) : null;
-    if (!feature || !price) {
+    const producer = registry.asks.get(row.feature);
+    const saved = producer?.input.safeParse(row.input);
+    const price =
+      saved?.success && producer?.retryMaximumUsd
+        ? await producer.retryMaximumUsd(saved.data)
+        : null;
+    const ceiling = pricedCohort(price);
+    if (!feature || ceiling.kind === "unknown") {
       const needsPrice = !row.included;
       other.push({
         entityId: row.entityId,
@@ -343,23 +357,32 @@ export async function readAskRetryWork(
     }
     const group = JSON.stringify([
       row.billingOwner,
+      row.cohort,
       row.feature,
       feature,
       row.automaticallyRetried,
     ]);
     const batch = grouped.get(group);
-    if (batch) batch.rows.push(row);
-    else grouped.set(group, { price, rows: [row] });
+    const allocation = { hash: row.inputHash, micros: ceiling.micros };
+    if (batch) {
+      batch.rows.push(row);
+      batch.allocations.push(allocation);
+      batch.price += ceiling.micros / 1_000_000;
+    } else
+      grouped.set(group, {
+        price: ceiling.micros / 1_000_000,
+        allocations: [allocation],
+        rows: [row],
+      });
   }
   const batches = await Promise.all(
     [...grouped].map(async ([group, batch]) => {
       const [first] = batch.rows;
       const inputHashes = batch.rows.map((row) => row.inputHash).sort();
-      const cents = Math.ceil(
-        roundTo(batch.price * inputHashes.length * 100, 8),
-      );
+      const cents = Math.ceil(roundTo(batch.price * 100, 8));
       const dollars = formatCurrency(cents / 100);
-      const basis = await hashCanonical([group, inputHashes, cents]);
+      const price = pricedCohort(batch.price);
+      const basis = await hashCanonical([group, inputHashes, price]);
       const action = (value: AskOutcome, label: string): KernelGapAction => ({
         channel: "assignment",
         kind: "set",
@@ -374,7 +397,10 @@ export async function readAskRetryWork(
           hash: row.inputHash,
           id: row.entityId,
         })),
-        cents,
+        price,
+        maximumUsd: batch.price,
+        allocations: batch.allocations,
+        fundingBasis: first.cohort ?? basis,
         basis,
         entityId: first.entityId,
         automaticallyRetried: batch.rows.some(
@@ -383,36 +409,34 @@ export async function readAskRetryWork(
         item: {
           entity: first.entity,
           shortcode: first.shortcode,
-          firstGap: `Retry ${inputHashes.length} requests for ${first.label} (estimated ${dollars})`,
+          firstGap: `Retry ${inputHashes.length} requests for ${first.label} (up to ${dollars})`,
           since: first.since,
           reconciler: first.feature,
           gapKind: "answer" as const,
           workClass: "member_hold" as const,
           holdKind: "paid_spend" as const,
           actions: [
-            action("retry", `Retry batch (estimated ${dollars})`),
+            action("retry", `Retry batch (up to ${dollars})`),
             action("abandoned", "Give up on batch"),
           ] satisfies [KernelGapAction, ...KernelGapAction[]],
         },
       };
     }),
   );
-  const paid = batches.filter(
-    ({ cents }) => cents >= AUTOMATIC_PAID_RETRY_LIMIT_CENTS,
-  );
+  const paid = batches.filter(({ price }) => price.kind === "member");
   const automatic = batches.filter(
-    ({ cents, automaticallyRetried }) =>
-      cents < AUTOMATIC_PAID_RETRY_LIMIT_CENTS && !automaticallyRetried,
+    ({ price, automaticallyRetried }) =>
+      price.kind === "automatic" && !automaticallyRetried,
   );
   for (const {
-    cents,
+    price,
     automaticallyRetried,
     item,
     entityId,
     inputHashes,
     targets,
   } of batches)
-    if (cents < AUTOMATIC_PAID_RETRY_LIMIT_CENTS) {
+    if (price.kind === "automatic") {
       const { actions: _actions, ...row } = item;
       other.push({
         ...row,

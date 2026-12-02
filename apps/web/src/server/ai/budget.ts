@@ -94,8 +94,23 @@ const planUsageRow = sql`${aiUsage.costEvidence}->>'billingReason' = 'plan'`;
 export async function readAiBudget(
   db: Database,
   now = new Date(),
+  commitments = false,
 ): Promise<AiBudgetStatus> {
   const window = aiBudgetWindow(now);
+  // Match each reservation against exactly the charges counted below in this
+  // statement's snapshot. An estimate or missing response keeps the full ceiling
+  // committed through its window. Report actual spend separately in usage reads.
+  const pending = commitments
+    ? sql`coalesce((SELECT sum(greatest(0,
+    (d.value->>'micros')::double precision / 1000000 - coalesce(billed.paid,0)))
+    FROM "Decision" d LEFT JOIN "Decision" response ON response.subject=d.subject AND response.channel=${"assignment"} AND response.slot='pricedResponse' AND response."actorKind"=${"system"} LEFT JOIN LATERAL (
+      SELECT sum(coalesce(u."chargedCost",u."standardCost",0)) AS paid FROM "AiUsage" u
+      WHERE u."runId"=(response.value->>'runId')::uuid AND u."gatewayLogId"=response.value->>'gatewayLogId'
+        AND u."createdAt" >= ${window.start} AND u.model IN ${[...FRONTIER_MODELS]}
+        AND (u."costEvidence"->>'billingReason') IS DISTINCT FROM 'subscriber_credit'
+    ) billed ON true WHERE d.other=${`funding-window:${window.start.toISOString()}`}
+      AND d.slot='automaticSpendReservation' AND d."actorKind"=${"system"}),0)`
+    : sql`0`;
   const [row] = await getDb(db)
     .select({
       settings: sql<unknown[] | null>`(
@@ -105,7 +120,7 @@ export async function readAiBudget(
       credit: sql<number>`COALESCE(sum(${aiUsage.standardCost}) FILTER (WHERE ${creditUsageRow} AND ${aiUsage.provider} = 'anthropic'), 0)::double precision`,
       openaiCredit: sql<number>`COALESCE(sum(${aiUsage.standardCost}) FILTER (WHERE ${creditUsageRow} AND ${aiUsage.provider} = 'openai'), 0)::double precision`,
       plan: sql<number>`COALESCE(sum(${aiUsage.standardCost}) FILTER (WHERE ${planUsageRow}), 0)::double precision`,
-      paid: sql<number>`COALESCE(sum(COALESCE(${aiUsage.chargedCost}, ${aiUsage.standardCost}, 0)) FILTER (WHERE (${creditUsageRow}) IS NOT TRUE), 0)::double precision`,
+      paid: sql<number>`${pending} + COALESCE(sum(COALESCE(${aiUsage.chargedCost}, ${aiUsage.standardCost}, 0)) FILTER (WHERE (${creditUsageRow}) IS NOT TRUE), 0)::double precision`,
     })
     .from(aiUsage)
     .where(
@@ -137,7 +152,7 @@ export async function readAiBudget(
 
 /** `allowanceUsd`: a member's confirmed spend past the paid limit. */
 export async function assertAiBudget(db: Database, allowanceUsd = 0) {
-  const status = await readAiBudget(db);
+  const status = await readAiBudget(db, new Date(), true);
   if (status.paid.spentUsd >= status.paid.limitUsd + allowanceUsd)
     throw new AiBudgetExhaustedError(status);
 }

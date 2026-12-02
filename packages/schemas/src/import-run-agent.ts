@@ -75,7 +75,7 @@ export type ImportRunAgentConfig = {
    */
   escalationModel?: SupportedChatModel;
   effort: "low" | "medium" | "high";
-  /** Offer bounded read-only Code Mode through on-demand tool discovery. */
+  /** Offer bounded Code Mode through on-demand tool discovery. */
   readCode: boolean;
   agentTools: readonly ImportRunAgentToolName[];
   /**
@@ -91,14 +91,14 @@ export const importRunAgentManifest = {
   agent_work: {
     model: FAST_MODEL,
     effort: "low",
-    readCode: false,
-    agentTools: RUN_AGENT_TOOLS,
+    readCode: true,
+    agentTools: [...RUN_AGENT_TOOLS, RESEARCH_WEB_TOOL],
     workItemContext: "current",
   },
   photo_inventory: {
     model: QUALITY_MODEL,
     effort: "medium",
-    readCode: false,
+    readCode: true,
     agentTools: RUN_AGENT_TOOLS,
     workItemContext: "photo_page",
   },

@@ -5,13 +5,19 @@ import { withTestDb } from "tooling/test-setup";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { admitAgentPaidSend } from "~/server/ai/agent-spend-context";
+import { setAiBudget } from "~/server/ai/budget";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { reservePricedCohort } from "~/server/ai/priced-cohort";
 import * as pricing from "~/server/ai/pricing";
 import { getDb } from "~/server/db/helpers/core";
 import { run, runControlEvent } from "~/server/db/schema";
-import { approvePaidSend } from "~/server/domains/run/repo/paid-send";
+import {
+  approvePaidSend,
+  reserveAgentPaidSend,
+} from "~/server/domains/run/repo/paid-send";
 import { controlRun } from "~/server/domains/run/repo/run-control";
 import { sessionReceiptRun } from "~/server/domains/run/repo/session-operation";
+import { householdWrite } from "~/server/kernel/gate";
 
 import { ensureRun } from "./ensure-run";
 import { readPaidGrant, recordPaidGrant } from "./paid-grant";
@@ -28,13 +34,14 @@ describe("fresh paid grant lineage reads", () => {
   it("keeps a priced request on hold until the member confirms that offer, and spends it once", async () => {
     const actor = { ...ctx.actor, agentId: "member-session:synthetic" };
     const runId = await sessionReceiptRun(ctx.db, actor);
+    await setAiBudget(ctx.db, { paidLimitUsd: 2, planLimitUsd: 1 });
     const model = coordinatorModelFor("mail_import");
     const quote = vi.spyOn(pricing, "quoteAiChatRequestUsd").mockResolvedValue({
       model,
       provider: "openai",
       inputTokens: 100,
       outputTokens: 10,
-      maxCostUsd: 0.03,
+      maxCostUsd: 1,
     });
     try {
       const send = (input = "first synthetic request") =>
@@ -51,13 +58,31 @@ describe("fresh paid grant lineage reads", () => {
           },
           actor,
         );
-      await expect(send()).rejects.toThrow("$0.03");
+      quote.mockResolvedValueOnce({
+        model,
+        provider: "openai",
+        inputTokens: 100,
+        outputTokens: 10,
+        maxCostUsd: 0.99,
+      });
+      await expect(send("synthetic sub-dollar batch")).resolves.toBeUndefined();
+      quote.mockResolvedValueOnce({
+        model,
+        provider: "openai",
+        inputTokens: 100,
+        outputTokens: 10,
+        maxCostUsd: 0.99,
+      });
+      await expect(send("synthetic sub-dollar batch")).rejects.toThrow(
+        "provider outcome",
+      );
+      await expect(send()).rejects.toThrow("$1.00");
       const [row] = await getDb(ctx.db)
         .select()
         .from(run)
         .where(eq(run.id, runId));
       const offer = row!.dispatchError!;
-      await expect(send("second synthetic request")).rejects.toThrow("$0.03");
+      await expect(send("second synthetic request")).rejects.toThrow("$1.00");
       await expect(send()).rejects.toThrow(offer);
       await expect(
         approvePaidSend(
@@ -73,7 +98,7 @@ describe("fresh paid grant lineage reads", () => {
         expectedPaidOffer: offer,
       });
       await expect(send()).resolves.toBeUndefined();
-      await expect(send()).rejects.toThrow("$0.03");
+      await expect(send()).rejects.toThrow("$1.00");
       await expect(
         approvePaidSend(ctx.db, ctx.actor, runId, offer),
       ).rejects.toThrow("expired");
@@ -81,6 +106,40 @@ describe("fresh paid grant lineage reads", () => {
       quote.mockRestore();
     }
   });
+  it("serializes a fresh send and a retry against the same six-hour balance", async () => {
+    const actor = { ...ctx.actor, agentId: "member-session:synthetic-race" };
+    const runId = await sessionReceiptRun(ctx.db, actor);
+    await setAiBudget(ctx.db, { paidLimitUsd: 1, planLimitUsd: 1 });
+    const retry = () =>
+      householdWrite(ctx.db, (tx) =>
+        reservePricedCohort(tx, "synthetic-retry-cohort", 0.6),
+      );
+    const fresh = () =>
+      reserveAgentPaidSend(
+        ctx.db,
+        runId,
+        "synthetic-fresh-cohort",
+        { model: "synthetic", maxCostUsd: 0.6 },
+        reservePricedCohort,
+        actor,
+      );
+    const [reserved, sent] = await Promise.all([
+      retry(),
+      fresh().then(
+        () => "sent",
+        (err: Error) => err.message,
+      ),
+    ]);
+    expect([
+      ["reserved", false],
+      ["budget", true],
+    ]).toContainEqual([reserved, sent === "sent"]);
+    expect(await retry()).toBe(reserved === "reserved" ? "consumed" : "budget");
+    await expect(fresh()).rejects.toThrow(
+      sent === "sent" ? "provider outcome" : "funding window",
+    );
+  });
+
   const create = () => ensureRun(ctx.db, ctx.actor, { purpose: "ai_suggest" });
   const grant = async (runId: RunId, amount: number, order: number) => {
     await recordPaidGrant(ctx.db, ctx.actor, {

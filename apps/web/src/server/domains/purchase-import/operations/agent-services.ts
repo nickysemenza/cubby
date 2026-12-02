@@ -249,13 +249,27 @@ export function runServicesFor(
       await requireAgentScope(db, service);
       return fn(db, service, operation);
     });
+  const researchSubject = (record?: string) =>
+    withAgentDatabase(async (db) => {
+      const { publicResearchSubject } = await import("../repo/public-research");
+      return publicResearchSubject(db, runId, record);
+    });
   return {
     admitPaidInference: (request) =>
       admissionRead(() =>
         withDatabase(async (db) => {
           await (
             await import("~/server/ai/agent-spend-context")
-          ).admitAgentPaidSend(db, runId, request);
+          ).admitAgentPaidSend(db, runId, request, undefined, (basis, logId) =>
+            withHostDatabase(env, ctx, async (ledger) =>
+              (await import("~/server/ai/priced-cohort")).linkPricedResponse(
+                ledger,
+                basis,
+                runId,
+                logId,
+              ),
+            ),
+          );
         }),
       ),
     admitPlanInference: (request) =>
@@ -279,6 +293,20 @@ export function runServicesFor(
           return escalationFundingRefusal(db, runEntityId.parse(runId));
         }),
       ),
+    publicResearchSubject: researchSubject,
+    readPublicResearchPage: async (record) => {
+      const subject = await researchSubject(record);
+      if (!subject) return null;
+      const { readPublicSellerPage } = await import("../service/public-page");
+      return readPublicSellerPage(subject.home);
+    },
+    latestWorkClaim: () =>
+      withDatabase(async (db) => {
+        const { getDb } = await import("~/server/db/helpers/core");
+        const { latestWorkClaim } =
+          await import("~/server/domains/run/repo/run-operation");
+        return (await latestWorkClaim(getDb(db), runId))?.id ?? null;
+      }),
     coordinatorRetired: () =>
       withDatabase(async (db) => {
         const { coordinatorRetired } = await import("../repo/run-retirement");

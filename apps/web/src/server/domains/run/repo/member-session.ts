@@ -7,7 +7,7 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
-import { run, runOperation, runStep } from "~/server/db/schema";
+import { entityIdentity, run, runOperation, runStep } from "~/server/db/schema";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import {
   completeOperation,
@@ -19,6 +19,7 @@ import { householdWrite, resolveForRead } from "~/server/kernel/api";
 
 const LEASE_MS = 30 * 60_000;
 const KIND = "member_session_assignment";
+const DEPENDENCY = "member_session_dependency";
 const operationId = (id: string) => `member-session:${id}`;
 const completed = sql<boolean>`EXISTS (SELECT 1 FROM "RunOperation" receipt WHERE receipt."runId" = "RunOperation"."runId" AND receipt.kind IN ('target_outcome', 'member_session_evidence') AND receipt.state = ${runStatus.enum.completed} AND receipt."completedAt" >= "RunOperation"."startedAt" AND receipt."completedAt" <= "RunOperation"."updatedAt" + interval '30 minutes' AND receipt.result #>> '{target,state}' = ${runStatus.enum.completed} AND receipt.result #>> '{target,entityId}' = "RunOperation".result->>'entityId' AND receipt.result #>> '{target,entityKind}' = "RunOperation".result->>'entityKind')`;
 
@@ -89,7 +90,7 @@ export async function startMemberSession(
           inArray(run.purpose, ["agent_work", "member_session"]),
           eq(run.status, "running"),
           isNull(run.retiredAt),
-          eq(runOperation.kind, KIND),
+          inArray(runOperation.kind, [KIND, DEPENDENCY]),
           eq(runOperation.state, "started"),
           gt(runOperation.updatedAt, cutoff),
           inArray(runOperation.operationId, records.map(operationId)),
@@ -187,6 +188,97 @@ export async function startMemberSession(
   });
 }
 
+/** A scoped writer has proved these exact dependencies under the household gate.
+ * The same allocator excludes them from other sessions until expiry or Run completion. */
+export async function claimWriteDependencies(
+  db: Database,
+  id: RunId,
+  ids: string[],
+) {
+  const q = getDb(db);
+  const requested = [...new Set(ids)];
+  if (!requested.length || requested.length > 20)
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      "The write exceeds the leased cohort.",
+    );
+  const rows = await q
+    .select({
+      record: entityIdentity.shortcode,
+      entityId: entityIdentity.id,
+      entityKind: entityIdentity.kind,
+    })
+    .from(entityIdentity)
+    .where(
+      and(
+        inArray(entityIdentity.id, requested),
+        isNull(entityIdentity.deletedAt),
+        isNull(entityIdentity.mergedIntoId),
+      ),
+    );
+  if (rows.length !== requested.length)
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      "A dependency no longer exists.",
+    );
+  const active = await q
+    .select({ owner: run.id, record: runOperation.operationId })
+    .from(runOperation)
+    .innerJoin(run, eq(run.id, runOperation.runId))
+    .where(
+      and(
+        inArray(run.purpose, ["agent_work", "member_session"]),
+        eq(run.status, "running"),
+        isNull(run.deletedAt),
+        isNull(run.retiredAt),
+        inArray(runOperation.kind, [KIND, DEPENDENCY]),
+        eq(runOperation.state, "started"),
+        sql`${runOperation.updatedAt} + interval '30 minutes' > clock_timestamp()`,
+        inArray(
+          runOperation.operationId,
+          rows.map((row) => operationId(row.record!)),
+        ),
+      ),
+    );
+  if (active.some((row) => row.owner !== id))
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      "Another session holds a required dependency.",
+    );
+  const missing = rows.filter(
+    (row) => !active.some((held) => held.record === operationId(row.record!)),
+  );
+  if (!missing.length) return;
+  const existing = await q
+    .select({ key: runOperation.operationId })
+    .from(runOperation)
+    .where(
+      and(
+        eq(runOperation.runId, id),
+        inArray(runOperation.kind, [KIND, DEPENDENCY]),
+      ),
+    );
+  const keys = new Set(existing.map((row) => row.key));
+  if (
+    existing.length + missing.length > 20 ||
+    missing.some((row) => !row.record || keys.has(operationId(row.record)))
+  )
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      "The write exceeds the cohort or its lease expired.",
+    );
+  await insertOperation(
+    q,
+    missing.map((row) => ({
+      runId: id,
+      operationId: operationId(row.record!),
+      kind: DEPENDENCY,
+      inputFingerprint: row.entityId,
+      result: row,
+    })),
+  );
+}
+
 /** A lost session cannot renew after its lease: another session may own it. */
 export async function heartbeatMemberSession(
   db: Database,
@@ -224,7 +316,7 @@ export async function heartbeatMemberSession(
       .where(
         and(
           eq(runOperation.runId, session.id),
-          eq(runOperation.kind, KIND),
+          inArray(runOperation.kind, [KIND, DEPENDENCY]),
           eq(runOperation.state, "started"),
         ),
       );
@@ -449,7 +541,7 @@ export async function readMemberSessionAssignments(
         eq(run.status, "running"),
         eq(run.actorUserId, actor.userId),
         isNull(run.retiredAt),
-        eq(runOperation.kind, KIND),
+        inArray(runOperation.kind, [KIND, DEPENDENCY]),
         eq(runOperation.state, "started"),
         gt(runOperation.updatedAt, new Date(Date.now() - LEASE_MS)),
         inArray(runOperation.operationId, records.map(operationId)),

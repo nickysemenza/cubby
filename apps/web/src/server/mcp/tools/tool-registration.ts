@@ -38,6 +38,7 @@ import type { KernelMcpAction } from "~/server/mcp/kernel-actions";
 import {
   executePurchaseAgentMutation,
   purchaseAgentSelfGoverned,
+  recordCohortRefusal,
 } from "~/server/mcp/purchase-agent-protocol";
 import { dispatchOperation } from "~/server/operation-runtime/operation-dispatch.server";
 import {
@@ -952,12 +953,22 @@ function registerCompiledTool(
       let entity: string | undefined;
       let operationName = tool.name;
       let mutation = false;
-      const answer = <T>(error: T) => {
+      const answer = async <T>(error: T) => {
         const detail = describeToolError(
           error,
           { operation: operationName, authenticated: true, entity },
           stage,
         );
+        if (stage !== "input" && detail.reason && mutation) {
+          const principal = principalFromExtra(extra);
+          if (principal.delegation)
+            await recordCohortRefusal(
+              principal,
+              operationName,
+              params,
+              detail.reason,
+            );
+        }
         return renderToolError(
           detail,
           overran(detail)
@@ -1009,6 +1020,7 @@ function registerCompiledTool(
               delegation,
               item?.action ?? action.name,
               item?.args ?? raw,
+              execution?.script,
             );
           }
         };

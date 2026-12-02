@@ -3,6 +3,7 @@
 // non-reasoning blockers and unfunded escalation, and a conversation an
 // earlier coordinator switched to its escalation model returns to the primary.
 // Web research shares the per-Email shape: two calls, cited answers only.
+import { photoInventoryToolInputs } from "@cubby/schemas/purchase-agent-services";
 import type { SupportedChatModel } from "@cubby/shared/ai/models";
 import type { ToolExecutionResult } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
@@ -153,8 +154,13 @@ describe("Mail import web research", () => {
     );
     const request = {
       purpose: "vendor_identity" as const,
-      question: "What is the official website of the seller Acme Co?",
     };
+    expect(
+      photoInventoryToolInputs.research_web.safeParse({
+        ...request,
+        question: "Synthetic order reference",
+      }).success,
+    ).toBe(false);
     expect(await web.research(request, "call-1")).toMatchObject({
       researched: false,
     });

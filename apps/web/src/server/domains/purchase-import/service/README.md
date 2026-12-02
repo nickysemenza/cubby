@@ -744,57 +744,40 @@ until a session itemizes it.
 | Pi host and services                       | `agent-host.ts`, `agent-services.ts`, `server/domains/purchase-agent/` |
 | Findings and their fixes                   | `findings.ts`                                                          |
 
+## Coordinator Code Mode and public research
+
+Mail import, Photo inventory and Agent work coordinators can discover the MCP
+catalog from QuickJS with `describeTool`. Nested calls enter the same MCP
+dispatcher as ordinary calls. Each write needs the Run's current claim and
+a bounded target set. Its operation receipt records the result before the
+script continues. Recovery can read a completed receipt after a later call
+fails. The transcript retains individual call results and durations.
+
+| Run purpose     | Calls | Writes | Distinct targets |  Wall time |
+| --------------- | ----: | -----: | ---------------: | ---------: |
+| Mail import     |    32 |      2 |                8 | 20 seconds |
+| Photo inventory |    24 |      2 |                8 | 20 seconds |
+| Agent work      |    32 |      4 |               20 | 30 seconds |
+
+QuickJS uses 16 MiB and 10,000 interrupt polls. A script accepts up to 32,000
+source characters and returns up to 2,000 selected-output tokens. Nested
+structured results have a 256 KiB limit each and 1 MiB in total. The host
+serializes nested calls, clears the script's scratch store on invocation
+and retains its budgets with the durable task. Scripts have no network,
+module, filesystem or Worker bindings.
+
+Public identity research takes the selected record. The host reads its current
+claim, retained seller domain and any canonical barcode, then constructs the
+search request. A separate fetch connects over TLS to a validated public
+address for the seller's home page. It checks each redirect, bounds the
+response to 128 KiB and five seconds, and extracts text for verifying literal
+quotes. A new lookup spends one of two attempts per record and one of four per
+Agent work Run. A recovered call reads its saved result.
+
 ## Mail replay evaluation
 
-`MAIL_REPLAY_READ_CODE=1` selects the read-only Code Mode experiment in the
-isolated replay harness. The default uses ordinary tools. Production follows
-the Mail manifest's `readCode` policy, which enables Code Mode for Mail
-imports; a model peer uses the explicit replay override instead.
-Photo inventory and external MCP retain their ordinary tools.
-
-The experiment uses Pi's `createCodemodeExtension` and its durable nested-tool
-replay. Code Mode itself is deferred through `tool_search`; its prompt section
-is absent until the tool is loaded. Its prompt catalog inlines no declarations: visible ordinary tools
-already carry their schemas, and deferred reads remain discoverable on demand.
-Wrappers restrict the prompt
-catalog, script discovery and dispatch to `entity_read` and
-`purchase_import_read`, checked by the shared MCP handler. Exact input signatures are discovered inside the
-sandbox with `describeTool`. Read calls return structured JSON objects directly. The
-MCP runner validates domain outputs; Pi's programmatic channel declares the
-shared object transport contract rather than copying the entity output unions.
-Structured reads are limited to 256 KiB and fail without partial JSON when
-larger; request selected fields, compact records or smaller pages. The limit
-applies to both script and ordinary calls when Code Mode is installed. This channel
-is installed only for Mail Runs with Code Mode enabled. Photo and Mail Runs
-with Code Mode disabled retain their text results.
-Mail's ordinary `entity_read` is deferred through Pi's
-`tool_search`, so its schema is loaded only when requested. Each durable claim
-unloads deferred tools; the next Email's context folds the system deltas so
-previously loaded schemas and the Code prompt section are absent. This ordinary read path is also the fallback after a
-script error. Writers stay immediately available. Ordinary
-`purchase_import_read` stays available for attachment originals. Scripts receive
-the same byte-free attachment descriptor as the agent text; ordinary calls
-retain the original media. Claims,
-writes, escalation, settlement, model generation and generic host services
-are unavailable to scripts. Ordinary writers retain their host-owned nested
-calls. Pi's conversation store is cleared before each script invocation,
-including recovery, so `store`/`load` cannot carry evidence between Emails.
-The transcript includes each script's nested read names, outcomes and
-durations through Pi's execution details, without copying those records or
-intermediate results into model context. The model receives aggregate success
-and failure counts plus at most eight failure diagnostics. The Run inspector
-projects tool results with execution details as `{output, details}`; those
-details are absent from the model's tool-result text.
-Invalid native execution details render their validation diagnostic without
-failing the transcript read.
-
-The harness runs QuickJS on the coordinator's thread with 16 MiB of VM memory
-and 10,000 interrupt polls per execution. Scripts have a maximum 30-second
-deadline, 32 nested reads per execution attempt, 32,000 source characters and
-2,000 selected-output tokens plus the compact read-count and failure summary.
-QuickJS exposes no network, modules, process or Worker bindings. Computation
-blocks the coordinator until a tool await or the interrupt limit; this inline
-configuration uses the same compiled Worker module in replay and production.
+`MAIL_REPLAY_READ_CODE=1` enables Code Mode for the isolated synthetic replay.
+The default replay uses ordinary tools.
 
 Compare identical synthetic corpus, models, effort and repeats with
 `MAIL_REPLAY_READ_CODE` unset and set to `1`. `MAIL_REPLAY_SCRIPTED=1` exercises

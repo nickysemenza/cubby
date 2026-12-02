@@ -10,7 +10,7 @@ import { kernelLane } from "@cubby/schemas/kernel/machinery";
 import { sleep } from "@cubby/shared/retry";
 import { sql } from "drizzle-orm";
 
-import { readAiBudget } from "~/server/ai/budget";
+import { reservePricedCohort } from "~/server/ai/priced-cohort";
 import type { Database } from "~/server/db/database";
 import { withKernelApply } from "~/server/db/kernel-apply-context";
 import {
@@ -93,20 +93,33 @@ async function admitAutomaticPaidRetries(
   return householdWrite(
     db,
     async (tx) => {
-      const [current, stopped, budget] = await Promise.all([
+      const [current, stopped] = await Promise.all([
         readAskRetryWork(tx, registry, undefined),
         readAutomaticAiStop(tx),
-        readAiBudget(tx),
       ]);
       if (stopped) return 0;
       const offered = new Set(automatic.map((batch) => batch.basis));
-      let remaining = budget.paid.limitUsd - budget.paid.spentUsd;
       let admitted = 0;
       for (const batch of current.automatic) {
-        if (!offered.has(batch.basis) || batch.cents / 100 > remaining)
-          continue;
+        if (!offered.has(batch.basis)) continue;
         const entity = auditEntitySchema.safeParse(batch.item.entity);
-        if (!entity.success) continue;
+        if (
+          !entity.success ||
+          (await reservePricedCohort(
+            tx,
+            batch.fundingBasis,
+            batch.maximumUsd,
+          )) !== "reserved"
+        )
+          continue;
+        // Each released Ask owns one share of this reservation. Delivery consumes
+        // that share under the same claim fence that marks the Ask sent.
+        await repositoryQueries(tx).execute(sql`
+          INSERT INTO "Decision" (channel,subject,slot,kind,other,value,"actorKind")
+          SELECT ${"assignment"},'ask:' || a.hash,'pricedRetrySend',${"set"},d.subject,
+            jsonb_build_object('micros',a.micros,'windowStart',d.value->>'windowStart'),${"system"}
+          FROM "Decision" d CROSS JOIN jsonb_to_recordset(${JSON.stringify(batch.allocations)}::jsonb) AS a(hash text,micros bigint)
+          WHERE d.subject=${`priced-cohort:${batch.fundingBasis}`} AND d.slot='automaticSpendReservation' AND d."actorKind"=${"system"}`);
         await decide(
           tx,
           registry,
@@ -134,13 +147,12 @@ async function admitAutomaticPaidRetries(
                 entityId: batch.entityId,
                 action: "update",
                 changes: {
-                  retryQuote: { from: null, to: batch.cents / 100 },
+                  retryQuote: { from: null, to: batch.maximumUsd },
                   requests: { from: null, to: batch.inputHashes.length },
                 },
               },
             ]),
         );
-        remaining -= batch.cents / 100;
         admitted += 1;
       }
       return admitted;
