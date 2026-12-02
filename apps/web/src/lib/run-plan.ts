@@ -6,6 +6,7 @@ import {
 } from "@cubby/schemas/run-fields";
 import {
   sweepRunInput,
+  reconciliationSelection,
   SWEEP_FAMILY_LABEL,
   runWorkLabel,
   type StoredSweepFamilyScope,
@@ -124,7 +125,7 @@ const sweepFamilyLabel = (entry: StoredSweepFamilyScope) =>
 function scopeLabel(entry: StoredSweepFamilyScope) {
   if (!isExecutableSweepFamily(entry)) return "Retired, not run";
   if (entry.family === "reconciliation")
-    return `${entry.scope.scopes.length} selected reconciliation scopes`;
+    return `${reconciliationSelection(entry.scope).length} selected reconciliation ${"records" in entry.scope ? "records" : "scopes"}`;
   const scope = entry.scope;
   const parts: string[] = [];
   if ("targets" in scope && scope.targets)

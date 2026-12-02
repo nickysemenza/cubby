@@ -12,6 +12,10 @@ import {
 } from "~/server/db/database-runtime";
 import { notifyDatabaseChanges } from "~/server/db/freshness/client";
 import type { RepositoryQueryTransaction } from "~/server/db/repository-access.boundary";
+import {
+  isTransactionTimeout,
+  isTransientConnectionError,
+} from "~/server/errors/db-errors";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
 const transactionLog = createLogger("db-transaction");
@@ -327,7 +331,8 @@ export const withTransaction = async <T>(
   const changes: DatabaseChanges = {};
   const before: BeforeCommitEntry[] = [];
   const result = await withTrace(TraceNames.db("transaction"), async () => {
-    return await getDb(db).transaction(async (tx) => {
+    let timeout: { error: unknown } | undefined;
+    const transaction = getDb(db).transaction(async (tx) => {
       afterCommitQueues.set(tx, pending);
       committedChanges.set(tx, changes);
       beforeCommitQueues.set(tx, before);
@@ -349,10 +354,18 @@ export const withTransaction = async <T>(
               await entry.effect(tx);
         }
         return value;
+      } catch (error) {
+        if (isTransactionTimeout(error)) timeout = { error };
+        throw error;
       } finally {
         transactionParents.delete(tx);
       }
     }, config);
+    return transaction.catch((error: unknown) => {
+      // ROLLBACK cannot run on a session PostgreSQL has already terminated.
+      if (timeout && isTransientConnectionError(error)) throw timeout.error;
+      throw error;
+    });
   });
   // Commit succeeded: effect failures must never roll the business result back.
   if (parentBefore)

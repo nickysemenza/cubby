@@ -41,7 +41,7 @@ describe("MCP write connection budget", () => {
       ledgerPartyId: party.id,
     });
     const records = [];
-    for (let i = 0; i < 12; i++) {
+    for (let i = 0; i < 50; i++) {
       const posting = await insertWithShortcode(
         ctx.db,
         "financialTransaction",
@@ -83,39 +83,18 @@ describe("MCP write connection budget", () => {
         .from(runTable)
         .where(eq(runTable.purpose, "sweep")),
     ).toEqual([]);
-    const locked = Promise.withResolvers<void>();
-    const blocker = getDb(ctx.db).transaction(async (tx) => {
-      await tx.execute(sql`LOCK TABLE "ScopeState" IN ACCESS EXCLUSIVE MODE`);
-      locked.resolve();
-      await tx.execute(sql`SELECT pg_sleep(5)`);
-    });
-    await locked.promise;
-    for (const family of [
+    const field = await callMcpTool(
+      createMcpServer(),
+      "run",
       {
-        family: "reconciliation",
-        records,
+        action: "sweep",
+        families: [{ family: "field" }],
       },
-      { family: "field" },
-    ]) {
-      const response = await callMcpTool(
-        createMcpServer(),
-        "run",
-        { action: "sweep", families: [family] },
-        {
-          ...request,
-          actorContext: {
-            ...request.actorContext,
-            agentId:
-              family.family === "field"
-                ? "member-session:synthetic-sweep"
-                : null,
-          },
-        },
-      );
-      expect(response.isError ? response.content : null).toBeNull();
-      expect(response.structuredContent).toHaveProperty("runId");
-    }
-    await blocker;
+      request,
+    );
+    expect(field.isError ? field.content : null).toBeNull();
+    expect(field.structuredContent).toHaveProperty("runId");
+
     const session = {
       ...request,
       actorContext: {
@@ -133,7 +112,23 @@ describe("MCP write connection budget", () => {
         },
       ],
     };
-    const first = await callMcpTool(createMcpServer(), "run", args, session);
+    const locked = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const blocker = getDb(ctx.db).transaction(async (tx) => {
+      await tx.execute(sql`LOCK TABLE "ScopeState" IN ACCESS EXCLUSIVE MODE`);
+      locked.resolve();
+      await release.promise;
+    });
+    await locked.promise;
+    const first = await callMcpTool(
+      createMcpServer(),
+      "run",
+      args,
+      session,
+    ).finally(async () => {
+      release.resolve();
+      await blocker;
+    });
     const replay = await callMcpTool(createMcpServer(), "run", args, session);
     expect(first.isError ? first.content : null).toBeNull();
     expect(replay.structuredContent).toEqual(first.structuredContent);

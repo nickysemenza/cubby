@@ -41,7 +41,10 @@ import {
   isExpectedAppError,
   toPublicErrorPayload,
 } from "~/server/errors/app-error";
-import { translateDatabaseError } from "~/server/errors/db-errors";
+import {
+  translateDatabaseError,
+  translateDatabaseWriteFailure,
+} from "~/server/errors/db-errors";
 import {
   reportServerError,
   withErrorReporting,
@@ -810,7 +813,9 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
           };
         const normalized = operationFailure(
           span,
-          error,
+          (state.mutationStarted && state.stage === "run"
+            ? translateDatabaseWriteFailure(error)
+            : null) ?? error,
           state.stage,
           requestId,
           failureContext(),

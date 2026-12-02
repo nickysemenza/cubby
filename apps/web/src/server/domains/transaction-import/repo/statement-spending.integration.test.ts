@@ -2516,7 +2516,7 @@ describe("statement spending review and re-import", () => {
       );
     };
     const [hold] = await sameActions();
-    expect(await sameActions()).toHaveLength(1);
+    expect(hold?.firstGap).toContain("2 candidate Purchases");
     expect(
       hold!.actions
         .filter((action) => action.kind === "same")
@@ -2535,13 +2535,28 @@ describe("statement spending review and re-import", () => {
             .where(eq(scopeState.scopeKey, charge!.id))
         )
           .find((state) => state.scopeKind === scope.kind)!
-          .gaps.map((gap) => ({ ...gap, since: null })),
+          .gaps.map((gap) => ({
+            ...gap,
+            since: null,
+            input:
+              "whether this charge and the candidate Purchase are the same or distinct",
+          })),
       })
       .where(eq(scopeState.scopeKey, charge!.id));
     const before = await ledgerRows();
     await reconcileNow(ctx.db, [scope], { sweep: true });
     expect(await sameActions()).toEqual([expect.objectContaining({ since })]);
     expect(await ledgerRows()).toEqual(before);
+
+    await deletePurchases(ctx.db, [second], ctx.actor);
+    const [outcome] = await reconcileNow(ctx.db, [scope], { sweep: true });
+    expect(await sameActions()).toEqual([]);
+    expect(outcome?.gaps).toContainEqual(
+      expect.objectContaining({
+        actor: "agent",
+        input: expect.stringContaining(first),
+      }),
+    );
   });
 
   it("honours a recorded split when its kernel charge is rerun", async () => {

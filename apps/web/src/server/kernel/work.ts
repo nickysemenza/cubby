@@ -326,10 +326,10 @@ export async function readNeedsYou(
     SELECT coalesce(sum(grouped.count), 0)::int AS count, 0 AS "clusterCount", '[]'::jsonb AS items,
       coalesce(jsonb_agg(to_jsonb(grouped) ORDER BY grouped.count DESC, grouped."firstGap", grouped.entity), '[]'::jsonb) AS groups
     FROM (
-      SELECT cluster AS key, entity, "firstGap", "scopeKind" AS reconciler,
+      SELECT cluster AS key, entity, (array_agg("firstGap" ORDER BY cluster_rank))[1] AS "firstGap", "scopeKind" AS reconciler,
         gap->>'kind' AS "gapKind", gap->>'workClass' AS "workClass", gap->>'holdKind' AS "holdKind",
         min(since) AS since, count(*)::int AS count
-      FROM clustered GROUP BY cluster, entity, "firstGap", "scopeKind", "gapKind", "workClass", "holdKind"
+      FROM clustered GROUP BY cluster, entity, "scopeKind", "gapKind", "workClass", "holdKind"
     ) grouped`
         : sql`, samples AS (
       SELECT cluster, jsonb_agg(shortcode ORDER BY cluster_rank) AS sample

@@ -2,7 +2,7 @@ import { z } from "zod";
 
 import { shortcodeEntities } from "./entity-manifest.js";
 import { anyShortcodeSchema } from "./identifiers";
-import { sweepFieldTargets } from "./run-fields";
+import { RECONCILIATION_SWEEP_LIMIT, sweepFieldTargets } from "./run-fields";
 
 /** A Sweep as a member or agent asks for it: entity scopes by shortcode. */
 export const sweepStartInput = z.strictObject({
@@ -19,7 +19,7 @@ export const sweepStartInput = z.strictObject({
               }),
             )
             .min(1)
-            .max(50),
+            .max(RECONCILIATION_SWEEP_LIMIT),
         }),
         z.strictObject({
           family: z.literal("field"),

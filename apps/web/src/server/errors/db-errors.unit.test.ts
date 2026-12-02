@@ -5,6 +5,7 @@ import {
   isUniqueViolation,
   runWithConflictRecovery,
   translateDatabaseError,
+  translateDatabaseWriteFailure,
 } from "./db-errors";
 
 // Shape of the error drizzle surfaces: the raw pg error (code 23505 +
@@ -72,6 +73,20 @@ describe("isTransientConnectionError", () => {
       ),
     ])
       expect(isTransientConnectionError(error)).toBe(true);
+    const writeError = (code: string) =>
+      translateDatabaseWriteFailure(
+        failedQuery(
+          Object.assign(new Error("synthetic database failure"), { code }),
+        ),
+      );
+    expect(writeError("25P04")).toMatchObject({
+      reason: "DATABASE_WRITE_BUSY",
+      message: expect.stringContaining("timed out"),
+    });
+    expect(writeError("08006")).toMatchObject({
+      reason: "DATABASE_WRITE_BUSY",
+      message: expect.stringContaining("could not confirm"),
+    });
   });
 
   it("keeps query faults and other 58000 errors final", () => {

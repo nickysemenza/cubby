@@ -2110,9 +2110,7 @@ export function createPurchaseEvent({
       const same = candidates.filter(
         ({ decision }) => decision?.kind === "same",
       );
-      const unresolved = candidates.filter(
-        ({ fits, decision }) => fits || decision?.kind === "same",
-      );
+      const fitting = candidates.filter(({ fits }) => fits);
       const explicitPurchase =
         typeof value("purchaseId") === "string"
           ? c.reference("purchase", String(value("purchaseId")))
@@ -2208,9 +2206,10 @@ export function createPurchaseEvent({
         explicitPurchase ?? (same.length === 1 ? same[0]!.id : null);
       const evidence =
         hardBlock ??
+        fitting[0] ??
+        (same.length > 1 ? same[0] : undefined) ??
         candidates.find(
-          ({ fits, remaining }) =>
-            fits ||
+          ({ remaining }) =>
             remaining === null ||
             (remaining !== 0n && remaining < 0n === transaction.amount < 0n),
         );
@@ -2228,15 +2227,15 @@ export function createPurchaseEvent({
         const purchaseLabel = `Purchase ${evidence.shortcode}`;
         if (
           !hardBlock &&
-          unresolved.length >= 2 &&
+          fitting.length >= 2 &&
           (same.length > 1 ||
             heads.some((head) => head.providerStatus !== "pending"))
         ) {
           c.gap.choose(
-            "whether this charge and the candidate Purchase are the same or distinct",
+            `whether this charge matches one of ${fitting.length} candidate Purchases`,
             {
               holdKind: "duplicate",
-              actions: unresolved.flatMap((candidate) =>
+              actions: fitting.flatMap((candidate) =>
                 identityActions(candidate, ["same", "distinct"]),
               ),
               cohort: JSON.stringify([vendorRow.shortcode, account.shortcode]),

@@ -809,9 +809,18 @@ function changesOf(diff: Difference): IndexChange[] {
     })),
   ];
 }
-/** Delivery state and timestamps do not change the question a member can answer. */
-function gapContent({ since: _since, askState: _askState, ...gap }: KernelGap) {
-  return canonicalJson(gap);
+// A charge's duplicate question is derived from its current Purchase roster.
+const isPurchaseDuplicate = (kind: string, gap: Pick<KernelGap, "holdKind">) =>
+  kind === "purchaseEvent" && gap.holdKind === "duplicate";
+
+/** Compare the decision a member can make, including its exact actions. */
+function gapContent(
+  kind: string,
+  { since: _since, askState: _askState, ...gap }: KernelGap,
+) {
+  return canonicalJson(
+    isPurchaseDuplicate(kind, gap) ? { ...gap, input: null } : gap,
+  );
 }
 
 async function claimedRows(
@@ -1208,6 +1217,7 @@ async function planScope(
       linked ||
       (heldBaseline &&
         !isDriftGap(gap) &&
+        !isPurchaseDuplicate(item.computed.scope.kind, gap) &&
         !gaps.has(gap.inputHash ?? gap.input))
     )
       gaps.set(gap.inputHash ?? gap.input, gap);
@@ -1743,7 +1753,7 @@ async function applyBatch(
       // the record shows it with its reason, and nothing waits on it.
       const current = fenced.current.get(scopeId(computed.scope));
       const priorGaps = new Map(
-        current?.gaps.map((gap) => [gapContent(gap), gap]),
+        current?.gaps.map((gap) => [gapContent(computed.scope.kind, gap), gap]),
       );
       const gaps = plan.gaps
         .flatMap((gap) => {
@@ -1759,7 +1769,7 @@ async function applyBatch(
         })
         .map((gap) => {
           if (gap.since || isDriftGap(gap)) return gap;
-          const previous = priorGaps.get(gapContent(gap));
+          const previous = priorGaps.get(gapContent(computed.scope.kind, gap));
           const since =
             previous?.since ??
             (previous ? current?.gapSince : null) ??
