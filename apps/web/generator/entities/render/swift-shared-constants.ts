@@ -2,6 +2,7 @@ import { swiftCaseName } from "./swift-catalog.ts";
 import { SIDEBAR_SECTIONS } from "@cubby/schemas/sidebar-manifest";
 import {
   ACTIVE_RUN_STATUSES,
+  COMPANION_DEVICE_SYNC_MS,
   DISTINCT_FROM_QUOTE_MAX,
   DISTINCT_FROM_URL_MAX,
   HOUSEHOLD_TIMEZONE,
@@ -209,6 +210,8 @@ ${Object.entries(APPLE_BACKGROUND_TASK_IDENTIFIERS)
         `    public static let distinctFromQuoteMax = ${DISTINCT_FROM_QUOTE_MAX}\n` +
         "    /// The longest reason for an unresolved Product decision (`PRODUCT_DECISION_REASON_MAX`).\n" +
         `    public static let productDecisionReasonMax = ${PRODUCT_DECISION_REASON_MAX}\n` +
+        "    /// How often an idle companion refreshes its Device row (`COMPANION_DEVICE_SYNC_MS`).\n" +
+        `    public static let companionDeviceSyncMilliseconds = ${COMPANION_DEVICE_SYNC_MS}\n` +
         "}\n\n" +
         "extension WayfindingDomain {\n" +
         "    /// The line's name (`WAYFINDING_DOMAIN_PRESENTATION.label`).\n" +

@@ -49,6 +49,13 @@ export const ACTIVE_RUN_STATUSES = [
  */
 export const PHOTO_RUN_IMAGE_LIMIT = 500;
 
+/**
+ * A companion's idle pull refreshes its Device row, and so "Last seen", at
+ * least this often: the server answers an idle pull from the doorbell only
+ * within it, and a `ready` greeting skips the pull only within it.
+ */
+export const COMPANION_DEVICE_SYNC_MS = 60 * 60_000;
+
 /** The longest reason for leaving a prepared import line's Product unresolved. */
 export const PRODUCT_DECISION_REASON_MAX = 1_000;
 

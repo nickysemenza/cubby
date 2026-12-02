@@ -24,6 +24,7 @@ import {
   generatePresignedUploadUrl,
 } from "~/server/clients/s3";
 import type { Database } from "~/server/db";
+import { markCompanionWorkAvailableAfterCommit } from "~/server/domains/image-processing/repo/companion-doorbell";
 import { parkStoppedImageAsk } from "~/server/domains/image-processing/repo/image-asks";
 import {
   assertImageLeaseHeld,
@@ -123,6 +124,10 @@ export async function finishDeviceOpportunity(
     requester.cancelled ? "requester_cancelled" : "device_unavailable",
     claim.token,
   );
+  // A capable device's next pull reopens unavailable cutouts, even after an
+  // idle pull found nothing to claim.
+  if (!requester.cancelled)
+    await markCompanionWorkAvailableAfterCommit(db, "subject_lift");
 }
 
 export async function dispatchImageProcessingWakeup(

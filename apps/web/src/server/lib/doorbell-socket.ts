@@ -3,7 +3,7 @@ import type {
   WebSocket as CfWebSocket,
 } from "@cloudflare/workers-types";
 
-import type { DoorbellRing } from "~/lib/doorbell";
+import type { DoorbellFrame, DoorbellRing } from "~/lib/doorbell";
 
 // The owning Durable Objects import this half; the Worker-side upgrade in
 // ./doorbell imports Auth and the database, which a Durable Object bundle
@@ -16,13 +16,13 @@ const SUBSCRIPTION_TTL_MS = 5 * 60_000;
 
 /**
  * Accept one hibernating subscriber; it never sends anything back. A
- * `greeting` rings the new subscriber at once, so work that waited for any
- * connection is pulled on connect rather than on the next enqueue.
+ * `greeting` is the new subscriber's first frame: a ring pulls work that
+ * waited for any connection, and `ready` confirms the subscription only.
  */
 export function acceptDoorbell(
   ctx: DurableObjectState,
   request: Request,
-  greeting?: DoorbellRing,
+  greeting?: DoorbellFrame,
 ): Response {
   if (request.headers.get("upgrade")?.toLowerCase() !== "websocket")
     return new Response("WebSocket upgrade required", { status: 426 });

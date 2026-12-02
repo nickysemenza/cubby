@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  doorbellFrame,
   doorbellRing,
   mergeDatabaseChanges,
   type DatabaseChanges,
@@ -23,6 +24,15 @@ describe("record change hints", () => {
           imageJob: Array.from({ length: 201 }, (_, i) => `IPR-${i}`),
         },
       }).success,
+    ).toBe(false);
+  });
+  it("greets image work as ready only on its own topic", () => {
+    expect(
+      doorbellFrame.parse({ type: "ready", topic: "imageProcessing.work" }),
+    ).toEqual({ type: "ready", topic: "imageProcessing.work" });
+    expect(
+      doorbellFrame.safeParse({ type: "ready", topic: "household.changed" })
+        .success,
     ).toBe(false);
   });
   it("unions ids, absorbs them into null in either order, and collapses large batches", () => {

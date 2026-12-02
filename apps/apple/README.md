@@ -246,12 +246,11 @@ stop, sign-out, quit (macOS settles a pull in flight, bounded at 3 s, then waits
 releases), iOS backgrounding outside a granted system window, participation off, macOS
 system sleep, a remote pause, and a command this build cannot parse — after which the drain backs
 off before pulling again. macOS reports `foreground` from the scene state, keeps working while
-locked or in the background, stops pulling during system sleep, and pulls immediately on wake and
-on every reconnect. A result whose delivery fails is set aside on disk with its own capped backoff
+locked or in the background, stops pulling during system sleep, and reconnects immediately on wake. A result whose delivery fails is set aside on disk with its own capped backoff
 (2 s doubling to 15 min), shared by the resident worker and the charging window. Replay sends never-attempted results first,
 then the least recently attempted, in an order stored beside the outbox so it survives relaunch, so
 rejected results cannot starve a bounded window; deliveries and
-pulls continue and Activity shows "N results waiting to deliver" with the latest error. A subscription counts as open when the doorbell's greeting ring arrives, within 15 s; one that never greets is closed and retried with backoff. While reconnecting, Activity shows a spinner, the failed attempt number, a live countdown to the next try, and the error with the step that failed (sign-in, open, ping, receive); the first failure of a streak and every tenth also reach diagnostics, even when the reconnect loop treats it as expected. A 426
+pulls continue and Activity shows "N results waiting to deliver" with the latest error. A subscription counts as open when the doorbell's greeting (a ring or `ready`) arrives, within 15 s; one that never greets is closed and retried with backoff. While reconnecting, Activity shows a spinner, the failed attempt number, a live countdown to the next try, and the error with the step that failed (sign-in, open, ping, receive); the first failure of a streak and every tenth also reach diagnostics, even when the reconnect loop treats it as expected. A 426
 CLIENT_UPDATE_REQUIRED from any image operation, including a charging window's pull, renewal,
 delivery or claim release, cancels execution, keeps recorded results, ends background windows, stops pulling for the
 worker's life, latches the app's update banner (the worker's client shares the app's request
@@ -276,9 +275,13 @@ Identifiers/background modes come from `project.yml`.
 macOS keeps its existing awake/background behavior.
 
 The worker subscribes to the `imageProcessing.work` doorbell (`/api/doorbell`). The ring carries
-no job: on subscribe, on every ring and after each result the worker drains, calling
+no job: on every ring and after each result the worker drains, calling
 `imageProcessing.pull` with its hello and free-slot count until nothing is claimable or every slot is busy, and
-delivering each result through `imageProcessing.complete`. A missed ring costs latency, not
+delivering each result through `imageProcessing.complete`. A new subscription is greeted with a
+ring, or `ready` when every kind was drained recently. A ring greeting drains. A `ready`
+greeting drains only when the hello changed or the last pull is older than the
+Device sync interval (`COMPANION_DEVICE_SYNC_MS`, one hour). Otherwise it delivers recorded results
+and sends no pull. A missed ring costs latency, not
 work, because `pull` also claims `waiting_for_device` jobs. `--once` therefore drains a backlog
 before it goes idle. A job that
 just found no device backs off for a minute before it can be claimed again, so a quiet

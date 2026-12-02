@@ -54,8 +54,8 @@ struct CompanionImageWorkerTests {
 
     /// Field finding: the opening protocol ping's pong never arrived from the hibernating
     /// doorbell, leaving the connection in its opening state forever.
-    /// The first frame (the server's greeting ring) now confirms the open, within a deadline
-    /// that closes a socket which never greets.
+    /// The first frame (the server's greeting, a ring or `ready`) now confirms the open, within a
+    /// deadline that closes a socket which never greets.
     @Test func aSubscriptionThatNeverGreetsFailsAtTheDeadlineAndClosesTheSocket() async throws {
         // Like URLSession's receive, the pending frame ignores task cancellation: only closing the
         // socket ends it, so the wait returns only if the deadline closes the socket.
@@ -74,7 +74,45 @@ struct CompanionImageWorkerTests {
     }
 
     @Test func aGreetingConfirmsTheSubscription() async throws {
-        try await awaitFirstFrame(within: .seconds(5), receive: {}, cancel: {})
+        let greeting = try await awaitFirstFrame(
+            within: .seconds(5),
+            receive: {
+                CompanionDoorbellFrame(.string(#"{"type":"ready","topic":"imageProcessing.work"}"#))
+            },
+            cancel: {})
+        #expect(greeting == .ready)
+        #expect(CompanionDoorbellFrame(.string(#"{"type":"ring","topic":"imageProcessing.work"}"#)) == .ring)
+        // An unrecognized frame costs a pull, never work.
+        #expect(CompanionDoorbellFrame(.data(Data("not json".utf8))) == .ring)
+    }
+
+    /// An idle reconnect greeted `ready` sends no pull once this worker pulled with its current
+    /// hello. A ring, or a sync older than the server's Device sync interval, pulls again.
+    @Test func aReadyGreetingPullsOnlyWithoutARecentSync() async throws {
+        let clock = Mutex(ContinuousClock.now)
+        let transport = QueuedCompanionTransport(commands: [])
+        let worker = CompanionImageWorker(
+            baseURL: Self.unreachable, credentials: try credentials(bearer: "tok"),
+            deviceID: UUID(), deviceName: "Test phone", foreground: true,
+            outbox: try outbox(), transport: transport, execute: { try Self.failedResult($0) },
+            now: { clock.withLock { $0 } })
+        await worker.start()
+        await worker.greeted(by: .ready)
+        await worker.drainIdle()
+        #expect(await transport.pulls == 1)
+        await worker.greeted(by: .ready)
+        await worker.drainIdle()
+        #expect(await transport.pulls == 1)
+        await worker.greeted(by: .ring)
+        await worker.drainIdle()
+        #expect(await transport.pulls == 2)
+        clock.withLock {
+            $0 = $0.advanced(by: .milliseconds(SharedConstants.companionDeviceSyncMilliseconds))
+        }
+        await worker.greeted(by: .ready)
+        await worker.drainIdle()
+        #expect(await transport.pulls == 3)
+        await worker.stop()
     }
 
     @Test func helloUsesTheSuppliedCreationHint() {

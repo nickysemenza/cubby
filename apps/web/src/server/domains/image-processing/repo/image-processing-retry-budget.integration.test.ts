@@ -176,7 +176,7 @@ describe("image job retry policy", () => {
           userId: TEST_ACTOR.userId,
           leaseMs: 60_000,
           maxCommands: 1,
-        }).then((commands) => commands[0] ?? null);
+        }).then(({ commands }) => commands[0] ?? null);
     };
     const optedOut = await device(false);
     expect(await optedOut()).toBeNull();

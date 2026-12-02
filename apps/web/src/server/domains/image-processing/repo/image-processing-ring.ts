@@ -1,25 +1,15 @@
 import { createLogger } from "@cubby/worker-tracing";
 import { and, eq, sql } from "drizzle-orm";
 
-import { getExecutionCtx, getImageProcessingNamespace } from "~/server/cf-env";
+import { getExecutionCtx } from "~/server/cf-env";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { getDb, runAfterCommit } from "~/server/db/helpers/core";
 import { imageProcessingJob } from "~/server/db/image-processing-schema";
 import { wakeAt } from "~/server/workflows/background-tasks/publish";
 
-import type { ImageProcessingCompanionRpc } from "../operations/rpc";
+import { companionDoorbell } from "./companion-doorbell";
 
 const log = createLogger("image-processing");
-
-type ImageProcessingStub = ReturnType<
-  NonNullable<ReturnType<typeof getImageProcessingNamespace>>["getByName"]
->;
-
-function companionRpc(value: ImageProcessingStub): ImageProcessingCompanionRpc {
-  // SAFETY: this binding names ImageProcessingDurableObject, whose public RPC
-  // surface implements ImageProcessingCompanionRpc.
-  return value as ImageProcessingCompanionRpc;
-}
 
 /**
  * Ring every connected companion now and return how many the doorbell
@@ -27,9 +17,7 @@ function companionRpc(value: ImageProcessingStub): ImageProcessingCompanionRpc {
  * RPC failure throws: it is not the same as reaching nobody.
  */
 async function ringImageProcessingCompanionsOrThrow(): Promise<number> {
-  const namespace = getImageProcessingNamespace();
-  if (!namespace) return 0;
-  return companionRpc(namespace.getByName("household")).ring();
+  return (await companionDoorbell()?.ring()) ?? 0;
 }
 
 /** Best-effort ring for paths with another wake behind them; failures are logged. */
@@ -37,8 +25,8 @@ export async function ringImageProcessingCompanions(): Promise<number> {
   try {
     return await ringImageProcessingCompanionsOrThrow();
   } catch (error) {
-    // A lost ring only delays work: a companion pulls again on connect, and
-    // the hourly cron rings for anything still due.
+    // A lost ring only delays work: a drained kind reads PostgreSQL again
+    // once its drain expires, and a companion pulls on its next connect.
     log.warn("companion ring failed", { error });
     return 0;
   }
@@ -66,7 +54,7 @@ export async function ringImageProcessingCompanionsAfterCommit(
 /**
  * Ring when parked device work comes due while every device idles: its backoff
  * ends or its lease lapses. A Queue-delayed wake carries the ring; work due past
- * that delay and any lost message wait for the hourly cron instead.
+ * that delay and any lost message wait for the drained kind to expire instead.
  */
 export async function ringDeviceWorkAt(
   db: Database | DrizzleTransaction,

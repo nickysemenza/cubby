@@ -5,6 +5,7 @@ import {
 } from "@cubby/schemas/context";
 import {
   type DeviceId,
+  parseEntityId,
   type RunId,
   type UserId,
   userId,
@@ -25,6 +26,7 @@ import {
 } from "~/server/db/read-consistency";
 import { device } from "~/server/db/schema";
 import type { ExpenseLineRoleClassifier } from "~/server/domains/expense/repo/line-role-classifier";
+import { callCompanionDoorbell } from "~/server/domains/image-processing/repo/companion-doorbell";
 import { currentMemberLedgerParty } from "~/server/domains/ledger-party/repo/current-member-party";
 import { createUpcLookupService } from "~/server/domains/product/service/upc-lookup";
 import type { RecipeCostingService } from "~/server/domains/recipe/repo/recipe-costing";
@@ -125,24 +127,26 @@ export type RequestActor = {
   runId?: RunId | null;
 };
 
-// Positive hits only: a device registered after a miss must resolve next time.
-const deviceIdByInstallation = new Map<string, DeviceId>();
-
-/** The Apple install behind `X-Cubby-Device`; null for unknown or absent. */
+/**
+ * The Apple install behind `X-Cubby-Device`; null for unknown or absent. A
+ * companion's synced Device answers from the doorbell, which forgets it on
+ * any Device edit, so a deleted install never resolves from a stale entry.
+ */
 async function resolveRequestDevice(
   database: Database,
   headers: Headers,
 ): Promise<DeviceId | null> {
   const installationId = headers.get("x-cubby-device")?.trim().toLowerCase();
   if (!installationId) return null;
-  const cached = deviceIdByInstallation.get(installationId);
-  if (cached) return cached;
+  const cached = await callCompanionDoorbell("getCachedDeviceId", (doorbell) =>
+    doorbell.getCachedDeviceId(installationId),
+  );
+  if (cached) return parseEntityId("device", cached);
   const [row] = await getDb(database)
     .select({ id: device.id })
     .from(device)
     .where(and(eq(device.installationId, installationId), notDeleted(device)))
     .limit(1);
-  if (row) deviceIdByInstallation.set(installationId, row.id);
   return row?.id ?? null;
 }
 

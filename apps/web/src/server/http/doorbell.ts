@@ -7,9 +7,16 @@ import {
   type AuthPolicy,
   authenticate,
   BROWSER_AUTH,
+  crossSiteCookieRequest,
   DEVICE_AUTH,
   isChallenge,
 } from "~/server/http/authenticate";
+import {
+  presentedSessionToken,
+  readDoorbellSession,
+  rememberDoorbellSession,
+  sessionTokenHash,
+} from "~/server/http/doorbell-session-cache";
 
 /** Each topic's credential policy and the Durable Object that owns its subscribers. */
 const topics = {
@@ -34,7 +41,8 @@ const topics = {
 
 /**
  * Authenticate the upgrade once and hand it to the topic's owner. Auth refuses
- * a cross-origin cookie upgrade; native clients send a bearer token.
+ * a cross-origin cookie upgrade; native clients send a bearer token. A session
+ * token Better Auth verified recently admits a reconnect without PostgreSQL.
  */
 export async function handleDoorbellUpgrade(
   request: Request,
@@ -50,11 +58,28 @@ export async function handleDoorbellUpgrade(
       { status: 400 },
     );
   const { policy, owner } = topics[topic.data];
-  const authenticated = await authenticate(request, policy);
-  if (isChallenge(authenticated))
-    return new Response(authenticated.message, {
-      status: authenticated.status,
-    });
+  const presented = presentedSessionToken(request.headers);
+  // The cache skips only verification: the credential and origin rules hold.
+  const tokenHash =
+    presented &&
+    policy.credentials.includes(presented.credential) &&
+    !(presented.credential === "cookie" && crossSiteCookieRequest(request))
+      ? await sessionTokenHash(presented.token)
+      : null;
+  if (!tokenHash || !(await readDoorbellSession(tokenHash))) {
+    const authenticated = await authenticate(request, policy);
+    if (isChallenge(authenticated))
+      return new Response(authenticated.message, {
+        status: authenticated.status,
+      });
+    if (tokenHash && authenticated.session)
+      await rememberDoorbellSession({
+        tokenHash,
+        userId: authenticated.context.auth.userId,
+        sessionId: authenticated.session.id,
+        expiresAtMs: authenticated.session.expiresAt?.getTime() ?? null,
+      });
+  }
   const stub = owner();
   if (!stub) return new Response("Doorbell topic unavailable", { status: 503 });
   return stub.fetch(request);
