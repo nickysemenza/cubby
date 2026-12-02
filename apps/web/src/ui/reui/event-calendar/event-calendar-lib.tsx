@@ -274,6 +274,13 @@ interface EventCalendarIndex<TData = unknown> {
 const LONG_BAR_DAYS = 5;
 
 /**
+ * A row with more ongoing edges than this draws none: the strip already gives
+ * each record's dates, and a stack of markers (every yearly Project ending the
+ * same day) would cost a lane apiece.
+ */
+const MAX_ROW_EDGE_MARKERS = 2;
+
+/**
  * Ongoing occurrences are listed once per view rather than drawn in every
  * week row; a row keeps one only where it starts or ends.
  */
@@ -339,6 +346,7 @@ function buildEventIndex<TData>(
 
   const byDay = new Map<string, EventCalendarDayBucket<TData>>();
   const barSegmentsByRow = new Map<number, EventCalendarSegment<TData>[]>();
+  const edgeSegmentsByRow = new Map<number, EventCalendarSegment<TData>[]>();
   const firstRowStart = startOfWeek(toZoned(visibleRange.start, timeZone), {
     weekStartsOn,
   });
@@ -377,10 +385,19 @@ function buildEventIndex<TData>(
       bucket.spans.push(seg);
       const rowIndex = rowOf(seg);
       if (edgeRows && !edgeRows.has(rowIndex)) continue;
-      const rowBucket = barSegmentsByRow.get(rowIndex) ?? [];
+      const rows = edgeRows ? edgeSegmentsByRow : barSegmentsByRow;
+      const rowBucket = rows.get(rowIndex) ?? [];
       rowBucket.push(seg);
-      barSegmentsByRow.set(rowIndex, rowBucket);
+      rows.set(rowIndex, rowBucket);
     }
+  }
+  for (const [rowIndex, edges] of edgeSegmentsByRow) {
+    const records = new Set(edges.map((segment) => segment.occurrence));
+    if (records.size > MAX_ROW_EDGE_MARKERS) continue;
+    barSegmentsByRow.set(rowIndex, [
+      ...(barSegmentsByRow.get(rowIndex) ?? []),
+      ...edges,
+    ]);
   }
 
   const weekRows: EventCalendarWeekRow<TData>[] = [];
