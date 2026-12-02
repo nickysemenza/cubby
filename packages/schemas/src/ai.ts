@@ -716,7 +716,8 @@ export type FieldSuggestionRemoval = z.infer<
   typeof fieldSuggestionRemovalSchema
 >;
 
-const fieldSuggestionSchema = z.object({
+/** @public Names a generated native model. */
+export const fieldSuggestionSchema = z.object({
   suggestionId: suggestionChildHandle.optional(),
   financeReview: financeCategoryReviewSchema.optional(),
   value: z.string().nullable(),
@@ -751,8 +752,10 @@ export type FieldSuggestion = z.infer<typeof fieldSuggestionSchema>;
  * answer: `invalid_choice` (the model picked outside the offered roster twice)
  * or `unknown_outcome` (an earlier send of the same question ended without a
  * recorded answer, so it is not sent again). Neither carries a proposal.
+ *
+ * @public Names a generated native model.
  */
-const fieldSuggestionOutcomeSchema = z.discriminatedUnion("kind", [
+export const fieldSuggestionOutcomeSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("skipped"),
     semanticUnavailable: optionalAiUnavailableSchema.optional(),

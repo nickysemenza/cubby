@@ -40,8 +40,10 @@ import { productFindOrCreateByCodeInput } from "./product";
  * Without this variant, enabling QR would read Cubby's own product labels and
  * then reject them. A raw `scan` (inherited from the product input) is
  * classified server-side into one of the other three.
+ *
+ * @public Names a generated native model.
  */
-const scanAtLocationCode = z.union([
+export const scanAtLocationCode = z.union([
   productFindOrCreateByCodeInput,
   z.object({ kind: z.literal("product"), value: productShortcode }),
 ]);
