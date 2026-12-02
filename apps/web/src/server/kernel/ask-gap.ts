@@ -1,5 +1,9 @@
 import { entitySchema } from "@cubby/schemas/entity";
-import type { KernelGap, KernelGapAction } from "@cubby/schemas/kernel/stage";
+import {
+  ASK_BATCH_FIELD,
+  type KernelGap,
+  type KernelGapAction,
+} from "@cubby/schemas/kernel/stage";
 /** Owed and settled Ask gaps, including the batch authorization for a paid retry. */
 import { sql, type SQL } from "drizzle-orm";
 
@@ -176,8 +180,6 @@ export function askSettledGap(
       : [],
   );
 }
-
-export const ASK_BATCH_FIELD = "askRetryBatch";
 
 /** Resolve the pricing family from the retained input, independently of its funding pin. */
 const retryUsageFeature = (

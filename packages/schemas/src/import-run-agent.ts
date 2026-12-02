@@ -9,6 +9,9 @@ import { z } from "zod";
 import { runEntityId } from "./identifier-fields";
 import { runPurpose } from "./run-fields";
 
+/** Maximum elapsed time from a routine cohort’s admission, including renewals. */
+export const COHORT_LIFETIME_MS = 60 * 60_000;
+
 /** Purposes coordinated by the durable import-run agent. */
 export const agentImportRunPurpose = runPurpose.extract([
   "agent_work",

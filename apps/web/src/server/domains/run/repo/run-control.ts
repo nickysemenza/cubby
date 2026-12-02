@@ -164,6 +164,7 @@ export async function loadRunScope(db: Database, runId: RunId) {
       dispatchError: runTable.dispatchError,
       coordinatorStartedAt: runTable.coordinatorStartedAt,
       runUpdatedAt: runTable.updatedAt,
+      startedAt: runTable.startedAt,
     })
     .from(runTable)
     .leftJoin(
@@ -216,6 +217,7 @@ export async function loadRunScope(db: Database, runId: RunId) {
     vendorId: row.vendorId,
     actorUserId: row.actorUserId,
     runUpdatedAt: row.runUpdatedAt,
+    startedAt: row.startedAt,
   };
 }
 

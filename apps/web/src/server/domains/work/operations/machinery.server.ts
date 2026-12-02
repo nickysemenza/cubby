@@ -8,7 +8,11 @@ import {
 } from "@cubby/schemas/identifiers";
 import type { MachineryCapability } from "@cubby/schemas/kernel/capability";
 import type { Machinery } from "@cubby/schemas/kernel/machinery";
-import { GROUP_ANSWER_FIELD, groupAnswer } from "@cubby/schemas/kernel/stage";
+import {
+  ASK_BATCH_FIELD,
+  GROUP_ANSWER_FIELD,
+  groupAnswer,
+} from "@cubby/schemas/kernel/stage";
 import { isEqual } from "es-toolkit";
 import { z } from "zod";
 
@@ -36,7 +40,6 @@ import {
   workReadFailure,
 } from "~/server/generic/work-queue/repo/work-read";
 import { buildCrudServices } from "~/server/http/request-context";
-import { ASK_BATCH_FIELD } from "~/server/kernel/ask-gap";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
 const shortcodeEntity = z.enum(shortcodeEntities);
@@ -95,7 +98,7 @@ function admitted(
   if (!pi && target === subject && decision.channel !== "identity") return true;
   return read.gaps.items.some(
     (gap) =>
-      (!pi || gap.actor === "agent") &&
+      (!pi || (gap.actor === "agent" && gap.workClass !== "member_hold")) &&
       gap.actions.some(
         (action) =>
           action.channel === decision.channel &&
@@ -340,7 +343,7 @@ async function decideForRecord(
       const pi = viewer.agentId?.startsWith("pi:");
       const matches = current.gaps.items.find(
         (gap) =>
-          (!pi || gap.actor === "agent") &&
+          (!pi || (gap.actor === "agent" && gap.workClass !== "member_hold")) &&
           gap.input === input.basis?.input &&
           gap.since === input.basis.since &&
           isEqual(gap.actions, input.basis.actions),

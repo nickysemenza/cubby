@@ -10,6 +10,7 @@ import {
   runEntityId,
   type RunId,
 } from "@cubby/schemas/identifiers";
+import { COHORT_LIFETIME_MS } from "@cubby/schemas/import-run-agent";
 import type { AgentFailureCode } from "@cubby/schemas/purchase-agent-services";
 import {
   importOperationStatusOut,
@@ -356,7 +357,6 @@ async function reconcileSettledRunOnce(
       (scope.public.purpose === "agent_work"
         ? "Waiting for a verified outcome for the assigned gap"
         : "Coordinator ended without finishing the run"),
-    cohortFinished: scope.public.purpose === "agent_work" && !input.staleBefore,
     staleBefore: input.staleBefore,
   });
   const settledStatus = (await loadRunScope(db, input.runId)).public.status;
@@ -409,6 +409,23 @@ async function staleRunStillEligible(
   return Boolean(current);
 }
 
+export function expireCohort(
+  db: Database,
+  runId: RunId,
+  generation: string | null,
+  now = new Date(),
+) {
+  return stopRunForReview(db, {
+    runId,
+    dispatchEventId: generation,
+    expiredCohortAt: now,
+    operationId: "cohort-time-limit",
+    kind: "unresolved_targets",
+    summary:
+      "The cohort reached its one-hour lifetime before these assignments settled",
+  });
+}
+
 /**
  * Activity is the newest of the Run row, its operations and progress reports.
  * Agent settlement retains its Mail/photo review behavior; other abandoned
@@ -425,29 +442,43 @@ export async function expireStaleRuns(
   } = {},
 ) {
   const cutoff = new Date(now.getTime() - STALE_RUN_MS);
+  const lifetime = and(
+    eq(runTable.purpose, "agent_work"),
+    inArray(runTable.status, [...ACTIVE_RUN_STATUSES]),
+    lt(runTable.startedAt, new Date(now.getTime() - COHORT_LIFETIME_MS)),
+  );
   const stale = await getDb(db)
     .select({
       id: runTable.id,
       purpose: runTable.purpose,
       generation: runTable.dispatchEventId,
       agentSessionId: runTable.agentSessionId,
+      pastLifetime: sql<boolean>`${lifetime}`,
     })
     .from(runTable)
     .where(
-      and(
-        staleRunWhere(cutoff),
-        exempt.length
-          ? notInArray(
-              runTable.id,
-              exempt.map((id) => runEntityId.parse(id)),
-            )
-          : undefined,
+      or(
+        lifetime,
+        and(
+          staleRunWhere(cutoff),
+          exempt.length
+            ? notInArray(
+                runTable.id,
+                exempt.map((id) => runEntityId.parse(id)),
+              )
+            : undefined,
+        ),
       ),
     );
   let expired = 0;
   const failures: Array<{ runId: RunId; error: string }> = [];
   for (const run of stale) {
     try {
+      if (run.pastLifetime) {
+        if ((await expireCohort(db, run.id, run.generation, now)).findingId)
+          expired++;
+        continue;
+      }
       const reconciled = run.agentSessionId
         ? (
             await reconcileSettledRun(db, {
@@ -679,13 +710,13 @@ export async function auditAllImportBatches(
 async function stopRunForReviewOnce(
   db: Database,
   input: {
-    cohortFinished?: boolean;
     runId: RunId;
     operationId: string;
     kind: string;
     summary: string;
     dispatchEventId?: string | null;
     staleBefore?: Date;
+    expiredCohortAt?: Date;
   },
 ) {
   const scope = await loadRunScope(db, input.runId);
@@ -705,8 +736,10 @@ async function stopRunForReviewOnce(
   if (
     scope.public.status !== "needs_review" &&
     !ACTIVE_RUN_STATUSES.some((status) => status === scope.public.status)
-  )
+  ) {
+    if (input.expiredCohortAt) return { findingId: null };
     throw new Error(`Import run is fenced in status ${scope.public.status}`);
+  }
   const cohort =
     scope.public.purpose === "agent_work" && kind === "unresolved_targets";
   // Audit before stopping when possible; a successor inspects matching
@@ -726,6 +759,7 @@ async function stopRunForReviewOnce(
     const [current] = await tx
       .select({
         generation: runTable.dispatchEventId,
+        startedAt: runTable.startedAt,
         status: runTable.status,
         failureCode: runTable.failureCode,
         purpose: runTable.purpose,
@@ -738,9 +772,15 @@ async function stopRunForReviewOnce(
       .for("no key update");
     if (
       !current ||
+      (input.expiredCohortAt &&
+        (!cohort ||
+          current.startedAt.getTime() + COHORT_LIFETIME_MS >
+            input.expiredCohortAt.getTime() ||
+          !ACTIVE_RUN_STATUSES.some((status) => status === current.status))) ||
       // A funding pause waits for the next AI window, whose resume continues
       // its pending targets; stopping it for review fenced it from both.
-      (current.status === "paused_auth" &&
+      (!input.expiredCohortAt &&
+        current.status === "paused_auth" &&
         current.failureCode === "execution_limit") ||
       (current.status !== "needs_review" &&
         !ACTIVE_RUN_STATUSES.some((status) => status === current.status)) ||
@@ -751,20 +791,26 @@ async function stopRunForReviewOnce(
       return { findingId: null };
     const database = databaseForTransaction(tx);
     let finding;
+    let cohortSummary: string | undefined;
     if (cohort) {
-      const remaining = await tx
+      const assignments = await tx
         .select({
           operationId: runOperation.operationId,
           result: runOperation.result,
+          state: runOperation.state,
         })
         .from(runOperation)
         .where(
           and(
             eq(runOperation.runId, runId),
             eq(runOperation.kind, "member_session_assignment"),
-            eq(runOperation.state, "started"),
           ),
         );
+      const remaining = assignments.filter((row) => row.state === "started");
+      const settled = assignments.filter(
+        (row) => row.state === "completed",
+      ).length;
+      cohortSummary = `${settled} settled, ${assignments.length - settled} left. ${summary}. See each assignment’s finding for its reopening event.`;
       for (const item of remaining) {
         const { record } = z.object({ record: z.string() }).parse(item.result);
         const detail =
@@ -818,7 +864,8 @@ async function stopRunForReviewOnce(
     const [stopped] = await tx
       .update(runTable)
       .set({
-        status: cohort && input.cohortFinished ? "completed" : "needs_review",
+        status: "needs_review",
+        ...(cohortSummary && { dispatchError: cohortSummary }),
         auditedAt,
         endedAt: new Date(),
         updatedAt: new Date(),

@@ -181,7 +181,7 @@ export function runAgentTools(
           await step(api, context, "record-wait", async () =>
             services().updateAgentProgress({
               ...(await progressStamp(api, context)),
-              eventId: `wait:${api.taskId}`,
+              eventId: `wait:${args.record}`,
               phase: "record_wait",
               currentItem: args.record,
               detail: `${args.missing} Reopens when: ${args.reopens}`,

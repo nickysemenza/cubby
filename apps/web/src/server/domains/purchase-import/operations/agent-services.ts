@@ -5,7 +5,10 @@ import { runEntityId } from "@cubby/schemas/identifiers";
  * delegated Cubby MCP actions; these services own lifecycle, progress and
  * accounting. Flow: `server/domains/purchase-import/service/README.md`.
  */
-import { agentImportRunPurpose } from "@cubby/schemas/import-run-agent";
+import {
+  COHORT_LIFETIME_MS,
+  agentImportRunPurpose,
+} from "@cubby/schemas/import-run-agent";
 import {
   ADMISSION_DATABASE_FAULT,
   mailAttemptInput,
@@ -177,7 +180,15 @@ export function agentModelTurn(
     if (scope.public.dispatchEventId !== input.generation)
       throw new WorkSupersededError();
     const { runAgentTurn } = await import("./agent-turn-ask");
-    return runAgentTurn(db, { runId: rawRunId, ...input }, send, fence);
+    return runAgentTurn(db, { runId: rawRunId, ...input }, send, async () => {
+      await fence();
+      if (
+        scope.public.purpose === "agent_work" &&
+        (scope.public.status !== "running" ||
+          Date.now() >= scope.startedAt.getTime() + COHORT_LIFETIME_MS)
+      )
+        throw new WorkSupersededError();
+    });
   });
 }
 
@@ -293,6 +304,9 @@ export function runServicesFor(
       withDatabase(async (db, service) => {
         const scope = await service.loadRunScope(db, runId);
         return {
+          ...(scope.public.purpose === "agent_work" && {
+            cohortExpiresAt: scope.startedAt.getTime() + COHORT_LIFETIME_MS,
+          }),
           ...(includeCohort &&
             scope.public.purpose === "agent_work" && {
               cohort: await (

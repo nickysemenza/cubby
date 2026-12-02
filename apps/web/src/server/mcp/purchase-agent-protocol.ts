@@ -2,6 +2,7 @@ import { runEntityId } from "@cubby/schemas/identifiers";
 import type { CubbyMcpMutationAction } from "@cubby/schemas/mcp-tools";
 import { purchaseImportRunExecution } from "@cubby/schemas/purchase-import";
 import { sha256Hex } from "@cubby/shared/sha256";
+import { createLogger } from "@cubby/worker-tracing";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 
@@ -349,9 +350,16 @@ export async function executePurchaseAgentMutation<T>(input: {
   if (run.purpose === "agent_work" && run.party && run.actorUserId) {
     const { settleCohortReceipts } =
       await import("~/server/domains/run/operations/agent-work");
-    await runAfterCommit(input.principal.context.db, (db) =>
-      settleCohortReceipts(db, run.id),
-    );
+    await runAfterCommit(input.principal.context.db, async (db) => {
+      try {
+        await settleCohortReceipts(db, run.id);
+      } catch (error) {
+        createLogger("agent-work").warn(
+          "Committed outcome awaits cohort completion",
+          { error, runId: run.id },
+        );
+      }
+    });
   }
   return outcome.value;
 }

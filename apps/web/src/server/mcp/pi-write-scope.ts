@@ -167,7 +167,9 @@ export async function assertPiWriteScope(
     return;
   if (action === "ai.stop_automatic_work") return;
   if (action === "run.lifecycle" && args.controlAction === "cancel") {
-    requireAssigned(args.runId === owner.shortcode);
+    requireAssigned(
+      owner.purpose !== "agent_work" && args.runId === owner.shortcode,
+    );
     return;
   }
   const [latest] = await q
@@ -476,6 +478,7 @@ async function checkCohortScope(
   const claim = z
     .object({
       kind: z.literal("agent_work"),
+      work: z.array(z.unknown()).default([]),
       records: z.array(z.string()).min(1).max(20),
     })
     .safeParse(result);
@@ -654,7 +657,10 @@ async function checkCohortScope(
     await unchanged([resolved.id]);
     if (action === "suggestions.research")
       requireAssigned(args.run === owner.shortcode);
-    else requireProof(!!args.basis);
+    else
+      (
+        await import("~/server/domains/run/repo/agent-capabilities")
+      ).assertCohortDecision(claim.data.work, args);
     return;
   }
   throw notAssigned();

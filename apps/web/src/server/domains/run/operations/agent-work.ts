@@ -1,10 +1,7 @@
 import { buildActorContext } from "@cubby/schemas/context";
 import type { LedgerPartyId, RunId, UserId } from "@cubby/schemas/identifiers";
 import { PREPARED_IMPORT_SCOPE } from "@cubby/schemas/kernel/background-work";
-import {
-  GROUP_ANSWER_FIELD,
-  decisionActorKind,
-} from "@cubby/schemas/kernel/stage";
+import { decisionActorKind } from "@cubby/schemas/kernel/stage";
 import type { NeedsYouPage, RecordGapsPage } from "@cubby/schemas/kernel/work";
 import { runStatus } from "@cubby/schemas/run-fields";
 import { sha256Hex } from "@cubby/shared/sha256";
@@ -29,6 +26,7 @@ import {
 } from "~/server/db/schema";
 import { withWorkStatementLimit } from "~/server/db/work-read-budget";
 import { findActivePurchaseAgentGrant } from "~/server/domains/run/repo/agent-auth";
+import { cohortCanDecide } from "~/server/domains/run/repo/agent-capabilities";
 import { readAutomaticAiStop } from "~/server/domains/run/repo/automatic-ai-stop";
 import {
   startMemberSession,
@@ -39,7 +37,6 @@ import { readRecordGaps } from "~/server/domains/work/service/record-gaps";
 import { AppError } from "~/server/errors/app-error";
 import { workRead } from "~/server/generic/work-queue/repo/work-read";
 import { householdWrite, needsYou } from "~/server/kernel/api";
-import { ASK_BATCH_FIELD } from "~/server/kernel/ask-gap";
 
 type ReadScope = { id: LedgerPartyId; userId: UserId };
 type GapRow = RecordGapsPage["items"][number];
@@ -48,6 +45,7 @@ type Offer = {
   entity: GapRow["entity"];
   gap: string;
   action: "machinery.decide" | "suggestions.research" | "run.commit_prepared";
+  workClass?: "agent_work";
   fields?: string[];
   input?: {
     runId: string;
@@ -115,6 +113,7 @@ async function cohortOffers(
   const decisions = selected.length
     ? (
         await needsYou(db, {
+          cohortOffers: true,
           actor: "agent",
           memberPartyId: scope.id,
           selected: selected.map((row) => ({
@@ -131,22 +130,8 @@ async function cohortOffers(
       (item) =>
         item.shortcode === row.shortcode &&
         item.reconciler === row.cause?.reconciler &&
-        item.actions.some(
-          (a) =>
-            (a.channel === "identity" &&
-              row.entity === "financialTransaction" &&
-              (a.kind === "same" || a.kind === "distinct")) ||
-            (a.channel === "assignment" &&
-              a.kind === "set" &&
-              a.field &&
-              a.field !== GROUP_ANSWER_FIELD &&
-              a.field !== "approval" &&
-              a.field !== ASK_BATCH_FIELD &&
-              !(
-                row.entity === "email" &&
-                (a.field === "purchaser" || a.field === "emailPurchaseLink")
-              )),
-        ),
+        item.workClass === "agent_work" &&
+        item.actions.some((action) => cohortCanDecide(row.entity, action)),
     );
     if (gap) {
       offered.push({
@@ -154,6 +139,7 @@ async function cohortOffers(
         entity: row.entity,
         gap: gap.firstGap,
         action: "machinery.decide",
+        workClass: "agent_work",
         basis: { input: gap.firstGap, since: gap.since, actions: gap.actions },
       });
       continue;
@@ -205,6 +191,7 @@ function latestInput(id: SQL, subject: SQL, previous: SQL) {
 const dailyStopReason = "Two consecutive cohorts settled no records today";
 
 async function dailyStop(db: Database) {
+  const dayStart = householdDateTime(householdLocalDate()).toISOString();
   const recent = await getDb(db)
     .select({
       settled: sql<boolean>`exists (select 1 from "RunOperation" a
@@ -215,7 +202,11 @@ async function dailyStop(db: Database) {
     .where(
       and(
         eq(run.purpose, "agent_work"),
-        sql`${run.endedAt} >= ${householdDateTime(householdLocalDate()).toISOString()}::timestamptz`,
+        sql`${run.endedAt} >= ${dayStart}::timestamptz`,
+        sql`coalesce(${run.failureCode},'') NOT IN ('user_cancelled','dispatch_aborted')`,
+        sql`EXISTS (SELECT FROM "AiUsage" u WHERE u."runId"=${run.id} AND u.operation='agent.generation' AND u."createdAt" >= ${dayStart}::timestamptz)`,
+        sql`EXISTS (SELECT FROM "RunOperation" a WHERE a."runId"=${run.id} AND a.kind='member_session_assignment')`,
+        sql`NOT EXISTS (SELECT FROM "RunOperation" c WHERE c."runId"=${run.id} AND c."operationId"='cohort' AND c.result ? 'memberResumed')`,
         isNull(run.deletedAt),
       ),
     )

@@ -1,5 +1,6 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { runShortcode, type RunId } from "@cubby/schemas/identifiers";
+import { COHORT_LIFETIME_MS } from "@cubby/schemas/import-run-agent";
 import { importOperationStatusOut } from "@cubby/schemas/purchase-import";
 import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { sha256Hex } from "@cubby/shared/sha256";
@@ -21,6 +22,7 @@ import { householdWrite, resolveForRead } from "~/server/kernel/api";
 const LEASE_MS = 30 * 60_000;
 const KIND = "member_session_assignment";
 const operationId = (id: string) => `member-session:${id}`;
+const withinCohortLifetime = sql`${run.startedAt} + ${COHORT_LIFETIME_MS} * interval '1 millisecond' > clock_timestamp()`;
 const completed = sql<boolean>`EXISTS (SELECT 1 FROM "RunOperation" receipt WHERE receipt."runId" = "RunOperation"."runId" AND receipt.kind IN ('target_outcome', 'member_session_evidence') AND receipt.state = ${runStatus.enum.completed} AND receipt."completedAt" >= "RunOperation"."startedAt" AND receipt."completedAt" <= "RunOperation"."updatedAt" + interval '30 minutes' AND receipt.result #>> '{target,state}' = ${runStatus.enum.completed} AND receipt.result #>> '{target,entityId}' = "RunOperation".result->>'entityId' AND receipt.result #>> '{target,entityKind}' = "RunOperation".result->>'entityKind')`;
 
 /** Called under the household gate by a domain writer before its side effects. */
@@ -39,6 +41,7 @@ export async function assertMemberSessionAssignment(
       and(
         eq(run.id, runId),
         actor.runId ? eq(run.id, actor.runId) : undefined,
+        actor.runId ? withinCohortLifetime : undefined,
         eq(run.purpose, actor.runId ? "agent_work" : "member_session"),
         eq(run.status, "running"),
         eq(run.actorUserId, actor.userId),
@@ -88,6 +91,7 @@ export async function startMemberSession(
       .where(
         and(
           inArray(run.purpose, ["agent_work", "member_session"]),
+          sql`(${run.purpose} = ${runPurpose.enum.member_session} OR ${withinCohortLifetime})`,
           eq(run.status, "running"),
           isNull(run.retiredAt),
           eq(runOperation.kind, KIND),
@@ -202,6 +206,7 @@ export async function renewCohortLeases(db: Database, runId: RunId) {
         .execute(sql`UPDATE "RunOperation" a SET "updatedAt"=clock_timestamp()
       FROM "Run" r WHERE r.id=${runId} AND r.purpose=${runPurpose.enum.agent_work} AND r.status=${runStatus.enum.running}
       AND r."retiredAt" IS NULL AND ${notDeleted("r")} AND a."runId"=r.id
+      AND r."startedAt" + ${COHORT_LIFETIME_MS} * interval '1 millisecond' > clock_timestamp()
       AND a.kind='member_session_assignment' AND a.state=${importOperationStatusOut.shape.state.enum.started}
       AND a."updatedAt" > clock_timestamp() - interval '30 minutes'`);
     },
@@ -231,6 +236,7 @@ export async function readCohortBrief(db: Database, runId: RunId) {
     .where(
       and(
         eq(run.id, runId),
+        withinCohortLifetime,
         eq(run.purpose, "agent_work"),
         eq(run.status, "running"),
         isNull(run.retiredAt),
@@ -269,6 +275,7 @@ export async function heartbeatMemberSession(
         and(
           eq(run.shortcode, code),
           actor.runId ? eq(run.id, actor.runId) : undefined,
+          actor.runId ? withinCohortLifetime : undefined,
           eq(run.purpose, actor.runId ? "agent_work" : "member_session"),
           eq(run.actorUserId, actor.userId),
           eq(run.status, "running"),
@@ -340,6 +347,7 @@ export async function completeMemberSessionAssignment(
         and(
           eq(run.shortcode, code),
           actor.runId ? eq(run.id, actor.runId) : undefined,
+          actor.runId ? withinCohortLifetime : undefined,
           eq(run.purpose, actor.runId ? "agent_work" : "member_session"),
           eq(run.status, "running"),
           eq(run.actorUserId, actor.userId),
@@ -470,6 +478,7 @@ export async function cohortOutcomeAssignments(
     .where(
       and(
         eq(run.id, runId),
+        withinCohortLifetime,
         eq(run.purpose, "agent_work"),
         eq(run.status, "running"),
         eq(runOperation.kind, KIND),
@@ -544,6 +553,7 @@ export async function readMemberSessionAssignments(
     .where(
       and(
         inArray(run.purpose, ["agent_work", "member_session"]),
+        sql`(${run.purpose} = ${runPurpose.enum.member_session} OR ${withinCohortLifetime})`,
         eq(run.status, "running"),
         eq(run.actorUserId, actor.userId),
         isNull(run.retiredAt),
@@ -581,6 +591,7 @@ export async function assertPiRecordLeases(
     .where(
       and(
         eq(run.id, runId),
+        withinCohortLifetime,
         eq(run.purpose, "agent_work"),
         eq(run.actorUserId, userId),
         eq(run.status, "running"),

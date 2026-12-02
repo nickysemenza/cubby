@@ -54,7 +54,19 @@ export const purchaseDispatchPass = definePass({
       importRunAgentIdentity(cursor.runId, scope.purpose),
     );
     let renewAssignmentsAt = 0;
+    const expired = () =>
+      scope.cohortExpiresAt !== undefined &&
+      Date.now() >= scope.cohortExpiresAt;
+    async function releaseExpiredCohort() {
+      const { expireCohort } =
+        await import("~/server/domains/purchase-import/operations/run-review");
+      await expireCohort(db, runId, scope.generation);
+    }
     async function renewAssignments() {
+      if (expired()) {
+        await releaseExpiredCohort();
+        return;
+      }
       if (
         scope.purpose !== "agent_work" ||
         quietHoursEnd() ||
@@ -79,6 +91,10 @@ export const purchaseDispatchPass = definePass({
     }, 30_000);
     try {
       await claim.fence(db);
+      if (expired()) {
+        await releaseExpiredCohort();
+        return { cursor, done: true, publish: signalDaytimeAgentAdmission };
+      }
       await renewAssignments();
       for (const event of cursor.events) {
         await claim.fence(db);
@@ -86,6 +102,14 @@ export const purchaseDispatchPass = definePass({
       }
       for (;;) {
         if (!(await claim.renew())) throw new ClaimLapsedError();
+        if (expired()) {
+          await releaseExpiredCohort();
+          return {
+            cursor: { runId: cursor.runId, events: [] },
+            done: true,
+            publish: signalDaytimeAgentAdmission,
+          };
+        }
         const current = await readRun(db, runId);
         if (current && runStatusEnded(current.status))
           return {
