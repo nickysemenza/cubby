@@ -119,6 +119,16 @@ export async function startMemberSession(
         entityKind: record.entity,
       });
     }
+    if (
+      !routine &&
+      actor.channel !== "system" &&
+      !actor.agentId?.startsWith("pi:")
+    ) {
+      await q.execute(sql`UPDATE "RunOperation" c SET result=c.result - 'memberStopped' || '{"memberResumed":true}'::jsonb
+        FROM "Run" r WHERE r.id=c."runId" AND r."actorUserId"=${actor.userId}
+        AND c.kind='agent_work_cohort' AND c.result ? 'memberStopped'
+        AND c.result->'memberStopped' <@ ${JSON.stringify(records)}::jsonb`);
+    }
     const runId = await ensureRun(tx, actor, {
       purpose: routine ? "agent_work" : "member_session",
       trigger: routine ? "scheduled" : "manual",
@@ -362,11 +372,11 @@ export async function completeMemberSessionAssignment(
       });
     }
     if (!remaining && actor.runId) {
-      const { purchaseDiscoveryPass } =
+      const { agentAdmissionPass } =
         await import("~/server/workflows/purchase-discovery-pass");
       await (
         await import("~/server/kernel/api")
-      ).startPass(tx, purchaseDiscoveryPass);
+      ).startPass(tx, agentAdmissionPass);
     }
     return { completed: true, runCompleted: !remaining };
   });

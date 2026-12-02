@@ -21,6 +21,7 @@ import {
   agentProgressEvent,
 } from "@cubby/schemas/purchase-agent-services";
 import {
+  importOperationStatusOut,
   runShortcode,
   runPurpose,
   runScope,
@@ -909,6 +910,19 @@ export async function controlRun(
           updatedAt: new Date(),
         })
         .where(eq(runTable.id, scope.runId));
+      if (
+        locked.purpose === "agent_work" &&
+        !actor.runId &&
+        !actor.agentId?.startsWith("pi:") &&
+        actor.channel !== "system"
+      ) {
+        await tx.execute(sql`UPDATE "RunOperation" cohort
+          SET result = cohort.result || jsonb_build_object('memberStopped', coalesce((
+            SELECT jsonb_agg(a.result->>'record') FROM "RunOperation" a
+            WHERE a."runId"=cohort."runId" AND a.kind='member_session_assignment' AND a.state=${importOperationStatusOut.shape.state.enum.started}
+          ), '[]'::jsonb))
+          WHERE cohort."runId"=${scope.runId} AND cohort."operationId"='cohort'`);
+      }
       await retireFinishedRunWork(tx, scope.runId);
       await kernel.emitWrites(databaseForTransaction(tx), ended);
       await failOperationsForRun(

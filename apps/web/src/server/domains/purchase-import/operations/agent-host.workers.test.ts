@@ -212,13 +212,16 @@ describe("purchase agent host alarm", () => {
     vi.useRealTimers();
   });
 
-  // Noon Pacific, between the 7 a.m. and 7 p.m. work windows.
+  // 02:00 Pacific.
   const betweenWindows = new Date("2030-01-16T10:00:00.000Z");
   const nextWindow = Date.parse("2030-01-16T15:00:00.000Z");
-  const alarmAfter = async (entries: Record<string, string | boolean>) => {
+  const alarmAfter = async (
+    entries: Record<string, string | boolean>,
+    purpose: "agent_work" | "photo_inventory" = "photo_inventory",
+  ) => {
     vi.useFakeTimers({ toFake: ["Date"], now: betweenWindows });
     const stub = env.PURCHASE_IMPORT_RUN.getByName(
-      importRunAgentIdentity(crypto.randomUUID(), "photo_inventory"),
+      importRunAgentIdentity(crypto.randomUUID(), purpose),
     );
     return runInDurableObject(stub, async (instance, state) => {
       await state.storage.put(entries);
@@ -238,6 +241,18 @@ describe("purchase agent host alarm", () => {
       settled: "resolved",
       alarm: nextWindow,
     });
+  });
+
+  it("keeps an admitted Pi cohort asleep until 07:00 even with a durable prompt", async () => {
+    expect(
+      await alarmAfter(
+        {
+          cubby_admitted: "prior-slot",
+          "cubby_pending_prompt:synthetic": "Synthetic prompt",
+        },
+        "agent_work",
+      ),
+    ).toEqual({ settled: "resolved", alarm: nextWindow });
   });
 
   it.each([

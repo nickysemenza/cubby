@@ -226,7 +226,10 @@ settle it.
 Outside quiet hours Cubby follows the Agent work cause summary and compares
 its numeric counts with the number of prepared file imports. It takes up to
 20 available records from one cause, in that cause’s order. Unavailable counts
-and incomplete record pages return on a later census. A cohort shares the
+and incomplete record pages wait on the Agent admission Pass, which retries
+outside quiet hours. When a member cancels a cohort, its cause and unfinished
+records stay stopped until the member starts the outstanding selection or
+resumes automatic work. New evidence alone cannot lift that stop. A cohort shares the
 assignment lease with Member sessions and records outcomes under its own Run.
 The Agent view can start a Member session for selected records. Its Run holds
 the assignments for a renewable 30-minute lease; another session can claim a

@@ -4,7 +4,7 @@ import {
   purchaseAgentEvent,
   type PurchaseAgentEvent,
 } from "@cubby/schemas/purchase-import";
-import { runStatus } from "@cubby/schemas/run-fields";
+import { runStatus, runPurpose } from "@cubby/schemas/run-fields";
 import { sql, type SQL } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
@@ -121,7 +121,11 @@ export async function reconcileCoordinatorDispatches(db: Database) {
 /** Runs with owed or claimed coordinator work are alive even before their first progress write. */
 export async function activeCoordinatorRuns(db: Database): Promise<string[]> {
   const result = await repositoryQueries(db).execute<{ runId: string }>(
-    sql`SELECT "runId" FROM "Pass" WHERE name = 'purchase.dispatch' AND "doneAt" IS NULL AND "cancelledAt" IS NULL AND attempts < "maxAttempts" AND "runId" IS NOT NULL`,
+    sql`SELECT "runId" FROM "Pass" WHERE name = 'purchase.dispatch' AND "doneAt" IS NULL AND "cancelledAt" IS NULL AND attempts < "maxAttempts" AND "runId" IS NOT NULL
+      AND (NOT EXISTS (SELECT 1 FROM "Run" r WHERE r.id="Pass"."runId" AND ${notDeleted("r")} AND r.purpose=${runPurpose.enum.agent_work})
+        OR "claimDeadline" > now() OR "availableAt" > now()
+        OR EXISTS (SELECT 1 FROM "RunOperation" a WHERE a."runId"="Pass"."runId"
+          AND a.kind='member_session_assignment' AND a."updatedAt" > now()-interval '30 minutes'))`,
   );
   return result.rows.map((row) => row.runId);
 }

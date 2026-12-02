@@ -12,6 +12,7 @@ import { fieldsReconcilePass } from "./fields-reconcile-pass";
  */
 import { locationInventoryPass } from "./location-inventory-pass";
 import {
+  agentAdmissionPass,
   mailboxDiscoveryPass,
   purchaseDiscoveryPass,
 } from "./purchase-discovery-pass";
@@ -28,6 +29,7 @@ const WORKFLOW_PASSES: readonly Pass[] = [
   purchaseDispatchPass,
   retentionPass,
   purchaseDiscoveryPass,
+  agentAdmissionPass,
   mailboxDiscoveryPass,
   mailAdmissionReleasePass,
   calendarInvalidatePass,

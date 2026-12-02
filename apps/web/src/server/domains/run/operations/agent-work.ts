@@ -1,14 +1,16 @@
 import { buildActorContext } from "@cubby/schemas/context";
 import { entitySchema } from "@cubby/schemas/entity";
 import type { LedgerPartyId, UserId } from "@cubby/schemas/identifiers";
+import { decisionActorKind } from "@cubby/schemas/kernel/stage";
 import type { RecordGapsPage } from "@cubby/schemas/kernel/work";
 import { runStatus } from "@cubby/schemas/run-fields";
 import { sha256Hex } from "@cubby/shared/sha256";
-import { and, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNull, sql, type SQL } from "drizzle-orm";
 
 import { quietHoursEnd } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   auditLog,
   entityIdentity,
@@ -25,7 +27,6 @@ import { preparedImportWaitingSql } from "~/server/domains/run/repo/run-executio
 import { readRecordGaps } from "~/server/domains/work/service/record-gaps";
 import { workRead } from "~/server/generic/work-queue/repo/work-read";
 import { householdWrite } from "~/server/kernel/api";
-import { WorkDeferredError } from "~/server/kernel/work-errors";
 
 type ReadScope = { id: LedgerPartyId; userId: UserId };
 type Group = {
@@ -42,20 +43,31 @@ const waitingImport = preparedImportWaitingSql({
   purpose: sql`"Run".purpose`,
   status: sql`"Run".status`,
 });
-function retrySelection(): never {
-  const retry = new Date(Date.now() + 30 * 60_000);
-  throw new WorkDeferredError(
-    "Agent work selection needs a complete work read",
-    quietHoursEnd(retry) ?? retry,
-    "provider_capacity",
-  );
+/** Timestamp of a new input for a record. Projection and reconciliation audit rows cannot reopen it. */
+function latestInput(id: SQL, subject: SQL, previous: SQL) {
+  return sql`greatest(
+    (select max(d.at) from "Decision" d where d."actorKind"=${decisionActorKind.enum.member} and ${subject} in (d.subject,d.other)),
+    (select max(ans."createdAt") from "AskScope" s join "Answer" ans on ans."askId"=s."askId"
+      where s."scopeKey" in (${id}::text,${subject}) and not exists (
+        select 1 from "Run" producer
+        where producer.id in (ans."runId",s."runId") and (producer.id=${previous} or producer."parentRunId"=${previous}))),
+    (select max(obs."createdAt") from "SourceOccurrence" o join "SourceTransactionRecord" obs on obs.id=o."currentObservationId"
+      where ${notDeleted("o")} and ${notDeleted("obs")} and o."acceptedTransactionId"=${id}::uuid)
+  )`;
 }
 async function lastCohort(db: Database, scope: ReadScope) {
   const [last] = await getDb(db)
     .select({
       id: run.id,
       status: run.status,
-      evidenceChanged: sql<boolean>`exists(select 1 from "RunOperation" a join "AuditLog" change on change."entityId"=(a.result->>'entityId')::uuid where a."runId"=${run.id} and a.kind='member_session_assignment' and change."createdAt" > ${run.endedAt})`,
+      memberControlled: sql<boolean>`${runOperation.result} ?| ARRAY['memberStopped','memberResumed']`,
+      evidenceChanged: sql<boolean>`exists (
+        select 1 from "RunOperation" a
+        cross join lateral (select a.result->>'entityId' id,
+          (a.result->>'entityKind') || ':' || (a.result->>'entityId') subject) target
+        where a."runId"=${run.id} and a.kind='member_session_assignment' and (
+          ${latestInput(sql`target.id`, sql`target.subject`, sql`${run.id}`)} > ${run.endedAt}
+        ))`,
       progress: sql<boolean>`exists (select 1 from "RunOperation" a where a."runId" = ${run.id} and a.kind='member_session_assignment' and a.state=${runStatus.enum.completed}) or exists (select 1 from ${runFinding} f where f."runId"=${run.id} and f."entityKind"=${entitySchema.enum.ledgerParty} and f.kind='unresolved_targets')`,
     })
     .from(run)
@@ -77,7 +89,20 @@ async function lastCohort(db: Database, scope: ReadScope) {
     .limit(1);
   return last;
 }
-async function selectCohort(db: Database, scope: ReadScope) {
+async function memberStops(db: Database) {
+  const result = await getDb(db).execute<{
+    cause: string;
+    records: string[];
+  }>(sql`
+    SELECT result->>'cause' AS cause, result->'memberStopped' AS records FROM "RunOperation"
+    WHERE kind='agent_work_cohort' AND result ? 'memberStopped'`);
+  return result.rows;
+}
+async function selectCohort(
+  db: Database,
+  scope: ReadScope,
+  previousId?: string,
+) {
   let incomplete = false;
   const page = (cause?: string, cursor?: string) =>
     withWorkStatementLimit(6, () =>
@@ -171,6 +196,9 @@ async function selectCohort(db: Database, scope: ReadScope) {
       ),
     );
   const held = new Set(leases.map((row) => row.code));
+  const stops = await memberStops(db);
+  const stoppedCauses = new Set(stops.map((stop) => stop.cause));
+  for (const stop of stops) for (const code of stop.records) held.add(code);
   const known = await getDb(db)
     .select({ basis: runOperation.inputFingerprint })
     .from(runOperation)
@@ -192,6 +220,7 @@ async function selectCohort(db: Database, scope: ReadScope) {
   for (const group of groups.sort(
     (a, b) => b.count - a.count || a.cause.localeCompare(b.cause),
   )) {
+    if (stoppedCauses.has(group.cause)) continue;
     if (best && best.count >= group.count) break;
     const available = new Map<string, string | null>();
     let after: string | null = null;
@@ -209,20 +238,23 @@ async function selectCohort(db: Database, scope: ReadScope) {
     } while (after);
     if (!available.size) continue;
     const cohort = [...available].slice(0, 20);
-    const [change] = await getDb(db)
-      .select({ id: auditLog.id })
+    const changes = await getDb(db)
+      .select({
+        code: entityIdentity.shortcode,
+        inputAt: sql<
+          string | null
+        >`${latestInput(sql`${entityIdentity.id}`, sql`${entityIdentity.kind} || ':' || ${entityIdentity.id}::text`, sql`${previousId ?? null}::uuid`)}::text`,
+      })
       .from(entityIdentity)
-      .innerJoin(auditLog, eq(auditLog.entityId, entityIdentity.id))
       .where(
         inArray(
           entityIdentity.shortcode,
           cohort.map(([code]) => code),
         ),
       )
-      .orderBy(desc(auditLog.createdAt), desc(auditLog.id))
-      .limit(1);
+      .orderBy(entityIdentity.shortcode);
     const basis = await sha256Hex(
-      JSON.stringify([group.cause, cohort, change?.id]),
+      JSON.stringify([group.cause, cohort, changes]),
     );
     if (reported.has(basis)) continue;
     const count = after ? group.count : available.size;
@@ -236,9 +268,12 @@ async function selectCohort(db: Database, scope: ReadScope) {
   }
   return { best, incomplete };
 }
-/** The purchase census offers one cohort. Its ordinary Pass owns timeout and contention retries. */
+/** Return a daytime deadline only when admission still owes a read. */
 export async function admitAgentWork(db: Database) {
-  if (quietHoursEnd() || (await readAutomaticAiStop(db))) return;
+  const morning = quietHoursEnd();
+  if (morning) return morning;
+  if (await readAutomaticAiStop(db)) return;
+  let partial = false;
   const members = await getDb(db)
     .select({ id: ledgerParty.id, userId: ledgerParty.userId })
     .from(ledgerParty)
@@ -257,13 +292,21 @@ export async function admitAgentWork(db: Database) {
       ["running", "paused", "paused_auth"].includes(previous.status)
     )
       continue;
-    if (previous && !previous.progress && !previous.evidenceChanged) continue;
-    const selectedAt = new Date();
-    const { best: next, incomplete } = await selectCohort(db, scope);
-    if (!next) {
-      if (incomplete) retrySelection();
+    if (
+      previous &&
+      !previous.memberControlled &&
+      !previous.progress &&
+      !previous.evidenceChanged
+    )
       continue;
-    }
+    const selectedAt = new Date();
+    const { best: next, incomplete } = await selectCohort(
+      db,
+      scope,
+      previous?.id,
+    );
+    partial ||= incomplete;
+    if (!next) continue;
     const actor = buildActorContext(scope.userId, "system");
     await householdWrite(db, async (tx) => {
       const current = await lastCohort(tx, scope);
@@ -272,6 +315,14 @@ export async function admitAgentWork(db: Database) {
         quietHoursEnd() ||
         (await readAutomaticAiStop(tx, true)) ||
         !(await findActivePurchaseAgentGrant(tx, scope.userId))
+      )
+        return;
+      if (
+        (await memberStops(tx)).some(
+          (stop) =>
+            stop.cause === next.cause ||
+            stop.records.some((code) => next.records.includes(code)),
+        )
       )
         return;
       const [changed] = await getDb(tx)
@@ -296,7 +347,10 @@ export async function admitAgentWork(db: Database) {
         next,
       );
     });
-    if (incomplete) retrySelection();
-    return;
+    break;
+  }
+  if (partial) {
+    const retry = new Date(Date.now() + 30 * 60_000);
+    return quietHoursEnd(retry) ?? retry;
   }
 }

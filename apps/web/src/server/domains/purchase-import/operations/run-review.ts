@@ -338,7 +338,8 @@ async function reconcileSettledRunOnce(
   await stopRunForReview(db, {
     runId: input.runId,
     operationId: input.operationId,
-    kind: "other",
+    kind:
+      scope.public.purpose === "agent_work" ? "unresolved_targets" : "other",
     dispatchEventId: input.generation,
     summary: input.detail ?? "Coordinator ended without finishing the run",
     staleBefore: input.staleBefore,
@@ -795,11 +796,11 @@ async function stopRunForReviewOnce(
         (await releaseUnsettledMailRunSources(tx, runId)).map((row) => row.id),
       );
     if (cohort && stopped && finding.created) {
-      const { purchaseDiscoveryPass } =
+      const { agentAdmissionPass } =
         await import("~/server/workflows/purchase-discovery-pass");
       await (
         await import("~/server/kernel/api")
-      ).startPass(databaseForTransaction(tx), purchaseDiscoveryPass);
+      ).startPass(databaseForTransaction(tx), agentAdmissionPass);
     }
     return { findingId: finding.open ? finding.id : null };
   });

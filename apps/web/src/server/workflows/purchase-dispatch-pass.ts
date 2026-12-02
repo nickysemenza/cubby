@@ -3,6 +3,7 @@ import { importRunAgentIdentity } from "@cubby/schemas/import-run-agent";
 import { purchaseAgentEvent } from "@cubby/schemas/purchase-import";
 import { z } from "zod";
 
+import { quietHoursEnd } from "~/lib/household-date";
 import { getPurchaseDispatchHostEnv } from "~/server/cf-env";
 import { deliverPurchaseDispatch } from "~/server/domains/purchase-agent/service/dispatch";
 import { purchaseDispatchEnvironment } from "~/server/domains/purchase-import/operations/agent-services";
@@ -37,6 +38,8 @@ export const purchaseDispatchPass = definePass({
     );
     const runId = runEntityId.parse(cursor.runId);
     const scope = await host.run(cursor.runId).loadScope();
+    const morning = scope.purpose === "agent_work" && quietHoursEnd();
+    if (morning) return { cursor, done: false, availableAt: morning };
     const coordinator = host.coordinator(
       importRunAgentIdentity(cursor.runId, scope.purpose),
     );
@@ -73,6 +76,12 @@ export const purchaseDispatchPass = definePass({
         }
         const working = await coordinator.work(host.claim);
         await Promise.all(pending.splice(0));
+        if (working === "quiet_hours")
+          return {
+            cursor: { ...cursor, events: [] },
+            done: false,
+            availableAt: quietHoursEnd() ?? new Date(),
+          };
         if (!working) {
           const stopped = await readRun(db, runId);
           if (

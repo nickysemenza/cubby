@@ -37,6 +37,10 @@ export async function stopAutomaticAi(db: Database, actor: ActorContext) {
 }
 export async function resumeAutomaticAi(db: Database) {
   return withTransactionDatabase(db, async (tx) => {
+    await (await import("~/server/kernel/api")).enterHouseholdGate(tx);
+    await getDb(tx)
+      .execute(sql`UPDATE "RunOperation" SET result=result - 'memberStopped' || '{"memberResumed":true}'::jsonb
+      WHERE kind='agent_work_cohort' AND result ? 'memberStopped'`);
     await getDb(tx).delete(appSettings).where(eq(appSettings.id, SETTINGS_ID));
     const resumed = await getDb(tx).execute<{ id: string }>(sql`
       UPDATE "Ask" SET "waitCause" = CASE WHEN feature = 'image.process.lift' THEN ${kernelWaitCause.enum.device} END,

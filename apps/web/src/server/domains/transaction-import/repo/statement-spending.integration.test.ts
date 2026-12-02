@@ -2684,6 +2684,51 @@ describe("statement spending review and re-import", () => {
       { shortcode: charge!.shortcode, reason: split!.gaps[0]!.input },
     ]);
 
+    const viewer = { ...ctx.actor, agentId: "pi:synthetic" };
+    const { machinery } = await import("~/server/kernel/api");
+    const current = (
+      await machinery(ctx.db, viewer, {
+        entity: "financialTransaction",
+        id: charge!.id,
+      })
+    ).gaps.items.find((row) => row.input === split!.gaps[0]!.input)!;
+    const { machineryHandlers } =
+      await import("~/server/domains/work/operations/machinery.server");
+    const { systemPrincipal } = await import("~/server/http/authenticate");
+    const choice = current.actions.find((action) => action.kind === "same")!;
+    const refused = await machineryHandlers.operations.decide({
+      data: {
+        entity: "financialTransaction",
+        id: charge!.shortcode,
+        basis: {
+          input: current.input,
+          since: current.since,
+          actions: current.actions,
+        },
+        decisions: [
+          {
+            channel: choice.channel,
+            kind: choice.kind,
+            subject: choice.subject,
+            field: choice.field,
+          },
+        ],
+      },
+      request: {
+        headers: new Headers(),
+        signal: new AbortController().signal,
+        principal: systemPrincipal({
+          ...buildKernelContext(ctx.db, ctx.actor.userId),
+          actorContext: viewer,
+        }),
+      },
+    });
+    expect(refused).toMatchObject({
+      ok: false,
+      error: {
+        message: expect.stringContaining("unique retained order match"),
+      },
+    });
     const conflicting = split!.gaps[0]!.actions.filter(
       (action) => action.kind === "same",
     ).slice(0, 2);

@@ -174,7 +174,10 @@ async function decideForRecord(
     (decision) => decision.field === GROUP_ANSWER_FIELD,
   );
   if (group.length) {
-    if (input.entity === "email" && !memberPartyId)
+    const delegated = Boolean(
+      viewer.runId || viewer.agentId?.startsWith("pi:"),
+    );
+    if (input.entity === "email" && (delegated || !memberPartyId))
       throw createAppError(
         "HOUSEHOLD_MEMBER_REQUIRED",
         "A household member must answer this purchaser group.",
@@ -200,7 +203,7 @@ async function decideForRecord(
           : await Promise.all([
               readMachinery(tx, viewer, input),
               needsYou(tx, {
-                ...(viewer.agentId?.startsWith("pi:") && {
+                ...(delegated && {
                   actor: "agent" as const,
                 }),
                 cluster: answer.groupKey,
@@ -211,10 +214,7 @@ async function decideForRecord(
             ]).then(([record, page]) => [
               ...page.items.flatMap((item) => item.actions),
               ...(record?.gaps.items
-                .filter(
-                  (gap) =>
-                    !viewer.agentId?.startsWith("pi:") || gap.actor === "agent",
-                )
+                .filter((gap) => !delegated || gap.actor === "agent")
                 .flatMap((gap) => gap.actions) ?? []),
             ]);
       if (
@@ -711,7 +711,7 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
       context.db,
       context.actorContext,
       input,
-      input.entity === "email"
+      input.entity === "email" && !context.actorContext.runId
         ? ((await context.currentParty())?.id ?? null)
         : undefined,
     );

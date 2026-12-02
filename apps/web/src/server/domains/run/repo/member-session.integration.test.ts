@@ -1,5 +1,5 @@
 import type { AgentToolArguments } from "@cubby/schemas/import-run-agent";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { createRepoIdentity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it, vi } from "vitest";
@@ -81,7 +81,16 @@ describe("Member session assignments", () => {
           },
         },
       );
-    return { call, parent };
+    return {
+      call,
+      parent,
+      delegation: {
+        runId: parent.id,
+        grantId: grant.id,
+        generation,
+        passToken,
+      },
+    };
   }
   it("serializes competing sessions, recovers an expired assignment, and requires a matching receipt for completion", async () => {
     const vendor = await createRepoIdentity(ctx, "vendor", {
@@ -265,9 +274,7 @@ describe("Member session assignments", () => {
     const daylight = vi.spyOn(clock, "quietHoursEnd").mockReturnValue(null);
     try {
       // The diagnostic snapshot has never been published; independent prepared work is still eligible.
-      await expect(admitAgentWork(ctx.db)).rejects.toThrow(
-        "complete work read",
-      );
+      expect(await admitAgentWork(ctx.db)).toBeInstanceOf(Date);
       await admitAgentWork(ctx.db);
       const owners = await getDb(ctx.db)
         .select()
@@ -287,7 +294,80 @@ describe("Member session assignments", () => {
           async () => true,
         ),
       ).rejects.toThrow("already claimed");
-      const { call } = await cohortCaller(owners[0]!.shortcode, file.shortcode);
+      await expect(
+        startMemberSession(
+          ctx.db,
+          ctx.actor,
+          [file.shortcode],
+          async () => true,
+          Date.now(),
+          { cause: "Another cohort", basis: "another" },
+        ),
+      ).rejects.toThrow("already claimed");
+      const { controlRun } = await import("./run-control");
+      await controlRun(ctx.db, ctx.actor, {
+        runPublicId: owners[0]!.shortcode,
+        action: "cancel",
+      });
+      // Even a fresh member decision after the lease would have expired
+      // cannot make the cancelled cause eligible again.
+      await getDb(ctx.db)
+        .update(run)
+        .set({ endedAt: new Date(Date.now() - 60 * 60_000) })
+        .where(eq(run.id, owners[0]!.id));
+      const { decide } = await import("~/server/kernel/api");
+      await decide(ctx.db, ctx.actor, [
+        {
+          channel: "assignment",
+          kind: "set",
+          subject: `run:${file.id}`,
+          field: "notes",
+          value: "Synthetic retained information",
+        },
+      ]);
+      await admitAgentWork(ctx.db);
+      expect(
+        await getDb(ctx.db)
+          .select()
+          .from(run)
+          .where(eq(run.purpose, "agent_work")),
+      ).toHaveLength(1);
+      const { resumeAutomaticAi } = await import("./automatic-ai-stop");
+      await resumeAutomaticAi(ctx.db);
+      await admitAgentWork(ctx.db);
+      const [continued] = await getDb(ctx.db)
+        .select()
+        .from(run)
+        .where(and(eq(run.purpose, "agent_work"), eq(run.status, "running")));
+      const { call, delegation } = await cohortCaller(
+        continued!.shortcode,
+        file.shortcode,
+      );
+      const { assertPiWriteScope } =
+        await import("~/server/mcp/pi-write-scope");
+      for (const [action, args] of [
+        ["machinery.decide", { entity: "financialTransaction", id: "outside" }],
+        [
+          "entity.merge",
+          {
+            entity: "product",
+            data: { keepId: "outside", mergeIds: ["also-outside"] },
+          },
+        ],
+        ["finance.converge", { transactionId: "outside" }],
+        [
+          "run.commit_prepared",
+          {
+            runId: "outside",
+            prepareOperationId: "preparation",
+            resolutions: [],
+          },
+        ],
+      ] satisfies [string, AgentToolArguments][]) {
+        await expect(
+          assertPiWriteScope(ctx.db, delegation, action, args),
+        ).rejects.toThrow("not assigned");
+      }
       const committed = await call(
         "run",
         "commit_prepared",
@@ -305,13 +385,49 @@ describe("Member session assignments", () => {
       const done = await call(
         "run",
         "member_session_complete",
-        { run: owners[0]!.shortcode, record: file.shortcode },
+        { run: continued!.shortcode, record: file.shortcode },
         "complete:synthetic",
       );
       expect(done.structuredContent ?? done.content).toMatchObject({
         completed: true,
         runCompleted: true,
       });
+      const crash = await startMemberSession(
+        ctx.db,
+        ctx.actor,
+        [file.shortcode],
+        async () => true,
+        Date.now(),
+        { cause: "Synthetic crash", basis: "crash" },
+      );
+      const [orphan] = await getDb(ctx.db)
+        .select()
+        .from(run)
+        .where(eq(run.shortcode, crash.run));
+      const { runOperation } = await import("~/server/db/schema");
+      const stale = new Date(Date.now() - 3 * 60 * 60_000);
+      await getDb(ctx.db)
+        .update(run)
+        .set({ updatedAt: stale })
+        .where(eq(run.id, orphan!.id));
+      await getDb(ctx.db)
+        .update(runOperation)
+        .set({ startedAt: stale, updatedAt: stale })
+        .where(eq(runOperation.runId, orphan!.id));
+      const { activeCoordinatorRuns } = await import("./coordinator-dispatch");
+      const exempt = await activeCoordinatorRuns(ctx.db);
+      expect(exempt).not.toContain(orphan!.id);
+      expect(
+        (await expireStaleRuns(ctx.db, new Date(), { exempt })).expired,
+      ).toBeGreaterThan(0);
+      expect(
+        (
+          await getDb(ctx.db)
+            .select({ status: run.status })
+            .from(run)
+            .where(eq(run.id, orphan!.id))
+        )[0]?.status,
+      ).toBe("needs_review");
     } finally {
       daylight.mockRestore();
     }

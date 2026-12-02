@@ -265,19 +265,37 @@ describe("mail research admission", () => {
       (action) => action.field === "groupAnswer",
     )!;
     const { label: _label, ...decision } = answer;
-    const result = await machineryHandlers.operations.decide({
-      data: {
-        entity: group.entity,
-        id: group.shortcode,
-        decisions: [decision],
-        basis: {
-          input: group.firstGap,
-          since: group.since,
-          actions: group.actions,
-        },
+    const data = {
+      entity: group.entity,
+      id: group.shortcode,
+      decisions: [decision],
+      basis: {
+        input: group.firstGap,
+        since: group.since,
+        actions: group.actions,
       },
-      request,
+    };
+    const delegated = await machineryHandlers.operations.decide({
+      data,
+      request: {
+        ...request,
+        principal: systemPrincipal({
+          ...buildKernelContext(ctx.db, ctx.actor.userId),
+          actorContext: {
+            ...ctx.actor,
+            agentId: "pi:synthetic",
+            runId: (
+              await import("@cubby/schemas/identifiers")
+            ).runEntityId.parse(crypto.randomUUID()),
+          },
+        }),
+      },
     });
+    expect(delegated).toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining("household member") },
+    });
+    const result = await machineryHandlers.operations.decide({ data, request });
     if (!result.ok) throw new Error(result.error.message);
     const saved = await getDb(ctx.db).select().from(vendorAccount);
     expect(saved).toContainEqual(
@@ -1819,7 +1837,15 @@ describe("mail research admission", () => {
       messageId: "synthetic-retained-later",
       checksum: "c".repeat(64),
     });
-    await expect(importPendingEmails(ctx.db)).resolves.toBeDefined();
+    let page = await importPendingEmails(ctx.db);
+    while (page.after || page.resume) {
+      expect(page.errors).toEqual([]);
+      page = await importPendingEmails(ctx.db, {
+        after: page.after,
+        resume: page.resume,
+      });
+    }
+    expect(page.errors).toEqual([]);
     const [owner] = await getDb(ctx.db)
       .select()
       .from(run)
