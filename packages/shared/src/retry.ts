@@ -14,6 +14,22 @@ export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+/**
+ * Milliseconds until an HTTP `Retry-After` value allows another request:
+ * delay-seconds or an HTTP-date, negative for a past date, null when absent
+ * or neither. Each caller owns its default and bounds.
+ */
+export function retryAfterMs(
+  header: string | null | undefined,
+  now = Date.now(),
+): number | null {
+  const value = header?.trim();
+  if (!value) return null;
+  if (/^\d+$/u.test(value)) return Number(value) * 1_000;
+  const date = Date.parse(value);
+  return Number.isNaN(date) ? null : date - now;
+}
+
 /** What one attempt produced, handed to `delayFor` to decide on a retry. */
 type RetryOutcome<T> = { ok: true; value: T } | { ok: false; error: unknown };
 

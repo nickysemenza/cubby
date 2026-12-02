@@ -15,6 +15,7 @@ import {
   workersAiModel,
   workersAiRunRequest,
 } from "@cubby/shared/ai/gateway-request";
+import { retryAfterMs } from "@cubby/shared/retry";
 import { scrubCredentialValues } from "@cubby/worker-tracing/scrub-error-message";
 import { count, eq, inArray, lte, max, min, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
@@ -377,14 +378,8 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
     if (!permit) return;
     this.db.delete(permits).where(eq(permits.token, token)).run();
     if (status === 429) {
-      const seconds = retryAfter === null ? NaN : Number(retryAfter);
-      const parsed = Number.isFinite(seconds)
-        ? now + seconds * 1_000
-        : Date.parse(retryAfter ?? "");
-      const until = Math.max(
-        now + 1_000,
-        Number.isFinite(parsed) ? parsed : now + 1_000,
-      );
+      const until =
+        now + Math.max(1_000, retryAfterMs(retryAfter, now) ?? 1_000);
       // Unified responses have unknown limit scope; credit refusals must leave paid fallback available.
       this.db
         .insert(cooldowns)
