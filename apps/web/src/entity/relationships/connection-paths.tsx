@@ -4,7 +4,6 @@ import type {
 } from "@cubby/schemas/connected-records";
 import type { EntityRef } from "@cubby/schemas/entity";
 import { cn } from "cn";
-import { useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { isBrowserRoutedEntity } from "~/entity/entities";
@@ -53,61 +52,63 @@ export function ConnectionRecordLink({
   );
 }
 
-/** Every path expands to its actual records and the declared steps between them. */
-export function ConnectionPaths({
-  paths,
-  compact = false,
-  presentation = "disclosure",
-}: {
-  paths: ConnectedItem["paths"];
-  compact?: boolean;
-  presentation?: "disclosure" | "expanded";
-}) {
-  const [expanded, setExpanded] = useState(false);
+/** The declared steps of a record's first route: "Purchases → Expenses". */
+export function connectionRoute(paths: ConnectedItem["paths"]) {
   const first = paths[0];
-  if (!first) return null;
+  if (!first) return undefined;
   const labels = [
     ...new Set(first.flatMap((node) => (node.via ? [node.via.label] : []))),
   ];
-  const summary = labels.length ? labels.join(" → ") : "Direct connection";
+  return labels.length ? labels.join(" → ") : undefined;
+}
+
+/** A record's route as one line of text, for a dense cell; the spill shows the rest. */
+export function ConnectionRoute({ paths }: { paths: ConnectedItem["paths"] }) {
+  const route = connectionRoute(paths) ?? "Direct connection";
+  const label = paths.length > 1 ? `${route} · ${paths.length} paths` : route;
   return (
-    <div className={cn("max-w-full min-w-0", compact ? "text-xs" : "text-sm")}>
-      {presentation === "disclosure" ? (
-        <button
-          type="button"
-          aria-expanded={expanded}
-          className="max-w-full cursor-pointer truncate text-left text-muted-foreground hover:text-foreground"
-          title={`Via ${summary}`}
-          onClick={() => setExpanded(!expanded)}
-        >
-          Via {summary}
-          {paths.length > 1 ? ` · ${paths.length} paths` : ""}
-        </button>
-      ) : null}
-      {presentation === "expanded" || expanded ? (
-        <ul className="mt-1 space-y-2">
-          {paths.map((path) => (
-            <li key={JSON.stringify(path)}>
-              <ol className="flex flex-wrap items-center gap-1">
-                {path.map((node, index) => (
-                  <li
-                    key={JSON.stringify(path.slice(0, index + 1))}
-                    className="flex max-w-full min-w-0 flex-wrap items-center gap-1"
-                  >
-                    {index > 0 ? (
-                      <span className="text-muted-foreground">
-                        {node.via ? `→ ${node.via.label} →` : "→"}
-                      </span>
-                    ) : null}
-                    <ConnectionRecordLink node={node} />
-                  </li>
-                ))}
-              </ol>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-    </div>
+    <span className="block max-w-full truncate text-muted-foreground">
+      {label}
+    </span>
+  );
+}
+
+/** Every path, in full: its actual records and the declared steps between them. */
+export function ConnectionPaths({
+  paths,
+  compact = false,
+}: {
+  paths: ConnectedItem["paths"];
+  compact?: boolean;
+}) {
+  if (paths.length === 0) return null;
+  return (
+    <ul
+      className={cn(
+        "max-w-full min-w-0 space-y-1",
+        compact ? "text-xs" : "text-sm",
+      )}
+    >
+      {paths.map((path) => (
+        <li key={JSON.stringify(path)}>
+          <ol className="flex flex-wrap items-center gap-1">
+            {path.map((node, index) => (
+              <li
+                key={JSON.stringify(path.slice(0, index + 1))}
+                className="flex max-w-full min-w-0 flex-wrap items-center gap-1"
+              >
+                {index > 0 ? (
+                  <span className="text-muted-foreground">
+                    {node.via ? `→ ${node.via.label} →` : "→"}
+                  </span>
+                ) : null}
+                <ConnectionRecordLink node={node} />
+              </li>
+            ))}
+          </ol>
+        </li>
+      ))}
+    </ul>
   );
 }
 

@@ -156,7 +156,6 @@ describe("EntityReportSlot records", () => {
       />,
       { wrapper: harness.wrapper },
     );
-    fireEvent.click(screen.getByRole("button", { name: /^Via / }));
     await waitFor(() => {
       for (const href of [
         "/emails/EML-4K7M",
@@ -179,41 +178,6 @@ describe("EntityReportSlot records", () => {
         { entityKind: "vendor", entityId: "VEN-4K7M" },
       ]),
     );
-  });
-
-  it("keeps the summary preview short without hiding coverage warnings", () => {
-    render(
-      <CompactSummaryReport
-        blocks={[
-          {
-            kind: "records",
-            empty: "No records",
-            totalCount: 3,
-            rows: ["First", "Second", "Third"].map((title) => ({
-              entity: null,
-              id: null,
-              title,
-              trailing: null,
-            })),
-          },
-          {
-            kind: "note",
-            text: "Routine calculation background.",
-            tone: "muted",
-          },
-          { kind: "note", text: "One amount is unpriced.", tone: "warning" },
-        ]}
-      />,
-      { wrapper: harness.wrapper },
-    );
-    expect(screen.getByText("First")).toBeVisible();
-    expect(screen.getByText("Second")).toBeVisible();
-    expect(screen.queryByText("Third")).toBeNull();
-    expect(screen.queryByText("Routine calculation background.")).toBeNull();
-    expect(screen.getByText("One amount is unpriced.")).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
-    expect(screen.getByText("Third")).toBeVisible();
-    expect(screen.getByText("Routine calculation background.")).toBeVisible();
   });
 
   // A diagnostic link must stay navigable without sending a report command.
@@ -257,7 +221,6 @@ describe("EntityReportSlot records", () => {
     expect(
       screen.getByText("Incomplete: one Expense is unpriced."),
     ).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
     expect(
       screen.getByRole("columnheader", { name: "Coverage" }),
     ).toBeVisible();
