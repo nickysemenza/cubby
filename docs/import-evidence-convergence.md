@@ -217,26 +217,19 @@ deletion. Replaying that input keeps it retired. Manual history carries the
 existing legacy transaction's spending category forward, subject to the
 current field decision.
 
-A statement row's account is the member's account decision, else the
-occurrence's account, else the account of the scope's own accepted
-transaction when the row replays it exactly, else the first
-`statement-account` rule that finds any live candidate, deciding only a
-unique one. The rules read the source aliases the alias index returns for the
-row, folded the same way (NFKC, whitespace-collapsed, case-folded): a source
-alias carrying the provider account id, which alone names a row that has one
-(an alias with another provider id claiming its descriptor stops automatic
-resolution); for a row without one, a source alias equal to the descriptor;
-the descriptor's last standalone four digits on a card the
-account carried on the row's date, excluding cards of another named network,
-deciding alone only for a credit card of the named network from an
-institution the descriptor names; the accounts of the same source, exact
-descriptor and provider account id's accepted transactions, which a row
-without a provider account id never reads. Two or more candidates, including
-accounts of different members, stay the member's "the financial account"
-decision with the candidates offered first. The statement preview applies the
-same rules except the accepted-transaction one, which only an unresolved
-`bankEvent` row reads, and also names a row whose provider account id no
-alias carries by a unique descriptor alias.
+An accepted bank event keeps its transaction's account. An explicit account
+decision can correct it. A moved standing alias opens one member question per
+cohort with the two live accounts, or an Evidence wait when fewer are live.
+A conflict across an accepted transfer's ledger parties requires transfer
+correction. An accepted booking keeps its Vendor until explicitly corrected.
+
+For a new statement event, the first matching rule offers its live candidates
+and decides only when its evidence names a unique account. Provider account
+aliases take precedence. A descriptor alias with a conflicting provider account
+id stops automatic resolution. A row without a provider account id can use a
+descriptor alias or a card whose last four, network and named issuer match on
+the row's date. Preview can also show a unique descriptor alias for an
+unregistered provider account id, which requires an explicit standing answer.
 
 Both reconcilers load every key of a batch together. The kernel reserves linked
 identities, compares input revisions and applies records, dependencies and audit
@@ -250,7 +243,13 @@ transaction and records explicit identity; selected fields become assignments.
 A first attachment uses its recorded review while the occurrence still holds
 the reviewed observation and the chosen live transaction matches its account
 and signed amount. The ownership publication keeps the accepted baseline.
-An ambiguous event stays unbooked until a same or distinct decision resolves it.
+Duplicate review considers same-Vendor Purchases within 14 days, exact retained
+payments within three days, exact undated payments on Purchases with open or
+unknown capacity, and older partly paid Purchases whose priced remainder fits.
+Multiple fitting candidates with usable statement evidence can ask the member.
+Single plausible matches, manual charges with a candidate, and possible copies
+of nearby settled charges go to Agent work. A possible copy offers an exact
+Distinct Purchase decision. A posting wait requires explicit pending evidence.
 Waiting for order details remains a gap with a member booking action.
 
 Direct finance commands and order/payment convergence use the same pure money
@@ -1741,11 +1740,6 @@ without ledger writes. Member assignments and rejections survive replay. Review
 source holds and withdrawal proof before changing identity or movement; a new
 answer or a successful replay cannot override a member decision.
 
-An accepted bank event can reuse its live FinancialTransaction's account when
-that event owns the transaction and the current statement still explains the
-accepted values. This settles the event without establishing an alias for any
-other occurrence. Conflicting mappings, changed facts and explicit account
-decisions keep their existing review and reconciliation paths.
 An outstanding statement Ask owns classification work until its answer arrives.
 Review a transaction kind only once returned evidence leaves a consequential
 classification unresolved.

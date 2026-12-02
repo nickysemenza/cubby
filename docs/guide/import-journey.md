@@ -112,13 +112,6 @@ descriptions. Prefer provider identity links when available. Accepted bank
 records keep their accounts and accepted bookings keep their Vendors. A moved
 standing alias asks once per cohort when both accounts are live.
 
-Review considers nearby same-Vendor Purchases within 14 days, exact retained
-payments within three days, exact undated payments on open Purchases, and
-older partially paid Purchases whose priced remainder covers the charge. The
-member chooses between multiple fitting Purchases. Single plausible matches,
-manual charges with a candidate, and possible copies of nearby settled charges
-go to Agent work. A posting wait requires explicit pending statement evidence.
-
 Automatically apply uniquely supported matches, booking and itemized
 replacement when identity, attribution and money reconcile under the writer's
 contract. Jev/Clef can propose ambiguous relationships; review explains the
