@@ -4,6 +4,7 @@ import {
 } from "@cubby/schemas/agent-conversation";
 import { AGENT_OBSERVATION_HEADER } from "@cubby/shared/client-constants";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
+import { Effect, Schedule } from "effect";
 import { EventSourceParserStream } from "eventsource-parser/stream";
 import { useEffect, useSyncExternalStore } from "react";
 
@@ -86,6 +87,9 @@ const phaseForStatus = (
 ): AgentConversationObservationPhase =>
   status === "absent" ? "absent" : "live";
 
+const toError = (error: UnparsedError) =>
+  error instanceof Error ? error : new Error(String(error));
+
 /**
  * Opens the run's agent conversation: an SSE connection to `${url}/stream`
  * (reconnected with backoff while open) plus a `refresh` escape hatch for a
@@ -97,10 +101,11 @@ export function openAgentObservation(
 ): AgentConversationObservation {
   const listeners = new Set<() => void>();
   let snapshot = INITIAL_SNAPSHOT;
-  let closed = false;
-  let controller: AbortController | undefined;
-  let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
-  let attempt = 0;
+  // Aborting ends the observation: the reconnect loop, the fetch and its body.
+  const lifetime = new AbortController();
+  const refused = new Error(
+    "Only the member who started this Run can follow its agent.",
+  );
 
   const emit = () => {
     for (const listener of listeners) listener();
@@ -109,70 +114,60 @@ export function openAgentObservation(
     snapshot = next;
     emit();
   };
+  const surface = (error: Error) =>
+    Effect.sync(() => setSnapshot({ ...snapshot, phase: "error", error }));
 
-  const scheduleReconnect = () => {
-    if (closed) return;
-    attempt += 1;
-    const delayMs = reconnectDelay(attempt - 1);
-    reconnectTimer = setTimeout(connect, delayMs);
-  };
-
-  function connect() {
-    if (closed) return;
-    controller = new AbortController();
-    const { signal } = controller;
-    // Keep the last-good conversation visible across a reconnect; only the
-    // very first connect (no conversation yet) shows the connecting state.
-    if (!snapshot.conversation)
-      setSnapshot({ ...snapshot, phase: "connecting" });
-    fetch(`${url}/stream`, {
-      credentials: "same-origin",
-      headers: { accept: "text/event-stream" },
-      signal,
-    })
-      .then(async (response) => {
-        // A refused viewer (another member's Run) stays refused: no retry.
-        if (response.status === 403) {
-          setSnapshot({
-            ...snapshot,
-            phase: "error",
-            error: new Error(
-              "Only the member who started this Run can follow its agent.",
-            ),
-          });
-          return;
-        }
-        if (!response.ok || !response.body) {
-          throw new Error(`Agent stream responded ${response.status}`);
-        }
-        attempt = 0;
-        const held =
-          response.headers.get(AGENT_OBSERVATION_HEADER) !== "snapshot";
-        await readEvents(response.body, (data) => {
-          const conversation = parseSnapshotData(data);
-          if (conversation)
-            setSnapshot({
-              phase: phaseForStatus(conversation.status),
-              held,
-              conversation,
-            });
-        });
-        if (closed || signal.aborted) return;
-        // The server closed the stream; reconnect rather than going stale.
-        scheduleReconnect();
-      })
-      .catch((error: UnparsedError) => {
-        if (closed || signal.aborted) return;
-        setSnapshot({
-          ...snapshot,
-          phase: "error",
-          error: error instanceof Error ? error : new Error(String(error)),
-        });
-        scheduleReconnect();
+  /** Fails if the stream never opens; resolves with the error that broke an open one. */
+  const connect = Effect.tryPromise({
+    try: async () => {
+      // Keep the last-good conversation visible across a reconnect; only the
+      // very first connect (no conversation yet) shows the connecting state.
+      if (!snapshot.conversation)
+        setSnapshot({ ...snapshot, phase: "connecting" });
+      const response = await fetch(`${url}/stream`, {
+        credentials: "same-origin",
+        headers: { accept: "text/event-stream" },
+        signal: lifetime.signal,
       });
-  }
+      if (response.status === 403) throw refused;
+      if (!response.ok || !response.body) {
+        throw new Error(`Agent stream responded ${response.status}`);
+      }
+      const held =
+        response.headers.get(AGENT_OBSERVATION_HEADER) !== "snapshot";
+      return readEvents(response.body, (data) => {
+        const conversation = parseSnapshotData(data);
+        if (conversation)
+          setSnapshot({
+            phase: phaseForStatus(conversation.status),
+            held,
+            conversation,
+          });
+      }).then(() => undefined, toError);
+    },
+    catch: toError,
+  });
 
-  connect();
+  // A stream that opened resets the backoff: once it closes, reconnect after
+  // the first step and continue failed connects from the second.
+  const observe = (offset: number): Effect.Effect<void, Error> =>
+    connect.pipe(
+      Effect.tapError(surface),
+      // A refused viewer (another member's Run) stays refused: no retry.
+      Effect.retry({
+        schedule: Schedule.forever.pipe(
+          Schedule.modifyDelay(({ output }) =>
+            Effect.succeed(reconnectDelay(output + offset)),
+          ),
+        ),
+        while: (error) => error !== refused,
+      }),
+      Effect.flatMap((broken) => (broken ? surface(broken) : Effect.void)),
+      Effect.andThen(Effect.sleep(reconnectDelay(0))),
+      Effect.andThen(() => observe(1)),
+    );
+
+  Effect.runFork(observe(0), { signal: lifetime.signal });
 
   return {
     subscribe: (listener) => {
@@ -201,9 +196,7 @@ export function openAgentObservation(
         });
     },
     close: () => {
-      closed = true;
-      controller?.abort();
-      if (reconnectTimer !== undefined) clearTimeout(reconnectTimer);
+      lifetime.abort();
       setSnapshot({ ...snapshot, phase: "closed" });
       listeners.clear();
     },
