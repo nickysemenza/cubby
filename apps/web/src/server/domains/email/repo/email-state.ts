@@ -305,7 +305,7 @@ function outcomeFor(
                   : "not_imported"));
   const unresolved =
     judgment?.kind === "unresolved" && !accepted && !linked ? judgment : null;
-  const waitingOn = resolveWaitingTarget(unresolved?.waitingOn, c);
+  const waitingOn = resolveWaitingTarget(unresolved?.waitingOn ?? null, c);
   const missingTarget = outcomeKind === "waiting" && !waitingOn;
   return emailImportOutcomeDetail.parse({
     outcome: missingTarget ? "needs_research" : outcomeKind,
