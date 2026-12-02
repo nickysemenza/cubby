@@ -19,15 +19,6 @@ const problemsFastSchema = publicProblems.problemsFastSchema.extend({
   partiallyImportedCookbooks: z.array(
     problemDetectors.partiallyImportedCookbooks.item,
   ),
-  purchasesNotReconciling: z.array(
-    problemDetectors.purchasesNotReconciling.item,
-  ),
-  purchaseFinancialSettlementMismatches: z.array(
-    problemDetectors.purchaseFinancialSettlementMismatches.item,
-  ),
-  duplicateSpendCandidates: z.array(
-    problemDetectors.duplicateSpendCandidates.item,
-  ),
 });
 export type ProblemsFast = z.infer<typeof problemsFastSchema>;
 export const allProblemsSchema = publicProblems.allProblemsSchema.extend({
@@ -53,14 +44,5 @@ export const allProblemsSchema = publicProblems.allProblemsSchema.extend({
   ),
   partiallyImportedCookbooks: z.array(
     problemDetectors.partiallyImportedCookbooks.item,
-  ),
-  purchasesNotReconciling: z.array(
-    problemDetectors.purchasesNotReconciling.item,
-  ),
-  purchaseFinancialSettlementMismatches: z.array(
-    problemDetectors.purchaseFinancialSettlementMismatches.item,
-  ),
-  duplicateSpendCandidates: z.array(
-    problemDetectors.duplicateSpendCandidates.item,
   ),
 });

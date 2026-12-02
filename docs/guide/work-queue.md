@@ -176,6 +176,22 @@ dispatch events establish automatic execution. Unscheduled interactive Runs
 keep their domain actions. Vendor-history prerequisite waits name the
 prerequisite.
 
+The Purchase reconciler publishes paperwork mismatches, settlement mismatches,
+and possible duplicate spending as their own Work causes. A settlement mismatch
+within the posting window names the statement and the date the wait ends.
+When the deadline arrives, the Purchase reconciler publishes Agent work to
+compare posted transactions and allocations with incurred Expense lines. An itemized
+Purchase and an unlinked Expense with matching money, dates and names are a
+research cue. Review the evidence before changing either record.
+When a financial scope is queued to review a change, its Work read reports
+incomplete coverage until the reconciler publishes the current gap.
+
+The bank reconciler publishes invalid transaction allocations for review through
+the settlement editor. If several transactions claim the same provider reference,
+Needs you asks which record should keep it. The answer removes the extra claims
+in one write after checking the full group under the write gate. Account
+ownership and the authority on every related record determine who sees the work.
+
 ## Problems and declared actions
 
 Problems is the queue's saved view of the `problem` Work family. A Problem never

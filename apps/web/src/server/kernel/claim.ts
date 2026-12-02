@@ -349,19 +349,33 @@ export const freeAt = (t: SQL): SQL =>
     WHEN ${t}."claimDeadline" IS NOT NULL THEN greatest(${t}."availableAt", ${t}."claimDeadline") END`;
 
 // A held claim without a deadline survives an old Worker's scheduling and
-// dirty upserts. An Email question publisher can take this handoff claim.
-const emailImportHandoff = (d: SQL): SQL =>
-  sql`${d}."scopeKind" = 'emailState' AND ${d}."claimDeadline" IS NULL
+// dirty upserts. A Worker with the new question owner can take the handoff.
+const questionHandoff = (d: SQL): SQL =>
+  sql`(${d}."scopeKind" = 'emailState' OR
+    (${d}."scopeKind" IN ('bankEvent', 'purchaseEvent') AND starts_with(${d}."scopeKey", 'work:')))
+    AND ${d}."claimDeadline" IS NULL
     AND ${d}."claimToken" = 'ffffffff-ffff-4fff-bfff-ffffffffffff'::uuid`;
+
+// A bank revision can leave an interim split until its settlement owner
+// applies the same input. Publish the integrity verdict after that visit.
+const allocationWaitsForSettlement = (d: SQL, included: SQL): SQL => sql`(
+  ${d}."scopeKind" = 'bankEvent'
+  AND starts_with(${d}."scopeKey", 'work:financialTransaction:')
+  AND EXISTS (SELECT 1 FROM "ScopeDirty" settlement
+    WHERE settlement."scopeKind" = 'purchaseEvent'
+      AND settlement."scopeKey" = split_part(${d}."scopeKey", ':', 3)
+      AND settlement.attempts < ${MAX_SCOPE_ATTEMPTS} AND settlement."availableAt" <= now()
+      ${included})
+)`;
 
 /** Dirty rows a runner may claim now. */
 const claimableScope = (d: SQL): SQL =>
   sql`${d}.attempts < ${MAX_SCOPE_ATTEMPTS} AND ${d}."availableAt" <= now()
-    AND (${d}."claimToken" IS NULL OR ${d}."claimDeadline" <= now() OR ${emailImportHandoff(d)})`;
+    AND (${d}."claimToken" IS NULL OR ${d}."claimDeadline" <= now() OR (${questionHandoff(d)}))`;
 
 const scopeEligibleAt = (d: SQL): SQL =>
   firstStartAtSql(
-    sql`CASE WHEN ${emailImportHandoff(d)} THEN ${d}."availableAt" ELSE ${freeAt(d)} END`,
+    sql`CASE WHEN ${questionHandoff(d)} THEN ${d}."availableAt" ELSE ${freeAt(d)} END`,
     sql`${d}."admittedAt" IS NULL`,
   );
 
@@ -430,9 +444,10 @@ export async function claimScopeBatch(
     only
       ? sql`AND (${d}."scopeKind", ${d}."scopeKey") IN (SELECT o.kind, o.key FROM jsonb_to_recordset(${JSON.stringify(only)}::jsonb) AS o(kind text, key text))`
       : sql``;
+  const settlementReady = sql`AND NOT ${allocationWaitsForSettlement(sql`d`, restrict(sql`settlement`))}`;
   const eligible = only
-    ? sql``
-    : sql`AND ${firstStartAllowed(sql`d."admittedAt" IS NULL`)}`;
+    ? settlementReady
+    : sql`${settlementReady} AND ${firstStartAllowed(sql`d."admittedAt" IS NULL`)}`;
   const result = await q.execute<{
     scopeKind: string;
     scopeKey: string;

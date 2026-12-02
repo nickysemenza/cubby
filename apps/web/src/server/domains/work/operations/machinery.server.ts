@@ -171,6 +171,33 @@ async function decideForRecord(
   input: DecideInput,
   memberPartyId?: LedgerPartyId | null,
 ) {
+  const keeper = input.decisions.find(
+    (decision) => decision.field === "transactionReferenceKeeper",
+  );
+  if (keeper) {
+    requireMemberControl(viewer);
+    if (
+      input.entity !== "financialTransaction" ||
+      input.decisions.length !== 1 ||
+      keeper.channel !== "assignment" ||
+      keeper.kind !== "set"
+    )
+      throw createAppError(
+        "MACHINERY_DECISION_NOT_OFFERED",
+        "Choose a displayed reference keeper.",
+      );
+    const { keepTransactionReference } =
+      await import("~/server/domains/financial-transaction/service/source-ref-keeper");
+    const record = await recordOf(db, input.entity, input.id);
+    await keepTransactionReference(
+      db,
+      viewer,
+      memberPartyId ?? null,
+      keeper.value,
+      record.id,
+    );
+    return { decisions: [], notice: "Reference keeper saved." };
+  }
   const group = input.decisions.filter(
     (decision) => decision.field === GROUP_ANSWER_FIELD,
   );
@@ -592,7 +619,7 @@ async function decideCluster(
         await decidePurchaser(tx, viewer, memberPartyId, args);
       else if (row.entity === "email" && action.field === "emailPurchaseLink")
         await decideEmailPurchaseLink(tx, viewer, memberPartyId, args);
-      else await decideForRecord(tx, viewer, args);
+      else await decideForRecord(tx, viewer, args, memberPartyId);
       applied++;
     }
     return {
@@ -717,7 +744,8 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
       context.db,
       context.actorContext,
       input,
-      input.entity === "email" && !context.actorContext.runId
+      (input.entity === "email" || input.entity === "financialTransaction") &&
+        !context.actorContext.runId
         ? ((await context.currentParty())?.id ?? null)
         : undefined,
     );

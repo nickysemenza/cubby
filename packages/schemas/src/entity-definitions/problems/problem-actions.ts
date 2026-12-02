@@ -84,14 +84,6 @@ export const problemActionCapabilities = {
   duplicateVendors: [
     action({ id: "merge", label: "Merge", scope: "item", target: "item" }),
   ],
-  duplicateFinancialTransactionSourceRefs: [
-    action({
-      id: "choose-keeper",
-      label: "Choose keeper",
-      scope: "item",
-      target: "item",
-    }),
-  ],
   duplicateFinancialAccountSourceAliases: [
     action({
       id: "choose-keeper",

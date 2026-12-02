@@ -1,6 +1,6 @@
 import { emailWorkSources } from "~/server/domains/email/repo/work-sources";
 import { expenseWorkSources } from "~/server/domains/expense/repo/work-sources";
-import { financialTransactionWorkSources } from "~/server/domains/financial-transaction/repo/work-sources";
+import { moneyProblemWorkSources } from "~/server/domains/financial-transaction/repo/work-sources";
 import { transferWorkSource } from "~/server/domains/financial-transaction/repo/work-transfer";
 import { imageWorkSources } from "~/server/domains/image/repo/work-sources";
 import { ingredientWorkSources } from "~/server/domains/ingredient/repo/work-sources";
@@ -48,7 +48,7 @@ export const workQueueComposition = async (): Promise<WorkQueueComposition> => {
       ...(await projectWorkSources(context)),
       ...(await taskWorkSources()),
       ...(await imageWorkSources()),
-      ...financialTransactionWorkSources(),
+      ...moneyProblemWorkSources(),
       ...emailWorkSources,
       ...runWorkSources,
       ...findingWorkSources,

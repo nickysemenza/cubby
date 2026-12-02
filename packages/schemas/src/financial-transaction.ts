@@ -138,11 +138,7 @@ const quoteKinds = (kinds: readonly string[]) =>
  * `purchaseSettlementSignRules`. Scoped to rows already known to be LINKED, so
  * `binds` is not consulted — every rule applies to a linked row.
  *
- * Exported because two things need it and neither may hand-write it: the DB
- * CHECK below, and `findFinancialTransactionAllocationDefects`, which is what
- * still enforces this rule for a transaction split across several Purchases —
- * such a row's mirror `purchaseId` is NULL, so the CHECK passes vacuously and
- * the detector is the only thing left watching.
+ * The database check and the allocation integrity rule use this expression.
  */
 export const purchaseSettlementSignSatisfiedExpression = (columns: {
   kind: string;

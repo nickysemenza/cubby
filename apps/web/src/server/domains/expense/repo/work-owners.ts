@@ -18,10 +18,11 @@ export const workExpenseSourceOwners = (id: SQL): SQL => sql`ARRAY(
   WHERE source_expense.id = ${id} AND ${notDeleted(alias(expense, "source_expense"))}
 )`;
 
-export const workExpenseOwners = (id: SQL): SQL => sql`ARRAY(
+export const workExpenseOwners = (id: SQL, source?: string): SQL => sql`ARRAY(
   SELECT DISTINCT owner FROM "Expense" e
   CROSS JOIN LATERAL (
-    SELECT unnest(${workPurchaseOwners(sql`e."purchaseId"`)}) AS owner
+    SELECT unnest(${workPurchaseOwners(sql`e."purchaseId"`, source)}) AS owner
+    WHERE e."purchaseId" IS NOT NULL OR e."bookingTransactionCode" IS NULL
     UNION ALL
     SELECT account."ledgerPartyId"
     FROM "FinancialTransaction" transaction

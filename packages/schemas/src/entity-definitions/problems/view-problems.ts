@@ -101,69 +101,6 @@ function viewProblemDeclarations(): ViewProblemDeclaration[] {
  */
 const standaloneEntityProblems = [
   defineProblem({
-    key: "purchaseFinancialSettlementMismatches",
-    problemClass: PROBLEM_CLASS.purchaseFinancialSettlementMismatches,
-    executionLane: "fast",
-    continuation: { kind: "entity-list" as const },
-    freshness: { kind: "live" as const },
-    title: "Purchase financial settlement mismatches",
-    description:
-      "Purchase settlement evidence disagrees with the incurred expense total.",
-    emptyMessage: "Every comparable purchase settlement reconciles.",
-    source: {
-      kind: "entity" as const,
-      entity: "purchase" as const,
-      filters: [{ id: "financialReconciliation", value: "mismatch" }],
-    },
-  }),
-  defineProblem({
-    key: "financialTransactionAllocationDefects",
-    quality: {
-      rowChecks: [
-        {
-          entity: "financialTransaction",
-          check: "financial_transaction_allocation_integrity",
-        },
-      ],
-    },
-    problemClass: PROBLEM_CLASS.financialTransactionAllocationDefects,
-    executionLane: "fast",
-    continuation: { kind: "entity-list" as const },
-    freshness: { kind: "live" as const },
-    title: "Financial transaction allocation defects",
-    description:
-      "A transaction's settlement split doesn't add up, or points the wrong way — the amounts don't match the transaction, or a credit is recorded as a charge.",
-    emptyMessage: "Every settlement allocation is internally consistent.",
-    source: {
-      kind: "entity" as const,
-      entity: "financialTransaction" as const,
-      filters: [
-        {
-          id: "dataGaps",
-          value: ["financial_transaction_allocation_integrity"],
-        },
-      ],
-      sort: [{ id: "postedDate", desc: true }],
-    },
-  }),
-  defineProblem({
-    key: "purchasesNotReconciling",
-    problemClass: PROBLEM_CLASS.purchasesNotReconciling,
-    executionLane: "fast",
-    continuation: { kind: "entity-list" as const },
-    freshness: { kind: "live" as const },
-    title: "Purchases whose totals do not reconcile",
-    description:
-      "What a receipt says it totalled and what its recorded lines add up to differ by more than rounding.",
-    emptyMessage: "Every purchase reconciles with its expense lines.",
-    source: {
-      kind: "entity" as const,
-      entity: "purchase" as const,
-      filters: [{ id: "reconciliation", value: ["mismatch"] }],
-      sort: [{ id: "reconciliationGap", desc: true }],
-    },
-  }),
-  defineProblem({
     key: "unlinkedExitExpenses",
     problemClass: PROBLEM_CLASS.unlinkedExitExpenses,
     executionLane: "fast",

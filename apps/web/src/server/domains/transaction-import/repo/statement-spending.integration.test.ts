@@ -4162,6 +4162,27 @@ describe("statement spending review and re-import", () => {
         expect(
           settledFanout.rows.find((row) => row.kind === "purchaseEvent"),
         ).toMatchObject({ n: count, raises: count, historical: 0 });
+        if (count === 32) {
+          const ids = seededScopes.slice(0, 30).map(({ key }) => key);
+          await getDb(ctx.db).execute(sql`
+            INSERT INTO "FinancialEvidenceAlias"
+              (source, value, kind, "historicalTransactionId", "provenanceKey", provenance, "scopeEvidence")
+            SELECT ${"monarch"}, 'synthetic-unique:' || f.id, 'transaction_ref',
+              f.id, 'legacy:synthetic-unique:' || f.id, '{"kind":"legacy_reference"}', '{}'
+            FROM "FinancialTransaction" f WHERE f.id = ANY(${textArrayParam(ids)}::uuid[])
+          `);
+          await emitWrites(ctx.db, {
+            table: financialTransaction,
+            ids,
+            columns: ["postedDate"],
+          });
+        }
+        expect(
+          await getDb(ctx.db).execute(
+            sql`SELECT key FROM "SyntheticKernelWake" WHERE kind = 'bankEvent' AND starts_with(key, 'work:transaction-ref:')`,
+            "objects",
+          ),
+        ).toEqual([]);
         expect(
           await getDb(ctx.db)
             .select({ name: vendorTable.name })

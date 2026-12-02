@@ -30,9 +30,11 @@ import {
   type DecisionKind,
   type KernelGap,
 } from "@cubby/schemas/kernel/stage";
+import { ledgerPartyKind } from "@cubby/schemas/ledger-party";
 import { getTableColumns, inArray, sql, type SQL } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   repositoryQueries,
   repositoryTransactionDatabase,
@@ -107,6 +109,7 @@ const etaFrom = (position: number, medianMs: number | null) =>
 async function recordScopes(
   q: Q,
   registry: KernelRegistry,
+  viewer: ActorContext,
   entity: string,
   id: string,
   field: string | undefined,
@@ -114,6 +117,8 @@ async function recordScopes(
   const capability = registry.machinery.get(entity);
   if (!capability)
     throw new KernelContractError(`${entity} declares no machinery capability`);
+  const memberParty = sql`(SELECT lp.id FROM "LedgerParty" lp WHERE lp."userId" = ${viewer.userId}
+    AND lp.kind = ${ledgerPartyKind.enum.member} AND ${notDeleted("lp")} LIMIT 1)`;
   const owned = await q.execute<{
     kind: string;
     key: string;
@@ -123,7 +128,7 @@ async function recordScopes(
     FROM "RecordKey" WHERE entity = ${entity} AND "entityId" = ${id}::uuid
       AND "mergedAt" IS NULL
     UNION
-    SELECT member.kind, member.key, false FROM (${memberActionScopes(entity, sql`${id}`)}) member
+    SELECT member.kind, member.key, false FROM (${memberActionScopes(entity, sql`${id}`, memberParty)}) member
     ORDER BY kind, key`);
   // Each scope once: RecordKey also lists the declared and record scopes, and
   // every read below joins this list, so a repeat doubles its rows.
@@ -192,6 +197,7 @@ export async function machinery(
       const { scopes, rejected } = await recordScopes(
         q,
         registry,
+        viewer,
         ref.entity,
         ref.id,
         options.field,

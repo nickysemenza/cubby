@@ -194,7 +194,7 @@ const purchaseFinancialMismatchRaw = (purchaseId: SQL) => sql`
  * `settlement_mismatch` waiver. Detail reconciliation must not wait for a
  * quality refresh.
  */
-const purchaseFinancialMismatch = (purchaseId: SQL) => sql`
+export const purchaseFinancialMismatch = (purchaseId: SQL) => sql`
   (${purchaseFinancialMismatchRaw(purchaseId)})
   AND NOT EXISTS (
     SELECT 1 FROM "DataException" exception

@@ -3,21 +3,14 @@ import {
   financialAccountIdentity,
   financialAccountSourceAliases,
 } from "@cubby/schemas/financial-account";
-import {
-  purchaseSettlementKindAllowedExpression,
-  purchaseSettlementSignSatisfiedExpression,
-} from "@cubby/schemas/financial-transaction";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { ProblemItem } from "@cubby/schemas/problems-raw-read";
 import { sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
-import { minorToDollarsSql } from "~/server/db/computed/money";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { textArrayParam } from "~/server/db/helpers/query";
 import { transactionImportRecord } from "~/server/db/retained-tables";
-import { allocationIntegrityDefectSql } from "~/server/domains/financial-transaction/repo/financial-allocation-integrity";
 
 /** Finance JSON is evidence received from imports/MCP; one malformed legacy row
  * must produce a defect, never make the complete Problems scan unavailable. */
@@ -56,168 +49,6 @@ export async function findInvalidFinancialJson(
         });
   }
   return problems;
-}
-
-export async function findDuplicateFinancialTransactionSourceRefs(
-  db: Database,
-): Promise<ProblemItem<"duplicateFinancialTransactionSourceRefs">[]> {
-  const rows = await getDb(db).execute<{
-    source: string;
-    value: string;
-    transactions: string[];
-  }>(
-    sql`
-    SELECT alias.source,alias.value,array_agg(DISTINCT target.shortcode ORDER BY target.shortcode) AS transactions
-    FROM "FinancialEvidenceAlias" alias
-    JOIN "FinancialTransaction" target ON target.id=alias."historicalTransactionId" AND ${notDeleted("target")}
-    WHERE alias.kind='transaction_ref' AND ${notDeleted("alias")}
-      -- includes-deleted: retained source aliases remain evidence rather than non-occurrence ownership.
-      AND NOT EXISTS(SELECT 1 FROM "FinancialEvidenceAlias" observation WHERE observation.source=alias.source AND observation.value=alias.value AND observation."observationId" IS NOT NULL)
-    GROUP BY alias.source,alias.value HAVING count(DISTINCT target.id)>1
-    ORDER BY alias.source,alias.value`,
-    "objects",
-  );
-  return rows.map((row) => ({
-    source: row.source,
-    externalId: row.value,
-    transactionIds: row.transactions.map((id) =>
-      parseShortcodeFor("financialTransaction", id),
-    ),
-  }));
-}
-
-/**
- * The backstop for every `FinancialTransactionAllocation` invariant the write
- * path enforces but the database cannot.
- *
- * `non-settlement-kind` and `kind-sign-violation` are not belt-and-braces: they
- * are now the ONLY enforcement of the settlement kind allowlist and the per-kind
- * sign rule anywhere. `FinancialTransaction_purchase_settlement_check` was
- * dropped with the `purchaseId` column it read, because "is this linked" became
- * a question about another table that a row-level CHECK cannot ask. Both
- * predicates are generated from `purchaseSettlementSignRules` via the shared
- * expression builders, never hand-written, so they cannot drift from the
- * constant the way a hand-mirrored copy would.
- */
-type AllocationDefectRow = {
-  id: string;
-  merchant: string | null;
-  rawDescription: string | null;
-  postedDate: string | null;
-  kind: string;
-  amount: number;
-  allocationCount: number;
-  allocatedTotal: number;
-  purchaseIds: string[] | null;
-  sumMismatch: boolean;
-  nonSettlementKind: boolean;
-  kindSignViolation: boolean;
-  allocationSignMismatch: boolean;
-};
-
-const presentAllocationDefect = (
-  row: AllocationDefectRow,
-): ProblemItem<"financialTransactionAllocationDefects"> => ({
-  id: parseShortcodeFor("financialTransaction", row.id),
-  name: row.merchant ?? row.rawDescription ?? null,
-  postedDate: row.postedDate ?? null,
-  kind: row.kind,
-  amount: Number(row.amount),
-  allocationCount: Number(row.allocationCount),
-  allocatedTotal: Number(row.allocatedTotal),
-  purchaseIds: (row.purchaseIds ?? []).map((id) =>
-    parseShortcodeFor("purchase", id),
-  ),
-  reasons: [
-    ...(row.sumMismatch ? (["sum-mismatch"] as const) : []),
-    ...(row.nonSettlementKind ? (["non-settlement-kind"] as const) : []),
-    ...(row.kindSignViolation ? (["kind-sign-violation"] as const) : []),
-    ...(row.allocationSignMismatch
-      ? (["allocation-sign-mismatch"] as const)
-      : []),
-  ],
-});
-
-async function queryAllocationDefects(
-  db: Database,
-  options: { shortcodes?: readonly string[]; defectsOnly: boolean },
-): Promise<AllocationDefectRow[]> {
-  const allocationCount = sql`count(a.id)`;
-  const allocatedCents = sql`sum(a."amountMinor")`;
-  const amountCents = sql`ft."amountMinor"`;
-  const kindAllowed = sql.raw(
-    purchaseSettlementKindAllowedExpression("ft.kind"),
-  );
-  const signSatisfied = sql.raw(
-    purchaseSettlementSignSatisfiedExpression({
-      kind: "ft.kind",
-      amount: `(ft."amountMinor"::numeric / 100)`,
-    }),
-  );
-
-  // Declared once and reused in both SELECT and HAVING — spelling a predicate
-  // twice is the drift this module's own detectors exist to find.
-  const sumMismatch = sql`(${allocationCount} > 0 AND ${allocatedCents} IS DISTINCT FROM ${amountCents})`;
-  const nonSettlementKind = sql`(${allocationCount} > 0 AND NOT (${kindAllowed}))`;
-  const kindSignViolation = sql`(${allocationCount} > 0 AND ${kindAllowed} AND NOT ${signSatisfied})`;
-  const allocationSignMismatch = sql`COALESCE(bool_or(sign(a."amountMinor") <> sign(ft."amountMinor")), false)`;
-
-  const shortcodeWhere = options.shortcodes
-    ? sql` AND ft.shortcode = ANY(${textArrayParam(options.shortcodes)})`
-    : sql``;
-  // Live, not the published check: a raw allocation edit must surface without a refresh.
-  const diagnosticWhere = options.defectsOnly
-    ? sql` AND ${allocationIntegrityDefectSql("ft")}`
-    : sql``;
-  const result = await getDb(db).execute<AllocationDefectRow>(sql`
-    SELECT
-      ft.shortcode AS id,
-      ft.merchant AS merchant,
-      ft."rawDescription" AS "rawDescription",
-      ft."postedDate" AS "postedDate",
-      ft.kind AS kind,
-      (${minorToDollarsSql(sql`ft."amountMinor"`, "numeric")})::float8 AS amount,
-      ${allocationCount}::int AS "allocationCount",
-      COALESCE(sum((${minorToDollarsSql(sql`a."amountMinor"`, "numeric")})), 0)::double precision AS "allocatedTotal",
-      array_remove(array_agg(p.shortcode), NULL) AS "purchaseIds",
-      ${sumMismatch} AS "sumMismatch",
-      ${nonSettlementKind} AS "nonSettlementKind",
-      ${kindSignViolation} AS "kindSignViolation",
-      ${allocationSignMismatch} AS "allocationSignMismatch"
-    FROM "FinancialTransaction" ft
-    LEFT JOIN "FinancialTransactionAllocation" a
-      ON a."transactionId" = ft.id AND ${notDeleted("a")}
-    LEFT JOIN "Purchase" p ON p.id = a."purchaseId"
-    WHERE ${notDeleted("ft")}${shortcodeWhere}${diagnosticWhere}
-    GROUP BY ft.id
-    ORDER BY ft."postedDate" DESC NULLS LAST, ft.shortcode
-  `);
-  return result.rows;
-}
-
-export async function findFinancialTransactionAllocationDefects(
-  db: Database,
-): Promise<ProblemItem<"financialTransactionAllocationDefects">[]> {
-  return (await queryAllocationDefects(db, { defectsOnly: true })).map(
-    presentAllocationDefect,
-  );
-}
-
-/**
- * Presentation hydration for the canonical transaction page. Unlike the
- * detector this accepts the already-selected shortcodes and deliberately has
- * no HAVING membership test.
- */
-export async function loadAllocationDefectPresenters(
-  db: Database,
-  shortcodes: readonly string[],
-): Promise<Map<string, ProblemItem<"financialTransactionAllocationDefects">>> {
-  if (shortcodes.length === 0) return new Map();
-  const rows = await queryAllocationDefects(db, {
-    shortcodes,
-    defectsOnly: false,
-  });
-  return new Map(rows.map((row) => [row.id, presentAllocationDefect(row)]));
 }
 
 export async function findDuplicateFinancialAccountSourceAliases(

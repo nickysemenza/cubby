@@ -4,7 +4,7 @@ import {
 } from "@cubby/schemas/financial-transaction";
 import { sql, type SQL } from "drizzle-orm";
 
-import { householdLocalDate } from "~/lib/household-date";
+import { householdLocalDate, HOUSEHOLD_TIMEZONE } from "~/lib/household-date";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { columnArrayParam, householdDaySql } from "~/server/db/helpers/query";
 
@@ -17,12 +17,16 @@ export const awaitingPostingSql = (
   now = new Date(),
 ): SQL<boolean> => sql`(
   WITH evidence_day AS MATERIALIZED (SELECT (${start})::date AS day)
-  SELECT COALESCE(${householdLocalDate(now)}::date <= day + CASE extract(isodow FROM day)
-    WHEN 4 THEN 4
-    WHEN 5 THEN 4
-    WHEN 6 THEN 3
-    ELSE 2 END, true)
+  SELECT COALESCE(${householdLocalDate(now)}::date <= day + ${postingGraceDays}, true)
   FROM evidence_day
+)`;
+
+const postingGraceDays = sql`CASE extract(isodow FROM day) WHEN 4 THEN 4 WHEN 5 THEN 4 WHEN 6 THEN 3 ELSE 2 END`;
+
+export const postingGraceEndSql = (start: SQL) => sql`(
+  WITH evidence_day AS MATERIALIZED (SELECT (${start})::date AS day)
+  SELECT to_char(((day + ${postingGraceDays} + 1)::timestamp AT TIME ZONE ${HOUSEHOLD_TIMEZONE}) AT TIME ZONE 'UTC',
+    'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') FROM evidence_day
 )`;
 
 export const transactionPostingStartSql = (alias: string): SQL => sql`coalesce(

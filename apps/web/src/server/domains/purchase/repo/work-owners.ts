@@ -18,8 +18,11 @@ import { workRunOwners } from "~/server/domains/run/repo/work-owners";
 import type { WorkCte } from "~/server/generic/work-queue/repo/work-source";
 
 /** Shared by Work sources that route accepted Purchase evidence. */
-const acceptedOrderOwners = (observations: SQL): WorkCte => ({
-  name: "work_accepted_order_owners",
+const acceptedOrderOwners = (
+  observations: SQL,
+  name = "work_accepted_order_owners",
+): WorkCte => ({
+  name,
   sql: sql`SELECT jsonb_object_agg(owners."boundPurchaseId", owners.parties) AS by_purchase
     FROM (
       SELECT "boundPurchaseId", jsonb_agg(DISTINCT "ledgerPartyId") AS parties
@@ -33,15 +36,19 @@ export const workAcceptedOrderOwners = acceptedOrderOwners(
 );
 
 /** Resolve accepted-order evidence only for the Purchases named by the Work cause. */
-export const workAcceptedOrderOwnersFor = (purchases: SQL) =>
+export const workAcceptedOrderOwnersFor = (purchases: SQL, name?: string) =>
   acceptedOrderOwners(
     acceptedOrdersBoundToSql(
       (purchaseId) => sql`${purchaseId} IN (${purchases})`,
     ),
+    name,
   );
 
 /** Original item evidence follows current source accounts; a payment does not establish access. */
-export const workPurchaseSourceOwners = (id: SQL): SQL => sql`ARRAY(
+export const workPurchaseSourceOwners = (
+  id: SQL,
+  source = workAcceptedOrderOwners.name,
+): SQL => sql`ARRAY(
   SELECT DISTINCT authority.owner FROM "Purchase" p
   CROSS JOIN LATERAL (
     SELECT account."ledgerPartyId" AS owner
@@ -53,7 +60,7 @@ export const workPurchaseSourceOwners = (id: SQL): SQL => sql`ARRAY(
     SELECT unnest(${workRunOwners(sql`p."runId"`)}) WHERE p."vendorAccountId" IS NULL
     UNION ALL
     SELECT party::uuid FROM jsonb_array_elements_text(
-      (SELECT by_purchase FROM ${sql.identifier(workAcceptedOrderOwners.name)}) -> p.id::text
+      (SELECT by_purchase FROM ${sql.identifier(source)}) -> p.id::text
     ) party
   ) authority
   WHERE p.id = ${id} AND ${notDeleted(alias(purchase, "p"))}
@@ -68,10 +75,10 @@ const workPurchaseTenderOwners = (id: SQL): SQL => sql`ARRAY(
 )`;
 
 /** Financial reconciliation requires its source evidence and every current tender authority. */
-export const workPurchaseOwners = (id: SQL): SQL => sql`ARRAY(
+export const workPurchaseOwners = (id: SQL, source?: string): SQL => sql`ARRAY(
   SELECT DISTINCT owner FROM (
     SELECT CASE WHEN cardinality(original.owners) > 0 THEN original.owners ELSE ARRAY[NULL::uuid] END
       || ${workPurchaseTenderOwners(id)} AS owners
-    FROM (SELECT ${workPurchaseSourceOwners(id)} AS owners OFFSET 0) original
+    FROM (SELECT ${workPurchaseSourceOwners(id, source)} AS owners OFFSET 0) original
   ) authority CROSS JOIN LATERAL unnest(authority.owners) owner
 )`;

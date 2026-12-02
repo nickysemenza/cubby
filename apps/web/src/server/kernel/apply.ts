@@ -148,7 +148,7 @@ import {
 } from "./scope-dependencies";
 import { acceptanceBasis } from "./scope-history";
 import { ASK } from "./vocab";
-import { wakeAfterCommit } from "./wake";
+import { wakeAfterCommit, wakeAtDeadline } from "./wake";
 
 type Q = Pick<
   RepositoryQueryClient,
@@ -1845,6 +1845,18 @@ async function applyBatch(
       keys: [...plan.computed.keys.keys()],
       clearDrift: plan.clearDrift,
     }));
+    const deadlines = states.map(({ gaps }) =>
+      gaps.reduce<string | null>(
+        (first, gap) =>
+          gap.kind === "time" && gap.until && (!first || gap.until < first)
+            ? gap.until
+            : first,
+        null,
+      ),
+    );
+    const firstDeadline = deadlines.filter((at) => at !== null).sort()[0];
+    if (firstDeadline)
+      await wakeAtDeadline(tx, new Date(firstDeadline), "kernel.time-gap");
     let start = 0;
     for (const page of scopeDependencyPages(metadata)) {
       const end = start + page.length;
@@ -1863,8 +1875,8 @@ async function applyBatch(
       // touch disjoint dependency rows. Follow-ups have already raised seq.
       await q.execute(sql`
         WITH wanted AS MATERIALIZED (
-          SELECT * FROM jsonb_to_recordset(${JSON.stringify(page)}::jsonb)
-            AS w(kind text, key text, seq bigint, token uuid, keys jsonb, "clearDrift" boolean)
+          SELECT * FROM jsonb_to_recordset(${JSON.stringify(page.map((scope, i) => ({ ...scope, deadline: deadlines[start + i] })))}::jsonb)
+            AS w(kind text, key text, seq bigint, token uuid, keys jsonb, "clearDrift" boolean, deadline timestamptz)
         ), ${scopeDependencyChanges("wanted")}, written_state AS (
           ${stateWrite} RETURNING 1
         ), cleared_drift AS (
@@ -1874,13 +1886,17 @@ async function applyBatch(
         ), done AS (
           DELETE FROM "ScopeDirty" d USING wanted
           WHERE d."scopeKind" = wanted.kind AND d."scopeKey" = wanted.key AND d.seq = wanted.seq AND d."claimToken" = wanted.token
+            AND wanted.deadline IS NULL
           RETURNING d."scopeKind", d."scopeKey"
         ), released AS (
           -- A publication ends the scope's run of conflicts.
-          UPDATE "ScopeDirty" d SET "claimToken" = NULL, "claimDeadline" = NULL, conflicts = 0, "lastError" = NULL
+          UPDATE "ScopeDirty" d SET "claimToken" = NULL, "claimDeadline" = NULL, conflicts = 0, "lastError" = NULL,
+            "availableAt" = CASE WHEN d.seq = wanted.seq THEN wanted.deadline ELSE d."availableAt" END,
+            reason = CASE WHEN d.seq = wanted.seq THEN 'time-gap' ELSE d.reason END,
+            attempts = CASE WHEN d.seq = wanted.seq THEN 0 ELSE d.attempts END
           FROM wanted
           WHERE d."scopeKind" = wanted.kind AND d."scopeKey" = wanted.key AND d."claimToken" = wanted.token
-            AND NOT EXISTS (SELECT 1 FROM done WHERE done."scopeKind" = d."scopeKind" AND done."scopeKey" = d."scopeKey")
+            AND (d.seq <> wanted.seq OR wanted.deadline IS NOT NULL)
           RETURNING 1
         ) SELECT count(*) AS states FROM written_state`);
       start = end;

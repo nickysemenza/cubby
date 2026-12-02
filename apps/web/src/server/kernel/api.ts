@@ -174,7 +174,8 @@ export async function scopeGapRecords(
   });
 }
 
-/** Discover candidate kinds only. The cause read applies current record and member fences. */
+/** Discover non-member kernel causes. Financial work scopes have declared sources;
+ * reference holds go through the separately fenced Needs you read. */
 export async function listWorkCauseKeys(db: Database) {
   const { rows } = await repositoryQueries(db).execute<{
     reconciler: string;
@@ -184,6 +185,7 @@ export async function listWorkCauseKeys(db: Database) {
     FROM "ScopeState" s CROSS JOIN LATERAL jsonb_array_elements(s.gaps) idea
     WHERE ${openScopeWorkWhere(sql`s.gaps`, sql`s."mergedIntoKey"`)}
       AND NOT (s."scopeKind" = 'quality' AND s.rules IS NOT DISTINCT FROM 'derived-work')
+      AND NOT (s."scopeKind" IN ('bankEvent', 'purchaseEvent') AND starts_with(s."scopeKey", 'work:'))
       AND NOT (s."scopeKind" = 'emailState' AND idea->>'cohort' IS NOT DISTINCT FROM 'email:import-gap')
     UNION
     SELECT DISTINCT feature, ${kernelGapKind.enum.answer}::text FROM "Ask"
@@ -213,7 +215,7 @@ export async function askRetryBatches(
 export async function append(
   db: Database,
   rows: readonly EvidenceRow[],
-  options?: { runId?: string | null },
+  options?: { runId?: string | null; changedKeys?: readonly string[] },
 ): Promise<FactRef[]> {
   return (await productionKernel()).append(db, rows, options);
 }

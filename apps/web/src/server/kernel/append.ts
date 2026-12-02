@@ -107,7 +107,7 @@ export async function append(
   db: Database,
   registry: KernelRegistry,
   rows: readonly EvidenceRow[],
-  options: { runId?: string | null } = {},
+  options: { runId?: string | null; changedKeys?: readonly string[] } = {},
 ): Promise<FactRef[]> {
   if (!rows.length) return [];
   const groups = new Map<
@@ -170,6 +170,7 @@ export async function append(
       keys: [
         ...new Set([
           ...facts.flatMap((fact) => fact.keys),
+          ...(options.changedKeys ?? []),
           ...indexKeys,
           ...[...groups.values()]
             .filter(({ evidence }) =>

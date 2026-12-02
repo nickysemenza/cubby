@@ -66,7 +66,6 @@ import type { UsdaFoodBatchPort } from "~/server/domains/usda-food/repo/usda-hel
 import { batchEnrichWithFood } from "~/server/domains/usda-food/repo/usda-helpers";
 import { ENTITY_REPOSITORY_READ_SCHEMAS } from "~/server/generated/entity-bindings.gen";
 import { selectedListProjection } from "~/server/generic/list/repo/list-projection";
-import { loadAllocationDefectPresenters } from "~/server/generic/problems/repo/detectors-financial";
 import {
   findIngredientsWithUnusedAliases,
   pruneUnusedAliases,
@@ -654,10 +653,6 @@ type FastProblemHydration = {
       servingLocations: { id: string; name: string }[];
     }
   >;
-  allocationDefects?: Map<
-    string,
-    ProblemsFast["financialTransactionAllocationDefects"][number]
-  >;
 };
 
 const inventoryLocations = (row: ExactProblemPresentationRow) =>
@@ -916,70 +911,6 @@ const fastExactPresenters = {
         ),
       ]),
   ),
-  purchasesNotReconciling: selectedFastCard(
-    exactProblemPresentationRowSchema
-      .pick({
-        id: true,
-        vendorName: true,
-        vendorId: true,
-        orderId: true,
-        orderUrl: true,
-        date: true,
-        statedTotal: true,
-        expenseTotal: true,
-        expenseCount: true,
-        unpricedExpenseCount: true,
-        financialReconciliation: true,
-      })
-      .required(),
-    (row) =>
-      allProblemsSchema.shape.purchasesNotReconciling.element.parse({
-        id: row.id,
-        vendorName: row.vendorName ?? null,
-        vendorId: row.vendorId ?? null,
-        orderId: row.orderId ?? null,
-        orderUrl: row.orderUrl ?? null,
-        date: row.date ?? null,
-        statedTotal: Number(row.statedTotal),
-        expenseTotal: Number(row.expenseTotal),
-        expenseCount: Number(row.expenseCount),
-        unpricedExpenseCount: Number(row.unpricedExpenseCount),
-        postedRefundTotal: Number(
-          row.financialReconciliation?.postedRefundTotal ?? 0,
-        ),
-      }),
-  ),
-  purchaseFinancialSettlementMismatches: selectedFastCard(
-    exactProblemPresentationRowSchema
-      .pick({
-        id: true,
-        vendorName: true,
-        vendorId: true,
-        expenseTotal: true,
-        financialReconciliation: true,
-      })
-      .required(),
-    (row) =>
-      allProblemsSchema.shape.purchaseFinancialSettlementMismatches.element.parse(
-        {
-          id: row.id,
-          vendorName: row.vendorName ?? null,
-          vendorId: row.vendorId ?? null,
-          expenseTotal: Number(row.expenseTotal),
-          financialReconciliation: row.financialReconciliation,
-        },
-      ),
-  ),
-  financialTransactionAllocationDefects: selectedFastCard(
-    exactProblemPresentationRowSchema.pick({ id: true }).required(),
-    (row, hydration) => {
-      const hydrated = hydration?.allocationDefects?.get(row.id);
-      if (hydrated) return hydrated;
-      throw new Error(
-        `Canonical allocation Problem selected ${row.id}, but bounded presentation hydration found no row`,
-      );
-    },
-  ),
 } satisfies Record<FastEntityProblemKey, FastExactPresenter>;
 
 /**
@@ -1021,16 +952,6 @@ const presentSingleFastProblem = async (
       }),
     );
   }
-  if (key === "financialTransactionAllocationDefects") {
-    return allProblemsSchema.shape.financialTransactionAllocationDefects.parse(
-      presentFastExactRows(key, page, {
-        allocationDefects: await loadAllocationDefectPresenters(
-          db,
-          page.data.map((row) => row.id),
-        ),
-      }),
-    );
-  }
   return allProblemsSchema.shape[key].parse(presentFastExactRows(key, page));
 };
 
@@ -1044,9 +965,6 @@ const FAST_ENTITY_PROBLEM_KEYS = [
   "understatedCostMeals",
   "unknownParkedItems",
   "inventoryWithoutPricePath",
-  "purchasesNotReconciling",
-  "purchaseFinancialSettlementMismatches",
-  "financialTransactionAllocationDefects",
 ] as const satisfies readonly ProblemKey[];
 
 type FastEntityProblemKey = (typeof FAST_ENTITY_PROBLEM_KEYS)[number];

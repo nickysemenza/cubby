@@ -12,7 +12,7 @@ const sliceSchema = z
   .passthrough();
 
 /** Each response loads current facts once across its selected detector groups. */
-export async function publicProblemGroups<S extends z.ZodType>(
+async function publicProblemGroups<S extends z.ZodType>(
   db: Database,
   value: unknown,
   schema: S,

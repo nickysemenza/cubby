@@ -7,6 +7,7 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import { updateExpense } from "~/server/domains/expense/repo/crud";
 import { purchaseScaffold } from "~/server/domains/purchase/repo/purchase";
 import { readRecordWorkQueue } from "~/server/domains/work/service/work-queue-read";
+import { reconcileNow } from "~/server/kernel/api";
 import { drainStoredDerived } from "~/server/testing/background-queue";
 import { makeExpenseInput } from "~/server/testing/repo.fixtures";
 
@@ -167,6 +168,9 @@ describe("stored Purchase quality", () => {
     expect(await queue()).toEqual([]);
     await refresh();
     expect((await list()).data.map((row) => row.id)).toContain(order.output.id);
+    await reconcileNow(ctx.db, [
+      { kind: "purchaseEvent", key: `work:purchase:${order.entityId}` },
+    ]);
     const queued = await queue();
     expect(queued).toContainEqual(
       expect.objectContaining({ entity: "purchase", id: order.output.id }),

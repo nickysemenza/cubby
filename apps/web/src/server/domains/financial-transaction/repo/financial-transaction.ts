@@ -118,6 +118,7 @@ import {
 } from "~/server/generic/audit-log/repo/audit-log";
 import { listScaffold } from "~/server/generic/list/repo/list";
 import { resolveAllOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { raiseKeys, rowKey } from "~/server/kernel/api";
 import { enterWriteTransaction } from "~/server/kernel/gate";
 
 const accountName = sql<string | null>`(
@@ -528,6 +529,14 @@ export async function insertFreshFinancialTransactions(
     })),
     owners,
   );
+  if (acceptedSourceChanges.aliasIds.length)
+    await raiseKeys(
+      layer.tx,
+      acceptedSourceChanges.aliasIds.map((id) =>
+        rowKey("FinancialEvidenceAlias", id),
+      ),
+      "financial source references changed",
+    );
   layer.audit(actor, [
     ...evidenceAuditEntries(
       "sourceOccurrence",
@@ -1193,6 +1202,14 @@ export async function updateFinancialTransactions(
           : [{ transactionId: ids[index]!, refs: data.sourceRefs }],
       ),
     );
+    if (acceptedSourceChanges.aliasIds.length)
+      await raiseKeys(
+        tx,
+        acceptedSourceChanges.aliasIds.map((id) =>
+          rowKey("FinancialEvidenceAlias", id),
+        ),
+        "financial source references changed",
+      );
     const audits = evidenceAuditEntries(
       "sourceOccurrence",
       acceptedSourceChanges.before,

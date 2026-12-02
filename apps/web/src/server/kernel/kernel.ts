@@ -71,7 +71,7 @@ export type Kernel = {
   append(
     db: Database,
     rows: readonly EvidenceRow[],
-    options?: { runId?: string | null },
+    options?: { runId?: string | null; changedKeys?: readonly string[] },
   ): Promise<FactRef[]>;
   decide(
     db: Database,

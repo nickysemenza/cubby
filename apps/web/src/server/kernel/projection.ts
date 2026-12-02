@@ -18,6 +18,7 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { transactionRefGroupVisible } from "~/server/domains/financial-transaction/repo/work-facts";
 import { fromIso, isoText } from "~/server/kernel/sql-time";
 
 import { MAX_SCOPE_ATTEMPTS } from "./claim";
@@ -34,7 +35,11 @@ const SCOPE_ORDER = sql.raw("ord, kind, key");
  * record as subject or field. The containment tests probe `ScopeState_gaps_idx`
  * per record; the element walk keeps the exact match on the few rows found.
  */
-export function memberActionScopes(entity: string, id: SQL): SQL {
+export function memberActionScopes(
+  entity: string,
+  id: SQL,
+  memberParty?: SQL,
+): SQL {
   // One bound reference: list rows and page summaries share a parameter budget.
   const naming = (key: SQL) =>
     sql`s.gaps @> jsonb_build_array(jsonb_build_object('actions', jsonb_build_array(jsonb_build_object(${key}, member_ref.value))))`;
@@ -44,7 +49,8 @@ export function memberActionScopes(entity: string, id: SQL): SQL {
       AND (${naming(sql`'subject'`)} OR ${naming(sql`member_ref.field`)})
     WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(s.gaps) gap
       CROSS JOIN LATERAL jsonb_array_elements(coalesce(gap->'actions','[]'::jsonb)) action
-      WHERE gap->>'actor'='you' AND (action->>'subject'=member_ref.value OR action->>member_ref.field=member_ref.value))`;
+      WHERE gap->>'actor'='you' AND (action->>'subject'=member_ref.value OR action->>member_ref.field=member_ref.value)
+      ${entity === "financialTransaction" ? sql`AND ${transactionRefGroupVisible(sql`gap`, memberParty ?? sql`NULL::uuid`)}` : sql``})`;
 }
 
 /**

@@ -32,7 +32,7 @@ import {
 import { providerIdentityClaims } from "~/server/domains/transaction-import/policy/source-transaction-record-identity";
 import { constraintViolation } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { emitWrites } from "~/server/kernel/api";
+import { emitWrites, raiseKeys, rowKey } from "~/server/kernel/api";
 import { enterHouseholdGate } from "~/server/kernel/gate";
 
 import { auditEvidenceRows } from "./intake-audit";
@@ -326,9 +326,19 @@ export async function applySourceIdentity(
   let updatedOwner: typeof sourceOccurrence.$inferSelect | undefined;
   for (const write of plan.writes) {
     switch (write.kind) {
-      case "release_accepted_owner":
-        await db.insert(financialEvidenceAlias).values(write.alias);
+      case "release_accepted_owner": {
+        const [alias] = await db
+          .insert(financialEvidenceAlias)
+          .values(write.alias)
+          .returning({ id: financialEvidenceAlias.id });
+        if (alias)
+          await raiseKeys(
+            tx,
+            [rowKey("FinancialEvidenceAlias", alias.id)],
+            "retained statement reference moved",
+          );
         break;
+      }
       case "retire_owner": {
         [retired] = await db
           .update(sourceOccurrence)

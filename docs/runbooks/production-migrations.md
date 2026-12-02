@@ -78,12 +78,15 @@ keywords.
 The runner applies every pending migration in one transaction with a 30-second
 lock timeout, inserting each journal receipt inside it. Requests that touch a
 table the chain locks wait behind the runner until it commits. Before the first
-statement it takes `ACCESS EXCLUSIVE`, in sorted order, on every existing table
+statement it locks existing tables in sorted order. It takes `ACCESS EXCLUSIVE` on every table
 the pending chain names in `LOCK TABLE`, `ALTER TABLE`, `DROP TABLE`,
 `TRUNCATE`, `CREATE INDEX`, `CREATE TRIGGER` or `REFERENCES`, on the table of
 each index it drops, on the referenced table of each constraint it drops, and on
 the foreign-key partners of each table it drops (`lockPendingTables` in
-`tooling/db-migrate.ts`). No lock is upgraded later in the transaction, and
+`tooling/db-migrate.ts`). An explicit `LOCK TABLE ... IN SHARE MODE` takes
+`SHARE` on source tables that the chain only reads. If another statement
+requires `ACCESS EXCLUSIVE` on the same table, the runner takes that mode up
+front. No lock is upgraded later in the transaction, and
 contention fails before any copy starts. A migration that only
 reads a table it needs stable names it in `LOCK TABLE`; the runner cannot see
 tables touched only through dynamic SQL. A wide copy holds these locks for many

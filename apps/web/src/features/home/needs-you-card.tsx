@@ -254,7 +254,7 @@ function StatementMatchBody({
   );
 }
 
-function DuplicateClaimBody({ row, handlers }: BodyProps) {
+function DuplicateClaimBody({ handlers }: BodyProps) {
   const [open, setOpen] = useState(false);
   useCardHandlers(handlers, { edit: () => setOpen(true) });
   return (
@@ -264,22 +264,9 @@ function DuplicateClaimBody({ row, handlers }: BodyProps) {
           Choose keeper…
         </Button>
       </div>
-      <DuplicateClaimDialog
-        entity={duplicateClaimEntity(row)}
-        open={open}
-        onOpenChange={setOpen}
-      />
+      <DuplicateClaimDialog open={open} onOpenChange={setOpen} />
     </>
   );
-}
-
-/** The detector a duplicate claim row came from names which records repair it. */
-function duplicateClaimEntity(row: TodayRow) {
-  const reason = row.open?.search?.reason;
-  return Array.isArray(reason) &&
-    reason.includes("duplicateFinancialAccountSourceAliases")
-    ? "financialAccount"
-    : "financialTransaction";
 }
 
 /** A machinery cluster's record: its gaps with their own decisions. */

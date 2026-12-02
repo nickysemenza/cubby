@@ -5,7 +5,6 @@ import type {
 } from "@cubby/schemas/identifiers";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { dryRunPruneAliasesOut } from "@cubby/schemas/problems";
-import { problemsFastSchema } from "@cubby/schemas/problems";
 import {
   allProblemsSchema,
   type ProblemKey,
@@ -21,16 +20,13 @@ import type { Database } from "~/server/db";
 import { updateBankTransactionsWhere } from "~/server/domains/financial-transaction/repo/bank.fixtures";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
 import { findProblemByType } from "~/server/generic/problems/service/problem-execution.service";
+import { raiseKeys, reconcileNow, rowKey } from "~/server/kernel/api";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import {
   publishAllQualityFixtures,
   publishQualityFixtures,
 } from "~/server/testing/quality.fixtures";
 
-import {
-  publicProblemGroups,
-  publicProblemSlice,
-} from "../operations/problem-public-read";
 let backgroundQueue: ReturnType<typeof captureBackgroundQueue>;
 beforeEach(() => {
   backgroundQueue = captureBackgroundQueue();
@@ -175,17 +171,26 @@ describe("problems — orphaned products", () => {
   });
 });
 
+async function declaredProblems(db: Database, cohort: string) {
+  const pending = await getDb(db).execute<{ kind: string; key: string }>(sql`
+    SELECT "scopeKind" AS kind, "scopeKey" AS key FROM "ScopeDirty"
+    WHERE "scopeKind" IN ('bankEvent', 'purchaseEvent') AND "scopeKey" LIKE 'work:%'`);
+  await reconcileNow(db, pending.rows);
+  return (
+    await getDb(db).execute<{ id: string; gap: { input: string } }>(sql`
+    SELECT e.shortcode AS id, gap
+    FROM "ScopeState" s
+    CROSS JOIN LATERAL jsonb_array_elements(s.gaps) gap
+    JOIN "Entity" e ON e.id::text = split_part(s."scopeKey", ':', 3)
+    WHERE s."scopeKey" LIKE 'work:%' AND gap->>'cohort' = ${cohort}
+    ORDER BY e.shortcode
+  `)
+  ).rows;
+}
+
 describe("problems — charges not reconciling", () => {
   const ctx = withTestDb();
-  const publishedProblems = async (_db: Database) => {
-    await publishQualityFixtures(ctx.db, "purchase");
-    return {
-      purchasesNotReconciling: await problemItems(
-        ctx.db,
-        "purchasesNotReconciling",
-      ),
-    };
-  };
+  const paperwork = () => declaredProblems(ctx.db, "purchasesNotReconciling");
 
   const seedLine = (overrides: Partial<ExpenseCreateInput>) =>
     unwrap(createRepoEntity(ctx, "expense", makeExpenseInput(overrides)));
@@ -193,7 +198,7 @@ describe("problems — charges not reconciling", () => {
   const setStated = (id: PurchaseShortcode, statedTotal: number) =>
     unwrap(updatePurchase(ctx.db, id, { statedTotal }, ctx.actor));
 
-  it("flags charges whose lines don't add up, biggest gap first, and leaves a matching one alone", async () => {
+  it("declares paperwork gaps without modifying a matching or mismatched Purchase", async () => {
     const big = await seedLine({
       name: "big gap line",
       cost: 300,
@@ -233,58 +238,21 @@ describe("problems — charges not reconciling", () => {
       100,
     );
 
-    const { purchasesNotReconciling } = await publishedProblems(ctx.db);
-
-    expect(purchasesNotReconciling.map((c) => c.id)).toEqual([
-      bigCharge.id,
-      smallCharge.id,
-    ]);
-    expect(purchasesNotReconciling.map((c) => c.id)).not.toContain(okCharge.id);
-    expect(purchasesNotReconciling[1]).toMatchObject({
-      id: smallCharge.id,
-      vendorName: "Reconcile Depot",
-      orderId: "RD-SMALL",
-      statedTotal: 100,
-      expenseTotal: 85,
-      expenseCount: 1,
-    });
-    const selected = await publicProblemGroups(
-      ctx.db,
-      { purchasesNotReconciling },
-      problemsFastSchema.pick({ purchasesNotReconciling: true }),
+    const scopedIds = await Promise.all(
+      [bigCharge.id, smallCharge.id, okCharge.id].map(async (code) =>
+        parseEntityId(
+          "purchase",
+          (await resolveLiveShortcode(ctx.db, code, "purchase"))!,
+        ),
+      ),
     );
-    const page = await publicProblemSlice(ctx.db, {
-      type: "purchasesNotReconciling",
-      total: 2,
-      items: [purchasesNotReconciling[0]],
-    });
-    expect(page.total).toBe(2);
-    expect(page.items).toHaveLength(1);
-    expect(page.items[0]).toMatchObject({ id: purchasesNotReconciling[0]?.id });
-    const clients = createTestRequestContext(ctx.db);
-    const second = await findProblemByType(
-      ctx.db,
-      "purchasesNotReconciling",
-      clients.upcLookupClient,
-      clients.usdaClient,
-      { pageIndex: 1, pageSize: 1 },
+    const read = () =>
+      Promise.all(scopedIds.map((id) => readPurchaseById(ctx.db, id)));
+    const before = await read();
+    expect((await paperwork()).map((row) => row.id).sort()).toEqual(
+      [bigCharge.id, smallCharge.id].sort(),
     );
-    expect(second.total).toBe(2);
-    expect((await publicProblemSlice(ctx.db, second)).items).toMatchObject([
-      { id: purchasesNotReconciling[1]?.id },
-    ]);
-    const publicRow = selected.purchasesNotReconciling[1];
-    expect(publicRow).not.toHaveProperty("expenseTotal");
-    expect(publicRow).not.toHaveProperty("expenseCount");
-    expect(publicRow).not.toHaveProperty("vendorId");
-    expect(publicRow).toMatchObject({
-      observation: { expenseTotal: 85, expenseCount: 1 },
-      fields: {
-        expenseTotal: { result: { kind: expect.any(String) } },
-        expenseCount: { result: { kind: expect.any(String) } },
-        vendorId: { current: { controls: { kind: expect.any(String) } } },
-      },
-    });
+    expect(await read()).toEqual(before);
   });
 
   it("excludes differences fully explained by posted refund evidence", async () => {
@@ -336,9 +304,12 @@ describe("problems — charges not reconciling", () => {
       notes: null,
     });
 
-    expect(
-      (await publishedProblems(ctx.db)).purchasesNotReconciling,
-    ).toHaveLength(1);
+    await raiseKeys(
+      ctx.db,
+      [rowKey("FinancialTransaction", refund.id)],
+      "synthetic settlement inserted",
+    );
+    expect(await paperwork()).toHaveLength(1);
 
     await updateBankTransactionsWhere(
       ctx.db,
@@ -346,9 +317,7 @@ describe("problems — charges not reconciling", () => {
       eq(financialTransaction.id, refund.id),
     );
 
-    expect((await publishedProblems(ctx.db)).purchasesNotReconciling).toEqual(
-      [],
-    );
+    expect(await paperwork()).toEqual([]);
   });
 });
 
@@ -359,7 +328,7 @@ describe("problems — duplicate spend candidates", () => {
     unwrap(createRepoEntity(ctx, "expense", makeExpenseInput(overrides)));
 
   const candidates = async () =>
-    await problemItems(ctx.db, "duplicateSpendCandidates");
+    await declaredProblems(ctx.db, "duplicateSpendCandidates");
 
   it("flags an unlinked lump matching a purchase's expense total", async () => {
     await seedLine({
@@ -387,18 +356,14 @@ describe("problems — duplicate spend candidates", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       id: lump.id,
-      cost: 43.43,
-      matchedOn: "expense_total",
-      dayDelta: 0,
-      purchaseExpenseTotal: 43.43,
-      purchaseExpenseCount: 2,
-      alternateMatchCount: 0,
+      gap: { input: expect.stringContaining("0 days apart") },
     });
-    expect(rows[0]?.nameSimilarity).toBeGreaterThanOrEqual(0.15);
+    await updateExpense(ctx.db, lump.id, { cost: 42 }, ctx.actor);
+    expect(await candidates()).toEqual([]);
   });
 
   it("ignores a same-amount, same-day collision between unrelated things", async () => {
-    await seedLine({
+    const ordered = await seedLine({
       name: "monoprice cat6a ethernet patch cable",
       cost: 22,
       date: "2024-02-16",
@@ -406,8 +371,27 @@ describe("problems — duplicate spend candidates", () => {
       orderId: "CM-1",
     });
     await seedLine({ name: "fiskars pruners", cost: 22, date: "2024-02-16" });
+    const unrelated = await seedLine({
+      name: "monoprice cat6a ethernet patch cable",
+      cost: 12,
+      date: "2024-02-16",
+    });
 
     expect(await candidates()).toEqual([]);
+    await updateExpense(
+      ctx.db,
+      ordered.id,
+      { name: "Synthetic Cat6a patch cord" },
+      ctx.actor,
+    );
+    const pending = await getDb(ctx.db).execute(
+      sql`
+      SELECT d."scopeKey" FROM "ScopeDirty" d JOIN "Entity" e ON d."scopeKey" = 'work:expense:' || e.id::text
+      WHERE d."scopeKind" = 'purchaseEvent' AND e.shortcode = ${unrelated.id}
+    `,
+      "objects",
+    );
+    expect(pending).toEqual([]);
   });
 });
 
@@ -416,16 +400,6 @@ describe("problems — duplicate spend candidates", () => {
 // stated total against its own lines and never looks at a card statement.
 describe("problems — purchase financial settlement mismatches", () => {
   const ctx = withTestDb();
-  const publishedProblems = async (_db: Database) => {
-    await publishQualityFixtures(ctx.db, "purchase");
-    return {
-      purchaseFinancialSettlementMismatches: await problemItems(
-        ctx.db,
-        "purchaseFinancialSettlementMismatches",
-      ),
-    };
-  };
-
   const seedLine = (overrides: Partial<ExpenseCreateInput>) =>
     unwrap(createRepoEntity(ctx, "expense", makeExpenseInput(overrides)));
 
@@ -461,7 +435,7 @@ describe("problems — purchase financial settlement mismatches", () => {
       "purchase",
       (await resolveLiveShortcode(ctx.db, purchaseShortcode, "purchase"))!,
     );
-    return await insertSettlementTransaction(ctx.db, {
+    const transaction = await insertSettlementTransaction(ctx.db, {
       accountId,
       purchaseId,
       kind: "purchase",
@@ -474,13 +448,16 @@ describe("problems — purchase financial settlement mismatches", () => {
       sourceCategory: null,
       notes: null,
     });
+    await raiseKeys(
+      ctx.db,
+      [rowKey("FinancialTransaction", transaction.id)],
+      "synthetic settlement inserted",
+    );
+    return transaction;
   };
 
-  const mismatches = async () => {
-    await publishQualityFixtures(ctx.db, "purchase");
-    return (await publishedProblems(ctx.db))
-      .purchaseFinancialSettlementMismatches;
-  };
+  const mismatches = () =>
+    declaredProblems(ctx.db, "purchaseFinancialSettlementMismatches");
 
   it("flags an underpaid purchase and distinguishes balanced observed and posted settlement", async () => {
     const settled = await seedLine({
@@ -521,17 +498,6 @@ describe("problems — purchase financial settlement mismatches", () => {
 
     const rows = await mismatches();
     expect(rows.map((row) => row.id)).toEqual([short.purchaseId]);
-    expect(rows[0]).toMatchObject({
-      vendorName: "Settle Depot",
-      expenseTotal: 120,
-      financialReconciliation: {
-        status: "mismatch",
-        postedTransactionCount: 1,
-        outstandingTransactionCount: 0,
-        postedTotal: 95,
-        delta: -25,
-      },
-    });
     expect(
       (await readPurchaseById(ctx.db, observedId)).financialReconciliation,
     ).toMatchObject({
@@ -563,6 +529,7 @@ describe("problems — purchase financial settlement mismatches", () => {
     expect((await mismatches()).map((row) => row.id)).toEqual([
       purchaseShortcode,
     ]);
+    await publishQualityFixtures(ctx.db, "purchase");
     expect(
       (
         await purchaseScaffold.read(ctx.db, {
@@ -591,6 +558,7 @@ describe("problems — purchase financial settlement mismatches", () => {
       }),
     );
     expect(await mismatches()).toEqual([]);
+    await publishQualityFixtures(ctx.db, "purchase");
     expect(
       (
         await purchaseScaffold.read(ctx.db, {
@@ -614,8 +582,10 @@ describe("problems — purchase financial settlement mismatches", () => {
     // incurred/planned status and settlement amounts; raw financial deltas remain live.
     await updateExpense(ctx.db, mismatched.id, { cost: 120.01 }, ctx.actor);
     expect(await mismatches()).toEqual([]);
+    await publishQualityFixtures(ctx.db, "purchase");
     await updateExpense(ctx.db, mismatched.id, { future: true }, ctx.actor);
     expect(await mismatches()).toEqual([]);
+    await publishQualityFixtures(ctx.db, "purchase");
     expect(
       (await readPurchaseById(ctx.db, purchaseId)).dataQuality.exceptions,
     ).toContainEqual(
@@ -631,6 +601,7 @@ describe("problems — purchase financial settlement mismatches", () => {
       ctx.actor,
     );
     expect(await mismatches()).toEqual([]);
+    await publishQualityFixtures(ctx.db, "purchase");
   });
 
   it("compares against incurred spend only, so a planned line can't manufacture a mismatch", async () => {
@@ -657,6 +628,7 @@ describe("problems — purchase financial settlement mismatches", () => {
     );
 
     expect(await mismatches()).toEqual([]);
+    await publishQualityFixtures(ctx.db, "purchase");
   });
 
   // Existence checks must still prefer projected totals while
@@ -685,6 +657,7 @@ describe("problems — purchase financial settlement mismatches", () => {
       postedDate: null,
     });
     expect(await mismatches()).toEqual([]);
+    await publishQualityFixtures(ctx.db, "purchase");
     await updateFinancialTransaction(
       ctx.db,
       parseShortcodeFor("financialTransaction", pending.shortcode),
@@ -705,6 +678,7 @@ describe("problems — purchase financial settlement mismatches", () => {
       ctx.actor,
     );
     expect(await mismatches()).toEqual([]);
+    await publishQualityFixtures(ctx.db, "purchase");
     await updateFinancialTransaction(
       ctx.db,
       parseShortcodeFor("financialTransaction", posted.shortcode),
@@ -712,6 +686,7 @@ describe("problems — purchase financial settlement mismatches", () => {
       ctx.actor,
     );
     expect(await mismatches()).toEqual([]);
+    await publishQualityFixtures(ctx.db, "purchase");
   });
 });
 
