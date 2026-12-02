@@ -416,7 +416,9 @@ export async function purchaserQuestionActions(
       row.checksum
         ? [
             currentPurchaserQuestion(db, row.id, row.checksum).then(
-              async (question) => {
+              async (
+                question,
+              ): Promise<readonly [string, KernelGapAction[]]> => {
                 const group = question
                   ? await checkedPurchaserGroup(db, row.id, question)
                   : null;
@@ -428,7 +430,7 @@ export async function purchaserQuestionActions(
                   question &&
                   standing.updatedAt > question.completedAt
                 )
-                  return [row.shortcode, []] as const;
+                  return [row.shortcode, []];
                 return [
                   row.shortcode,
                   members.flatMap((member): KernelGapAction[] => {
@@ -460,7 +462,7 @@ export async function purchaserQuestionActions(
                         ]
                       : [exact];
                   }),
-                ] as const;
+                ];
               },
             ),
           ]
