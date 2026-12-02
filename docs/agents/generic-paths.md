@@ -216,8 +216,9 @@ and retain their behavior checks; passing the helper's own tests proves only tha
 - Retries and waiting: `sleep`, `retryWithBackoff`, `pollUntil`
   (`@cubby/shared/retry`). `retryAfterMs` parses every received `Retry-After`;
   callers keep their own default and bounds. Every lease heartbeat uses
-  `renewEvery`: renewals never overlap and stopping awaits the one in flight;
-  never a hand-rolled `setInterval`. Lazily loaded AI transport
+  `renewEvery`: renewals never overlap, a tick that lands during a renewal runs
+  once it settles, and stopping awaits the one in flight; never a hand-rolled
+  `setInterval`. Lazily loaded AI transport
   (`decision-model.ts`, `gateway-forward.ts`) runs deadlines on Effect, and
   the Run detail's agent stream (`features/run/agent-observation.ts`)
   reconnects on an Effect retry over `reconnectDelay`. Effect stays out of the

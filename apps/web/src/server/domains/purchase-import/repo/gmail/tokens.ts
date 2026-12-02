@@ -68,6 +68,8 @@ export type GmailTokenResolverOptions = {
   now?: () => Date;
   refreshSkewMs?: number;
   readOnly?: boolean;
+  /** Aborts the token refresh, such as once the caller's claim lapses. */
+  signal?: AbortSignal;
 };
 
 const googleRefreshResponse = z.object({
@@ -96,11 +98,14 @@ const isFresh = (
 
 const parseRefreshResponse = async (
   response: Response,
+  signal: AbortSignal,
 ): Promise<GoogleRefreshResponse> => {
   let body: GoogleRefreshResponse = {};
   try {
     body = googleRefreshResponse.parse(await response.json());
   } catch {
+    // An aborted body read is a timeout or lost claim, not a refusal.
+    signal.throwIfAborted();
     // SILENT: an unparseable body leaves `body` at its `{}` default; the
     // `!response.ok` branch below already falls back to `HTTP ${status}`
     // when none of `body`'s fields are usable.
@@ -144,6 +149,7 @@ export const createGmailAccessTokenResolver = (
       );
     }
 
+    const signal = gmailRequestSignal(options.signal);
     const response = await fetcher(tokenEndpoint, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
@@ -153,9 +159,12 @@ export const createGmailAccessTokenResolver = (
         grant_type: "refresh_token",
         refresh_token: account.refreshToken,
       }).toString(),
-      signal: gmailRequestSignal(),
+      signal,
+    }).catch((error: unknown) => {
+      signal.throwIfAborted();
+      throw error;
     });
-    const body = await parseRefreshResponse(response);
+    const body = await parseRefreshResponse(response, signal);
     if (!isUsableToken(body.access_token)) {
       throw new GmailAuthorizationError(
         "Gmail token refresh returned no access token",
@@ -178,7 +187,6 @@ export const createGmailAccessTokenResolver = (
 
 export type GmailProviderFactoryOptions = GmailTokenResolverOptions & {
   gmailBaseUrl?: string;
-  signal?: AbortSignal;
 };
 
 export const createGmailProviderFactory = (

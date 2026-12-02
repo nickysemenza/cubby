@@ -131,17 +131,23 @@ export async function pollUntil<T>(
 }
 
 /**
- * Call `renew` every `everyMs` until the returned stop is awaited. A tick
- * while a renewal is in flight is skipped, so renewals never overlap, and
- * stopping waits for the one in flight.
+ * Call `renew` every `everyMs` until the returned stop is awaited. Renewals
+ * never overlap: ticks during a renewal collapse into one that runs as soon as
+ * it settles, so a slow renewal cannot push the next past the lease. Stopping
+ * drops that pending tick and waits for the renewal in flight.
  */
 export function renewEvery(
   everyMs: number,
   renew: () => Promise<boolean | void>,
 ): () => Promise<void> {
   let inFlight: Promise<void> | undefined;
-  const timer = setInterval(() => {
-    inFlight ??= renew()
+  let pending = false;
+  const tick = () => {
+    if (inFlight) {
+      pending = true;
+      return;
+    }
+    inFlight = renew()
       .then(
         () => undefined,
         () => {
@@ -151,10 +157,16 @@ export function renewEvery(
       )
       .finally(() => {
         inFlight = undefined;
+        if (pending) {
+          pending = false;
+          tick();
+        }
       });
-  }, everyMs);
+  };
+  const timer = setInterval(tick, everyMs);
   return async () => {
     clearInterval(timer);
+    pending = false;
     await inFlight;
   };
 }

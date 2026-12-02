@@ -40,6 +40,7 @@ import {
 } from "~/server/domains/run/repo/run-finding";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { findOrCreateWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { assertWorkflowEffect } from "~/server/workflows/runs/execution";
 
 import {
   deferEmailStateReconcile,
@@ -465,6 +466,8 @@ export async function recordEmailRetrievalFailure(
   },
 ) {
   await publicationHouseholdWrite(db, async (tx) => {
+    // A lapsed claim's failed read may be its own abort; only a live owner records it.
+    await assertWorkflowEffect(databaseForTransaction(tx));
     const { row } = await findOrCreateWithShortcode(tx, "email", {
       where: and(
         eq(

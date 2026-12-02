@@ -902,11 +902,16 @@ async function executeClaimedCalls(
       }
       const controller = new AbortController();
       const stopRenewing = renewEvery(RENEW_EVERY_MS, async () => {
-        const [held, cached] = await Promise.all([
+        // One rejection must not end this renewal while the other lease is
+        // still renewing; a false from either still aborts.
+        const leases = await Promise.allSettled([
           renewClaim(q, { table: "Ask", id: ask.id }, ask.token),
           askResponseClaims.renew(ask.inputHash, cacheToken),
         ]);
-        if (!held || !cached) controller.abort();
+        if (
+          leases.some((lease) => lease.status === "fulfilled" && !lease.value)
+        )
+          controller.abort();
       });
       const outcome = await runProduce(() =>
         kind.produce!(entry.input, {

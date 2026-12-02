@@ -22,7 +22,11 @@ const DEFAULT_BASE_URL = "https://gmail.googleapis.com/gmail/v1";
 // here instead of holding sync until the invocation limit.
 const GMAIL_REQUEST_TIMEOUT_MS = 60_000;
 
-/** One Gmail or token request's signal: its timeout, and the caller's when given. */
+/**
+ * One Gmail or token request's signal: its timeout, and the caller's when given.
+ * workerd rejects an aborted fetch or body read with a copy of the abort reason
+ * that drops its class, so a caller rethrows the signal's own reason.
+ */
 export const gmailRequestSignal = (signal?: AbortSignal): AbortSignal => {
   const timeout = AbortSignal.timeout(GMAIL_REQUEST_TIMEOUT_MS);
   return signal ? AbortSignal.any([signal, timeout]) : timeout;
@@ -110,42 +114,47 @@ export const createGmailApiClient = ({
     params?: URLSearchParams,
   ): Promise<T> => {
     let previous: Response | undefined;
-    const response = await retryWithBackoff(
-      async () => {
-        // A retry releases the preceding body before taking another connection.
-        await previous?.body?.cancel();
-        previous = await fetcher(pathFor(baseUrl, path, params), {
-          headers: {
-            accept: "application/json",
-            authorization: `Bearer ${accessToken}`,
-          },
-          signal: gmailRequestSignal(signal),
-        });
-        return previous;
-      },
-      {
-        sleep,
-        // Throttling and provider deadlines reach the shared cooldown owner
-        // before another request; server failures without a deadline retry here.
-        delayFor: (outcome, attempt) =>
-          outcome.ok &&
-          outcome.value.status >= 500 &&
-          !outcome.value.headers.has("retry-after") &&
-          attempt < 2
-            ? 500 * 2 ** attempt
-            : null,
-      },
-    );
-    if (response.ok) {
-      // Model-message admission is separate from retaining original attachments.
-      const bytes = await readResponseWithLimit(
-        response,
-        MAX_GMAIL_RESPONSE_BYTES,
+    try {
+      const response = await retryWithBackoff(
+        async () => {
+          // A retry releases the preceding body before taking another connection.
+          await previous?.body?.cancel();
+          previous = await fetcher(pathFor(baseUrl, path, params), {
+            headers: {
+              accept: "application/json",
+              authorization: `Bearer ${accessToken}`,
+            },
+            signal: gmailRequestSignal(signal),
+          });
+          return previous;
+        },
+        {
+          sleep,
+          // Throttling and provider deadlines reach the shared cooldown owner
+          // before another request; server failures without a deadline retry here.
+          delayFor: (outcome, attempt) =>
+            outcome.ok &&
+            outcome.value.status >= 500 &&
+            !outcome.value.headers.has("retry-after") &&
+            attempt < 2
+              ? 500 * 2 ** attempt
+              : null,
+        },
       );
-      // SAFETY: Each caller supplies the owned Gmail response type; normalization validates persistence fields.
-      return JSON.parse(new TextDecoder().decode(bytes)) as T;
+      if (response.ok) {
+        // Model-message admission is separate from retaining original attachments.
+        const bytes = await readResponseWithLimit(
+          response,
+          MAX_GMAIL_RESPONSE_BYTES,
+        );
+        // SAFETY: Each caller supplies the owned Gmail response type; normalization validates persistence fields.
+        return JSON.parse(new TextDecoder().decode(bytes)) as T;
+      }
+      throw await parseError(response);
+    } catch (error) {
+      signal?.throwIfAborted();
+      throw error;
     }
-    throw await parseError(response);
   };
 
   return {

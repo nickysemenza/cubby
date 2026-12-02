@@ -224,6 +224,26 @@ describe("Gmail API client", () => {
     }
   });
 
+  it("rejects a body read its caller aborted with the caller's reason", async () => {
+    const caller = new AbortController();
+    const lapsed = new Error("Synthetic lapsed claim");
+    const client = createGmailApiClient({
+      accessToken: "token-placeholder",
+      signal: caller.signal,
+      // workerd fails the read with a copy of the reason that drops its class.
+      fetcher: async () =>
+        new Response(
+          new ReadableStream({
+            start(body) {
+              caller.abort(lapsed);
+              body.error(new Error(lapsed.message));
+            },
+          }),
+        ),
+    });
+    await expect(client.getMessage("m-api")).rejects.toBe(lapsed);
+  });
+
   it("preserves Gmail's reason and status for history expiry", async () => {
     const client = createGmailApiClient({
       accessToken: "token-placeholder",
