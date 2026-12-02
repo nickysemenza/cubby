@@ -1215,7 +1215,7 @@ describe("scheduled Gmail discovery", () => {
         kind: "listed",
         more: true,
       });
-      await saveMailDiscoveryBatch(ctx.db, search, 0, seam);
+      await saveMailDiscoveryBatch(ctx.db, search, 0, seam, undefined, true);
       expect(await listMailDiscovery(ctx.db, search, seam)).toEqual({
         kind: "listed",
         more: false,
@@ -1231,10 +1231,10 @@ describe("scheduled Gmail discovery", () => {
       });
       expect(searchPages).toEqual([undefined, "synthetic-page-two"]);
       expect(historyStarts).toEqual(["110"]);
-      expect(research).toHaveBeenCalledTimes(3);
+      expect(research).toHaveBeenCalledTimes(2);
       expect(
         research.mock.calls.map(([, input]) => input.memberRequested),
-      ).toEqual([member, member, member]);
+      ).toEqual([member, member]);
       const [cursor] = await getDb(ctx.db).select().from(mailboxCursor);
       expect(cursor?.coverage).toMatchObject({
         broad: { pageToken: null, completed: false },
@@ -1557,7 +1557,7 @@ describe("scheduled Gmail discovery", () => {
     expect(await saveMailDiscoveryBatch(ctx.db, state.params, 0, seam)).toEqual(
       { kind: "done" },
     );
-    expect(sizes).toEqual([5, 5, 1]);
+    expect(sizes).toEqual([11]);
     expect(await getDb(ctx.db).select().from(orderMail)).toHaveLength(11);
     expect(
       (await getDb(ctx.db).select().from(mailboxCursor))[0]?.coverage,

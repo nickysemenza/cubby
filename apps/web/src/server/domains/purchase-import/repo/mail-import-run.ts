@@ -770,6 +770,9 @@ async function partitionOwnership(
         candidate.messageId === source.messageId,
     );
     if (skipsSource(message, source, controlledParentRunId)) continue;
+    // The locked row and retained source agree on the bytes. Automatic
+    // rediscovery cannot reopen a completed import of those bytes.
+    if (message?.status === "completed" && !memberSelection) continue;
     const owner = await readMailSourceHolderRun(tx, partyId, message);
     // A new evidence revision readmits an unsettled Email from any ended holder,
     // failed and retired ones included; the per-revision guard below is what

@@ -82,6 +82,13 @@ export const purchaseDispatchPass = definePass({
             done: false,
             availableAt: quietHoursEnd() ?? new Date(),
           };
+        if (typeof working === "object")
+          return {
+            cursor: { ...cursor, events: [] },
+            done: false,
+            availableAt: new Date(working.availableAt),
+            waitCause: "in_flight",
+          };
         if (!working) {
           const stopped = await readRun(db, runId);
           if (

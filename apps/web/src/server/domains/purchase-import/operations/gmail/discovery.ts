@@ -23,6 +23,7 @@ import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { UnparsedError } from "~/lib/error-utils";
+import { senderAddress } from "~/lib/vendor/domains";
 import { grantPaid } from "~/server/ai/funding-wait";
 import type { Database } from "~/server/db";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
@@ -705,6 +706,7 @@ export async function saveMailDiscoveryBatch(
   index: number,
   ports: DiscoveryPorts = {},
   begun?: ClaimedDiscovery,
+  morePages?: boolean,
 ): Promise<{ kind: "stopped" } | { kind: "more" } | { kind: "done" }> {
   const claimed = begun ?? (await claimDiscovery(db, params));
   if (!claimed) return { kind: "stopped" };
@@ -772,14 +774,6 @@ export async function saveMailDiscoveryBatch(
               )
           ).flatMap((row) => (row.id ? [row.id] : []))
         : ingested.orderMailIds;
-    const importMailIds = [
-      ...new Set([
-        ...pageImportMailIds,
-        ...(claimed.input.controlled && index === 0
-          ? await retainedControlledMailIds(db, claimed.row.id)
-          : []),
-      ]),
-    ];
     const retained = [
       ...new Set([...(page.retainedOrderMailIds ?? []), ...pageImportMailIds]),
     ];
@@ -795,11 +789,29 @@ export async function saveMailDiscoveryBatch(
         .returning({ id: runTable.id });
       if (!saved) return { kind: "stopped" };
     }
-    const importing =
-      claimed.input.executionPolicy === "import" && importMailIds.length > 0;
-    if (importing) {
+    const importing = claimed.input.executionPolicy === "import";
+    const importMailIds =
+      importing && !more
+        ? [
+            ...new Set([
+              ...(claimed.progress.pendingImportOrderMailIds ?? []),
+              ...retained,
+              ...(claimed.input.controlled && index === 0
+                ? await retainedControlledMailIds(db, claimed.row.id)
+                : []),
+            ]),
+          ]
+        : [];
+    // Flush early on long histories to bound progress and the age of the oldest batch.
+    const flush =
+      importMailIds.length > 0 && (!morePages || importMailIds.length >= 50);
+    if (flush) {
       const memberRequested = await runPassMemberRequested(db, claimed.row.id);
-      for (let offset = 0; offset < importMailIds.length; offset += 50) {
+      for (const messageIds of await mailAdmissionBatches(
+        db,
+        claimed,
+        importMailIds,
+      )) {
         if (!(await discoveryStillClaimed(db, params)))
           return { kind: "stopped" };
         // Admission commits durable child dispatch intent. An existing child's
@@ -814,7 +826,7 @@ export async function saveMailDiscoveryBatch(
           automatic: true,
           memberRequested,
           mailboxId: claimed.input.mailboxId,
-          messageIds: importMailIds.slice(offset, offset + 50),
+          messageIds,
         });
       }
     }
@@ -902,6 +914,8 @@ export async function saveMailDiscoveryBatch(
         deleted: batchProgress.deleted + removed.size,
         events: current.events + events.saved,
         droppedEvents: current.droppedEvents + events.dropped,
+        pendingImportOrderMailIds:
+          flush || !importMailIds.length ? undefined : importMailIds,
       };
       delete progress.page;
       await getDb(tx)
@@ -923,6 +937,41 @@ export async function saveMailDiscoveryBatch(
     if (await pauseAuthorization(db, params, error)) return { kind: "stopped" };
     throw error;
   }
+}
+
+async function mailAdmissionBatches(
+  db: Database,
+  claimed: ClaimedDiscovery,
+  ids: string[],
+) {
+  const rows = await getDb(db)
+    .select({ id: emailTable.orderMailId, sender: emailTable.sender })
+    .from(emailTable)
+    .where(
+      and(
+        eq(emailTable.ledgerPartyId, claimed.ledgerPartyId),
+        eq(emailTable.mailboxId, claimed.input.mailboxId),
+        inArray(emailTable.orderMailId, ids),
+        ne(emailTable.status, "completed"),
+        notDeleted(emailTable),
+      ),
+    );
+  const senders = new Map(
+    rows.map(({ id, sender }) => [id, sender ? senderAddress(sender) : null]),
+  );
+  const groups = new Map<string, string[]>();
+  for (const id of ids) {
+    if (!senders.has(id)) continue;
+    const key = senders.get(id) ?? id;
+    const group = groups.get(key);
+    if (group) group.push(id);
+    else groups.set(key, [id]);
+  }
+  return [...groups.values()].flatMap((group) =>
+    Array.from({ length: Math.ceil(group.length / 50) }, (_, index) =>
+      group.slice(index * 50, index * 50 + 50),
+    ),
+  );
 }
 
 export async function finishMailDiscovery(
@@ -1136,6 +1185,7 @@ export async function advanceMailDiscoveryPage(
     cursor.index,
     ports,
     begun,
+    cursor.more,
   );
   if (saved.kind === "stopped") return stopDiscoveryPage(db, params);
   if (saved.kind === "more") return { done: false, cursor };

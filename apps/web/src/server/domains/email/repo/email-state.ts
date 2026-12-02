@@ -305,12 +305,40 @@ function outcomeFor(
                   : "not_imported"));
   const unresolved =
     judgment?.kind === "unresolved" && !accepted && !linked ? judgment : null;
-  const waiting = unresolved?.waitingOn;
+  const waitingOn = resolveWaitingTarget(unresolved?.waitingOn, c);
+  const missingTarget = outcomeKind === "waiting" && !waitingOn;
+  return emailImportOutcomeDetail.parse({
+    outcome: missingTarget ? "needs_research" : outcomeKind,
+    category: unresolved?.category ?? null,
+    executor: missingTarget
+      ? "agent"
+      : unresolved
+        ? MAIL_IMPORT_GAP_EXECUTOR[unresolved.category]
+        : null,
+    reason:
+      unresolved?.reason ??
+      (judgment?.kind === "unrelated" ? judgment.reason : null),
+    waitingOn,
+    runId:
+      holder?.shortcode ??
+      (operation
+        ? c.reference("run", operation.operation.runId, { format: "shortcode" })
+        : null),
+  });
+}
+
+function resolveWaitingTarget(
+  waiting: Extract<
+    z.infer<typeof mailImportOutcome>,
+    { kind: "unresolved" }
+  >["waitingOn"],
+  c: Pure,
+) {
   const code = (
     entity: "email" | "vendor" | "purchase" | "financialAccount",
     id: string | null,
   ) => (id ? c.reference(entity, id, { format: "shortcode" }) : null);
-  const waitingOn = !waiting
+  return !waiting
     ? null
     : waiting.kind === "email"
       ? (() => {
@@ -330,25 +358,28 @@ function outcomeFor(
               accountId: code("financialAccount", waiting.accountId),
             }
           : waiting.kind === "purchase"
-            ? {
-                kind: "purchase",
-                purchaseId: code("purchase", waiting.purchaseId),
-              }
+            ? (() => {
+                const id = code("purchase", waiting.purchaseId);
+                return id ? { kind: "purchase", purchaseId: id } : null;
+              })()
             : { ...waiting, vendorId: code("vendor", waiting.vendorId) };
-  return emailImportOutcomeDetail.parse({
-    outcome: outcomeKind,
-    category: unresolved?.category ?? null,
-    executor: unresolved ? MAIL_IMPORT_GAP_EXECUTOR[unresolved.category] : null,
-    reason:
-      unresolved?.reason ??
-      (judgment?.kind === "unrelated" ? judgment.reason : null),
-    waitingOn,
-    runId:
-      holder?.shortcode ??
-      (operation
-        ? c.reference("run", operation.operation.runId, { format: "shortcode" })
-        : null),
-  });
+}
+
+function waitingEvidence(
+  waiting: NonNullable<ReturnType<typeof outcomeFor>["waitingOn"]>,
+): string {
+  switch (waiting.kind) {
+    case "email":
+      return `Email ${waiting.emailId} to be imported or linked`;
+    case "order":
+      return `an accepted source for order ${waiting.orderId}`;
+    case "payment":
+      return `a posted ${waiting.currency} payment of ${waiting.amountMinor} minor units near ${waiting.on}${waiting.accountId ? ` on ${waiting.accountId}` : ""}`;
+    case "purchase":
+      return `a new accepted source or allocation for Purchase ${waiting.purchaseId}`;
+    case "receipt":
+      return `an accepted receipt of ${waiting.totalMinor} minor units dated ${waiting.on}${waiting.vendorId ? ` for Vendor ${waiting.vendorId}` : ""}`;
+  }
 }
 
 function publishImportQuestion(
@@ -1045,14 +1076,13 @@ export const emailState = defineReconciler<Input>({
       outcome.outcome !== "importing"
     )
       c.gap.evidence("whether this Email is relevant", "agent");
-    else if (
-      projected.classification === "related" &&
-      !links.some((value) => value.state === "linked")
-    )
+    else if (outcome.outcome === "waiting" && outcome.waitingOn)
       c.gap.evidence(
-        "accepted order details or a reviewed Purchase link",
+        waitingEvidence(outcome.waitingOn),
         sourceActor("the Email"),
       );
+    else if (outcome.outcome === "needs_research" && !input.importQuestion)
+      c.gap.agent("Unresolved mail import", { cohort: "email:import-gap" });
     publishImportQuestion(input, row, outcome.outcome, c);
     const value = emailRelationshipResult.parse({
       facts,

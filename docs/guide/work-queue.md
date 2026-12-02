@@ -166,7 +166,9 @@ the AI budget and paused Runs.
 
 The Email state reconciler publishes mail import research and identity holds
 from retained import outcomes. Research goes to an agent session. Purchaser
-and Purchase-link questions with offered choices go to Needs you. The Email
+and Purchase-link questions with offered choices go to Needs you. An Email
+import Evidence wait names its stored target and the evidence that reopens it.
+An unresolved import without a target for its wait goes to Agent work. The Email
 and Product quality publishers and the Product conversion publisher also
 publish their open Work gaps. When a source awaits publication, Work shows
 its coverage warning. A

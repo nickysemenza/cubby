@@ -522,7 +522,7 @@ class PurchaseImportRunAgentHost
 
   async work(
     claim: PurchaseCoordinatorClaim,
-  ): Promise<boolean | "quiet_hours"> {
+  ): ReturnType<PurchaseImportRunAgentRpc["work"]> {
     assertNotInMaintenance(this.env);
     return this.runUnderClaim(
       claim,
@@ -566,9 +566,10 @@ class PurchaseImportRunAgentHost
           await this.ctx.storage.delete(key);
         }
         await agent.alarm();
-        const working = await agent.working();
-        if (!working) await this.clearAdmission(claim.token);
-        return working;
+        const wake = await agent.wake();
+        if (wake.active) return true;
+        await this.clearAdmission(claim.token);
+        return wake.at === undefined ? false : { availableAt: wake.at };
       },
       false,
     );
