@@ -387,8 +387,8 @@ describe("vendor repository — spend rollup", () => {
           sorts: [],
           pagination: page,
         }),
-      // Includes the page's single batched kernel machinery read.
-      { statements: 16, parameters: 27 },
+      // Includes the batched kernel read and BEGIN, local timeout, COMMIT for quality.
+      { statements: 19, parameters: 27 },
     );
     expect(
       listed.data.find((row) => row.id === sellerRef)?.brandedProductCount,
