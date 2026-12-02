@@ -51,8 +51,10 @@ No ChatGPT token is returned to the browser or saved by the CLI.
 The Mac can close after setup; Workers owns refreshes.
 
 The shared household connection lives in the `CHATGPT_PLAN` SQLite Durable
-Object named `household`. Its RPC surface returns account status, models and
-inference responses, never access or refresh tokens. The HTTP `chatgpt.connect`
+Object named `household`. Its RPC surface returns account status, plan
+availability, models and inference responses, never access or refresh tokens.
+Usage accounting reports each plan call's outcome to it; availability pauses
+the plan after a quota refusal recorded within the last window. The HTTP `chatgpt.connect`
 operation calls the internal `authorizePlan` RPC because Cloudflare reserves
 `connect` on Durable Object stubs for sockets. A real Workers regression test
 checks that authorization reaches session validation across this boundary.

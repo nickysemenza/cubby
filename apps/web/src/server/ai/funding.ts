@@ -6,22 +6,17 @@ import type {
   FundingAvailability,
   FundingRefusalSource,
 } from "@cubby/schemas/mail-import-settings";
-import { classifyFundingRefusal } from "@cubby/shared/ai/funding-refusal";
 import { CUBBY_AI_GATEWAY_ID } from "@cubby/shared/ai/gateway-metadata";
-import { and, desc, eq, gte } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 
 import { getAiGatewayEgress } from "~/server/cf-env";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
-import { aiUsage, run } from "~/server/db/schema";
+import { run } from "~/server/db/schema";
 import { readPaidGrant } from "~/server/domains/run/repo/paid-grant";
 
 import { budgetUsd, readAiBudget } from "./budget";
-import {
-  AI_BUDGET_WINDOW_MS,
-  aiBudgetWindow,
-  fundingResumeAt,
-} from "./budget-window";
+import { aiBudgetWindow, fundingResumeAt } from "./budget-window";
 import type { CreditRefusal } from "./gateway-egress-contract";
 
 /*
@@ -41,21 +36,16 @@ export async function planBudgetRefusal(db: Database): Promise<string | null> {
   // A quota refusal holds the plan until its probe deadline. Sending every
   // background request anyway made half of a coordinator's usage rows instant
   // plan failures (2026-11-11).
-  const availability = await readChatGptPlanAvailability(db);
+  const availability = await readChatGptPlanAvailability();
   return availability.state === "paused"
     ? `ChatGPT plan paused${availability.until ? ` until ${availability.until}` : " until the next window"}: ${availability.reason ?? "usage limit reached"}`
     : null;
 }
 
-const RECENT_MS = AI_BUDGET_WINDOW_MS;
 export interface FundingStatusPorts {
   now?: Date;
-  /** The household plan connection; null where no plan storage exists. */
-  planConnection?: () => Promise<{
-    connected: boolean;
-    needsReauthorization: boolean;
-    issue?: string | null;
-  } | null>;
+  /** The plan Durable Object's availability; null where no plan storage exists. */
+  planAvailability?: (now: Date) => Promise<ChatGptPlanAvailability | null>;
   /** The egress Durable Object's recorded credit refusal; null without one. */
   creditRefusal?: () => Promise<CreditRefusal | null>;
   openaiCreditRefusal?: () => Promise<CreditRefusal | null>;
@@ -71,62 +61,20 @@ export async function resetFundingRefusal(source?: FundingRefusalSource) {
   await egress()?.resetFundingRefusal(source);
 }
 
-export async function readChatGptPlanAvailability(
-  db: Database,
-  {
-    now = new Date(),
-    // Loaded on use: the plan client stays out of the request-path bundle.
-    planConnection = async () =>
-      (await import("./chatgpt/client")).chatGptPlanConnection(),
-  }: FundingStatusPorts = {},
-): Promise<ChatGptPlanAvailability> {
-  const connection = await planConnection();
-  if (!connection?.connected)
-    return {
+/** The plan Durable Object owns its connection and its latest quota refusal. */
+export async function readChatGptPlanAvailability({
+  now = new Date(),
+  // Loaded on use: the plan client stays out of the request-path bundle.
+  planAvailability = async (at) =>
+    (await import("./chatgpt/client")).chatGptPlanAvailability(at.getTime()),
+}: FundingStatusPorts = {}): Promise<ChatGptPlanAvailability> {
+  return (
+    (await planAvailability(now)) ?? {
       state: "disconnected",
       until: null,
-      reason: connection
-        ? "The household ChatGPT plan is not connected."
-        : "ChatGPT plan storage is unavailable in this runtime.",
-    };
-  if (connection.needsReauthorization)
-    return {
-      state: "needs_reauthorization",
-      until: null,
-      reason:
-        connection.issue ?? "The household ChatGPT plan needs reauthorization.",
-    };
-  const [latest] = await getDb(db)
-    .select({ createdAt: aiUsage.createdAt, failure: aiUsage.failure })
-    .from(aiUsage)
-    .where(
-      and(
-        eq(aiUsage.transport, "chatgpt"),
-        gte(aiUsage.createdAt, new Date(now.getTime() - RECENT_MS)),
-      ),
-    )
-    .orderBy(desc(aiUsage.createdAt))
-    .limit(1);
-  // Only an exhausted quota pauses status; only OpenAI can supply its reset, and
-  // Cubby's window is a probe deadline.
-  const refusal = latest?.failure
-    ? classifyFundingRefusal(
-        { text: latest.failure, funding: "subscription" },
-        latest.createdAt.getTime(),
-      )
-    : null;
-  const quotaRefused = refusal?.kind === "plan_quota";
-  const until =
-    quotaRefused && refusal.until !== null ? new Date(refusal.until) : null;
-  const probeAt =
-    until ?? (latest ? aiBudgetWindow(latest.createdAt).end : null);
-  return quotaRefused && probeAt && probeAt > now
-    ? {
-        state: "paused",
-        until: until?.toISOString() ?? null,
-        reason: latest?.failure ?? null,
-      }
-    : { state: "available", until: null, reason: null };
+      reason: "ChatGPT plan storage is unavailable in this runtime.",
+    }
+  );
 }
 
 const refusalState = (refusal: CreditRefusal | null) =>
@@ -201,7 +149,7 @@ export async function readAiFundingStatus(
     { runs: number; work: number },
   ] = await Promise.all([
     readAiBudget(db, ports.now),
-    readChatGptPlanAvailability(db, ports),
+    readChatGptPlanAvailability(ports),
     creditRefusal(),
     openaiCreditRefusal(),
     paidRefusal(),

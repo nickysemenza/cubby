@@ -1,27 +1,23 @@
 import type { RunId } from "@cubby/schemas/identifiers";
-import {
-  aiUsageTransport,
-  type AiUsageTransport,
-} from "@cubby/schemas/telemetry";
+import type { AiUsageTransport } from "@cubby/schemas/telemetry";
 import { getErrorMessage } from "@cubby/shared";
+import { CUBBY_AI_GATEWAY_ID } from "@cubby/shared/ai/gateway-metadata";
 import { VISION_DECISION_MODEL } from "@cubby/shared/ai/models";
 import {
   atFlexTier,
-  aiCostEvidenceSchema,
   accountAiUsage,
   type AiAvoidedUsage,
   type AiCostEvidence,
 } from "@cubby/shared/ai/pricing";
 import { createLogger } from "@cubby/worker-tracing";
 import { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
-import { sql } from "drizzle-orm";
 
-import { afterResponse, getSourceRelease } from "~/server/cf-env";
-import type { Database } from "~/server/db";
 import {
-  repositoryQueries,
-  repositoryTransactionDatabase,
-} from "~/server/db/repository-access.boundary";
+  afterResponse,
+  getAiGatewayEgress,
+  getSourceRelease,
+} from "~/server/cf-env";
+import type { Database } from "~/server/db";
 import {
   insideProduce,
   recordProducedCost,
@@ -198,24 +194,40 @@ export async function recordAiUsage(
   input: RecordAiUsageInput,
   port: AiUsagePort = productionAiUsagePort,
 ): Promise<void> {
-  if (
-    port === productionAiUsagePort &&
+  const occurredAt = new Date();
+  const eventId = input.eventId ?? crypto.randomUUID();
+  const snapshot = port.snapshot ?? snapshotAiUsagePrice;
+  const clefTokens =
     input.transport === "gateway" &&
     input.model === VISION_DECISION_MODEL &&
     input.gatewayCacheStatus !== "hit" &&
     input.inputTokens != null &&
     input.inputTokens > 0
-  ) {
-    await recordWorkersAiUsage(db, input, input.inputTokens);
-    return;
-  }
-  const billing = insideProduce()
-    ? usageBilling(input, port.snapshot ?? snapshotAiUsagePrice)
-    : undefined;
-  if (billing) recordProducedCost(billing.then((row) => row.chargedCost));
-  const write = emitAiUsage(db, input, port, billing);
-  if (port.beforeReturn) await write;
-  else await afterResponse(write);
+      ? input.inputTokens
+      : null;
+  const billing =
+    clefTokens !== null
+      ? accountWorkersAiUsage(input, eventId, occurredAt, clefTokens).then(
+          (accounted) => usageBilling(accounted, snapshot),
+        )
+      : insideProduce()
+        ? usageBilling(input, snapshot)
+        : undefined;
+  if (billing && insideProduce())
+    recordProducedCost(billing.then((row) => row.chargedCost));
+  const write = emitAiUsage(
+    db,
+    { ...input, eventId },
+    occurredAt,
+    port,
+    billing,
+  );
+  const settled =
+    input.transport === "chatgpt"
+      ? Promise.all([write, notePlanOutcome(input, occurredAt)]).then(() => {})
+      : write;
+  if (port.beforeReturn) await settled;
+  else await afterResponse(settled);
 }
 
 // Cloudflare prices Clef at 21,818 neurons per million input tokens.
@@ -223,56 +235,72 @@ const CLEF_NEURONS_PER_TOKEN = 21_818 / 1_000_000;
 const DAILY_INCLUDED_NEURONS = 10_000;
 const USD_PER_NEURON = 0.011 / 1_000;
 
-/** Estimate the included and overage shares from the account usage Cubby can observe. */
-async function recordWorkersAiUsage(
-  db: Database,
+/**
+ * Splits a Clef call between the shared daily allowance and overage from the
+ * tokens the household egress object has claimed today. Without a claim the
+ * row keeps its unadjusted cost, so usage is never lost.
+ */
+async function accountWorkersAiUsage(
   input: RecordAiUsageInput,
+  eventId: string,
+  occurredAt: Date,
   tokens: number,
-) {
+): Promise<RecordAiUsageInput> {
   try {
-    await repositoryTransactionDatabase(db, async (tx) => {
-      const q = repositoryQueries(tx);
-      await q.execute(
-        sql`SELECT pg_advisory_xact_lock(hashtextextended('workers-ai-usage', 0))`,
-      );
-      const { rows } = await q.execute<{ tokens: number }>(sql`
-        SELECT coalesce(sum("inputTokens"), 0)::double precision AS tokens
-        FROM "AiUsage"
-        WHERE model = ${VISION_DECISION_MODEL} AND transport = ${aiUsageTransport.enum.gateway}
-          AND "createdAt" >= date_trunc(${"day"}, now() AT TIME ZONE 'UTC')
-          AND ("costEvidence"->>'billingReason') IS DISTINCT FROM ${aiCostEvidenceSchema.shape.billingReason.enum.cache}`);
-      const prior = (rows[0]?.tokens ?? 0) * CLEF_NEURONS_PER_TOKEN;
-      const current = tokens * CLEF_NEURONS_PER_TOKEN;
-      const overage = Math.max(
-        0,
-        current - Math.max(0, DAILY_INCLUDED_NEURONS - prior),
-      );
-      const accounted: RecordAiUsageInput = {
-        ...input,
-        costEvidence: {
-          standard: input.costEvidence?.standard ?? null,
-          charged: { source: "estimate", pricingSource: "caller" },
-          billingReason: overage ? "overage" : "included",
-          adjustment: {
-            chargedAmount: overage * USD_PER_NEURON,
-            description:
-              "Estimated from Cubby's recorded Workers AI usage and the shared daily allowance",
-          },
+    const egress = getAiGatewayEgress(CUBBY_AI_GATEWAY_ID);
+    if (!egress) throw new Error("AI_GATEWAY_EGRESS is unavailable");
+    const { priorTokens } = await egress.claimWorkersAiTokens(
+      // oxlint-disable-next-line cubby/no-ad-hoc-calendar-day -- Workers AI's allowance resets at 00:00 UTC
+      occurredAt.toISOString().slice(0, 10),
+      eventId,
+      tokens,
+    );
+    const prior = priorTokens * CLEF_NEURONS_PER_TOKEN;
+    const current = tokens * CLEF_NEURONS_PER_TOKEN;
+    const overage = Math.max(
+      0,
+      current - Math.max(0, DAILY_INCLUDED_NEURONS - prior),
+    );
+    return {
+      ...input,
+      costEvidence: {
+        standard: input.costEvidence?.standard ?? null,
+        charged: { source: "estimate", pricingSource: "caller" },
+        billingReason: overage ? "overage" : "included",
+        adjustment: {
+          chargedAmount: overage * USD_PER_NEURON,
+          description:
+            "Estimated from Cubby's recorded Workers AI usage and the shared daily allowance",
         },
-      };
-      const billing = usageBilling(accounted, snapshotAiUsagePrice);
-      if (insideProduce())
-        recordProducedCost(billing.then((row) => row.chargedCost));
-      await emitAiUsage(tx, accounted, inlineBudgetUsage, billing);
+      },
+    };
+  } catch (error) {
+    log.error("Workers AI usage accounting failed", {
+      error: getErrorMessage(error),
+    });
+    return input;
+  }
+}
+
+/** The plan Durable Object's availability reads the latest call's outcome. */
+async function notePlanOutcome(input: RecordAiUsageInput, occurredAt: Date) {
+  try {
+    const { noteChatGptPlanOutcome } = await import("./chatgpt/client");
+    await noteChatGptPlanOutcome({
+      occurredAtMs: occurredAt.getTime(),
+      failure: input.failure ? scrubErrorMessage(input.failure) : null,
     });
   } catch (error) {
-    log.error("Workers AI usage accounting failed", { error });
+    log.error("ChatGPT plan outcome was not recorded", {
+      error: getErrorMessage(error),
+    });
   }
 }
 
 async function emitAiUsage(
   db: Database,
-  input: RecordAiUsageInput,
+  input: RecordAiUsageInput & { eventId: string },
+  occurredAt: Date,
   port: AiUsagePort,
   billing?: ReturnType<typeof usageBilling>,
 ): Promise<void> {
@@ -280,8 +308,8 @@ async function emitAiUsage(
     await port.emit(db, {
       version: 1,
       queueType: "telemetry",
-      eventId: input.eventId ?? crypto.randomUUID(),
-      occurredAt: new Date().toISOString(),
+      eventId: input.eventId,
+      occurredAt: occurredAt.toISOString(),
       release: getSourceRelease().commit,
       type: "ai_usage",
       feature: input.feature,

@@ -596,3 +596,54 @@ describe("Jev BYOK egress", () => {
     );
   });
 });
+
+// A retried claim must not count its tokens twice, every caller must see the
+// day's earlier tokens, and past days must not accumulate.
+describe("Workers AI daily usage", () => {
+  it("claims each event once and forgets past days", async () => {
+    const name = crypto.randomUUID();
+    const first = env.AI_GATEWAY_EGRESS.getByName(name);
+    const second = env.AI_GATEWAY_EGRESS.getByName(name);
+    const today = new Date().toISOString().slice(0, 10);
+    expect(await first.claimWorkersAiTokens(today, "a", 100)).toEqual({
+      priorTokens: 0,
+    });
+    expect(await second.claimWorkersAiTokens(today, "b", 50)).toEqual({
+      priorTokens: 100,
+    });
+    expect(await second.claimWorkersAiTokens(today, "a", 100)).toEqual({
+      priorTokens: 0,
+    });
+    expect(await first.claimWorkersAiTokens(today, "c", 1)).toEqual({
+      priorTokens: 150,
+    });
+    await first.claimWorkersAiTokens("2000-01-01", "past", 900);
+    expect(
+      await first.claimWorkersAiTokens("2000-01-01", "past-retry", 1),
+    ).toEqual({ priorTokens: 0 });
+  });
+
+  // Populated baseline objects gain the ledger without losing held refusals.
+  it("migrates a populated baseline object", async () => {
+    const stub = env.AI_GATEWAY_EGRESS.getByName(crypto.randomUUID());
+    const now = Date.parse("2099-10-01T02:00:00Z");
+    await stub.noteCreditResponse(400, CONSOLE_LIMIT, now);
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec("DROP TABLE workers_ai_daily_claims");
+      state.storage.sql.exec("DROP TABLE workers_ai_daily_usage");
+      state.storage.sql.exec(
+        "DELETE FROM __drizzle_migrations WHERE name = ?",
+        "20261202222900_workers_ai_daily_usage",
+      );
+    });
+    await evictDurableObject(stub);
+    expect(await stub.creditRefusal(now)).toEqual({
+      until: NAMED_UNTIL,
+      reason: CONSOLE_LIMIT,
+    });
+    const today = new Date().toISOString().slice(0, 10);
+    expect(await stub.claimWorkersAiTokens(today, "first", 10)).toEqual({
+      priorTokens: 0,
+    });
+  });
+});

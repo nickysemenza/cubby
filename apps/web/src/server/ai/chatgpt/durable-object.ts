@@ -4,7 +4,11 @@ import type { GatewayQuery } from "@cubby/shared/ai/gateway-request";
 
 import { SqlDurableObject } from "~/server/durable-sql-object";
 
-import { ChatGptInferenceRequests, type ChatGptInferenceOptions } from "./rpc";
+import {
+  ChatGptInferenceRequests,
+  type ChatGptInferenceOptions,
+  type ChatGptPlanOutcome,
+} from "./rpc";
 import { ChatGptSession } from "./session";
 
 export class ChatGptPlanDurableObject extends SqlDurableObject {
@@ -48,5 +52,11 @@ export class ChatGptPlanDurableObject extends SqlDurableObject {
   }
   async cancel(requestId: string) {
     this.requests.cancel(requestId);
+  }
+  noteOutcome(input: ChatGptPlanOutcome) {
+    return this.session.noteOutcome(input);
+  }
+  availability(nowMs?: number) {
+    return this.session.availability(nowMs);
   }
 }

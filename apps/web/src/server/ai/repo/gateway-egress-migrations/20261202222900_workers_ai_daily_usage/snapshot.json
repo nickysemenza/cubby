@@ -1,0 +1,287 @@
+{
+  "version": "7",
+  "dialect": "sqlite",
+  "id": "b7589e61-2b23-4aa3-8136-a749e6010f40",
+  "prevIds": ["ef783afe-4701-4532-a299-e6c280587ac3"],
+  "ddl": [
+    {
+      "name": "cooldowns",
+      "entityType": "tables"
+    },
+    {
+      "name": "credit_epochs",
+      "entityType": "tables"
+    },
+    {
+      "name": "credit_refusals",
+      "entityType": "tables"
+    },
+    {
+      "name": "permits",
+      "entityType": "tables"
+    },
+    {
+      "name": "starts",
+      "entityType": "tables"
+    },
+    {
+      "name": "workers_ai_daily_claims",
+      "entityType": "tables"
+    },
+    {
+      "name": "workers_ai_daily_usage",
+      "entityType": "tables"
+    },
+    {
+      "table": "cooldowns",
+      "name": "bucket",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "cooldowns",
+      "name": "until_ms",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "credit_epochs",
+      "name": "bucket",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "credit_epochs",
+      "name": "epoch",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "credit_refusals",
+      "name": "bucket",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "credit_refusals",
+      "name": "until_ms",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "credit_refusals",
+      "name": "reason",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "credit_refusals",
+      "name": "probe_window",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "permits",
+      "name": "token",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "permits",
+      "name": "bucket",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "permits",
+      "name": "deadline",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "starts",
+      "name": "bucket",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "starts",
+      "name": "started",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "workers_ai_daily_claims",
+      "name": "event_id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "workers_ai_daily_claims",
+      "name": "day",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "workers_ai_daily_claims",
+      "name": "prior_tokens",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "workers_ai_daily_usage",
+      "name": "day",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "workers_ai_daily_usage",
+      "name": "tokens",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "starts",
+      "name": "starts_time",
+      "columns": [
+        {
+          "value": "started",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "workers_ai_daily_claims",
+      "name": "workers_ai_daily_claims_day",
+      "columns": [
+        {
+          "value": "day",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "cooldowns",
+      "name": "cooldowns_pk",
+      "columns": ["bucket"],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "credit_epochs",
+      "name": "credit_epochs_pk",
+      "columns": ["bucket"],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "credit_refusals",
+      "name": "credit_refusals_pk",
+      "columns": ["bucket"],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "permits",
+      "name": "permits_pk",
+      "columns": ["token"],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "workers_ai_daily_claims",
+      "name": "workers_ai_daily_claims_pk",
+      "columns": ["event_id"],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "workers_ai_daily_usage",
+      "name": "workers_ai_daily_usage_pk",
+      "columns": ["day"],
+      "nameExplicit": false,
+      "entityType": "pks"
+    }
+  ],
+  "renames": []
+}

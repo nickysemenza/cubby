@@ -771,7 +771,8 @@ gateway, retry, cache and usage paths. Media limits and payloads belong to
 Workers AI image identification has standing approval to exceed the daily
 included allocation. Cubby records Clef's standard-equivalent estimate
 separately from its estimate of the included and overage shares. The share
-uses recorded Workers AI token use and the daily 10,000-neuron allowance.
+uses the Clef input tokens the `AI_GATEWAY_EGRESS` Durable Object has claimed
+for the UTC day, once per usage event, and the daily 10,000-neuron allowance.
 Account-wide usage outside Cubby's ledger can change the invoice.
 
 Image descriptions claim one source at a time in funding order: OpenAI

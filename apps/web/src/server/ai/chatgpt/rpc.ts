@@ -4,6 +4,7 @@ import type {
   ChatGptModel,
   ChatGptStatus,
 } from "@cubby/schemas/chatgpt";
+import type { ChatGptPlanAvailability } from "@cubby/schemas/mail-import-settings";
 import type { GatewayQuery } from "@cubby/shared/ai/gateway-request";
 import { z } from "zod";
 
@@ -13,6 +14,13 @@ const chatGptInferenceOptions = z.object({
   timeoutMs: z.number().int().positive().max(MAX_INFERENCE_MS),
 });
 export type ChatGptInferenceOptions = z.infer<typeof chatGptInferenceOptions>;
+
+/** A plan call's outcome: its scrubbed refusal, or null on success. */
+export const chatGptPlanOutcome = z.object({
+  occurredAtMs: z.number(),
+  failure: z.string().nullable(),
+});
+export type ChatGptPlanOutcome = z.infer<typeof chatGptPlanOutcome>;
 export function chatGptInferenceDeadline(timeoutMs?: number): number {
   return Math.min(timeoutMs ?? MAX_INFERENCE_MS, MAX_INFERENCE_MS);
 }
@@ -164,4 +172,8 @@ export interface ChatGptPlanRpc {
     options: ChatGptInferenceOptions,
   ): Promise<Response>;
   cancel(requestId: string): Promise<void>;
+  /** Records a plan call's outcome; only the newest one is kept. */
+  noteOutcome(input: ChatGptPlanOutcome): Promise<void>;
+  /** Connection state and the latest outcome's quota hold at `nowMs`. */
+  availability(nowMs?: number): Promise<ChatGptPlanAvailability>;
 }

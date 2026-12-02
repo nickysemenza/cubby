@@ -14,11 +14,7 @@ import { seedPass } from "~/server/kernel/pass.fixtures";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 
 import { readAiBudget, setAiBudget } from "./budget";
-import {
-  isBackgroundRun,
-  readAiFundingStatus,
-  readChatGptPlanAvailability,
-} from "./funding";
+import { isBackgroundRun, readAiFundingStatus } from "./funding";
 import {
   fundingWaiters,
   readFundingWaits,
@@ -99,8 +95,6 @@ describe("AI budget admission", () => {
   });
 });
 
-// A local budget boundary is only a re-probe time. Reporting it as OpenAI's
-// reset gives false usage information; withholding a real hint loses recovery.
 describe("AI funding availability", () => {
   const ctx = withTestDb();
   it.each([
@@ -144,55 +138,6 @@ describe("AI funding availability", () => {
     await insertWithShortcode(ctx.db, "run", { ...values, id: missingId });
     expect(await isBackgroundRun(ctx.db, missingId)).toBe(true);
   });
-
-  it.each([
-    ["", null],
-    [',"resets_at":1790838000', "2026-10-01T07:00:00.000Z"],
-    [',"resets_in_seconds":3600', "2026-10-01T02:00:00.000Z"],
-  ])(
-    "separates quota reset hints from the internal probe: %s",
-    async (hint, until) => {
-      const runId = await ensureRun(ctx.db, ctx.actor, {
-        purpose: "ai_suggest",
-      });
-      await getDb(ctx.db)
-        .insert(aiUsage)
-        .values({
-          runId,
-          feature: "synthetic-plan",
-          provider: "openai",
-          model: "gpt-6.1-sol",
-          operation: "synthetic.generation",
-          durationMs: 1,
-          transport: "chatgpt",
-          status: "failed",
-          failure: hint
-            ? `{"error":{"code":"subscription_sharing_usage_limit_exceeded"${hint}}}`
-            : "The ChatGPT user has reached their Subscription Sharing usage limit. Ask the user to try again after their usage limit resets or use an API key instead.",
-          createdAt: new Date("2026-10-01T01:00:00.000Z"),
-        });
-      const planConnection = async () => ({
-        connected: true,
-        needsReauthorization: false,
-      });
-      expect(
-        await readChatGptPlanAvailability(ctx.db, {
-          planConnection,
-          now: new Date("2026-10-01T01:30:00.000Z"),
-        }),
-      ).toMatchObject({ state: "paused", until });
-      expect(
-        await readChatGptPlanAvailability(ctx.db, {
-          planConnection,
-          now: new Date("2026-10-01T06:00:00.000Z"),
-        }),
-      ).toMatchObject(
-        until && new Date(until) > new Date("2026-10-01T06:00:00.000Z")
-          ? { state: "paused", until }
-          : { state: "available", until: null },
-      );
-    },
-  );
 
   it("wakes only queued asks waiting for funding", async () => {
     const later = new Date(Date.now() + 60 * 60_000);

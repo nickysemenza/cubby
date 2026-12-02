@@ -5,6 +5,8 @@ import {
   type ChatGptAuthorization,
   type ChatGptStatus,
 } from "@cubby/schemas/chatgpt";
+import type { ChatGptPlanAvailability } from "@cubby/schemas/mail-import-settings";
+import { classifyFundingRefusal } from "@cubby/shared/ai/funding-refusal";
 import type { GatewayQuery } from "@cubby/shared/ai/gateway-request";
 import { retryWithBackoff } from "@cubby/shared/retry";
 import { createLogger } from "@cubby/worker-tracing";
@@ -12,6 +14,9 @@ import { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { z } from "zod";
 
+import { AI_BUDGET_WINDOW_MS, aiBudgetWindow } from "~/server/ai/budget-window";
+
+import { chatGptPlanOutcome, type ChatGptPlanOutcome } from "./rpc";
 import { chatGptRequest } from "./transport";
 
 const log = createLogger("chatgpt-plan");
@@ -65,12 +70,46 @@ const activeConnection = connection.extend({
   accessToken: z.string(),
   refreshToken: z.string(),
 });
-type StoredCredentialValue = Connection | string;
+export type StoredPlanValue = Connection | ChatGptPlanOutcome | string;
 
 export interface CredentialStore {
-  get(key: string): Promise<StoredCredentialValue | undefined>;
-  put(key: string, value: StoredCredentialValue): Promise<void>;
+  get(key: string): Promise<StoredPlanValue | undefined>;
+  put(key: string, value: StoredPlanValue): Promise<void>;
   delete(key: string): Promise<boolean>;
+}
+
+/**
+ * Only an exhausted quota pauses the plan; only OpenAI can supply its reset,
+ * and Cubby's window end is a probe deadline. Outcomes older than one window
+ * no longer decide.
+ */
+function outcomeAvailability(
+  latest: ChatGptPlanOutcome | null,
+  nowMs: number,
+): ChatGptPlanAvailability {
+  const recent =
+    latest && latest.occurredAtMs >= nowMs - AI_BUDGET_WINDOW_MS
+      ? latest
+      : null;
+  const refusal = recent?.failure
+    ? classifyFundingRefusal(
+        { text: recent.failure, funding: "subscription" },
+        recent.occurredAtMs,
+      )
+    : null;
+  const quotaRefused = refusal?.kind === "plan_quota";
+  const until =
+    quotaRefused && refusal.until !== null ? new Date(refusal.until) : null;
+  const probeAt =
+    until ??
+    (recent ? aiBudgetWindow(new Date(recent.occurredAtMs)).end : null);
+  return quotaRefused && probeAt && probeAt.getTime() > nowMs
+    ? {
+        state: "paused",
+        until: until?.toISOString() ?? null,
+        reason: recent?.failure ?? null,
+      }
+    : { state: "available", until: null, reason: null };
 }
 
 function permission(scope: string | undefined) {
@@ -167,6 +206,44 @@ export class ChatGptSession {
 
   async status(): Promise<ChatGptStatus> {
     return this.summary(await this.read());
+  }
+
+  private async latestOutcome(): Promise<ChatGptPlanOutcome | null> {
+    const saved = await this.store.get("latestOutcome");
+    return saved ? chatGptPlanOutcome.parse(saved) : null;
+  }
+
+  /** Keeps the newest outcome; a late-arriving older one never replaces it. */
+  noteOutcome(raw: ChatGptPlanOutcome): Promise<void> {
+    return this.serial(async () => {
+      const outcome = chatGptPlanOutcome.parse(raw);
+      const latest = await this.latestOutcome();
+      if (!latest || outcome.occurredAtMs >= latest.occurredAtMs)
+        await this.store.put("latestOutcome", outcome);
+    });
+  }
+
+  /** Whether the plan can carry background work at `nowMs`. */
+  async availability(nowMs = Date.now()): Promise<ChatGptPlanAvailability> {
+    const [saved, latest] = await Promise.all([
+      this.read(),
+      this.latestOutcome(),
+    ]);
+    const status = this.summary(saved);
+    if (!status.connected)
+      return {
+        state: "disconnected",
+        until: null,
+        reason: "The household ChatGPT plan is not connected.",
+      };
+    if (status.needsReauthorization)
+      return {
+        state: "needs_reauthorization",
+        until: null,
+        reason:
+          status.issue ?? "The household ChatGPT plan needs reauthorization.",
+      };
+    return outcomeAvailability(latest, nowMs);
   }
 
   dismissWelcome(): Promise<ChatGptStatus> {
