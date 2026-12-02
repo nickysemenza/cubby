@@ -40,17 +40,21 @@ describe("MCP write connection budget", () => {
       identity: { kind: "credit_card", network: "visa" },
       ledgerPartyId: party.id,
     });
-    const postings = await Promise.all(
-      Array.from({ length: 12 }, () =>
-        insertWithShortcode(ctx.db, "financialTransaction", {
+    const records = [];
+    for (let i = 0; i < 12; i++) {
+      const posting = await insertWithShortcode(
+        ctx.db,
+        "financialTransaction",
+        {
           accountId: account.id,
           kind: "purchase",
           status: "posted",
           amount: 400n,
           postedDate: "2026-09-02",
-        }),
-      ),
-    );
+        },
+      );
+      records.push({ entity: "financialTransaction", id: posting.shortcode });
+    }
     const request = requireActor(
       createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
     );
@@ -89,10 +93,7 @@ describe("MCP write connection budget", () => {
     for (const family of [
       {
         family: "reconciliation",
-        records: postings.map((posting) => ({
-          entity: "financialTransaction",
-          id: posting.shortcode,
-        })),
+        records,
       },
       { family: "field" },
     ]) {
@@ -128,10 +129,7 @@ describe("MCP write connection budget", () => {
       families: [
         {
           family: "reconciliation",
-          records: postings.map((row) => ({
-            entity: "financialTransaction",
-            id: row.shortcode,
-          })),
+          records,
         },
       ],
     };
