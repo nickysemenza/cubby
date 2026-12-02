@@ -75,7 +75,7 @@ describe("hourly deterministic snapshot Pass", () => {
         { preparationBatchSize: 2 },
       ),
     };
-    expect(await requestDerivedRebuild(ctx.db)).toEqual({ existing: false });
+    // Creating the Products already queued one automatic cycle. An explicit repair promotes it.
     expect(await requestDerivedRebuild(ctx.db)).toEqual({ existing: true });
     expect((await cursor()).cursorAttempts).toBe(0);
     const price = rebuildDeclarations().find(
@@ -181,7 +181,7 @@ describe("hourly deterministic snapshot Pass", () => {
     expect(await requestDerivedRebuild(ctx.db)).toEqual({ existing: true });
   });
 
-  it("publishes a waiver behind the saved cursor when the next work window opens", async () => {
+  it("publishes a waiver behind the saved cursor at the next daytime check", async () => {
     const row = await createProductIdentityFixture(
       ctx.db,
       makeProductInput({ name: "Synthetic unbranded item", brandId: null }),

@@ -20,7 +20,11 @@ import {
   getRunLiveProgress,
   recordRunProgress as recordRunEventImplementation,
 } from "../repo/run-progress";
-import { readRunSteps, scheduledSweepAhead } from "../repo/run-step";
+import {
+  readRunSteps,
+  scheduledSweepAhead,
+  wakeNextScheduledSweep,
+} from "../repo/run-step";
 import {
   advanceStepRun as advanceStepRunImplementation,
   retryRunStep,
@@ -148,6 +152,20 @@ describe("step-ledger Runs", () => {
     await db.execute(sql`UPDATE "Pass" SET "claimDeadline"=now()+interval '1 minute', "claimToken"=gen_random_uuid()
       WHERE name='run.execute' AND key=${older}`);
     expect(await scheduledSweepAhead(ctx.db, newer)).toBe(true);
+    await db.execute(
+      sql`UPDATE "Pass" SET "waitCause"=${kernelWaitCause.enum.sweep_turn},"availableAt"='infinity' WHERE key=${newer}`,
+    );
+    await db.execute(
+      sql`UPDATE "Pass" SET "doneAt"=now(), "claimToken"=NULL,"claimDeadline"=NULL WHERE key=${older}`,
+    );
+    await wakeNextScheduledSweep(ctx.db, older);
+    expect(
+      (
+        await db.execute<{ waitCause: string | null; due: boolean }>(
+          sql`SELECT "waitCause", "availableAt" <= now() AS due FROM "Pass" WHERE key=${newer}`,
+        )
+      ).rows,
+    ).toEqual([{ waitCause: null, due: true }]);
   });
 
   it("retains a capacity deadline across a successor instead of re-admitting early", async () => {

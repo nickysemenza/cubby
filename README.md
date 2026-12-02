@@ -57,7 +57,7 @@ not deferred.
    through a product (`ingredient → product → fdc_id`).
 3. **Rare, interactive work stays interactive.** Imports done a few times a
    year run with a human watching and get no queue, retries or dead-letter
-   queue. The background queue is only for frequent, unattended or slow work.
+   queue. The background queue is only for frequent, unattended or slow work. New automatic work waits from 23:00 to 07:00 Pacific so Neon can sleep. Member requests and work already in progress can finish overnight.
    Derived data that is cheap to compute is computed at the source.
 4. **One trusted household.** There is no multi-user coordination,
    restore/undo, reservations or locking. Any member may see household-wide

@@ -16,15 +16,12 @@ import {
   MACHINERY_RAW_ERROR_BYTES,
 } from "@cubby/schemas/kernel/machinery";
 import { kernelStage } from "@cubby/schemas/kernel/stage";
-import {
-  ROUTINE_ADMISSION_MARGIN_MS,
-  type WorkClass,
-  type WorkWindow,
-} from "@cubby/schemas/kernel/work-windows";
+import type { WorkClass } from "@cubby/schemas/run-fields";
 import { sql, type SQL } from "drizzle-orm";
 
 import { describeErrorCauses } from "~/lib/error-diagnostics";
 import type { UnparsedError } from "~/lib/error-utils";
+import { quietHoursEnd } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import {
@@ -37,10 +34,8 @@ import {
   databaseBudgetExpired,
   type WorkFailure,
 } from "~/server/kernel/failure";
-import {
-  HOUSEHOLD_GATE_RETRY_MS,
-  QueuedHouseholdGateBusyError,
-} from "~/server/kernel/gate";
+import { QueuedHouseholdGateBusyError } from "~/server/kernel/gate";
+import { contentionBackoff } from "~/server/kernel/pass-timing";
 import {
   PASS_TRANSIENT_FAILURES_PER_ATTEMPT,
   backoffInterval,
@@ -48,29 +43,24 @@ import {
   memberRunForPassSql,
   PASS_MEMBER_KEY,
   passUnpromotedSql,
-  runOwnedPassRoutineSql,
   passFreeAt,
+  passEligibleAt,
+  passRoutineSql,
   passRecoveryAt,
 } from "~/server/kernel/pass-timing";
+import { firstStartAtSql } from "~/server/kernel/quiet-hours";
 import { fromIso, isoText } from "~/server/kernel/sql-time";
 import { WorkSupersededError } from "~/server/kernel/work-errors";
-import {
-  admittingWorkWindow,
-  routineWakeAt,
-} from "~/server/kernel/work-window";
 
 import type { AskKind, ClaimLimit, Pass, Reconciler } from "./define";
 import type { KernelRegistry } from "./registry";
 import { ASK } from "./vocab";
-import { wakeClaimRecovery } from "./wake";
+import { wakeAfterCommit, wakeClaimRecovery } from "./wake";
 
 type Q = Pick<RepositoryQueryClient, "execute">;
 
 export const CLAIM_LEASE_MS = 90_000;
 export const RUNNER_ASK_EXECUTOR = "kernel";
-// A routine page is admitted only while one lease of its window remains.
-if (ROUTINE_ADMISSION_MARGIN_MS !== CLAIM_LEASE_MS)
-  throw new Error("Routine admission margin must equal the claim lease");
 
 /** Renew a complete compute batch in one statement; an expired token is never revived. */
 export async function renewScopeClaims(
@@ -79,10 +69,9 @@ export async function renewScopeClaims(
 ): Promise<void> {
   if (!scopes.length) return;
   await q.execute(sql`
-    UPDATE "ScopeDirty" d SET "claimDeadline" = least(
-      now() + ${leaseInterval(CLAIM_LEASE_MS)}, r."windowEnd")
-    FROM jsonb_to_recordset(${JSON.stringify(scopes.map(({ kind, key, token, windowEnd }) => ({ kind, key, token, windowEnd: windowEnd?.toISOString() ?? null })))}::jsonb)
-      AS r(kind text, key text, token uuid, "windowEnd" timestamp)
+    UPDATE "ScopeDirty" d SET "claimDeadline" = now() + ${leaseInterval(CLAIM_LEASE_MS)}
+    FROM jsonb_to_recordset(${JSON.stringify(scopes.map(({ kind, key, token }) => ({ kind, key, token })))}::jsonb)
+      AS r(kind text, key text, token uuid)
     WHERE d."scopeKind" = r.kind AND d."scopeKey" = r.key AND d."claimToken" = r.token
       AND d."claimDeadline" > now()`);
 }
@@ -225,7 +214,7 @@ export async function settleFailure(
           : new Date(Date.now() + backoffMs(1));
       const cause =
         failure.kind === "deferred"
-          ? WAIT_CAUSE[failure.reason]
+          ? (failure.probe ?? WAIT_CAUSE[failure.reason])
           : "provider_capacity";
       const released =
         cause === "funding" &&
@@ -235,9 +224,10 @@ export async function settleFailure(
           : sql`false`;
       await q.execute(sql`
         UPDATE ${tableOf(target)} SET "claimToken" = NULL, "claimDeadline" = NULL,
-          "availableAt" = CASE WHEN ${released} THEN now() ELSE ${until.toISOString()}::timestamp END,
+          "availableAt" = CASE WHEN ${released} THEN now() ELSE greatest(${failure.kind === "deferred" && failure.probe ? "infinity" : until.toISOString()}::timestamp,
+            ${cause === "provider_capacity" ? sql`now() + ${contentionBackoff(tableOf(target))}` : sql`'-infinity'::timestamp`}) END,
           "waitCause" = CASE WHEN ${released} THEN NULL ELSE ${cause} END,
-          "lastError" = ${raw}
+          "lastError" = ${raw}, "updatedAt" = now()
         WHERE ${owned}`);
       return failure;
     }
@@ -246,7 +236,7 @@ export async function settleFailure(
         if (error instanceof QueuedHouseholdGateBusyError) {
           await q.execute(sql`
             UPDATE "Pass" SET "claimToken" = NULL, "claimDeadline" = NULL,
-              "availableAt" = now() + ${leaseInterval(HOUSEHOLD_GATE_RETRY_MS)},
+              "availableAt" = now() + ${contentionBackoff(sql`"Pass"`)}, "updatedAt" = now(),
               "waitCause" = NULL, "lastError" = ${raw}
             WHERE ${owned}`);
           return failure;
@@ -347,7 +337,6 @@ export type ClaimedScope = {
   deadline: Date;
   routine?: boolean;
   reason?: string;
-  windowEnd?: Date | null;
 };
 
 /** A row whose claim admits a holder now: free, or held past its deadline. */
@@ -367,8 +356,11 @@ export const freeAt = (t: SQL): SQL =>
 const claimableScope = (d: SQL): SQL =>
   sql`${d}.attempts < ${MAX_SCOPE_ATTEMPTS} AND ${freeNow(d)}`;
 
-const scopeEligibleAt = (d: SQL, window: WorkWindow | null): SQL =>
-  windowedFreeAtSql(freeAt(d), sql`${d}.routine`, window);
+const scopeEligibleAt = (d: SQL): SQL =>
+  firstStartAtSql(freeAt(d), sql`${d}."admittedAt" IS NULL`);
+
+const firstStartAllowed = (automatic: SQL) =>
+  quietHoursEnd() ? sql`NOT (${automatic})` : sql`true`;
 
 /**
  * Asks of these features the background runner claims once free: queued,
@@ -417,10 +409,8 @@ export async function claimScopeBatch(
   kinds: readonly Reconciler[],
   limit: number,
   only?: readonly { kind: string; key: string }[],
-  window?: WorkWindow | null,
 ): Promise<ClaimedScope[]> {
   if (!kinds.length) return [];
-  if (window === undefined) window = only ? null : await admittingWorkWindow();
   const token = crypto.randomUUID();
   const order = sql.join(
     kinds.map(
@@ -434,11 +424,9 @@ export async function claimScopeBatch(
     only
       ? sql`AND (${d}."scopeKind", ${d}."scopeKey") IN (SELECT o.kind, o.key FROM jsonb_to_recordset(${JSON.stringify(only)}::jsonb) AS o(kind text, key text))`
       : sql``;
-  const routineAllowed = only !== undefined || window !== null;
-  const eligible =
-    only || !window
-      ? sql``
-      : sql`AND ${scopeEligibleAt(sql`d`, window)} <= now()`;
+  const eligible = only
+    ? sql``
+    : sql`AND ${firstStartAllowed(sql`d."admittedAt" IS NULL`)}`;
   const result = await q.execute<{
     scopeKind: string;
     scopeKey: string;
@@ -451,26 +439,26 @@ export async function claimScopeBatch(
     reason: string;
   }>(sql`
     WITH kinds (kind, lane, position) AS (VALUES ${order}),
-    classes (routine) AS (VALUES (false)${routineAllowed ? sql`, (true)` : sql``}),
+    classes (routine) AS (VALUES (false), (true)),
     chosen AS MATERIALIZED (
       SELECT kinds.kind, kinds.lane, classes.routine, head.retry FROM kinds CROSS JOIN classes
       CROSS JOIN LATERAL (
         SELECT (d."lastError" IS NOT NULL AND d."waitCause" IS NULL) AS retry FROM "ScopeDirty" d
-        WHERE d.lane = kinds.lane AND d."scopeKind" = kinds.kind AND d.routine = classes.routine
+        WHERE d.lane = kinds.lane AND d."scopeKind" = kinds.kind AND (d."admittedAt" IS NULL) = classes.routine
           AND ${claimableScope(sql`d`)} ${eligible} ${restrict(sql`d`)}
         ORDER BY d."availableAt", d.seq LIMIT 1
       ) head ORDER BY classes.routine, kinds.position LIMIT 1
     ), picked_batch AS (
       SELECT d."scopeKind", d."scopeKey" FROM "ScopeDirty" d
       WHERE d.lane = (SELECT lane FROM chosen) AND d."scopeKind" = (SELECT kind FROM chosen)
-        AND d.routine = (SELECT routine FROM chosen)
+        AND (d."admittedAt" IS NULL) = (SELECT routine FROM chosen)
         AND ${claimableScope(sql`d`)} ${eligible} ${restrict(sql`d`)}
         AND (${only !== undefined} OR (NOT (SELECT retry FROM chosen) AND (d."lastError" IS NULL OR d."waitCause" IS NOT NULL)))
        ORDER BY d."availableAt", d.seq LIMIT ${limit} FOR UPDATE SKIP LOCKED
     ), picked_retry AS (
       SELECT d."scopeKind", d."scopeKey" FROM "ScopeDirty" d
       WHERE d.lane = (SELECT lane FROM chosen) AND d."scopeKind" = (SELECT kind FROM chosen)
-        AND d.routine = (SELECT routine FROM chosen)
+        AND (d."admittedAt" IS NULL) = (SELECT routine FROM chosen)
         AND ${claimableScope(sql`d`)} ${eligible} ${restrict(sql`d`)}
         AND ${only === undefined} AND (SELECT retry FROM chosen)
         AND d."lastError" IS NOT NULL AND d."waitCause" IS NULL
@@ -479,11 +467,11 @@ export async function claimScopeBatch(
       SELECT * FROM picked_batch UNION ALL SELECT * FROM picked_retry
     )
     UPDATE "ScopeDirty" d SET "claimToken" = ${token}::uuid,
-      "claimDeadline" = least(now() + ${leaseInterval(CLAIM_LEASE_MS)},
-        CASE WHEN d.routine THEN ${only ? null : (window?.end.toISOString() ?? null)}::timestamp END),
+      "admittedAt" = coalesce(d."admittedAt", now()),
+      "claimDeadline" = now() + ${leaseInterval(CLAIM_LEASE_MS)},
       "claimedSeq" = d.seq
     FROM picked WHERE d."scopeKind" = picked."scopeKind" AND d."scopeKey" = picked."scopeKey"
-    RETURNING d."scopeKind", d."scopeKey", d.seq, d.attempts, d.conflicts, d.routine, d.reason,
+    RETURNING d."scopeKind", d."scopeKey", d.seq, d.attempts, d.conflicts, d.reason,
       ${isoText(sql`d."updatedAt"`)} AS "updatedAt", ${isoText(sql`d."claimDeadline"`)} AS deadline`);
   return result.rows.map((row) => ({
     kind: row.scopeKind,
@@ -495,8 +483,7 @@ export async function claimScopeBatch(
     dirtiedAt: fromIso(row.updatedAt) ?? new Date(),
     deadline: new Date(row.deadline),
     token,
-    routine: !only && row.routine,
-    windowEnd: !only && row.routine ? (window?.end ?? null) : null,
+    routine: false,
   }));
 }
 
@@ -555,7 +542,7 @@ async function parkPartition(
   const result = await q.execute<{
     parked: number;
   }>(sql`UPDATE ${sql.raw(`"${table}"`)} SET "claimPartition" = ${limit?.partition ?? null},
-    "waitCause" = ${kernelWaitCause.enum.provider_capacity}, "availableAt" = now() + interval '15 seconds'
+    "waitCause" = ${kernelWaitCause.enum.provider_capacity}, "availableAt" = now() + ${contentionBackoff(sql`${sql.identifier(table)}`)}, "updatedAt" = now()
     WHERE ${match} AND "cancelledAt" IS NULL AND "availableAt" <= now()
       AND "waitCause" IS DISTINCT FROM ${kernelWaitCause.enum.stopped}
       AND attempts < "maxAttempts"
@@ -593,7 +580,7 @@ export async function claimAsk(
         deadline: string;
         wakeVersion: number;
       }>(sql`
-      UPDATE "Ask" SET "claimToken" = ${token}::uuid, "claimPartition" = ${limit?.partition ?? null},
+      UPDATE "Ask" SET "admittedAt" = coalesce("admittedAt", now()), "claimToken" = ${token}::uuid, "claimPartition" = ${limit?.partition ?? null},
         "claimDeadline" = now() + ${leaseInterval(CLAIM_LEASE_MS)}
       WHERE id = ${id}::uuid AND state = ${ASK.queued} AND "cancelledAt" IS NULL
         AND "availableAt" <= now() AND attempts < "maxAttempts" AND ("claimToken" IS NULL OR "claimDeadline" <= now())
@@ -642,7 +629,7 @@ export async function claimExternalAskRow(
         input: unknown;
         deadline: string;
       }>(sql`
-        UPDATE "Ask" SET state=${ASK.queued}, "sentAt"=NULL,
+        UPDATE "Ask" SET "admittedAt"=coalesce("admittedAt",now()), state=${ASK.queued}, "sentAt"=NULL,
           "includedRoute"=NULL, "claimToken"=${token}::uuid,
           "claimPartition"=${kind.claimLimit?.partition ?? null},
           attempts=attempts+CASE WHEN state<>${ASK.queued} THEN 1 ELSE 0 END,
@@ -688,9 +675,7 @@ export async function claimAsks(
   db: Database,
   kinds: readonly AskKind[],
   limit: number,
-  window?: WorkWindow | null,
 ): Promise<ClaimedAsk[]> {
-  if (window === undefined) window = await admittingWorkWindow();
   const groups = new Map<
     string,
     { features: string[]; limit: ClaimLimit | undefined }
@@ -712,7 +697,7 @@ export async function claimAsks(
       sql`"Ask"`,
       kinds.map((kind) => kind.feature),
     )}
-      AND ${askEligibleAt(sql`"Ask"`, window)} <= now()`,
+      AND ${coalesceAskAvailability(sql`"Ask"`)} <= now() AND ${firstStartAllowed(askRoutineSql(sql`"Ask"`))}`,
   );
   const due = new Set(rows.map(({ feature }) => feature));
   const claimed: ClaimedAsk[] = [];
@@ -725,7 +710,6 @@ export async function claimAsks(
       features,
       limit - claimed.length,
       group.limit,
-      window,
     );
     if (page[0]) await wakeClaimRecovery(page[0].deadline, db);
     claimed.push(...page);
@@ -738,7 +722,6 @@ async function claimAskGroup(
   features: readonly string[],
   count: number,
   partition: ClaimLimit | undefined,
-  window: WorkWindow | null,
 ): Promise<ClaimedAsk[]> {
   return withPartition<ClaimedAsk[]>(
     db,
@@ -758,11 +741,11 @@ async function claimAskGroup(
       }>(sql`
     WITH picked AS (
       SELECT id FROM "Ask"
-      WHERE ${runnerAsk(sql`"Ask"`, features)} AND ${askEligibleAt(sql`"Ask"`, window)} <= now()
+      WHERE ${runnerAsk(sql`"Ask"`, features)} AND ${coalesceAskAvailability(sql`"Ask"`)} <= now() AND ${firstStartAllowed(askRoutineSql(sql`"Ask"`))}
       ORDER BY "availableAt", "createdAt" LIMIT ${limit}
       FOR UPDATE SKIP LOCKED
     )
-    UPDATE "Ask" a SET "claimToken" = gen_random_uuid(), "claimPartition" = ${partition?.partition ?? null},
+    UPDATE "Ask" a SET "admittedAt" = coalesce(a."admittedAt", now()), "claimToken" = gen_random_uuid(), "claimPartition" = ${partition?.partition ?? null},
       "claimDeadline" = now() + ${leaseInterval(CLAIM_LEASE_MS)}
     FROM picked WHERE a.id = picked.id
     RETURNING a.id, a."wakeVersion", a."inputHash", a.feature, a.input, a.attempts, a."claimToken" AS token, ${isoText(sql`a."claimDeadline"`)} AS deadline`);
@@ -795,7 +778,6 @@ export type ClaimedPass = {
   /** Routine work: its waits and recovery fall in work windows. */
   routine: boolean;
   /** When the admitting window closes, for routine work. */
-  windowEnd: Date | null;
 };
 
 /** Priority follows the originating Run's member request. */
@@ -812,61 +794,29 @@ export {
  * `routine`, or says `run` and no member requested its Run, and no member
  * promoted the row.
  */
-export const passRoutineSql = (p: SQL, passes: Iterable<Pass>): SQL => {
-  const routine: string[] = [];
-  const run: string[] = [];
-  for (const pass of passes)
-    if (pass.window === "routine") routine.push(pass.name);
-    else if (pass.window === "run") run.push(pass.name);
-  return sql`((${p}.name = ANY(${textArrayParam(routine)}) AND ${passUnpromotedSql(p)})
-    OR (${p}.name = ANY(${textArrayParam(run)}) AND ${runOwnedPassRoutineSql(p)}))`;
-};
-
-/**
- * When a row that frees at `free` may be claimed: `free` for immediate work.
- * Routine work resolves against the claim clock: inside the admitting
- * window, the later of `free`, its start and now; null when that falls past
- * the window's admission, so neither a claim nor a wake offer counts it. The
- * status read resolves later windows in code (`routineEligibleAt`).
- */
-export const windowedFreeAtSql = (
-  free: SQL,
-  routine: SQL,
-  window: WorkWindow | null,
-): SQL => {
-  if (!window) return sql`(CASE WHEN NOT ${routine} THEN ${free} END)`;
-  // Kernel timestamps are UTC wall-clock `timestamp`s, like `availableAt`.
-  const at = sql`greatest(${free}, now()::timestamp, ${window.start.toISOString()}::timestamp)`;
-  return sql`(CASE WHEN ${free} IS NULL OR NOT ${routine} THEN ${free}
-    WHEN ${at} < ${window.admitUntil.toISOString()}::timestamp THEN ${at} END)`;
-};
-
-const passEligibleAt = (
-  p: SQL,
-  passes: Iterable<Pass>,
-  window: WorkWindow | null,
-): SQL => windowedFreeAtSql(passFreeAt(p), passRoutineSql(p, passes), window);
 
 /** A Run requester is immediate if the member started or promoted its work. */
 export const runWaiterImmediateSql = (waiter: SQL): SQL =>
   sql`(${memberRunForPassSql(waiter)} OR EXISTS (
     SELECT 1 FROM "Pass" promoted WHERE promoted."runId" = ${waiter}."runId"
-      AND NOT ${passUnpromotedSql(sql`promoted`)}))`;
+      AND (promoted."admittedAt" IS NOT NULL OR NOT ${passUnpromotedSql(sql`promoted`)})))`;
 
 /**
  * SQL true when a runner Ask is routine work: every live waiter is an
  * automatic Run whose Pass no member promoted. An Ask a record's scope waits
  * on, or a member's Run, stays immediate.
  */
-export const askRoutineSql = (a: SQL): SQL => sql`NOT EXISTS (
+export const askRoutineSql = (
+  a: SQL,
+): SQL => sql`(${a}."admittedAt" IS NULL AND NOT EXISTS (
   SELECT 1 FROM "AskScope" s WHERE s."askId" = ${a}.id AND s."cancelledAt" IS NULL
-    AND (s."runId" IS NULL OR ${runWaiterImmediateSql(sql`s`)}))`;
+    AND (s."runId" IS NULL OR ${runWaiterImmediateSql(sql`s`)})))`;
 
 const coalesceAskAvailability = (a: SQL): SQL =>
   sql`coalesce(${freeAt(a)}, ${a}."availableAt")`;
 
-const askEligibleAt = (a: SQL, window: WorkWindow | null): SQL =>
-  windowedFreeAtSql(coalesceAskAvailability(a), askRoutineSql(a), window);
+const askEligibleAt = (a: SQL): SQL =>
+  firstStartAtSql(coalesceAskAvailability(a), askRoutineSql(a));
 
 /** The Pass name each isolate served last; the next claim starts after it. */
 let lastPassName: string | undefined;
@@ -915,9 +865,7 @@ function passTurnOrder(
 export async function claimPass(
   db: Database,
   passes: readonly Pass[],
-  window?: WorkWindow | null,
 ): Promise<ClaimedPass | null> {
-  if (window === undefined) window = await admittingWorkWindow();
   const candidates = await repositoryQueries(db).execute<{
     name: string;
     member: boolean;
@@ -925,7 +873,7 @@ export async function claimPass(
     WHERE ${runnerPass(
       sql`"Pass"`,
       passes.map((pass) => pass.name),
-    )} AND ${passEligibleAt(sql`"Pass"`, passes, window)} <= now()
+    )} AND ${passFreeAt(sql`"Pass"`)} <= now() AND ${firstStartAllowed(passRoutineSql(sql`"Pass"`))}
     GROUP BY name`);
   const priority = new Set(
     passes.filter((pass) => pass.routinePriority).map((pass) => pass.name),
@@ -933,16 +881,10 @@ export async function claimPass(
   for (const name of passTurnOrder(candidates.rows, lastPassName, priority)) {
     const pass = passes.find((entry) => entry.name === name);
     if (!pass) continue;
-    const claimed = await claimPassGroup(db, pass, window);
+    const claimed = await claimPassGroup(db, pass);
     if (claimed) {
       lastPassName = claimed.name;
-      const recovery = claimed.routine
-        ? await routineWakeAt(claimed.recoveryAt)
-        : claimed.recoveryAt;
-      if (recovery)
-        await wakeClaimRecovery(recovery, db, {
-          routine: claimed.routine,
-        });
+      await wakeClaimRecovery(claimed.recoveryAt, db);
       return claimed;
     }
   }
@@ -952,7 +894,6 @@ export async function claimPass(
 async function claimPassGroup(
   db: Database,
   pass: Pass,
-  window: WorkWindow | null,
 ): Promise<ClaimedPass | null> {
   return withPartition<ClaimedPass | null>(
     db,
@@ -975,15 +916,16 @@ async function claimPassGroup(
     WITH picked AS (
       SELECT name, key, attempts + ("claimToken" IS NOT NULL)::int AS spent,
         "claimToken" IS NOT NULL AS lapsed, "maxAttempts",
-        ${passRoutineSql(sql`"Pass"`, [pass])} AS routine
+        ${passRoutineSql(sql`"Pass"`)} AS routine
       FROM "Pass"
-      WHERE ${runnerPass(sql`"Pass"`, names)} AND ${passEligibleAt(sql`"Pass"`, [pass], window)} <= now()
+      WHERE ${runnerPass(sql`"Pass"`, names)} AND ${passFreeAt(sql`"Pass"`)} <= now() AND ${firstStartAllowed(passRoutineSql(sql`"Pass"`))}
       ORDER BY ${passOrder()} LIMIT 1
       FOR UPDATE SKIP LOCKED
     )
     UPDATE "Pass" p SET attempts = picked.spent,
       "transientFailures" = CASE WHEN picked.lapsed THEN 0 ELSE p."transientFailures" END,
       "lastError" = CASE WHEN picked.lapsed THEN ${rawError(new ClaimLapsedError())} ELSE p."lastError" END,
+      "admittedAt" = coalesce(p."admittedAt", now()),
       "claimToken" = CASE WHEN picked.spent < picked."maxAttempts" THEN ${token}::uuid END,
       "claimPartition" = ${pass.claimLimit?.partition ?? null},
       "claimDeadline" = CASE WHEN picked.spent < picked."maxAttempts" THEN now() + ${leaseInterval(CLAIM_LEASE_MS)} END
@@ -1005,7 +947,6 @@ async function claimPassGroup(
       return row?.deadline
         ? {
             ...row,
-            windowEnd: row.routine && window ? window.end : null,
             token,
             deadline: new Date(row.deadline),
             recoveryAt: new Date(row.recoveryAt),
@@ -1038,25 +979,20 @@ async function claimPassGroup(
 export const nextWakeSql = async (
   registry: KernelRegistry,
   options: {
-    window?: WorkWindow | null;
     /** Only this class's work, for that class's wake slot. */
     only?: WorkClass;
   } = {},
 ): Promise<SQL> => {
-  const window =
-    options.window === undefined ? await admittingWorkWindow() : options.window;
-  if (options.only === "routine" && !window) return sql`NULL::timestamp`;
-  const passes = [...registry.passes.values()];
   const ofClass = (routine: SQL) =>
     options.only === "routine"
       ? sql`AND ${routine}`
       : options.only === "immediate"
         ? sql`AND NOT ${routine}`
         : sql``;
-  const passTerm = sql`(SELECT min(${passEligibleAt(sql`"Pass"`, passes, window)}) FROM "Pass"
+  const passTerm = sql`(SELECT min(${passEligibleAt(sql`"Pass"`)}) FROM "Pass"
       WHERE ${runnerPass(sql`"Pass"`, [...registry.passes.keys()])}
-        ${ofClass(passRoutineSql(sql`"Pass"`, passes))})`;
-  const askTerm = sql`(SELECT min(${askEligibleAt(sql`"Ask"`, window)}) FROM "Ask"
+        ${ofClass(passRoutineSql(sql`"Pass"`))})`;
+  const askTerm = sql`(SELECT min(${askEligibleAt(sql`"Ask"`)}) FROM "Ask"
       WHERE ${runnerAsk(
         sql`"Ask"`,
         runnerAskKinds(registry).map((kind) => kind.feature),
@@ -1069,12 +1005,11 @@ export const nextWakeSql = async (
     ),
     sql`, `,
   )}) AS known(lane, kind)`;
-  const unheldScopeEligible = windowedFreeAtSql(
+  const unheldScopeEligible = firstStartAtSql(
     sql`d."availableAt"`,
-    sql`d.routine`,
-    window,
+    sql`d."admittedAt" IS NULL`,
   );
-  const scopeClass = ofClass(sql`d.routine`);
+  const scopeClass = ofClass(sql`d."admittedAt" IS NULL`);
   const scopes = kinds.length
     ? sql`(SELECT min(head.eligible) FROM ${known} CROSS JOIN LATERAL (
         SELECT ${unheldScopeEligible} AS eligible
@@ -1083,7 +1018,7 @@ export const nextWakeSql = async (
           AND d.attempts < ${MAX_SCOPE_ATTEMPTS} AND d."claimToken" IS NULL
           AND ${unheldScopeEligible} IS NOT NULL ${scopeClass}
         ORDER BY d."availableAt", d.seq LIMIT 1) head),
-    (SELECT min(${scopeEligibleAt(sql`d`, window)}) FROM "ScopeDirty" d
+    (SELECT min(${scopeEligibleAt(sql`d`)}) FROM "ScopeDirty" d
       WHERE d."claimToken" IS NOT NULL AND d.attempts < ${MAX_SCOPE_ATTEMPTS}
         AND (d.lane, d."scopeKind") IN (SELECT lane, kind FROM ${known}) ${scopeClass})`
     : sql`NULL::timestamp`;
@@ -1162,4 +1097,27 @@ export async function releaseFundingWaits(
       RETURNING name
     ) SELECT ((SELECT count(*) FROM asks) + (SELECT count(*) FROM passes))::int AS n`);
   return result.rows[0]?.n ?? 0;
+}
+
+/** A matching writer can release a parked probe. External configuration is also checked in daylight. */
+export async function releaseParkedProbes(
+  db: Database,
+  causes: readonly KernelWaitCause[],
+  evidence?: string,
+): Promise<void> {
+  let released = false;
+  let admitted = false;
+  for (const table of ["Ask", "Pass", "ScopeDirty"] as const) {
+    const result = await repositoryQueries(db).execute<{
+      admitted: boolean;
+    }>(sql`UPDATE ${sql.identifier(table)} SET
+      "availableAt" = now(), "waitCause" = NULL
+      WHERE "availableAt" = 'infinity'::timestamp AND "claimToken" IS NULL
+        AND "waitCause" = ANY(${textArrayParam(causes)})
+        ${evidence ? sql`AND strpos("lastError", ${evidence}) > 0` : sql``}
+        AND ${table === "ScopeDirty" ? sql`true` : sql`"cancelledAt" IS NULL`} RETURNING "admittedAt" IS NOT NULL AS admitted`);
+    released ||= result.rows.length > 0;
+    admitted ||= result.rows.some((row) => row.admitted);
+  }
+  if (released) await wakeAfterCommit(db, { routine: !admitted });
 }

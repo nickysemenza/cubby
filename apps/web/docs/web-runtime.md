@@ -459,7 +459,7 @@ minutes stale, 30 minutes retention, freshness from notifications) or
 `live-status` (rereads on every mount). Do not add per-entity or per-input
 profiles; a stale view is a missing ring or ripple, not a timer. Workflow
 progress polling stays local to its active workflow and pauses in hidden tabs.
-Routine Run detail and Mail coverage progress use the shared work windows.
+Visible Run detail and Mail coverage follow their active operation.
 Paused Runs refresh through change notifications and member controls. A visible
 page can also resynchronize through the interaction and reconnect paths.
 Do not poll what the socket rings: image-status reads do not poll while

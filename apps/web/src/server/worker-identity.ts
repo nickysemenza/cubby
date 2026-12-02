@@ -17,7 +17,7 @@ export const QUEUE_NAMES = {
 };
 
 export const CRON_SCHEDULES = {
-  workWindows: identityKey(identity.crons.workWindows),
+  mailCheck: identityKey(identity.crons.mailCheck),
 };
 
 export function localQueueNames(devId: string) {

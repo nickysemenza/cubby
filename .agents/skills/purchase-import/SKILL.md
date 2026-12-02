@@ -63,8 +63,7 @@ not retry or restart until imports are resumed. Follow the returned successor;
 the preceding attempt remains immutable.
 A member session may also, on the member's instruction, promote a Mail
 discovery Run waiting behind another Run's mailbox ownership
-(`run.promote_mail_discovery`) and open one bounded routine window now
-(`machinery.open_work_window`). Neither grants paid AI nor is available to the
+(`run.promote_mail_discovery`). This keeps the existing grant and is unavailable to the
 Pi.
 
 For a member-requested Vendor-only mailbox import, read

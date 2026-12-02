@@ -34,7 +34,7 @@ export const fieldsReconcilePass = definePass({
       done: !waiting,
       ...(waiting
         ? {
-            waitCause: "in_flight" as const,
+            waitCause: "provider_capacity" as const,
             availableAt: new Date(Date.now() + 15_000),
           }
         : {}),

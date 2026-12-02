@@ -1,0 +1,234 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "b239d277-eef7-4bf6-8b15-218ef08fc456",
+  "prevIds": [
+    "5cf5ce35-bb5e-4bb1-b031-8cb59e0dc94f"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Ask",
+        "admittedAt"
+      ],
+      "writes": [
+        "s|col|public.Ask.admittedAt",
+        "n|col|public.Ask.admittedAt",
+        "e|col|public.Ask.admittedAt"
+      ],
+      "reads": [
+        "n|tbl|public.Ask",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Pass",
+        "admittedAt"
+      ],
+      "writes": [
+        "s|col|public.Pass.admittedAt",
+        "n|col|public.Pass.admittedAt",
+        "e|col|public.Pass.admittedAt"
+      ],
+      "reads": [
+        "n|tbl|public.Pass",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ScopeDirty",
+        "admittedAt"
+      ],
+      "writes": [
+        "s|col|public.ScopeDirty.admittedAt",
+        "n|col|public.ScopeDirty.admittedAt",
+        "e|col|public.ScopeDirty.admittedAt"
+      ],
+      "reads": [
+        "n|tbl|public.ScopeDirty",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ScopeDirty",
+        "routine"
+      ],
+      "writes": [
+        "s|col|public.ScopeDirty.routine",
+        "n|col|public.ScopeDirty.routine",
+        "e|col|public.ScopeDirty.routine"
+      ],
+      "reads": [
+        "n|tbl|public.ScopeDirty",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "KernelWake",
+        "routineAt"
+      ],
+      "writes": [
+        "s|col|public.KernelWake.routineAt",
+        "n|col|public.KernelWake.routineAt",
+        "e|col|public.KernelWake.routineAt"
+      ],
+      "reads": [
+        "n|tbl|public.KernelWake",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Ask"
+      ],
+      "writes": [
+        "s|ck|public.Ask.Ask_waitCause_check"
+      ],
+      "reads": [
+        "n|tbl|public.Ask",
+        "n|sch|public",
+        "n|col|public.Ask.waitCause",
+        "e|col|public.Ask.waitCause"
+      ],
+      "sqlHash": "58b1fee288a97a1e"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Pass"
+      ],
+      "writes": [
+        "s|ck|public.Pass.Pass_waitCause_check"
+      ],
+      "reads": [
+        "n|tbl|public.Pass",
+        "n|sch|public",
+        "n|col|public.Pass.waitCause",
+        "e|col|public.Pass.waitCause"
+      ],
+      "sqlHash": "ec05e2e565fd11ae"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "ScopeDirty"
+      ],
+      "writes": [
+        "s|ck|public.ScopeDirty.ScopeDirty_waitCause_check"
+      ],
+      "reads": [
+        "n|tbl|public.ScopeDirty",
+        "n|sch|public",
+        "n|col|public.ScopeDirty.waitCause",
+        "e|col|public.ScopeDirty.waitCause"
+      ],
+      "sqlHash": "660dfc32040ad949"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Ask",
+        "name": "admittedAt",
+        "type": "timestamp(3)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Pass",
+        "name": "admittedAt",
+        "type": "timestamp(3)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ScopeDirty",
+        "name": "admittedAt",
+        "type": "timestamp(3)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"KernelWake\",\"routineAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ScopeDirty\",\"routine\"]"
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"Ask\",\"Ask_waitCause_check\"]",
+      "set": {
+        "value": "\"waitCause\" IS NULL OR \"waitCause\" IN ('funding', 'provider_capacity', 'in_flight', 'stopped', 'configuration', 'rendition', 'sweep_turn', 'rate_limit', 'device')"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"Pass\",\"Pass_waitCause_check\"]",
+      "set": {
+        "value": "\"waitCause\" IS NULL OR \"waitCause\" IN ('funding', 'provider_capacity', 'in_flight', 'stopped', 'configuration', 'rendition', 'sweep_turn', 'rate_limit', 'device')"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"ScopeDirty\",\"ScopeDirty_waitCause_check\"]",
+      "set": {
+        "value": "\"waitCause\" IS NULL OR \"waitCause\" IN ('funding', 'provider_capacity', 'in_flight', 'stopped', 'configuration', 'rendition', 'sweep_turn', 'rate_limit', 'device')"
+      }
+    }
+  ]
+}

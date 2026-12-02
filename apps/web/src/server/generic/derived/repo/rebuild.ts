@@ -8,6 +8,7 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
+  repositoryBeforeCommit,
   repositoryQueries as getDb,
   repositoryTransactionDatabase,
   type RepositoryQueryInput,
@@ -161,21 +162,71 @@ export async function rebuildActive(db: Database): Promise<boolean> {
   return result.rows[0]?.active ?? false;
 }
 
-/** A window opening owes a fresh cycle after any resumed cycle. Repairs promote the current cycle. */
+/** A daytime check requests a fresh cycle after any resumed cycle. Repairs promote the current cycle. */
 export async function requestDerivedRebuild(
   db: Database,
   options: { force?: boolean; runId?: string } = {},
 ): Promise<{ existing: boolean }> {
   const existing = await rebuildActive(db);
+  await enqueueRebuild(db, options);
+  return { existing };
+}
+
+let rebuildInputs: Map<string, Set<string> | null> | undefined;
+
+/** Only declared inputs of a bulk computation can owe a new snapshot. */
+export async function requestSnapshotForWrite(
+  db: Database,
+  table: string,
+  columns: readonly string[],
+  created: boolean,
+  onQueued: (tx: RepositoryQueryInput) => Promise<void>,
+) {
+  if (!rebuildInputs) {
+    rebuildInputs = new Map();
+    for (const entry of rebuildDeclarations()) {
+      for (const input of entry.inputs) {
+        const known = rebuildInputs.get(input.table);
+        if (known === null) continue;
+        rebuildInputs.set(
+          input.table,
+          input.columns ? new Set([...(known ?? []), ...input.columns]) : null,
+        );
+      }
+    }
+  }
+  const fields = rebuildInputs.get(table);
+  if (
+    fields === undefined ||
+    (!created && fields && !columns.some((column) => fields.has(column)))
+  )
+    return;
+  await repositoryBeforeCommit(
+    db,
+    async (tx) => {
+      if (await enqueueRebuild(tx, { force: false }, true)) await onQueued(tx);
+    },
+    { phase: "publication", key: DERIVED_SNAPSHOT_PASS },
+  );
+}
+
+async function enqueueRebuild(
+  db: RepositoryQueryInput,
+  options: { force?: boolean; runId?: string },
+  coalesce = false,
+) {
   const force = options.force ?? true;
   const keepsRetry = sql`"Pass"."doneAt" IS NULL AND "Pass"."cancelledAt" IS NULL
     AND NOT ${force} AND "Pass"."transientFailures" > 0
     AND "Pass".attempts < "Pass"."maxAttempts"`;
   const promote = (cursor: SQL) =>
     force ? promotedPassCursorSql(cursor) : cursor;
-  await getDb(db).execute(sql`INSERT INTO "Pass" (name, key, "runId", cursor)
+  const changed = await getDb(db).execute<{
+    key: string;
+  }>(sql`INSERT INTO "Pass" (name, key, "runId", cursor)
     VALUES (${DERIVED_SNAPSHOT_PASS}, ${DERIVED_SNAPSHOT_KEY}, ${options.runId ?? null}::uuid, ${promote(sql`'{}'::jsonb`)})
     ON CONFLICT (name, key) DO UPDATE SET
+      "admittedAt" = CASE WHEN ${force} THEN now() WHEN "Pass"."doneAt" IS NULL AND "Pass"."cancelledAt" IS NULL THEN "Pass"."admittedAt" END,
       cursor = ${promote(sql`(CASE
         WHEN "Pass"."doneAt" IS NOT NULL OR "Pass"."cancelledAt" IS NOT NULL
           THEN ${nextCycleSql(sql`"Pass".cursor`)}
@@ -189,8 +240,15 @@ export async function requestDerivedRebuild(
       "availableAt" = CASE WHEN ${keepsRetry} THEN "Pass"."availableAt"
         WHEN "Pass"."doneAt" IS NULL AND "Pass"."cancelledAt" IS NULL THEN least("Pass"."availableAt", now())
         ELSE now() END,
-      "updatedAt" = now()`);
-  return { existing };
+      "updatedAt" = now()
+      ${
+        coalesce
+          ? sql`WHERE "Pass"."doneAt" IS NOT NULL OR "Pass"."cancelledAt" IS NOT NULL OR
+        ("Pass".cursor->>'startedAt' IS NOT NULL AND NOT "Pass".cursor ? ${RESTART_KEY})`
+          : sql``
+      }
+      RETURNING key`);
+  return changed.rows.length > 0;
 }
 
 /**
@@ -206,7 +264,7 @@ export async function recordSnapshotCursor(
   await repositoryTransactionDatabase(db, async (tx) => {
     await claim.fence(tx);
     await getDb(tx)
-      // Window admissions and promotions may arrive while a page prepares.
+      // New snapshot requests and promotions may arrive while a page prepares.
       .execute(sql`UPDATE "Pass" SET cursor = ${JSON.stringify(cursor)}::jsonb
         || jsonb_strip_nulls(jsonb_build_object(
           ${PASS_MEMBER_KEY}::text, cursor->${PASS_MEMBER_KEY},

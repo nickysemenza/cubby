@@ -1,9 +1,7 @@
 import { z } from "zod";
 
 import { entitySchema } from "../entity";
-import { workWindowSpecSchema } from "./work-windows";
 
-const workWindow = z.object({ start: z.iso.datetime(), end: z.iso.datetime() });
 const publicRecord = z.object({ entity: entitySchema, id: z.string() });
 const target = z.object({
   record: publicRecord.nullable(),
@@ -22,13 +20,6 @@ const workSummary = z.object({
 /** A bounded observation of work, with public identities and no frozen inputs. */
 export const backgroundWork = z.object({
   observedAt: z.iso.datetime(),
-  schedule: z.object({
-    timeZone: z.literal("America/Los_Angeles"),
-    current: workWindow.nullable(),
-    next: workWindow,
-    version: z.number().int().positive(),
-    windows: z.array(workWindowSpecSchema),
-  }),
   items: z.array(
     workSummary.extend({
       ...target.shape,

@@ -37,6 +37,7 @@ describe("urgent wake recovery transport", () => {
       expect(arm).toHaveBeenCalledTimes(2);
       expect(arm.mock.calls[0]?.[0]).toEqual({
         token,
+        admitted: true,
         at: at.toISOString(),
         ring: true,
       });

@@ -1,10 +1,8 @@
 import { buildEntity } from "#web/tooling/factories/build.ts";
-import { workScheduleSchema } from "@cubby/schemas/kernel/work-windows";
 import { ingredientShortcode } from "@cubby/schemas/identifiers";
 import { workQueueOutSchema } from "@cubby/schemas/work-queue";
 import { z } from "zod";
 
-import { ensureMemberParty } from "./fixtures/core";
 import { entityApi } from "./support/entity-api";
 import { gotoAuthenticatedPage } from "./support/e2e-helpers";
 import { expect, test } from "./support/e2e-test";
@@ -279,39 +277,4 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
       () => document.documentElement.scrollWidth <= window.innerWidth,
     ),
   ).toBe(true);
-});
-
-test("a member can move the evening work window and see it after reload", async ({
-  page,
-}) => {
-  await gotoAuthenticatedPage(page, "/work/background");
-  await ensureMemberParty(page, "Synthetic scheduler");
-  const edit = page.getByRole("button", { name: "Edit schedule" });
-  await edit.click();
-  const evening = page.getByLabel("Start time").last();
-  const original = await evening.inputValue();
-  const save = async (value: string) => {
-    await evening.fill(value);
-    const response = page.waitForResponse((result) =>
-      dispatchesOperation(result.request(), "machinery.updateWorkSchedule"),
-    );
-    await page.getByRole("button", { name: "Save schedule" }).click();
-    return operationResult(
-      await response,
-      "machinery.updateWorkSchedule",
-      workScheduleSchema,
-    );
-  };
-  try {
-    const saved = await save("19:17");
-    expect(saved.windows).toContainEqual(
-      expect.objectContaining({ startHour: 19, startMinute: 17 }),
-    );
-    await page.reload();
-    await edit.click();
-    await expect(evening).toHaveValue("19:17");
-  } finally {
-    if (await edit.isVisible()) await edit.click();
-    await save(original);
-  }
 });

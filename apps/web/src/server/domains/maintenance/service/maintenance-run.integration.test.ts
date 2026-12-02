@@ -207,7 +207,11 @@ describe("maintenance Run", () => {
       launchMaintenanceRun(ctx.db, ctx.actor, "manual"),
     ]);
     expect(first.existing).toBe(false);
-    expect(again).toEqual({ runId: first.runId, existing: true });
+    expect(again).toEqual({
+      runId: first.runId,
+      existing: true,
+      waitingForEarlierPass: true,
+    });
     expect(concurrent).toEqual({ runId: first.runId, existing: true });
     const passes = await getDb(ctx.db)
       .select({ id: run.id })

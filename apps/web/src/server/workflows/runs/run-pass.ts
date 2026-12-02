@@ -70,7 +70,6 @@ const HEARTBEAT_MS = 30_000;
  * A scheduled Sweep behind another rechecks its turn this often; the one ahead
  * wakes it when it finishes, so this only covers one that stops otherwise.
  */
-const SWEEP_TURN_RECHECK_MS = 5 * 60_000;
 
 const fundingRelease = mailboxDiscoveryProgress.pick({
   fundingReleasedAt: true,
@@ -236,7 +235,8 @@ async function advance(
     return {
       cursor,
       done: false,
-      availableAt: new Date(Date.now() + SWEEP_TURN_RECHECK_MS),
+      availableAt: null,
+      waitCause: "sweep_turn",
     };
   if (RUN_KINDS[purpose].execution === "steps")
     return advanceSteps(db, claim, cursor, runId, params);
@@ -258,7 +258,6 @@ async function advanceSteps(
     await import("~/server/domains/run/service/step-run")
   ).advanceStepRun(db, params);
   if (next.kind === "finished" || next.kind === "lost") {
-    if (cursor.purpose === "sweep") await wakeNextScheduledSweep(db, runId);
     return { cursor, done: true };
   }
   if (next.kind === "paused") {
@@ -280,7 +279,7 @@ async function advanceSteps(
     // The kernel holds an Answer's wake to this wait's page floor. A step's
     // own pacing between pages is a deadline, not a provider wait.
     return next.awaitsAnswers
-      ? { cursor, done: false, availableAt: until, waitCause: "in_flight" }
+      ? { cursor, done: false, availableAt: null, waitCause: "in_flight" }
       : { cursor, done: false, availableAt: until };
   }
   return { cursor, done: false };
@@ -300,10 +299,10 @@ async function reconcileIfLastAttempt(
     (pass.transientFailures + 1) % PASS_TRANSIENT_FAILURES_PER_ATTEMPT !== 0
   )
     return;
-  // An immediate Run's exhaustion shows now; a routine one's next window.
-  const { passRoutineSql } = await import("~/server/kernel/claim");
+  // Reconcile exhaustion under the failed Run's admission class.
+  const { passRoutineSql } = await import("~/server/kernel/pass-timing");
   const routine = await getDb(db).execute<{ routine: boolean }>(
-    sql`SELECT ${passRoutineSql(sql`p`, [runExecutePass])} AS routine FROM "Pass" p
+    sql`SELECT ${passRoutineSql(sql`p`)} AS routine FROM "Pass" p
       WHERE p.name = ${RUN_EXECUTE_PASS} AND p.key = ${runId}`,
   );
   const { scheduleRunsReconcile } = await import("./reconcile-pass");
@@ -343,12 +342,23 @@ async function asWait(
   // always returned and keeps its deadline.
   if (funding && cursor.purpose === "mail_discovery")
     await announceMailDiscoveryVacancy(db, runId);
+  if (provider?.probe)
+    return {
+      cursor,
+      done: false,
+      availableAt: null,
+      waitCause: provider.probe,
+    };
   return waitResult(cursor, wait.until, wait.reason);
 }
 
 export const runExecutePass = definePass({
   name: RUN_EXECUTE_PASS,
-  window: "run",
+  async afterFailure(tx, raw) {
+    const cursor = runPassCursor.safeParse(raw).data;
+    if (cursor?.purpose === "sweep")
+      await wakeNextScheduledSweep(tx, runEntityId.parse(cursor.runId));
+  },
   async run(db, raw, claim) {
     const cursor = runPassCursor.parse(raw);
     const runId = runEntityId.parse(cursor.runId);
@@ -357,6 +367,20 @@ export const runExecutePass = definePass({
         // SILENT: the next fence or pre-provider check reports lost ownership.
       });
     }, HEARTBEAT_MS);
+    const handoff = (result: PassResult) => {
+      if (
+        cursor.purpose === "sweep" &&
+        result.waitCause !== "sweep_turn" &&
+        (result.done || result.availableAt !== undefined)
+      ) {
+        const publish = result.publish;
+        result.publish = async (tx) => {
+          await publish?.(tx);
+          await wakeNextScheduledSweep(tx, runId);
+        };
+      }
+      return result;
+    };
     const started = performance.now();
     try {
       const withExecution = <T>(work: () => Promise<T>) =>
@@ -389,6 +413,7 @@ export const runExecutePass = definePass({
             cursor,
             done: false,
             availableAt: deferred.until,
+            waitCause: "provider_capacity",
           };
           return wait;
         }),
@@ -402,6 +427,7 @@ export const runExecutePass = definePass({
       });
       const publish = result.publish;
       if (publish) result.publish = (tx) => withExecution(() => publish(tx));
+      handoff(result);
       if (!result.waitCause && result.availableAt === undefined) {
         return {
           ...result,
@@ -414,13 +440,14 @@ export const runExecutePass = definePass({
       return result;
     } catch (error) {
       const wait = await asWait(db, claim, runId, error, cursor);
-      if (wait) return wait;
+      if (wait) return handoff(wait);
       const failure = classifyWorkFailure(
         mailDiscoveryBackpressure(error) ?? error,
       );
-      if (failure.kind === "paused") return { cursor, done: true };
+      if (failure.kind === "paused") return handoff({ cursor, done: true });
+      if (failure.kind === "deferred" && failure.probe) throw error;
       if (failure.kind === "deferred")
-        return waitResult(cursor, failure.until, failure.reason);
+        return handoff(waitResult(cursor, failure.until, failure.reason));
       await reconcileIfLastAttempt(db, runId, failure.kind);
       throw error;
     } finally {

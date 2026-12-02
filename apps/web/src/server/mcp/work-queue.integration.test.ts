@@ -239,11 +239,11 @@ describe("machinery.backgroundWork MCP read", () => {
         scopeKey: `product:${product.entityId}`,
         lane: "catalog",
         reason: "synthetic-routine-reconcile",
-        routine: true,
+        admittedAt: null,
       })
       .onConflictDoUpdate({
         target: [scopeDirty.scopeKind, scopeDirty.scopeKey],
-        set: { routine: true },
+        set: { admittedAt: null },
       });
     const before = await getDb(ctx.db).select().from(kernelPass);
     const response = await callMcpTool(
@@ -383,7 +383,7 @@ describe("machinery.backgroundWork MCP read", () => {
   });
 
   it("hides private scopes and orphan asks, selects a visible mixed requester, and reports closed-window waits", async () => {
-    const observedAt = new Date("2026-11-28T20:00:00Z");
+    const observedAt = new Date("2026-11-29T10:00:00Z");
     const party = await insertFieldsFixture(ctx.db, "ledgerParty", {
       name: "Synthetic unresolved private owner",
       kind: "member",
@@ -460,7 +460,7 @@ describe("machinery.backgroundWork MCP read", () => {
           key: "synthetic-active",
           availableAt: observedAt,
           claimToken: crypto.randomUUID(),
-          claimDeadline: new Date("2026-11-28T20:05:00Z"),
+          claimDeadline: new Date("2026-11-29T10:05:00Z"),
         },
         {
           name: "purchase.discovery",
@@ -483,14 +483,12 @@ describe("machinery.backgroundWork MCP read", () => {
       {},
       observedAt,
     );
-    expect(snapshot.schedule.current).toBeNull();
-    expect(snapshot.schedule.next.start).toBe("2026-11-29T03:00:00.000Z");
     expect(snapshot.items.some((item) => item.state === "active")).toBe(true);
     expect(
       snapshot.items.some(
         (item) =>
-          item.reason === "Waiting for a routine work window" &&
-          item.eligibleAt === snapshot.schedule.next.start,
+          item.reason === "Waiting for quiet hours to end" &&
+          item.eligibleAt === "2026-11-29T15:00:00.000Z",
       ),
     ).toBe(true);
     expect(
@@ -549,7 +547,7 @@ describe("machinery.backgroundWork MCP read", () => {
       ctx.db,
       ctx.actor,
       {},
-      new Date("2026-11-28T20:00:00Z"),
+      new Date("2026-11-29T10:00:00Z"),
     );
     expect(missingSource.count).toBe(snapshot.count);
   });
@@ -771,8 +769,8 @@ describe("machinery.backgroundWork MCP read", () => {
   });
 
   it("reports the runner's Ask classes and routine scope eligibility outside a window", async () => {
-    const now = new Date("2026-11-28T20:00:00Z");
-    const due = new Date("2026-11-28T19:59:00Z");
+    const now = new Date("2026-11-29T10:00:00Z");
+    const due = new Date("2026-11-29T09:59:00Z");
     const makeRun = (manual = false) =>
       insertFieldsFixture(ctx.db, "run", {
         purpose: "background",
@@ -864,7 +862,7 @@ describe("machinery.backgroundWork MCP read", () => {
           inputHash: `synthetic-class-${entry.key}`,
           input: {},
           state: entry.state,
-          availableAt: entry.future ? new Date("2026-11-28T20:05:00Z") : due,
+          availableAt: entry.future ? new Date("2026-11-29T10:05:00Z") : due,
           hosted: entry.hosted ?? false,
           executor: entry.external ? "synthetic-producer" : null,
           claimToken: entry.state === "sent" ? crypto.randomUUID() : null,
@@ -872,8 +870,8 @@ describe("machinery.backgroundWork MCP read", () => {
             entry.state === "sent"
               ? new Date(
                   entry.expired
-                    ? "2026-11-28T19:59:30Z"
-                    : "2026-11-28T20:05:00Z",
+                    ? "2026-11-29T09:59:30Z"
+                    : "2026-11-29T10:05:00Z",
                 )
               : null,
         })
@@ -929,7 +927,7 @@ describe("machinery.backgroundWork MCP read", () => {
           scopeKey: `product:${routineTarget.entityId}`,
           lane: "catalog",
           reason: "synthetic-window",
-          routine: true,
+          admittedAt: null,
           availableAt: due,
         },
         {
@@ -937,13 +935,13 @@ describe("machinery.backgroundWork MCP read", () => {
           scopeKey: `product:${immediateTarget.entityId}`,
           lane: "catalog",
           reason: "synthetic-member",
-          routine: false,
+          admittedAt: new Date(),
           availableAt: due,
         },
       ])
       .onConflictDoUpdate({
         target: [scopeDirty.scopeKind, scopeDirty.scopeKey],
-        set: { availableAt: due, routine: sql`excluded.routine` },
+        set: { availableAt: due, admittedAt: sql`excluded."admittedAt"` },
       });
     const snapshot = await readBackgroundWork(
       ctx.db,
@@ -957,7 +955,7 @@ describe("machinery.backgroundWork MCP read", () => {
       );
       const expectedEligibleAt =
         entry.expectedClass === "routine"
-          ? snapshot.schedule.next.start
+          ? "2026-11-29T15:00:00.000Z"
           : entry.expectedState === "eligible"
             ? due.toISOString()
             : null;
@@ -977,7 +975,7 @@ describe("machinery.backgroundWork MCP read", () => {
     ).toMatchObject({
       state: "waiting",
       workClass: "routine",
-      eligibleAt: snapshot.schedule.next.start,
+      eligibleAt: "2026-11-29T15:00:00.000Z",
     });
     expect(
       snapshot.items.find(
@@ -1000,6 +998,6 @@ describe("machinery.backgroundWork MCP read", () => {
       { limit: 100 },
       now,
     );
-    expect(recovered.nextRelevantAt).toBe(snapshot.schedule.next.start);
+    expect(recovered.nextRelevantAt).toBe("2026-11-29T15:00:00.000Z");
   });
 });

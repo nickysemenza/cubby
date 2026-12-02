@@ -17,8 +17,9 @@ import {
 } from "~/server/db/repository-access.boundary";
 import { reportServerError } from "~/server/errors/report-error";
 import { classifyWorkFailure, stopsPage } from "~/server/kernel/failure";
+import { contentionBackoff } from "~/server/kernel/pass-timing";
+import { passRoutineSql } from "~/server/kernel/pass-timing";
 import { isoText } from "~/server/kernel/sql-time";
-import { routineWakeAt } from "~/server/kernel/work-window";
 import { withTrace } from "~/server/observability/tracing";
 
 import {
@@ -90,15 +91,17 @@ export async function startPass(
       )
     : sql`${JSON.stringify(options.cursor ?? null)}::jsonb`;
   const started = await repositoryQueries(db).execute<{
+    automatic: boolean;
     at: string | null;
     due: boolean;
     live: boolean;
     claimable: boolean;
   }>(sql`
-    INSERT INTO "Pass" (name, key, cursor, "runId", "availableAt")
+    INSERT INTO "Pass" (name, key, cursor, "runId", "availableAt", "admittedAt")
     VALUES (${pass.name}, ${options.key ?? "default"}, ${input},
-      ${options.runId ?? null}::uuid, ${at})
+      ${options.runId ?? null}::uuid, ${at}, CASE WHEN ${member || !!pass.continuation} THEN now() END)
     ON CONFLICT (name, key) DO UPDATE SET
+      "admittedAt" = CASE WHEN ${finished} OR (${reviving}) THEN excluded."admittedAt" ELSE coalesce("Pass"."admittedAt", excluded."admittedAt") END,
       cursor = ${member ? sql`(SELECT ${promotedPassCursorSql(sql`kept`)} FROM (SELECT ` : sql``}CASE WHEN "Pass"."doneAt" IS NOT NULL OR "Pass"."cancelledAt" IS NOT NULL
         THEN CASE WHEN "Pass".cursor ? ${"legacyJobs"} THEN
           coalesce(nullif(excluded.cursor, 'null'::jsonb), '{}'::jsonb) || jsonb_build_object(${"legacyJobs"}::text, "Pass".cursor->${"legacyJobs"})
@@ -125,7 +128,7 @@ export async function startPass(
       "doneAt" = NULL, "cancelledAt" = NULL,
       "availableAt" = CASE WHEN ${coalesceActive} AND (${finished}) THEN ${freshAt} WHEN (${coalesceActive} AND NOT (${reviving})) OR (${keepsWait}) THEN "Pass"."availableAt" ELSE least("Pass"."availableAt", excluded."availableAt") END,
       "wakeVersion" = CASE WHEN NOT (${finished}) AND (${coalesceActive} OR (${keepsWait})) THEN "Pass"."wakeVersion" ELSE "Pass"."wakeVersion" + 1 END, "updatedAt" = now()
-    RETURNING ${isoText(sql`"availableAt"`)} AS at, "availableAt" <= now() AS due,
+    RETURNING ${passRoutineSql(sql`"Pass"`)} AS automatic, ${isoText(sql`"availableAt"`)} AS at, "availableAt" <= now() AS due,
       attempts < "maxAttempts" AS live,
       attempts < "maxAttempts" AND isfinite("availableAt")
         AND (NOT ${coalesceActive} OR "claimToken" IS NULL
@@ -136,50 +139,12 @@ export async function startPass(
   // is owed. One revival per scheduled start bounds a Pass that always fails.
   if (!row?.claimable) return row?.live ?? false;
   // A future start owns its deadline; an immediate wake would find nothing due.
-  // A routine start wakes the runner only inside the admitting window; the
-  // cron that opens the next window drains it otherwise.
-  if (pass.window === "routine" && !member) {
-    const now = new Date();
-    const at = await routineWakeAt(
-      row.due || !row.at ? now : new Date(row.at),
-      now,
-    );
-    if (at && at <= now) await wakeAfterCommit(db, { routine: true });
-    else if (at)
-      await wakeAtDeadline(db, at, "kernel.pass-start", {
-        routine: true,
-      });
-  } else if (row.due) await wakeAfterCommit(db);
+  if (row.due) await wakeAfterCommit(db, { routine: row.automatic });
   else if (row.at)
-    await wakeAtDeadline(db, new Date(row.at), "kernel.pass-start");
-  return true;
-}
-
-/**
- * Open a work window occurrence once: record it as a finished Pass row keyed
- * by occurrence and run its durable starts in the same transaction. A
- * concurrent invocation waits on the row and then finds it, so it starts
- * nothing; a failure rolls back the record with every start, so a retry
- * starts them all afresh. No runner claims the row (its name is unregistered
- * and it is done), and retention prunes it with other completed Passes.
- * `starts` must stay database-only: their wakes follow the commit.
- */
-export const WORK_WINDOW_OPENING = "work.window";
-
-export async function openWorkWindowOnce(
-  db: Database,
-  occurrence: string,
-  starts: (tx: Database) => Promise<void>,
-): Promise<boolean> {
-  return repositoryTransactionDatabase(db, async (tx) => {
-    const recorded = await repositoryQueries(tx).execute<{ key: string }>(sql`
-      INSERT INTO "Pass" (name, key, cursor, "availableAt", "doneAt")
-      VALUES (${WORK_WINDOW_OPENING}, ${occurrence}, 'null'::jsonb, now(), now())
-      ON CONFLICT (name, key) DO NOTHING RETURNING key`);
-    if (!recorded.rows.length) return false;
-    await starts(tx);
-    return true;
-  });
+    await wakeAtDeadline(db, new Date(row.at), "kernel.pass-start", {
+      routine: row.automatic,
+    });
+  return row.live;
 }
 
 // Leave room for one 22 s database transaction and fenced settlement.
@@ -289,8 +254,6 @@ function passClaim(db: Database, claimed: ClaimedPass, mode: WriteMode): Claim {
     },
     fence: (tx) => fenceClaim(repositoryQueries(tx), target, claimed.token),
     fenced: (work) => fencedPublication(db, target, claimed.token, work, mode),
-    windowClosed: () =>
-      claimed.windowEnd !== null && Date.now() >= claimed.windowEnd.getTime(),
     async checkpoint(tx, cursor) {
       const next = sql`${JSON.stringify(cursor)}::jsonb`;
       await repositoryQueries(tx).execute(sql`
@@ -328,7 +291,7 @@ async function publishPassPage<T>(
 
 /**
  * Run pages of one claim until a page finishes, waits or skips items, the
- * claim nears its transaction deadline or its admitting window closes. Each
+ * claim nears its transaction deadline. Each
  * page but the last publishes with its cursor in its own fenced transaction;
  * the kernel settles the last as for any page. Bulk Passes use it so a claim
  * is not one page per runner round.
@@ -344,8 +307,7 @@ export async function runClaimedPages(
     !result.done &&
     result.availableAt === undefined &&
     !result.itemError &&
-    passPageHasTime(claim) &&
-    !claim.windowClosed?.()
+    passPageHasTime(claim)
   ) {
     const settled = result;
     await publishPassPage(settled, () =>
@@ -354,8 +316,7 @@ export async function runClaimedPages(
         await claim.checkpoint!(tx, settled.cursor);
       }),
     );
-    if (claim.windowClosed?.() || !passPageHasTime(claim))
-      return { cursor: settled.cursor, done: false };
+    if (!passPageHasTime(claim)) return { cursor: settled.cursor, done: false };
     result = await page(settled.cursor);
   }
   return result;
@@ -378,15 +339,16 @@ export async function runOnePass(
         name: claimed.name,
         key: claimed.key,
       };
-      const mode = pass.gate ?? (claimed.routine ? "queued" : "member");
+      const mode = pass.gate ?? "queued";
       const claim = passClaim(db, claimed, mode);
+      // SAFETY: the cursor column holds the JSON the Pass last returned.
+      const cursor = claimed.cursor as Json | null;
       let wait: { at: string | null; wait: boolean } | undefined;
       try {
-        // SAFETY: the cursor column holds the JSON the pass last returned.
         const result = await withPassPage(
           claim.workClass === "routine",
           claimed.transientFailures,
-          () => pass.run(db, claimed.cursor as Json | null, claim),
+          () => pass.run(db, cursor, claim),
         );
         span.setAttribute("kernel.pass.result_done", result.done);
         const itemError = result.itemError ? rawError(result.itemError) : null;
@@ -412,7 +374,7 @@ export async function runOnePass(
           const nextAt = parked
             ? sql`'infinity'::timestamp`
             : result.availableAt
-              ? sql`${result.availableAt.toISOString()}::timestamp`
+              ? sql`greatest(${result.availableAt.toISOString()}::timestamp, ${result.waitCause === "provider_capacity" ? sql`now() + ${contentionBackoff(sql`"Pass"`)}` : sql`'-infinity'::timestamp`})`
               : sql`now()`;
           // Publication can update the cursor with the outcome of a page write.
           const resultCursor = sql`${JSON.stringify(result.cursor)}::jsonb`;
@@ -444,6 +406,7 @@ export async function runOnePass(
             ELSE cursor END,
           "doneAt" = CASE WHEN "wakeVersion" = ${claimed.wakeVersion} AND ${result.done} AND NOT (${restartPending}) THEN now() ELSE NULL END,
           "availableAt" = CASE WHEN "wakeVersion" = ${claimed.wakeVersion} THEN CASE WHEN ${restart} THEN ${restartAt} ELSE ${nextAt} END ELSE CASE WHEN "waitCause" = ${kernelWaitCause.enum.funding} THEN "availableAt" ELSE least("availableAt", now()) END END,
+          "admittedAt" = CASE WHEN "wakeVersion" = ${claimed.wakeVersion} AND (${result.done} OR ${restart} OR ${result.waitCause === "sweep_turn"}) THEN NULL ELSE "admittedAt" END,
           attempts = CASE WHEN ${parked} THEN attempts ELSE 0 END,
           "transientFailures" = 0,
           "claimToken" = NULL, "claimDeadline" = NULL,
@@ -502,25 +465,27 @@ export async function runOnePass(
         }
       } catch (error) {
         span.setError("Pass page failed");
-        await settleFailure(
-          repositoryQueries(db),
-          target,
-          claimed.token,
-          claimed.attempts,
-          error,
-          claimed.wakeVersion,
-          mode === "queued",
-        );
+        const settle = (tx: Database) =>
+          settleFailure(
+            repositoryQueries(tx),
+            target,
+            claimed.token,
+            claimed.attempts,
+            error,
+            claimed.wakeVersion,
+            mode === "queued",
+          );
+        if (pass.afterFailure) {
+          await repositoryTransactionDatabase(db, async (tx) => {
+            const failure = await settle(tx);
+            if (failure.kind !== "interrupted")
+              await pass.afterFailure?.(tx, cursor);
+          });
+        } else await settle(db);
       }
       // The page's wait is a deadline it set; a delivery's own offer also covers it.
       if (wait?.wait && wait.at) {
-        const at = claimed.routine
-          ? await routineWakeAt(new Date(wait.at))
-          : new Date(wait.at);
-        if (at)
-          await wakeAtDeadline(db, at, "kernel.pass-wait", {
-            routine: claimed.routine,
-          });
+        await wakeAtDeadline(db, new Date(wait.at), "kernel.pass-wait");
       }
       return true;
     }),

@@ -10,11 +10,10 @@ import { run as runOperations } from "~/integrations/tanstack-query/generated/do
 import { Row } from "~/ui/layout/row";
 
 import { runHasAgent, useAgentReviewSync } from "./agent-observation";
-import { useRunPolling } from "./run-polling";
+import { runPollInterval } from "./run-polling";
 
 /** Shared live Run read for detail slots and pointers to continued work. */
 export function useRun(runId: RunOut["id"]) {
-  const { runPollInterval } = useRunPolling();
   const [agentLive, setAgentLive] = useState(false);
   const query = useQuery({
     ...runOperations.work.queryOptions({ runId }),

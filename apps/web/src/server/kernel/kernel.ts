@@ -283,6 +283,41 @@ export function createKernel(modules: readonly DomainModule[]): Kernel {
         typeof write.table === "string"
           ? write.table
           : getTableName(write.table);
+      if (
+        write.ids.length &&
+        bound.passes.has("derived.snapshot") &&
+        (write.created || write.columns.length)
+      ) {
+        const { requestSnapshotForWrite } =
+          await import("~/server/generic/derived/repo/rebuild");
+        const before = new Map(
+          (write.before ?? []).map((row) => [String(row.id), row]),
+        );
+        const changed =
+          write.after?.length &&
+          write.after.length === write.ids.length &&
+          before.size === write.ids.length
+            ? write.columns.filter((column) =>
+                write.after!.some((row) => {
+                  const old = before.get(String(row.id));
+                  return (
+                    !old ||
+                    !(column in old) ||
+                    !(column in row) ||
+                    !Object.is(old[column], row[column])
+                  );
+                }),
+              )
+            : write.columns;
+        if (write.created || changed.length)
+          await requestSnapshotForWrite(
+            db,
+            name,
+            changed,
+            !!write.created,
+            (tx) => wakeAfterCommit(tx, { routine: true }),
+          );
+      }
       const read = readsColumns(name, write.columns);
       const capability = write.entity
         ? bound.machinery.get(write.entity)

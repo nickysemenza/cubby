@@ -10,6 +10,7 @@ import { retryWithBackoff } from "@cubby/shared/retry";
 import { createLogger } from "@cubby/worker-tracing";
 import { sql } from "drizzle-orm";
 
+import { quietHoursEnd } from "~/lib/household-date";
 import { afterResponse, getBackgroundQueue } from "~/server/cf-env";
 import type { Database } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
@@ -108,17 +109,16 @@ async function armRecovery(
 
 /**
  * Best-effort permit for intent already committed in Postgres. A `routine`
- * permit (ADR 0030) is tagged so a delivery outside a work window ends
- * before opening Postgres; the next window's opening drains its work.
+ * permit (ADR 0030) is tagged so a delivery during quiet hours ends
+ * before opening Postgres; the morning mail check drains its work.
  */
 export async function wakeKernel(
   options: PublishOptions & {
     queue?: BackgroundQueueProducer;
     routine?: boolean;
-    opening?: string;
   },
 ) {
-  if (withinDelivery()) return;
+  if (withinDelivery() || (options.routine && quietHoursEnd())) return;
   const queue = options.queue ?? getBackgroundQueue();
   if (!queue) return;
   // Only the wake is deferred: callers commit durable intent before getting here.
@@ -134,14 +134,16 @@ export async function wakeKernel(
           body: {
             version: BACKGROUND_TASK_MESSAGE_VERSION,
             queueType: "background",
+            ...(!options.routine && !("recovery" in tag)
+              ? { admitted: true as const }
+              : {}),
             ...tag,
-            ...(options.opening ? { opening: options.opening } : {}),
           },
         }),
         {
           source: options.source,
           exhausted: options.routine
-            ? "routine wake failed; the next work window drains committed work"
+            ? "routine wake failed; the next daytime check drains committed work"
             : "wake failed; committed work waits for its next wake",
         },
       );
@@ -191,7 +193,10 @@ export async function wakeAt(
 }
 
 async function sendRing(at: Date, source: string) {
-  if (delaySecondsUntil(at) > MAX_WAKE_DELAY_SECONDS) return;
+  if (delaySecondsUntil(at) > MAX_WAKE_DELAY_SECONDS) {
+    await armRecovery(source, at, true);
+    return;
+  }
   const queue = getBackgroundQueue();
   if (!queue) return;
   await afterResponse(
@@ -241,26 +246,32 @@ export async function offerWake(
   db: Database,
   at: Date,
   source: string,
-  options: { routine?: boolean } = {},
+  options: { routine?: boolean; emptyTurns?: number } = {},
 ): Promise<void> {
-  if (delaySecondsUntil(at) > MAX_WAKE_DELAY_SECONDS) return;
+  const longDelay = delaySecondsUntil(at) > MAX_WAKE_DELAY_SECONDS;
   const queue = getBackgroundQueue();
   if (!queue) return;
-  // Each class has its own slot: a routine offer never refuses or masks an
-  // immediate one, and a skipped routine permit leaves no immediate deadline
-  // waiting on it.
-  const slot = sql.raw(options.routine ? `"routineAt"` : `"at"`);
+  // Only admitted deadlines own the singleton marker.
+  if (
+    options.routine &&
+    (longDelay ||
+      quietHoursEnd(at) ||
+      quietHoursEnd()?.getTime() === at.getTime())
+  )
+    return;
   await afterResponse(
     (async () => {
       let pending: string | undefined;
       try {
-        const won = await repositoryQueries(db).execute<{ at: string }>(sql`
-          INSERT INTO "KernelWake" (${slot}) VALUES (${at.toISOString()}::timestamp)
-          ON CONFLICT (singleton) DO UPDATE SET ${slot} = excluded.${slot}
-          WHERE "KernelWake".${slot} IS NULL OR "KernelWake".${slot} <= now() OR "KernelWake".${slot} > excluded.${slot}
-          RETURNING ${isoText(sql`"KernelWake".${slot}`)} AS at`);
-        pending = won.rows[0]?.at;
-        if (!pending) return;
+        if (!options.routine) {
+          const won = await repositoryQueries(db).execute<{ at: string }>(sql`
+          INSERT INTO "KernelWake" ("at") VALUES (${at.toISOString()}::timestamp)
+          ON CONFLICT (singleton) DO UPDATE SET "at" = excluded."at"
+          WHERE "KernelWake"."at" IS NULL OR "KernelWake"."at" <= now() OR "KernelWake"."at" > excluded."at"
+          RETURNING ${isoText(sql`"KernelWake"."at"`)} AS at`);
+          pending = won.rows[0]?.at;
+          if (!pending) return;
+        }
       } catch (error) {
         // The wake is still owed; without the row it only cannot be deduplicated.
         logger.error("wake offer failed; sending unrecorded", {
@@ -268,9 +279,16 @@ export async function offerWake(
           error,
         });
       }
+      if (longDelay) {
+        const { recovery } = await armRecovery(source, at);
+        if (!recovery && pending) await clearDeliveredWakes(db, [pending]);
+        return;
+      }
       const tag = options.routine
         ? { routine: true as const }
-        : await armRecovery(source, at);
+        : options.emptyTurns
+          ? {}
+          : await armRecovery(source, at);
       await sendWake(
         queue,
         () => ({
@@ -278,7 +296,11 @@ export async function offerWake(
             version: BACKGROUND_TASK_MESSAGE_VERSION,
             queueType: "background",
             ...(pending ? { at: pending } : {}),
+            ...(!options.routine && !options.emptyTurns && !("recovery" in tag)
+              ? { admitted: true as const }
+              : {}),
             ...tag,
+            ...(options.emptyTurns ? { emptyTurns: options.emptyTurns } : {}),
           },
           // A retry still lands when the work is due.
           delaySeconds: delaySecondsUntil(at),
@@ -286,11 +308,11 @@ export async function offerWake(
         {
           source,
           exhausted: options.routine
-            ? "delayed routine wake failed; the next work window drains this work"
+            ? "delayed routine wake failed; the next daytime check drains this work"
             : "delayed wake failed; this work waits for its next wake",
         },
         // Nothing carries this time, so a later offer must be able to win.
-        pending ? () => clearDeliveredWakes(db, [pending], options) : undefined,
+        pending ? () => clearDeliveredWakes(db, [pending]) : undefined,
       );
     })(),
   );
@@ -300,13 +322,11 @@ export async function offerWake(
 export async function clearDeliveredWakes(
   db: Database,
   delivered: readonly string[],
-  options: { routine?: boolean } = {},
 ): Promise<void> {
   if (!delivered.length) return;
-  const slot = sql.raw(options.routine ? `"routineAt"` : `"at"`);
   await repositoryQueries(db).execute(sql`
-    UPDATE "KernelWake" SET ${slot} = NULL
-    WHERE ${slot} = ANY(${textArrayParam(delivered)}::timestamp[])`);
+    UPDATE "KernelWake" SET "at" = NULL
+    WHERE "at" = ANY(${textArrayParam(delivered)}::timestamp[])`);
 }
 
 /** Persist using the caller's transaction; the transport carries only a wake. */

@@ -1,10 +1,9 @@
 import { type RunId } from "@cubby/schemas/identifiers";
-import { resolveWorkWindows } from "@cubby/schemas/kernel/work-windows";
 import { parseShortcodeFor } from "@cubby/shared";
 import { eq } from "drizzle-orm";
 import { createRepoIdentity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test-setup";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import { runRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.run.gen";
 import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
@@ -505,22 +504,14 @@ describe("Run attention entity view", () => {
       availableAt: new Date("2026-11-27T12:00:00Z"),
     });
 
-    vi.stubGlobal(
-      Symbol.for("cubby.kernel.work-window"),
-      (at: Date) => resolveWorkWindows(at).current,
-    );
-    try {
-      for (const [at, expected] of [
-        ["2026-11-27T14:55:00Z", false],
-        ["2026-11-27T15:08:00Z", false],
-        ["2026-11-27T15:18:00Z", true],
-        ["2026-11-27T15:45:00Z", false],
-      ] as const) {
-        const [rollup] = await readRunRollups(ctx.db, [routine], new Date(at));
-        expect(rollup?.stalled).toBe(expected);
-      }
-    } finally {
-      vi.unstubAllGlobals();
+    for (const [at, expected] of [
+      ["2026-11-27T14:55:00Z", false],
+      ["2026-11-27T15:08:00Z", false],
+      ["2026-11-27T15:18:00Z", true],
+      ["2026-11-27T15:45:00Z", true],
+    ] as const) {
+      const [rollup] = await readRunRollups(ctx.db, [routine], new Date(at));
+      expect(rollup?.stalled).toBe(expected);
     }
     for (const history of stoppedHistories) {
       expect(await readRun(ctx.db, history.code)).toMatchObject({

@@ -143,8 +143,8 @@ export async function markDirty(
       UNION
       SELECT found.kind, found.key FROM jsonb_to_recordset(${discovered}::jsonb) AS found(kind text, key text)
     ), upserted AS (
-      INSERT INTO "ScopeDirty" ("scopeKind", "scopeKey", lane, seq, reason, "availableAt", routine)
-      SELECT targets.kind, targets.key, lanes.lane, 1, ${input.reason}, now(), ${routine}
+      INSERT INTO "ScopeDirty" ("scopeKind", "scopeKey", lane, seq, reason, "availableAt", "admittedAt")
+      SELECT targets.kind, targets.key, lanes.lane, 1, ${input.reason}, now(), CASE WHEN ${routine} THEN NULL ELSE now() END
       FROM targets JOIN lanes ON lanes.kind = targets.kind CROSS JOIN gate
       WHERE NOT EXISTS (
         SELECT 1 FROM jsonb_to_recordset(${JSON.stringify([...(input.excludes ?? []), ...(input.exclude ? [input.exclude] : []), ...kernelApplyScopes()])}::jsonb) AS excluded(kind text, key text)
@@ -154,13 +154,13 @@ export async function markDirty(
       ON CONFLICT ("scopeKind", "scopeKey") DO UPDATE SET
         seq = "ScopeDirty".seq + 1,
         reason = excluded.reason,
-        routine = "ScopeDirty".routine AND excluded.routine,
+        "admittedAt" = coalesce("ScopeDirty"."admittedAt", excluded."admittedAt"),
         attempts = 0,
         "lastError" = NULL,
         "availableAt" = LEAST("ScopeDirty"."availableAt", now()),
         "waitCause" = NULL,
         "updatedAt" = now()
-      RETURNING routine
+      RETURNING "admittedAt" IS NULL AS routine
     )
     SELECT count(*) AS count, coalesce(bool_and(routine), false) AS routine FROM upserted`);
   return {

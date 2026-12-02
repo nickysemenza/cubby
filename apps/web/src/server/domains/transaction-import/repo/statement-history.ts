@@ -44,7 +44,7 @@ export const historyCursor = z.object({
   selection: z.uuid(),
   drained: z.string().nullable(),
   active: z.uuid().nullable(),
-  window: z.string().nullable(),
+  day: z.string().nullable().default(null),
   used: z.int(),
   consecutiveFailures: z.int().nonnegative().optional(),
   stoppedError: z.string().optional(),
@@ -417,7 +417,7 @@ export async function acceptStatementHistory(
       selection: crypto.randomUUID(),
       drained: null,
       active: null,
-      window: null,
+      day: null,
       used: 0,
       totals: { accepted: 0, alreadyBooked: 0, skipped: {} },
       through: clock!.through,
@@ -486,10 +486,10 @@ export async function remainingHistoryWork(db: Database, cursor: Scan) {
   return result.rows[0];
 }
 
-export async function historyWindowUsage(db: Database, window: string) {
+export async function historyDayUsage(db: Database, day: string) {
   const result = await repositoryQueries(db).execute<{ n: number }>(sql`
     SELECT coalesce(sum((cursor->>'used')::int),0)::int AS n FROM "Pass"
-    WHERE name=${CLASSIFY_HISTORY} AND cursor->>'window'=${window}`);
+    WHERE name=${CLASSIFY_HISTORY} AND cursor->>'day'=${day}`);
   return result.rows[0]!.n;
 }
 

@@ -50,12 +50,7 @@ Leave these out of every partition; they stay with their owners:
   own `queued` Ask for a choice the decision model makes stays on Workers AI.
   Research it only when it adds evidence the model lacks.
 
-Background work that waits only for its window or for mailbox admission needs
-no new session. The lead may open one bounded routine window now with
-`machinery.open_work_window` (at most 40 minutes; nothing is added while a
-window is open), and move a Mail discovery Run waiting on its mailbox to the
-front of that mailbox's line with `run.promote_mail_discovery`. Neither grants
-paid AI. Use the current Needs you actions. When a member requests
+Automatic work waiting for morning or mailbox admission needs no new session. A member session may move a Mail discovery Run to the front of its mailbox with `run.promote_mail_discovery`. The Run keeps its funding grant. Use the current Needs you actions. When a member requests
 reevaluation of specific records, start a Reconciliation Sweep for those
 shortcodes with `run.sweep`. Write no statement account aliases by hand: one
 alias write re-runs every bank event on that account; resolve an account

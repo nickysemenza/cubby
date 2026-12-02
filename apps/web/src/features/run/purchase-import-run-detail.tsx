@@ -38,7 +38,7 @@ import {
   PhotoRunGroupingAction,
 } from "~/features/run/photo-run-detail";
 import { useRun } from "~/features/run/run-lineage";
-import { useRunPolling } from "~/features/run/run-polling";
+import { runPollInterval } from "~/features/run/run-polling";
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { aiFunding } from "~/integrations/tanstack-query/generated/domains/aiFunding.gen";
 import { run as runOperations } from "~/integrations/tanstack-query/generated/domains/run.gen";
@@ -331,7 +331,6 @@ function AgentWorkOverview({
   settledGroups?: number;
   additionalWork?: AgentWorkItem[];
 }) {
-  const { runPollInterval } = useRunPolling();
   // The last model call can land after the final poll, so usage keeps
   // refreshing until the Run has settled; only then can a token difference
   // mean a call the usage hook missed rather than a stale read.
@@ -639,7 +638,6 @@ function TerminalAgentSurface({ run }: { run: RunDetail }) {
 }
 
 function ActiveAgentSurface({ run }: { run: RunDetail }) {
-  const { runPollInterval } = useRunPolling();
   const awaitingReview =
     run.status === "needs_review" ||
     Boolean(run.latestProgress?.awaitingApproval);

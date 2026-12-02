@@ -1,6 +1,5 @@
 import { runEntityId, type RunId } from "@cubby/schemas/identifiers";
 import { askState } from "@cubby/schemas/kernel/machinery";
-import { resolveWorkWindows } from "@cubby/schemas/kernel/work-windows";
 import {
   mailboxDiscoveryInput,
   mailboxDiscoveryProgress,
@@ -20,6 +19,7 @@ import {
   scrubErrorMessage,
 } from "~/lib/error-diagnostics";
 import type { UnparsedError } from "~/lib/error-utils";
+import { nextMailCheck } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { related, outer } from "~/server/db/helpers/related";
@@ -49,7 +49,6 @@ import { classifyWorkFailure, stopsPage } from "~/server/kernel/failure";
 import type { PassPageTransaction } from "~/server/kernel/pass";
 import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
-import { readWorkSchedule } from "~/server/kernel/work-schedule-context";
 import {
   assertWorkflowEffect,
   currentRunExecution,
@@ -59,34 +58,14 @@ import { type WorkflowRunParams } from "./contract";
 
 const log = createLogger("workflow");
 
-const MAIL_ADMISSION_RECOVERY_MINUTES = [5, 15, 30, 60];
-const MAIL_ADMISSION_RECOVERY_MS = 5 * 60_000;
-
-/**
- * Vacancy writes release waiters directly or through a committed release
- * Pass. Repeated denials back off to an hour; a new member promotion resets
- * them. Routine admission remains gated to the next work window regardless of
- * the recovery count.
- */
-const mailAdmissionRecoveryAt = async (
-  tx: Database,
-  runId: RunId,
-  recovery: boolean,
-  checks = 1,
-  now = new Date(),
-): Promise<Date> =>
-  recovery || (await runPassMemberRequested(tx, runId))
-    ? new Date(
-        now.getTime() +
-          (MAIL_ADMISSION_RECOVERY_MINUTES[checks - 1] ?? 60) * 60_000,
-      )
-    : await readWorkSchedule().then(
-        (schedule) => resolveWorkWindows(now, schedule).next.start,
-        (error: unknown) => {
-          log.warn("mail admission schedule unavailable", { error });
-          return new Date(now.getTime() + MAIL_ADMISSION_RECOVERY_MS);
-        },
-      );
+/** A live mailbox owner releases waiters directly. Repeated capacity denials back off with jitter. */
+const mailAdmissionRecoveryAt = (checks = 1): Date =>
+  new Date(
+    Date.now() +
+      ([5, 15, 30, 60][Math.max(0, checks - 1)] ?? 60) *
+        60_000 *
+        (0.9 + Math.random() * 0.2),
+  );
 
 /**
  * Announce the vacancy a transition of this Run out of `running` leaves, once
@@ -204,7 +183,7 @@ type LaunchWorkflowRunInput = {
   runId: RunId;
   purpose: ExecutedRunPurpose;
   automatic?: boolean;
-  /** A member's run control: an automatic Run's Pass runs now, outside work windows. */
+  /** A member's run control: an automatic Run's Pass runs now, during quiet hours. */
   memberRequested?: boolean;
 };
 
@@ -526,11 +505,7 @@ export async function yieldClaimedMailDiscovery(
     await assertWorkflowEffect(tx);
     // Older waiters own the vacancy; this Run queues behind them.
     await releaseMailDiscoveryAdmission(tx, { ...mailbox, except: runId });
-    return mailAdmissionRecoveryAt(
-      tx,
-      runId,
-      progress.admissionClass === "recovery",
-    );
+    return mailAdmissionRecoveryAt();
   }).catch((error: unknown) => {
     throw mailDiscoveryBackpressure(error) ?? error;
   });
@@ -539,7 +514,7 @@ export async function yieldClaimedMailDiscovery(
 /**
  * A routine discovery page that met database backpressure, such as a write
  * lock timing out, queues its Run behind the mailbox again. Its Pass waits for
- * a work window, and a Run left `running` meanwhile would hold the mailbox and
+ * daytime admission, and a Run left `running` meanwhile would hold the mailbox and
  * strand every discovery queued behind it. A member-requested Run retries in
  * place. True when the Run gave up the mailbox.
  */
@@ -707,12 +682,10 @@ export async function resumeClaimedWorkflowRun(
           .returning({ id: runTable.id });
         if (!queued) return null;
         await assertWorkflowEffect(tx);
-        const at = await mailAdmissionRecoveryAt(
-          tx,
-          runId,
-          recovery,
-          admissionRecovery.checks,
-        );
+        const at =
+          decision === "ask_outcome"
+            ? nextMailCheck()
+            : mailAdmissionRecoveryAt(admissionRecovery.checks);
         log.info("Mail discovery admission waiting", {
           admissionReason: decision,
           recoveryCheck: admissionRecovery.checks,

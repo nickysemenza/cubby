@@ -8,8 +8,8 @@
     }
   },
   "crons": {
-    "workWindows": {
-      "* * * * *": true
+    "mailCheck": {
+      "0 * * * *": true
     }
   }
 }

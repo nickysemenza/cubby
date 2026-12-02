@@ -287,7 +287,7 @@ export async function dispatchImageProcessingWakeup(
               : paused
                 ? "provider_capacity"
                 : "rate_limit"),
-          waitCause: paused ? "stopped" : undefined,
+          waitCause: paused ? "stopped" : deferred?.probe,
         });
         return "deferred";
       }

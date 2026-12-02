@@ -39,6 +39,9 @@ export const kernelWaitCause = z.enum([
   "provider_capacity",
   "in_flight",
   "stopped",
+  "configuration",
+  "rendition",
+  "sweep_turn",
   "rate_limit",
   "device",
 ]);

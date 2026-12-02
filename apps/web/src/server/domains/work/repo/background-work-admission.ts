@@ -12,7 +12,7 @@ import { runOwnedPassRoutineSql } from "~/server/kernel/pass-timing";
 const ready = (row: SQL, at: SQL) => sql`${row}."claimToken" IS NULL
   AND ${row}."waitCause" IS NULL AND ${row}."availableAt" <= ${at}`;
 
-export const scopeCanRunNow = (d: SQL, at: SQL) => sql`${d}.routine
+export const scopeCanRunNow = (d: SQL, at: SQL) => sql`${d}."admittedAt" IS NULL
   AND ${d}.attempts < ${MAX_SCOPE_ATTEMPTS} AND ${ready(d, at)}`;
 
 export const passCanRunNow = (p: SQL, at: SQL, userId: string) => sql`

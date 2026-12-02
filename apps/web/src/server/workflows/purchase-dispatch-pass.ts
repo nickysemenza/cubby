@@ -19,7 +19,6 @@ const dispatchCursor = z.object({
 /** Six live coordinators, including their model turns, tools and lifecycle work. */
 export const purchaseDispatchPass = definePass({
   name: "purchase.dispatch",
-  window: "run",
   claimLimit: { partition: "household.agent-turns", slots: 6 },
   async run(db, raw, claim) {
     const cursor = dispatchCursor.parse(raw);
@@ -89,14 +88,6 @@ export const purchaseDispatchPass = definePass({
             };
           return { cursor: { runId: cursor.runId, events: [] }, done: true };
         }
-        // An automatic dispatch checkpoints when its window closes; the
-        // coordinator keeps its transcript and the next window resumes it.
-        if (claim.windowClosed?.())
-          return {
-            cursor: { runId: cursor.runId, events: [] },
-            done: false,
-            availableAt: new Date(),
-          };
         await new Promise((resolve) => setTimeout(resolve, 5_000));
       }
     } finally {

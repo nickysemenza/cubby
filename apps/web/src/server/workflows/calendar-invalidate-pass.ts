@@ -7,6 +7,7 @@ const cursorSchema = z.object({ origin: z.url(), reason: z.string() });
 
 /** Durable retry for a post-commit dirty mark; the normal fast path stays db-less. */
 export const calendarInvalidatePass = definePass({
+  continuation: true,
   name: "calendar.invalidate",
   async run(_db, raw) {
     const cursor = cursorSchema.parse(raw);

@@ -1,5 +1,5 @@
+import { fixtureDatabase } from "./mcp-request-database";
 import {
-  createDatabase,
   type DatabaseClient,
   type DatabaseRuntime,
 } from "../src/server/db/database-runtime";
@@ -56,6 +56,7 @@ async function loadTestRelations() {
 const toTestDatabase = (
   value: DatabaseClient | Database,
   pool: Pool,
+  url: string,
 ): Database => {
   if (value instanceof Database) return value;
   const runtime: DatabaseRuntime = {
@@ -75,7 +76,7 @@ const toTestDatabase = (
       }
     },
   };
-  return createDatabase(() => runtime);
+  return fixtureDatabase(runtime, url);
 };
 
 export const TEST_USER_ID = "test-user-id";
@@ -209,7 +210,7 @@ async function getFileDb() {
   });
 
   fileDb = {
-    db: toTestDatabase(rawDb, pool),
+    db: toTestDatabase(rawDb, pool, lease.databaseUrl),
     databaseUrl: lease.databaseUrl,
     rawDb,
     pool,
@@ -354,7 +355,7 @@ function fixtureTemplate<T extends FixtureJson>(
       });
       await seedTestUser(rawDb);
       await seedBaseWorld(rawDb);
-      const value = await seed(toTestDatabase(rawDb, pool), actor);
+      const value = await seed(toTestDatabase(rawDb, pool, databaseUrl), actor);
       // Outside `public`, so the file reset and table scans never see it. One
       // statement per query: the traced pool expects a single result.
       await pool.query("CREATE SCHEMA cubby_test");
@@ -401,7 +402,7 @@ async function leaseFixtureDb<T extends FixtureJson>(
   });
   return {
     fixtureDb: {
-      db: toTestDatabase(rawDb, prepared.pool),
+      db: toTestDatabase(rawDb, prepared.pool, lease.databaseUrl),
       databaseUrl: lease.databaseUrl,
       pool: prepared.pool,
       lease,

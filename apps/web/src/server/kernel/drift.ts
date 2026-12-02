@@ -427,10 +427,10 @@ async function claimForApproval(
     updatedAt: string;
     deadline: string;
   }>(sql`
-    INSERT INTO "ScopeDirty" ("scopeKind", "scopeKey", lane, seq, reason, "claimToken", "claimDeadline", "claimedSeq")
+    INSERT INTO "ScopeDirty" ("scopeKind", "scopeKey", lane, seq, reason, "claimToken", "claimDeadline", "claimedSeq", "admittedAt")
     VALUES (${scope.kind}, ${scope.key}, ${registry.laneOf(scope.kind)}, 1, ${"drift-approved"},
-      ${token}::uuid, now() + make_interval(secs => ${CLAIM_LEASE_MS / 1000}), 1)
-    ON CONFLICT ("scopeKind", "scopeKey") DO UPDATE SET routine = false, "claimToken" = excluded."claimToken",
+      ${token}::uuid, now() + make_interval(secs => ${CLAIM_LEASE_MS / 1000}), 1, now())
+    ON CONFLICT ("scopeKind", "scopeKey") DO UPDATE SET "admittedAt" = now(), "claimToken" = excluded."claimToken",
       "claimDeadline" = excluded."claimDeadline", "claimedSeq" = "ScopeDirty".seq
     WHERE "ScopeDirty"."claimToken" IS NULL OR "ScopeDirty"."claimDeadline" <= now()
     RETURNING seq, attempts, conflicts, ${isoText(sql`"updatedAt"`)} AS "updatedAt", ${isoText(sql`"claimDeadline"`)} AS deadline`);

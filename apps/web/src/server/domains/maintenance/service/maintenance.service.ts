@@ -49,7 +49,7 @@ const launchedPass = async (
  * Starts one maintenance pass, or returns the one already running or paused. Racing
  * launches lose the `Run_one_active_maintenance` insert and return the winner instead.
  *
- * A nightly launch names its household date, and that date admits one pass: a repeated
+ * A daily launch names its household date, and that date admits one pass: a repeated
  * invocation reuses it even after it finished, and it is never superseded by its own
  * date. Only an earlier night's budget-paused pass makes way.
  */
@@ -57,7 +57,7 @@ export async function launchMaintenanceRun(
   db: Database,
   actor: ActorContext,
   admission: "manual" | { householdDate: string },
-): Promise<MaintenanceRunOut> {
+): Promise<MaintenanceRunOut & { waitingForEarlierPass?: true }> {
   let admitted;
   try {
     admitted = await admitMaintenancePass(db, actor, admission);
@@ -72,6 +72,10 @@ export async function launchMaintenanceRun(
     return {
       runId: parseShortcodeFor("run", winner.shortcode),
       existing: true,
+      ...(admission !== "manual" &&
+      winner.clientKey !== `maintenance:nightly:${admission.householdDate}`
+        ? { waitingForEarlierPass: true as const }
+        : {}),
     };
   }
   if (admitted.status === null) {
