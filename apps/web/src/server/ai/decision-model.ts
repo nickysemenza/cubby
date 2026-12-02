@@ -17,7 +17,8 @@ import {
   VISION_DECISION_MODEL,
   type SupportedDecisionModel,
 } from "@cubby/shared/ai/models";
-import { retryAfterMs, retryWithBackoff } from "@cubby/shared/retry";
+import { retryAfterMs } from "@cubby/shared/retry";
+import { Effect } from "effect";
 import { z } from "zod";
 
 import { cachedCall } from "~/server/ai/adapters";
@@ -218,59 +219,46 @@ async function sendDecisionRequest(
     },
   });
 
-  const controller = new AbortController();
-  const deadline = setTimeout(() => {
-    controller.abort(
-      new Error("Decision request exceeded its 30-second deadline."),
-    );
-  }, DECISION_DEADLINE_MS);
   let parsed: DecisionQuestionsResponse | undefined;
   let attempt = 0;
   let admissionWait = false;
   try {
-    const { response, body } = await retryWithBackoff(
-      async () => {
+    parsed = await Effect.gen(function* () {
+      for (;;) {
         attempt += 1;
-        controller.signal.throwIfAborted();
-        const attemptResponse = await fetch(
-          `${gatewayBaseURL("workers-ai")}/run/${feature.model}`,
-          {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: requestBody,
-            signal: controller.signal,
-          },
-        );
-        const body = attemptResponse.ok
-          ? ""
-          : await attemptResponse.text().catch(() => "");
-        if (!attemptResponse.ok) {
-          const stopped = gatewayProviderStop(attemptResponse.status, body);
-          if (stopped) throw stopped;
-        }
-        return { response: attemptResponse, body };
-      },
-      {
-        signal: controller.signal,
-        delayFor: (outcome) =>
-          outcome.ok && !outcome.value.response.ok
-            ? retryDelay(
-                outcome.value.response,
-                attempt,
-                performance.now() - startedAt,
-              )
-            : null,
-      },
-    );
-    if (!response.ok) {
-      throw Object.assign(
-        new Error(`Decision request failed (${response.status}): ${body}`),
-        { status: response.status },
-      );
-    }
-    parsed = parseDecisionResponse(
-      await response.text().catch(() => ""),
-      questionKeys,
+        const { response, body } = yield* Effect.promise(async (signal) => {
+          const response = await fetch(
+            `${gatewayBaseURL("workers-ai")}/run/${feature.model}`,
+            {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: requestBody,
+              signal,
+            },
+          );
+          return { response, body: await response.text().catch(() => "") };
+        });
+        if (response.ok) return parseDecisionResponse(body, questionKeys);
+        const stopped = gatewayProviderStop(response.status, body);
+        if (stopped) throw stopped;
+        const elapsedMs = performance.now() - startedAt;
+        const delayMs = retryDelay(response, attempt, elapsedMs);
+        if (delayMs === null)
+          throw Object.assign(
+            new Error(`Decision request failed (${response.status}): ${body}`),
+            { status: response.status },
+          );
+        yield* Effect.sleep(delayMs);
+      }
+    }).pipe(
+      Effect.timeoutOrElse({
+        duration: DECISION_DEADLINE_MS,
+        orElse: () =>
+          Effect.fail(
+            new Error("Decision request exceeded its 30-second deadline."),
+          ),
+      }),
+      Effect.runPromise,
     );
     return parsed;
   } catch (error) {
@@ -288,7 +276,6 @@ async function sendDecisionRequest(
       gatewayLogId: gateway?.gatewayLogId,
     });
   } finally {
-    clearTimeout(deadline);
     if (!admissionWait || gateway)
       await recordFeatureUsage(feature, ctx, {
         transport,
