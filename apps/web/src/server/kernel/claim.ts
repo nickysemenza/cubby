@@ -61,7 +61,7 @@ import {
 
 import type { AskKind, ClaimLimit, Pass, Reconciler } from "./define";
 import type { KernelRegistry } from "./registry";
-import { ASK } from "./vocab";
+import { ASK, UNREGISTERED_ASK_KIND } from "./vocab";
 import { wakeClaimRecovery } from "./wake";
 
 type Q = Pick<RepositoryQueryClient, "execute">;
@@ -1122,7 +1122,7 @@ export async function stopUnregisteredWork(
         AND "lastError" IS DISTINCT FROM ${UNREGISTERED_RECONCILER} || "scopeKind"
         AND ("claimToken" IS NULL OR "claimDeadline" <= now()) RETURNING "scopeKind", "scopeKey", "lastError"
     ), asks AS (
-      UPDATE "Ask" SET attempts = "maxAttempts", "lastError" = 'Unregistered Ask kind: ' || feature,
+      UPDATE "Ask" SET attempts = "maxAttempts", "lastError" = ${UNREGISTERED_ASK_KIND} || feature,
         "claimToken" = NULL, "claimDeadline" = NULL
       WHERE NOT (feature = ANY(${textArrayParam([...registry.asks.keys()])})) AND attempts < "maxAttempts"
         AND state IN (${ASK.queued}, ${ASK.sent}) AND ("claimToken" IS NULL OR "claimDeadline" <= now())

@@ -608,7 +608,7 @@ async function runDecisionChoiceInternal(
       probability: 0,
       ranked: [],
     };
-  if (args.usage.db && !insideProduce() && !args.port) {
+  if (args.usage.db && !args.usage.ownAsk && !insideProduce() && !args.port) {
     const { modelAskFor } = await import("./model-asks");
     const { withAsk } = await import("~/server/kernel/api");
     const kind = modelAskFor(feature);
