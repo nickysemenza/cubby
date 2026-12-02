@@ -1,0 +1,481 @@
+import {
+  ledgerPartyId,
+  runEntityId,
+  type RunId,
+} from "@cubby/schemas/identifiers";
+import type { MailboxClassificationDecision } from "@cubby/schemas/mailbox-research";
+import { providerFor } from "@cubby/shared/ai/models";
+import pMap from "p-map";
+import { z } from "zod";
+
+import { nextMailCheck } from "~/lib/household-date";
+import { assertAiBudget, readAiBudget } from "~/server/ai/budget";
+import { aiBudgetWindow } from "~/server/ai/budget-window";
+import {
+  AUTOMATIC_PAID_RETRY_LIMIT_CENTS,
+  readOpenAiCreditRefusal,
+  readPaidAllowance,
+} from "~/server/ai/funding";
+import { quoteAiChatRequestUsd } from "~/server/ai/pricing";
+import { runStructuredFeature } from "~/server/ai/run-feature";
+import type { Database } from "~/server/db";
+import { originalChecksum } from "~/server/domains/purchase-import/repo/gmail/checksum";
+import { gmailExecutionPolicy } from "~/server/domains/purchase-import/repo/gmail/execution-policy";
+import { normalizeMessage } from "~/server/domains/purchase-import/repo/gmail/normalize";
+import { readEmail } from "~/server/domains/purchase-import/repo/gmail/persistence";
+import { gmailProviderForUser } from "~/server/domains/purchase-import/repo/gmail/provider";
+import { listMemberMailboxes } from "~/server/domains/purchase-import/repo/gmail/targets";
+import {
+  GmailApiError,
+  type GmailMessage,
+  type GmailNormalizedMessage,
+} from "~/server/domains/purchase-import/repo/gmail/types";
+import {
+  gmailOriginalComplete,
+  unreadableMailImages,
+} from "~/server/domains/purchase-import/service/gmail/triage";
+import {
+  authorizeMailClassificationBatch,
+  consumeMailClassificationTicket,
+  hasMailClassificationTicket,
+} from "~/server/domains/run/repo/paid-send";
+import {
+  AskUnknownError,
+  AskAbandonedError,
+  AskExhaustedError,
+  askInputHash,
+  defineAsk,
+  readAskAnswer,
+  withAsk,
+  type AskWaiters,
+} from "~/server/kernel/api";
+import {
+  WorkDeferredError,
+  WorkEvidenceObsoleteError,
+  WorkRetryableError,
+} from "~/server/kernel/work-errors";
+import { wasm } from "~/server/wasm";
+import { assertWorkflowEffect } from "~/server/workflows/runs/execution";
+
+import { mailRelevanceRule } from "./mail-relevance-rules";
+import {
+  decideUncertainMail,
+  isolatedClassificationException,
+  retainedMailDecision,
+  uncertainMailFeature,
+  type UncertainMailDecision,
+} from "./uncertain-mail-decision";
+
+const ownerSchema = z.object({
+  ledgerPartyId,
+  mailboxId: z.string().min(1),
+});
+
+const messageRefSchema = z.object({
+  messageId: z.string().min(1),
+  checksum: z.string().regex(/^[a-f0-9]{64}$/u),
+});
+
+const batchRefs = z.array(messageRefSchema).min(1).max(32);
+
+const askInput = z.object({
+  owner: ownerSchema,
+  message: messageRefSchema,
+});
+
+const ambiguous = {
+  disposition: "exception",
+  reason: "ambiguous",
+} as const satisfies UncertainMailDecision;
+
+export function uncertainMailEvidence(
+  raw: GmailMessage,
+  original: GmailNormalizedMessage,
+): { text: string; unavailableEvidence: boolean } | null {
+  if (!gmailOriginalComplete(raw, original)) return null;
+  const plain = original.mail.bodyText?.trim();
+  const markup = original.mail.bodyHtml;
+  const oversizedHtml = Boolean(markup && Buffer.byteLength(markup) > 200_000);
+  const html =
+    markup && !oversizedHtml ? wasm.compact_email_html(markup) : null;
+  const text = (!html?.truncated && html?.text.trim()) || plain;
+  // Labels add context without opening remote URLs or including a second MIME body.
+  const labels = [
+    html?.preheader,
+    ...(html?.links.map(({ text }) => text) ?? []),
+    ...(html?.images.map(({ alt }) => alt) ?? []),
+    ...(html?.tracking_image_labels ?? []),
+    ...(html?.structured_data ?? []),
+  ].flatMap((label) => (label?.trim() ? [label.trim()] : []));
+  const attachments = original.attachments
+    .map(({ filename }) => filename)
+    .filter(Boolean);
+  const body = [
+    text || original.mail.headers.subject,
+    ...new Set(labels.filter((label) => !text?.includes(label))),
+    attachments.length
+      ? `Attachments (contents not included): ${attachments.join(", ")}`
+      : null,
+  ]
+    .filter(Boolean)
+    .join("\n");
+  if (!body.trim() || Buffer.byteLength(body) > 24_000) return null;
+  const unavailableEvidence =
+    oversizedHtml ||
+    original.attachments.length > 0 ||
+    Boolean(
+      html &&
+      (html.truncated ||
+        unreadableMailImages(html, plain ?? "") ||
+        html.cue_links_omitted ||
+        html.cue_images_omitted ||
+        html.cues_omitted),
+    );
+  return { text: body, unavailableEvidence };
+}
+
+const missingPrice =
+  "Waiting for a verified price for the mail classification batch.";
+
+const classificationQuote = () =>
+  quoteAiChatRequestUsd({
+    model: uncertainMailFeature.model,
+    provider: providerFor(uncertainMailFeature.model),
+  });
+
+const classificationFundingPolicy = (retryOnly = false) => ({
+  automaticLimitCents: AUTOMATIC_PAID_RETRY_LIMIT_CENTS,
+  window: aiBudgetWindow().start.toISOString(),
+  retryOnly,
+  fence: assertWorkflowEffect,
+  async hasFunding(db: Database, reservedAndRequestedUsd: number) {
+    const budget = await readAiBudget(db);
+    return (
+      reservedAndRequestedUsd <= budget.paid.limitUsd - budget.paid.spentUsd
+    );
+  },
+});
+
+function classificationWait(message: string) {
+  return new WorkDeferredError(message, nextMailCheck(), "ai_funding_window");
+}
+
+export const uncertainMailAsk = defineAsk({
+  feature: uncertainMailFeature.feature,
+  promptVersion: uncertainMailFeature.promptVersion,
+  producer: "model",
+  label: "Classification of an original Email",
+  policy: { tier: uncertainMailFeature.tier, outputRevision: "offsets.v1" },
+  input: askInput,
+  output: retainedMailDecision,
+  claimLimit: { partition: "uncertain-mail", slots: 4 },
+  async admitRoute(db, _input, { runId, inputHash }) {
+    if (!(await readOpenAiCreditRefusal())) return "openai_credit";
+    if (runId) {
+      const ownerRun = runEntityId.parse(runId);
+      const policy = classificationFundingPolicy(true);
+      const hasTicket = () =>
+        hasMailClassificationTicket(db, ownerRun, inputHash, policy.window);
+      if (await hasTicket()) return null;
+      const quote = await classificationQuote();
+      if (!quote) throw classificationWait(missingPrice);
+      const refusal = await authorizeMailClassificationBatch(
+        db,
+        ownerRun,
+        [inputHash],
+        quote,
+        policy,
+      );
+      if (refusal) throw classificationWait(refusal);
+      if (await hasTicket()) return null;
+    }
+    throw classificationWait(
+      "Waiting for funding for the mail classification batch.",
+    );
+  },
+  async produce({ owner, message }, { db, runId, ask, includedRoute, signal }) {
+    if (!runId)
+      throw new WorkEvidenceObsoleteError(
+        "Classification lost its owning Run.",
+      );
+    await gmailExecutionPolicy(db, runId, owner);
+    const identity = { ...owner, messageId: message.messageId };
+    const current = await readEmail(db, identity);
+    if (
+      current?.deletedAt ||
+      (current?.classification && current.classification !== "uncertain") ||
+      (current && current.checksum !== message.checksum)
+    )
+      throw new WorkEvidenceObsoleteError(
+        "The classification original is unavailable or changed.",
+      );
+
+    const mailbox = (await listMemberMailboxes(db)).find(
+      (row) =>
+        row.ledgerPartyId === owner.ledgerPartyId &&
+        row.mailboxId === owner.mailboxId,
+    );
+    if (!mailbox?.userId)
+      throw new WorkEvidenceObsoleteError(
+        "The classification original is unavailable or changed.",
+      );
+
+    const provider = await gmailProviderForUser(
+      db,
+      mailbox.userId,
+      owner.mailboxId,
+    );
+    const raw = await provider
+      .getMessage(message.messageId)
+      .catch((error: unknown) => {
+        if (
+          error instanceof GmailApiError &&
+          (error.status === 404 || error.status === 410)
+        )
+          return null;
+        throw error;
+      });
+    if (!raw || raw.id !== message.messageId)
+      throw new WorkEvidenceObsoleteError(
+        "The classification original is unavailable or changed.",
+      );
+    const original = normalizeMessage(owner.mailboxId, raw);
+    if ((await originalChecksum(original)) !== message.checksum)
+      throw new WorkEvidenceObsoleteError(
+        "The classification original is unavailable or changed.",
+      );
+
+    const evidence = uncertainMailEvidence(raw, original);
+    if (!evidence) return { output: ambiguous };
+    return {
+      output: await decideUncertainMail(
+        evidence.text,
+        (request) =>
+          runStructuredFeature(uncertainMailFeature, request, {
+            db,
+            operation: uncertainMailFeature.feature,
+            runId: runEntityId.parse(runId),
+            ownAsk: true,
+            applicationCache: false,
+            funding:
+              includedRoute === "openai_credit" ? "openai_credit" : "paid",
+            beforePaidRequest: async (request) => {
+              signal.throwIfAborted();
+              if (includedRoute !== null)
+                throw classificationWait(
+                  "Waiting for OpenAI credit for uncertain mail classification.",
+                );
+              const quote = await classificationQuote();
+              if (!quote) throw classificationWait(missingPrice);
+              const query = z
+                .object({ model: z.literal(quote.model) })
+                .safeParse(await request.query());
+              if (
+                !query.success ||
+                !(await consumeMailClassificationTicket(
+                  db,
+                  runEntityId.parse(runId),
+                  ask.inputHash,
+                  quote,
+                  {
+                    window: aiBudgetWindow().start.toISOString(),
+                    fence: assertWorkflowEffect,
+                    async checkFunding(tx, allowance) {
+                      const matched =
+                        allowance &&
+                        aiBudgetWindow(
+                          new Date(allowance.approvedAt),
+                        ).start.getTime() === aiBudgetWindow().start.getTime()
+                          ? allowance.usd
+                          : 0;
+                      const inherited = await readPaidAllowance(
+                        tx,
+                        runEntityId.parse(runId),
+                      );
+                      await assertAiBudget(
+                        tx,
+                        Math.max(matched, inherited ?? 0),
+                      );
+                    },
+                  },
+                ))
+              )
+                throw classificationWait(
+                  "Waiting for an unused authorisation for the mail classification batch.",
+                );
+            },
+            entity: current
+              ? { entityKind: "email", entityId: current.id }
+              : null,
+          }),
+        evidence.unavailableEvidence,
+      ),
+    };
+  },
+});
+
+/** The post-routing consumer supplies one mailbox's undecided references. */
+type MessageRef = z.input<typeof messageRefSchema>;
+
+export function classifyUncertainMailFor(
+  db: Database,
+  waiters: AskWaiters & { runId: RunId },
+) {
+  return async function classifyUncertainMail(
+    owner: z.input<typeof ownerSchema>,
+    messageRefs: readonly MessageRef[],
+  ) {
+    const mailbox = ownerSchema.parse(owner);
+    const refs = batchRefs.parse(messageRefs);
+    await gmailExecutionPolicy(db, waiters.runId, mailbox);
+    const questions = refs.map((message) => ({ owner: mailbox, message }));
+    const cached = await pMap(
+      questions,
+      (question) => readAskAnswer(db, uncertainMailAsk, question),
+      { concurrency: 4 },
+    );
+    const fresh = questions.filter((_, index) => cached[index] === undefined);
+    if (fresh.length && (await readOpenAiCreditRefusal())) {
+      const quote = await classificationQuote();
+      if (!quote) throw classificationWait(missingPrice);
+      const hashes = await Promise.all(
+        fresh.map((question) => askInputHash(uncertainMailAsk, question)),
+      );
+      const refusal = await authorizeMailClassificationBatch(
+        db,
+        waiters.runId,
+        hashes,
+        quote,
+        classificationFundingPolicy(),
+      );
+      if (refusal) throw classificationWait(refusal);
+    }
+    return pMap(
+      questions,
+      async (question) => ({
+        ...question.message,
+        decision: await withAsk(db, uncertainMailAsk, question, {
+          ...waiters,
+          waitForUnknown: true,
+        }).catch((error: unknown): UncertainMailDecision => {
+          if (error instanceof WorkEvidenceObsoleteError)
+            return { disposition: "exception", reason: "original_changed" };
+          if (
+            error instanceof AskUnknownError ||
+            error instanceof AskExhaustedError ||
+            error instanceof AskAbandonedError ||
+            error instanceof WorkDeferredError ||
+            error instanceof WorkRetryableError
+          )
+            return {
+              disposition: "exception",
+              reason: "classifier_unavailable",
+            };
+          throw error;
+        }),
+      }),
+      { concurrency: 4 },
+    );
+  };
+}
+
+export async function classifyIsolatedGmail(
+  raw: GmailMessage,
+  original: GmailNormalizedMessage,
+  ref: MessageRef,
+  classify: (message: MessageRef) => Promise<UncertainMailDecision>,
+): Promise<{
+  decision: MailboxClassificationDecision;
+  literalOrderIds: string[];
+}> {
+  const complete = gmailOriginalComplete(raw, original);
+  const rule = mailRelevanceRule(
+    original.mail,
+    complete && !original.attachments.length,
+  );
+  if (rule)
+    return {
+      decision: { classification: "unrelated", stage: "rule", reason: rule },
+      literalOrderIds: [],
+    };
+  const body = uncertainMailEvidence(raw, original)?.text;
+  const result = body ? await classify(ref) : null;
+  if (body && result?.disposition === "classified")
+    return {
+      decision: {
+        classification: result.relevance,
+        stage: "model",
+        reason: `Isolated classification: ${result.kind}`,
+      },
+      literalOrderIds:
+        result.relevance === "related"
+          ? result.evidence.flatMap((span) =>
+              span.kind === "order_id" && span.end <= body.length
+                ? [body.slice(span.start, span.end)]
+                : [],
+            )
+          : [],
+    };
+  const reason = {
+    invalid_evidence: "A quote could not be verified against this Email.",
+    classifier_unavailable: "The model call could not complete.",
+    original_changed: "The original is unavailable or changed.",
+    ambiguous: "The original did not settle classification.",
+  };
+  return {
+    decision: {
+      classification: "uncertain",
+      stage: "model",
+      reason: isolatedClassificationException(
+        result?.disposition === "exception"
+          ? reason[result.reason]
+          : "Complete readable evidence is unavailable.",
+      ),
+    },
+    literalOrderIds: [],
+  };
+}
+
+/** Intake teases apart skip/replay decisions before submitting the model roster. */
+export function collectUncertainMail(
+  messageIds: readonly string[],
+  classify: (
+    refs: readonly MessageRef[],
+  ) => Promise<{ messageId: string; decision: UncertainMailDecision }[]>,
+) {
+  const pending = new Set(messageIds);
+  const submitted = new Map<string, MessageRef>();
+  const completed = Promise.withResolvers<Map<string, UncertainMailDecision>>();
+  const arrive = (messageId: string) => {
+    if (pending.delete(messageId) && pending.size === 0) {
+      if (submitted.size === 0) {
+        completed.resolve(new Map());
+        return;
+      }
+      const roster = messageIds.flatMap((id) => {
+        const ref = submitted.get(id);
+        return ref ? [ref] : [];
+      });
+      void classify(roster).then(
+        (classified) =>
+          completed.resolve(
+            new Map(
+              classified.map(({ messageId: id, decision }) => [id, decision]),
+            ),
+          ),
+        completed.reject,
+      );
+    }
+  };
+  return {
+    async classify(ref: MessageRef) {
+      submitted.set(ref.messageId, ref);
+      arrive(ref.messageId);
+      const decision = (await completed.promise).get(ref.messageId);
+      if (!decision)
+        throw new Error("Classification omitted an admitted Email");
+      return decision;
+    },
+    finish: arrive,
+  };
+}

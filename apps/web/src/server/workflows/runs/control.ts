@@ -1,6 +1,7 @@
 import { MEMBER_CANCELLED_AI_WORK } from "@cubby/schemas/ai-evaluation";
 import type { ActorContext } from "@cubby/schemas/context";
 import { runShortcode, type RunId } from "@cubby/schemas/identifiers";
+import { expectedPaidOffer } from "@cubby/schemas/mail-import-settings";
 import {
   mailboxDiscoveryInput,
   MAIL_DISCOVERY_ADMISSION_WAIT,
@@ -17,7 +18,9 @@ import type { Database } from "~/server/db";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { outer, related } from "~/server/db/helpers/related";
 import { ledgerParty, runStep, run as runTable } from "~/server/db/schema";
+import { lockMailDiscoveryRunAdmission } from "~/server/domains/purchase-import/repo/gmail/discovery-admission";
 import { workflowRunControlledBy } from "~/server/domains/run/repo/control-scope";
+import { confirmOfferedPrice } from "~/server/domains/run/repo/paid-send";
 import { wakeNextScheduledSweep } from "~/server/domains/run/repo/run-step";
 import { reopenRunStep } from "~/server/domains/run/repo/run-step";
 import { runControlRefusal } from "~/server/domains/run/run-control-rules";
@@ -42,6 +45,7 @@ export async function controlWorkflowRun(
     runPublicId: string;
     action: RunControlAction;
     paidOverBudgetUsd?: number;
+    expectedPaidOffer?: string;
   },
   purpose: ExecutedRunPurpose,
 ): Promise<void> {
@@ -52,6 +56,7 @@ export async function controlWorkflowRun(
       shortcode: runTable.shortcode,
       status: runTable.status,
       failureCode: runTable.failureCode,
+      dispatchError: runTable.dispatchError,
       controlled: workflowRunControlledBy(
         runTable.actorUserId,
         ledgerParty.userId,
@@ -66,6 +71,14 @@ export async function controlWorkflowRun(
   if (!row) throw createAppError("RUN_NOT_FOUND", "Run was not found");
   if (!row.controlled)
     throw new Error("Only the member this Run belongs to can control it");
+  if (
+    expectedPaidOffer.safeParse(row.dispatchError).success &&
+    (input.action === "resume" || input.action === "retry")
+  )
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      "Confirm the quoted price before resuming this work.",
+    );
   if (
     input.action === "pause" ||
     input.action === "resume" ||
@@ -100,11 +113,38 @@ export async function controlWorkflowRun(
         "RUN_CONTROL_REFUSED",
         `Only a funding-paused Run can run now with paid models (${purpose}, ${row.status}, ${row.failureCode})`,
       );
-    await grantPaid(db, actor, row.id, input.paidOverBudgetUsd);
-    await launchWorkflowRun(db, {
-      runId: row.id,
-      purpose,
-      memberRequested: true,
+    await withTransactionDatabase(db, async (tx) => {
+      if (purpose === "mail_discovery")
+        await lockMailDiscoveryRunAdmission(tx, row.id);
+      const [locked] = await getDb(tx)
+        .select({ dispatchError: runTable.dispatchError })
+        .from(runTable)
+        .where(
+          and(
+            eq(runTable.id, row.id),
+            eq(runTable.status, "paused_auth"),
+            eq(runTable.failureCode, "execution_limit"),
+          ),
+        )
+        .for("no key update");
+      if (!locked)
+        throw createAppError(
+          "RUN_CONTROL_REFUSED",
+          "This Run is no longer waiting for funding.",
+        );
+      const exact = await confirmOfferedPrice(
+        tx,
+        row.id,
+        locked.dispatchError,
+        input,
+        actor,
+      );
+      if (!exact) await grantPaid(tx, actor, row.id, input.paidOverBudgetUsd);
+      await launchWorkflowRun(tx, {
+        runId: row.id,
+        purpose,
+        memberRequested: true,
+      });
     });
     return;
   }

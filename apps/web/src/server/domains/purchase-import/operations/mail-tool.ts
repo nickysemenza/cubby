@@ -132,6 +132,7 @@ import {
   HouseholdWriteBusyError,
   enterHouseholdGate,
 } from "~/server/kernel/gate";
+import { assertWorkflowEffect } from "~/server/workflows/runs/execution";
 
 import { loadMailAttachmentOriginal } from "../repo/gmail/attachment-original";
 import {
@@ -1786,7 +1787,7 @@ export async function resolveMail(
    * Purchase on the Email owner's own account at that Vendor, so recipient
    * attribution cannot change the write and is not judged.
    */
-  rule?: { revision: string },
+  rule?: { revision: string; discovery?: true },
 ) {
   const input = mailResolveInput.parse(rawInput);
   const { disposition, dryRun, expected } = input;
@@ -1797,6 +1798,7 @@ export async function resolveMail(
   const execution = input._runExecution;
   const shipmentId = shipmentSettlementId(input, Boolean(rule));
   const ruleRevision = rule?.revision;
+  const discovery = rule?.discovery;
   const memberSession = actor.runId
     ? (
         await getDb(db)
@@ -1993,6 +1995,7 @@ export async function resolveMail(
         receiptRunId: receipt?.id ?? null,
         sessionPayment,
         reopenedAgentLink,
+        discovery,
       });
     if (disposition.kind === "linked") {
       if (!attachmentDecisions)
@@ -2147,6 +2150,7 @@ export async function resolveMail(
               shipments: packet.shipments,
             },
             actor,
+            discovery ? "discovery" : undefined,
           );
           assertRuleShipmentsRecorded(
             Boolean(rule),
@@ -2766,11 +2770,24 @@ async function assertStandaloneResolvable(
     receiptRunId: RunId | null;
     sessionPayment: boolean;
     reopenedAgentLink?: boolean;
+    discovery?: true;
   },
 ) {
+  if (input.discovery) await assertWorkflowEffect(db);
   const message = await mailboxRow(db, input.mail);
   if (!message)
     throw createAppError("EMAIL_NOT_FOUND", "The Email no longer exists.");
+  if (
+    input.discovery &&
+    (message.runId ||
+      message.status !== "pending" ||
+      message.classification !== "related" ||
+      message.checksum !== input.mail.rawChecksum)
+  )
+    throw createAppError(
+      "MAIL_EVIDENCE_STALE",
+      "Discovery no longer owns this pending evidence.",
+    );
   const current = await readMailState(db, parseEntityId("email", message.id));
   if (
     input.expected &&

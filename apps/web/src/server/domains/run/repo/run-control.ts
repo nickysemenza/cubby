@@ -534,29 +534,6 @@ export async function recordRunControlEvent(
   return event;
 }
 
-async function confirmOfferedPrice(
-  db: Database,
-  runId: RunId,
-  dispatchError: string | null,
-  input: { action: string; expectedPaidOffer?: string },
-  actor: ActorContext,
-) {
-  if (
-    input.action === "run_now_paid" &&
-    (input.expectedPaidOffer ||
-      expectedPaidOffer.safeParse(dispatchError).success)
-  ) {
-    if (input.expectedPaidOffer !== dispatchError)
-      throw createAppError(
-        "RUN_CONTROL_REFUSED",
-        "Read the current paid offer and confirm its quoted price.",
-      );
-    await (
-      await import("./paid-send")
-    ).approvePaidSend(db, actor, runId, input.expectedPaidOffer!);
-  }
-}
-
 function checkPaidControl(
   locked: Pick<
     typeof runTable.$inferSelect,
@@ -728,7 +705,9 @@ export async function controlRun(
         dispatchEventId,
       };
     }
-    await confirmOfferedPrice(
+    await (
+      await import("./paid-send")
+    ).confirmOfferedPrice(
       databaseForTransaction(tx),
       scope.runId,
       locked.dispatchError,

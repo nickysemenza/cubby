@@ -19,11 +19,14 @@ import {
   parseShortcodeFor,
   runEntityId,
   type ShortcodeFor,
+  type LedgerPartyId,
+  type RunId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
 import {
   mailboxClassification,
   mailboxClassificationStage,
+  mailboxDiscoveryInput,
   mailReadAgentText,
   mailReadOut,
 } from "@cubby/schemas/mailbox-research";
@@ -40,6 +43,7 @@ import {
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
+  email as emailTable,
   purchase as purchaseTable,
   run as runTable,
   shipment as shipmentTable,
@@ -75,6 +79,7 @@ import {
   type MailRuleCandidate,
 } from "../repo/mail-rule-evidence";
 import { createNoticePurchase } from "../repo/notice-purchase";
+import { normalizeOrderKey } from "../repo/order-identity";
 import {
   carrierNotice,
   decideMailByRule,
@@ -278,7 +283,7 @@ async function settleExistingLink(
 async function linkByExactEvidence(
   db: Database,
   input: {
-    source: MailRunSource;
+    source: Pick<MailRunSource, "email" | "orderMailId" | "checksum">;
     ref: { mailboxId: string; messageId: string; checksum: string };
     subject: string | null;
     text: string;
@@ -288,6 +293,7 @@ async function linkByExactEvidence(
     senderVendorId: VendorId | null;
     candidates: readonly MailRuleCandidate[];
     actor: ActorContext;
+    discovery?: true;
   },
 ) {
   const event = mailLifecycleEvent(input.subject, input.text);
@@ -425,6 +431,7 @@ async function linkByExactEvidence(
   }
   const [orderKey] = input.keys.orderKeys;
   if (
+    !input.discovery &&
     !proposals.length &&
     !input.candidates.length &&
     event !== "confirmation" &&
@@ -472,7 +479,7 @@ async function linkByExactEvidence(
       input.actor,
       undefined,
       undefined,
-      { revision: MAIL_IMPORT_RULE_REVISION },
+      { revision: MAIL_IMPORT_RULE_REVISION, discovery: input.discovery },
     );
   } catch (error) {
     // SILENT: a refusal (a member's dismissal, a controlled Vendor, changed evidence) leaves the Email to the coordinator.
@@ -531,7 +538,7 @@ function noticeShipments(input: {
 async function linkNoticePurchase(
   db: Database,
   input: {
-    source: MailRunSource;
+    source: Pick<MailRunSource, "email" | "orderMailId" | "checksum">;
     ref: { mailboxId: string; messageId: string; checksum: string };
     subject: string | null;
     keys: MailKeys;
@@ -576,6 +583,98 @@ async function linkNoticePurchase(
     if (error instanceof AppError) return false;
     throw error;
   }
+}
+
+/** Settle a fresh discovery notice only through the existing exact link proof. */
+export async function settleClassifiedMailLink(
+  db: Database,
+  input: {
+    runId: RunId;
+    ledgerPartyId: LedgerPartyId;
+    orderMailId: string;
+    checksum: string;
+    literalOrderIds: readonly string[];
+  },
+): Promise<boolean> {
+  const requested = [...new Set(input.literalOrderIds.map(normalizeOrderKey))];
+  const [orderKey] = requested;
+  if (!orderKey || requested.length !== 1) return false;
+  const [owner] = await getDb(db)
+    .select({ actorUserId: runTable.actorUserId, input: runTable.input })
+    .from(runTable)
+    .where(
+      and(
+        eq(runTable.id, input.runId),
+        eq(runTable.purpose, "mail_discovery"),
+        eq(runTable.status, "running"),
+        eq(runTable.ledgerPartyId, input.ledgerPartyId),
+        isNull(runTable.retiredAt),
+        notDeleted(runTable),
+      ),
+    )
+    .limit(1);
+  if (!owner?.actorUserId) return false;
+  const mailbox = mailboxDiscoveryInput.parse(owner.input);
+  if (mailbox.executionPolicy !== "import") return false;
+  const [email] = await getDb(db)
+    .select()
+    .from(emailTable)
+    .where(
+      and(
+        eq(emailTable.orderMailId, input.orderMailId),
+        eq(emailTable.ledgerPartyId, input.ledgerPartyId),
+        eq(emailTable.mailboxId, mailbox.mailboxId),
+        eq(emailTable.checksum, input.checksum),
+        eq(emailTable.status, "pending"),
+        eq(emailTable.classification, "related"),
+        isNull(emailTable.runId),
+        notDeleted(emailTable),
+      ),
+    )
+    .limit(1);
+  if (!email) return false;
+  const [mail] = await readRetainedMail(db, {
+    ledgerPartyIds: [input.ledgerPartyId],
+    orderMailIds: [input.orderMailId],
+  });
+  if (!mail || mail.rawChecksum !== input.checksum) return false;
+  const content = mailReadContent(mail.content, {});
+  if (
+    content.truncated ||
+    content.nextByteOffset !== null ||
+    (await countRetainedMailAttachments(db, mail.id)) > 0
+  )
+    return false;
+  const keys = await readEmailMailKeys(db, mail);
+  if (keys.orderKeys.length !== 1 || keys.orderKeys[0] !== orderKey)
+    return false;
+  const proof = await senderProofVendor(db, mail.sender);
+  if (!proof) return false;
+  const candidates = await readMailRuleCandidates(db, {
+    ledgerPartyId: input.ledgerPartyId,
+    vendorId: proof.vendor.id,
+    orderKeys: keys.orderKeys,
+  });
+  if (candidates.length !== 1 || !candidates[0]?.importedSource) return false;
+  return linkByExactEvidence(db, {
+    source: { email, orderMailId: input.orderMailId, checksum: input.checksum },
+    ref: {
+      mailboxId: mail.mailboxId,
+      messageId: mail.messageId,
+      checksum: input.checksum,
+    },
+    subject: mail.subject,
+    text: [content.preheader, content.bodyText].filter(Boolean).join("\n"),
+    receivedAt: mail.receivedAt,
+    links: content.links.map((link) => link.href),
+    keys,
+    senderVendorId: proof.vendor.id,
+    candidates,
+    actor: buildActorContext(owner.actorUserId, "system", {
+      runId: input.runId,
+    }),
+    discovery: true,
+  });
 }
 
 /**

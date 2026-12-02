@@ -7,6 +7,7 @@ import {
   type RunId,
 } from "@cubby/schemas/identifiers";
 import { parseEntityId } from "@cubby/schemas/identifiers";
+import { expectedPaidOffer } from "@cubby/schemas/mail-import-settings";
 import {
   mailboxDiscoveryInput,
   mergeMailboxQueries,
@@ -20,6 +21,7 @@ import {
 } from "@cubby/schemas/mailbox-research";
 import { RUN_ASK_OUTCOME_WAIT } from "@cubby/schemas/run-fields";
 import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
+import { chunk } from "es-toolkit";
 import { z } from "zod";
 
 import type { UnparsedError } from "~/lib/error-utils";
@@ -92,6 +94,7 @@ import type { startMailImport } from "../../repo/mail-import-run";
 import { ingestGmailMessages } from "../../service/gmail/ingest";
 import type { MailRelevance } from "../../service/gmail/relevance";
 import type { MailTriage } from "../../service/gmail/triage";
+import { isIsolatedClassificationException } from "../../service/gmail/uncertain-mail-decision";
 
 /** A history deletion only handles an identity Cubby already knows. */
 export async function recordDeletedHistoryEvent(
@@ -427,7 +430,7 @@ async function fundingPausedDiscovery(
   status: "paused_auth" | "running",
 ) {
   const [row] = await getDb(db)
-    .select({ id: runTable.id })
+    .select({ id: runTable.id, dispatchError: runTable.dispatchError })
     .from(runTable)
     .where(
       and(
@@ -502,7 +505,10 @@ export async function startMailDiscovery(
       }
       const waiting = await fundingPausedDiscovery(db, target, "paused_auth");
       if (waiting) {
-        if (!options.paidGrant) {
+        if (
+          !options.paidGrant ||
+          expectedPaidOffer.safeParse(waiting.dispatchError).success
+        ) {
           return 0;
         }
         await grantDiscovery(db, waiting.id);
@@ -740,8 +746,12 @@ export async function saveMailDiscoveryBatch(
       mailboxId: claimed.input.mailboxId,
       messageIds: messageIds.filter((id) => !removed.has(id)),
       runId: claimed.row.id,
+      isolatedDiscovery: true,
       triage: ports.triage,
       relevance: ports.relevance,
+      settleClassifiedLink: (
+        await import("~/server/domains/purchase-import/operations/mail-import-claim")
+      ).settleClassifiedMailLink,
       storage: ports.storage,
     });
     if (!(await discoveryStillClaimed(db, params))) return { kind: "stopped" };
@@ -849,7 +859,7 @@ export async function saveMailDiscoveryBatch(
       if (current.pagesDone !== index) return { kind: "stopped" as const };
       const batchProgress = {
         ...current,
-        saved: current.saved + ingested.orderMailIds.length,
+        saved: current.saved + ingested.saved.length,
         deleted: current.deleted + ingested.deleted.length,
         excluded: current.excluded + ingested.excluded.length,
         unrelated: current.unrelated + ingested.unrelated.length,
@@ -923,7 +933,7 @@ export async function saveMailDiscoveryBatch(
         generation: `job:${params.attempt}`,
         sequence: index + 1,
         phase: "page_saved",
-        detail: `Processed Gmail page ${index + 1}; ${ingested.orderMailIds.length} sources retained, ${ingested.unrelated.length} unrelated messages`,
+        detail: `Processed Gmail page ${index + 1}; ${ingested.saved.length} sources retained, ${ingested.unrelated.length} unrelated messages`,
       });
       return { kind: "done" as const };
     });
@@ -939,7 +949,13 @@ async function mailAdmissionBatches(
   ids: string[],
 ) {
   const rows = await getDb(db)
-    .select({ id: emailTable.orderMailId, sender: emailTable.sender })
+    .select({
+      id: emailTable.orderMailId,
+      sender: emailTable.sender,
+      classification: emailTable.classification,
+      stage: emailTable.classificationStage,
+      reason: emailTable.classificationReason,
+    })
     .from(emailTable)
     .where(
       and(
@@ -952,19 +968,35 @@ async function mailAdmissionBatches(
     );
   const order = new Map(ids.map((id, index) => [id, index]));
   const packed = rows
-    .flatMap(({ id, sender }) =>
-      id ? [{ id, sender: senderAddress(sender ?? "") ?? "" }] : [],
+    .flatMap(({ id, sender, classification, stage, reason }) =>
+      id
+        ? [
+            {
+              id,
+              sender: senderAddress(sender ?? "") ?? "",
+              exception:
+                classification === "uncertain" &&
+                stage === "model" &&
+                isIsolatedClassificationException(reason),
+            },
+          ]
+        : [],
     )
     .sort(
       (a, b) =>
         a.sender.localeCompare(b.sender) ||
         (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0),
-    )
+    );
+  const ordinary = packed
+    .filter(({ exception }) => !exception)
     .map(({ id }) => id);
-  // Pack the mailbox first so a page of distinct senders cannot split its roster.
-  return Array.from({ length: Math.ceil(packed.length / 50) }, (_, index) =>
-    packed.slice(index * 50, index * 50 + 50),
-  );
+  const exceptions = packed
+    .filter(({ exception }) => exception)
+    .map(({ id }) => id);
+  const groups = chunk(ordinary, 50);
+  const last = groups.at(-1);
+  if (last) last.push(...exceptions.splice(0, 50 - last.length));
+  return [...groups, ...chunk(exceptions, 8)];
 }
 
 export async function finishMailDiscovery(

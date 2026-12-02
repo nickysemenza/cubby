@@ -84,6 +84,27 @@ const FORWARDED_BODY =
 
 type OwnMailInput = Pick<RetainedMail, "sender" | "subject" | "content">;
 
+export function hasMailForwardingEvidence({
+  headers,
+  subject,
+  bodyText,
+  htmlText,
+}: {
+  headers: Record<string, string>;
+  subject?: string | null;
+  bodyText?: string | null;
+  htmlText?: string | null;
+}): boolean {
+  return (
+    Object.entries(headers).some(
+      ([name, value]) => isMailForwardingHeader(name) && value.trim(),
+    ) ||
+    FORWARDED_SUBJECT.test(subject ?? "") ||
+    FORWARDED_BODY.test(bodyText ?? "") ||
+    FORWARDED_BODY.test(htmlText ?? "")
+  );
+}
+
 /**
  * Own mail: the owner is a To recipient, the sender is neither the owner nor
  * a household member, and nothing marks the copy as forwarded. Its
@@ -103,15 +124,12 @@ export function isOwnMail(
   if (!owner.size) return false;
   const headers = mail.content.headers ?? {};
   if (
-    Object.entries(headers).some(
-      ([name, value]) => isMailForwardingHeader(name) && value.trim(),
-    )
-  )
-    return false;
-  if (FORWARDED_SUBJECT.test(mail.subject ?? "")) return false;
-  if (
-    FORWARDED_BODY.test(mail.content.bodyText ?? "") ||
-    FORWARDED_BODY.test(htmlText ?? "")
+    hasMailForwardingEvidence({
+      headers,
+      subject: mail.subject,
+      bodyText: mail.content.bodyText,
+      htmlText,
+    })
   )
     return false;
   const to = headerAddresses(headers.to);
