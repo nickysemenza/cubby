@@ -162,8 +162,39 @@ export async function decideEmailPurchase(
         "MAIL_EVIDENCE_STALE",
         "A newer Purchase-link choice exists; refresh before deciding.",
       );
+    const currentEventMatch =
+      !selectedHistoryLink && !currentBasisMatch && mail.row.orderMailId
+        ? (
+            await q
+              .select({ id: orderMailEvent.id })
+              .from(orderMailEvent)
+              .where(
+                and(
+                  eq(orderMailEvent.orderMailId, mail.row.orderMailId),
+                  isNull(orderMailEvent.supersededAt),
+                ),
+              )
+          ).find(
+            (event) =>
+              !currentEvidence.some(
+                (link) =>
+                  link.eventId === event.id &&
+                  link.purchaseId === purchaseId &&
+                  link.kind !== "suggested",
+              ) &&
+              emailPurchaseChoiceBasis({
+                emailId: mail.row.id,
+                purchaseId,
+                eventId: event.id,
+                frontier: currentEvidence,
+              }) === input.choiceBasis,
+          )
+        : undefined;
     const selectedEventId =
-      selectedHistoryLink?.eventId ?? currentBasisMatch?.eventId ?? null;
+      selectedHistoryLink?.eventId ??
+      currentBasisMatch?.eventId ??
+      currentEventMatch?.id ??
+      null;
     if (
       !selectedEventId ||
       (options.eventId && options.eventId !== selectedEventId)

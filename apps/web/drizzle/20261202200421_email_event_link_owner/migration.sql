@@ -5,19 +5,27 @@ LOCK TABLE "Decision", "ScopeState", "ScopeDirty", "ScopeDep", "KeyRev", "FactKe
   IN SHARE ROW EXCLUSIVE MODE;
 --> statement-breakpoint
 CREATE TEMP TABLE email_link_live_holds ON COMMIT DROP AS
-SELECT state."scopeKey" AS connection, candidate."sourceId" AS email_id
+SELECT DISTINCT ON (state."scopeKey") state."scopeKey" AS connection, evidence."sourceId" AS email_id
 FROM "ScopeState" state
-LEFT JOIN LATERAL (
-  SELECT evidence."sourceId"
-  FROM "ConnectionCandidateEvidence" evidence
-  WHERE evidence."scopeKey"=state."scopeKey" AND evidence."sourceEntity"='email'
-    AND evidence."targetEntity"='purchase' AND evidence.candidate->>'relation'='email-purchase'
-  ORDER BY evidence."createdAt" DESC, evidence.id DESC LIMIT 1
-) candidate ON true
+LEFT JOIN "ConnectionCandidateEvidence" evidence ON evidence."scopeKey"=state."scopeKey"
+  AND evidence."sourceEntity"='email' AND evidence."targetEntity"='purchase'
+  AND evidence.candidate->>'relation'='email-purchase'
 WHERE state."scopeKind"='connections'
-  AND state.gaps @> '[{"holdKind":"identity_ambiguity"}]';
+  AND state.gaps @> '[{"holdKind":"identity_ambiguity"}]'
+ORDER BY state."scopeKey", evidence."createdAt" DESC, evidence.id DESC;
 --> statement-breakpoint
 CREATE TEMP TABLE email_link_enrollment ON COMMIT DROP AS
+WITH latest_receipt AS MATERIALIZED (
+  SELECT DISTINCT ON (operation.result#>>'{target,entityId}')
+    operation.result#>>'{target,entityId}' AS email_id,
+    operation.result#>>'{mailOutcome,checksum}' AS checksum,
+    operation.result#>>'{mailOutcome,judgment,question}' AS question,
+    operation."completedAt"
+  FROM "RunOperation" operation
+  WHERE operation.kind='target_outcome' AND operation.state='completed'
+    AND operation.result->'mailOutcome' IS NOT NULL
+  ORDER BY operation.result#>>'{target,entityId}', operation."completedAt" DESC, operation.id DESC
+)
 SELECT email.id AS id FROM email_link_live_holds hold
 JOIN "Email" email ON email.id=hold.email_id AND email."deletedAt" IS NULL
 UNION
@@ -30,14 +38,8 @@ WHERE email."deletedAt" IS NULL AND EXISTS (
 )
 UNION
 SELECT email.id FROM "Email" email
-JOIN LATERAL (
-  SELECT operation.result, operation."completedAt"
-  FROM "RunOperation" operation
-  WHERE operation.kind='target_outcome' AND operation.state='completed'
-    AND operation.result#>>'{target,entityId}'=email.id::text AND operation.result ? 'mailOutcome'
-  ORDER BY operation."completedAt" DESC, operation.id DESC LIMIT 1
-) receipt ON receipt.result#>>'{mailOutcome,checksum}'=email.checksum
-  AND receipt.result#>>'{mailOutcome,judgment,question}'='purchase_link'
+JOIN latest_receipt receipt ON receipt.email_id=email.id::text AND receipt.checksum=email.checksum
+  AND receipt.question='purchase_link'
 WHERE email."deletedAt" IS NULL AND NOT EXISTS (
   SELECT 1 FROM "Decision" choice WHERE choice.subject='email:'||email.id
     AND choice.channel='assignment' AND choice.field IN ('outcome:'||email.checksum, 'purchaser')
@@ -79,6 +81,9 @@ WHERE link.kind='set' AND link.field LIKE 'link:%'
       AND root.purchase_id=coalesce(target."mergedIntoId",target.id)
       AND event.id::text=link.value->>'eventId')
   );
+--> statement-breakpoint
+-- The former index casts the entire suffix. Drop it before rewriting slots.
+DROP INDEX "Decision_email_link_purchase_idx";
 --> statement-breakpoint
 UPDATE "Decision" stored
 SET field=stored.field||':'||coalesce(stored.value->>'eventId','retained'),
@@ -130,7 +135,7 @@ WITH connection_intent AS (
   LEFT JOIN "Email" subject_email ON subject_email.id::text=split_part(d.subject, ':', 2)
   LEFT JOIN LATERAL (
     SELECT evidence.* FROM "ConnectionCandidateEvidence" evidence
-    WHERE 'connection/'||evidence."scopeKey"=d.subject
+    WHERE evidence."scopeKey"=substr(d.subject,length('connection/')+1)
       AND evidence."sourceEntity"='email' AND evidence."targetEntity"='purchase'
       AND evidence."createdAt"<=d.at
       AND evidence.basis#>>'{dependencies,eventId}' IS NOT NULL
@@ -246,7 +251,6 @@ DROP TRIGGER IF EXISTS "EmailPurchaseDecision_derived_mark" ON "EmailPurchaseDec
 ALTER TABLE "EmailPurchaseDecision" SET SCHEMA archive;
 ALTER TABLE "ConnectionCandidateEvidence" SET SCHEMA archive;
 --> statement-breakpoint
-DROP INDEX "Decision_email_link_purchase_idx";--> statement-breakpoint
 CREATE INDEX "Decision_email_link_purchase_idx" ON "Decision" ((CASE WHEN "field" LIKE 'link:%' THEN split_part("field", ':', 2)::uuid END)) WHERE "channel" = 'assignment' AND "subject" LIKE 'email:%' AND "field" LIKE 'link:%';--> statement-breakpoint
 ALTER TABLE "Decision" ADD CONSTRAINT "Decision_retired_link_shape_check" CHECK ("subject" NOT LIKE 'connection/%'
         AND NOT ("subject" LIKE 'emailEvent:%' AND "field" = 'purchaseId')

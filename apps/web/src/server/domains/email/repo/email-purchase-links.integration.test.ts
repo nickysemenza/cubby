@@ -268,10 +268,19 @@ describe("Email Purchase link decisions", () => {
       "automatic",
     );
     const link = { purchaseId: f.purchase.shortcode, state: "linked" };
-    expect(await facts(f.mail.id)).toMatchObject({
+    const agentFacts = await facts(f.mail.id);
+    expect(agentFacts).toMatchObject({
       purchaseLinks: [{ ...link, proposedBy: "agent" }],
     });
-    await decideEmailPurchase(ctx.db, await command(f, "linked"), ctx.actor);
+    const [agentLink] = agentFacts.purchaseLinks;
+    await decideEmailPurchase(
+      ctx.db,
+      {
+        ...(await command(f, "linked")),
+        choiceBasis: agentLink!.choiceBasis!,
+      },
+      ctx.actor,
+    );
     expect(await facts(f.mail.id)).toMatchObject({
       purchaseLinks: [{ ...link, proposedBy: "member" }],
     });
@@ -306,13 +315,18 @@ describe("Email Purchase link decisions", () => {
       ...(await command(f, "linked", survivor.shortcode)),
     };
     await decideEmailPurchase(ctx.db, survivorCommand, ctx.actor);
-    expect(await facts(f.mail.id)).toMatchObject({
+    const survivorFacts = await facts(f.mail.id);
+    expect(survivorFacts).toMatchObject({
       linked: true,
       linkState: "linked",
     });
     await decideEmailPurchase(
       ctx.db,
-      { ...survivorCommand, decision: "dismissed" },
+      {
+        ...survivorCommand,
+        choiceBasis: survivorFacts.purchaseLinks[0]!.choiceBasis!,
+        decision: "dismissed",
+      },
       ctx.actor,
     );
     expect(await facts(f.mail.id)).toMatchObject({
@@ -370,7 +384,13 @@ describe("Email Purchase link decisions", () => {
         .where(eq(emailReadSnapshot.entityId, holder!.id));
       expect(
         emailRelationshipResult.parse(row?.relationshipFacts).purchaseLinks,
-      ).toEqual([]);
+      ).toMatchObject([
+        {
+          purchaseId: f.purchase.shortcode,
+          state: "dismissed",
+          changedSinceReview: true,
+        },
+      ]);
     }
     await expectScopedLinksMatch();
   });

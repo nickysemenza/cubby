@@ -86,6 +86,7 @@ const emailLinkDecisionProjection = (subjects?: LinkSubjects) => sql`(
   )
   SELECT DISTINCT ON ("emailId", "purchaseId", "eventId") *
   FROM current
+  ${subjects && "purchaseIds" in subjects ? sql`WHERE "purchaseId" IN (${subjects.purchaseIds})` : sql``}
   ORDER BY "emailId", "purchaseId", "eventId", active DESC,
     (authority=${feedbackAuthority.enum.member}) DESC, "createdAt" DESC, id DESC
 )`;
