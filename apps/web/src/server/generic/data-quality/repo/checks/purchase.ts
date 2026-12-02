@@ -55,15 +55,19 @@ export const purchaseChecks = defineStoredEntityChecks({
   rulesVersion: PURCHASE_QUALITY_RULES_VERSION,
   load: loadPurchaseQualityRecords,
   related: {
-    expense: (t, expenseId) => sql`EXISTS (
-      SELECT 1 FROM "Expense" line WHERE line.id = ${expenseId} AND line."purchaseId" = ${t.id} AND ${notDeleted("line")}
-    )`,
-    product: (t, productId) => sql`EXISTS (
-      SELECT 1 FROM "Expense" dq_pe
-      WHERE dq_pe."purchaseId" = ${t.id}
-        AND dq_pe."productId" = ${productId}
-        AND ${notDeleted("dq_pe")}
-    )`,
+    expense: {
+      pairs: (
+        requested,
+      ) => sql`SELECT line."purchaseId" AS "ownerId", line.id AS "relatedId"
+        FROM "Expense" line WHERE ${requested(sql`line."purchaseId"`)} AND ${notDeleted("line")}`,
+    },
+    product: {
+      pairs: (
+        requested,
+      ) => sql`SELECT DISTINCT line."purchaseId" AS "ownerId", p.id AS "relatedId"
+        FROM "Expense" line JOIN "Product" p ON p.id=line."productId" AND ${notDeleted("p")}
+        WHERE ${requested(sql`line."purchaseId"`)} AND ${notDeleted("line")}`,
+    },
   },
   checks: {
     purchase_vendor_account: when(

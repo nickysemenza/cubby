@@ -25,11 +25,18 @@ export const runChecks = defineStoredEntityChecks({
   rulesVersion: RUN_QUALITY_RULES_VERSION,
   load: loadRunQualityRecords,
   related: {
-    expense: (t, expenseId) => sql`EXISTS (
-      SELECT 1 FROM ${acceptedOrderLinesForObservationsSql(sql`observation."runId"=${t.id}`)} line
-      JOIN "Expense" bound ON bound.id=line."expenseId" AND bound."purchaseId"=line."purchaseId"
-      WHERE bound.id=${expenseId} AND ${notDeleted("bound")}
-    )`,
+    expense: {
+      // Retained observations can outlive import receipts. Only detail pays the
+      // single scan for runId until it has a leading index.
+      detailOnly: true,
+      pairs: (requested) => sql`WITH lines AS MATERIALIZED (
+        SELECT line."runId", line."expenseId", line."purchaseId"
+        FROM ${acceptedOrderLinesForObservationsSql(requested(sql`observation."runId"`))} line
+      )
+      SELECT DISTINCT lines."runId" AS "ownerId", bound.id AS "relatedId"
+      FROM lines JOIN "Expense" bound ON bound.id=lines."expenseId"
+        AND bound."purchaseId"=lines."purchaseId" AND ${notDeleted("bound")}`,
+    },
   },
   checks: {
     run_display_image: qualityCheck.hasImage,

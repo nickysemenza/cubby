@@ -1803,7 +1803,7 @@ export function listScaffold<
           hydrate: (rows, selected, hydration, prefetched) =>
             plan.read(db, rows, selected, hydration, "stored", prefetched),
           prefetch: (ids, selected, stored) =>
-            plan.prefetch(db, ids, selected, "stored", "list", context, stored),
+            plan.prefetch(db, ids, selected, "list", context, stored),
         }),
         totals,
       ]);
@@ -1877,7 +1877,6 @@ export function listScaffold<
         db,
         ids,
         projection,
-        "live",
         "detail",
         context,
         stored,

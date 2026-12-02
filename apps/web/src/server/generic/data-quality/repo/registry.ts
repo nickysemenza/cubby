@@ -22,16 +22,13 @@ export type QualityReadContext = {
   ) => SQL | undefined;
 };
 
-/**
- * How a related scored entity's row (by its id) links to this row, for the
- * manifest's `related` roll-up: `relatedGaps`, `relatedExceptions`, and the
- * `dataGap` filter accepting the related entity's check ids.
- */
-export type RelatedQualityLinks<T extends ScoredTable> = {
-  readonly [R in ScoredEntity]?: {
-    // Bivariant on purpose (the React-props trick): a mapped type cannot
-    // carry a method signature, and a plain property would make the
-    // per-table entries unassignable to the erased registry type.
-    bivarianceHack(t: T, relatedId: SQL): SQL;
-  }["bivarianceHack"];
-};
+/** Return live (ownerId, relatedId) pairs from the records carrying the link. */
+export type RelatedQualityLinks = Partial<
+  Record<
+    ScoredEntity,
+    {
+      pairs: (requested: (ownerId: SQL) => SQL) => SQL;
+      detailOnly?: boolean;
+    }
+  >
+>;
