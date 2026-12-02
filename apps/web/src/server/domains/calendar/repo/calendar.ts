@@ -10,7 +10,6 @@ import {
   rawCalendarTaskSource,
   rawCalendarExpenseSource,
   rawCalendarProjectSource,
-  calendarItem,
 } from "@cubby/schemas/calendar";
 import type {
   CalendarDaySummary,
@@ -797,7 +796,9 @@ async function getCalendarItems(
             party.inherited && (parties.get(party.id)?.inherited ?? true),
         });
     }
-    return calendarItem.parse({
+    // SAFETY: `sources[index]` was built from this item by its kind's schema,
+    // and the range operation validates the assembled items at its output.
+    return {
       ...item,
       ...(item.kind === "purchase" && {
         lines: item.lines.map((line) => ({
@@ -862,7 +863,7 @@ async function getCalendarItems(
           ),
         },
       }),
-    });
+    } as CalendarItem;
   });
   return {
     items: sortCalendarItems(hydrated),
