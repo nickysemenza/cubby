@@ -31,7 +31,8 @@ export const locationInventoryPass = definePass({
           ),
       );
     } catch (error) {
-      if (!vision.isLocationHasNoImagesToAnalyzeError(error)) throw error;
+      if (!(error instanceof vision.LocationHasNoImagesToAnalyzeError))
+        throw error;
     }
     return { cursor, done: true };
   },

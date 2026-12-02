@@ -67,7 +67,6 @@ export function getFixtureDb(): Database {
       "E2E_DATABASE_URL is required for server-side Playwright fixtures",
     );
   }
-  // Room for FIXTURE_CONCURRENCY parallel writes plus their nested reads.
   const pool = createPostgresPool({
     connectionString,
     max: 8,
@@ -111,25 +110,6 @@ export function fixtureUserId(page: Page): Promise<FixtureUserId> {
 export async function createEvidenceHarnessContext(page: Page) {
   const userId = await fixtureUserId(page);
   return { db: getFixtureDb(), actor: buildActorContext(userId, "web") };
-}
-
-/** Parallel fixture writes; bounded so a large seed does not queue on the pool. */
-const FIXTURE_CONCURRENCY = 4;
-
-export async function seedConcurrently<Item, Result>(
-  items: readonly Item[],
-  run: (item: Item) => Promise<Result>,
-): Promise<Result[]> {
-  const results: Result[] = [];
-  // One shared iterator: each lane takes the next item as it frees up.
-  const queue = items.entries();
-  const lane = async () => {
-    for (const [index, item] of queue) results[index] = await run(item);
-  };
-  await Promise.all(
-    Array.from({ length: Math.min(FIXTURE_CONCURRENCY, items.length) }, lane),
-  );
-  return results;
 }
 
 export async function createFixture<Input>(

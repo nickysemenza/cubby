@@ -3,6 +3,7 @@ import { StatusCodes } from "http-status-codes";
 import { z } from "zod";
 
 import { browserOperationPath } from "~/lib/browser-operation-path";
+import { settleConcurrently } from "~/lib/concurrency-limiter";
 import type { OperationKind } from "~/lib/operation-observability";
 import {
   type PublicOperationError,
@@ -34,7 +35,6 @@ import {
   resolveOperation,
 } from "~/server/operation-runtime/operation.server";
 import type { WorkflowStream } from "~/server/operation-runtime/workflow-stream.server";
-import { settleBatch } from "~/server/workflows/settle-batch";
 
 /**
  * The browser transport (and SSR, which renders for the browser) names its
@@ -279,8 +279,11 @@ export function createOperationDispatch(
         stage = "dispatch";
         const { readable, writable } = new TransformStream<BatchLine>();
         const writer = writable.getWriter();
-        void settleBatch(
+        // Below the request-local five-client pool, so an item's own nested
+        // reads still find a connection.
+        void settleConcurrently(
           batch,
+          4,
           async (item) => {
             const dispatched = await dispatchOperation(
               principal,
@@ -290,10 +293,7 @@ export function createOperationDispatch(
             if ("result" in dispatched) return dispatched.result;
             throw new Error(`${item.operation} is not a query`);
           },
-          {
-            concurrency: 4,
-            onSettled: (i, r) => void writer.write({ i, r }),
-          },
+          (i, r) => void writer.write({ i, r }),
         ).then(
           () => writer.close(),
           (error: Error) => writer.abort(error),

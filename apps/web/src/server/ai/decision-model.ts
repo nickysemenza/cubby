@@ -17,7 +17,7 @@ import {
   VISION_DECISION_MODEL,
   type SupportedDecisionModel,
 } from "@cubby/shared/ai/models";
-import { retryWithBackoff } from "@cubby/shared/retry";
+import { retryAfterMs, retryWithBackoff } from "@cubby/shared/retry";
 import { z } from "zod";
 
 import { cachedCall } from "~/server/ai/adapters";
@@ -73,18 +73,11 @@ function retryDelay(
   elapsedMs: number,
 ): number | null {
   if (response.status !== 429 || attempt >= DECISION_MAX_ATTEMPTS) return null;
-  const header = response.headers.get("retry-after");
-  const seconds = header === null ? NaN : Number(header);
-  const retryAfterMs = Number.isFinite(seconds)
-    ? seconds * 1_000
-    : header === null
-      ? 0
-      : Date.parse(header) - Date.now();
   // Spread a throttled table's retries out instead of replaying its burst.
   const backoff = 500 * 2 ** (attempt - 1) * (1 + Math.random());
   const delayMs = Math.max(
     backoff,
-    Number.isFinite(retryAfterMs) ? retryAfterMs : 0,
+    retryAfterMs(response.headers.get("retry-after")) ?? 0,
   );
   return elapsedMs + delayMs < DECISION_DEADLINE_MS ? delayMs : null;
 }

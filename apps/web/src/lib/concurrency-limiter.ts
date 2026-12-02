@@ -1,3 +1,5 @@
+import type { BatchResult } from "@cubby/schemas/batch";
+
 export const abortError = () =>
   new DOMException("Request cancelled", "AbortError");
 
@@ -50,22 +52,29 @@ export function createConcurrencyLimiter(limit: number) {
 }
 
 /**
- * Run `work` over `items`, at most `limit` at once. After a failure no new
- * item starts; the started ones settle before the first failure is thrown,
- * so no work outlives the caller (or its database scope).
+ * Fail-fast: run `work` over `items`, at most `limit` at once, and return the
+ * outputs in input order. After a failure no new item starts; the started ones
+ * settle before the first failure is thrown, so no work outlives the caller
+ * (or its database scope).
  */
-export async function forEachConcurrently<T>(
+export async function mapConcurrently<T, R>(
   items: readonly T[],
   limit: number,
-  work: (item: T) => Promise<void>,
-) {
-  let next = 0;
+  work: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (!Number.isInteger(limit) || limit < 1)
+    throw new RangeError(
+      `Concurrency limit must be a positive integer: ${limit}`,
+    );
+  const outputs: R[] = [];
   const failures: unknown[] = [];
+  let next = 0;
   await Promise.all(
     Array.from({ length: Math.min(limit, items.length) }, async () => {
       while (next < items.length && !failures.length) {
+        const index = next++;
         try {
-          await work(items[next++]!);
+          outputs[index] = await work(items[index]!, index);
         } catch (error) {
           failures.push(error);
         }
@@ -73,4 +82,32 @@ export async function forEachConcurrently<T>(
     }),
   );
   if (failures.length) throw failures[0];
+  return outputs;
+}
+
+/**
+ * Settle-all: run every item whatever its siblings do, at most `limit` at
+ * once. Results are positional (`@cubby/schemas/batch`): an item's error
+ * becomes its own `{ ok: false }` result with the raw message. `onSettled`
+ * observes each result in finish order.
+ */
+export function settleConcurrently<T, R>(
+  items: readonly T[],
+  limit: number,
+  work: (item: T, index: number) => Promise<R>,
+  onSettled?: (index: number, result: BatchResult<R>) => void,
+): Promise<BatchResult<R>[]> {
+  return mapConcurrently(items, limit, async (item, index) => {
+    let result: BatchResult<R>;
+    try {
+      result = { ok: true, value: await work(item, index) };
+    } catch (error) {
+      result = {
+        ok: false,
+        message: error instanceof Error ? error.message : String(error),
+      };
+    }
+    onSettled?.(index, result);
+    return result;
+  });
 }

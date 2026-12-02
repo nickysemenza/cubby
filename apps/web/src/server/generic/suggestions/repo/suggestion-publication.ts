@@ -12,7 +12,7 @@ import { and, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
 import { isEqual } from "es-toolkit";
 import { z } from "zod";
 
-import { forEachConcurrently } from "~/lib/concurrency-limiter";
+import { mapConcurrently } from "~/lib/concurrency-limiter";
 import type { Database } from "~/server/db";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { suggestionTable } from "~/server/db/schema";
@@ -794,7 +794,7 @@ async function inSuggestionBatches<Item, Outcome>(
   const batches: Item[][] = [];
   for (let offset = 0; offset < items.length; offset += SUGGESTION_BATCH)
     batches.push(items.slice(offset, offset + SUGGESTION_BATCH));
-  await forEachConcurrently(batches, input.concurrency, async (batch) => {
+  await mapConcurrently(batches, input.concurrency, async (batch) => {
     let outcomes: (Outcome | undefined)[] = [];
     try {
       outcomes = await input.batch(batch);

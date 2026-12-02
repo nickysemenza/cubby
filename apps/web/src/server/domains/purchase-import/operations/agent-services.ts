@@ -10,7 +10,7 @@ import {
   agentImportRunPurpose,
 } from "@cubby/schemas/import-run-agent";
 import {
-  ADMISSION_DATABASE_FAULT,
+  AdmissionDatabaseFault,
   mailAttemptInput,
   agentProgressReport,
   agentUsageEvent,
@@ -69,11 +69,10 @@ const ADMISSION_ATTEMPTS = 3;
 
 /**
  * Frontier admission runs before every coordinator model call, so a transient
- * pool-slot timeout there failed whole Runs (2026-10-19). Retry those. A final
- * database failure is marked {@link ADMISSION_DATABASE_FAULT} with its cause
- * in the message, the only part Workers RPC carries back to the coordinator:
- * unmarked, a pool timeout without a SQLSTATE read as a final refusal and
- * stranded the Run's Emails unsettled (2026-11-09).
+ * pool-slot timeout there failed whole Runs. Retry those. A final database
+ * failure throws {@link AdmissionDatabaseFault} naming its cause: unmarked, a
+ * pool timeout without a SQLSTATE read as a final refusal and stranded the
+ * Run's Emails unsettled.
  */
 export async function admissionRead<T>(
   read: () => Promise<T>,
@@ -100,9 +99,7 @@ export async function admissionRead<T>(
     // A lost coordinator turn is a transport fault pi retries, never a
     // final admission refusal.
     if (error instanceof WorkSupersededError)
-      throw new Error(`${ADMISSION_DATABASE_FAULT} ${error.message}`, {
-        cause: error,
-      });
+      throw new AdmissionDatabaseFault(error.message, { cause: error });
     const pg = findPgError(error);
     if (!(error instanceof Error)) throw error;
     // A budget or executability refusal is a plain Error and stays final.
@@ -117,7 +114,7 @@ export async function admissionRead<T>(
       root && !error.message.includes(pg?.message ?? root)
         ? `\ncause: ${root}`
         : "";
-    throw new Error(`${ADMISSION_DATABASE_FAULT} ${error.message}${cause}`, {
+    throw new AdmissionDatabaseFault(`${error.message}${cause}`, {
       cause: error,
     });
   }

@@ -409,7 +409,6 @@ export default defineConfig({
                   "@phosphor-icons/react/dist/csr/Thermometer",
                   "@phosphor-icons/react/dist/csr/Timer",
                   "@tanstack/react-virtual",
-                  "p-map",
                 ],
                 entries: [
                   join(import.meta.dirname, "src/**/*.preview.test.tsx"),

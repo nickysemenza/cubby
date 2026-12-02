@@ -9,7 +9,7 @@ import {
   type GatewayFetchRequest,
 } from "@cubby/shared/ai/gateway-request";
 import type { GatewayProvider } from "@cubby/shared/ai/models";
-import { sleep } from "@cubby/shared/retry";
+import { retryAfterMs, sleep } from "@cubby/shared/retry";
 
 import { findErrorCause } from "~/lib/error-diagnostics";
 import type { UnparsedError } from "~/lib/error-utils";
@@ -110,7 +110,7 @@ export async function coordinatedGatewayRequest(
     await response.body?.cancel();
     const delay = Math.max(
       1_000,
-      Number(response.headers.get("retry-after") ?? 1) * 1_000,
+      retryAfterMs(response.headers.get("retry-after")) ?? 1_000,
     );
     const retryAt = Date.now() + delay;
     deferCooperativeAiWork(retryAt);

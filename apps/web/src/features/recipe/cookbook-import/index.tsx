@@ -24,7 +24,7 @@ import { useBulkStream } from "~/entity/hooks/use-bulk-stream";
 import { imageUpload } from "~/integrations/tanstack-query/generated/domains/imageUpload.gen";
 import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
 import { recipeStreams } from "~/integrations/tanstack-query/generated/domains/recipeStreams.gen";
-import { forEachConcurrently } from "~/lib/concurrency-limiter";
+import { mapConcurrently } from "~/lib/concurrency-limiter";
 import {
   addWithDependencies,
   flattenRecipes,
@@ -945,7 +945,7 @@ export function CookbookImport({
         }));
       };
       // Bound read/decompress/PUT/attach together, not only network requests.
-      if (book.bundleManifest) await forEachConcurrently(ids, 2, process);
+      if (book.bundleManifest) await mapConcurrently(ids, 2, process);
       else for (const id of ids) await process(id);
       updateBook(book.source, (current) => ({
         ...current,

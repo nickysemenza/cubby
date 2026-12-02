@@ -10,7 +10,7 @@ export const batchProgressEvent = z.object({
 /**
  * Positional, independent results for a batched operation: one failed item
  * never fails its siblings, and `results[i]` answers `items[i]`. Pair with
- * `settleBatch` (server) and `createRequestBatcher` (web).
+ * `settleConcurrently` (server) and `createRequestBatcher` (web).
  */
 export const batchResultSchema = <T extends z.ZodType>(value: T) =>
   z.discriminatedUnion("ok", [
