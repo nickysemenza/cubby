@@ -64,7 +64,7 @@ import {
 import { getRunWorkProgress } from "~/server/domains/run/repo/work-progress";
 import { assertPaidOverride } from "~/server/domains/run/service/paid-override";
 import { resolveVendorNames } from "~/server/domains/vendor/repo/vendor";
-import { createAppError } from "~/server/errors/app-error";
+import { appErrorFromUnknown, createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import type { AuthenticatedRequestContext } from "~/server/http/request-context";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
@@ -93,34 +93,26 @@ async function sweepScopes(
         case "reconciliation": {
           const { machinery, resolveForRead } =
             await import("~/server/kernel/api");
-          const selected = await Promise.all(
-            entry.records.map(async ({ entity, id }) => {
-              const record =
-                parseShortcode(id)?.type === entity
-                  ? await resolveForRead(context.db, id)
-                  : null;
-              if (record?.entity !== entity)
-                throw new Error(`Record ${id} was not found`);
-              const read = await machinery(context.db, context.actorContext, {
-                entity,
-                id: record.id,
-              });
-              const scopes = read.scopes.filter((scope) => scope.canSweep);
-              if (!scopes.length)
-                throw new Error(
-                  `No reconciliation scope is available for ${id}`,
-                );
-              return scopes;
-            }),
-          );
-          const scopes = new Map(
-            selected
-              .flat()
-              .map(({ kind, key }) => [
-                JSON.stringify([kind, key]),
-                { kind, key },
-              ]),
-          );
+          const scopes = new Map<string, { kind: string; key: string }>();
+          // Each machinery read owns a snapshot. Queue records here so a slow
+          // snapshot cannot consume the checkout deadline of its siblings.
+          for (const { entity, id } of entry.records) {
+            const record =
+              parseShortcode(id)?.type === entity
+                ? await resolveForRead(context.db, id)
+                : null;
+            if (record?.entity !== entity)
+              throw new Error(`Record ${id} was not found`);
+            const read = await machinery(context.db, context.actorContext, {
+              entity,
+              id: record.id,
+            });
+            const eligible = read.scopes.filter((scope) => scope.canSweep);
+            if (!eligible.length)
+              throw new Error(`No reconciliation scope is available for ${id}`);
+            for (const { kind, key } of eligible)
+              scopes.set(JSON.stringify([kind, key]), { kind, key });
+          }
           return {
             family: "reconciliation",
             scope: { scopes: [...scopes.values()] },
@@ -516,18 +508,32 @@ export const runHandlers = implementOperationDomain(runContract, {
   },
   control: controlRunOperation,
   sweep: async (context, input) => {
-    await memberParty(context);
-    requireMemberControl(context.actorContext);
+    let families: SweepFamilyScope[];
+    try {
+      await memberParty(context);
+      requireMemberControl(context.actorContext);
+      families = await sweepScopes(context, input);
+    } catch (error) {
+      if (appErrorFromUnknown(error)?.reason === "DATABASE_CONNECTION_TIMEOUT")
+        throw createAppError(
+          "DATABASE_CONNECTION_TIMEOUT",
+          "No Sweep was created. Retry this request with the same operation ID.",
+          error,
+        );
+      throw error;
+    }
     const { startSweep } = await import("../service/sweep");
-    const runId = await startSweep(context.db, context.actorContext, {
-      trigger: "manual",
-      families: await sweepScopes(context, input),
+    return withTransactionDatabase(context.db, async (database) => {
+      const runId = await startSweep(database, context.actorContext, {
+        trigger: "manual",
+        families,
+      });
+      const [row] = await getDb(database)
+        .select({ shortcode: runTable.shortcode })
+        .from(runTable)
+        .where(eq(runTable.id, runId));
+      return { runId: runShortcode.parse(row?.shortcode) };
     });
-    const [row] = await getDb(context.db)
-      .select({ shortcode: runTable.shortcode })
-      .from(runTable)
-      .where(eq(runTable.id, runId));
-    return { runId: runShortcode.parse(row?.shortcode) };
   },
   sweepEstimate: async (context, input) => {
     await memberParty(context);

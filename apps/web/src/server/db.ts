@@ -77,12 +77,13 @@ const createPoolRuntime = (
   role: RequestDbRole,
   nextClientOrdinal?: () => number,
   idleTimeoutMillis?: number,
+  connectionTimeoutMillis?: number,
 ): DatabaseRuntime =>
   runtimeForPool(
     new pg.Pool({
       connectionString,
       max,
-      ...(max === 1 && { connectionTimeoutMillis: 3_000 }),
+      ...(connectionTimeoutMillis !== undefined && { connectionTimeoutMillis }),
       ...(idleTimeoutMillis !== undefined && { idleTimeoutMillis }),
       Client: createDatabaseClientConstructor(role, nextClientOrdinal),
     }),

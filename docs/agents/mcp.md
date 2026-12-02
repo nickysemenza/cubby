@@ -236,6 +236,10 @@ stops AI and upstream fetches but not Postgres queries or kernel verbs. Work
 that settles after the answer is not reported again; a write records freshness
 again when it ends. Narrow a timed-out read. A timed-out
 write may still have committed: re-read the affected records before retrying.
+A database checkout that expires before its statement starts returns
+`SERVICE_UNAVAILABLE / DATABASE_CONNECTION_TIMEOUT`. Retry with the same
+operation ID. A Member session's Sweep Run and completed operation receipt
+commit together, so repeating that key returns the same Run.
 An operation batch stops starting items once less than the smaller of 30 s and
 a quarter of its budget (or twice its slowest item) remains, answering normally with those items as
 `not_started` (`summary.notStarted`); resubmit only those.

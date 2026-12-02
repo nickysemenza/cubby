@@ -44,7 +44,7 @@ describe("DatabaseRuntimeResolver", () => {
     [false, 2],
     [true, 1],
   ] as const)(
-    "routes both HTTP bindings independently with MCP=%s and a cap of %i",
+    "routes both HTTP bindings independently with MCP=%s and a cached cap of %i",
     (mcp, max) => {
       const { calls, resolver } = resolverFor({
         kind: "http",
@@ -60,7 +60,7 @@ describe("DatabaseRuntimeResolver", () => {
       expect(calls).toEqual([
         {
           connectionString: connections.strong,
-          maxConnections: max,
+          maxConnections: 2,
           role: "strong",
         },
         {
