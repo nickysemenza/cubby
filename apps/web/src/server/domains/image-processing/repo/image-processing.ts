@@ -76,6 +76,7 @@ import {
   imageProcessingJob,
   imageProcessingSubmissionJob,
 } from "~/server/db/image-processing-schema";
+import { ask } from "~/server/db/kernel-schema";
 import { aiAnalysis, image } from "~/server/db/schema";
 import {
   isCurrentPreferredImageDescription,
@@ -100,6 +101,7 @@ import { readConfirmedDescription } from "~/server/domains/image/repo/image-desc
 import { MAIL_ATTACHMENT_UPLOAD_REASON } from "~/server/domains/mail/repo/mail-attachment-uploads";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { findOrCreateWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { UNREGISTERED_ASK_KIND } from "~/server/kernel/vocab";
 import { WorkSupersededError } from "~/server/kernel/work-errors";
 
 import { queueImageAsk } from "./image-asks";
@@ -1171,6 +1173,64 @@ export async function readImageJobRequester(
     .from(imageProcessingJob)
     .where(eq(imageProcessingJob.id, receiptId));
   return row?.runId ?? null;
+}
+
+/** Refile current work quarantined before its processor was registered. */
+export async function refileUnregisteredImageAsks(
+  db: Database,
+  limit: number,
+): Promise<number> {
+  const { imageProcessAsk, imageLiftAsk } =
+    await import("~/server/domains/image-processing/module");
+  const { cancelExternalAsk } = await import("~/server/kernel/api");
+  return withTransaction(db, async (tx) => {
+    const jobs = await tx
+      .select({ job: imageProcessingJob, oldAskId: ask.id })
+      .from(ask)
+      .innerJoin(imageProcessingJob, eq(imageProcessingJob.askId, ask.id))
+      .innerJoin(image, eq(image.id, imageProcessingJob.imageId))
+      .where(
+        and(
+          inArray(ask.feature, [imageProcessAsk.feature, imageLiftAsk.feature]),
+          eq(ask.state, askState.enum.queued),
+          eq(ask.lastError, sql`${UNREGISTERED_ASK_KIND} || ${ask.feature}`),
+          sql`${ask.attempts} >= ${ask.maxAttempts}`,
+          isNull(ask.cancelledAt),
+          isNull(ask.sentAt),
+          isNull(ask.claimToken),
+          eq(imageProcessingJob.state, "pending"),
+          isNull(imageProcessingJob.supersededAt),
+          notDeleted(imageProcessingJob),
+          eq(image.status, ImageStatus.enum.UPLOADED),
+          eq(image.sha256, imageProcessingJob.sourceContentHash),
+          notDeleted(image),
+        ),
+      )
+      .orderBy(asc(ask.id))
+      .limit(limit)
+      .for("update", { of: [ask, imageProcessingJob], skipLocked: true });
+    const txDb = databaseForTransaction(tx);
+    for (const { job, oldAskId } of jobs) {
+      await cancelExternalAsk(txDb, oldAskId);
+      const [reset] = await tx
+        .update(imageProcessingJob)
+        .set({
+          askId: null,
+          attemptId: null,
+          leaseUntil: null,
+          runAt: sql`clock_timestamp()`,
+          waitReason: null,
+          lastError: null,
+          failures: 0,
+        })
+        .where(eq(imageProcessingJob.id, job.id))
+        .returning();
+      await queueImageAsk(txDb, reset!, oldAskId);
+    }
+    if (jobs.some(({ job }) => job.kind === "subject_lift"))
+      await ringImageProcessingCompanionsAfterCommit(tx);
+    return jobs.length;
+  });
 }
 
 /** A terminal queue outcome stays on the current job and retires this Ask. */
