@@ -23,7 +23,10 @@ import {
 import { withWorkStatementLimit } from "~/server/db/work-read-budget";
 import { findActivePurchaseAgentGrant } from "~/server/domains/run/repo/agent-auth";
 import { readAutomaticAiStop } from "~/server/domains/run/repo/automatic-ai-stop";
-import { startMemberSession } from "~/server/domains/run/repo/member-session";
+import {
+  memberSessionLeaseKinds,
+  startMemberSession,
+} from "~/server/domains/run/repo/member-session";
 import { readRecordGaps } from "~/server/domains/work/service/record-gaps";
 import { workRead } from "~/server/generic/work-queue/repo/work-read";
 import { householdWrite } from "~/server/kernel/api";
@@ -165,7 +168,7 @@ async function selectCohort(
         eq(run.status, "running"),
         isNull(run.retiredAt),
         isNull(run.deletedAt),
-        eq(runOperation.kind, "member_session_assignment"),
+        inArray(runOperation.kind, memberSessionLeaseKinds),
         eq(runOperation.state, "started"),
         sql`${runOperation.updatedAt} > now() - interval '30 minutes'`,
       ),

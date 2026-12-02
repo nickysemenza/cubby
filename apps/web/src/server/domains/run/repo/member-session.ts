@@ -21,6 +21,7 @@ import { householdWrite, resolveForRead } from "~/server/kernel/api";
 const LEASE_MS = 30 * 60_000;
 const KIND = "member_session_assignment";
 const DEPENDENCY = "member_session_dependency";
+export const memberSessionLeaseKinds = [KIND, DEPENDENCY];
 const operationId = (id: string) => `member-session:${id}`;
 const completed = sql<boolean>`EXISTS (SELECT 1 FROM "RunOperation" receipt WHERE receipt."runId" = "RunOperation"."runId" AND receipt.kind IN ('target_outcome', 'member_session_evidence') AND receipt.state = ${runStatus.enum.completed} AND receipt."completedAt" >= "RunOperation"."startedAt" AND receipt."completedAt" <= "RunOperation"."updatedAt" + interval '30 minutes' AND receipt.result #>> '{target,state}' = ${runStatus.enum.completed} AND receipt.result #>> '{target,entityId}' = "RunOperation".result->>'entityId' AND receipt.result #>> '{target,entityKind}' = "RunOperation".result->>'entityKind')`;
 
@@ -91,7 +92,7 @@ export async function startMemberSession(
           inArray(run.purpose, ["agent_work", "member_session"]),
           eq(run.status, "running"),
           isNull(run.retiredAt),
-          inArray(runOperation.kind, [KIND, DEPENDENCY]),
+          inArray(runOperation.kind, memberSessionLeaseKinds),
           eq(runOperation.state, "started"),
           gt(runOperation.updatedAt, cutoff),
           inArray(runOperation.operationId, records.map(operationId)),
@@ -232,7 +233,7 @@ export async function claimWriteDependencies(
         eq(run.status, "running"),
         isNull(run.deletedAt),
         isNull(run.retiredAt),
-        inArray(runOperation.kind, [KIND, DEPENDENCY]),
+        inArray(runOperation.kind, memberSessionLeaseKinds),
         eq(runOperation.state, "started"),
         sql`${runOperation.updatedAt} + interval '30 minutes' > clock_timestamp()`,
         inArray(
@@ -256,7 +257,7 @@ export async function claimWriteDependencies(
     .where(
       and(
         eq(runOperation.runId, id),
-        inArray(runOperation.kind, [KIND, DEPENDENCY]),
+        inArray(runOperation.kind, memberSessionLeaseKinds),
       ),
     );
   const keys = new Set(existing.map((row) => row.key));
@@ -317,7 +318,7 @@ export async function heartbeatMemberSession(
       .where(
         and(
           eq(runOperation.runId, session.id),
-          inArray(runOperation.kind, [KIND, DEPENDENCY]),
+          inArray(runOperation.kind, memberSessionLeaseKinds),
           eq(runOperation.state, "started"),
         ),
       );
@@ -548,7 +549,7 @@ export async function readMemberSessionAssignments(
         eq(run.status, "running"),
         eq(run.actorUserId, actor.userId),
         isNull(run.retiredAt),
-        inArray(runOperation.kind, [KIND, DEPENDENCY]),
+        inArray(runOperation.kind, memberSessionLeaseKinds),
         eq(runOperation.state, "started"),
         gt(runOperation.updatedAt, new Date(Date.now() - LEASE_MS)),
         inArray(runOperation.operationId, records.map(operationId)),
