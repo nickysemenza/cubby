@@ -34,6 +34,7 @@ import {
   run,
   sourceOrderObservation,
 } from "~/server/db/schema";
+import { withWorkCauseBudget } from "~/server/db/work-read-budget";
 import { updateExpense } from "~/server/domains/expense/repo/crud";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
@@ -43,6 +44,7 @@ import {
 } from "~/server/generic/data-quality/repo/stored";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
+import { publishUnknownAsks } from "~/server/kernel/ask-retry-publication";
 import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
 import { createMcpServer } from "~/server/mcp/server";
 import { loadOperationHandler } from "~/server/operation-runtime/operation-handlers.server";
@@ -634,7 +636,7 @@ describe("machinery.backgroundWork MCP read", () => {
       nextCursor: z.string().nullable(),
     });
     const first = pageSchema.parse(response.structuredContent);
-    expect(first.items).toHaveLength(1);
+    expect(first.items).toEqual([]);
     expect(first.groups.reduce((count, group) => count + group.count, 0)).toBe(
       first.count,
     );
@@ -653,7 +655,6 @@ describe("machinery.backgroundWork MCP read", () => {
     const detail = await readBackgroundWork(ctx.db, ctx.actor, {
       groupKey: exhaustedGroup.id,
       limit: 1,
-      offset: 2,
     });
     expect(detail.count).toBe(3);
     expect(detail.groups.map((group) => group.id)).toEqual([exhaustedGroup.id]);
@@ -692,7 +693,6 @@ describe("machinery.backgroundWork MCP read", () => {
       .flatMap((group) => group.samples)
       .find((entry) => entry.record?.id === product.id && entry.canRunNow);
     if (!sample) throw new Error("Actionable work sample missing");
-    expect(first.items[0]?.id).not.toBe(sample.itemId);
     expect(
       await readBackgroundWork(ctx.db, ctx.actor, {
         itemId: sample.itemId,
@@ -707,31 +707,65 @@ describe("machinery.backgroundWork MCP read", () => {
         },
       ],
     });
-    expect(first.nextCursor).toEqual(expect.any(String));
-    const next = await callMcpTool(
-      createMcpServer(),
-      "machinery_read",
-      {
-        action: "background_work",
-        pageSize: 1,
-        cursor: first.nextCursor,
-        resultDetail: "full",
-      },
-      requireActor(
-        createTestRequestContext(ctx.db, {
-          auth: { userId: ctx.actor.userId },
-        }),
-      ),
-      {},
+    const mcp = (cursor?: string) =>
+      callMcpTool(
+        createMcpServer(),
+        "machinery_read",
+        {
+          action: "background_work",
+          groupKey: exhaustedGroup.id,
+          pageSize: 1,
+          cursor,
+          resultDetail: "full",
+        },
+        requireActor(
+          createTestRequestContext(ctx.db, {
+            auth: { userId: ctx.actor.userId },
+          }),
+        ),
+        {},
+      );
+    const firstInGroup = pageSchema.parse((await mcp()).structuredContent);
+    expect(firstInGroup.items).toHaveLength(1);
+    expect(firstInGroup.nextCursor).toEqual(expect.any(String));
+    const second = pageSchema.parse(
+      (await mcp(firstInGroup.nextCursor ?? undefined)).structuredContent,
     );
-    const second = pageSchema.parse(next.structuredContent);
-    expect(second.items[0]?.id).not.toBe(first.items[0]?.id);
-    expect(second.count).toBe(first.count);
-    expect(
-      second.groups.map(({ nextEligibleAt: _clock, ...group }) => group),
-    ).toEqual(
-      first.groups.map(({ nextEligibleAt: _clock, ...group }) => group),
-    );
+    expect(second.items).toHaveLength(1);
+    expect(second.items[0]?.id).not.toBe(firstInGroup.items[0]?.id);
+    expect(second.count).toBe(exhaustedGroup.count);
+    expect(second.groups.map((group) => group.id)).toEqual([exhaustedGroup.id]);
+    await expect(
+      readBackgroundWork(ctx.db, ctx.actor, {
+        groupKey: "0".repeat(32),
+        cursor: detail.nextCursor ?? "invalid",
+      }),
+    ).rejects.toBeInstanceOf(z.ZodError);
+    const locked = Promise.withResolvers<void>();
+    const unlock = Promise.withResolvers<void>();
+    const locker = repositoryTransactionDatabase(ctx.db, async (tx) => {
+      await repositoryQueries(tx).execute(
+        sql`LOCK TABLE "ScopeState" IN ACCESS EXCLUSIVE MODE`,
+      );
+      locked.resolve();
+      await unlock.promise;
+    });
+    try {
+      await Promise.race([locked.promise, locker]);
+      const response = await withWorkCauseBudget(100, () => mcp());
+      expect(response.isError).not.toBe(true);
+      const partial = pageSchema.parse(response.structuredContent);
+      expect(partial).toMatchObject({
+        groupKey: exhaustedGroup.id,
+        partialReason: "time_budget",
+        items: [],
+        nextCursor: null,
+      });
+      expect(partial).not.toHaveProperty("count");
+    } finally {
+      unlock.resolve();
+      await locker;
+    }
     expect(JSON.stringify(first)).not.toContain("synthetic-private-cursor");
     expect(JSON.stringify(first)).not.toContain("synthetic-owned");
     const other = await readBackgroundWork(
@@ -739,7 +773,7 @@ describe("machinery.backgroundWork MCP read", () => {
       buildActorContext(testUserId("synthetic-other-member"), "mcp"),
       {},
     );
-    expect(other.count).toBe(first.count - 2);
+    expect(other.count).toBe((first.count ?? 0) - 2);
     expect(other.groups.some((group) => group.canRunNowCount > 0)).toBe(false);
     expect(other.groups.some((group) => group.label === "Run summary")).toBe(
       false,
@@ -845,6 +879,7 @@ describe("machinery.backgroundWork MCP read", () => {
     await getDb(ctx.db).execute(
       sql`UPDATE "Pass" SET "availableAt"='infinity'::timestamp WHERE key='synthetic-dependency-wait'`,
     );
+    await publishUnknownAsks(ctx.db, sql`true`);
     const snapshot = await readBackgroundWork(
       ctx.db,
       ctx.actor,
@@ -881,7 +916,7 @@ describe("machinery.backgroundWork MCP read", () => {
       entity: "product",
       id: product.id,
     });
-    expect(visibleAsks[0]?.reason).toContain("unknown outcome");
+    expect(visibleAsks[0]?.reason).toBe("Retry state is being published");
     expect(
       snapshot.items.some((item) => item.record?.id === email.shortcode),
     ).toBe(false);
@@ -1096,6 +1131,7 @@ describe("machinery.backgroundWork MCP read", () => {
           runId: privateRun.row.id,
         },
       ]);
+    await publishUnknownAsks(ctx.db, sql`true`);
     const mineRead = await readBackgroundWork(ctx.db, ctx.actor, {
       limit: 100,
     });
@@ -1311,6 +1347,7 @@ describe("machinery.backgroundWork MCP read", () => {
         target: [scopeDirty.scopeKind, scopeDirty.scopeKey],
         set: { availableAt: due, admittedAt: sql`excluded."admittedAt"` },
       });
+    await publishUnknownAsks(ctx.db, sql`true`);
     const snapshot = await readBackgroundWork(
       ctx.db,
       ctx.actor,

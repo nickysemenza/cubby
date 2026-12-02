@@ -4,7 +4,6 @@ import { workExecutor } from "@cubby/schemas/work-queue";
 import { sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
-import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { householdDaySql } from "~/server/db/helpers/query";
 import {
@@ -85,7 +84,6 @@ const waiting = "kernel:evidence-wait";
 
 export const kernelGapWorkSource = (
   readRecords: (
-    db: Database,
     memberPartyId: string | null,
     cause?: WorkScope["cause"],
   ) => Promise<SQL>,
@@ -106,11 +104,7 @@ export const kernelGapWorkSource = (
     // Record machinery already shows these same gaps.
     if (scope.record || scope.view === "human" || scope.view === "problems")
       return null;
-    const records = await readRecords(
-      db,
-      scope.memberPartyId ?? null,
-      scope.cause,
-    );
+    const records = await readRecords(scope.memberPartyId ?? null, scope.cause);
     const entity = sql`kernel_gap.entity`;
     const id = sql`kernel_gap.id`;
     const workClass = sql`kernel_gap.gap->>'workClass'`;

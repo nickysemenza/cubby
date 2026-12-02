@@ -4,6 +4,7 @@ import type { z } from "zod";
 
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
+import { repositoryTransactionDatabase } from "~/server/db/repository-access.boundary";
 import {
   completeOperation,
   failOperation,
@@ -142,7 +143,7 @@ export async function executeAtomicOperation<T>(
     payload: unknown;
     /** Names the operation in the uncertain-outcome error ("Commit"). */
     subject: string;
-    recordFailure?: boolean;
+    recordFailure?: true | ((tx: Database) => Promise<void>);
     /** Retain a rejected research proposal outside its rolled-back transaction. */
     retainAttempt?: boolean;
   },
@@ -191,18 +192,25 @@ export async function executeAtomicOperation<T>(
       error.reason === "IMPORT_WRITE_BUSY"
     )
       throw error;
-    await insertOperation(
-      getDb(db),
-      {
-        ...row,
-        state: "failed",
-        error: error instanceof Error ? error.message : "unknown",
-        result: operation.retainAttempt
-          ? { attempt: operation.payload }
-          : undefined,
-      },
-      { ifAbsent: true },
-    );
+    const persistFailure = async (tx: Database) => {
+      const recorded = await insertOperation(
+        getDb(tx),
+        {
+          ...row,
+          state: "failed",
+          error: error instanceof Error ? error.message : "unknown",
+          result: operation.retainAttempt
+            ? { attempt: operation.payload }
+            : undefined,
+        },
+        { ifAbsent: true },
+      );
+      if (recorded && typeof operation.recordFailure === "function")
+        await operation.recordFailure(tx);
+    };
+    if (typeof operation.recordFailure === "function")
+      await repositoryTransactionDatabase(db, persistFailure);
+    else await persistFailure(db);
     throw error;
   }
 }

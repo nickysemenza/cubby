@@ -340,7 +340,7 @@ async function ensureImageProcessingJob(
     const comparison = values.kind === "describe_image" && lane === "device";
     const transactionDb = databaseForTransaction(tx);
     if (!comparison) {
-      await tx.execute(sql`
+      const { rows } = await tx.execute<{ id: string; state: string }>(sql`
         WITH obsolete AS (
           UPDATE "ImageProcessingJob" SET "supersededAt" = now(), "leaseUntil" = NULL,
             state = CASE WHEN state = ${imageProcessingJobState.enum.pending} THEN ${imageProcessingJobState.enum.skipped} ELSE state END
@@ -351,7 +351,15 @@ async function ensureImageProcessingJob(
         UPDATE "Ask" SET "cancelledAt" = coalesce("cancelledAt", now()),
           "claimToken" = NULL, "claimDeadline" = NULL
         WHERE id IN (SELECT "askId" FROM obsolete)
-          AND state <> ${askState.enum.answered}`);
+          AND state <> ${askState.enum.answered}
+        RETURNING id, state`);
+      const { withdrawUnknownAsks } =
+        await import("~/server/kernel/ask-retry-publication");
+      await withdrawUnknownAsks(
+        transactionDb,
+        rows.filter((row) => row.state === "unknown").map(({ id }) => id),
+        true,
+      );
     }
     const id = parseEntityId("imageJob", crypto.randomUUID());
     const { row } = await findOrCreateWithShortcode(tx, "imageJob", {

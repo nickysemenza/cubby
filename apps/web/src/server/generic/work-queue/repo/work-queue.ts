@@ -713,9 +713,12 @@ async function sourceCauses(
   db: Database,
   source: WorkSource,
   input: CauseInput,
+  read: CauseRead,
 ) {
   const identities = source.listCauses
-    ? await withWorkCauseBudget(1800, () => source.listCauses!(db))
+    ? await withWorkCauseBudget(1800, () =>
+        source.listCauses!(db, causeScope(input, read)),
+      )
     : [source.causeIdentity];
   return identities
     .flatMap((identity) =>
@@ -887,7 +890,7 @@ async function readCauseSummary(
     }
     let descriptors: CauseDescriptor[];
     try {
-      descriptors = await sourceCauses(db, source, input);
+      descriptors = await sourceCauses(db, source, input, read);
     } catch (error) {
       if (!(error instanceof Error) || !workReadFailure(error)) throw error;
       if (attempted && (workStatementsLeft() ?? 6) < 1) {

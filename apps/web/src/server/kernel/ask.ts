@@ -53,6 +53,12 @@ import {
 
 import { ASK_OUTCOME_FIELD, unknownAskRetry, type AskOutcome } from "./ask-gap";
 import {
+  publishOwedAskRetries,
+  publishUnknownAsks,
+  unknownAskScope,
+  withdrawUnknownAsks,
+} from "./ask-retry-publication";
+import {
   claimAsks,
   claimAsk,
   claimExternalAskRow,
@@ -357,6 +363,8 @@ export async function registerUnknownAskWait(
       (${ask.id}::uuid, ${RECORD_WAITER}, ${recordScopeKey(record.entity, record.id)}, ${runId ?? null}::uuid)
     ON CONFLICT ("askId", "scopeKind", "scopeKey") DO UPDATE
       SET "cancelledAt" = NULL WHERE "AskScope"."cancelledAt" IS NOT NULL`);
+  const { productionKernel } = await import("~/server/kernel/kernel");
+  await publishOwedAskRetries(tx, (await productionKernel()).registry);
   return "waiting";
 }
 
@@ -452,6 +460,7 @@ export async function settleAskOutcome(
     throw new KernelContractError(
       `The selected Ask is not in a state that "${outcome}" applies to.`,
     );
+  await withdrawUnknownAsks(tx, askIds);
   const passes = await wakeWaitingPasses(q, askIds, {
     member: actor === "member",
   });
@@ -539,6 +548,7 @@ async function commitAnswer(
       UPDATE "Ask" SET state = ${ASK.answered}, "answeredAt" = now(), "claimToken" = NULL,
         "claimDeadline" = NULL, "waitCause" = NULL, "lastError" = NULL
       WHERE id = ${ask.id}::uuid`);
+    await withdrawUnknownAsks(tx, [ask.id]);
     const dirtied =
       inserted.length &&
       (await markDirty(q, registry, {
@@ -1313,6 +1323,7 @@ async function settleUncertainSends(
     inputHash: string;
     feature: string;
     exhausted: boolean;
+    unknown: boolean;
   }>(sql`
     WITH candidates AS (
       SELECT a.id, a.id = ANY(${uuidArrayParam(includedIds)}) AS included,
@@ -1336,8 +1347,16 @@ async function settleUncertainSends(
         jsonb_build_object('route', "includedRoute", 'attempt', attempts), ${"system"}::text
       FROM settled WHERE state = ${ASK.queued} AND attempts < "maxAttempts"
     )
-    SELECT id, "inputHash", feature, state = ${ASK.queued} AND attempts >= "maxAttempts" AS exhausted
+    SELECT id, "inputHash", feature, state = ${ASK.queued} AND attempts >= "maxAttempts" AS exhausted,
+      state = ${ASK.unknown} AS unknown
     FROM settled`);
+  const unknown = result.rows.filter((row) => row.unknown).map((row) => row.id);
+  if (unknown.length)
+    await publishUnknownAsks(tx, sql`a.id = ANY(${uuidArrayParam(unknown)})`);
+  const settled = result.rows
+    .filter((row) => !row.unknown)
+    .map((row) => row.id);
+  if (settled.length) await withdrawUnknownAsks(tx, settled);
   for (const row of result.rows)
     if (row.exhausted)
       await registry.asks.get(row.feature)?.exhausted?.(tx, row.id);
@@ -1348,6 +1367,7 @@ async function settleUncertainSends(
     reason: "ask-uncertain",
     routine: false,
   });
+  if (unknown.length) await publishOwedAskRetries(tx, registry);
   await wakeAfterCommit(tx);
   return true;
 }
@@ -1407,6 +1427,13 @@ export async function expireAsks(
       LAPSED_SEND_ERROR,
     ),
   );
+  if (work?.retryCandidates)
+    await publishUnknownAsks(
+      db,
+      sql`NOT EXISTS (
+    SELECT 1 FROM "ScopeState" s WHERE s."scopeKind" = ${unknownAskScope} AND s."scopeKey" = a.id::text
+  )`,
+    );
   return expired || work?.retryCandidates === true;
 }
 
@@ -1615,9 +1642,14 @@ export async function cancelExternalAsk(
   db: Database,
   id: string,
 ): Promise<void> {
-  await repositoryQueries(db).execute(
-    sql`UPDATE "Ask" SET "cancelledAt"=coalesce("cancelledAt",now()) WHERE id=${id}::uuid`,
-  );
+  await repositoryTransactionDatabase(db, async (tx) => {
+    const { rows } = await repositoryQueries(tx).execute<{ state: string }>(sql`
+      UPDATE "Ask" SET "cancelledAt" = coalesce("cancelledAt", now())
+      WHERE id = ${id}::uuid RETURNING state
+    `);
+    if (rows.some((row) => row.state === "unknown"))
+      await withdrawUnknownAsks(tx, [id], true);
+  });
 }
 
 /**

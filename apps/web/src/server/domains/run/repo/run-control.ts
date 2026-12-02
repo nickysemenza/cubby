@@ -73,12 +73,12 @@ import {
   readRunPurpose,
   runPurposePolicy,
 } from "~/server/domains/run/repo/purpose-policy";
+import { failOperationsForRun } from "~/server/domains/run/repo/run-operation";
+import { recordRunProgress } from "~/server/domains/run/repo/run-progress";
 import {
   cancelRunWork,
   retireFinishedRunWork,
-} from "~/server/domains/run/repo/run-execution";
-import { failOperationsForRun } from "~/server/domains/run/repo/run-operation";
-import { recordRunProgress } from "~/server/domains/run/repo/run-progress";
+} from "~/server/domains/run/repo/run-work-retirement";
 import {
   isFundingStoppedForReview,
   runControlRefusal,

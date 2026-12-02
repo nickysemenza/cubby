@@ -73,14 +73,14 @@ export const machineryContract = defineContract(
     backgroundWork: query({
       exposure: "capability",
       description:
-        "Read the Pacific-time schedule and authorized work grouped by target and wait reason. Pass a returned group’s id as groupKey to page through that group’s items. Eligibility gives the earliest opportunity to start.",
+        "Read counts of authorized Background Work by state and wait reason. Pass a returned group’s id as groupKey to page through its items. Eligibility uses Pacific time. Partial reads omit the count and identify the requested group when present.",
       input: z.strictObject({
         groupKey: z
           .string()
           .regex(/^[0-9a-f]{32}$/)
           .optional(),
-        limit: z.number().int().min(1).max(100).optional(),
-        offset: z.number().int().nonnegative().optional(),
+        limit: z.number().int().min(1).max(100).default(50),
+        cursor: z.string().max(256).optional(),
       }),
       output: backgroundWork,
       cache: { tags: [] },

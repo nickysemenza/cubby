@@ -24,11 +24,15 @@ import { diagnosticWorkSources } from "~/server/domains/work/service/work-diagno
 import type { WorkQueueComposition } from "~/server/generic/work-queue/repo/work-queue";
 
 const scopeWorkSource = kernelGapWorkSource(
-  async (db, memberPartyId, cause) => {
+  async (memberPartyId, cause) => {
     const { scopeGapRecords } = await import("~/server/kernel/api");
-    return scopeGapRecords(db, memberPartyId, cause);
+    return scopeGapRecords(memberPartyId, cause);
   },
-  async (db) => (await import("~/server/kernel/api")).listWorkCauseKeys(db),
+  async (db, scope) =>
+    (await import("~/server/kernel/api")).listWorkCauseKeys(
+      db,
+      scope.memberPartyId ?? null,
+    ),
 );
 
 export const workQueueComposition = async (): Promise<WorkQueueComposition> => {

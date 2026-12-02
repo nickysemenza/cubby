@@ -607,6 +607,15 @@ export async function applySourceIntake(
           .from(requestedChanges.from)
           .where(eq(sourceOccurrence.id, sql`change.id`))
           .returning();
+        await dirtySourceOccurrences(
+          tx,
+          write.changes
+            .filter(
+              ({ owner, head }) =>
+                !("minted" in owner) && (!head || "id" in head),
+            )
+            .map(({ owner }) => ownerId(owner)),
+        );
         break;
       }
       case "upsert_memberships": {

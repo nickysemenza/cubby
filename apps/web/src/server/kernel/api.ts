@@ -5,7 +5,7 @@
  */
 import type { ActorContext } from "@cubby/schemas/context";
 import type { MachineryCapability } from "@cubby/schemas/kernel/capability";
-import { askState, type Machinery } from "@cubby/schemas/kernel/machinery";
+import { type Machinery } from "@cubby/schemas/kernel/machinery";
 import { kernelGapKind } from "@cubby/schemas/kernel/stage";
 import type { NeedsYouPage, RunWork } from "@cubby/schemas/kernel/work";
 import { sql } from "drizzle-orm";
@@ -18,10 +18,14 @@ import {
   repositoryQueries,
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
-import { sqlEnumConstant } from "~/server/db/sql-enum";
 
 import type { AskWaiters } from "./ask";
-import { cancelClaimable } from "./claim";
+import {
+  askRetryScope,
+  memberAskRetryGaps,
+  unknownAskScope,
+} from "./ask-retry-publication";
+import { MAX_SCOPE_ATTEMPTS, cancelClaimable } from "./claim";
 import { computeBatch } from "./compute";
 import type { DecisionWriters } from "./decide";
 import type { DecisionInForce, Desired } from "./define";
@@ -150,46 +154,41 @@ export { createKernel, type Kernel } from "./kernel";
 
 /** The Work queue's non-member kernel candidates. */
 export async function scopeGapRecords(
-  db: Database,
   memberPartyId: string | null,
   selectedCause?: { reconciler?: string; gapKind?: string; workClass?: string },
 ): Promise<import("drizzle-orm").SQL> {
   const { scopeGapRecordsSql } = await import("./work");
   const { registry } = await productionKernel();
-  const feature = selectedCause?.reconciler;
-  const retries =
-    !feature || registry.asks.has(feature)
-      ? (
-          await (
-            await import("./ask-gap")
-          ).readAskRetryWork(db, registry, memberPartyId)
-        ).other
-      : [];
   return scopeGapRecordsSql(registry, {
     excludePublishedQuality: true,
     selectedCause,
-    supplementalAsks: feature
-      ? retries.filter((row) => row.reconciler === feature)
-      : retries,
+    retryMemberPartyId: memberPartyId,
   });
 }
 
 /** Discover non-member kernel causes. Financial work scopes have declared sources;
  * reference holds go through the separately fenced Needs you read. */
-export async function listWorkCauseKeys(db: Database) {
+export async function listWorkCauseKeys(
+  db: Database,
+  memberPartyId: string | null,
+) {
   const { rows } = await repositoryQueries(db).execute<{
     reconciler: string;
     gapKind: string;
   }>(sql`
     SELECT DISTINCT s."scopeKind" AS reconciler, idea->>'kind' AS "gapKind"
     FROM "ScopeState" s CROSS JOIN LATERAL jsonb_array_elements(s.gaps) idea
-    WHERE ${openScopeWorkWhere(sql`s.gaps`, sql`s."mergedIntoKey"`)}
+    WHERE s."scopeKind" NOT IN (${askRetryScope}, ${unknownAskScope}) AND ${openScopeWorkWhere(sql`s.gaps`, sql`s."mergedIntoKey"`)}
       AND NOT (s."scopeKind" = 'quality' AND s.rules IS NOT DISTINCT FROM 'derived-work')
       AND NOT (s."scopeKind" IN ('bankEvent', 'purchaseEvent') AND starts_with(s."scopeKey", 'work:'))
       AND NOT (s."scopeKind" = 'emailState' AND idea->>'cohort' IS NOT DISTINCT FROM 'email:import-gap')
     UNION
-    SELECT DISTINCT feature, ${kernelGapKind.enum.answer}::text FROM "Ask"
-    WHERE state = ${sqlEnumConstant(askState, askState.enum.unknown)} AND "cancelledAt" IS NULL
+    SELECT DISTINCT gap->>'feature', gap->>'kind' FROM (${memberAskRetryGaps(memberPartyId)}) retry
+    UNION
+    SELECT d."scopeKind", ${kernelGapKind.enum.decision}::text
+    FROM "ScopeDirty" d JOIN "ScopeState" s USING ("scopeKind", "scopeKey")
+    WHERE d.attempts >= ${MAX_SCOPE_ATTEMPTS} AND s."errorClass" = 'isolated'
+      AND s."mergedIntoKey" IS NULL AND NOT starts_with(d."scopeKey", 'work:')
     ORDER BY 1, 2
   `);
   return z

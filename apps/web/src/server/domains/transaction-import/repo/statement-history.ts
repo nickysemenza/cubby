@@ -1,5 +1,6 @@
 import { auditChannelSchema, type ActorContext } from "@cubby/schemas/context";
 import { userId } from "@cubby/schemas/identifiers";
+import { STATEMENT_HISTORY_FAILURE_SCOPE } from "@cubby/schemas/kernel/background-work";
 import {
   STATEMENT_HISTORY_PASS,
   statementHistorySelector,
@@ -11,6 +12,7 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db";
 import { sourceOccurrenceHasUnresolvedHistory } from "~/server/db/computed/source-occurrence-history-sql";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { kernelPass } from "~/server/db/kernel-schema";
 import {
@@ -44,6 +46,7 @@ export const historyCursor = z.object({
   used: z.int(),
   consecutiveFailures: z.int().nonnegative().optional(),
   stoppedError: z.string().optional(),
+  failureWorkPublished: z.boolean().optional(),
   failed: z.record(z.string(), z.string()).optional(),
   evidenceWait: z.boolean().optional(),
   after: shortcodeSchema("sourceOccurrence").nullable(),
@@ -357,6 +360,11 @@ export async function acceptPage(
     };
   }
   await withScopeWorkClass(true, () => decide(tx, actor, decisions));
+  if (heads.length)
+    await q.execute(sql`DELETE FROM "ScopeState"
+      WHERE "scopeKind" = ${STATEMENT_HISTORY_FAILURE_SCOPE}
+        AND "scopeKey" = ANY(${textArrayParam(heads.map((head) => head.occurrenceId))})
+        AND rules = 'work-publication'`);
   return {
     accepted: request.totals.accepted + heads.length,
     alreadyBooked,
@@ -495,6 +503,63 @@ export async function historyBooking(db: Database, occurrenceId: string) {
   return result.rows[0];
 }
 
+/** Restore the open failures from the selection cursor without revisiting a bank record. */
+export async function publishHistoryFailures(db: Database, cursor: Scan) {
+  await repositoryQueries(db).execute(sql`
+    WITH selections AS (
+      SELECT ${cursor.selection}::text AS key, ${JSON.stringify(cursor)}::jsonb AS cursor, now() AS at
+    ), owed AS (
+      SELECT DISTINCT ON (o.id) o.id::text AS key, s.at,
+        coalesce(s.cursor->'failed'->>o.id::text, s.cursor->>'stoppedError') AS reason
+      FROM selections s
+      JOIN "Decision" d ON d.value->>'selection' = s.key AND d.slot = ${"accept"} AND d.channel = ${"assignment"}
+      JOIN "SourceOccurrence" o ON d.subject = 'bank:' || o.id
+      WHERE ${notDeleted("o")} AND o."withdrawnAt" IS NULL AND o."supersededByOccurrenceId" IS NULL
+        AND o.disposition = ${"open"}
+        AND NOT EXISTS (SELECT FROM "Decision" n WHERE n.subject=d.subject AND n.slot=d.slot
+          AND n.channel=d.channel AND (n.at,n.id)>(d.at,d.id))
+        AND ((s.cursor->'failed') ? o.id::text OR (
+          s.cursor ? 'stoppedError' AND o.id::text > s.cursor->>'drained'
+          AND o."acceptedTransactionId" IS NULL AND NOT EXISTS (
+            SELECT FROM "RecordKey" k WHERE k."scopeKind"='bankEvent' AND k."scopeKey"=o.id::text
+              AND k.entity=${"financialTransaction"}
+          )
+        ))
+        AND NOT EXISTS (SELECT FROM "ScopeState" published WHERE published."scopeKind" = ${STATEMENT_HISTORY_FAILURE_SCOPE}
+          AND published."scopeKey" = o.id::text)
+      ORDER BY o.id, d.at DESC, d.id DESC
+    )
+    INSERT INTO "ScopeState" ("scopeKind", "scopeKey", version, rules, stage, "nextActor", "firstGap", gaps, "reconciledAt")
+    SELECT ${STATEMENT_HISTORY_FAILURE_SCOPE}, key, 1, 'work-publication', ${"waiting"}, 'source:statement reconciliation', reason,
+      jsonb_build_array(jsonb_build_object(
+        'kind', ${"evidence"}::text, 'actor', 'source:statement reconciliation', 'workClass', ${"evidence_wait"}::text,
+        'input', reason, 'since', to_char(at, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'), 'until', NULL,
+        'actions', '[]'::jsonb, 'inputHash', NULL
+      )), at
+    FROM owed
+    ON CONFLICT ("scopeKind", "scopeKey") DO NOTHING
+  `);
+}
+
+/** A completed selection can retain open failures even though it will not run again. */
+export async function recoverHistoryPublications(db: Database) {
+  await repositoryTransactionDatabase(db, async (tx) => {
+    const q = repositoryQueries(tx);
+    const { rows } = await q.execute<{ key: string; cursor: unknown }>(sql`
+      SELECT key, cursor FROM "Pass" WHERE name=${CLASSIFY_HISTORY} AND "cancelledAt" IS NULL
+        AND (cursor ? 'stoppedError' OR cursor->'failed' <> '{}'::jsonb)
+        AND NOT (cursor @> '{"failureWorkPublished":true}'::jsonb)
+        AND NOT coalesce("claimDeadline" > now(), false)
+      ORDER BY key LIMIT 1 FOR NO KEY UPDATE SKIP LOCKED
+    `);
+    const row = rows[0];
+    if (!row) return;
+    await publishHistoryFailures(tx, historyCursor.parse(row.cursor));
+    await q.execute(sql`UPDATE "Pass" SET cursor=cursor || '{"failureWorkPublished":true}'::jsonb
+      WHERE name=${CLASSIFY_HISTORY} AND key=${row.key}`);
+  });
+}
+
 /** Return an interrupted selection to the exact retained occurrence. Its
  * earlier forward cursor and unrelated failure receipts remain in force. */
 export async function resumeInterruptedHistory(db: Database) {
@@ -521,10 +586,15 @@ export async function resumeInterruptedHistory(db: Database) {
       WHERE p.name = ${CLASSIFY_HISTORY} AND p.cursor ? ${"failed"} AND p.cursor->>'active' IS NULL
         AND p."cancelledAt" IS NULL AND p."claimToken" IS NULL
       FOR UPDATE OF p SKIP LOCKED
-    )
+    ), resumed AS (
     UPDATE "Pass" p SET cursor = (CASE WHEN p.cursor->>'stoppedError' = 'Selection stopped after five consecutive row failures: ' || i.error
         THEN p.cursor - 'stoppedError' ELSE p.cursor END - 'evidenceWait')
         || jsonb_build_object('active', i.id, 'failed', (p.cursor->'failed') - i.id, 'consecutiveFailures', 0),
       "doneAt" = NULL, "waitCause" = NULL, "availableAt" = now(), "wakeVersion" = p."wakeVersion" + 1
-    FROM interrupted i WHERE p.name = ${CLASSIFY_HISTORY} AND p.key = i.key`);
+    FROM interrupted i WHERE p.name = ${CLASSIFY_HISTORY} AND p.key = i.key
+    RETURNING i.id
+    )
+    DELETE FROM "ScopeState" s USING resumed
+    WHERE s."scopeKind" = ${STATEMENT_HISTORY_FAILURE_SCOPE} AND s."scopeKey" = resumed.id
+      AND s.rules = 'work-publication'`);
 }

@@ -1,7 +1,7 @@
 import { entitySchema } from "@cubby/schemas/entity";
 import type { KernelGap, KernelGapAction } from "@cubby/schemas/kernel/stage";
 /** Owed and settled Ask gaps, including the batch authorization for a paid retry. */
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 
 import { formatCurrency } from "~/lib/number-format";
 import { roundTo } from "~/lib/round-to";
@@ -10,6 +10,7 @@ import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { openAskWorkWhere } from "~/server/db/kernel-schema";
+import type { RepositoryQueryInput } from "~/server/db/repository-access.boundary";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   askStuckSql,
@@ -205,9 +206,41 @@ export async function unknownAskRetry(db: Database, inputHash: string) {
     : "priced_batch";
 }
 
+/** The first visible record for one retained Ask, selected through its live waiter index. */
+export const askRetryTarget = (
+  askId: SQL,
+  memberPartyId: string | null | undefined,
+) => sql`
+      SELECT e.kind, e.shortcode, e.id FROM "AskScope" waiter
+      CROSS JOIN LATERAL (
+        SELECT CASE WHEN pg_input_is_valid(split_part(waiter."scopeKey", ':', 2), ${"uuid"})
+          THEN split_part(waiter."scopeKey", ':', 2)::uuid END AS id,
+          split_part(waiter."scopeKey", ':', 1) AS kind
+        WHERE waiter."scopeKind" IN (${RECORD_WAITER}, 'fields', 'quality')
+        UNION ALL
+        SELECT waiter."runId", ${entitySchema.enum.run}::text WHERE waiter."runId" IS NOT NULL
+        UNION ALL
+        SELECT k."entityId", k.entity FROM "RecordKey" k
+        WHERE k."scopeKind" = waiter."scopeKind" AND k."scopeKey" = waiter."scopeKey"
+          AND k."mergedAt" IS NULL AND k."rejectedAt" IS NULL
+      ) ref
+      JOIN "Entity" e ON e.id = ref.id AND e.kind = ref.kind
+      WHERE waiter."askId" = ${askId} AND waiter."cancelledAt" IS NULL
+        AND ${notDeleted("e")} AND e."mergedIntoId" IS NULL AND e.shortcode IS NOT NULL
+        AND (${memberPartyId === undefined} OR e.kind <> ${entitySchema.enum.email}::text OR EXISTS (
+          SELECT FROM "Email" mail WHERE mail.id = e.id AND ${notDeleted("mail")} AND mail."ledgerPartyId" = ${memberPartyId ?? null}::uuid
+        ))
+        AND (${memberPartyId === undefined} OR e.kind <> ${entitySchema.enum.run}::text OR EXISTS (
+          SELECT FROM "Run" run WHERE run.id = e.id AND ${notDeleted("run")}
+            AND (run."ledgerPartyId" IS NULL OR run."ledgerPartyId" = ${memberPartyId ?? null}::uuid)
+        ))
+      ORDER BY (e.kind = ${entitySchema.enum.run}::text), (e.kind = 'imageJob'), e.kind, e.shortcode
+      LIMIT 1
+`;
+
 /** The active Asks behind each quoted batch. No request or payment is sent on read. */
 export async function readAskRetryWork(
-  db: Database,
+  db: RepositoryQueryInput,
   registry: KernelRegistry,
   memberPartyId: string | null | undefined,
 ) {
@@ -243,33 +276,7 @@ export async function readAskRetryWork(
         AND NOT coalesce(a."claimDeadline" > now(), false)
       OFFSET 0
     ) a
-    CROSS JOIN LATERAL (
-      SELECT e.kind, e.shortcode, e.id FROM "AskScope" waiter
-      CROSS JOIN LATERAL (
-        SELECT CASE WHEN pg_input_is_valid(split_part(waiter."scopeKey", ':', 2), ${"uuid"})
-          THEN split_part(waiter."scopeKey", ':', 2)::uuid END AS id,
-          split_part(waiter."scopeKey", ':', 1) AS kind
-        WHERE waiter."scopeKind" IN (${RECORD_WAITER}, 'fields', 'quality')
-        UNION ALL
-        SELECT waiter."runId", ${entitySchema.enum.run}::text WHERE waiter."runId" IS NOT NULL
-        UNION ALL
-        SELECT k."entityId", k.entity FROM "RecordKey" k
-        WHERE k."scopeKind" = waiter."scopeKind" AND k."scopeKey" = waiter."scopeKey"
-          AND k."mergedAt" IS NULL AND k."rejectedAt" IS NULL
-      ) ref
-      JOIN "Entity" e ON e.id = ref.id AND e.kind = ref.kind
-      WHERE waiter."askId" = a.id AND waiter."cancelledAt" IS NULL
-        AND ${notDeleted("e")} AND e."mergedIntoId" IS NULL AND e.shortcode IS NOT NULL
-        AND (${memberPartyId === undefined} OR e.kind <> ${entitySchema.enum.email}::text OR EXISTS (
-          SELECT FROM "Email" mail WHERE mail.id = e.id AND ${notDeleted("mail")} AND mail."ledgerPartyId" = ${memberPartyId ?? null}::uuid
-        ))
-        AND (${memberPartyId === undefined} OR e.kind <> ${entitySchema.enum.run}::text OR EXISTS (
-          SELECT FROM "Run" run WHERE run.id = e.id AND ${notDeleted("run")}
-            AND (run."ledgerPartyId" IS NULL OR run."ledgerPartyId" = ${memberPartyId ?? null}::uuid)
-        ))
-      ORDER BY (e.kind = ${entitySchema.enum.run}::text), (e.kind = 'imageJob'), e.kind, e.shortcode
-      LIMIT 1
-    ) target
+    CROSS JOIN LATERAL (${askRetryTarget(sql`a.id`, memberPartyId)}) target
     ORDER BY since, a."inputHash"`);
   const candidates = rows.rows.map((row) => {
     const declaration = registry.asks.get(row.feature);
@@ -316,6 +323,9 @@ export async function readAskRetryWork(
     if (!feature || !price) {
       const needsPrice = !row.included;
       other.push({
+        entityId: row.entityId,
+        inputHashes: [row.inputHash],
+        targets: [{ hash: row.inputHash, id: row.entityId }],
         entity: row.entity,
         shortcode: row.shortcode,
         firstGap: needsPrice
@@ -360,6 +370,10 @@ export async function readAskRetryWork(
       });
       return {
         inputHashes,
+        targets: batch.rows.map((row) => ({
+          hash: row.inputHash,
+          id: row.entityId,
+        })),
         cents,
         basis,
         entityId: first.entityId,
@@ -390,11 +404,21 @@ export async function readAskRetryWork(
     ({ cents, automaticallyRetried }) =>
       cents < AUTOMATIC_PAID_RETRY_LIMIT_CENTS && !automaticallyRetried,
   );
-  for (const { cents, automaticallyRetried, item } of batches)
+  for (const {
+    cents,
+    automaticallyRetried,
+    item,
+    entityId,
+    inputHashes,
+    targets,
+  } of batches)
     if (cents < AUTOMATIC_PAID_RETRY_LIMIT_CENTS) {
       const { actions: _actions, ...row } = item;
       other.push({
         ...row,
+        entityId,
+        inputHashes,
+        targets,
         firstGap: automaticallyRetried
           ? "A provider outcome after the automatic paid retry"
           : "Funding for the automatic retry batch",

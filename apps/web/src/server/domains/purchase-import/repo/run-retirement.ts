@@ -1,9 +1,3 @@
-/**
- * Coordinator disposal for settled agent Runs. A Mail import transcript holds
- * the Email text the agent read. Disposal destroys that retained conversation;
- * `Run.retiredAt` records that the coordinator can never execute again.
- * Automatic disposal is disabled; docs/jobs.md owns the explicit-retirement policy.
- */
 import { suggestionStatus } from "@cubby/schemas/ai";
 import { runEntityId } from "@cubby/schemas/identifiers";
 import { agentImportRunPurpose } from "@cubby/schemas/import-run-agent";
@@ -18,6 +12,13 @@ import {
 } from "~/server/db/helpers/core";
 import { quotedTable } from "~/server/db/helpers/related";
 import { email, run as runTable, runFinding } from "~/server/db/schema";
+/**
+ * Coordinator disposal for settled agent Runs. A Mail import transcript holds
+ * the Email text the agent read. Disposal destroys that retained conversation;
+ * `Run.retiredAt` records that the coordinator can never execute again.
+ * Automatic disposal is disabled; docs/jobs.md owns the explicit-retirement policy.
+ */
+import { publishPreparedImport } from "~/server/domains/run/repo/prepared-import-work";
 import { recordChange } from "~/server/generic/changes/repo/change";
 
 // includes-deleted: retirement closes obsolete execution alerts even on retained deleted Run identities.
@@ -195,6 +196,7 @@ export async function retireSettledCoordinators(
           )
           .returning({ id: runTable.id });
         if (!retiredRun) return false;
+        await publishPreparedImport(databaseForTransaction(tx), id, null);
         await closeExecutionFindings(databaseForTransaction(tx), id);
         return true;
       });

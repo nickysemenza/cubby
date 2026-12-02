@@ -31,7 +31,10 @@ import { readBackgroundWork } from "~/server/domains/work/repo/background-work-r
 import { readRecordGaps } from "~/server/domains/work/service/record-gaps";
 import { createAppError } from "~/server/errors/app-error";
 import { authoredFieldWriter } from "~/server/generic/machinery/repo/field-decisions";
-import { workRead } from "~/server/generic/work-queue/repo/work-read";
+import {
+  workRead,
+  workReadFailure,
+} from "~/server/generic/work-queue/repo/work-read";
 import { buildCrudServices } from "~/server/http/request-context";
 import { ASK_BATCH_FIELD } from "~/server/kernel/ask-gap";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
@@ -126,7 +129,7 @@ async function decideAskBatch(
       "A member must answer the displayed retry batch.",
     );
   const basis = input.basis;
-  return kernel.householdWrite(db, async (tx) => {
+  const result = await kernel.householdWrite(db, async (tx) => {
     const batches = await kernel.askRetryBatches(tx, memberPartyId);
     const batch = batches.find(
       ({ item }) =>
@@ -144,11 +147,7 @@ async function decideAskBatch(
         action.field === selected.field &&
         action.value === selected.value,
     );
-    if (!batch || !answer)
-      throw createAppError(
-        "MACHINERY_DECISION_NOT_OFFERED",
-        "The retry batch or its price changed. Refresh it before answering.",
-      );
+    if (!batch || !answer) return null;
     const decisions = await kernel.decide(
       tx,
       viewer,
@@ -163,6 +162,15 @@ async function decideAskBatch(
     );
     return { decisions };
   });
+  if (result) return result;
+  const { publishOwedAskRetries } =
+    await import("~/server/kernel/ask-retry-publication");
+  const { productionKernel } = await import("~/server/kernel/kernel");
+  await publishOwedAskRetries(db, (await productionKernel()).registry);
+  throw createAppError(
+    "MACHINERY_DECISION_NOT_OFFERED",
+    "The retry batch or its price changed. Refresh it before answering.",
+  );
 }
 
 async function decideForRecord(
@@ -635,8 +643,32 @@ async function decideCluster(
 
 export const machineryHandlers = implementOperationDomain(machineryContract, {
   backgroundWork: (context, input) =>
-    workRead(context.db, (db) =>
-      readBackgroundWork(db, context.actorContext, input),
+    workRead(
+      context.db,
+      (db) =>
+        withWorkStatementLimit(6, async () => {
+          try {
+            return await readBackgroundWork(db, context.actorContext, {
+              ...input,
+              summary: !input.groupKey,
+            });
+          } catch (error) {
+            const partialReason =
+              error instanceof Error ? workReadFailure(error) : null;
+            if (!partialReason) throw error;
+            return {
+              observedAt: new Date().toISOString(),
+              items: [],
+              groups: [],
+              nextRelevantAt: null,
+              nextCursor: null,
+              groupKey: input.groupKey,
+              partialReason,
+            };
+          }
+        }),
+      undefined,
+      true,
     ),
   runNow: (context, input) =>
     runBackgroundWorkNow(context.db, context.actorContext, input.itemId),

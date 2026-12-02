@@ -21,10 +21,8 @@ import {
   repositoryTransactionDatabase,
 } from "~/server/db/repository-access.boundary";
 import { reconcileCoordinatorDispatches } from "~/server/domains/run/repo/coordinator-dispatch";
-import {
-  RUN_EXECUTE_PASS,
-  retireFinishedRunWork,
-} from "~/server/domains/run/repo/run-execution";
+import { RUN_EXECUTE_PASS } from "~/server/domains/run/repo/run-execution";
+import { retireFinishedRunWork } from "~/server/domains/run/repo/run-work-retirement";
 import {
   definePass,
   startPass,
@@ -133,9 +131,13 @@ export async function reconcileRunPasses(
 ): Promise<number> {
   const runTransaction: PassPageTransaction =
     transaction ?? ((work) => work(db));
-  const { resumeInterruptedHistory } =
+  const { resumeInterruptedHistory, recoverHistoryPublications } =
     await import("~/server/domains/transaction-import/repo/statement-history");
   await runTransaction(resumeInterruptedHistory);
+  await runTransaction(recoverHistoryPublications);
+  const { repairPreparedImportWork } =
+    await import("~/server/domains/run/repo/prepared-import-work");
+  await runTransaction(repairPreparedImportWork);
   // Older answer waits have no recovery deadline. Once the Run has no
   // outstanding producer, revisit its step under the ordinary Pass claim.
   await runTransaction(async (tx) => {

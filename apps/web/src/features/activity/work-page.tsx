@@ -240,6 +240,11 @@ function StuckItem({
         <span className="text-xs text-muted-foreground">
           <DateDisplay timestamp={failure.at} clock="day" />
         </span>
+        {failure.failureClass ? (
+          <span className="text-xs text-muted-foreground">
+            {kindLabel(failure.failureClass)}
+          </span>
+        ) : null}
         {retry.data ? (
           <output className="text-xs text-muted-foreground">
             {retry.data.retried

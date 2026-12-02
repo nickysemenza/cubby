@@ -23,6 +23,7 @@ import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
 import { runClaimedScopes } from "./apply";
 import { expireAsks, runQueuedAsks } from "./ask";
 import { ASK_OUTCOME_FIELD, askSubject, readAskRetryWork } from "./ask-gap";
+import { publishOwedAskRetries } from "./ask-retry-publication";
 import {
   claimScopeBatch,
   claimScopes,
@@ -161,6 +162,7 @@ export async function runKernel(
     let ran = retryCandidates
       ? await admitAutomaticPaidRetries(db, registry)
       : 0;
+    if (retryCandidates) await publishOwedAskRetries(db, registry);
     while (Date.now() < deadline) {
       const scopes = await runScopeBatch(db, registry);
       const asks = await runQueuedAsks(db, registry, ASK_BATCH);

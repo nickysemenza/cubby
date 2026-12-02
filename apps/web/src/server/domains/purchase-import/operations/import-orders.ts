@@ -128,6 +128,7 @@ import {
 import { sourceOrderKey } from "~/server/domains/purchase-import/repo/source-order-key";
 import { actorSnapshot, ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { executeAtomicOperation } from "~/server/domains/run/repo/operation";
+import { publishPreparedImport } from "~/server/domains/run/repo/prepared-import-work";
 import {
   assertRunCapability,
   runPurposePolicy,
@@ -1542,6 +1543,8 @@ async function prepareInRun(
             }),
           }),
         );
+        if (scope.purpose === "file_import")
+          await publishPreparedImport(transactionDb, scope.runId, result);
         return result;
       });
     },
@@ -1795,7 +1798,10 @@ export async function commitPurchaseImport(
       kind: "commit_purchase_import",
       payload: operationArgs(input),
       subject: "Commit",
-      recordFailure: true,
+      recordFailure:
+        scope.purpose === "file_import"
+          ? (tx) => publishPreparedImport(tx, scope.runId, null)
+          : true,
     },
     async (ledger) => {
       const replayed = await ledger.replay(getDb(db), recordedCommit);
@@ -3236,6 +3242,8 @@ export async function commitPurchaseImport(
           requiresReview,
           auditIds,
         });
+        if (scope.purpose === "file_import")
+          await publishPreparedImport(database, scope.runId, null);
         await getDb(database)
           .update(runTable)
           .set({

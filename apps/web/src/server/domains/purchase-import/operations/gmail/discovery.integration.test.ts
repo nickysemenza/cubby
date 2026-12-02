@@ -1012,6 +1012,9 @@ describe("scheduled Gmail discovery", () => {
             INSERT INTO "AiUsage" (feature, provider, model, operation, "standardCost", "durationMs")
             VALUES (${feature.feature}, 'fixture', 'synthetic', 'test', 1.00, 1)
           `);
+          const { publishOwedAskRetries } =
+            await import("~/server/kernel/ask-retry-publication");
+          await publishOwedAskRetries(ctx.db, kernel.registry);
           const work = await machineryHandlers.operations.needsYou({
             data: {},
             request,

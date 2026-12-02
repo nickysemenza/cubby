@@ -53,10 +53,10 @@ import {
 } from "~/server/domains/run/repo/automatic-ai-stop";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import {
-  cancelRunWork,
   readDuePassPositions,
   RUN_EXECUTE_PASS,
 } from "~/server/domains/run/repo/run-execution";
+import { cancelRunWork } from "~/server/domains/run/repo/run-work-retirement";
 import { readKernelDiagnostics } from "~/server/domains/work/repo/kernel-diagnostics";
 import { readWorkStatus } from "~/server/domains/work/service/work-status";
 import {
@@ -65,6 +65,7 @@ import {
 } from "~/server/errors/db-errors";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 import { askRejectedSql, askStuckSql } from "~/server/kernel/ask-rejection";
+import { publishOwedAskRetries } from "~/server/kernel/ask-retry-publication";
 import {
   recordProviderResponse,
   refusedBeforeSending,
@@ -358,7 +359,8 @@ describe("evidence-facts kernel", () => {
     expect(failures).toContainEqual(
       expect.objectContaining({
         target: { type: "scope", kind: "synthetic.removed", key: "scope" },
-        label: "Record reconciliation",
+        label: "Record reconciliation · synthetic.removed",
+        failureClass: "failed",
         error: "Unregistered reconciler: synthetic.removed",
       }),
     );
@@ -4227,6 +4229,7 @@ describe("evidence-facts kernel", () => {
       INSERT INTO "AskScope" ("askId", "scopeKind", "scopeKey")
       SELECT id, ${"record"}, ${`vendor:${vendor.id}`} FROM filed
     `);
+    await publishOwedAskRetries(ctx.db, meteredKernel.registry);
     expect(
       (
         await meteredKernel.needsYou(ctx.db, {
@@ -4245,6 +4248,7 @@ describe("evidence-facts kernel", () => {
       INSERT INTO "AiUsage" (feature, provider, model, operation, "standardCost", "durationMs")
       VALUES (${metered.feature}, 'fixture', 'synthetic', 'test', 0.50, 1)
     `);
+    await publishOwedAskRetries(ctx.db, meteredKernel.registry);
     const paid = await meteredKernel.needsYou(ctx.db, { memberPartyId: null });
     expect(paid.items).toMatchObject([
       {

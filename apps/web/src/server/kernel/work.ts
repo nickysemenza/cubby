@@ -1,5 +1,6 @@
-/** Batched reads for Needs you and the work carrying a Run. */
 import { entitySchema } from "@cubby/schemas/entity";
+/** Batched reads for Needs you and the work carrying a Run. */
+import { PREPARED_IMPORT_SCOPE } from "@cubby/schemas/kernel/background-work";
 import { passWork, type PassWork } from "@cubby/schemas/kernel/machinery";
 import {
   GROUP_ANSWER_FIELD,
@@ -19,6 +20,7 @@ import type { z } from "zod";
 
 import type { Database } from "~/server/db/database";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { openScopeWorkWhere } from "~/server/db/kernel-schema";
 import {
@@ -31,8 +33,8 @@ import { transactionRefGroupVisible } from "~/server/domains/financial-transacti
 import { askRejectedSql } from "~/server/kernel/ask-rejection";
 import { isoText } from "~/server/kernel/sql-time";
 
-import { readAskRetryWork } from "./ask-gap";
-import { passOrder } from "./claim";
+import { askRetryScope, memberAskRetryGaps } from "./ask-retry-publication";
+import { MAX_SCOPE_ATTEMPTS, passOrder } from "./claim";
 import { machineryErrorText } from "./error-presentation";
 import { classifiedGapSql, gapSinceSql } from "./held-gap";
 import type { KernelRegistry } from "./registry";
@@ -148,7 +150,7 @@ export function scopeGapRecordsSql(
       gapKind?: string;
       workClass?: string;
     };
-    supplementalAsks?: readonly NeedsYouSupplement[];
+    retryMemberPartyId?: string | null;
     entities?: readonly string[];
     memberPartyId?: string | null;
   } = {},
@@ -200,6 +202,7 @@ export function scopeGapRecordsSql(
     WITH consumers AS MATERIALIZED (
       SELECT * FROM jsonb_to_recordset(${JSON.stringify(machineryConsumers(registry))}::jsonb) c(entity text, kind text)
       ${registry.reconcilers.has("emailState") ? sql`UNION SELECT ${entitySchema.enum.email}::text, 'emailState'` : sql``}
+      UNION SELECT ${entitySchema.enum.run}::text, ${PREPARED_IMPORT_SCOPE}::text
     ), member_scopes AS MATERIALIZED (
       SELECT s."scopeKind", s."scopeKey", s.stage, detail.gap,
         ${gapSinceSql(sql`detail.gap`, sql`p."createdAt"`, sql`coalesce(s."inputsChangedAt", s."reconciledAt")`)} AS since,
@@ -208,7 +211,7 @@ export function scopeGapRecordsSql(
       LEFT JOIN "Drift" p USING ("scopeKind", "scopeKey")
       CROSS JOIN LATERAL jsonb_array_elements(s.gaps) stored(gap)
       CROSS JOIN LATERAL (${classifiedGapSql(sql`stored.gap`, sql`s."scopeKind"`, sql`s."scopeKey"`, sql`p.difference`)}) detail
-      WHERE ${openScopeWorkWhere(sql`s.gaps`, sql`s."mergedIntoKey"`)}
+      WHERE s."scopeKind" <> ${askRetryScope} AND ${openScopeWorkWhere(sql`s.gaps`, sql`s."mergedIntoKey"`)}
         ${options.memberPartyId === undefined ? sql`` : sql`AND ${transactionRefGroupVisible(sql`detail.gap`, sql`${options.memberPartyId}::uuid`)}`}
         ${options.selectedCause?.reconciler ? sql`AND s."scopeKind" = ${options.selectedCause.reconciler}` : sql``}
         ${options.selectedCause?.gapKind ? sql`AND detail.gap->>'kind' = ${options.selectedCause.gapKind}` : sql``}
@@ -223,6 +226,25 @@ export function scopeGapRecordsSql(
         AND detail.gap->>'askState' IS DISTINCT FROM ${kernelGap.shape.askState.unwrap().unwrap().enum.abandoned}
         AND detail.gap->>${"inputHash"} IS NULL
         ${options.workClass === "member_hold" ? sql`AND s.gaps @> '[{"actor":"you"}]'::jsonb` : sql``}
+      ${
+        (!options.workClass || options.workClass === "agent_work") &&
+        (!options.selectedCause?.workClass ||
+          options.selectedCause.workClass === "agent_work") &&
+        (!options.selectedCause?.gapKind ||
+          options.selectedCause.gapKind === "decision")
+          ? sql`
+      UNION ALL
+      SELECT d."scopeKind", d."scopeKey", ${STAGE.stuck},
+        jsonb_build_object('kind', ${kernelGap.shape.kind.enum.decision}::text, 'workClass', ${gapWorkClass.enum.agent_work}::text,
+          'input', 'Investigate the isolated reconciliation failure', 'actions', '[]'::jsonb),
+        ${isoText(sql`d."updatedAt"`)}, ARRAY[]::text[]
+      FROM "ScopeDirty" d JOIN "ScopeState" s USING ("scopeKind", "scopeKey")
+      WHERE d.attempts >= ${MAX_SCOPE_ATTEMPTS} AND s."errorClass" = 'isolated' AND s."mergedIntoKey" IS NULL
+        AND NOT starts_with(d."scopeKey", 'work:')
+        ${options.selectedCause?.reconciler ? sql`AND d."scopeKind" = ${options.selectedCause.reconciler}` : sql``}
+      `
+          : sql``
+      }
     ), actionable AS MATERIALIZED (
       SELECT * FROM member_scopes m WHERE NOT EXISTS (
         SELECT 1 FROM "ScopeDirty" d
@@ -253,21 +275,32 @@ export function scopeGapRecordsSql(
                 )
             )
           )
+          AND (m."scopeKind" <> ${PREPARED_IMPORT_SCOPE} OR EXISTS (
+            SELECT FROM "Run" r JOIN "LedgerParty" member ON member.id = r."ledgerPartyId"
+              AND member."userId" = r."actorUserId" AND ${notDeleted("member")}
+            WHERE r.id = subject.id AND ${notDeleted("r")}
+              AND r."ledgerPartyId" = ${options.retryMemberPartyId ?? options.memberPartyId ?? null}::uuid
+              AND r."retiredAt" IS NULL AND r.status = ${"running"} AND r.purpose = ${"file_import"}
+          ))
           ${options.entities ? sql`AND subject.entity IN (SELECT jsonb_array_elements_text(${JSON.stringify(options.entities)}::jsonb))` : sql``}
       ) ranked
       ORDER BY entity, shortcode, cluster, since, "scopeKind", "scopeKey"
     )
     SELECT * FROM scope_records
     ${
-      options.supplementalAsks?.length
+      options.retryMemberPartyId !== undefined
         ? sql`
     UNION ALL
-    SELECT candidate.entity, candidate.shortcode, e.id, candidate.reconciler, NULL::text, candidate.since,
-      4, md5(jsonb_build_array(candidate.reconciler, candidate."workClass", candidate."firstGap")::text), candidate."firstGap",
-      jsonb_build_object('kind', candidate."gapKind", 'workClass', candidate."workClass")
-    FROM jsonb_to_recordset(${JSON.stringify(options.supplementalAsks)}::jsonb) candidate(
-      entity text, shortcode text, reconciler text, since text, "workClass" text, "gapKind" text, "firstGap" text
-    ) JOIN "Entity" e ON e.kind = candidate.entity AND e.shortcode = candidate.shortcode
+    SELECT candidate.entity, candidate.shortcode, candidate.id, candidate.gap->>'feature', NULL::text, candidate.gap->>'since',
+      CASE WHEN candidate.gap->>'workClass' = ${gapWorkClass.enum.member_hold} THEN 3 ELSE 4 END,
+      ${clusterKeySql(sql`candidate.entity`, sql`candidate.gap->>'feature'`, sql`candidate.gap`)},
+      candidate.gap->>'input', candidate.gap
+    FROM (${memberAskRetryGaps(options.retryMemberPartyId)}) candidate
+    WHERE ${options.workClass ? sql`candidate.gap->>'workClass' = ${options.workClass}` : sql`candidate.gap->>'workClass' <> ${gapWorkClass.enum.member_hold}`}
+      ${options.selectedCause?.reconciler ? sql`AND candidate.gap->>'feature' = ${options.selectedCause.reconciler}` : sql``}
+      ${options.selectedCause?.gapKind ? sql`AND candidate.gap->>'kind' = ${options.selectedCause.gapKind}` : sql``}
+      ${options.selectedCause?.workClass ? sql`AND candidate.gap->>'workClass' = ${options.selectedCause.workClass}` : sql``}
+      ${options.entities ? sql`AND candidate.entity = ANY(${textArrayParam(options.entities)})` : sql``}
     `
         : sql``
     }
@@ -293,16 +326,7 @@ export async function readNeedsYou(
       : actor === "agent"
         ? "agent_work"
         : "evidence_wait";
-  const retryWork =
-    options.memberPartyId === undefined
-      ? null
-      : await readAskRetryWork(db, registry, options.memberPartyId);
-  const additional = [
-    ...(options.additional ?? []),
-    ...(actor === "you"
-      ? (retryWork?.paid.map(({ item }) => item) ?? [])
-      : (retryWork?.other ?? [])),
-  ].filter(
+  const additional = (options.additional ?? []).filter(
     (row) =>
       row.workClass === workClass &&
       (!options.entities || options.entities.includes(row.entity)),
@@ -313,7 +337,7 @@ export async function readNeedsYou(
     clusterCount: number;
   }>(sql`
     WITH eligible AS MATERIALIZED (
-      ${scopeGapRecordsSql(registry, { workClass, ...options, excludeDirty: !!options.cluster })}
+      ${scopeGapRecordsSql(registry, { workClass, ...options, retryMemberPartyId: options.memberPartyId, excludeDirty: !!options.cluster })}
     ), candidates AS (
       SELECT *, 0::bigint AS ordinal FROM eligible
       UNION ALL

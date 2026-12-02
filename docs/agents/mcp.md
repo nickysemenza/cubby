@@ -56,6 +56,11 @@ nodes and edges) declare `page.refetch`: the page is the member's whole result,
 never cut to `pageSize`, read again at half the page size when oversized, and
 continued only while a branch reports a `nextOffset`.
 
+With `machinery_read.background_work`, omit `groupKey` for counts by state and
+reason. Pass a returned group id as `groupKey` to read its items and keep it
+fixed when continuing with `nextCursor`. A partial group page returns its
+`groupKey` and `partialReason`, with the count omitted.
+
 ## Field and model work
 
 `machinery_read.read` reads the record's gaps, Answers and Decisions. Its field

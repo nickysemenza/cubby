@@ -64,6 +64,7 @@ import {
 } from "~/server/domains/purchase-import/repo/settlement-proof";
 import { lineIdentifierRequests } from "~/server/domains/purchase-import/repo/writer-decisions";
 import { findActivePurchaseAgentGrant } from "~/server/domains/run/repo/agent-auth";
+import { preparedImportReady } from "~/server/domains/run/repo/prepared-import-work";
 import { preparedImportWaitingSql } from "~/server/domains/run/repo/run-execution";
 import { trackingIdentityNumber } from "~/server/domains/shipment/repo/carrier-recognition";
 import { createAppError } from "~/server/errors/app-error";
@@ -627,12 +628,7 @@ async function checkCohortScope(
       await import("@cubby/schemas/purchase-import");
     const preparation = preparePurchaseImportOut.safeParse(prep?.result);
     if (!prep || !preparation.success) throw noProof();
-    if (
-      !preparation.data.orders.length ||
-      preparation.data.orders.some((order) =>
-        order.lines.some((line) => line.requiresProductResolution),
-      )
-    )
+    if (!preparedImportReady(preparation.data))
       throw new PiCohortEvidenceWait(
         "Waiting for a prepared Product identity. A new preparation with resolved lines reopens the import.",
       );

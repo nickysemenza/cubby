@@ -52,6 +52,7 @@ export const workDiagnostics = z.object({
       label: z.string(),
       unknown: z.boolean(),
       error: z.string(),
+      failureClass: z.string().nullable().default(null),
       at: z.iso.datetime(),
     }),
   ),
