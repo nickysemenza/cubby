@@ -16,8 +16,9 @@ export type BulkProgressEvent<Item = unknown, Result = unknown> =
 /**
  * Drain a streamed bulk mutation to its final summary, passing each progress
  * tick to `onProgress`. `useBulkStream` drives its progress bar through this.
- * Rejects if the stream ends without a `done` event, so a truncated stream
- * can't read as a silent success.
+ * Reads past `done` to the end of the stream: the workflow transport sends its
+ * completion envelope after the last event, so a failure there rejects, and a
+ * stream that ends without `done` rejects too.
  */
 export async function collectBulkStream<Item, Result>(
   iterable: AsyncIterable<BulkProgressEvent<Item, Result>>,
@@ -25,9 +26,11 @@ export async function collectBulkStream<Item, Result>(
     event: Extract<BulkProgressEvent<Item, Result>, { type: "progress" }>,
   ) => void,
 ): Promise<Result> {
+  let summary: { result: Result } | undefined;
   for await (const event of iterable) {
-    if (event.type === "done") return event.result;
-    onProgress?.(event);
+    if (event.type === "done") summary = event;
+    else onProgress?.(event);
   }
-  throw new Error("Bulk stream ended without a result");
+  if (!summary) throw new Error("Bulk stream ended without a result");
+  return summary.result;
 }
