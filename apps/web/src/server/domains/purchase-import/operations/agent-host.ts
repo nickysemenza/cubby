@@ -67,14 +67,13 @@ import {
   fenceDispatch,
   agentModelTurn,
 } from "./agent-services";
-import { CoordinatorTurnBoundary } from "./coordinator-turn-boundary";
+import {
+  CoordinatorTurnBoundary,
+  TurnBoundaryReached,
+} from "./coordinator-turn-boundary";
 
-class TurnBoundaryReached extends Error {}
 type HostContext = { waitUntil(promise: Promise<unknown>): void };
 const retirementLog = createLogger("purchase-agent.retirement");
-// Leave a full ten-minute gateway call and settlement time in the Queue's
-// fifteen-minute wall limit. The threshold controls the next send only.
-const COORDINATOR_CHECKPOINT_MS = 4 * 60_000;
 
 /**
  * One coordinator's whole environment, built from this Worker's bindings. Its
@@ -121,12 +120,13 @@ function purchaseAgentEnvironment(
             fence,
           );
         } catch (error) {
+          if (error instanceof TurnBoundaryReached) continue;
           if (
             error instanceof WorkDeferredError &&
             error.reason === "provider_capacity"
           ) {
             await beforeTurn(signal, error.until);
-          } else if (!(error instanceof TurnBoundaryReached)) {
+          } else {
             throw error;
           }
         }
@@ -528,6 +528,7 @@ class PurchaseImportRunAgentHost
             await this.ctx.storage.put("cubby_admitted", claim.token);
             this.claimToken = claim.token;
             this.drainAdmitted = claim.drainAdmitted;
+            this.turns.stopSendingAt(claim.sendBefore);
             return work();
           },
         ),
@@ -550,9 +551,6 @@ class PurchaseImportRunAgentHost
           return { state: "daylight" };
         }
         const page = this.turns.startPage();
-        const timeout = setTimeout(() => {
-          this.turns.requestCheckpoint(page);
-        }, COORDINATOR_CHECKPOINT_MS);
         try {
           this.turns.resume();
           const agent = await this.loaded();
@@ -606,7 +604,6 @@ class PurchaseImportRunAgentHost
           if (wake?.at !== undefined) return { state: "waiting", at: wake.at };
           return { state: "idle" };
         } finally {
-          clearTimeout(timeout);
           this.turns.finishPage(page);
         }
       },

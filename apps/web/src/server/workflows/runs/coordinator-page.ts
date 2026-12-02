@@ -5,6 +5,8 @@ import { runStatusEnded } from "@cubby/schemas/run-work-progress";
 import { z } from "zod";
 
 import { quietHoursEnd } from "~/lib/household-date";
+import { fundingResumeAt } from "~/server/ai/budget-window";
+import { resumeFundingPausedRuns } from "~/server/ai/funding-wait";
 import { getCoordinatorHostEnv } from "~/server/cf-env";
 import type { Database } from "~/server/db/database";
 import { deliverPurchaseDispatch } from "~/server/domains/purchase-agent/service/dispatch";
@@ -13,6 +15,9 @@ import { readRun } from "~/server/domains/run/repo/ai-work-state";
 import { pendingFundingResumeAt } from "~/server/domains/run/repo/execution-context";
 import type { Claim, PassResult } from "~/server/kernel/api";
 import { ClaimLapsedError } from "~/server/kernel/claim";
+
+// Leave the full ten-minute gateway deadline and room for settlement.
+const SEND_WINDOW_MS = 2 * 60_000;
 
 const dispatchCursor = z.object({
   runId: z.uuid(),
@@ -41,6 +46,7 @@ export async function runCoordinatorPage(
   raw: unknown,
   claim: Claim,
 ): Promise<PassResult> {
+  const sendBefore = Date.now() + SEND_WINDOW_MS;
   const { drainAdmitted, ...cursor } = dispatchCursor.parse(raw);
   const env = getCoordinatorHostEnv();
   if (!env)
@@ -57,6 +63,7 @@ export async function runCoordinatorPage(
       token: claim.token,
       workClass: claim.workClass,
       drainAdmitted,
+      sendBefore,
     },
   );
   const runId = runEntityId.parse(cursor.runId);
@@ -91,10 +98,11 @@ export async function runCoordinatorPage(
     )
       return;
     const at = await pendingFundingResumeAt(db, runId);
+    if (!at) await resumeFundingPausedRuns(db);
     return {
       cursor: { ...cursor, events: [] },
       done: false,
-      availableAt: at,
+      availableAt: at ?? fundingResumeAt(),
       waitCause: "funding",
     };
   };

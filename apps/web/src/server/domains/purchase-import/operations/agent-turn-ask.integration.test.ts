@@ -11,9 +11,11 @@ import {
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { findPgError } from "~/server/errors/db-errors";
 import { admitHouseholdGate } from "~/server/kernel/gate";
+import { refusedBeforeSending } from "~/server/kernel/produce-ledger";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
 
 import { runAgentTurn } from "./agent-turn-ask";
+import { TurnBoundaryReached } from "./coordinator-turn-boundary";
 
 describe("agent model turn", () => {
   const ctx = withTestDb();
@@ -100,6 +102,20 @@ describe("agent model turn", () => {
       status: 502,
       ask: [{ state: "unknown", attempts: 0, answers: 0, waiters: 2 }],
     });
+    const checkpoint = new TurnBoundaryReached();
+    await expect(
+      runAgentTurn(
+        ctx.db,
+        { runId, generation: "synthetic-checkpoint", request: { turn: 1 } },
+        async () => {
+          throw refusedBeforeSending(checkpoint);
+        },
+        async () => {},
+      ),
+    ).rejects.toBe(checkpoint);
+    expect(await turnState("synthetic-checkpoint")).toEqual([
+      { state: "queued", attempts: 0, token: null, answers: 0 },
+    ]);
     // A definite client error proves no billable completion: a failed attempt.
     expect(
       await turn("synthetic-rejected", () =>

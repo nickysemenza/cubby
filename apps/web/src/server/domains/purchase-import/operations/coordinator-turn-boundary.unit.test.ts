@@ -20,7 +20,7 @@ it("finishes a live model call before yielding at its next turn boundary", async
   })();
 
   await sent.promise;
-  turns.requestCheckpoint(first);
+  turns.stopSendingAt(Date.now());
   expect(first.signal.aborted).toBe(false);
   expect(memberCancel.signal.aborted).toBe(false);
   expect(sends).toBe(1);
@@ -32,6 +32,7 @@ it("finishes a live model call before yielding at its next turn boundary", async
   expect(sends).toBe(1);
 
   turns.finishPage(first);
+  turns.stopSendingAt(Infinity);
   turns.startPage();
   turns.resume();
   await run;
@@ -40,9 +41,9 @@ it("finishes a live model call before yielding at its next turn boundary", async
 
 it("rejects a suspended turn when a member aborts it", async () => {
   const turns = new CoordinatorTurnBoundary();
-  const page = turns.startPage();
+  turns.startPage();
   const memberCancel = new AbortController();
-  turns.requestCheckpoint(page);
+  turns.stopSendingAt(Date.now());
   const pending = turns.beforeTurn(memberCancel.signal, false);
   memberCancel.abort();
   await expect(pending).rejects.toMatchObject({ name: "AbortError" });

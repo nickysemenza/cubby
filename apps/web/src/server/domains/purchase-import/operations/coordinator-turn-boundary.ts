@@ -1,14 +1,25 @@
 import type { CoordinatorPage } from "~/server/domains/purchase-agent/service/environment";
+import { WorkDeferredError } from "~/server/kernel/work-errors";
+
+export class TurnBoundaryReached extends WorkDeferredError {
+  constructor() {
+    super(
+      "Coordinator page ended before sending the model turn",
+      new Date(),
+      "provider_capacity",
+    );
+  }
+}
 
 type Pause = Exclude<CoordinatorPage, { state: "idle" }>;
 
 export class CoordinatorTurnBoundary {
   private page?: AbortController;
   private pending?: { pause: Pause; resume: () => void };
-  private checkpoint = false;
+  private checkpointAt = Infinity;
 
   get checkpointRequested() {
-    return this.checkpoint;
+    return Date.now() >= this.checkpointAt;
   }
 
   get parked(): Pause | undefined {
@@ -16,12 +27,11 @@ export class CoordinatorTurnBoundary {
   }
 
   startPage(): AbortController {
-    this.checkpoint = false;
     return (this.page = new AbortController());
   }
 
-  requestCheckpoint(page: AbortController) {
-    if (this.page === page) this.checkpoint = true;
+  stopSendingAt(at: number) {
+    this.checkpointAt = at;
   }
 
   async beforeTurn(signal: AbortSignal, daylight: boolean, until?: Date) {
@@ -29,7 +39,7 @@ export class CoordinatorTurnBoundary {
       await this.park({ state: "waiting", at: until.getTime() }, signal);
     } else if (daylight) {
       await this.park({ state: "daylight" }, signal);
-    } else if (this.checkpoint) {
+    } else if (this.checkpointRequested) {
       await this.park({ state: "checkpoint" }, signal);
     }
   }

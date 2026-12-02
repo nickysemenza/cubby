@@ -247,8 +247,9 @@ timeouts handled as transient contention.
 
 A purchase coordinator (one `PurchaseImportRunAgent` per import Run) executes
 under the Run's `run.execute` claim. It yields on Pi scheduler notifications
-and releases the claim when parked. It checkpoints at the next unsent model
-turn after four minutes. Agent effects fence on the Run's claim. Lifecycle
+and releases the claim when parked. New sends stop two minutes from page
+entry, leaving time for the gateway's ten-minute limit and settlement. Agent
+effects fence on the Run's claim. Lifecycle
 alarms and durable member prompts bring forward the Run Pass.
 
 Past the budget, Hyperdrive queues for an origin slot and then fails the query

@@ -390,6 +390,8 @@ export const runExecutePass = definePass({
       "coordinator" in raw &&
       raw.coordinator === true
     ) {
+      const { kernelSliceExpired } = await import("~/server/kernel/runner");
+      if (kernelSliceExpired()) return { cursor: raw, done: false };
       return runCoordinatorPage(db, raw, claim);
     }
     const cursor = runPassCursor.parse(raw);

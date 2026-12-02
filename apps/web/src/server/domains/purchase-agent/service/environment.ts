@@ -53,6 +53,7 @@ export type DispatchInput = {
 /** The dispatch Pass lease and the class under which the kernel admitted it. */
 export type PurchaseCoordinatorClaim = {
   token: string;
+  sendBefore: number;
   workClass: WorkClass;
   drainAdmitted?: true;
 };
