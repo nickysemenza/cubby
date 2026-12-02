@@ -109,7 +109,7 @@ export async function loadAccountAliasClaims(
       ]),
     ),
     sql`WITH wanted AS MATERIALIZED (
-      SELECT key, substring(key FROM ${accountAliasPrefix.length + 1})::jsonb AS alias
+      SELECT key, substring(key FROM ${accountAliasPrefix.length + 1}::int)::jsonb AS alias
       FROM unnest(${textArrayParam(keys)}) wanted(key)
     )
     SELECT w.key, w.alias->>1 AS source, w.alias->>2 AS value,

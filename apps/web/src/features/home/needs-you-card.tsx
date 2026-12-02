@@ -283,7 +283,6 @@ function MachineryBody({ row, handlers, body }: BodyProps) {
 export function NeedsYouCardBody(props: BodyProps): ReactNode {
   const { row } = props;
   const { source } = row;
-  // Before the pair check: a duplicate claim's source is its finding key.
   // A pair is reviewed among its record's proposals, whichever key names it.
   if (
     row.kind === "transfer_pair" ||

@@ -141,7 +141,7 @@ it("preserves research age and fences unfinished Email identity questions from o
   });
 });
 
-it("publishes and revisits all five financial gaps without changing the ledger", async () => {
+it("hands off financial gaps without rewriting the ledger", async () => {
   await withMigrationDatabase(async (client, databaseUrl) => {
     const householdDay = householdDaySqlText("timezone('UTC', now())");
     const migrationLocks: string[] = [];
@@ -264,7 +264,9 @@ it("publishes and revisits all five financial gaps without changing the ledger",
     `);
     const seeded = (await gaps()).rows;
     expect(seeded).toHaveLength(4);
-    await migrateDatabase(drizzle({ client }));
+    await migrateDatabase(drizzle({ client }), {
+      through: "20261202172541_consolidate_coordinator_run_pass",
+    });
     const visit = () =>
       withInvocationDb(databaseUrl, () =>
         runProductionKernel(db, { budgetMs: 5000 }),
@@ -359,27 +361,23 @@ it("publishes and revisits all five financial gaps without changing the ledger",
     ).toMatchObject([
       { gapKind: "decision", workClass: "agent_work", count: 1 },
     ]);
-  });
-});
-
-it("hands off a duplicate alias as one Account group without rewriting source records", async () => {
-  await withMigrationDatabase(async (client) => {
-    const migrationDb = drizzle({ client });
-    await migrateDatabase(migrationDb, {
-      through: "20261202172541_consolidate_coordinator_run_pass",
-    });
     await client.query(`
       INSERT INTO "Entity" (id,kind,shortcode)
-      VALUES (gen_random_uuid(),'financialAccount','FAC-KEEP1'),
-        (gen_random_uuid(),'financialAccount','FAC-KEEP2');
+      VALUES (gen_random_uuid(),'financialAccount','FAC-KEEP1');
       INSERT INTO "FinancialAccount" (id,shortcode,name,identity,"sourceAliases")
       SELECT id,shortcode,shortcode,'{"kind":"other"}',
         '[{"source":"synthetic","externalAccountId":"shared","alias":"Synthetic account"}]'
-      FROM "Entity" WHERE shortcode IN ('FAC-KEEP1','FAC-KEEP2');
+      FROM "Entity" WHERE shortcode = 'FAC-KEEP1';
+      UPDATE "FinancialAccount" a SET "sourceAliases" = keeper."sourceAliases"
+      FROM "FinancialAccount" keeper WHERE a.shortcode = 'FAC-MG01' AND keeper.shortcode = 'FAC-KEEP1';
+      INSERT INTO "RecordKey" ("scopeKind","scopeKey",entity,"naturalKey","entityId")
+      SELECT 'bankEvent','synthetic-accepted','financialTransaction','transaction',id
+      FROM "FinancialTransaction" WHERE shortcode = 'FTX-MG01';
+      INSERT INTO "ScopeDep" ("scopeKind","scopeKey",key) VALUES
+        ('bankEvent','synthetic-accepted','index:financialAccount.statementAlias:["external","synthetic","shared"]'),
+        ('bankEvent','synthetic-unaccepted','index:financialAccount.statementAlias:["external","synthetic","shared"]');
     `);
-    const accounts = async () =>
-      (await client.query('SELECT * FROM "FinancialAccount" ORDER BY id')).rows;
-    const before = await accounts();
+    const beforeAliasHandoff = await ledger();
     const through = "20261202200311_publish_account_alias_claims";
     await migrateDatabase(migrationDb, { through });
     const scope = async () =>
@@ -390,8 +388,8 @@ it("hands off a duplicate alias as one Account group without rewriting source re
       WHERE state."scopeKind" = 'bankEvent' AND starts_with(state."scopeKey", 'work:account-alias:')
     `)
       ).rows;
-    const seeded = await scope();
-    expect(seeded).toMatchObject([
+    const aliasSeed = await scope();
+    expect(aliasSeed).toMatchObject([
       {
         scopeKey: 'work:account-alias:["external","synthetic","shared"]',
         claimToken: "ffffffff-ffff-4fff-bfff-ffffffffffff",
@@ -399,15 +397,30 @@ it("hands off a duplicate alias as one Account group without rewriting source re
           {
             holdKind: "identity_ambiguity",
             actions: [
-              { field: "accountAliasKeeper" },
-              { field: "accountAliasKeeper" },
+              {
+                label: expect.stringMatching(
+                  /^Keep on FAC-.* \(\d accepted\)$/,
+                ),
+              },
+              {
+                label: expect.stringMatching(
+                  /^Keep on FAC-.* \(\d accepted\)$/,
+                ),
+              },
             ],
           },
         ],
       },
     ]);
-    expect(await accounts()).toEqual(before);
+    expect(await ledger()).toEqual(beforeAliasHandoff);
+    expect(
+      (
+        await client.query(`
+      SELECT "scopeKey" FROM "ScopeDep" WHERE "scopeKey" IN ('synthetic-accepted','synthetic-unaccepted')
+    `)
+      ).rows,
+    ).toEqual([{ scopeKey: "synthetic-unaccepted" }]);
     await migrateDatabase(migrationDb, { through });
-    expect(await scope()).toEqual(seeded);
+    expect(await scope()).toEqual(aliasSeed);
   });
 });

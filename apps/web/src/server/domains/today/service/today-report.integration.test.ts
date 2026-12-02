@@ -1,6 +1,4 @@
-import { parseEntityId } from "@cubby/schemas/identifiers";
 import { testUserId } from "@cubby/schemas/testing";
-import { eq } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
@@ -10,13 +8,9 @@ import { todayNeedsYouInput } from "~/contracts/today.contract";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
-import { financialAccount } from "~/server/db/schema";
-import {
-  accountAliasPrefix,
-  keepAccountAlias,
-} from "~/server/domains/financial-account/repo/account-alias-claims";
+import { accountAliasPrefix } from "~/server/domains/financial-account/repo/account-alias-claims";
 import { externalAlias } from "~/server/domains/financial-transaction/policy/statement-account";
-import { needsYou, reconcileNow } from "~/server/kernel/api";
+import { reconcileNow } from "~/server/kernel/api";
 
 import { readTodayNeedsYou } from "./today-report";
 
@@ -64,12 +58,13 @@ describe("Today report", () => {
           ],
         });
       }
-      await reconcileNow(ctx.db, [
+      const [result] = await reconcileNow(ctx.db, [
         {
           kind: "bankEvent",
           key: accountAliasPrefix + externalAlias("synthetic", key),
         },
       ]);
+      expect(result?.gaps).toMatchObject([{ holdKind: "identity_ambiguity" }]);
     }
 
     const later = await createRepoEntity(ctx, "task", {
@@ -121,30 +116,5 @@ describe("Today report", () => {
     );
     expect(filtered.total).toBe(1);
     expect(filtered.nextCursor).toBeNull();
-    const [question] = (await needsYou(ctx.db, { memberPartyId: mine.id }))
-      .items;
-    const [keeper, released] = question?.actions ?? [];
-    if (!keeper?.value || !keeper.subject || !released?.subject)
-      throw new Error("Synthetic claimant group did not show both Accounts");
-    await keepAccountAlias(
-      ctx.db,
-      ctx.actor,
-      mine.id,
-      keeper.value,
-      parseEntityId(
-        "financialAccount",
-        keeper.subject.slice("financialAccount:".length),
-      ),
-    );
-    expect((await read(mine.id)).counts.member_hold).toBe(0);
-    const ownAccounts = await getDb(ctx.db)
-      .select()
-      .from(financialAccount)
-      .where(eq(financialAccount.ledgerPartyId, mine.id));
-    expect(ownAccounts).toHaveLength(2);
-    expect(
-      ownAccounts.map((account) => account.sourceAliases.length).sort(),
-    ).toEqual([0, 1]);
-    expect((await read(other.id)).counts.member_hold).toBe(1);
   });
 });

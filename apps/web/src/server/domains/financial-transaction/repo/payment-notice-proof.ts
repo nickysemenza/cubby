@@ -103,7 +103,7 @@ export async function provePaymentNotice(
     );
   if (resolved?.kind !== "matched")
     return refusal(
-      "The notice label and verified issuer must identify one account by an issuer-scoped alias or a unique active card ending consistent with any printed network.",
+      "The notice label and verified issuer must identify the credit-card account receiving the payment by an issuer-scoped alias or a unique active card ending consistent with any printed network.",
     );
   const { account } = resolved;
   const lastDay = shiftPlainDate(occurredOn, 3);

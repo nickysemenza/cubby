@@ -214,11 +214,7 @@ const tableReads = [
     ],
     [transactionCandidates],
   ),
-  source.table(
-    financialAccount,
-    [...accountCoreColumns, "sourceAliases"],
-    [accountCore],
-  ),
+  source.table(financialAccount, accountCoreColumns, [accountCore]),
   source.table(sourceTransactionRecord, [
     "occurrenceId",
     "providerStatus",

@@ -1061,15 +1061,16 @@ export function createBankEvent({
             : "";
           const own = ownByScope.get(key);
           const acceptedId = occurrence?.acceptedTransactionId;
+          const unaccepted = !own && !acceptedId;
           const [{ aliases, cards }, transferAccounts] = await Promise.all([
             matchingAccounts(
               scoped,
-              current && !own && !acceptedId ? statementRow(current) : null,
+              current && unaccepted ? statementRow(current) : null,
             ),
             scoped.lookup(
               financialAccount,
               transferNames,
-              ownAccountNameCandidates(description),
+              unaccepted ? ownAccountNameCandidates(description) : [],
             ),
           ]);
           const dates = current

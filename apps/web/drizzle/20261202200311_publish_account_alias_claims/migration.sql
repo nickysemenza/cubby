@@ -2,6 +2,21 @@ LOCK TABLE "FinancialAccount", "FinancialTransaction", "RecordKey", "SourceOccur
 --> statement-breakpoint
 LOCK TABLE "ScopeDirty", "ScopeState" IN ACCESS EXCLUSIVE MODE;
 --> statement-breakpoint
+-- Accepted statements use their stored Account. Retire routing dependencies
+-- without waking scopes, rewriting their bases or consuming pending work.
+DELETE FROM "ScopeDep" dep
+WHERE (dep."scopeKind" = 'purchaseEvent'
+    AND starts_with(dep.key, 'index:financialAccount.statementAlias:'))
+  OR (dep."scopeKind" = 'bankEvent'
+    AND (starts_with(dep.key, 'index:financialAccount.statementAlias:')
+      OR starts_with(dep.key, 'index:financialAccount.transferName:'))
+    AND (EXISTS (SELECT 1 FROM "SourceOccurrence" o
+      WHERE o.id = CASE WHEN pg_input_is_valid(dep."scopeKey", 'uuid') THEN dep."scopeKey"::uuid END
+        AND o."acceptedTransactionId" IS NOT NULL)
+      OR EXISTS (SELECT 1 FROM "RecordKey" r
+        WHERE r."scopeKind" = 'bankEvent' AND r."scopeKey" = dep."scopeKey"
+          AND r.entity = 'financialTransaction' AND r."mergedAt" IS NULL AND r."rejectedAt" IS NULL)));
+--> statement-breakpoint
 -- Seed the exact group and offer before the old diagnostic stops reading it.
 WITH claimants AS MATERIALIZED (
   SELECT a.id, a.shortcode, alias->>'source' AS source,

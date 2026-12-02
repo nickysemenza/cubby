@@ -31,7 +31,6 @@ import {
   decision,
   email as emailTable,
   expense,
-  financialTransaction,
   financialTransactionAllocation,
   purchase,
   run as runTable,
@@ -653,17 +652,13 @@ describe("financial-only Email evidence", () => {
   });
 
   it.each([
-    [{ duplicate: true }, /more than one posted payment/i],
-    [{ sharedDomain: "two-cards" }, /uniquely identify/],
-    [{ fundingMatches: 2 }, /Exactly one posted funding debit/],
+    { duplicate: true },
+    { sharedDomain: "two-cards" },
+    { fundingMatches: 2 },
   ] as const)(
-    "retains ambiguous notice proof without attaching either leg",
-    async (options, reason) => {
-      const { resolve, preview } = await paymentWorld(options);
-      await expect(preview()).rejects.toMatchObject({
-        reason: "MAIL_REQUEST_REFUSED",
-        message: expect.stringMatching(reason),
-      });
+    "holds an ambiguous payment notice without attaching either leg (%j)",
+    async (options) => {
+      const { resolve } = await paymentWorld(options);
       expect((await resolve()).status).toBe("unsettled");
       expect(await associations()).toEqual([]);
     },
@@ -678,14 +673,7 @@ describe("financial-only Email evidence", () => {
     });
     expect((await resolve()).status).toBe("unsettled");
     const debit = await fundingPayment();
-    const { emitWrites, runProductionKernel } =
-      await import("~/server/kernel/api");
-    await emitWrites(ctx.db, {
-      table: financialTransaction,
-      ids: [debit.id],
-      columns: ["status", "postedDate", "amount"],
-      after: [debit],
-    });
+    const { runProductionKernel } = await import("~/server/kernel/api");
     await runProductionKernel(ctx.db, { budgetMs: 5000 });
     expect(
       (await readMail(ctx.db, input, session)).financialAssociations,

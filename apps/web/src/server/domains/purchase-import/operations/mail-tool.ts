@@ -1839,7 +1839,7 @@ async function resolveFinancialMail(
           : ("unsettled" as const),
     };
   }
-  if (dryRun || (!actor.runId && !disposition.review))
+  if (dryRun)
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
       "The original must confirm a card payment.",
@@ -1892,7 +1892,9 @@ export async function resolveMail(
   const input = mailResolveInput.parse(rawInput);
   const { disposition, dryRun, expected } = input;
   const automaticFinancial =
-    disposition.kind === "financial" && !disposition.review;
+    disposition.kind === "financial" &&
+    !disposition.review &&
+    !!(actor.runId || actor.agentId || dryRun);
   const execution = input._runExecution;
   const shipmentId = shipmentSettlementId(input, Boolean(rule));
   const ruleRevision = rule?.revision;
