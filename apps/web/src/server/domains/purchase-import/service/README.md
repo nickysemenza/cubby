@@ -912,6 +912,7 @@ independently settled, identical outcomes in 180 days. Forwarding, an unseen
 attachment kind or a member correction leaves the message on the ordinary
 path. The route classifies relevance and kind. The original is retained for an
 unrelated route, and related mail continues into the ordinary evidence writers.
+An unmatched charge still triggers the existing Vendor mail search.
 Normal classification checks a fixed one-in-twenty sample. A disagreement
 disables the rule and leaves a finding. Members can remove the rule in
 Standing rules.
