@@ -4,7 +4,7 @@
  * its Postgres cause (Workers RPC keeps only the message).
  */
 import { DrizzleQueryError } from "drizzle-orm";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { readPublicSellerPage } from "../service/public-page";
 import { admissionRead } from "./agent-services";
@@ -65,12 +65,32 @@ describe("admissionRead", () => {
 
 describe("Research page admission", () => {
   it("refuses a nonpublic DNS answer and private URL components before connecting", async () => {
-    const resolve = async () => ["203.0.113.1", "10.0.0.1"];
+    const resolve = async () => ["1.1.1.1", "10.0.0.1"];
     await expect(
       readPublicSellerPage("https://seller.test/", resolve),
     ).rejects.toThrow(/public address/);
     await expect(
       readPublicSellerPage("https://seller.test/?order=synthetic", resolve),
     ).rejects.toThrow(/private path or query/);
+  });
+
+  it("checks DNS again before following a seller's redirect", async () => {
+    const resolve = vi.fn(async (host: string) =>
+      host === "seller.test" ? ["1.1.1.1"] : ["127.0.0.1"],
+    );
+    const read = vi.fn(async () =>
+      Buffer.from(
+        "HTTP/1.0 301 Moved\r\nLocation: https://www.seller.test/\r\n\r\n",
+      ),
+    );
+    await expect(
+      readPublicSellerPage("https://seller.test/", resolve, read),
+    ).rejects.toThrow(/public address/);
+    expect(resolve.mock.calls).toEqual([["seller.test"], ["www.seller.test"]]);
+    expect(read).toHaveBeenCalledExactlyOnceWith(
+      "1.1.1.1",
+      "seller.test",
+      expect.any(AbortSignal),
+    );
   });
 });
