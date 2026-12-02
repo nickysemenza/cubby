@@ -215,7 +215,28 @@ describe("mail research admission", () => {
       kind: "emailState",
       key: emailId,
     }));
-    await reconcileNow(ctx.db, scopes);
+    const { productionKernel } = await import("~/server/kernel/kernel");
+    const { registry } = await productionKernel();
+    const { emailState } =
+      await import("~/server/domains/email/repo/email-state");
+    const { claimScopeBatch } = await import("~/server/kernel/claim");
+    const { runClaimedScopes } = await import("~/server/kernel/apply");
+    const { repositoryQueries } =
+      await import("~/server/db/repository-access.boundary");
+    const publishDirtiedEmails = async () => {
+      const claims = await claimScopeBatch(
+        repositoryQueries(ctx.db),
+        [emailState],
+        scopes.length,
+        scopes,
+      );
+      expect(claims.length).toBeGreaterThan(0);
+      await runClaimedScopes(ctx.db, registry, emailState, claims, {
+        releaseBaseline: false,
+        mode: "background",
+      });
+    };
+    await publishDirtiedEmails();
     const request = {
       principal: systemPrincipal({
         ...buildKernelContext(ctx.db, ctx.actor.userId),
@@ -266,7 +287,7 @@ describe("mail research admission", () => {
         standingMailPurchaser: true,
       }),
     );
-    await reconcileNow(ctx.db, scopes);
+    await publishDirtiedEmails();
     expect(
       (await read()).items.filter(
         (row) =>
@@ -680,6 +701,7 @@ describe("mail research admission", () => {
           .from(emailTable)
           .where(eq(emailTable.orderMailId, mail.id))
       )[0]?.runId;
+    await reconcileNow(ctx.db, [{ kind: "emailState", key: mail.emailId }]);
     const { needsYou } = await import("~/server/kernel/api");
     expect(
       (await needsYou(ctx.db, { memberPartyId: party.id, entities: ["email"] }))

@@ -151,7 +151,10 @@ WITH open_import AS MATERIALIZED (
 ), research AS (
   UPDATE "ScopeState" state SET gaps = state.gaps || jsonb_build_array(jsonb_build_object(
     'kind', 'decision', 'input', question.reason, 'actor', 'agent', 'cohort', 'email:import-gap',
-    'since', question.since, 'until', NULL, 'actions', '[]'::jsonb, 'inputHash', NULL))
+    'since', question.since, 'until', NULL, 'actions', '[]'::jsonb, 'inputHash', NULL)),
+    stage = CASE WHEN state.gaps = '[]'::jsonb THEN 'waiting' ELSE state.stage END,
+    "nextActor" = CASE WHEN state.gaps = '[]'::jsonb THEN 'agent' ELSE state."nextActor" END,
+    "firstGap" = CASE WHEN state.gaps = '[]'::jsonb THEN question.reason ELSE state."firstGap" END
   FROM open_import question
   WHERE state."scopeKind" = 'emailState' AND state."scopeKey" = question.key
     AND state."mergedIntoKey" IS NULL AND question.reason = 'Unresolved mail import'

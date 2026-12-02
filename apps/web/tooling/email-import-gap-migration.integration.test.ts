@@ -35,7 +35,7 @@ it("preserves research age and fences unfinished Email identity questions from o
     `);
     await migrateDatabase(migrationDb);
     const { rows } = await client.query(`
-      SELECT e.shortcode, s.gaps, s."reconciliationBasis" AS basis,
+      SELECT e.shortcode, s.gaps, s.stage, s."nextActor", s."firstGap", s."reconciliationBasis" AS basis,
         d."admittedAt" IS NOT NULL AS immediate, d."availableAt" > now() AS delayed
       FROM "ScopeState" s JOIN "Email" e ON s."scopeKey"=e.id::text
       LEFT JOIN "ScopeDirty" d USING ("scopeKind","scopeKey") ORDER BY e.shortcode
@@ -43,6 +43,9 @@ it("preserves research age and fences unfinished Email identity questions from o
     expect(rows).toMatchObject([
       {
         shortcode: "EML-GAP1",
+        stage: "waiting",
+        nextActor: "agent",
+        firstGap: "Unresolved mail import",
         basis: null,
         immediate: false,
         gaps: [

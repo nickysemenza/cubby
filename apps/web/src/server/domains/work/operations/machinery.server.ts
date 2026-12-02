@@ -493,15 +493,19 @@ async function decideCluster(
       "Select each record once.",
     );
   return kernel.householdWrite(db, async (tx) => {
-    const page = await kernel.needsYou(tx, {
-      cluster: input.cluster,
-      limit: CLUSTER_PAGE,
-      selected: input.selected.map(({ entity, id }) => ({
-        entity,
-        shortcode: id,
-      })),
+    const page = await hydrateEmailImportHolds(
+      tx,
       memberPartyId,
-    });
+      await kernel.needsYou(tx, {
+        cluster: input.cluster,
+        limit: CLUSTER_PAGE,
+        selected: input.selected.map(({ entity, id }) => ({
+          entity,
+          shortcode: id,
+        })),
+        memberPartyId,
+      }),
+    );
     const selected = input.selected.map((row) => {
       const current = page.items.find(
         (item) => item.entity === row.entity && item.shortcode === row.id,

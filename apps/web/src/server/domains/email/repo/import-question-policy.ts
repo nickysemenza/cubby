@@ -147,16 +147,21 @@ const emailImportQuestionReason = sql`CASE
 
 export async function readEmailImportQuestionReasons(
   db: Database,
-  emailIds: readonly string[],
+  records: { ids: readonly string[] } | { shortcodes: readonly string[] },
 ) {
-  if (!emailIds.length) return [];
+  const ids = "ids" in records ? records.ids : records.shortcodes;
+  if (!ids.length) return [];
+  const admission =
+    "ids" in records
+      ? sql`id = ANY(${textArrayParam(ids)}::uuid[])`
+      : sql`shortcode = ANY(${textArrayParam(ids)})`;
   const { rows } = await repositoryQueries(db).execute<{
     id: string;
     shortcode: string;
     reason: string;
   }>(sql`
     SELECT id, shortcode, ${emailImportQuestionReason} AS reason
-    FROM "Email" WHERE id = ANY(${textArrayParam(emailIds)}::uuid[])
+    FROM "Email" WHERE ${admission}
       AND status = ${sqlEnumConstant(emailStatus, "unsettled")} AND ${notDeleted("Email")}
   `);
   return rows;
@@ -180,7 +185,9 @@ export async function readPublishedEmailImportHold(
       AND offered.gap @> '{"workClass":"member_hold","holdKind":"identity_ambiguity"}'::jsonb
   `);
   if (!rows.length) return null;
-  const [question] = await readEmailImportQuestionReasons(db, [rows[0]!.id]);
+  const [question] = await readEmailImportQuestionReasons(db, {
+    ids: [rows[0]!.id],
+  });
   const gap = rows
     .map((row) => kernelGap.parse(row.gap))
     .find((g) => g.input === question?.reason);

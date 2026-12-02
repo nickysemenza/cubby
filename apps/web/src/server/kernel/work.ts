@@ -12,6 +12,7 @@ import {
   type NeedsYouPage,
   type RunWork,
 } from "@cubby/schemas/kernel/work";
+import { emailStatus } from "@cubby/schemas/mailbox-research";
 import { getTableColumns, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { z } from "zod";
@@ -25,6 +26,7 @@ import {
   repositoryTransactionDatabase,
   type RepositoryQueryClient,
 } from "~/server/db/repository-access.boundary";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { askRejectedSql } from "~/server/kernel/ask-rejection";
 import { isoText } from "~/server/kernel/sql-time";
 
@@ -190,6 +192,7 @@ export function scopeGapRecordsSql(
   return sql`
     WITH consumers AS MATERIALIZED (
       SELECT * FROM jsonb_to_recordset(${JSON.stringify(machineryConsumers(registry))}::jsonb) c(entity text, kind text)
+      ${registry.reconcilers.has("emailState") ? sql`UNION SELECT ${entitySchema.enum.email}::text, 'emailState'` : sql``}
     ), member_scopes AS MATERIALIZED (
       SELECT s."scopeKind", s."scopeKey", s.stage, detail.gap,
         ${gapSinceSql(sql`detail.gap`, sql`p."createdAt"`, sql`coalesce(s."inputsChangedAt", s."reconciledAt")`)} AS since,
@@ -225,14 +228,18 @@ export function scopeGapRecordsSql(
         FROM (${canonicalSubjects(sql`actionable`)}) subject
         JOIN actionable m USING ("scopeKind", "scopeKey")
         WHERE subject.shortcode IS NOT NULL
-          ${
-            options.memberPartyId === undefined
-              ? sql``
-              : sql`
-            AND (subject.entity <> ${entitySchema.enum.email} OR EXISTS (
-              SELECT FROM "Email" source WHERE source.id = subject.id AND ${notDeleted("source")} AND source."ledgerPartyId" = ${options.memberPartyId}::uuid
-            ))`
-          }
+          AND (
+            subject.entity <> ${entitySchema.enum.email}
+            OR EXISTS (
+              SELECT FROM "Email" source WHERE source.id = subject.id AND ${notDeleted("source")}
+                ${options.memberPartyId === undefined ? sql`` : sql`AND source."ledgerPartyId" = ${options.memberPartyId}::uuid`}
+                AND (
+                  m."scopeKind" <> 'emailState'
+                  OR (m.gap->>'cohort' IS DISTINCT FROM 'email:import-gap' AND m.gap->>'workClass' <> ${gapWorkClass.enum.member_hold})
+                  OR source.status = ${sqlEnumConstant(emailStatus, "unsettled")}
+                )
+            )
+          )
           ${options.entities ? sql`AND subject.entity IN (SELECT jsonb_array_elements_text(${JSON.stringify(options.entities)}::jsonb))` : sql``}
       ) ranked
       ORDER BY entity, shortcode, cluster, since, "scopeKind", "scopeKey"

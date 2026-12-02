@@ -49,6 +49,7 @@ import {
 } from "~/server/domains/purchase-import/repo/gmail/targets";
 import type { GmailProvider } from "~/server/domains/purchase-import/repo/gmail/types";
 import { mailImportEnabled } from "~/server/domains/purchase-import/repo/mail-import-settings";
+import { emitEmailRunAssignment } from "~/server/domains/purchase-import/repo/mail-run-kernel";
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/server/domains/purchase-import/repo/mail-source-identity";
 import { readRun } from "~/server/domains/run/repo/ai-work-state";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
@@ -101,7 +102,8 @@ export async function recordDeletedHistoryEvent(
     messageId: string;
   },
 ) {
-  return withTransactionDatabase(db, async (tx) => {
+  const { householdWrite } = await import("~/server/kernel/api");
+  return householdWrite(db, async (tx) => {
     const [existing] = await getDb(tx)
       .select()
       .from(emailTable)
@@ -122,11 +124,13 @@ export async function recordDeletedHistoryEvent(
     const frozen =
       existing.classificationVersion ===
       HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION;
-    if (!frozen && existing.status !== "deleted")
+    if (!frozen && existing.status !== "deleted") {
       await getDb(tx)
         .update(emailTable)
         .set({ status: "deleted" })
         .where(eq(emailTable.id, existing.id));
+      await emitEmailRunAssignment(tx, [existing.id]);
+    }
     await recordDiscoveryEmailReceipt(tx, {
       ...input,
       expected: existing,

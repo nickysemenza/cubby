@@ -67,6 +67,7 @@ import type {
   GmailOrderMailAttachment,
   GmailOrderMailEvent,
 } from "~/server/domains/purchase-import/repo/gmail/types";
+import { emitEmailRunAssignment } from "~/server/domains/purchase-import/repo/mail-run-kernel";
 import {
   assertMailSourceIdentityReady,
   HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION,
@@ -295,6 +296,10 @@ async function supersedeLegacyEmail(
       ),
     )
     .returning({ id: emailTable.id });
+  await emitEmailRunAssignment(
+    tx,
+    superseded.map(({ id }) => id),
+  );
   return superseded.length > 0;
 }
 
@@ -446,12 +451,16 @@ export async function markEmailRemoved(
       }),
     });
     await recordChange(tx, { kind: "source", categories: ["email"] });
-    if (row.classificationVersion === HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION)
+    if (
+      row.classificationVersion === HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION ||
+      row.status === input.status
+    )
       return;
     await tx
       .update(emailTable)
       .set({ status: input.status })
       .where(eq(emailTable.id, row.id));
+    await emitEmailRunAssignment(tx, [row.id]);
   });
 }
 
@@ -536,6 +545,7 @@ export async function clearUnrelatedOriginal(
   storage: OrderMailAttachmentStorage,
 ): Promise<{ orderMailId: string; checksum: string } | null> {
   return publicationTransaction(db, async (tx) => {
+    await enterWriteTransaction(tx, { lane: "money", mode: "member" });
     const [original] = await readRetainedMailIdentity(
       tx,
       {
@@ -590,6 +600,13 @@ export async function clearUnrelatedOriginal(
         end`,
       })
       .where(eq(orderMail.id, original.id));
+    await (
+      await import("~/server/kernel/api")
+    ).emitWrites(databaseForTransaction(tx), {
+      table: orderMail,
+      ids: [original.id],
+      columns: ["content"],
+    });
     await tx
       .update(emailTable)
       .set({ contentClearedAt: new Date() })
@@ -721,6 +738,7 @@ export async function disposeExpiredSearchOriginals(
   for (const candidate of expired) {
     try {
       const disposed = await withTransactionDatabase(db, async (tx) => {
+        await (await import("~/server/kernel/api")).enterHouseholdGate(tx);
         // Mail reads and controls lock Run before Email. A changed assignment is
         // preserved for the next pass instead of acquiring another Run out of order.
         if (candidate.runId)
@@ -882,6 +900,14 @@ export const upsertOrderMail = async (
       .update(emailTable)
       .set({ orderMailId: id })
       .where(eq(emailTable.id, email.id));
+    if (id !== email.orderMailId)
+      await (
+        await import("~/server/kernel/api")
+      ).emitWrites(databaseForTransaction(tx), {
+        table: emailTable,
+        ids: [email.id],
+        columns: ["orderMailId"],
+      });
     await recordChange(tx, { kind: "source", categories: ["email"] });
     return id;
   });

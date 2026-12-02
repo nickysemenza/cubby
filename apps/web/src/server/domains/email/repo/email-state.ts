@@ -373,6 +373,13 @@ function publishImportQuestion(
           since,
           actions: [first, ...rest],
         });
+      else
+        c.gap.agent(
+          question.reason === PURCHASE_LINK_QUESTION_REASON
+            ? "Find the order evidence needed to offer a Purchase-link choice"
+            : "Find the evidence needed to identify who bought this order",
+          { since, cohort: "email:import-gap" },
+        );
     }
   }
 }
@@ -780,7 +787,7 @@ export const emailState = defineReconciler<Input>({
         ),
     );
     const reasons = await reads.prepare([], (db) =>
-      readEmailImportQuestionReasons(db, keys),
+      readEmailImportQuestionReasons(db, { ids: keys }),
     );
     const importQuestions = new Map(
       await Promise.all(

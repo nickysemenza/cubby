@@ -4,6 +4,7 @@ import {
   kernelGapKind,
   memberHoldKind,
 } from "@cubby/schemas/kernel/stage";
+import { emailStatus } from "@cubby/schemas/mailbox-research";
 import { workExecutor } from "@cubby/schemas/work-queue";
 import { and, sql } from "drizzle-orm";
 
@@ -11,6 +12,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { householdDaySql } from "~/server/db/helpers/query";
 import { openScopeWorkWhere } from "~/server/db/kernel-schema";
 import { email } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { emailScaffold } from "~/server/domains/email/repo/email";
 import {
   EMAIL_IMPORT_RESEARCH,
@@ -66,7 +68,8 @@ const importGap: WorkSource = {
           sql`LATERAL (
           SELECT id, shortcode, subject, "ledgerPartyId", "receivedAt"
           FROM ${email} WHERE ${email.id} = CASE WHEN pg_input_is_valid(state."scopeKey", ${"uuid"}) THEN state."scopeKey"::uuid END
-            AND ${notDeleted(email)} AND ${recordScope(scope, sql`${email.shortcode}`) ?? sql`true`}
+            AND ${notDeleted(email)} AND ${email.status} = ${sqlEnumConstant(emailStatus, "unsettled")}
+            AND ${recordScope(scope, sql`${email.shortcode}`) ?? sql`true`}
           OFFSET 0
         ) "Email"`,
           sql`true`,
