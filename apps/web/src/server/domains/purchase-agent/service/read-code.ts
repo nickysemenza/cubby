@@ -1,7 +1,10 @@
 import type { AgentImportRunPurpose } from "@cubby/schemas/import-run-agent";
 import { sha256Hex } from "@cubby/shared/sha256";
 import type { CodemodeSandboxBase } from "@earendil-works/pi-codemode/portable";
-import { parseCodemodeSource } from "@earendil-works/pi-codemode/source";
+import {
+  CodemodeSourceError,
+  parseCodemodeSource,
+} from "@earendil-works/pi-codemode/source";
 import { wrapSection, type ToolRegistration } from "@earendil-works/pi-durable";
 import {
   createCodemodeExtension,
@@ -99,7 +102,14 @@ function boundedReadCodeTool(
       });
       const input = codeInput.safeParse(raw);
       if (!input.success) return fail("script_source_limit");
-      const source = parseCodemodeSource(input.data.code);
+      let source: ReturnType<typeof parseCodemodeSource>;
+      try {
+        source = parseCodemodeSource(input.data.code);
+      } catch (error) {
+        if (error instanceof CodemodeSourceError)
+          return fail("script_invalid_source");
+        throw error;
+      }
       const budget = limits[purpose];
       const claim = await currentClaim();
       const options = {
@@ -187,7 +197,13 @@ function boundedReadCodeTool(
                     state.resultSizes[key] = bytes;
                     state.returnedBytes += bytes;
                   }
-                  if (bytes > 256 * 1024 || state.returnedBytes > 1024 * 1024)
+                  if (
+                    result.diagnostics?.some(
+                      (entry) => entry.code === "read_output_limit",
+                    ) ||
+                    bytes > 256 * 1024 ||
+                    state.returnedBytes > 1024 * 1024
+                  )
                     state.stopped = "script_result_limit";
                   return state.stopped;
                 }, ctx);
