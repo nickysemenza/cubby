@@ -68,9 +68,9 @@ export const calendarHandlers = implementOperationDomain(calendarContract, {
         "Waiting to read the CalDAV uncertain-write marker. Calendar feed availability reopens verification.";
       const feed = await calendarClient(context).catch(() => null);
       const inspection = await feed?.inspect().catch(() => null);
-      if (!feed || !inspection)
+      if (!feed || !inspection?.caldav?.ready)
         return { cleared: false as const, waitingFor: unavailable };
-      const marker = inspection.caldav?.uncertainWrites.find(
+      const marker = inspection.caldav.uncertainWrites.find(
         (row) =>
           row.collection === input.collection &&
           row.filename === input.filename,
