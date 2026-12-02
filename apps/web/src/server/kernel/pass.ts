@@ -82,8 +82,10 @@ export async function startPass(
         AND "Pass"."transientFailures" > 0 AND "Pass"."availableAt" > now())))`;
   const coalesceActive = pass.activeStart !== undefined;
   const restartNow = pass.activeStart === "restart-now";
+  const member = options.memberRequested ?? false;
+  const memberRestart = pass.activeStart === "restart-on-member";
   // A queued scan already covers new requests. Flag a rerun once it has started.
-  const recordRestart = sql`("Pass".attempts < "Pass"."maxAttempts" OR ${reviving})
+  const recordRestart = sql`${!memberRestart || member} AND ("Pass".attempts < "Pass"."maxAttempts" OR ${reviving})
     AND ("Pass"."claimToken" IS NOT NULL
       OR (${restartNow} AND "Pass".cursor->>'phase' = ${"draining"})
       OR "Pass".cursor ? 'restartCursor'
@@ -92,7 +94,6 @@ export async function startPass(
     ? sql`greatest(excluded."availableAt", CASE WHEN "Pass"."doneAt" IS NOT NULL
         THEN ${censusFloor(sql`"Pass".cursor`, pass.restartFloorMs)} END)`
     : sql`excluded."availableAt"`;
-  const member = options.memberRequested ?? false;
   // The input cursor carries the promotion too, so a recorded restart keeps it.
   const input = member
     ? promotedPassCursorSql(
@@ -119,6 +120,8 @@ export async function startPass(
           pass.activeStart !== undefined
             ? sql`CASE WHEN ${restartNow} AND "Pass"."claimToken" IS NULL
                      AND "Pass".cursor->>'phase' = ${"draining"} THEN excluded.cursor
+            WHEN ${memberRestart && member} AND "Pass"."claimToken" IS NULL
+              THEN coalesce(nullif("Pass".cursor, 'null'::jsonb), '{}'::jsonb) || excluded.cursor
             WHEN ${recordRestart}
             THEN coalesce(nullif("Pass".cursor, 'null'::jsonb), '{}'::jsonb)
               || jsonb_build_object(${"restartCursor"}::text, excluded.cursor)

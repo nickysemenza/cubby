@@ -1,10 +1,13 @@
 import { and, inArray, isNull, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
-import { notDeleted } from "~/server/db/helpers/predicates";
+import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { entityEmbedding, searchDocument } from "~/server/db/retained-tables";
-import { matchingSelectedVector } from "~/server/generic/embedding/repo/vectorize-sync";
+import {
+  matchingSelectedVector,
+  vectorDocumentForIdentity,
+} from "~/server/generic/embedding/repo/vectorize-sync";
 
 /** A document revision owes one kernel pass; repeated admission reuses its Answer. */
 export async function markEmbeddingRefresh(
@@ -22,11 +25,9 @@ export async function markEmbeddingRefresh(
       entityId: searchDocument.entityId,
       sourceHash: searchDocument.sourceHash,
     })
-    .from(searchDocument);
-  const candidates = and(
-    inArray(searchDocument.entityId, [...entityIds]),
-    notDeleted(searchDocument),
-  );
+    .from(entityIdentity)
+    .innerJoin(searchDocument, vectorDocumentForIdentity());
+  const candidates = inArray(entityIdentity.id, [...entityIds]);
   const docs = automatic
     ? await query
         .leftJoin(entityEmbedding, matchingSelectedVector(automatic.config))
@@ -47,6 +48,7 @@ export async function markEmbeddingRefresh(
     await startPass(db, vectorizeSync, {
       key: `${doc.entityId}:${doc.sourceHash}`,
       cursor: automatic ? doc : { ...doc, verifySelected: true },
+      memberRequested: !automatic,
     });
   return docs.length;
 }

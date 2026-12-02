@@ -213,7 +213,9 @@ it("publishes and revisits all five financial gaps without changing the ledger",
     const before = await ledger();
     firstLock = undefined;
     migrationLocks.length = 0;
-    await migrateDatabase(migrationDb);
+    await migrateDatabase(migrationDb, {
+      through: "20261202114500_publish_money_work_gaps",
+    });
     expect(firstLock).toBeDefined();
     expect(
       migrationLocks.filter((query) => query.endsWith("ACCESS EXCLUSIVE MODE")),
@@ -260,6 +262,7 @@ it("publishes and revisits all five financial gaps without changing the ledger",
     `);
     const seeded = (await gaps()).rows;
     expect(seeded).toHaveLength(4);
+    await migrateDatabase(drizzle({ client }));
     const visit = () =>
       withInvocationDb(databaseUrl, () =>
         runProductionKernel(db, { budgetMs: 5000 }),

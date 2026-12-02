@@ -89,6 +89,7 @@ export const embeddingAsk = defineAsk({
 export const vectorizeSync = definePass({
   name: "vectorize.sync",
   continuation: true,
+  activeStart: "restart-on-member",
   async run(db, cursor, claim) {
     try {
       return await (

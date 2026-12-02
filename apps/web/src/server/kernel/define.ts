@@ -785,7 +785,7 @@ export type Pass = {
   readonly type: "pass";
   readonly claimLimit?: ClaimLimit & { cursorFlag?: string };
   readonly name: string;
-  readonly activeStart?: "restart" | "restart-now";
+  readonly activeStart?: "restart" | "restart-now" | "restart-on-member";
   readonly restartFloorMs?: number;
   /** Last page result to keep visible while the next cycle waits to start. */
   readonly resultCursorField?: string;

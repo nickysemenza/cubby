@@ -1,3 +1,4 @@
+import { embeddingArtifactState } from "@cubby/schemas/derived-refresh";
 import { entityRefKey } from "@cubby/schemas/entity";
 import type { SearchableEntityRef } from "@cubby/schemas/search";
 import { fromPartial } from "@total-typescript/shoehorn";
@@ -17,7 +18,10 @@ import { productPairFingerprint } from "~/server/domains/product/repo/match/prod
 import { publishProductPair } from "~/server/domains/product/repo/match/product-match-candidate";
 import { kernelCtx } from "~/server/domains/run/service/suggestion-sweep.fixtures";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
-import { queryEmbeddingAsk } from "~/server/generic/embedding/module";
+import {
+  queryEmbeddingAsk,
+  vectorizeSync,
+} from "~/server/generic/embedding/module";
 import { getStoredEmbeddingHashes } from "~/server/generic/embedding/repo/entity-embedding-refresh";
 import { findSimilarEntitiesWorkflow } from "~/server/generic/embedding/service/semantic-similarity";
 import { getSemanticEmbeddingConfig } from "~/server/generic/embedding/service/semantic/config";
@@ -26,6 +30,7 @@ import {
   createInMemoryVectorizeIndex,
   type VectorStorePort,
 } from "~/server/generic/embedding/service/semantic/vector-store";
+import { syncVectorize } from "~/server/generic/embedding/service/vectorize-sync";
 import { requestEmbeddingRefreshWorkflow } from "~/server/generic/search/operations/search.server";
 import {
   countUnembeddedSearchDocuments,
@@ -39,7 +44,9 @@ import {
 } from "~/server/generic/search/service/search.service";
 import { reviewSuggestion } from "~/server/generic/suggestions/repo/review";
 import { listSuggestionPage } from "~/server/generic/suggestions/repo/suggestion-list";
-import { readAskAnswer } from "~/server/kernel/api";
+import { createKernel, defineModule, readAskAnswer } from "~/server/kernel/api";
+import { releaseParkedProbes } from "~/server/kernel/claim";
+import { runOnePass } from "~/server/kernel/pass";
 import { gatewayEgressEnv } from "~/server/testing/ai-gateway-egress";
 import { drainStoredDerived } from "~/server/testing/background-queue";
 import {
@@ -365,7 +372,7 @@ describe("semantic search background tasks", () => {
     // Legacy automatic admissions had no verification flag and can retire locally.
     await markEmbeddingFixture(ctx.db, [ref]);
     await getDb(ctx.db).execute(sql`
-      UPDATE "Pass" SET cursor = cursor - 'verifySelected'
+      UPDATE "Pass" SET cursor = cursor - 'verifySelected' - 'memberRequestedAt'
       WHERE name='vectorize.sync' AND cursor->>'entityId'=${ref.entityId}
     `);
     const getByIds = vi.spyOn(port.vectorStore, "getByIds");
@@ -537,7 +544,7 @@ describe("semantic search background tasks", () => {
     ).toBeUndefined();
   });
 
-  it("retires unavailable syncs, waits for visibility, and repairs a missing selected vector", async () => {
+  it("parks unavailable syncs, waits for visibility, and repairs a missing selected vector", async () => {
     const product = await createProduct(
       ctx.db,
       makeProductInput({ name: "Synthetic vector recovery" }),
@@ -548,14 +555,16 @@ describe("semantic search background tasks", () => {
     const port = fakeEmbeddingPort([], remote);
     await markEmbeddingFixture(ctx.db, [ref]);
     await advanceEmbeddingFixture(ctx.db, { ...port, configured: () => false });
-    expect(await embeddingWorkFor(ctx.db, [ref.entityId])).toHaveLength(0);
+    expect(await embeddingWorkFor(ctx.db, [ref.entityId])).toMatchObject([
+      { attempts: 0, lastError: expect.stringContaining("must be configured") },
+    ]);
 
     let visible = false;
     const delayed: VectorStorePort = {
       ...remote,
       getByIds: async (ids) => (visible ? remote.getByIds(ids) : []),
     };
-    await markEmbeddingFixture(ctx.db, [ref]);
+    await releaseParkedProbes(ctx.db, ["configuration"]);
     await advanceEmbeddingFixture(ctx.db, { ...port, vectorStore: delayed });
     const [waiting] = await embeddingWorkFor(ctx.db, [ref.entityId]);
     expect(new Date(waiting?.readyAt ?? 0).getTime()).toBeGreaterThan(
@@ -588,6 +597,74 @@ describe("semantic search background tasks", () => {
     expect(failed?.lastError).toContain(
       "did not become visible after 12 checks",
     );
+  });
+
+  it("settles covered vector rows once across concurrent deliveries and preserves stale and explicit work", async () => {
+    const db = getDb(ctx.db);
+    const config = getSemanticEmbeddingConfig();
+    await seedSearchDocumentsFixtureRaw(ctx.db, "product", 5);
+    await db.execute(sql`
+      INSERT INTO "EntityEmbedding" ("entityId","entityKind","embeddingText","embeddingHash","artifactHash","vectorHash",provider,model,dimensions,"artifactState","observedAt","indexedAt")
+      SELECT "entityId","entityKind", CASE WHEN "sourceHash"='seed-fixture-4' THEN 'Old synthetic text' ELSE "semanticText" END,
+        'synthetic-hash','synthetic-hash','synthetic-vector',${config.provider},${config.model},${config.dimensions},${embeddingArtifactState.enum.selected},now(),now()
+      FROM "SearchDocument" WHERE "sourceHash" LIKE 'seed-fixture-%'`);
+    await db.execute(sql`
+      INSERT INTO "Pass" (name,key,cursor,"admittedAt","availableAt")
+      SELECT 'vectorize.sync',"entityId"::text||':'||"sourceHash",jsonb_build_object('entityId',"entityId",'sourceHash',"sourceHash"),
+        now(), now() - (6 - right("sourceHash",1)::int) * interval '1 minute'
+      FROM "SearchDocument" WHERE "sourceHash" LIKE 'seed-fixture-%'`);
+    const [explicit] = (
+      await db.execute<{ id: string }>(sql`
+      SELECT "entityId" AS id FROM "SearchDocument" WHERE "sourceHash"='seed-fixture-5'`)
+    ).rows;
+    if (!explicit) throw new Error("Missing synthetic explicit target");
+    const { markEmbeddingRefresh } =
+      await import("~/server/generic/embedding/repo/embedding-work");
+    await markEmbeddingRefresh(ctx.db, [explicit.id]);
+    const calls: string[][] = [];
+    const port = fakeEmbeddingPort(calls);
+    const getByIds = vi.spyOn(port.vectorStore, "getByIds");
+    const bothClaimed = Promise.withResolvers<void>();
+    let anchors = 0;
+    const kernel = createKernel([
+      defineModule({
+        name: "synthetic.vector-bulk",
+        passes: [
+          {
+            ...vectorizeSync,
+            async run(db, cursor, claim) {
+              if (++anchors === 2) bothClaimed.resolve();
+              await bothClaimed.promise;
+              return syncVectorize(db, cursor, claim, port);
+            },
+          },
+        ],
+      }),
+    ]);
+    await Promise.all([
+      runOnePass(ctx.db, kernel.registry),
+      runOnePass(ctx.db, kernel.registry),
+    ]);
+    expect(calls).toEqual([]);
+    expect(getByIds).not.toHaveBeenCalled();
+    expect(
+      (
+        await db.execute<{
+          revision: string;
+          done: boolean;
+          verify: boolean;
+        }>(sql`
+      SELECT cursor->>'sourceHash' AS revision, "doneAt" IS NOT NULL AS done,
+        COALESCE(cursor->>'verifySelected','false')::boolean AS verify
+      FROM "Pass" WHERE name='vectorize.sync' ORDER BY revision`)
+      ).rows,
+    ).toEqual([
+      { revision: "seed-fixture-1", done: true, verify: false },
+      { revision: "seed-fixture-2", done: true, verify: false },
+      { revision: "seed-fixture-3", done: true, verify: false },
+      { revision: "seed-fixture-4", done: false, verify: false },
+      { revision: "seed-fixture-5", done: false, verify: true },
+    ]);
   });
 
   it("coalesces duplicate source admissions into one refresh item each", async () => {
