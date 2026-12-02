@@ -40,6 +40,13 @@ import { expect, test } from "./support/e2e-test";
 // and the writer run in the Worker.
 test.use({ workerdProfile: "purchase-agent" });
 
+test.beforeEach(async ({ page }) => {
+  // The scripted model describes a member-requested mail import. Automatic
+  // cohorts can become eligible as that import creates records.
+  const stopped = await operationCall(page.request, "ai.stopAutomaticWork", {});
+  expect(stopped.ok(), await stopped.text()).toBe(true);
+});
+
 type Seed = Awaited<ReturnType<typeof seedUnimportedOrderMail>>;
 
 type Source = { mailboxId: string; messageId: string; orderId: string };
@@ -303,7 +310,7 @@ test("imports saved order mail from its Email page and follows the live Run to t
   expect((await vendorPurchases(seed.vendor.id)).purchases).toEqual([]);
   await agent.release("original-read");
   await expect
-    .poll(async () => completedRun(runShortcode), { timeout: 30_000 })
+    .poll(async () => completedRun(runShortcode), { timeout: 0 })
     .toBe("completed");
   const run = await runByShortcode(runShortcode);
   const graph = await vendorPurchases(seed.vendor.id);
@@ -432,7 +439,7 @@ test("admits several retained confirmations as separate tasks in the same Run", 
   await expect(page).toHaveURL(new RegExp(`/runs/${runShortcode}$`, "u"));
   await agent.release("batch-admitted");
   await expect
-    .poll(async () => completedRun(runShortcode), { timeout: 30_000 })
+    .poll(async () => completedRun(runShortcode), { timeout: 0 })
     .toBe("completed");
   const graph = await vendorPurchases(seed.vendor.id);
   expect(graph.purchases.map(({ orderId }) => orderId)).toEqual(

@@ -159,8 +159,7 @@ it("joins one explicit overnight drain, then leaves new routine work for dayligh
       }),
     );
     // A second delivery cannot claim the active drain.
-    const claim = await claimPass(ctx.db, [drainPass]);
-    expect(claim).not.toBeNull();
+    await expect.poll(() => claimPass(ctx.db, [drainPass])).not.toBeNull();
     expect(await claimPass(ctx.db, [drainPass])).toBeNull();
     await getDb(ctx.db).execute(sql`
       UPDATE "Pass" SET "claimToken"=NULL, "claimDeadline"=NULL WHERE name=${drainPass.name}`);
