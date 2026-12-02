@@ -88,6 +88,12 @@ export const HUBS: readonly Hub[] = [
         icon: LightbulbIcon,
       },
       {
+        to: "/work/standing-rules",
+        label: "Standing rules",
+        name: "Standing rules",
+        icon: ListChecksIcon,
+      },
+      {
         to: "/work/history",
         label: "History",
         name: "History",

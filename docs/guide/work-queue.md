@@ -66,6 +66,15 @@ Suggestion candidates use pending records and current authority. Work does
 not capture suggestion evidence or enroll refreshes on read. Today's Needs
 you and individual record Work sections retain their own queries and actions.
 
+## Standing rules
+
+Work → Standing rules lists the visible account source aliases, Vendor aliases
+and standing mail purchasers. Each entry names the matching descriptor or
+mail group and shows who set it and when if the audit record retains the
+change. A signed-in household member can remove a rule from its owning
+record. Removing a rule leaves settled records alone and applies to future
+questions.
+
 ## Review a Run
 
 Run detail leads with its purpose, recorded outcomes and actionable work. Photo

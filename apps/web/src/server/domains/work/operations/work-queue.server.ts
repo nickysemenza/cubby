@@ -8,10 +8,15 @@ import {
   retryKernelWork,
 } from "~/server/domains/work/repo/kernel-diagnostics";
 import {
+  listStandingRules,
+  removeStandingRule,
+} from "~/server/domains/work/repo/standing-rules";
+import {
   readRecordWorkQueue,
   readWorkCauses,
 } from "~/server/domains/work/service/work-queue-read";
 import { readWorkStatus } from "~/server/domains/work/service/work-status";
+import { createAppError } from "~/server/errors/app-error";
 import { emptyCauseRead } from "~/server/generic/work-queue/repo/work-queue";
 import { workRead } from "~/server/generic/work-queue/repo/work-read";
 import { startPass } from "~/server/kernel/api";
@@ -22,6 +27,32 @@ import {
 } from "~/server/workflows/purchase-discovery-pass";
 
 export const workQueueHandlers = implementOperationDomain(workQueueContract, {
+  standingRules: async (context) => {
+    const member = await context.currentParty();
+    if (!member)
+      throw createAppError(
+        "HOUSEHOLD_MEMBER_REQUIRED",
+        "Standing rules are available to household members.",
+      );
+    return { rules: await listStandingRules(context.db, member.id) };
+  },
+  removeStandingRule: async (context, input) => {
+    const actor = context.actorContext;
+    if (actor.runId || actor.agentId || actor.channel === "system")
+      throw createAppError(
+        "HOUSEHOLD_MEMBER_REQUIRED",
+        "A household member must remove a standing rule directly.",
+      );
+    const member = await context.currentParty();
+    if (!member)
+      throw createAppError(
+        "HOUSEHOLD_MEMBER_REQUIRED",
+        "A household member must remove a standing rule directly.",
+      );
+    return {
+      removed: await removeStandingRule(context.db, actor, member.id, input),
+    };
+  },
   diagnostics: (context) =>
     readKernelDiagnostics(context.db, context.actorContext),
   retry: (context, input) => {

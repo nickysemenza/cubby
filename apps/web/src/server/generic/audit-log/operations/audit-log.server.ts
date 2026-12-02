@@ -4,12 +4,13 @@ import {
   runEntityId,
   type LedgerPartyId,
 } from "@cubby/schemas/identifiers";
+import { parseShortcode } from "@cubby/shared";
 import type { z } from "zod";
 
 import { auditLogContract } from "~/contracts/audit-log.contract";
 import type { Database } from "~/server/db";
 import { getAuditLog } from "~/server/generic/audit-log/repo/audit-log-read";
-import { resolveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { resolveShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
 type AuditInput = z.output<typeof auditLogListInput>;
@@ -20,13 +21,17 @@ export async function listAuditLog(
   input: AuditInput,
   memberPartyId?: LedgerPartyId | null,
 ): Promise<AuditLogListOut> {
-  const entity = input.entityId
-    ? await resolveShortcode(db, input.entityId)
-    : null;
-  const device = input.deviceId
-    ? await resolveShortcode(db, input.deviceId)
-    : null;
-  const run = input.runId ? await resolveShortcode(db, input.runId) : null;
+  const codes = [input.entityId, input.deviceId, input.runId].filter(
+    (code) => code !== undefined,
+  );
+  const refs = await resolveShortcodes(db, codes);
+  const resolve = (code: string | undefined) => {
+    const parsed = code ? parseShortcode(code) : null;
+    return parsed ? refs.get(parsed.shortcode) : undefined;
+  };
+  const entity = resolve(input.entityId);
+  const device = resolve(input.deviceId);
+  const run = resolve(input.runId);
   const subjectUnresolved =
     (input.entityId &&
       (!entity || (input.entityKind && entity.entity !== input.entityKind))) ||

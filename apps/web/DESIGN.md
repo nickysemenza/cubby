@@ -735,3 +735,8 @@ and offers entity-kind filtering alongside record scoping. A current automatic f
 these append independent Decisions and refuse a value changed since the displayed
 audit entry. The machinery column's Diagnostics on Run, Image and Location list the
 existing scope, Ask and Pass facts, with unknown durations stated explicitly.
+
+Standing rules is a flat list grouped by owner type. Each row names the
+owning record, the scope of the rule and its known author and date. The Remove
+action uses the same placement across the three groups. Rows can wrap at
+phone width.
