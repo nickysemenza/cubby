@@ -19,7 +19,11 @@ import type { Claim, Pass, PassResult } from "~/server/kernel/api";
 import { productionEmbeddingRefreshPort } from "~/server/workflows/background-tasks/embedding";
 
 const syncCursor = z
-  .object({ entityId: z.uuid(), sourceHash: z.string() })
+  .object({
+    entityId: z.uuid(),
+    sourceHash: z.string(),
+    visibilityChecks: z.number().int().nonnegative().optional(),
+  })
   .nullable();
 /** The Pass owns remote effects; repositories only publish their fenced receipts. */
 export async function syncVectorize(
@@ -29,13 +33,7 @@ export async function syncVectorize(
   port = productionEmbeddingRefreshPort,
 ): Promise<PassResult> {
   const cursor = syncCursor.parse(raw);
-  if (!port.configured())
-    return {
-      cursor: raw,
-      done: false,
-      availableAt: null,
-      waitCause: "configuration",
-    };
+  if (!port.configured()) return { cursor: raw, done: true };
   if (cursor) {
     const doc = await loadVectorDocument(db, cursor);
     if (doc) {
@@ -63,6 +61,7 @@ export async function syncVectorize(
         },
       };
       const retained = await retainedVectorArtifact(db, doc, hash);
+      let repairSelected = false;
       if (
         retained?.submissionId ||
         retained?.artifactState === embeddingArtifactState.enum.selected
@@ -97,12 +96,7 @@ export async function syncVectorize(
         } else if (
           retained.artifactState === embeddingArtifactState.enum.selected
         )
-          return {
-            cursor: raw,
-            done: false,
-            availableAt: null,
-            waitCause: "configuration",
-          };
+          repairSelected = true;
       }
       const values = await withAsk(
         db,
@@ -127,9 +121,10 @@ export async function syncVectorize(
       );
       if (
         artifact &&
-        artifact.artifactState !== embeddingArtifactState.enum.selected
+        (artifact.artifactState !== embeddingArtifactState.enum.selected ||
+          repairSelected)
       ) {
-        if (!artifact.submissionId) {
+        if (!artifact.submissionId || repairSelected) {
           const receipts = await port.vectorStore.upsert([
             { id: artifact.id, entityKind: doc.entityKind, values },
           ]);
@@ -145,13 +140,18 @@ export async function syncVectorize(
           !observed ||
           (await vectorPayloadHash(observed.values)) !==
             (await vectorPayloadHash(values))
-        )
+        ) {
+          const visibilityChecks = (cursor.visibilityChecks ?? 0) + 1;
+          if (visibilityChecks > 12)
+            throw new Error(
+              "Vectorize upload did not become visible after 12 checks",
+            );
           return {
-            cursor: raw,
+            cursor: { ...cursor, visibilityChecks },
             done: false,
-            availableAt: null,
-            waitCause: "configuration",
+            availableAt: new Date(Date.now() + 5000),
           };
+        }
         await claim.fenced((tx) => selectVisibleVector(tx, doc, artifact.id));
       }
     }

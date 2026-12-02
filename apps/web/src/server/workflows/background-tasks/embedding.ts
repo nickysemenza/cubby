@@ -2,7 +2,10 @@ import { entityRefKey } from "@cubby/schemas/entity";
 import type { SearchableEntityRef } from "@cubby/schemas/search";
 
 import type { Database } from "~/server/db";
-import { markEmbeddingRefresh } from "~/server/generic/embedding/repo/embedding-work";
+import {
+  markEmbeddingRefresh,
+  markMissingEmbeddingRefresh,
+} from "~/server/generic/embedding/repo/embedding-work";
 import { getSemanticEmbeddingConfig } from "~/server/generic/embedding/service/semantic/config";
 import {
   embedTexts,
@@ -32,12 +35,17 @@ export const productionEmbeddingRefreshPort: EmbeddingRefreshPort = {
 export async function enqueueEmbeddingRefs(
   db: Database,
   prepared: Awaited<ReturnType<typeof prepareSearchDocuments>>,
+  automatic = false,
 ) {
   const refs = new Map<string, SearchableEntityRef>();
   for (const { source } of prepared.entries)
     refs.set(entityRefKey(source.entityKind, source.entityId), source);
-  await markEmbeddingRefresh(
-    db,
-    [...refs.values()].map((ref) => ref.entityId),
-  );
+  const ids = [...refs.values()].map((ref) => ref.entityId);
+  if (automatic)
+    await markMissingEmbeddingRefresh(
+      db,
+      ids,
+      productionEmbeddingRefreshPort.config(),
+    );
+  else await markEmbeddingRefresh(db, ids);
 }

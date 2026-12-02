@@ -60,22 +60,12 @@ const searchSink = (entity: SearchableEntity) =>
         ),
         missing: prepared.missing.filter((ref) => keep.has(ref.entityId)),
       };
-      const published = await publishPreparedSearchDocuments(tx, current);
+      await publishPreparedSearchDocuments(tx, current);
       if (
         isEmbeddableEntity(entity) &&
         productionEmbeddingRefreshPort.configured()
       ) {
-        const changed = new Set(
-          published
-            .filter((result) => result.status === "upserted")
-            .map((result) => result.entityId),
-        );
-        await enqueueEmbeddingRefs(tx, {
-          entries: current.entries.filter((entry) =>
-            changed.has(entry.source.entityId),
-          ),
-          missing: [],
-        });
+        await enqueueEmbeddingRefs(tx, current, true);
       }
     },
   });

@@ -1,3 +1,4 @@
+import { embeddingArtifactState } from "@cubby/schemas/derived-refresh";
 import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,6 +10,7 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryTransactionDatabase } from "~/server/db/repository-access.boundary";
 import { isDerivedSink } from "~/server/generic/derived/repo/compute";
+import { embeddingTextHash } from "~/server/generic/embedding/repo/semantic/hash";
 import { getSemanticEmbeddingConfig } from "~/server/generic/embedding/service/semantic/config";
 import { buildPrefixTsQuery } from "~/server/generic/search/repo/search-lexical";
 import { findLexicalSearchCandidates } from "~/server/generic/search/service/search.service";
@@ -289,6 +291,78 @@ describe("search source selection", () => {
       }),
     ]);
     expect(competing.map((results) => results.length)).toEqual([8, 8]);
+  });
+
+  it("admits only search documents that need a vector", async () => {
+    const refs: Parameters<typeof prepareSearchDocuments>[1][number][] = [];
+    for (let index = 0; index < 72; index++) {
+      const item = await createProductIdentityFixture(
+        ctx.db,
+        makeProductInput({ name: `Synthetic vector ${index}` }),
+        ctx.actor,
+      );
+      refs.push({ entityKind: "product", entityId: item.entityId });
+    }
+    const prepared = await prepareSearchDocuments(ctx.db, refs);
+    await publishPreparedSearchDocuments(ctx.db, prepared);
+    const config = getSemanticEmbeddingConfig();
+    for (const entry of prepared.entries) {
+      const hash = await embeddingTextHash({
+        entityKind: entry.source.entityKind,
+        ...config,
+        text: entry.body,
+      });
+      await unwrapDb(ctx.db).execute(
+        sql`INSERT INTO "EntityEmbedding" ("entityId", "entityKind", "embeddingText", "embeddingHash", "artifactHash", "vectorHash", provider, model, dimensions, "artifactState") VALUES (${entry.source.entityId}::uuid, ${entry.source.entityKind}, ${entry.body}, ${hash}, ${hash}, 'synthetic', ${config.provider}, ${config.model}, ${config.dimensions}, ${embeddingArtifactState.enum.selected})`,
+      );
+    }
+    const adapter = derivedComputes["search.product"];
+    if (!adapter || !isDerivedSink(adapter))
+      throw new Error("Expected search sink");
+    const configured = vi
+      .spyOn(productionEmbeddingRefreshPort, "configured")
+      .mockReturnValue(true);
+    const publish = (entries: typeof prepared.entries) =>
+      repositoryTransactionDatabase(ctx.db, (tx) =>
+        adapter.publish(
+          tx,
+          refs.map((ref) => ref.entityId),
+          { entries, missing: [] },
+        ),
+      );
+    const count = async () =>
+      (
+        await unwrapDb(ctx.db).execute<{ n: number }>(
+          sql`SELECT count(*)::int AS n FROM "Pass" WHERE name='vectorize.sync' AND (cursor->>'entityId')::uuid = ANY(${uuidArrayParam(refs.map((ref) => ref.entityId))})`,
+        )
+      ).rows[0]?.n;
+    try {
+      await publish(prepared.entries);
+      await publish(prepared.entries);
+      expect(await count()).toBe(0);
+      const first = prepared.entries[0]!;
+      await publish([
+        {
+          ...first,
+          source: { ...first.source, title: `${first.source.title} metadata` },
+        },
+      ]);
+      expect(await count()).toBe(0);
+      configured.mockReturnValue(false);
+      await publish([{ ...first, body: `${first.body} changed` }]);
+      expect(await count()).toBe(0);
+      configured.mockReturnValue(true);
+      await publish([{ ...first, body: `${first.body} changed` }]);
+      expect(await count()).toBe(1);
+      const second = prepared.entries[1]!;
+      await unwrapDb(ctx.db).execute(
+        sql`DELETE FROM "EntityEmbedding" WHERE "entityId"=${second.source.entityId}::uuid`,
+      );
+      await publish([second]);
+      expect(await count()).toBe(2);
+    } finally {
+      configured.mockRestore();
+    }
   });
 
   it("retains source columns and deduplicates mixed requested records", async () => {
