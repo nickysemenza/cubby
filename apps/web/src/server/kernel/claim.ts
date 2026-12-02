@@ -925,7 +925,12 @@ export async function claimPass(
   for (const name of passTurnOrder(candidates.rows, lastPassName, priority)) {
     const pass = passes.find((entry) => entry.name === name);
     if (!pass) continue;
-    const claimed = await claimPassGroup(db, pass);
+    // Unrestricted Run pages still use the two deliveries reserved from
+    // coordinator work and get first choice within their Pass name.
+    const claimed =
+      (pass.claimLimit?.cursorFlag
+        ? await claimPassGroup(db, pass, true)
+        : null) ?? (await claimPassGroup(db, pass));
     if (claimed) {
       lastPassName = claimed.name;
       await wakeClaimRecovery(claimed.recoveryAt, db);
@@ -938,10 +943,16 @@ export async function claimPass(
 async function claimPassGroup(
   db: Database,
   pass: Pass,
+  unrestricted = false,
 ): Promise<ClaimedPass | null> {
+  const limit = unrestricted ? undefined : pass.claimLimit;
+  const cursorFlag = pass.claimLimit?.cursorFlag;
+  const matches = cursorFlag
+    ? sql`coalesce("Pass".cursor ? ${cursorFlag}, false) = ${!unrestricted}`
+    : sql`true`;
   return withPartition<ClaimedPass | null>(
     db,
-    pass.claimLimit,
+    limit,
     null,
     async (q) => {
       const token = crypto.randomUUID();
@@ -961,7 +972,7 @@ async function claimPassGroup(
         "claimToken" IS NOT NULL AS lapsed, "maxAttempts",
         ${passRoutineSql(sql`"Pass"`)} AS routine
       FROM "Pass"
-      WHERE ${runnerPass(sql`"Pass"`, [pass])} AND ${passFreeAt(sql`"Pass"`)} <= now() AND ${firstStartAllowed(passRoutineSql(sql`"Pass"`))}
+      WHERE ${runnerPass(sql`"Pass"`, [pass])} AND ${matches} AND ${passFreeAt(sql`"Pass"`)} <= now() AND ${firstStartAllowed(passRoutineSql(sql`"Pass"`))}
       ORDER BY ${passOrder()} LIMIT 1
       FOR UPDATE SKIP LOCKED
     )
@@ -971,7 +982,7 @@ async function claimPassGroup(
       "admittedAt" = CASE WHEN picked.routine AND ${drainAdmitsOvernight()} THEN p."admittedAt"
         ELSE coalesce(p."admittedAt", now()) END,
       "claimToken" = CASE WHEN picked.spent < picked."maxAttempts" THEN ${token}::uuid END,
-      "claimPartition" = ${pass.claimLimit?.partition ?? null},
+      "claimPartition" = ${limit?.partition ?? null},
       "claimDeadline" = CASE WHEN picked.spent < picked."maxAttempts" THEN now() + ${leaseInterval(CLAIM_LEASE_MS)} END
       ${
         pass.restartFloorMs
@@ -1000,9 +1011,9 @@ async function claimPassGroup(
     async (q) => {
       return parkPartition(
         q,
-        sql`name = ${pass.name}`,
+        sql`name = ${pass.name} AND ${matches}`,
         "Pass",
-        pass.claimLimit,
+        limit,
       );
     },
   );

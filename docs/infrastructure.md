@@ -240,16 +240,16 @@ a second one. The invariant is
 The queue consumers' `max_concurrency` bounds permit and telemetry
 invocations: six background (`packages/shared/src/background-queue-consumer.json`)
 and one telemetry (`apps/web/cloudflare.config.ts`). With one cron invocation
-and up to six coordinator RPCs, this accounts for 28 sockets and leaves four
-for other Durable Object requests. These are pool budgets, with origin-slot
+and up to four coordinator RPCs, this accounts for 24 sockets and leaves eight
+for other Durable Object requests. The coordinator limit leaves two of the six
+background deliveries available for other kernel work. These are pool budgets, with origin-slot
 timeouts handled as transient contention.
 
 A purchase coordinator (one `PurchaseImportRunAgent` per import Run) executes
 under the Run's `run.execute` claim. It yields on Pi scheduler notifications
-and releases the claim when parked. Its hosted model Asks acquire and release
-one of six `household.agent-turns` slots around the provider call. Agent effects
-still fence on the Run's claim. Lifecycle alarms and durable member prompts
-bring forward the Run Pass.
+and releases the claim when parked. It checkpoints at the next unsent model
+turn after four minutes. Agent effects fence on the Run's claim. Lifecycle
+alarms and durable member prompts bring forward the Run Pass.
 
 Past the budget, Hyperdrive queues for an origin slot and then fails the query
 with SQLSTATE 58000 "Timed out while waiting for an open slot in the pool".
@@ -264,8 +264,8 @@ Watch for the margin running out:
 - Long `db.acquire` spans on queue, cron and Durable Object traces.
 - The background configuration's origin connection count in the Hyperdrive
   dashboard approaching 32.
-- Live `purchase.agent-turn` Ask claims in `household.agent-turns` show slot
-  occupancy. Check coordinator deadlines and transport diagnostics for retries.
+- Live `run.execute` claims in `household.coordinator-pages` show coordinator
+  slot occupancy. Check coordinator deadlines and transport diagnostics for retries.
 
 Raise `max_concurrency` only with the origin cap, and only after measuring pool
 waits.

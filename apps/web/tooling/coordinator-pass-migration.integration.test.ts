@@ -25,7 +25,8 @@ it("moves retained coordinator intent and Ask waiters to Run execution", async (
     });
     expect(
       (
-        await client.query(`SELECT name,cursor,"claimToken","claimDeadline","claimPartition"
+        await client.query(`SELECT name,cursor,"claimToken","claimDeadline","claimPartition",
+        "availableAt" > now() + interval '9 minutes' AS guarded
       FROM "Pass" WHERE key='synthetic-coordinator'`)
       ).rows,
     ).toEqual([
@@ -39,6 +40,7 @@ it("moves retained coordinator intent and Ask waiters to Run execution", async (
         claimToken: null,
         claimDeadline: null,
         claimPartition: null,
+        guarded: true,
       },
     ]);
     expect(

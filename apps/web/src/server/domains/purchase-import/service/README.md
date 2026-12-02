@@ -300,9 +300,10 @@ in process through the MCP handler with a run-bound delegation
 (`agent-services.ts` `mcpFetch`). Instructions:
 `.agents/skills/purchase-import/references/mail-import.md` via
 `server/domains/purchase-agent/service/import-run-workflows.ts`. The host runs agent work under the Run's `run.execute` kernel Pass.
-The six-slot `household.agent-turns` partition bounds the household's
-in-flight model Asks. Every model turn uses a hosted `withAsk` with Run and Pass
-identity; each funding rung's request is its own Ask. A rung refused before
+The four-slot `household.coordinator-pages` partition bounds concurrent
+coordinator pages. A turn waits for another worker's live Ask lease without
+spending a model attempt. Every model turn uses a hosted
+`withAsk` with Run and Pass identity. Each funding rung has its own Ask. A rung refused before
 sending or rejected by its provider leaves its Ask without waiters while the
 ladder moves on, and a local funding refusal is recorded as a funding wait.
 A finished Run retires its unanswered turns

@@ -207,6 +207,7 @@ interface AgentFetchOptions extends Pick<
   modelTurn?: (
     input: z.JSONType,
     send: () => Promise<Response>,
+    signal: AbortSignal,
   ) => Promise<Response>;
   funding?: InferenceFunding;
   fundingFallback?: boolean;
@@ -430,6 +431,7 @@ export function cubbyAgentProviders(
                 },
                 async () =>
                   withTurnTransport(await routedFetch(wire), finalTransport),
+                wire.signal,
               )
             : await routedFetch(request, init);
         // A replayed turn sent nothing now; its stored response reports the

@@ -58,7 +58,8 @@ export type PurchaseCoordinatorClaim = {
 };
 
 export type CoordinatorPage =
-  | { state: "idle" | "daylight" | "checkpoint" }
+  | { state: "idle" }
+  | { state: "daylight" | "checkpoint" }
   | { state: "waiting"; at: number };
 
 /** The coordinator Durable Object's RPC surface. */
@@ -177,6 +178,7 @@ export interface PurchaseAgentEnvironment {
   modelTurn(
     input: { generation: string; request: JSONType; recovery?: "unknown" },
     send: () => Promise<Response>,
+    signal: AbortSignal,
   ): Promise<Response>;
   /** The services of this object's Run. */
   readonly services: RunServices;

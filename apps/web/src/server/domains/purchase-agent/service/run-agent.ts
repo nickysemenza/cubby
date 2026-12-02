@@ -296,14 +296,13 @@ export class PurchaseImportRunAgent
 
   /** Wait for the SDK to park or finish, driven by its scheduler notification. */
   async waitUntilParked(signal: AbortSignal) {
-    const pi = await this.harness.pi();
     const interrupted = Promise.withResolvers<void>();
     const stop = () => interrupted.resolve();
     signal.addEventListener("abort", stop, { once: true });
     try {
       while (!signal.aborted) {
         const changed = this.wakeChanged.promise;
-        const wake = pi.wake();
+        const wake = (await this.harness.pi()).wake();
         if (!wake.active) return wake;
         await Promise.race([changed, interrupted.promise]);
       }
@@ -375,7 +374,7 @@ export class PurchaseImportRunAgent
     this.piModels = models;
     const identity = this.identity();
     for (const provider of cubbyAgentProviders({
-      modelTurn: (request, send) => {
+      modelTurn: (request, send, signal) => {
         if (!this.requestGeneration)
           throw new Error("Model request has no durable submission generation");
         return this.agentEnv.modelTurn(
@@ -385,6 +384,7 @@ export class PurchaseImportRunAgent
             ...(this.requestOutcomeUnknown && { recovery: "unknown" as const }),
           },
           send,
+          signal,
         );
       },
       fundingFallback: true,

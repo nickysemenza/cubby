@@ -7,7 +7,7 @@ import {
   repositoryTransactionOn,
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
-import { RUN_PASSES } from "~/server/domains/run/repo/run-execution";
+import { RUN_EXECUTE_PASS } from "~/server/domains/run/repo/run-execution";
 import { withdrawUnknownAsks } from "~/server/kernel/ask-retry-publication";
 
 /** Hosted calls a Run still owes: not answered, not cancelled. */
@@ -41,7 +41,7 @@ export async function retireFinishedRunWork(
         ${runId ? sql`AND s."runId" = ${runId}::uuid` : sql``}
       UNION
       SELECT p."runId" FROM "Pass" p
-      WHERE p.name = ANY(${textArrayParam(RUN_PASSES)}) AND p."doneAt" IS NULL
+      WHERE p.name = ${RUN_EXECUTE_PASS} AND p."doneAt" IS NULL
         AND p."cancelledAt" IS NULL AND p."runId" IS NOT NULL
         ${runId ? sql`AND p."runId" = ${runId}::uuid` : sql``}
       UNION
@@ -60,7 +60,7 @@ export async function retireFinishedRunWork(
     ), passes AS (
       UPDATE "Pass" p SET "cancelledAt" = now(), "updatedAt" = now()
       FROM finished f
-      WHERE p."runId" = f.id AND p.name = ANY(${textArrayParam(RUN_PASSES)})
+      WHERE p."runId" = f.id AND p.name = ${RUN_EXECUTE_PASS}
         AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL AND NOT ${live(sql`p`)}
       RETURNING 1
     )

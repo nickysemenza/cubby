@@ -5,10 +5,10 @@ import { runStatusEnded } from "@cubby/schemas/run-work-progress";
 import { z } from "zod";
 
 import { quietHoursEnd } from "~/lib/household-date";
-import { getPurchaseDispatchHostEnv } from "~/server/cf-env";
+import { getCoordinatorHostEnv } from "~/server/cf-env";
 import type { Database } from "~/server/db/database";
 import { deliverPurchaseDispatch } from "~/server/domains/purchase-agent/service/dispatch";
-import { purchaseDispatchEnvironment } from "~/server/domains/purchase-import/operations/agent-services";
+import { coordinatorEnvironment } from "~/server/domains/purchase-import/operations/agent-services";
 import { readRun } from "~/server/domains/run/repo/ai-work-state";
 import { pendingFundingResumeAt } from "~/server/domains/run/repo/execution-context";
 import { type Claim, type PassResult } from "~/server/kernel/api";
@@ -27,11 +27,11 @@ export async function runCoordinatorPage(
   claim: Claim,
 ): Promise<PassResult> {
   const { drainAdmitted, ...cursor } = dispatchCursor.parse(raw);
-  const env = getPurchaseDispatchHostEnv();
+  const env = getCoordinatorHostEnv();
   if (!env)
     throw new Error("Purchase dispatch host environment is unavailable");
   const pending: Promise<unknown>[] = [];
-  const host = purchaseDispatchEnvironment(
+  const host = coordinatorEnvironment(
     env,
     {
       waitUntil: (work) => {
@@ -70,12 +70,6 @@ export async function runCoordinatorPage(
     )
       return;
     const at = await pendingFundingResumeAt(db, runId);
-    if (!at) {
-      await (
-        await import("~/server/ai/funding-wait")
-      ).resumeFundingPausedRuns(db);
-      return { cursor: next, done: false };
-    }
     return {
       cursor: { ...cursor, events: [] },
       done: false,

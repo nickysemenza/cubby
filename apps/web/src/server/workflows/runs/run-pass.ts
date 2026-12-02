@@ -383,6 +383,11 @@ function renewRunClaim(claim: Claim) {
 export const runExecutePass = definePass({
   name: RUN_EXECUTE_PASS,
   separateFromDrain: { cursorFlag: "coordinator" },
+  claimLimit: {
+    partition: "household.coordinator-pages",
+    slots: 4,
+    cursorFlag: "coordinator",
+  },
   async afterFailure(tx, raw) {
     const cursor = runPassCursor.safeParse(raw).data;
     if (cursor?.purpose === "sweep")

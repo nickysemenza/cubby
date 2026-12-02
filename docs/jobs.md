@@ -186,10 +186,12 @@ A mailbox-discovery Run that finds no free slot pauses as `mail_discovery_queued
 Vacancies wake eligible live waiters immediately in queue order and bump their wake versions, so a page still parking cannot overwrite the wake. A yield or authorization pause announces under the mailbox admission lock in the transaction that frees the slot. Completion, cancellation and exhausted-Run reconciliation hold the household gate first, so they record an immediate admission-release Pass in their transaction and use an after-commit fast announcement. A funding pause records that release before committing, independently of its frozen execution deadline. The release Pass belongs to the notification rather than the source Run, so funding, stopping and retirement cannot cancel or delay it. A failed fast announcement is reported while the committed release retries through the kernel; a crash after commit also leaves it durable. The release finishes after announcing and has no idle recheck. Waiters check and park under the same admission lock. Their bounded deadline also covers an unannounced queued-owner Pass ending or a failed delivery beyond the release's attempt budget. No recovery spends an attempt on the waiting Run, changes its funding or replays an unknown paid request.
 
 The coordinator advances under a fenced `run.execute` claim. Pi's scheduler
-notification ends the slice when it parks or finishes. The Pass releases its
-claim at a named deadline, during quiet hours or at the slice limit. Only
-hosted model Asks occupy the six `household.agent-turns` slots. The Durable
-Object keeps its transcript and lifecycle alarms.
+notification ends the slice when it parks or finishes. After four minutes
+the next model turn parks before it sends. A turn already in flight finishes
+under its original claim. Four coordinator pages can hold claims at once.
+A parked page releases its claim and can wake at the named deadline, including
+the held lease of a model Ask. The Durable Object keeps its transcript and
+lifecycle alarms.
 
 ## Image processing
 

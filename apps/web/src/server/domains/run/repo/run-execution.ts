@@ -54,7 +54,6 @@ export const preparedImportWaitingSql = (owner: {
     AND NOT EXISTS (SELECT 1 FROM "RunOperation" o WHERE o."runId" = ${owner.id} AND o.kind = 'commit_purchase_import'))`;
 
 export const RUN_EXECUTE_PASS = "run.execute";
-export const RUN_PASSES = [RUN_EXECUTE_PASS] as const;
 
 /** Executed kinds the `run.execute` Pass runs: the step ledger and AI work. */
 export type PassRunPurpose = ExecutedRunPurpose;
@@ -67,10 +66,9 @@ export { runWorkClass } from "@cubby/schemas/run-fields";
 /** A Run's own member request or a member's promotion of one of its Passes. */
 export const runPassMemberRequestedSql = (
   runId: SQL,
-  passes: readonly (typeof RUN_PASSES)[number][] = RUN_PASSES,
 ): SQL<boolean> => sql<boolean>`EXISTS (
   SELECT 1 FROM "Pass" p
-  WHERE p.name = ANY(${textArrayParam(passes)}) AND p.key = ${runId}
+  WHERE p.name = ${RUN_EXECUTE_PASS} AND p.key = ${runId}
     AND NOT ${runOwnedPassRoutineSql(sql`p`)}
 )`;
 
@@ -78,10 +76,9 @@ export const runPassMemberRequestedSql = (
 export async function runPassMemberRequested(
   db: RepositoryQueryInput,
   runId: string,
-  pass: (typeof RUN_PASSES)[number] = RUN_EXECUTE_PASS,
 ): Promise<boolean> {
   const result = await repositoryQueries(db).execute<{ member: boolean }>(
-    sql`SELECT ${runPassMemberRequestedSql(sql`${runId}`, [pass])} AS member`,
+    sql`SELECT ${runPassMemberRequestedSql(sql`${runId}`)} AS member`,
   );
   return result.rows[0]?.member ?? false;
 }
@@ -148,7 +145,7 @@ export async function readRunPasses(
         "transientFailures", "lastError", "claimDeadline", "updatedAt", "doneAt",
         "cancelledAt", "claimToken"
       FROM "Pass"
-      WHERE name = ANY(${textArrayParam(RUN_PASSES)}) AND key = ANY(${textArrayParam(runIds)})
+      WHERE name = ${RUN_EXECUTE_PASS} AND key = ANY(${textArrayParam(runIds)})
     ), medians AS MATERIALIZED (
       SELECT history.name,
         CASE WHEN count(*) >= 3 THEN percentile_cont(0.5) WITHIN GROUP (ORDER BY (sample->>'ms')::float8) END AS "medianPageMs"
@@ -212,14 +209,14 @@ export async function readRunPass(
 
 /** SQL true while `runId`'s Pass is claimable or held: its execution is still owed. */
 export const runPassOwed = (runId: SQL): SQL<boolean> => sql<boolean>`EXISTS (
-  SELECT 1 FROM "Pass" p WHERE p.name = ANY(${textArrayParam(RUN_PASSES)}) AND p.key = (${runId})::text
+  SELECT 1 FROM "Pass" p WHERE p.name = ${RUN_EXECUTE_PASS} AND p.key = (${runId})::text
     AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL AND p.attempts < p."maxAttempts")`;
 
 /** SQL true while `runId`'s Pass holds a live claim: its executor is mid-page. */
 export const runPassWorking = (
   runId: SQL,
 ): SQL<boolean> => sql<boolean>`EXISTS (
-  SELECT 1 FROM "Pass" p WHERE p.name = ANY(${textArrayParam(RUN_PASSES)}) AND p.key = (${runId})::text
+  SELECT 1 FROM "Pass" p WHERE p.name = ${RUN_EXECUTE_PASS} AND p.key = (${runId})::text
     AND p."claimToken" IS NOT NULL AND p."claimDeadline" > now()
     AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL)`;
 
@@ -238,7 +235,7 @@ export const runPassStalled = (
   const automaticHadTime = !quietHoursEnd(now) && cutoff >= morning;
   const canStall = passFreeAt(p);
   return sql<boolean>`EXISTS (
-    SELECT 1 FROM "Pass" p WHERE p.name = ANY(${textArrayParam(RUN_PASSES)}) AND p.key = (${runId})::text
+    SELECT 1 FROM "Pass" p WHERE p.name = ${RUN_EXECUTE_PASS} AND p.key = (${runId})::text
       AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL AND p.attempts < p."maxAttempts"
       AND (${automaticHadTime} OR NOT ${passRoutineSql(p)}) AND ${canStall} <= ${cutoff.toISOString()}::timestamp)`;
 };
@@ -335,7 +332,7 @@ export async function readDuePassPositions(
       WHERE "doneAt" IS NULL AND "cancelledAt" IS NULL AND ${passEligibleAt(sql`"Pass"`)} <= now()
         AND attempts < "maxAttempts" AND ("claimToken" IS NULL OR attempts + 1 < "maxAttempts")
     ) ranked
-    WHERE ranked.name = ANY(${textArrayParam(RUN_PASSES)}) AND ranked.key = ANY(${textArrayParam(runIds)})`);
+    WHERE ranked.name = ${RUN_EXECUTE_PASS} AND ranked.key = ANY(${textArrayParam(runIds)})`);
   return new Map(
     result.rows.map((row) => [
       row.key,

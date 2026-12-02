@@ -783,7 +783,7 @@ export type PassResult = {
 
 export type Pass = {
   readonly type: "pass";
-  readonly claimLimit?: ClaimLimit;
+  readonly claimLimit?: ClaimLimit & { cursorFlag?: string };
   readonly name: string;
   readonly activeStart?: "restart" | "restart-now";
   readonly restartFloorMs?: number;

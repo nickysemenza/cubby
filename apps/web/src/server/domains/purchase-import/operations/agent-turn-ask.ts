@@ -17,7 +17,6 @@ export const agentTurnAsk = defineAsk({
   feature: "purchase.agent-turn",
   producer: "model",
   hosted: true,
-  claimLimit: { partition: "household.agent-turns", slots: 6 },
   promptVersion: "1",
   input: z.object({
     runId: z.uuid(),
@@ -130,12 +129,15 @@ export async function runAgentTurn(
         status: error.response.status,
         headers: error.response.headers,
       });
-    if (error instanceof WorkDeferredError)
+    if (
+      error instanceof WorkDeferredError &&
+      error.reason === "ai_funding_window"
+    )
       return Response.json(
         {
           error: { type: "cubby_admission_refused", message: error.message },
         },
-        { status: error.reason === "ai_funding_window" ? 403 : 429 },
+        { status: 403 },
       );
     throw error;
   }

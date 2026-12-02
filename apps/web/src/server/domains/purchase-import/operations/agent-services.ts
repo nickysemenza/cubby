@@ -207,7 +207,7 @@ export function authorizeLegacyRetirement(
  * It lives here, not beside the Durable Object, so the Job handler graph
  * (which the Start transport reaches) never imports `cloudflare:workers`.
  */
-export function purchaseDispatchEnvironment(
+export function coordinatorEnvironment(
   env: Env,
   ctx: HostContext,
   claim: PurchaseCoordinatorClaim,

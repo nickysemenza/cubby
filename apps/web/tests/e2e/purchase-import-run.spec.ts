@@ -323,7 +323,7 @@ test("imports saved order mail from its Email page and follows the live Run to t
           ),
         ),
     )
-    .toEqual([{ partition: "household.agent-turns" }]);
+    .toEqual([{ partition: null }]);
   expect(
     await db
       .select({ partition: schema.kernelPass.claimPartition })
@@ -334,7 +334,7 @@ test("imports saved order mail from its Email page and follows the live Run to t
           eq(schema.kernelPass.name, "run.execute"),
         ),
       ),
-  ).toEqual([{ partition: null }]);
+  ).toEqual([{ partition: "household.coordinator-pages" }]);
   expect((await vendorPurchases(seed.vendor.id)).purchases).toEqual([]);
   await agent.release("original-read");
   await expect

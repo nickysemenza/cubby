@@ -2884,6 +2884,62 @@ describe("evidence-facts kernel", () => {
     await expect(fenceClaim(q, target, resumed.token)).resolves.toBeUndefined();
   });
 
+  it("reserves ordinary Run claims and releases the coordinator slot on page failure", async () => {
+    const pass = definePass({
+      name: "fixture.coordinator",
+      claimLimit: {
+        partition: "synthetic.coordinator-pages",
+        slots: 1,
+        cursorFlag: "coordinator",
+      },
+      run: async () => {
+        throw new Error("synthetic ended page");
+      },
+    });
+    const kernel = createKernel([
+      defineModule({ name: "coordinator-test", passes: [pass] }),
+    ]);
+    const q = repositoryQueries(ctx.db);
+    const target = { table: "Pass", name: pass.name } as const;
+    await kernel.startPass(ctx.db, pass, {
+      key: "first",
+      cursor: { coordinator: true },
+      memberRequested: true,
+    });
+    const occupying = await claimPass(ctx.db, [pass]);
+    expect(occupying?.key).toBe("first");
+    await kernel.startPass(ctx.db, pass, {
+      key: "second",
+      cursor: { coordinator: true },
+      memberRequested: true,
+    });
+    expect(await claimPass(ctx.db, [pass])).toBeNull();
+    await kernel.startPass(ctx.db, pass, {
+      key: "ordinary",
+      memberRequested: true,
+    });
+    const ordinary = await claimPass(ctx.db, [pass]);
+    expect(ordinary?.key).toBe("ordinary");
+    await releaseClaim(q, { ...target, key: "ordinary" }, ordinary!.token);
+    await q.execute(
+      sql`UPDATE "Pass" SET "doneAt"=now() WHERE name=${pass.name} AND key='ordinary'`,
+    );
+    await releaseClaim(q, { ...target, key: "first" }, occupying!.token);
+    // Run the coordinator page through the failure settlement under a fresh token.
+    expect(await runOnePass(ctx.db, kernel.registry)).toBe(true);
+    expect(
+      (
+        await q.execute<{ attempts: number }>(sql`
+      SELECT attempts FROM "Pass" WHERE name=${pass.name} AND key='first'
+    `)
+      ).rows,
+    ).toEqual([{ attempts: 1 }]);
+    await q.execute(
+      sql`UPDATE "Pass" SET "availableAt"=now() WHERE name=${pass.name} AND key='second'`,
+    );
+    expect((await claimPass(ctx.db, [pass]))?.key).toBe("second");
+  });
+
   it("keeps the latest Pass durations only from live settlements without a publish callback", async () => {
     const name = "fixture.pass-duration";
     const at = "2026-01-01T00:00:00.000Z";
