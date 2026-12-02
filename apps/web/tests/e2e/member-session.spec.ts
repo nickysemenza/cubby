@@ -10,8 +10,9 @@ test("a member claims and ends a session for an Agent record", async ({
   await createEntityFixture(page, "vendor", { name, website: null });
   await gotoAuthenticatedPage(
     page,
-    `/work/queue?view=agent&layout=table&query=${encodeURIComponent(name)}`,
+    `/work/queue?view=agent&entity=vendor&reason=vendor_website&query=${encodeURIComponent(name)}`,
   );
+  await page.getByRole("button", { name: "Open in Records" }).click();
   const row = page.getByRole("row").filter({
     has: page.getByRole("link", { name, exact: true }),
   });
