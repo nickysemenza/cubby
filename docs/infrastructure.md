@@ -728,7 +728,10 @@ the shared decision runner (`server/ai/decision-model.ts`).
   media and text-only questions stay in separate requests. Batches carry at
   most 64 independently scoped questions and stay within the runner's
   serialized text budget; larger sets split without dropping candidates.
-  Waiting on another request's cache lease does not hold up owned misses. Each
+  Waiting on another request's cache lease does not hold up owned misses. A
+  wave dispatches once every participant has asked or ended, however long its
+  preparation awaits; a delay-window batcher (Effect `RequestResolver`) splits
+  it into separate paid requests. Each
   upstream batch records usage once and still passes through gateway egress
   admission. Dependent decision phases wait for their required answers before
   starting another batch.

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { retryAfterMs, retryWithBackoff, sleep } from "./retry";
+import { renewEvery, retryAfterMs, retryWithBackoff, sleep } from "./retry";
 
 describe("retryWithBackoff", () => {
   it("retries until delayFor stops and returns the last success", async () => {
@@ -43,6 +43,32 @@ describe("retryWithBackoff", () => {
     );
     expect(result).toBe("done");
     expect(calls).toBe(3);
+  });
+});
+
+describe("renewEvery", () => {
+  it("renews once a slow renewal settles, and stopping drops the pending tick", async () => {
+    vi.useFakeTimers();
+    try {
+      const settle: (() => void)[] = [];
+      const renew = vi.fn(
+        () => new Promise<void>((resolve) => settle.push(resolve)),
+      );
+      const stop = renewEvery(1_000, renew);
+      await vi.advanceTimersByTimeAsync(3_500);
+      expect(renew).toHaveBeenCalledTimes(1);
+      settle[0]!();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(renew).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1_000);
+      const stopped = stop();
+      settle[1]!();
+      await stopped;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(renew).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

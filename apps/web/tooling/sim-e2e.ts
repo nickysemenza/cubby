@@ -1,7 +1,7 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { createPostgresPool } from "./postgres-pool";
 import { execFileSync, spawn } from "node:child_process";
-import { pollUntil } from "@cubby/shared/retry";
+import { pollUntil, retryWithBackoff } from "@cubby/shared/retry";
 import { localTestEnvironment } from "./e2e-process-env.ts";
 import { nativeSourceFingerprint } from "./native-source-fingerprint.ts";
 import { spawnToExit } from "cubby/tooling/run";
@@ -209,6 +209,8 @@ let interrupted: NodeJS.Signals | undefined;
 let activeChild: ReturnType<typeof spawn> | undefined;
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, () => {
+    // A second signal abandons cleanup, so a hung cleanup can still be broken.
+    if (interrupted) process.exit(signal === "SIGINT" ? 130 : 143);
     interrupted = signal;
     activeChild?.kill("SIGTERM");
   });
@@ -1174,24 +1176,29 @@ async function runQaJourneys(
       ],
       repoRoot,
     );
-  try {
-    for (const journey of journeys) {
-      // A scroll can land short while a detail page is still laying out; a journey only
-      // writes after its last scroll, so one retry from a relaunched app is a clean replay.
-      for (let attempt = 1; ; attempt += 1) {
+  // A scroll can land short while a detail page is still laying out; a journey only
+  // writes after its last scroll, so one retry from a relaunched app is a clean replay.
+  const withRetry = <T>(name: string, play: (attempt: number) => Promise<T>) =>
+    retryWithBackoff(
+      async (index) => {
         await relaunch();
-        try {
-          await replay(journey, attempt, qaIds);
-          break;
-        } catch (error) {
-          flaky.push(journey);
-          if (attempt >= 2 || interrupted) throw error;
+        return play(index + 1);
+      },
+      {
+        delayFor: (outcome, index) => {
+          if (outcome.ok) return null;
+          flaky.push(name);
+          if (index >= 1 || interrupted) return null;
           console.log(
-            `[${lane}] ${journey} attempt ${attempt} failed; retrying`,
+            `[${lane}] ${name} attempt ${index + 1} failed; retrying`,
           );
-        }
-      }
-    }
+          return 0;
+        },
+      },
+    );
+  try {
+    for (const journey of journeys)
+      await withRetry(journey, (attempt) => replay(journey, attempt, qaIds));
     // The scripted scenarios belong to the full lane; `--journey` replays only
     // the named qa scripts.
     if (selectedJourneys.length === 0) {
@@ -1201,27 +1208,17 @@ async function runQaJourneys(
         await import("./scenarios/native-run-stop");
       const stopPool = createPostgresPool({ connectionString: databaseURL });
       try {
-        for (let attempt = 1; ; attempt += 1) {
-          await relaunch();
-          try {
-            scenarioEvidence.push(
-              await runNativeRunStopJourney({
-                pool: stopPool,
-                userId: qaUserId,
-                artifacts,
-                replay: (journey, variables) =>
-                  replay(journey, attempt, variables),
-              }),
-            );
-            break;
-          } catch (error) {
-            flaky.push("run-stop");
-            if (attempt >= 2 || interrupted) throw error;
-            console.log(
-              `[${lane}] run-stop attempt ${attempt} failed; retrying`,
-            );
-          }
-        }
+        scenarioEvidence.push(
+          await withRetry("run-stop", (attempt) =>
+            runNativeRunStopJourney({
+              pool: stopPool,
+              userId: qaUserId,
+              artifacts,
+              replay: (journey, variables) =>
+                replay(journey, attempt, variables),
+            }),
+          ),
+        );
       } finally {
         await stopPool.end();
       }

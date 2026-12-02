@@ -14,21 +14,23 @@ export type BulkProgressEvent<Item = unknown, Result = unknown> =
   | { type: "done"; result: Result };
 
 /**
- * Client-side: drain a streamed bulk mutation to its final summary, ignoring the
- * progress ticks.
- *
- * `useBulkStream` is the right tool when ONE stream drives a progress bar; it
- * holds single-run React state, so it can't sequence several runs. This is the
- * headless counterpart for a caller that runs streamed mutations back-to-back
- * and tracks progress at the task level instead (see the Problems auto-fix
- * runner). Rejects if the stream ends without a `done` event, so a truncated
- * stream can't read as a silent success.
+ * Drain a streamed bulk mutation to its final summary, passing each progress
+ * tick to `onProgress`. `useBulkStream` drives its progress bar through this.
+ * Reads past `done` to the end of the stream: the workflow transport sends its
+ * completion envelope after the last event, so a failure there rejects, and a
+ * stream that ends without `done` rejects too.
  */
-export async function collectBulkStream<Result>(
-  iterable: AsyncIterable<BulkProgressEvent<unknown, Result>>,
+export async function collectBulkStream<Item, Result>(
+  iterable: AsyncIterable<BulkProgressEvent<Item, Result>>,
+  onProgress?: (
+    event: Extract<BulkProgressEvent<Item, Result>, { type: "progress" }>,
+  ) => void,
 ): Promise<Result> {
+  let summary: { result: Result } | undefined;
   for await (const event of iterable) {
-    if (event.type === "done") return event.result;
+    if (event.type === "done") summary = event;
+    else onProgress?.(event);
   }
-  throw new Error("Bulk stream ended without a result");
+  if (!summary) throw new Error("Bulk stream ended without a result");
+  return summary.result;
 }

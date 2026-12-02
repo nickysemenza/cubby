@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 
 import type { R2Bucket } from "@cloudflare/workers-types";
 import type { SupportedChatModel } from "@cubby/shared/ai/models";
+import { pollUntil } from "@cubby/shared/retry";
 import { usdaReleaseObjectName } from "@cubby/usda/release";
 
 import { SYNTHETIC_USDA_RELEASE } from "./dev-services/dev-profile.ts";
@@ -459,21 +460,17 @@ interface UsdaReleaseStatus {
   status(): Promise<{ release: string; state: string; error: string | null }>;
 }
 
-async function waitForUsdaRelease(release: UsdaReleaseStatus) {
-  const deadline = Date.now() + 30_000;
-  for (;;) {
-    const status = await release.status();
-    if (status.state === "ready") return;
-    if (status.state === "failed")
-      throw new Error(
-        `USDA release ${status.release} failed to load: ${status.error}`,
-      );
-    if (Date.now() > deadline)
-      throw new Error(
-        `USDA release ${status.release} is still ${status.state}`,
-      );
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-}
+const waitForUsdaRelease = (release: UsdaReleaseStatus) =>
+  pollUntil(
+    async () => {
+      const status = await release.status();
+      if (status.state === "failed")
+        throw new Error(
+          `USDA release ${status.release} failed to load: ${status.error}`,
+        );
+      return status.state === "ready" ? true : undefined;
+    },
+    { label: "USDA release", timeoutMs: 30_000, intervalMs: 100 },
+  );
 
 export type WorkerdHarness = Awaited<ReturnType<typeof startWorkerdHarness>>;

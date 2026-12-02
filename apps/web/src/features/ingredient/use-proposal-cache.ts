@@ -1,5 +1,5 @@
 import { entityIdSchema, parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { aiStreams } from "~/integrations/tanstack-query/generated/domains/aiStreams.gen";
 import type { EnrichmentProposal } from "~/server/ai/enrichment/proposals";
@@ -56,7 +56,8 @@ const PAGE_SIZE = 5;
  * request at a time drains pages of {@link PAGE_SIZE}, writing each settled
  * proposal into the cache so the card it belongs to is ready before the user
  * reaches it. Pausing stops opening new pages (the current one finishes — it's
- * cheap and read-only). Nothing here writes/links/merges.
+ * cheap and read-only); unmounting aborts the current page. Nothing here
+ * writes/links/merges.
  */
 export function useProposalCache() {
   const [cache, setCache] = useState<Map<string, EnrichmentProposal>>(
@@ -70,20 +71,28 @@ export function useProposalCache() {
   const [running, setRunning] = useState(false);
   const [paused, setPausedState] = useState(false);
   const [requested, setRequested] = useState(0);
+  // Each effect setup owns a controller: Strict Mode and Fast Refresh replay
+  // the effect with state kept, so one controller would stay aborted.
+  const controllerRef = useRef<AbortController | null>(null);
 
   const pump = useCallback(async () => {
-    if (runningRef.current || pausedRef.current) return;
+    const signal = controllerRef.current?.signal;
+    if (!signal || signal.aborted || runningRef.current || pausedRef.current)
+      return;
     const page = queueRef.current.splice(0, PAGE_SIZE);
     if (page.length === 0) return;
     runningRef.current = true;
     setRunning(true);
+    const settled = new Set<string>();
     try {
-      const iterable = await aiStreams.precomputeEnrichmentProposals.open({
-        items: page,
-      });
+      const iterable = await aiStreams.precomputeEnrichmentProposals.open(
+        { items: page },
+        { signal },
+      );
       for await (const ev of iterable) {
         if (ev.type === "progress" && ev.item) {
           const item = ev.item;
+          settled.add(item.id);
           setCache((prev) => {
             const next = new Map(prev);
             const proposal = parseEnrichmentProposal(item);
@@ -93,16 +102,28 @@ export function useProposalCache() {
         }
       }
     } catch (err) {
-      // Page failed (network/abort): unmark so a later ensure() retries it.
-      for (const it of page) requestedRef.current.delete(it.id);
-      setRequested(requestedRef.current.size);
-      showErrorToast(err, "Proposal prefetch failed");
+      if (signal.aborted) {
+        // A replayed effect's controller picks these up on the next pump.
+        queueRef.current.unshift(...page.filter((it) => !settled.has(it.id)));
+      } else {
+        // Page failed: unmark so a later ensure() retries it.
+        for (const it of page) requestedRef.current.delete(it.id);
+        setRequested(requestedRef.current.size);
+        showErrorToast(err, "Proposal prefetch failed");
+      }
     } finally {
       runningRef.current = false;
       setRunning(false);
     }
     void pump();
   }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    controllerRef.current = controller;
+    void pump();
+    return () => controller.abort();
+  }, [pump]);
 
   /** Enqueue any not-yet-requested ingredients, in the order given (priority first). */
   const ensure = useCallback(

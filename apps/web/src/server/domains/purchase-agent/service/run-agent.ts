@@ -37,6 +37,7 @@ import {
   type SupportedChatModel,
 } from "@cubby/shared/ai/models";
 import { piTokenUsage } from "@cubby/shared/ai/pi-providers";
+import { sleep } from "@cubby/shared/retry";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { createLogger } from "@cubby/worker-tracing";
 import { piTelemetry } from "@cubby/worker-tracing/pi";
@@ -1371,47 +1372,51 @@ export class PurchaseImportRunAgent
       encoder.encode(`data: ${JSON.stringify(await this.conversation())}\n\n`);
     // Enqueue never waits for a reader: a writer awaited before the Response
     // is returned deadlocks, because nothing can read until it is returned.
-    const first = await frame();
-    if (!this.identity())
+    if (!this.identity()) {
+      const only = await frame();
       return eventStream(
         new ReadableStream({
           start(controller) {
-            controller.enqueue(first);
+            controller.enqueue(only);
             controller.close();
           },
         }),
       );
+    }
     const root = await (await this.harness.pi()).root(context);
     // The watch only signals change; each frame re-reads the whole snapshot,
-    // so the smallest window keeps the watch's own copy small.
+    // so the smallest window keeps the watch's own copy small. Taking it
+    // before the first read means a commit between the two still sends a frame.
     const watch = await root.watch(context, { min: 1 });
-    let timer: ReturnType<typeof setTimeout> | undefined;
     let closed = false;
     const close = () => {
       if (closed) return;
       closed = true;
-      if (timer) clearTimeout(timer);
       void watch.stop();
     };
+    const first = await frame().catch((error: unknown) => {
+      close();
+      throw error;
+    });
     request.signal.addEventListener("abort", close);
     return eventStream(
       new ReadableStream({
         start: (controller) => {
           controller.enqueue(first);
+          // The watch runs one listener call at a time and folds commits made
+          // meanwhile into the next call, so frames never overlap and the
+          // last one reads the final state.
           watch.start(async () => {
-            if (timer || closed) return;
-            timer = setTimeout(() => {
-              timer = undefined;
-              frame()
-                .then((next) => {
-                  if (!closed) controller.enqueue(next);
-                })
-                .catch((error) => {
-                  this.report(error);
-                  close();
-                  controller.close();
-                });
-            }, 250);
+            await sleep(250);
+            if (closed) return;
+            try {
+              const next = await frame();
+              if (!closed) controller.enqueue(next);
+            } catch (error) {
+              this.report(error);
+              close();
+              controller.close();
+            }
           });
         },
         cancel: close,

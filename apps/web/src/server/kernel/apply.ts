@@ -13,6 +13,7 @@ import {
   kernelStage,
 } from "@cubby/schemas/kernel/stage";
 import type { KernelGap } from "@cubby/schemas/kernel/stage";
+import { renewEvery } from "@cubby/shared/retry";
 import { getTableColumns, getTableName, sql, type SQL } from "drizzle-orm";
 import { getTableConfig } from "drizzle-orm/pg-core";
 
@@ -2097,22 +2098,16 @@ export async function runClaimedScopes(
   claimedScopes: readonly ClaimedScope[],
   options: ApplyOptions & { mode: WriteMode; hideBaseline?: boolean },
 ): Promise<Outcome[]> {
-  let renewal = Promise.resolve();
-  const heartbeat = setInterval(() => {
-    renewal = renewal
-      .then(() => renewScopeClaims(repositoryQueries(db), claimedScopes))
-      .catch(() => {
-        // SILENT: a lost renewal is fenced by the live claim deadline at publication.
-      });
-  }, 20_000);
+  const stopRenewing = renewEvery(20_000, () =>
+    renewScopeClaims(repositoryQueries(db), claimedScopes),
+  );
   try {
     return await withScopeWorkClass(
       options.mode === "background" && claimedScopes[0]?.routine === true,
       () => runHeldScopes(db, registry, reconciler, claimedScopes, options),
     );
   } finally {
-    clearInterval(heartbeat);
-    await renewal;
+    await stopRenewing();
   }
 }
 

@@ -10,7 +10,7 @@ import {
 import { localSimulatorServer } from "cubby/tooling/simulator-server";
 import { devContainerBackend } from "../dev-services/dev-container.ts";
 import { resolveOwnedDevProfile } from "../dev-services/shared-postgres.ts";
-import { spawn, execFileSync, type ChildProcess } from "node:child_process";
+import { execFileSync, type ChildProcess } from "node:child_process";
 import {
   mkdirSync,
   readFileSync,
@@ -20,11 +20,16 @@ import {
   renameSync,
 } from "node:fs";
 import net from "node:net";
-import { shouldRetryRuntime } from "./runtime-retry.ts";
 import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
-import { pollUntil } from "@cubby/shared/retry";
-import { runOrThrow } from "cubby/tooling/run";
+import { Cause, Effect, Exit } from "effect";
+import { pollUntil, retryWithBackoff } from "@cubby/shared/retry";
+import {
+  groupIsAlive,
+  runOrThrow,
+  signalStatus,
+  spawnToExit,
+  type SpawnToExitOptions,
+} from "cubby/tooling/run";
 
 import { z } from "zod";
 import { devFixturePackSchema } from "./fixtures.ts";
@@ -104,37 +109,55 @@ async function freePort(port: number, strict: boolean): Promise<number> {
   }
   throw new Error("No local port available");
 }
-const ownedChildren = new Set<ChildProcess>();
-let cancelled = false;
-let supervising = false;
-function terminateOwnedChildren(): void {
-  cancelled = true;
-  for (const child of ownedChildren) {
-    if (child.exitCode !== null || !child.pid) continue;
-    try {
-      process.kill(-child.pid, "SIGTERM");
-    } catch {
-      /* Already exited. */
-    }
+function signalGroup(pid: number | undefined, signal: NodeJS.Signals): void {
+  try {
+    if (pid) process.kill(-pid, signal);
+  } catch {
+    /* Already exited. */
   }
 }
-
-async function run(
-  profile: DevProfile,
+/**
+ * A child leading its own process group, owned by the enclosing scope.
+ * `exited` settles when the leader exits, even while a descendant holds its
+ * output pipes; `closed` settles once that output has drained. Closing the
+ * scope (success, failure or a SIGINT/SIGTERM interrupt) SIGTERMs the group,
+ * leader gone or not, and SIGKILLs whatever remains after 3 s.
+ */
+const ownedChild = (
   command: string,
-  args: string[],
-  extra: Record<string, string> = {},
-): Promise<void> {
-  await runOrThrow(command, args, {
-    cwd: profile.repoRoot,
-    env: { ...devProcessEnvironment(profile), ...extra },
-    stdio: "inherit",
-    detached: supervising,
-    describe: (status) => `${command} ${args[0]} exited ${status}`,
-    onSpawn: (child) => ownedChildren.add(child),
-    onClose: (child) => ownedChildren.delete(child),
-  });
-}
+  args: readonly string[],
+  options: SpawnToExitOptions,
+) =>
+  Effect.acquireRelease(
+    Effect.sync(() => {
+      let child!: ChildProcess;
+      const closed = spawnToExit(command, args, {
+        ...options,
+        detached: true,
+        onSpawn: (spawned) => {
+          child = spawned;
+          options.onSpawn?.(spawned);
+        },
+      });
+      // A failed spawn emits no "exit"; `closed` carries its rejection.
+      const exited = Promise.race([
+        closed,
+        new Promise<number>((resolve) =>
+          child.once("exit", (code, signal) =>
+            resolve(code ?? signalStatus(signal)),
+          ),
+        ),
+      ]);
+      return { pid: child.pid, exited, closed };
+    }),
+    ({ pid }) =>
+      Effect.promise(async () => {
+        if (!pid) return;
+        signalGroup(pid, "SIGTERM");
+        await untilGone(() => groupIsAlive(pid), 3_000);
+        signalGroup(pid, "SIGKILL");
+      }),
+  );
 function installEnvironment(profile: DevProfile): void {
   const safe = devProcessEnvironment(profile);
   for (const key of Object.keys(process.env))
@@ -156,6 +179,21 @@ async function seedCore(origin: string): Promise<void> {
   );
 }
 
+async function workerHealthy(profile: DevProfile): Promise<true> {
+  const response = await fetch(`${profile.origin}/__dev/health`, {
+    signal: AbortSignal.timeout(3_000),
+  });
+  const body = z
+    .object({ devId: z.string(), database: z.string() })
+    .parse(await response.json());
+  if (
+    !response.ok ||
+    body.devId !== profile.id ||
+    body.database !== profile.name
+  )
+    throw new Error("Worker health identity mismatch");
+  return true;
+}
 async function readiness(session: Session) {
   const response = await fetch(`${session.origin}/__dev/ready`, {
     signal: AbortSignal.timeout(3_000),
@@ -205,6 +243,11 @@ async function stop(profile: DevProfile): Promise<void> {
   session.readiness = "stopped";
   writeSession(profile, session);
 }
+const links = (profile: DevProfile) => ({
+  origin: profile.origin,
+  explorerURL: `${profile.origin}/cdn-cgi/local/explorer`,
+  inspectorURL: `http://localhost:${profile.inspectorPort}`,
+});
 function printLinks(session: Session): void {
   console.log(
     `[dev] ${session.profile}: ${session.origin}\n[dev] Login: ${session.origin}/__dev/login\n[dev] Explorer: ${session.explorerURL}\n[dev] Inspector: ${session.inspectorURL}\n[dev] Postgres: localhost:55432/${session.database}\n[dev] Discovery: ${session.stateDir}/session.json`,
@@ -216,7 +259,6 @@ async function start(profile: DevProfile, preview: boolean): Promise<void> {
     throw new Error(
       "Integration peers run under Vite HMR; use pnpm dev integrations. Built preview currently supports the offline profile.",
     );
-  cancelled = false;
   const previous = readSession(profile);
   const mode = preview ? "preview" : "development";
   if (previous && alive(previous)) {
@@ -252,254 +294,213 @@ async function start(profile: DevProfile, preview: boolean): Promise<void> {
     Reflect.deleteProperty(selectedEnvironment, key);
   profile = resolveDevProfile(root, selectedEnvironment);
   mkdirSync(profile.stateDir, { recursive: true });
-  let child: ChildProcess | undefined;
-  let interrupted = false;
   const session: Session = {
     schemaVersion: 1,
     id: profile.id,
     profile: profile.profile,
     mode,
-    origin: profile.origin,
+    ...links(profile),
     database: profile.name,
     stateDir: profile.stateDir,
     supervisorPid: process.pid,
     supervisorIdentity: processIdentity(process.pid),
     startedAt: new Date().toISOString(),
     readiness: "starting",
-    explorerURL: `${profile.origin}/cdn-cgi/local/explorer`,
-    inspectorURL: `http://localhost:${profile.inspectorPort}`,
     phases: {},
   };
   writeSession(profile, session);
-  const signal = () => {
-    interrupted = true;
-    terminateOwnedChildren();
-  };
-  supervising = true;
-  process.once("SIGINT", signal);
-  process.once("SIGTERM", signal);
-  const phase = async (name: string, operation: () => Promise<void>) => {
-    if (cancelled) throw new Error("Development startup cancelled");
-    const started = performance.now();
-    await operation();
-    if (cancelled) throw new Error("Development startup cancelled");
-    session.phases[name] = Math.round(performance.now() - started);
-    writeSession(profile, session);
-  };
-  try {
-    await phase("postgres", () =>
-      run(profile, process.execPath, [
-        "apps/web/tooling/dev-services/dev-db.ts",
-        "up",
-      ]),
+  const phase = (name: string, operation: Effect.Effect<unknown>) =>
+    Effect.gen(function* () {
+      const started = performance.now();
+      yield* operation;
+      session.phases[name] = Math.round(performance.now() - started);
+      writeSession(profile, session);
+    });
+  const step = (
+    command: string,
+    args: string[],
+    extra: Record<string, string> = {},
+  ) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { exited } = yield* ownedChild(command, args, {
+          cwd: profile.repoRoot,
+          env: { ...devProcessEnvironment(profile), ...extra },
+          stdio: "inherit",
+        });
+        const status = yield* Effect.promise(() => exited);
+        if (status !== 0)
+          throw new Error(`${command} ${args[0]} exited ${status}`);
+      }),
     );
-    profile = await resolveOwnedDevProfile(root, selectedEnvironment);
+  const build = step("pnpm", ["--dir", profile.webRoot, "run", "build:cf"], {
+    CUBBY_DEV_PREVIEW_BUILD: "true",
+  });
+  /** One runtime launch through its exit; true when a startup port collision needs another. */
+  const launch = (attempt: number) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        let logs = "";
+        const runtime = yield* ownedChild(
+          "pnpm",
+          [
+            "exec",
+            "vite",
+            preview ? "preview" : "dev",
+            "--port",
+            String(profile.port),
+            "--strictPort",
+          ],
+          {
+            cwd: profile.webRoot,
+            // The runtime's lifecycle plugin exits if this supervisor dies.
+            env: {
+              ...devProcessEnvironment(profile),
+              CUBBY_DEV_SUPERVISOR_PID: String(process.pid),
+            },
+            stdio: ["ignore", "pipe", "pipe"],
+            onSpawn: (child) => {
+              for (const stream of [child.stdout, child.stderr])
+                stream?.on("data", (chunk) => {
+                  const text = String(chunk);
+                  logs = (logs + text).slice(-64_000);
+                  process.stdout.write(text);
+                  writeFileSync(
+                    path.join(profile.stateDir, "runtime.log"),
+                    logs,
+                    { mode: 0o600 },
+                  );
+                });
+            },
+          },
+        );
+        const { pid } = runtime;
+        session.runtimePid = pid;
+        session.runtimeIdentity = pid ? processIdentity(pid) : undefined;
+        writeSession(profile, session);
+        const exited = Effect.promise(() => runtime.exited);
+        const ready = yield* Effect.raceFirst(
+          Effect.gen(function* () {
+            yield* phase(
+              "runtime",
+              Effect.promise((signal) =>
+                pollUntil(() => workerHealthy(profile), {
+                  label: "Worker health",
+                  timeoutMs: 180_000,
+                  intervalMs: 500,
+                  retryOnError: true,
+                  signal,
+                }),
+              ),
+            );
+            yield* phase(
+              "fixtures",
+              Effect.promise(() => seedCore(profile.origin)),
+            );
+            yield* phase(
+              "readiness",
+              Effect.promise((signal) =>
+                retryWithBackoff(() => readiness(session), {
+                  delayFor: ({ ok }, attempt) =>
+                    ok || attempt >= 9 ? null : 500,
+                  signal,
+                }),
+              ),
+            );
+            return true;
+          }),
+          exited.pipe(Effect.as(false)),
+        );
+        if (!ready) {
+          // A failed Vite can leave children holding ports and its output
+          // pipes; reap this launch so the log below is complete.
+          signalGroup(pid, "SIGKILL");
+          yield* Effect.promise(() => runtime.closed);
+          // Port probes cannot reserve a later bind. Retry only startup address collisions.
+          if (
+            attempt >= 3 ||
+            !/EADDRINUSE|Port \d+ is already in use/u.test(logs)
+          )
+            throw new Error("Worker exited before readiness");
+          return true;
+        }
+        session.readiness = "ready";
+        writeSession(profile, session);
+        printLinks(session);
+        console.log(
+          `[dev] Startup phases (ms): ${JSON.stringify(session.phases)}`,
+        );
+        const status = yield* exited;
+        if (status !== 0)
+          throw new Error(
+            `Worker exited ${status}; see ${profile.stateDir}/runtime.log`,
+          );
+        return false;
+      }),
+    );
+  const supervise = Effect.gen(function* () {
+    yield* phase(
+      "postgres",
+      step(process.execPath, ["apps/web/tooling/dev-services/dev-db.ts", "up"]),
+    );
+    profile = yield* Effect.promise(() =>
+      resolveOwnedDevProfile(root, selectedEnvironment),
+    );
     const address = new URL(profile.databaseUrl).host;
     process.env.CUBBY_DEV_DB_ADDRESS = address;
-    await phase("wasm", () =>
-      run(profile, process.execPath, ["scripts/ensure.ts", "wasm"]),
+    yield* phase("wasm", step(process.execPath, ["scripts/ensure.ts", "wasm"]));
+    yield* phase(
+      "generator",
+      step(process.execPath, ["scripts/ensure.ts", "generate"]),
     );
-    await phase("generator", () =>
-      run(profile, process.execPath, ["scripts/ensure.ts", "generate"]),
-    );
-    await phase("database", () =>
-      run(profile, process.execPath, [
+    yield* phase(
+      "database",
+      step(process.execPath, [
         "apps/web/tooling/dev-services/dev-db.ts",
         "ready",
       ]),
     );
-    if (preview)
-      await phase("build", async () => {
-        await run(
-          profile,
-          "pnpm",
-          ["--dir", profile.webRoot, "run", "build:cf"],
-          { CUBBY_DEV_PREVIEW_BUILD: "true" },
-        );
-      });
-    for (let launchAttempt = 0; ; launchAttempt++) {
-      // Preview consumes immutable Build Output; rebuild only if a retry changes bindings.
-      if (preview && launchAttempt > 0)
-        await run(
-          profile,
-          "pnpm",
-          ["--dir", profile.webRoot, "run", "build:cf"],
-          {
-            CUBBY_DEV_PREVIEW_BUILD: "true",
-          },
-        );
-      const args = [
-        "exec",
-        "vite",
-        preview ? "preview" : "dev",
-        "--port",
-        String(profile.port),
-        "--strictPort",
-      ];
-      child = spawn("pnpm", args, {
-        cwd: profile.webRoot,
-        // The runtime's lifecycle plugin exits if this supervisor dies.
-        env: {
-          ...devProcessEnvironment(profile),
-          CUBBY_DEV_SUPERVISOR_PID: String(process.pid),
-        },
-        stdio: ["ignore", "pipe", "pipe"],
-        detached: true,
-      });
-      ownedChildren.add(child);
-      const launched = child;
-      child.once("close", () => ownedChildren.delete(launched));
-      child.on("error", () => {
-        interrupted = true;
-      });
-      let logs = "";
-      for (const stream of [child.stdout, child.stderr])
-        stream?.on("data", (chunk) => {
-          const text = String(chunk);
-          logs = (logs + text).slice(-64_000);
-          process.stdout.write(text);
-          writeFileSync(path.join(profile.stateDir, "runtime.log"), logs, {
-            mode: 0o600,
-          });
-        });
-      session.runtimePid = child.pid;
-      session.runtimeIdentity = child.pid
-        ? processIdentity(child.pid)
-        : undefined;
-      writeSession(profile, session);
-      try {
-        await phase("runtime", async () => {
-          let lastError: unknown;
-          for (let attempt = 0; attempt < 180; attempt++) {
-            if (interrupted || child?.exitCode !== null)
-              throw new Error("Worker exited before readiness");
-            try {
-              const response = await fetch(`${profile.origin}/__dev/health`, {
-                signal: AbortSignal.timeout(3_000),
-              });
-              const body = z
-                .object({ devId: z.string(), database: z.string() })
-                .parse(await response.json());
-              if (
-                !response.ok ||
-                body.devId !== profile.id ||
-                body.database !== profile.name
-              )
-                throw new Error("Worker health identity mismatch");
-              return;
-            } catch (error) {
-              lastError = error;
-              await delay(500);
-            }
-          }
-          throw new Error(
-            `Worker did not become healthy: ${String(lastError)}`,
-          );
-        });
-        await phase("fixtures", () => seedCore(profile.origin));
-        await phase("readiness", async () => {
-          for (let attempt = 0; ; attempt++) {
-            try {
-              await readiness(session);
-              return;
-            } catch (error) {
-              if (cancelled || child?.exitCode !== null || attempt >= 9)
-                throw error;
-              await delay(500);
-            }
-          }
-        });
-        break;
-      } catch (error) {
-        if (
-          !shouldRetryRuntime({
-            exited: child.exitCode !== null,
-            ready: false,
-            cancelled: interrupted || cancelled,
-            logs,
-            attempt: launchAttempt,
-          })
-        )
-          throw error;
-        // A failed Vite can leave workerd children holding ports; reap this launch.
-        if (child.pid) {
-          try {
-            process.kill(-child.pid, "SIGKILL");
-          } catch {
-            /* Already exited. */
-          }
-        }
-        const port = await freePort(profile.port + 1, false);
-        const inspectorPort = await freePort(
-          Math.max(profile.inspectorPort + 1, port + 1),
-          false,
-        );
-        selectedEnvironment.PORT = String(port);
-        selectedEnvironment.CUBBY_DEV_INSPECTOR_PORT = String(inspectorPort);
-        profile = resolveDevProfile(root, {
-          ...selectedEnvironment,
-          ...(address ? { CUBBY_DEV_DB_ADDRESS: address } : {}),
-        });
-        session.origin = profile.origin;
-        session.explorerURL = `${profile.origin}/cdn-cgi/local/explorer`;
-        session.inspectorURL = `http://localhost:${profile.inspectorPort}`;
-        session.runtimePid = undefined;
-        session.runtimeIdentity = undefined;
-        writeSession(profile, session);
-        console.log(
-          `[dev] Runtime port collision; relaunch ${launchAttempt + 1}/3 on ${profile.origin}, inspector ${profile.inspectorPort}`,
-        );
-      }
-    }
-    session.readiness = "ready";
-    writeSession(profile, session);
-    printLinks(session);
-    console.log(`[dev] Startup phases (ms): ${JSON.stringify(session.phases)}`);
-    await new Promise<void>((resolve, reject) => {
-      if (child?.exitCode !== null)
-        return reject(new Error("Worker exited during startup"));
-      child?.once("close", (code) =>
-        interrupted || code === 0
-          ? resolve()
-          : reject(
-              new Error(
-                `Worker exited ${code}; see ${profile.stateDir}/runtime.log`,
-              ),
-            ),
+    if (preview) yield* phase("build", build);
+    for (let attempt = 0; yield* launch(attempt); attempt++) {
+      const port = yield* Effect.promise(() =>
+        freePort(profile.port + 1, false),
       );
-    });
-    session.readiness = "stopped";
-  } catch (error) {
-    session.readiness = interrupted ? "stopped" : "failed";
-    throw error;
-  } finally {
-    signal();
-    await Promise.all(
-      [...ownedChildren].map(
-        (owned) =>
-          new Promise<void>((resolve) => {
-            if (owned.exitCode !== null) return resolve();
-            const timeout = setTimeout(() => {
-              if (owned.pid) {
-                try {
-                  process.kill(-owned.pid, "SIGKILL");
-                } catch {
-                  /* Already exited. */
-                }
-              }
-              resolve();
-            }, 3_000);
-            owned.once("close", () => {
-              clearTimeout(timeout);
-              resolve();
-            });
-          }),
-      ),
-    );
-    writeSession(profile, session);
-    process.removeListener("SIGINT", signal);
-    process.removeListener("SIGTERM", signal);
-  }
+      const inspectorPort = yield* Effect.promise(() =>
+        freePort(Math.max(profile.inspectorPort + 1, port + 1), false),
+      );
+      selectedEnvironment.PORT = String(port);
+      selectedEnvironment.CUBBY_DEV_INSPECTOR_PORT = String(inspectorPort);
+      profile = resolveDevProfile(root, {
+        ...selectedEnvironment,
+        ...(address ? { CUBBY_DEV_DB_ADDRESS: address } : {}),
+      });
+      Object.assign(session, links(profile), {
+        runtimePid: undefined,
+        runtimeIdentity: undefined,
+      });
+      writeSession(profile, session);
+      console.log(
+        `[dev] Runtime port collision; relaunch ${attempt + 1}/3 on ${profile.origin}, inspector ${profile.inspectorPort}`,
+      );
+      // Preview consumes immutable Build Output; rebuild only if a retry changes bindings.
+      if (preview) yield* build;
+    }
+  });
+  // Interrupting the run closes every scope, which stops each owned child.
+  const interrupt = new AbortController();
+  const onSignal = () => interrupt.abort();
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
+  const exit = await Effect.runPromiseExit(supervise, {
+    signal: interrupt.signal,
+  });
+  process.removeListener("SIGINT", onSignal);
+  process.removeListener("SIGTERM", onSignal);
+  const failure =
+    Exit.isFailure(exit) && !Exit.hasInterrupts(exit) ? exit.cause : undefined;
+  session.readiness = failure ? "failed" : "stopped";
+  writeSession(profile, session);
+  if (failure) throw Cause.squash(failure);
 }
 
 async function diagnostics(
@@ -583,11 +584,19 @@ async function main(): Promise<void> {
   if (command === "down") return stop(profile);
   if (command === "reset") {
     await stop(profile);
-    await run(profile, process.execPath, [
-      "apps/web/tooling/dev-services/dev-db.ts",
-      "reset",
-      ...(args.includes("--reseed") ? ["--reseed"] : []),
-    ]);
+    await runOrThrow(
+      process.execPath,
+      [
+        "apps/web/tooling/dev-services/dev-db.ts",
+        "reset",
+        ...(args.includes("--reseed") ? ["--reseed"] : []),
+      ],
+      {
+        cwd: profile.repoRoot,
+        env: devProcessEnvironment(profile),
+        stdio: "inherit",
+      },
+    );
     rmSync(path.join(profile.stateDir, "cloudflare"), {
       recursive: true,
       force: true,
@@ -639,7 +648,10 @@ if (process.argv[1] === import.meta.filename)
           session: null,
         }),
       );
-    else console.error(`[dev] ${String(error)}`);
+    else
+      console.error(
+        `[dev] ${String(error)}${error instanceof Error && error.cause ? `: ${String(error.cause)}` : ""}`,
+      );
     process.exitCode = 1;
   });
 
@@ -652,28 +664,13 @@ async function launchLocalDevSimulator(
     throw new Error(
       "The development session selects the simulator server; omit --server.",
     );
-  await new Promise<void>((resolve, reject) => {
-    const child = spawn(
-      "pnpm",
-      [
-        "apple",
-        "sim",
-        "--server",
-        server,
-        ...args.filter((arg) => arg !== "--"),
-      ],
-      {
-        cwd: path.resolve(import.meta.dirname, "../../../.."),
-        stdio: "inherit",
-      },
-    );
-    child.once("error", reject);
-    child.once("exit", (code, signal) =>
-      code === 0
-        ? resolve()
-        : reject(
-            new Error(`Local simulator launch failed (${signal ?? code}).`),
-          ),
-    );
-  });
+  await runOrThrow(
+    "pnpm",
+    ["apple", "sim", "--server", server, ...args.filter((arg) => arg !== "--")],
+    {
+      cwd: root,
+      stdio: "inherit",
+      describe: (status) => `Local simulator launch failed (${status}).`,
+    },
+  );
 }

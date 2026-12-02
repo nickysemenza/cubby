@@ -93,6 +93,32 @@ describe("Gmail Better Auth token boundary", () => {
     expect(fetcher).not.toHaveBeenCalled();
   });
 
+  it("rejects an aborted refresh read with the abort reason, not a reconnect", async () => {
+    const caller = new AbortController();
+    const lapsed = new Error("Synthetic lapsed claim");
+    const resolve = createGmailAccessTokenResolver({
+      store: {
+        findGoogleAccount: async () => account(),
+        updateGoogleAccount: async () => undefined,
+      },
+      clientId: "client-placeholder",
+      clientSecret: "secret-placeholder",
+      now: () => NOW,
+      signal: caller.signal,
+      fetcher: async () =>
+        new Response(
+          new ReadableStream({
+            start(body) {
+              caller.abort(lapsed);
+              body.error(new Error(lapsed.message));
+            },
+          }),
+        ),
+    });
+
+    await expect(resolve("user-placeholder")).rejects.toBe(lapsed);
+  });
+
   it("reports reconnect when Better Auth has no refresh token", async () => {
     const resolve = createGmailAccessTokenResolver({
       store: {

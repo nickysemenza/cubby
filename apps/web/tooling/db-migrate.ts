@@ -11,6 +11,7 @@ import { readMigrationFiles, type MigrationMeta } from "drizzle-orm/migrator";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/pg-core/async";
 
+import { retryWithBackoff } from "@cubby/shared/retry";
 import { z } from "zod";
 
 import { ensureDbExtensions } from "./db-extensions";
@@ -138,19 +139,16 @@ const isLockContention = (error: unknown) => {
   return false;
 };
 
-export async function retryingLockContention<T>(
+export const retryingLockContention = <T>(
   statement: () => Promise<T>,
   { retries = LOCK_RETRIES, delayMs = 1_000 } = {},
-): Promise<T> {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return await statement();
-    } catch (error) {
-      if (attempt >= retries || !isLockContention(error)) throw error;
-      await new Promise((resolve) => setTimeout(resolve, delayMs));
-    }
-  }
-}
+): Promise<T> =>
+  retryWithBackoff(statement, {
+    delayFor: (outcome, attempt) =>
+      outcome.ok || attempt >= retries || !isLockContention(outcome.error)
+        ? null
+        : delayMs,
+  });
 
 const NAME = String.raw`(?:"[^"]+"|[A-Za-z_][\w$]*)(?:\.(?:"[^"]+"|[A-Za-z_][\w$]*))?`;
 const NAMES = String.raw`${NAME}(?:\s*,\s*${NAME})*`;

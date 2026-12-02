@@ -1,4 +1,5 @@
 import { drainProgress } from "@cubby/schemas/kernel/background-work";
+import { renewEvery } from "@cubby/shared/retry";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -41,11 +42,7 @@ export const drainPass = definePass({
   async run(db, raw, claim) {
     const { pending, ...progress } = cursorSchema.parse(raw);
     const end = Date.parse(progress.startedAt) + MAX_DRAIN_MS;
-    const heartbeat = setInterval(() => {
-      void claim.renew().catch(() => {
-        // SILENT: the next fence rejects a lost claim.
-      });
-    }, 30_000);
+    const stopRenewing = renewEvery(30_000, () => claim.renew());
     try {
       const { runProductionKernel } = await import("~/server/kernel/api");
       return await withExplicitDrain(async () => {
@@ -127,7 +124,7 @@ export const drainPass = definePass({
         };
       });
     } finally {
-      clearInterval(heartbeat);
+      await stopRenewing();
     }
   },
 });

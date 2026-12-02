@@ -10,6 +10,7 @@
  */
 import { appendFileSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { extname, join, sep } from "node:path";
+import { retryWithBackoff } from "@cubby/shared/retry";
 
 const [directory] = process.argv.slice(2);
 if (!directory) throw new Error("usage: publish.ts <dir>");
@@ -47,9 +48,9 @@ const files = readdirSync(directory, { recursive: true, encoding: "utf8" })
 // HTTP/2 connection (NGHTTP2_ENHANCE_YOUR_CALM); bound them and retry
 // transient network failures. Any file that still fails fails the publish.
 async function put(directory: string, file: string) {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      const response = await fetch(new URL(prefix + file, NX_CACHE_URL), {
+  const response = await retryWithBackoff(
+    () =>
+      fetch(new URL(prefix + file, NX_CACHE_URL), {
         method: "PUT",
         headers: {
           authorization: `Bearer ${NX_CACHE_TOKEN}`,
@@ -58,19 +59,15 @@ async function put(directory: string, file: string) {
             "application/octet-stream",
         },
         body: readFileSync(join(directory, file)),
-      });
-      if (response.ok) return;
-      if (response.status < 500 || attempt === 3)
-        throw new Error(`PUT ${file}: HTTP ${response.status}`);
-    } catch (error) {
-      if (
-        attempt === 3 ||
-        (error instanceof Error && error.message.startsWith("PUT "))
-      )
-        throw error;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 500 * attempt));
-  }
+      }),
+    {
+      delayFor: (outcome, attempt) =>
+        attempt < 2 && (!outcome.ok || outcome.value.status >= 500)
+          ? 500 * (attempt + 1)
+          : null,
+    },
+  );
+  if (!response.ok) throw new Error(`PUT ${file}: HTTP ${response.status}`);
 }
 const queue = [...files];
 await Promise.all(

@@ -2,6 +2,7 @@ import { runEntityId } from "@cubby/schemas/identifiers";
 import { importRunAgentIdentity } from "@cubby/schemas/import-run-agent";
 import { purchaseAgentEvent } from "@cubby/schemas/purchase-import";
 import { runStatusEnded } from "@cubby/schemas/run-work-progress";
+import { renewEvery } from "@cubby/shared/retry";
 import { z } from "zod";
 
 import { quietHoursEnd } from "~/lib/household-date";
@@ -25,20 +26,6 @@ const dispatchCursor = z.object({
   drainAdmitted: z.literal(true).optional(),
   coordinator: z.literal(true),
 });
-
-export function renewRunClaim(claim: Claim, whileLive?: () => Promise<void>) {
-  const heartbeat = setInterval(() => {
-    void claim
-      .renew()
-      .then(async (live) => {
-        if (live) await whileLive?.();
-      })
-      .catch(() => {
-        // SILENT: the next fence reports lost ownership.
-      });
-  }, 30_000);
-  return () => clearInterval(heartbeat);
-}
 
 /** Advance one coordinator slice under the same Run Pass as other execution. */
 export async function runCoordinatorPage(
@@ -130,7 +117,9 @@ export async function runCoordinatorPage(
       throw error;
     }
   };
-  const stopRenewing = renewRunClaim(claim, maintainAssignments);
+  const stopRenewing = renewEvery(30_000, async () => {
+    if (await claim.renew()) await maintainAssignments();
+  });
   try {
     for (const event of cursor.events) {
       await claim.fence(db);
@@ -168,6 +157,6 @@ export async function runCoordinatorPage(
       }),
     };
   } finally {
-    stopRenewing();
+    await stopRenewing();
   }
 }

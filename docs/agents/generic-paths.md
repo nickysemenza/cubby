@@ -215,8 +215,14 @@ and retain their behavior checks; passing the helper's own tests proves only tha
   receive native errors.
 - Retries and waiting: `sleep`, `retryWithBackoff`, `pollUntil`
   (`@cubby/shared/retry`). `retryAfterMs` parses every received `Retry-After`;
-  callers keep their own default and bounds. Lazily loaded AI transport
-  (`decision-model.ts`, `gateway-forward.ts`) runs deadlines on Effect.
+  callers keep their own default and bounds. Every lease heartbeat uses
+  `renewEvery`: renewals never overlap, a tick that lands during a renewal runs
+  once it settles, and stopping awaits the one in flight; never a hand-rolled
+  `setInterval`. Lazily loaded AI transport
+  (`decision-model.ts`, `gateway-forward.ts`) runs deadlines on Effect, and
+  the Run detail's agent stream (`features/run/agent-observation.ts`)
+  reconnects on an Effect retry over `reconnectDelay`. Effect stays out of the
+  entry chunk and every other route's chunk.
   Provider failures retain HTTP status, full upstream response bodies, and
   original causes after bounded retries. UPC partial failures preserve successful
   lookups while carrying the failed provider diagnostic through the batch error.

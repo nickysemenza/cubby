@@ -95,6 +95,8 @@ let ownedProcessCleanupFailed = false;
 let activeChild: ReturnType<typeof spawn> | undefined;
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, () => {
+    // A second signal abandons cleanup, so a hung cleanup can still be broken.
+    if (interrupted) process.exit(signal === "SIGINT" ? 130 : 143);
     interrupted = true;
     failure = new Error(`Mac import E2E interrupted by ${signal}`);
     activeChild?.kill("SIGTERM");
