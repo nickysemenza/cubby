@@ -752,16 +752,30 @@ describe("isolated Mail coordinator replay", () => {
                             includes: `synthetic-replay-${index}-0`,
                           },
                           ...scriptedReads,
-                          mcp("resolve", "purchase_import", started.runId, {
-                            action: "mail_resolve",
-                            mailboxId,
-                            messageId: from("claim", "email.messageId"),
-                            checksum: from("claim", "read.checksum"),
-                            disposition: {
-                              kind: "unresolved",
-                              reason: "Synthetic missing itemization",
-                            },
-                          }),
+                          ...(readCode
+                            ? [
+                                call("resolve", "codemode", {
+                                  code: `const result = await tools.mcp__cubby__purchase_import(${JSON.stringify({ action: "mail_resolve", input: { mailboxId, messageId: mails[0]!.messageId, checksum: mails[0]!.rawChecksum, disposition: { kind: "unresolved", reason: "Synthetic missing itemization" } } })}); text(result);`,
+                                }),
+                                { check: "resolve", includes: "unsettled" },
+                              ]
+                            : [
+                                mcp(
+                                  "resolve",
+                                  "purchase_import",
+                                  started.runId,
+                                  {
+                                    action: "mail_resolve",
+                                    mailboxId,
+                                    messageId: from("claim", "email.messageId"),
+                                    checksum: from("claim", "read.checksum"),
+                                    disposition: {
+                                      kind: "unresolved",
+                                      reason: "Synthetic missing itemization",
+                                    },
+                                  },
+                                ),
+                              ]),
                           ...(sample.followingEmails ?? []).flatMap(
                             (_, followingIndex) => {
                               const id = `following-${followingIndex}`;

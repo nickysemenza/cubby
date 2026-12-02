@@ -8,6 +8,7 @@ import { z } from "zod";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
+import { withPiPublicationCheck } from "~/server/db/pi-write-context";
 import {
   email,
   ledgerParty,
@@ -148,16 +149,23 @@ describe("Email data quality", () => {
       orderMailId: oldSource.id,
     });
 
-    await setDataException(
-      ctx.db,
-      {
-        entityId: source.shortcode,
-        check: "email_original_missing",
-        reason: "unavailable",
-        note: "Searched the exact synthetic order and retained sibling sources.",
-      },
-      ctx.actor,
-    );
+    const closeMissingOriginal = () =>
+      setDataException(
+        ctx.db,
+        {
+          entityId: source.shortcode,
+          check: "email_original_missing",
+          reason: "unavailable",
+          note: "Searched the exact synthetic order and retained sibling sources.",
+        },
+        ctx.actor,
+      );
+    const scopedClose = () =>
+      withPiPublicationCheck(async (records) => {
+        expect(records).toEqual([source.id]);
+      }, closeMissingOriginal);
+    await scopedClose();
+    await expect(scopedClose()).rejects.toThrow("existing waiver");
     await refresh();
     const closed = await emailScaffold.read(ctx.db, {
       filters: { dataGap: ["email_original_missing"] },
@@ -195,6 +203,7 @@ describe("Email data quality", () => {
         eventIds: [newEvent.id],
       }),
     ).toBe(1);
+    await expect(scopedClose()).rejects.toThrow("sibling order");
     await refresh();
     const reopened = await emailScaffold.read(ctx.db, {
       filters: { dataGap: ["email_original_missing"] },

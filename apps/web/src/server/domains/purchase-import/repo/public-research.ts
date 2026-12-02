@@ -7,6 +7,7 @@ import {
   vendorAccountId,
   purchaseId,
   emailId,
+  parseEntityId,
 } from "@cubby/schemas/identifiers";
 import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
@@ -20,6 +21,10 @@ import { getDb } from "~/server/db/helpers/core";
 import {
   email,
   expense,
+  inventoryEntry,
+  planting,
+  shipment,
+  sourceTransactionRecord,
   product,
   purchase,
   run,
@@ -34,6 +39,34 @@ import { resolveForRead } from "~/server/kernel/identity";
 import { senderProofVendor } from "./import-vendor";
 
 export type PublicResearchSubject = { home: string; gtin: string | null };
+
+async function researchProduct(
+  db: Database,
+  target: NonNullable<Awaited<ReturnType<typeof resolveForRead>>>,
+) {
+  const q = getDb(db);
+  if (target.entity === "product") return productId.parse(target.id);
+  if (target.entity === "expense") {
+    const [line] = await q
+      .select({ product: expense.productId })
+      .from(expense)
+      .where(eq(expense.id, expenseId.parse(target.id)));
+    return line?.product ?? null;
+  } else if (target.entity === "inventory") {
+    const [entry] = await q
+      .select({ product: inventoryEntry.productId })
+      .from(inventoryEntry)
+      .where(eq(inventoryEntry.id, parseEntityId("inventory", target.id)));
+    return entry?.product ?? null;
+  } else if (target.entity === "planting") {
+    const [source] = await q
+      .select({ product: planting.sourceProductId })
+      .from(planting)
+      .where(eq(planting.id, parseEntityId("planting", target.id)));
+    return source?.product ?? null;
+  }
+  return null;
+}
 
 /** Build the outbound request from retained catalog identity. No model prose crosses this boundary. */
 export async function publicResearchSubject(
@@ -97,14 +130,7 @@ export async function publicResearchSubject(
     await assertPiRecordLeases(db, id, owner.user, [
       { entity: target.entity, id: record },
     ]);
-    let item = target.entity === "product" ? productId.parse(target.id) : null;
-    if (target.entity === "expense") {
-      const [line] = await q
-        .select({ product: expense.productId })
-        .from(expense)
-        .where(eq(expense.id, expenseId.parse(target.id)));
-      item = line?.product ?? null;
-    }
+    const item = await researchProduct(db, target);
     if (item) {
       barcode = normalizeGtin(
         (await loadPrimaryGtins(db, [item])).get(item) ?? "",
@@ -139,6 +165,35 @@ export async function publicResearchSubject(
                 and(eq(vendor.id, seller.vendor.id), isNull(vendor.deletedAt)),
               )
           )[0]?.site ?? null;
+    } else if (target.entity === "shipment") {
+      const [carrier] = await q
+        .select({ site: vendor.website })
+        .from(shipment)
+        .innerJoin(vendor, eq(shipment.carrierId, vendor.id))
+        .where(
+          and(
+            eq(shipment.id, parseEntityId("shipment", target.id)),
+            isNull(vendor.deletedAt),
+          ),
+        );
+      website = carrier?.site ?? null;
+    } else if (target.entity === "sourceTransactionRecord") {
+      // Match inside the household. Only an unambiguous registered public site can leave it.
+      const merchants = await q
+        .select({ site: vendor.website })
+        .from(sourceTransactionRecord)
+        .innerJoin(vendor, eq(sourceTransactionRecord.merchant, vendor.name))
+        .where(
+          and(
+            eq(
+              sourceTransactionRecord.id,
+              parseEntityId("sourceTransactionRecord", target.id),
+            ),
+            isNull(vendor.deletedAt),
+          ),
+        )
+        .limit(2);
+      website = merchants.length === 1 ? (merchants[0]?.site ?? null) : null;
     } else if (target.entity === "vendor") {
       website =
         (
@@ -175,6 +230,10 @@ export async function publicResearchSubject(
           )[0]?.site ?? null;
     }
   }
+  return publicIdentity(website, barcode);
+}
+
+function publicIdentity(website: string | null, barcode: string | null) {
   const domain = vendorWebsiteDomain(website);
   if (!website || !domain || SHARED_SENDER_DOMAINS.has(domain)) return null;
   const site = new URL(website);

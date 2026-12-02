@@ -330,17 +330,9 @@ usage records operation `agent.escalation`. A background Run whose free sources
 are all refused or spent lets the primary settle the Email rather than
 escalate onto paid funding.
 
-**Web research.** `research_web` asks the `standard` tier one public identity
-question (`vendor_identity` or `product_identity`) with the provider's hosted
-web search (OpenAI Responses `web_search`, Claude `web_search` with at most
-three searches), outside the conversation. It sends the coordinator's question
-and stated public facts, never the Email. An answer must cite at least one
-source (url, title, verbatim quote) or it is refused. Each Email may spend two
-calls, cited or not; spent calls survive re-claims and recovery, and each
-call's usage records operation `agent.web_research`. Funding follows the
-escalation check, so research adds no spend authority. Sources feed Vendor
-`distinctFrom`, a new Vendor's website and notes, and Product identity notes;
-web pages never prove what the household paid.
+The coordinator can use [public identity research](#coordinator-code-mode-and-public-research)
+for seller or Product identity. Only private source evidence can establish what
+the household paid.
 
 **Extraction budgets.** The RunOperation ledger owns claim-evidence extraction
 budgets across Runs: two primary submissions (initial plus repair) and one
@@ -767,8 +759,10 @@ and retains its budgets with the durable task. Scripts have no network,
 module, filesystem or Worker bindings.
 
 Public identity research takes the selected record. The host reads its current
-claim, retained seller domain and any canonical barcode, then constructs the
-search request. A separate fetch connects over TLS to a validated public
+claim, retained seller, maker or carrier domain and any canonical barcode,
+then constructs the search request. It permits one hosted search per call.
+A registered carrier, seed packet or stocked Product can supply that identity
+for its leased record. Tracking numbers and bank text stay within Cubby. A separate fetch connects over TLS to a validated public
 address for the seller's home page. It checks each redirect, bounds the
 response to 128 KiB and five seconds, and extracts text for verifying literal
 quotes. A new lookup spends one of two attempts per record and one of four per
@@ -781,8 +775,8 @@ The default replay uses ordinary tools.
 
 Compare identical synthetic corpus, models, effort and repeats with
 `MAIL_REPLAY_READ_CODE` unset and set to `1`. `MAIL_REPLAY_SCRIPTED=1` exercises
-both orchestration paths without inference; its identical two-read workload
-proves plumbing, not token savings or extraction quality.
+both orchestration paths without inference. The scripted case reads two pages,
+records a scoped mail disposition and checks that a forbidden control is refused.
 An input case can include `followingEmails` to settle several originals in one
 Run. Outcomes are checked by each Email's durable identity, and costs cover
 the whole Run. Case disagreements include every Email in the Run. Reports

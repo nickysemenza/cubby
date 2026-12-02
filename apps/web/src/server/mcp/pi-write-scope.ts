@@ -209,6 +209,7 @@ export async function assertPiWriteScope(
       (action === "finance.converge" ||
         action === "finance.allocate_settlement" ||
         action === "entity.bulkUpdate" ||
+        action === "data_exception.set_exception" ||
         action === "shipments.associate" ||
         action === "nutrition.recompute_one" ||
         action === "entity_graph.discover" ||
@@ -221,6 +222,28 @@ export async function assertPiWriteScope(
         action === "product_enrichment.verify_images")
     )
       bounded.add(action);
+    if (
+      owner.purpose === "mail_import" &&
+      action === "purchase_import.mail_resolve" &&
+      mailResolveInput.parse(args).disposition.kind === "unresolved"
+    ) {
+      // The Mail writer stores the unresolved judgment on this Email and Run.
+      scriptTargets.add(id);
+      bounded.add(action);
+    }
+    if (
+      owner.purpose === "photo_inventory" &&
+      action === "run.propose_groups"
+    ) {
+      const input = proposePhotoGroupsInput.parse(args);
+      for (const key of [
+        ...input.groups.map((group) => group.groupKey),
+        ...(input.removeGroupKeys ?? []),
+      ])
+        scriptTargets.add(`proposal:${key}`);
+      scriptTargets.add(id);
+      bounded.add(action);
+    }
     // The heartbeat writer counts the exact active assignments before renewing them.
     if (action === "run.member_session_heartbeat" && !scriptTargets.size)
       return;
@@ -759,6 +782,12 @@ async function checkCohortFieldEdit(
  * boundary checks any further records the domain is actually about to affect. */
 function publicationRoot(action: string, args: AgentToolArguments) {
   switch (action) {
+    case "data_exception.set_exception":
+      requireProof(
+        args.check === "email_original_missing" &&
+          args.reason === "unavailable",
+      );
+      return { entity: "email", id: z.string().parse(args.entityId) } as const;
     case "shipments.associate":
       return {
         entity: "shipment",
@@ -1157,12 +1186,21 @@ async function checkPhotoScope(
         ),
       );
     }
+    const replacesBoundary =
+      boundary &&
+      (input.removeGroupKeys?.includes(boundary.groupKey) ||
+        input.groups.some((group) => group.groupKey === boundary.groupKey));
     const codes = [
-      ...new Set(
-        input.groups.flatMap((group) =>
+      ...new Set([
+        ...input.groups.flatMap((group) =>
           [...group.images, ...(group.skip ?? [])].map((photo) => photo.id),
         ),
-      ),
+        ...(replacesBoundary
+          ? [...boundary.images, ...(boundary.skip ?? [])].map(
+              (photo) => photo.id,
+            )
+          : []),
+      ]),
     ];
     if (codes.length)
       await unchanged(
