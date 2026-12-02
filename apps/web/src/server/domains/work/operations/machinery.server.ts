@@ -172,8 +172,7 @@ async function decideForRecord(
     (decision) => decision.field === GROUP_ANSWER_FIELD,
   );
   if (group.length) {
-    requireMemberControl(viewer);
-    if (input.entity === "email" && (!memberPartyId || viewer.runId))
+    if (input.entity === "email" && !memberPartyId)
       throw createAppError(
         "HOUSEHOLD_MEMBER_REQUIRED",
         "A household member must answer this purchaser group.",
