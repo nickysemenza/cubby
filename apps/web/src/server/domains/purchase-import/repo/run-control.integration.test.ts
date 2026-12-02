@@ -147,7 +147,11 @@ describe("purchase import run admission", () => {
       ) => updateAgentProgress(ctx.db, { ...progress, runId: subject.id }),
     });
     const env = {
-      claim: { token: crypto.randomUUID(), workClass: "routine" as const },
+      claim: {
+        token: crypto.randomUUID(),
+        workClass: "routine" as const,
+        sendBefore: Date.now() + 60_000,
+      },
       run: () => services,
       coordinator: () => fromPartial<PurchaseImportRunAgentRpc>({ dispatch }),
     };
