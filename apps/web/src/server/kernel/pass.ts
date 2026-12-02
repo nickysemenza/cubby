@@ -34,7 +34,7 @@ import {
   type ClaimedPass,
   type ClaimTarget,
 } from "./claim";
-import { withPassPage } from "./context";
+import { inExplicitDrain, touchDrainWork, withPassPage } from "./context";
 import type { Claim, Json, Pass, PassResult } from "./define";
 import { enterHouseholdGate, type WriteMode } from "./gate";
 import type { KernelRegistry } from "./registry";
@@ -80,10 +80,13 @@ export async function startPass(
     OR (NOT (${finished}) AND ("Pass"."availableAt" = 'infinity'::timestamp
       OR (NOT (${reviving}) AND "Pass"."claimToken" IS NULL AND "Pass"."waitCause" IS NULL
         AND "Pass"."transientFailures" > 0 AND "Pass"."availableAt" > now())))`;
-  const coalesceActive = pass.activeStart === "restart";
+  const coalesceActive = pass.activeStart !== undefined;
+  const restartNow = pass.activeStart === "restart-now";
   // A queued scan already covers new requests. Flag a rerun once it has started.
   const recordRestart = sql`("Pass".attempts < "Pass"."maxAttempts" OR ${reviving})
-    AND ("Pass"."claimToken" IS NOT NULL OR "Pass".cursor ? 'restartCursor'
+    AND ("Pass"."claimToken" IS NOT NULL
+      OR (${restartNow} AND "Pass".cursor->>'phase' = ${"draining"})
+      OR "Pass".cursor ? 'restartCursor'
       ${pass.restartFloorMs ? sql`OR "Pass".cursor ? 'censusStartedAt'` : sql``})`;
   const freshAt = pass.restartFloorMs
     ? sql`greatest(excluded."availableAt", CASE WHEN "Pass"."doneAt" IS NOT NULL
@@ -113,8 +116,10 @@ export async function startPass(
           coalesce(nullif(excluded.cursor, 'null'::jsonb), '{}'::jsonb) || jsonb_build_object(${"legacyJobs"}::text, "Pass".cursor->${"legacyJobs"})
           ELSE ${restartCursor(pass, sql`excluded.cursor`, sql`"Pass".cursor`)} END
         ELSE ${
-          pass.activeStart === "restart"
-            ? sql`CASE WHEN ${recordRestart}
+          pass.activeStart !== undefined
+            ? sql`CASE WHEN ${restartNow} AND "Pass"."claimToken" IS NULL
+                     AND "Pass".cursor->>'phase' = ${"draining"} THEN excluded.cursor
+            WHEN ${recordRestart}
             THEN coalesce(nullif("Pass".cursor, 'null'::jsonb), '{}'::jsonb)
               || jsonb_build_object(${"restartCursor"}::text, excluded.cursor)
             ELSE "Pass".cursor END`
@@ -132,7 +137,8 @@ export async function startPass(
         THEN NULL ELSE "Pass"."lastError" END,
       "runId" = coalesce(excluded."runId", "Pass"."runId"),
       "doneAt" = NULL, "cancelledAt" = NULL,
-      "availableAt" = CASE WHEN ${coalesceActive} AND (${finished}) THEN ${freshAt} WHEN (${coalesceActive} AND NOT (${reviving})) OR (${keepsWait}) THEN "Pass"."availableAt" ELSE least("Pass"."availableAt", excluded."availableAt") END,
+      "availableAt" = CASE WHEN ${coalesceActive} AND (${finished}) THEN ${freshAt} WHEN ${restartNow} AND "Pass"."claimToken" IS NULL THEN least("Pass"."availableAt", now())
+      WHEN (${coalesceActive} AND NOT (${reviving})) OR (${keepsWait}) THEN "Pass"."availableAt" ELSE least("Pass"."availableAt", excluded."availableAt") END,
       "wakeVersion" = CASE WHEN NOT (${finished}) AND (${coalesceActive} OR (${keepsWait})) THEN "Pass"."wakeVersion" ELSE "Pass"."wakeVersion" + 1 END, "updatedAt" = now()
     RETURNING ${passRoutineSql(sql`"Pass"`)} AS automatic, ${isoText(sql`"availableAt"`)} AS at, "availableAt" <= now() AS due,
       attempts < "maxAttempts" AS live,
@@ -140,6 +146,7 @@ export async function startPass(
         AND (NOT ${coalesceActive} OR "claimToken" IS NULL
         OR "claimDeadline" <= now()) AS claimable`);
   const row = started.rows[0];
+  if (row?.live) touchDrainWork("pass", pass.name, options.key ?? "default");
   // A pending Pass that spent its attempts keeps them until a member retries
   // it or a scheduled start revives it, so no runner can claim it and no wake
   // is owed. One revival per scheduled start bounds a Pass that always fails.
@@ -311,6 +318,7 @@ export async function runClaimedPages(
   while (
     claim.checkpoint &&
     !result.done &&
+    !result.waitForDaylight &&
     result.availableAt === undefined &&
     !result.itemError &&
     passPageHasTime(claim)
@@ -332,13 +340,21 @@ export async function runClaimedPages(
 export async function runOnePass(
   db: Database,
   registry: KernelRegistry,
+  onPage?: (name: string) => void,
 ): Promise<boolean> {
   return withTrace("kernel.pass.page", (span) =>
     withDatabaseRequestMetrics(span, async () => {
-      const claimed = await claimPass(db, [...registry.passes.values()]);
+      const claimed = await claimPass(
+        db,
+        [...registry.passes.values()].filter(
+          (pass) => !inExplicitDrain() || !pass.separateFromDrain,
+        ),
+      );
       span.setAttribute("kernel.pass.claimed", claimed !== null);
       if (!claimed) return false;
       span.setAttribute("kernel.pass.name", claimed.name);
+      touchDrainWork("pass", claimed.name, claimed.key);
+      onPage?.(claimed.name);
       const pass = registry.passes.get(claimed.name)!;
       const target = {
         table: "Pass" as const,
@@ -361,14 +377,15 @@ export async function runOnePass(
         span.setAttribute("kernel.pass.result_done", result.done);
         const itemError = result.itemError ? rawError(result.itemError) : null;
         const restartPending =
-          pass.activeStart === "restart"
+          pass.activeStart !== undefined
             ? sql`coalesce(cursor ? ${"restartCursor"}, false)`
             : sql`false`;
-        const restart = sql`${result.done} AND (${restartPending})`;
+        const restart = sql`${result.done || pass.activeStart === "restart-now"} AND (${restartPending})`;
         // A member's promotion lasts until the cycle ends: completion, a
         // restart, or a scheduled recheck with no wait behind it.
         const keepsPromotion =
           !result.done &&
+          !result.waitForDaylight &&
           (result.availableAt === undefined ||
             result.availableAt === null ||
             result.waitCause !== undefined ||
@@ -391,7 +408,7 @@ export async function runOnePass(
                 || jsonb_build_object('censusStartedAt', cursor->'censusStartedAt')`
             : resultCursor;
           const checkpoint =
-            pass.activeStart === "restart"
+            pass.activeStart !== undefined
               ? sql`CASE
                 WHEN ${restart} THEN ${restartCursor(pass, sql`cursor->${"restartCursor"}`, resultCursor)}
                 WHEN ${restartPending} THEN
@@ -415,7 +432,7 @@ export async function runOnePass(
             ELSE cursor END,
           "doneAt" = CASE WHEN "wakeVersion" = ${claimed.wakeVersion} AND ${result.done} AND NOT (${restartPending}) THEN now() ELSE NULL END,
           "availableAt" = CASE WHEN "wakeVersion" = ${claimed.wakeVersion} THEN CASE WHEN ${restart} THEN ${restartAt} ELSE ${nextAt} END ELSE CASE WHEN "waitCause" = ${kernelWaitCause.enum.funding} THEN "availableAt" ELSE least("availableAt", now()) END END,
-          "admittedAt" = CASE WHEN ${result.waitCause === "in_flight"} OR "wakeVersion" = ${claimed.wakeVersion} AND (${result.done} OR ${restart} OR ${result.waitCause === "sweep_turn"}) THEN NULL ELSE "admittedAt" END,
+          "admittedAt" = CASE WHEN ${(result.waitCause === "in_flight" && pass.activeStart !== "restart-now") || result.waitForDaylight === true} OR "wakeVersion" = ${claimed.wakeVersion} AND (${result.done} OR ${restart} OR ${result.waitCause === "sweep_turn"}) THEN NULL ELSE "admittedAt" END,
           attempts = CASE WHEN ${parked} THEN attempts ELSE 0 END,
           "transientFailures" = 0,
           "claimToken" = NULL, "claimDeadline" = NULL,

@@ -85,6 +85,7 @@ starts before the queued census begins share that census. An active
 
 | Pass                         | Key         | Checkpoint and outcome owner                                                                                                                                                                                                                                              |
 | ---------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `household.drain`            | `default`   | One authenticated explicit drain receipt and its progress. The claim owns the quiet-hours exception across runnable slices.                                                                                                                                               |
 | `run.execute`                | Run id      | Step-ledger, AI-work and mailbox-discovery Runs; the cursor names the generation and frozen provider page; `RunStep` and Run progress keep committed outcomes                                                                                                             |
 | `purchase.dispatch`          | Run id      | Queued agent events and hosted model Asks; the Durable Object keeps its Pi transcript and alarms                                                                                                                                                                          |
 | `derived.snapshot`           | `default`   | One ordered snapshot cursor: target, last UUID, page attempts and aggregate progress                                                                                                                                                                                      |
@@ -215,7 +216,24 @@ Member decision.
 
 Between 23:00 and 07:00 Pacific, a new automatic job waits before Cubby opens
 Postgres. Member requests and admitted work run at any hour. The 07:00 and
-19:00 mail checks recover missed starts. The morning check starts maintenance.
+19:00 mail checks recover missed starts. The first check admits daily upkeep.
+
+A member or Member session can start or join an explicit household drain
+through `machinery.drainNow` (MCP `machinery.drain_now`). It checks eligible
+mailboxes without recording a scheduled check, includes Pi record-work
+admission and admits due daily upkeep once. Background Work includes the
+drain receipt, phase and number of claims processed. The drain's Pass owns quiet-hours admission through runnable slices and named
+waits of up to 60 seconds on work it visited. A member can join and request
+another mail check. At 30 minutes the drain stops admitting work and reports
+`capped` with its runnable count. New routine starts follow the normal clock
+when the drain ends. A due coordinator dispatch runs in a separate delivery
+under its own claim. Provider deadlines, budget, stops and approval rules
+apply during a drain.
+
+`maintenance.run` starts or joins a maintenance Run with its own step
+ledger. Its cleanup and repair steps cover images, photos, Runs, retained
+originals, search artifacts and the calendar projection. Mail and Pi
+admission belong to the check shared by cron and the drain.
 
 Queue permits carry a claim opportunity. The next deadline uses the runner's
 eligibility predicates. The singleton `KernelWake.at` tracks the earliest admitted
@@ -238,7 +256,7 @@ retry of `email.purchase-discovery` resumes only its Email suggestion scan.
 A `maintenance.purchase-discovery` task requests mailbox planning only if its
 census start leaves the census with attempts remaining. A member can also
 request mailbox discovery directly. Each purchase census page requests Run
-recovery, as does daily maintenance.
+recovery. Daily upkeep also reconciles stopped Runs.
 
 `machinery` reads a record's scopes, gaps, inputs and Passes. `runWork` reads a Run's scopes, requesting Asks and Passes with stages and costs; Run waiting summaries read those claims. A Pass that reports a page duration keeps the latest twelve samples for pace and ETA. Recording a sample requires only the Pass claim fence. `needsYou` reports records requiring member input and serves the Work page, Home, navigation and MCP. The browser combines kernel gaps with distinct records from the member's human Work queue. Kernel rows come first, with their actions and ordering preserved. One kernel statement returns the requested page and exact combined count. The browser's filtered `/work/queue` list evaluates its sources live.
 

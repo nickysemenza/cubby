@@ -1,7 +1,29 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
+import { quietHoursEnd } from "~/lib/household-date";
+
 const active = new AsyncLocalStorage<boolean>();
 const routineScopeWork = new AsyncLocalStorage<boolean>();
+type DrainWork = { kind: "scope" | "ask" | "pass"; name: string; key: string };
+const explicitDrain = new AsyncLocalStorage<Map<string, DrainWork>>();
+
+export const inExplicitDrain = () => explicitDrain.getStore() !== undefined;
+export const withExplicitDrain = <T>(work: () => Promise<T>) =>
+  explicitDrain.run(new Map(), work);
+
+export function touchDrainWork(
+  kind: DrainWork["kind"],
+  name: string,
+  key: string,
+) {
+  explicitDrain
+    .getStore()
+    ?.set(JSON.stringify([kind, name, key]), { kind, name, key });
+}
+
+export const touchedDrainWork = () => [
+  ...(explicitDrain.getStore()?.values() ?? []),
+];
 
 /** Background providers yield durable work rather than polling a sibling invocation. */
 export const inWorkContext = (): boolean => active.getStore() === true;
@@ -27,7 +49,10 @@ export const withPassPage = <T>(
   routine: boolean,
   failures: number,
   work: () => Promise<T>,
-) => passPage.run({ routine, failures }, () => withScopeWorkClass(false, work));
+) =>
+  passPage.run({ routine, failures }, () =>
+    withScopeWorkClass(routine && inExplicitDrain() && !!quietHoursEnd(), work),
+  );
 export const routineGate = () =>
   isRoutineScopeWork() || passPage.getStore()?.routine === true;
 export const passPageLimit = (limit: number) =>

@@ -2,7 +2,10 @@ import { entitySchema } from "@cubby/schemas/entity";
 import { shortcodeEntities } from "@cubby/schemas/entity-manifest";
 import { anyShortcodeSchema } from "@cubby/schemas/identifiers";
 import { runShortcode } from "@cubby/schemas/identifiers";
-import { backgroundWork } from "@cubby/schemas/kernel/background-work";
+import {
+  backgroundWork,
+  drainProgress,
+} from "@cubby/schemas/kernel/background-work";
 import { machinery } from "@cubby/schemas/kernel/machinery";
 import {
   decisionChannel,
@@ -84,6 +87,13 @@ export const machineryContract = defineContract(
       }),
       output: backgroundWork,
       cache: { tags: [] },
+    }),
+    drainNow: mutation({
+      description:
+        "Start or join a household background drain at any hour. Uses current stops, approvals, and provider limits. Read background_work for progress.",
+      input: z.strictObject({}),
+      output: z.object({ id: drainProgress.shape.id, existing: z.boolean() }),
+      invalidates: ["runOnly"],
     }),
     runNow: mutation({
       exposure: "internal",

@@ -54,6 +54,7 @@ export type DispatchInput = {
 export type PurchaseCoordinatorClaim = {
   token: string;
   workClass: WorkClass;
+  drainAdmitted?: true;
 };
 
 /** The coordinator Durable Object's RPC surface. */

@@ -80,7 +80,7 @@ function purchaseAgentEnvironment(
   fence: () => Promise<void>,
   claimToken: () => string | undefined,
   beforeTurn: () => Promise<void>,
-  cohort: boolean,
+  quietTurn: () => boolean,
 ): PurchaseAgentEnvironment {
   // SAFETY: the workerd harness adds this service binding to the Worker; it
   // is deliberately absent from cloudflare.config.ts, so production never has it.
@@ -106,8 +106,7 @@ function purchaseAgentEnvironment(
             runId,
             request,
             async () => {
-              if (cohort && quietHoursEnd())
-                throw refusedBeforeSending(new QuietTurn());
+              if (quietTurn()) throw refusedBeforeSending(new QuietTurn());
               return send();
             },
             fence,
@@ -221,6 +220,7 @@ class PurchaseImportRunAgentHost
   private liveUntil = 0;
   private readonly admitted = new Set<Promise<unknown>>();
   private claimToken: string | undefined;
+  private drainAdmitted: true | undefined;
   // The Pass owns the durable morning deadline. A warm Pi continues its pending
   // request only under the replacement claim; a cold Pi recovers its submission.
   private daylightTurn?: () => void;
@@ -229,8 +229,11 @@ class PurchaseImportRunAgentHost
       this.ctx.id.name === importRunAgentIdentity(this.runId(), "agent_work")
     );
   }
+  private quietTurn() {
+    return !this.drainAdmitted && this.isCohort() && !!quietHoursEnd();
+  }
   private async beforeTurn() {
-    if (this.isCohort() && quietHoursEnd())
+    if (this.quietTurn())
       await new Promise<void>((resume) => {
         this.daylightTurn = resume;
       });
@@ -313,7 +316,7 @@ class PurchaseImportRunAgentHost
             () => this.executionFence(),
             () => this.claimToken,
             () => this.beforeTurn(),
-            this.isCohort(),
+            () => this.quietTurn(),
           ),
         );
       })
@@ -509,13 +512,17 @@ class PurchaseImportRunAgentHost
   ): Promise<T> {
     return this.admit(
       () =>
-        withScopeWorkClass(false, async () => {
-          if (await this.fenced()) return refused;
-          await fenceDispatch(this.env, this.ctx, this.runId(), claim.token);
-          await this.ctx.storage.put("cubby_admitted", claim.token);
-          this.claimToken = claim.token;
-          return work();
-        }),
+        withScopeWorkClass(
+          !!claim.drainAdmitted && !!quietHoursEnd(),
+          async () => {
+            if (await this.fenced()) return refused;
+            await fenceDispatch(this.env, this.ctx, this.runId(), claim.token);
+            await this.ctx.storage.put("cubby_admitted", claim.token);
+            this.claimToken = claim.token;
+            this.drainAdmitted = claim.drainAdmitted;
+            return work();
+          },
+        ),
       refused,
     );
   }
@@ -528,7 +535,7 @@ class PurchaseImportRunAgentHost
       claim,
       async () => {
         if (this.daylightTurn) {
-          if (quietHoursEnd()) return "quiet_hours" as const;
+          if (this.quietTurn()) return "quiet_hours" as const;
           this.daylightTurn();
           this.daylightTurn = undefined;
         }

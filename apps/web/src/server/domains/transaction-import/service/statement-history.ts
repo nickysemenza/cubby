@@ -7,7 +7,6 @@ import {
 } from "@cubby/shared/client-constants";
 
 import {
-  quietHoursEnd,
   householdLocalDate,
   householdDateTime,
   shiftPlainDate,
@@ -38,6 +37,7 @@ import {
   type Claim,
   type ScopeRef,
 } from "~/server/kernel/api";
+import { workAdmissionQuietHoursEnd } from "~/server/kernel/quiet-hours";
 import { publishWorkGap } from "~/server/kernel/work-publication";
 
 /** A committed answer can expose a new input, such as support for the
@@ -118,9 +118,9 @@ export const historyPasses = [
           shiftPlainDate(day, 1),
           QUIET_HOURS_END * 60,
         );
-        const morning = quietHoursEnd();
+        const morning = workAdmissionQuietHoursEnd();
         if (!cursor.active && morning)
-          return { done: false, cursor, availableAt: morning };
+          return { done: false, cursor, waitForDaylight: true };
         let id = cursor.active ?? (await nextHistoryOccurrence(db, cursor));
         if (!id) {
           const remaining = await remainingHistoryWork(db, cursor);

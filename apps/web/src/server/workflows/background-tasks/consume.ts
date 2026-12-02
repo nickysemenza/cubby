@@ -17,8 +17,6 @@ export interface BackgroundQueueConsumerPorts {
   readonly afterSuccess?: () => Promise<void>;
 }
 
-const BUDGET_MS = 20_000;
-
 const fromIso = (at: string | null | undefined) => (at ? new Date(at) : null);
 const earliestOf = (times: readonly (Date | null)[]) =>
   times.reduce<Date | null>(
@@ -42,7 +40,8 @@ export async function handleBackgroundQueueBatch(
   ports: BackgroundQueueConsumerPorts,
 ) {
   const { runProductionKernel } = await import("~/server/kernel/api");
-  const { kernelNextSql } = await import("~/server/kernel/runner");
+  const { KERNEL_SLICE_MS, kernelNextSql } =
+    await import("~/server/kernel/runner");
   const { productionKernel } = await import("~/server/kernel/kernel");
   const { repositoryQueries } =
     await import("~/server/db/repository-access.boundary");
@@ -68,7 +67,7 @@ export async function handleBackgroundQueueBatch(
       ).ringDueDeviceWork(db);
     const { result, future } = await collectDeliveryWakes(async () => {
       const { ran, exhausted } = await runProductionKernel(db, {
-        budgetMs: BUDGET_MS,
+        budgetMs: KERNEL_SLICE_MS,
       });
       let alertAt: Date | null;
       try {

@@ -24,15 +24,17 @@ export async function signalDaytimeAgentAdmission(tx: Database) {
 const dispatchCursor = z.object({
   runId: z.uuid(),
   events: z.array(purchaseAgentEvent).default([]),
+  drainAdmitted: z.literal(true).optional(),
 });
 
 /** Six live coordinators, including their model turns, tools and lifecycle work. */
 export const purchaseDispatchPass = definePass({
   name: "purchase.dispatch",
+  separateFromDrain: true,
   claimLimit: { partition: "household.agent-turns", slots: 6 },
   afterFailure: signalDaytimeAgentAdmission,
   async run(db, raw, claim) {
-    const cursor = dispatchCursor.parse(raw);
+    const { drainAdmitted, ...cursor } = dispatchCursor.parse(raw);
     const env = getPurchaseDispatchHostEnv();
     if (!env)
       throw new Error("Purchase dispatch host environment is unavailable");
@@ -44,12 +46,16 @@ export const purchaseDispatchPass = definePass({
           pending.push(work);
         },
       },
-      { token: claim.token, workClass: claim.workClass },
+      {
+        token: claim.token,
+        workClass: claim.workClass,
+        drainAdmitted,
+      },
     );
     const runId = runEntityId.parse(cursor.runId);
     const scope = await host.run(cursor.runId).loadScope();
-    const morning = scope.purpose === "agent_work" && quietHoursEnd();
-    if (morning) return { cursor, done: false, availableAt: morning };
+    if (scope.purpose === "agent_work" && !drainAdmitted && quietHoursEnd())
+      return { cursor, done: false, waitForDaylight: true };
     const coordinator = host.coordinator(
       importRunAgentIdentity(cursor.runId, scope.purpose),
     );
@@ -102,7 +108,7 @@ export const purchaseDispatchPass = definePass({
           return {
             cursor: { ...cursor, events: [] },
             done: false,
-            availableAt: quietHoursEnd() ?? new Date(),
+            waitForDaylight: true,
           };
         if (working !== true) {
           const stopped = await readRun(db, runId);

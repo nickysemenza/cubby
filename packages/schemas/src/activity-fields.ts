@@ -490,16 +490,6 @@ export const RUN_KINDS = {
         unit: "feeds",
         input: once,
       },
-      {
-        key: "mail-discovery",
-        scope:
-          "Starts discovery for connected mailboxes; those Runs own subsequent classification and purchase work.",
-        label: "Inbox scans",
-        purpose: "Starts each connected mailbox's inbox scan Run.",
-        action: "Starting inbox scans",
-        unit: "mailboxes",
-        input: once,
-      },
     ],
   },
   derived_refresh: {
