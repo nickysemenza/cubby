@@ -1100,10 +1100,11 @@ export const paymentMatching: Pick<
     // `c.reference` reads an id in any letter case and a shortcode in upper case.
     const uuidLike =
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
-    const choiceIdsOf = purchaseChoicesOf.map((values) =>
-      values
-        .filter((value) => uuidLike.test(value))
-        .map((v) => v.toLowerCase()),
+    const choiceIdsOf = purchaseChoicesOf.map((values, index) =>
+      canonicalUuids([
+        ...values.filter((value) => uuidLike.test(value)),
+        ...emailPurchaseChoicesOf[index]!.values(),
+      ]),
     );
     const choiceCodesOf = purchaseChoicesOf.map((values) =>
       values

@@ -31,7 +31,7 @@ it("carries event link decisions and unfinished connection work through the owne
       SELECT party.id,p."vendorId",p.shortcode FROM "Purchase" p CROSS JOIN "LedgerParty" party
       WHERE party.shortcode='LPY-ELNK';
       INSERT INTO "OrderMailEvent" ("orderMailId",event,"orderId","sourceKey")
-      SELECT original.id,'order_confirmation',original."rawChecksum",original."rawChecksum" FROM "OrderMail" original;
+      SELECT original.id,'confirmation',original."rawChecksum",original."rawChecksum" FROM "OrderMail" original;
       INSERT INTO "Email" (id,shortcode,"ledgerPartyId","mailboxId","messageId",checksum,status,"orderMailId")
       SELECT e.id,e.shortcode,original."ledgerPartyId",'synthetic',e.shortcode,original."rawChecksum",'unsettled',original.id
       FROM "Entity" e JOIN "OrderMail" original ON substr(original."rawChecksum",5)=substr(e.shortcode,5) WHERE e.kind='email';
@@ -99,13 +99,14 @@ it("carries event link decisions and unfinished connection work through the owne
     await migrateDatabase(db);
 
     expect(
-      (
-        await db.execute(sql`
+      await db.execute(
+        sql`
         SELECT e.shortcode, effect.decision, effect.active, effect."eventId"=event.id AS same_event
         FROM ${emailLinkDecisionsSql} effect JOIN "Email" e ON e.id=effect."emailId"
         JOIN "OrderMailEvent" event ON event."orderMailId"=e."orderMailId" ORDER BY e.shortcode
-      `)
-      ).rows,
+      `,
+        "objects",
+      ),
     ).toEqual([
       {
         shortcode: "EML-ACPT",

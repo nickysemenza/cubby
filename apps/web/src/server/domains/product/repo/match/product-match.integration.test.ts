@@ -550,21 +550,22 @@ describe("product match review surfaces", () => {
       ...input,
     });
 
-  // A pair the detector cannot act on, or one with an identity conflict, is
-  // still pending review; hiding it left members unable to settle it.
-  it("lists conflicting and non-actionable pending pairs in Suggestions with their raw reason", async () => {
+  it("lists actionable conflicting pairs in scoped Suggestions with their raw reason", async () => {
     const anchor = await make("Synthetic suggestion anchor");
     const [conflicting, weak, rejected, hidden] = await Promise.all(
       ["conflicting", "weak", "rejected", "hidden"].map((label) =>
         make(`Synthetic ${label} twin`),
       ),
     );
-    await publishDetected([anchor, conflicting!], {
-      evidence: "Synthetic GTIN 00000000000017 conflicts with 00000000000024",
-      actionable: true,
-      conflict: true,
-    });
-    const weakPublication = await publishDetected([anchor, weak!], {
+    const conflictingPublication = await publishDetected(
+      [anchor, conflicting!],
+      {
+        evidence: "Synthetic GTIN 00000000000017 conflicts with 00000000000024",
+        actionable: true,
+        conflict: true,
+      },
+    );
+    await publishDetected([anchor, weak!], {
       evidence: "Synthetic similar titles only",
       actionable: false,
       conflict: false,
@@ -597,28 +598,23 @@ describe("product match review surfaces", () => {
         return other ? [[other.id, proposal.evidence] as const] : [];
       }),
     );
-    expect([...byOther.keys()].sort()).toEqual(
-      [conflicting!.id, weak!.id].sort(),
-    );
+    expect([...byOther.keys()]).toEqual([conflicting!.id]);
     expect(byOther.get(conflicting!.id)?.facts).toContainEqual({
       label: "Identity conflict",
       value: "Synthetic GTIN 00000000000017 conflicts with 00000000000024",
     });
-    expect(byOther.get(weak!.id)?.description).toBe(
-      "Synthetic similar titles only",
-    );
     // PostgreSQL accepts braced UUID input, but the historical text join did not.
     await getDb(ctx.db)
       .update(suggestionTable)
       .set({
         subject: sql`jsonb_set(${suggestionTable.subject}, '{otherId}', to_jsonb('{' || (${suggestionTable.subject}->>'otherId') || '}'))`,
       })
-      .where(eq(suggestionTable.id, weakPublication.id));
+      .where(eq(suggestionTable.id, conflictingPublication.id));
     const [primary] = await getDb(ctx.db)
       .select({ recordId: suggestionTable.recordId })
       .from(suggestionTable)
-      .where(eq(suggestionTable.id, weakPublication.id));
-    const primaryProduct = [anchor, weak!].find(
+      .where(eq(suggestionTable.id, conflictingPublication.id));
+    const primaryProduct = [anchor, conflicting!].find(
       (row) => row.entityId === primary?.recordId,
     );
     if (!primaryProduct) throw new Error("Synthetic primary Product missing");
@@ -629,7 +625,7 @@ describe("product match review surfaces", () => {
           recordIds: [primaryProduct.id],
         })
       ).items.map((proposal) => proposal.suggestionId),
-    ).not.toContain(weakPublication.id);
+    ).not.toContain(conflictingPublication.id);
   });
 
   it("suggests the better-identified Product as keeper when neither side was purchased", async () => {

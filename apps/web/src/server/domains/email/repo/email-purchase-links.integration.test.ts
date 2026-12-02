@@ -311,8 +311,10 @@ describe("Email Purchase link decisions", () => {
       active: true,
     });
     await expectScopedLinksMatch();
+    const [dismissedLink] = (await facts(f.mail.id)).purchaseLinks;
     const survivorCommand = {
       ...(await command(f, "linked", survivor.shortcode)),
+      choiceBasis: dismissedLink!.choiceBasis!,
     };
     await decideEmailPurchase(ctx.db, survivorCommand, ctx.actor);
     const survivorFacts = await facts(f.mail.id);
