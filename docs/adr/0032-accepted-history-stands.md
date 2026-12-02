@@ -7,10 +7,7 @@ for reconciliation when its evidence content, decisions or exact inputs
 change, when an outstanding input settles, or when a member selects it for
 a Sweep. Other visits update the policy stamp and preserve the outcome.
 
-This reverses the history-wide reconsideration decision in
-[ADR 0029, section 11](0029-evidence-facts-and-reconcilers.md#11-changes-that-would-rewrite-history).
-A corrected rule leaves older accepted records as they are until one of
-those triggers applies. Members can select the affected records for
+Members can select the affected records for
 reevaluation and review the exact proposed changes when needed.
 
 Rebuildable projections, including fields derived directly from retained

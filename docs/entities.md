@@ -2369,7 +2369,39 @@ override cannot reuse it). An unpublished rollup stays missing, not a successful
 skips declared views. View explanations compare the displayed decision, not the view query time, so
 an unchanged live value is never reported as superseded.
 
+### Reconciler publication
+
+Keep the write gate, scope sequence and revision fence together. Discover
+keys from both evidence and the owning declaration. Include predicate
+membership for empty reads: the first matching row changes the answer just
+as much as updating an existing one. An unrelated row with the same table
+name is insufficient reason to invalidate a scope.
+
+A scope that publishes from a load outside the transaction must still own its
+claim. Compare both the input revisions and the target columns it read. A
+concurrent member edit wins that race. A dependency discovered during a
+locked reload but absent from its original fence requires another load.
+Gate contention, serialization conflicts and stale inputs have different
+diagnostics from a failed producer attempt. Preserve the pending work across
+all three. Commit downstream dirties with the output; a worker visiting a
+downstream scope earlier in the same batch must still see the later change.
+
+Resolve a retained record reference against the requested entity kind and
+follow its merge redirect to the live survivor. Keep the original identifier
+in its Evidence, Answer or Decision. A rejected observation can retire its
+record only when the owning policy proves that no other retained source,
+allocation or decision requires it. An unsupported record held by a decision
+keeps the decision and exposes the missing evidence. A payment or identity
+scope without an output can expose its action on the records named in the
+question. See [reconciler ownership](adr/0029-evidence-facts-and-reconcilers.md#reconciler-ownership).
+
 ### Stored results
+
+Email import questions are stored gaps published by `emailState`. Email and
+Product quality checks, conversion Problems and Expense research gaps are
+published by their declared owners with the corresponding derived inputs.
+Agent work reads those publications. A missing publication is incomplete
+coverage until its producer runs; an empty published result is a real zero.
 
 Named read snapshots hold Product, Inventory, Location, Project, Expense, Email and Shipment results.
 Each declaration names its typed value, decision, sort and publication-time columns; there is no
@@ -3842,7 +3874,7 @@ then uses a compatible retained Answer for the same feature and parsed input.
 Genuinely new producer work uses the full current envelope. Accepted records
 keep their state across rule and producer policy changes. The next eligible
 reconciliation uses current rules
-([ADR 0029 section 11](adr/0029-evidence-facts-and-reconcilers.md#11-changes-that-would-rewrite-history)).
+([reconciliation approval](adr/0029-evidence-facts-and-reconcilers.md#changes-that-would-rewrite-history)).
 
 #### Field decisions and automatic writes
 

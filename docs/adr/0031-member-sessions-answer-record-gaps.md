@@ -19,6 +19,13 @@ An explicitly started session records selected record assignments on its Run,
 with a renewable lease. The Pi uses the same assignments for a routine Run of up to twenty records with one cause. A live lease excludes both another Pi Run and a Member session. The purchase coordinator's six turn slots and household funding policy apply. The Agent admission Pass retries partial work reads independently of purchase discovery. A member cancellation holds its cause and outstanding records. A cohort that made no progress cannot trigger fresh work. A same-Run outcome receipt and a complete current Work
 read with no remaining Agent work are required to complete an assignment.
 
+The Pi answers Agent work and Evidence waits only. Member holds belong to
+the member. Every write uses the same catalog and owning proof as a Member
+session, with a receipt under its own Run. The Pi cannot authorize new
+spending beyond automatic policy, delete household data (including marking
+a kept Email unrelated), or resume AI work a member stopped. A standing
+purchaser choice for a group of Emails requires the member.
+
 ## Considered options
 
 - **Sessions claim queued Asks.** Rejected. Asks with an inline producer are

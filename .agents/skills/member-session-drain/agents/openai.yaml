@@ -1,4 +1,0 @@
-interface:
-  display_name: "Member Session Drain"
-  short_description: "Drain Cubby's record gaps with parallel workers"
-  default_prompt: "Use $member-session-drain to page Cubby's record gaps, partition them across parallel workers, and record researched suggestions with sources."

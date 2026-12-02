@@ -252,9 +252,7 @@ sequential, including across active sessions on a constrained host.
 
 ## Parallel lanes
 
-Default to 3–4 lanes in parallel, at most about 5, each editing disjoint files.
-Give broad multi-part lanes the stronger model and narrow mechanical lanes
-Terra. Every lane brief carries an explicit done-list and the toolchain setup
+Use the [working loop](../../AGENTS.md#working-loop) to choose lanes. Every lane brief carries an explicit done-list and the toolchain setup
 ([local development](../local-development.md#toolchain), plus `DEVELOPER_DIR`
 for [Apple](../../apps/apple/AGENTS.md#verification) lanes). A lane pushes its
 branch before long checks. A test already failing at the lane's base is

@@ -53,6 +53,9 @@
 - For websites that require login, use the member's signed-in Google Chrome;
   check it before asking them to log in or export, and report it if unavailable.
 
+For queue diagnosis, record-work sessions or release observation, use the
+[operations procedure](docs/agents/operations.md).
+
 ## Work tracking
 
 Search existing [GitHub Issues](https://github.com/nickysemenza/cubby/issues)

@@ -41,7 +41,7 @@ existing local-secret loader. Keep calls sequential and show sample sizes first.
    `confidenceTo`) are fractions from 0 to 1. The default lists only what needs a
    member; pass `disposition: ["guess"]` to read below-bar guesses. Every row
    carries its runner-up value and probability.
-   Luna/Sol may grade any sample independently from its captured evidence.
+   An independent grading model can grade a sample from its captured evidence.
    Lock the model grade before revealing acceptance or rejection. Keep model
    grades and member labels as separate evidence: automatic application is an
    outcome, member acceptance is a member label, and a member correction records
@@ -119,7 +119,7 @@ every Cubby-held value it disagrees with, without review.
    contract after scoring, preserve the original blind grades and report the
    policy-adjusted scores separately.
 3. `purchase_import_read.mail_triage_preview` runs the deployed full classification on one
-   Email: Jev followed by Luna only after uncertainty (optionally pin
+   Email: Jev followed by the configured relevance model only after uncertainty (optionally pin
    `decisionModel`). It publishes no Email changes; its diagnostic Run records
    model usage. Read `triage` separately from the final classification, and inspect
    `imageEvidence` and `usage` for image refusals, readability, bytes and costs.
@@ -197,7 +197,7 @@ every Cubby-held value it disagrees with, without review.
    operation for any requested correction. Report aggregate parity, unavailable
    cases, member grades, context gaps and funding substitutions separately.
 
-Keep the production Mail import coordinator on Luna, escalating to the
+Keep the configured production Mail import coordinator, escalating to the
 standard tier ([ADR 0027](../../../docs/adr/0027-tier-routed-models-on-a-funding-first-ladder.md)),
 until real held-out replay and member grading justify a change. The synthetic scripted mode checks plumbing
 only; it provides no model-quality evidence.
@@ -225,7 +225,7 @@ budget. CI sets `MAIL_PROMPT_BASELINE_ONLY=1` and checks the production prompt
 through Jev on manual CI dispatch only. The informational job is outside
 the required merge gate; fork PRs never receive the gateway credential.
 
-`MAIL_PROMPT_EVAL_STAGE=relevance` selects real Luna fallback calls;
+`MAIL_PROMPT_EVAL_STAGE=relevance` selects real relevance-model fallback calls;
 `both` also runs the decision stage, and the default `decision` keeps the CI suite small.
 Fallback reports distinguish raw model choices from completeness-guarded results.
 Calls use the production feature/schema with no database usage context; this is

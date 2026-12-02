@@ -60,9 +60,8 @@ recovery when Code Mode is unavailable.
      resolve a remaining identity choice. Keep other unresolved correspondence
      in Agent work or a named Evidence wait.
      - After commit refuses `PURCHASER_EVIDENCE_REQUIRED` `absent=ambiguous`,
-       add `question: "purchaser"`: Needs You asks which member bought it once
-       per sender; the answer is recorded for each current Email and never
-       kept as a precedent.
+       add `question: "purchaser"`: the member can identify the purchaser. A group answer saves the
+       purchaser on the Vendor Account for matching mail.
      - When the choice is whether this source belongs to an existing Purchase
        or is distinct, set `question: "purchase_link"` and name the Email's
        sole order ID and Vendor in `waitingOn`. A member answers with the Email
@@ -75,13 +74,6 @@ recovery when Code Mode is unavailable.
        proof. A stale checksum, stale link, missing immediate same-checksum
        ambiguity or any member link/outcome/purchaser decision refuses automatic
        correction and preserves the member's decision.
-   - A same-checksum Agent link that followed a retained identity/member
-     ambiguity can be corrected to `unresolved` with `question:
-     "purchase_link"` when no accepted import, financial association or
-     explicit member link decision exists. Cubby keeps the old receipt and
-     link decision history, removes only the Agent's active link, and records
-     the member question. Never use this correction to replace an import or a
-     member decision.
    - `source_held` (a pre-payment notice waiting on its receipt) and
      `transient_failure` wait automatically; `source_held` names its
      `waitingOn` the same way, since a wait that names nothing never reopens;
@@ -103,26 +95,9 @@ recovery when Code Mode is unavailable.
      same order is the import's target Purchase, never a second Purchase; an
      order you confirm is different goes in `distinctFromPurchases`. Without a
      matching order id, an import beside an unreviewed candidate is refused.
-     Preparation also checks the order's receipt identity once you extracted it:
-     `prepare` (and `commit`, for a Purchase created since) refuses
-     `ORDER_IDENTITY_CANDIDATE` naming a Purchase at the same Vendor within three
-     days holding the printed total, on either member's account. When it has
-     the same line amounts and an accepted source, it is this order: `mail_resolve`
-     the Email `linked` (event `confirmation`) to it instead of importing. A
-     partial match or one on the other member's account is a Member hold:
-     `unresolved`, category `identity_ambiguity`, naming the likely duplicate.
-     `known.waitingOn` is what this Email's open Evidence wait named; when it
-     names a Purchase, that Purchase is the import's target. `known.products` contains bounded identity candidates
-     from exact printed link identifiers and matching own-account order history.
-     Compare their recorded facts with the source before reusing one; a candidate
-     or shared identifier never resolves a variant contradiction. `omitted: true`
-     means the list is incomplete; normal preparation still checks candidates.
-     The claim's `importTool` names the writer this Email admits:
-     `import_extracted_order` for complete, attachment-free evidence, otherwise
-     `purchase_import.prepare` (the exception flow).
-     If the claim includes `recovery`, call its tool with its exact retained
-     arguments before extracting again. This recovers an uncertain writer outcome;
-     changed extraction is mechanically blocked until that result is known.
+     For a candidate returned by prepare or commit, compare the accepted source,
+     purchaser and exact line evidence before linking it. Preserve existing
+     member decisions. A similar total and a nearby date cannot prove identity.
 3. Decide what the Email is:
    - **A pre-payment notice** that says it is not a receipt and that a
      receipt follows (a charge summary, payment pending): resolve it
@@ -231,22 +206,12 @@ recovery when Code Mode is unavailable.
      The live call may reuse a recorded model answer. Compare the Email, card
      credit and matched account in each live result with its preview. Stop at
      the first refusal or mismatch.
-     Preserve a member's judgment on an unresolved Email. The issuer's website
-     must match the sender's distinct domain. When several Vendors share
-     that website domain, the printed label must identify exactly one account
-     among them. A label identifies the card through an alias scoped to the
-     issuer's shortcode or a unique card ending in force at that issuer. Copy the
-     entire printed ending, including the fifth digit where shown. A printed
-     network must agree. A scheduled payment counts when the notice names its
-     amount and payment or due date. A minimum due alone or a statement-ready
-     notice cannot establish a payment. The posted card credit and equal,
-     opposite funding debit must be unique and dated on the notice's payment
-     or due date or within three days after. Another notice already linked to
-     the payment prevents the match. Cubby records the notice, transaction and
-     account evidence as agent work with automatic authority. A member can
-     correct the link in the Email report. For a different financial association, use the offered settlement only when its current proof verifies. Preserve member decisions for the Email and checksum. For a missing payment,
-     resolve `unresolved` with category `missing_evidence` and `waitingOn`
-     the bank charge. A conflict between recorded settlements is a Member hold when it offers a settlement action.
+     Verify the issuer, account identity, printed ending, payment date and amount.
+     Require the unique posted credit and matching funding debit. An upcoming
+     debit or a minimum due cannot establish payment. Keep member decisions.
+     Record an Evidence wait naming the missing posting when the payment cannot
+     yet be verified. An actual conflict between accepted settlements belongs to
+     the member.
    - **A forwarded or shared copy, or any Email not addressed by the vendor
      to this mailbox's owner alone**: holding the mailbox never proves who
      bought it. `commit` binds a Vendor Account only on purchaser evidence and
@@ -289,28 +254,11 @@ recovery when Code Mode is unavailable.
    budget. Exhaustion records an unresolved gap through the existing writer.
    Transient retries reuse the same invocation and its receipt.
 
-   Claim the next Email. One Email's failure never ends the batch: resolve it
-   `unresolved` and continue. Stop with `stop_import_run_for_review` and reason
-   `provider_failure` only when the same failure has blocked two Emails in a
-   row; Cubby refuses any other stop for a Mail import. Once every admitted Email is
-   imported, linked, excluded or resolved with a recorded outcome, the Run
-   completes, and each `unresolved` Email becomes its own Work item routed by
-   its category. An open finding, or an Email left without an outcome, instead
-   puts it in review under one `unresolved_targets` finding; resolving the last
-   open finding completes it. An unresolved Email stays `unsettled` with
-   this Run; only new evidence (a verified sender, new accepted order evidence,
-   or changed retained bytes) admits it again, so restating the same gap never
-   helps. If the coordinator itself fails, Cubby retries a provider, gateway or
-   database fault automatically (escalated, at most three attempts); a
-   deterministic failure such as a validation loop is not retried and leaves one
-   finding on the Run.
-   Lifecycle and carrier notices that print at most one order number and whose
-   exact evidence (a Shipment the Email already sourced, a tracking number, or
-   the proven sender's order number) names one Purchase are linked at claim
-   time with their single package recorded, and never reach you. A notice
-   printing several order numbers, conflicting evidence, several packages, an
-   unknown carrier or an unrecognised tracking reference still reach you:
-   extract every package through `shipments.record`.
+   Claim the next Email after recording the outcome. One unreadable original
+   does not end the batch. Use `stop_import_run_for_review` with
+   `provider_failure` only when the same provider failure blocks two
+   consecutive Emails. For a notice with multiple packages record each
+   package before resolving its Email.
 
 Reuse an existing Product before creating one: compare Brand identity, model,
 size, color, bundle contents and other distinguishing attributes. A related

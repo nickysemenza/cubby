@@ -32,7 +32,7 @@ export function MemberSessionPanel({
     read.data?.assignments
       .filter((item) => item.state === "claimed")
       .map((item) => item.record) ?? [];
-  const prompt = `Use the member-session-drain skill for Cubby Run ${code}. Research only its assigned records: ${records.join(", ")}. Call run.member_session_heartbeat before the 30-minute lease expires. Supply this Run to supported evidence writers and call run.member_session_complete for each record after its Agent work is settled. Preserve member decisions.`;
+  const prompt = `Use the record-work skill for Cubby Run ${code}. Research only its assigned records: ${records.join(", ")}. Call run.member_session_heartbeat before the 30-minute lease expires. Supply this Run to supported evidence writers and call run.member_session_complete for each record after its Agent work is settled. Preserve member decisions.`;
   return (
     <div className="flex flex-wrap items-center gap-2">
       {onReset ? (

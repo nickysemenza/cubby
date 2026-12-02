@@ -27,7 +27,7 @@ asked where they do not apply (a grocery asked which plant it grows).
 1. **Cubby acts when it can take the action back with one write and no person
    has said otherwise.** It waits when an action merges or deletes a record,
    books money on a judgment, moves stock, or contradicts a person. When unsure it
-   leaves things as they are without asking. Merges follow the identity proof and decision policy in ADR 0029 section 9.
+   leaves things as they are without asking. Merges follow the identity proof and decision policy in [the reconciliation decision](0029-evidence-facts-and-reconcilers.md#identity-merge-and-delete).
    Statement attach, placement moves and new vocabulary stay manual. A Vendor
    is not new vocabulary: Cubby, the Pi and member sessions create a missing
    Vendor from purchase evidence after researching its identity, never reusing
@@ -65,7 +65,7 @@ asked where they do not apply (a grocery asked which plant it grows).
    prune reviews may propose removals from a person-held array and wait for
    that person's decision. Accepted records keep their values across model,
    prompt and policy revisions. A local input change or selected member Sweep
-   uses current rules and reuses compatible retained Answers (ADR 0029 section 11).
+   uses current rules and reuses compatible retained Answers ([accepted history](0032-accepted-history-stands.md)).
    Page views schedule nothing.
    Edit forms ask live on their unsaved basis.
 7. **Only questions that apply are asked.** An unclassified record is not asked a

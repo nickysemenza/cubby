@@ -197,11 +197,10 @@ Expenses missing their effective spending category enter Research alongside
 unresolved Product identity. Supported financial spending can be booked as an
 Uncategorized aggregate while categorization remains in Work.
 
-Claude/Codex handles adaptive web research, vendor websites and logos, Product
-enrichment, and logged-in retailer investigation in the member's browser.
-These gaps enter the shared Work queue for the member's session to pick up;
-queue membership does not launch a session. Follow [Burn-down](burn-down.md)
-for that workflow. The Vendor Research queue selects missing websites and
+The Pi can research an assigned record from its authorized evidence. A
+Member session can also use the member's signed-in browser for retailer
+investigation. For that workflow, see [Work a selection](burn-down.md).
+The Vendor Research queue selects missing websites and
 logos, including ordinary Vendors created only as Brands before any Purchase.
 Generic / Unbranded is exempt from both checks and does not enter that queue. A supported website
 exception closes that gap without suppressing independent logo research.
@@ -218,7 +217,7 @@ MCP uses `machinery_read.needs_you` for Member holds,
 `machinery_read.read` for the complete record machinery. Stored gap reasons
 carry their reconciler and kind on the same read as their class and age.
 Research also appears in the entity's `research-queue` saved view. Follow
-[`member-session-drain`](../../.agents/skills/member-session-drain/SKILL.md)
+[`record-work`](../../.agents/skills/record-work/SKILL.md)
 for research and supported writes. Missing evidence keeps a named wait. An
 unresolved decision reaches Needs you through the owning action that can
 settle it.

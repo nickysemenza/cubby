@@ -25,7 +25,7 @@ iOS/macOS, HTTP, MCP connections), so change contracts in place:
 - An absorbed (merged-away) code resolves to its survivor on reads; writes
   addressed to it are refused and name the survivor. Web, native and MCP
   resolve through `resolveForRead`/`resolveForWrite` in the shared get path
-  ([ADR 0029](../adr/0029-evidence-facts-and-reconcilers.md) section 9).
+  ([reconciled identity](../adr/0029-evidence-facts-and-reconcilers.md#identity-merge-and-delete)).
 - An Ask stores its frozen envelope (`Ask.input`), keyed by `inputHash`.
   A claimed, never-sent Ask can move its requesters (`AskScope`) to the
   current prompt. Retained calls and Answers keep their original envelopes,
@@ -188,7 +188,7 @@ before calling `entity.merge`. Attach/detach previews stay advisory, and
 mutations re-check transactionally.
 
 Only the kernel's apply step writes a column a registered reconciler owns
-(ADR 0029 section 2): every traced pool refuses any other statement that
+([reconciler ownership](../adr/0029-evidence-facts-and-reconcilers.md#reconciler-ownership)): every traced pool refuses any other statement that
 writes one (`db/owned-columns.ts`), so a writer appends evidence or records a
 decision instead. The refusal covers the reconcilers listed in
 `kernel/modules.ts` and switches on per domain as each module is added. The

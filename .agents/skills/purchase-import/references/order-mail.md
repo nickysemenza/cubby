@@ -36,109 +36,20 @@ missing order, purchaser or settlement facts.
 
 ## Record shipment evidence
 
-Purpose is direction relative to the household: incoming, outgoing or unknown.
-Treat received carrier SMS as incoming, with outgoing evidence taking precedence:
-the member's eBay sales and purchased shipping labels (including Shippo) are
-outgoing. Distinguish eBay sales from purchases using the message's buyer/seller
-role. Correct existing purpose through the generic Shipment update; evidence
-replay preserves the stored member classification.
+Read the full retained original, including tracking links and attachments.
+Record each distinct package and event through `shipments.record`. Supply
+source identity, checksum, printed status and date, carrier evidence and the
+supported direction. Keep distinct packages separate even when one Email
+names them together. Deduplicate repeated mentions within one original.
+Use tracking and Purchase evidence to distinguish a reused number. A carrier
+notice can establish a package while leaving its Purchase unknown; a notice
+without line prices supplies no itemization. Read back the events and links.
 
-Every observation needs a calendar date. Prefer the stated event time; when
-none is stated, use the source notification's calendar date at date-only precision.
-Retain whether the wording is an estimate, notification or completed scan.
-Use the extraction contract's required `timeBasis`; shared timelines label
-notification dates and estimates separately from stated carrier event dates.
-
-For vendor, carrier or Shop package observations, read the complete retained
-Email, then call `shipments.record` with `source: {kind: "email", emailId:
-<the read's EML-code>, checksum: <the read's checksum>}`, the evidence-backed
-`purchaseId` or null, and structured `shipments` from
-[package extraction](extraction.md#package-observations). Keep the source even
-when no Purchase can be established. Use `purchase_import.mail_resolve` separately for Email
-association and disposition: `linked` when a Purchase is established,
-`unresolved` with the concrete gap otherwise. Recording a package neither
-creates an order nor changes money or inventory. A `linked` disposition may
-include `shipments: [{purchaseId, shipments}]` to record package evidence in the
-same transaction; every packet must name one of its linked `purchaseIds`.
-
-A Mail import claim already links a lifecycle Email model-free when exact
-evidence names one Purchase on its owner's account (a Shipment it already
-sourced, a tracking number matching one Shipment, or the proven sender's
-normalized order number), recording its carrier tracking through that same
-`shipments` packet with only a dated notification observation. When the proven
-sender's one order number names no live Purchase and the notice carries one
-recognised tracking number, the claim creates that order's empty Purchase and
-links to it in the same transaction. Richer
-observations you later find in that Email still go through `shipments.record`.
-An Email resolved `unresolved` is `unsettled`; restating the same gap does not
-readmit it, only new evidence does.
-
-Lifecycle Emails can add observations to the same Shipment. Follow the
-extraction contract's nullable `distinctPackageEvidence`: ordinary tracking
-and status evidence must not force a new package. Source-local package keys
-need not match across Emails; established Purchase, carrier and tracking
-identity drive automatic reuse. An ambiguous match requires an explicit verified
-Shipment rather than guessing.
-
-Interactive tracking-page research uses the same `shipments.record` writer with
-`source: {kind: "tracking_page", url, externalKey, capturedAt, content}`. Retain
-the literal captured text and offset capture timestamp, use a stable source
-key, and associate a Purchase only when evidence establishes it. Browser
-research is interactive; package evidence does not schedule future visits.
-
-Exported SMS uses `source: {kind: "sms_export", externalKey, fileName, sender,
-sentAt, capturedAt, content}` with literal message content and a stable
-per-message key independent of filename. Interpret this household's exported SMS
-timestamps in `America/Los_Angeles`, applying the event date's PST/PDT offset.
-Every observation requires a date. Use the stated event date/time when present;
-otherwise use the SMS notification's calendar date, retaining date-only precision.
-Only attach observations to explicit tracking identifiers; nearby messages or
-grouped delivery counts cannot prove package identity. Estimates are not scans,
-and notification dates do not turn forecasts into completed carrier scans. Changed content or
-metadata under the same source key requires review, rather than replacement.
-
-For tracking enrichment, choose an accessible source with useful scan history:
-the carrier's site or a third-party tracker (for example,
-[17TRACK](https://t.17track.net/en)). Switch sources when access is blocked or
-another presentation makes the history easier to inspect. A third-party
-tracker presents carrier observations; matching scans are corroboration, not
-independent events. Retain each capture under its actual URL and source key,
-reuse the verified Shipment, and preserve conflicting observations. Access and
-coverage must be checked in the current session; a fallback is not guaranteed
-to avoid blocking or provide additional facts.
-
-Expand package history and retain supported scans, including carrier possession,
-exceptions and delivery. Keep estimated delivery windows in the captured source;
-they are not delivery events. Resolve "Local Time" from an unambiguous scan
-location using its IANA timezone and the event date's daylight-saving rules.
-Alternatively, use the tracker's explicit timezone selector and retain its
-selected setting with the capture. Leave the timezone unknown only when neither
-establishes it, such as a locationless scan. Read back the retained timeline after
-recording. Report current status, outstanding gaps and whether future checks
-were actually scheduled.
-
-For a mistaken association, use `shipments.associate` to attach or explicitly
-detach the Purchase. Use `shipments.reassign` with the `sourcePackageId` from
-`shipments_read.timeline` to move a source package and its observations to the
-correct Shipment. Merge only proven duplicate packages with `shipments.merge`;
-use the surviving SHIP-code for later writes. A shared master tracking number
-does not make explicitly distinct vendor packages one Shipment.
-
-Correct extracted observation fields with `shipments.edit_observation`: use the
-current Shipment and `observationId` from `shipments_read.timeline`, supply only
-changed fields in `patch`. A supplied
-`time` replaces the complete time object; explicit null clears a nullable field.
-The source event key and capture identity stay immutable. The writer appends a
-reviewed revision, retains the original and all captures, audits the correction,
-and preserves it on source replay. A changed edit against a superseded handle
-requires a fresh timeline read. Inspect the readback's `memberReviewed` flag and
-active timeline rather than recording a corrected scan as another source event.
-
-Existing accepted Emails are not replayed merely because this feature exists.
-Historical replay is separately requested through the existing `purchase_import.email_import`
-selection and retained-original workflow, using the same shipment packets and
-writer. Old accepted extraction booleans remain literal historical evidence;
-replay needs actual package facts from the original.
+The [Shipment contract](../../../../docs/import-evidence-convergence.md#shipments)
+owns carrier resolution, source revisions, package identity, merges and
+timeline publication. A corrected original retains its predecessor's evidence.
+Use the exact observed carrier and tracking reference. Never substitute the
+seller or an inferred delivery day.
 
 ### Audit a shipment backfill
 

@@ -788,7 +788,7 @@ _Avoid_: proposal, Jev suggestion, recommendation
 
 **Cubby-set**:
 A field value Cubby's Automatic rule wrote that no member has kept. Cubby may
-revise it on new evidence, a correction or a model update. A value a member, an
+revise it when evidence or a decision changes, or on a selected Sweep. A value a member, an
 import or an agent wrote is never revised; a member may hand it back with Let
 Cubby decide.
 _Avoid_: auto, automatic value

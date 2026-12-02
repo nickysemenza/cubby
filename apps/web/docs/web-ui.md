@@ -53,7 +53,7 @@ heading for the surface you are changing.
   or glyph with a label; a wait adds its queue position and estimate on the
   display clock. A local value-to-tone map for a state is a bug: map the value
   to a stage and draw it with `StateBadge`.
-- What is happening to a record has one hierarchy (ADR 0029 section 10); each
+- What is happening to a record has one hierarchy ([record machinery](../../../docs/adr/0029-evidence-facts-and-reconcilers.md#hands-off-resolution)); each
   level answers one question and a fact appears only at the highest level whose
   question it answers. A list row says the stage, who acts next and the first
   gap in six words or fewer, with an ETA only when the actor is a queue or

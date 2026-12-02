@@ -1,22 +1,19 @@
 ---
 name: product-enrichment
-description: Burn down Cubby's Research queue - enrich Products with researched identity facts, notes and representative cover images using your own browser. Use for missing product metadata/images, specific Products from purchase import, or source-backed corrections.
+description: Research missing Product identity, identifiers, metadata or a representative image, or correct a Product from source evidence.
 ---
 
 # Enrich Cubby products
 
-Research exact Product identity and representative images, then write them with
-research notes with useful links and excerpts. This is Burn-down (ADR 0010): your Claude or Codex
-session owns the browser, the searching and the judgment; Cubby owns ownership,
-identifier collisions, image integrity and safe writes. Nothing researches
-Products unattended, so an absent session leaves the Research queue as it is.
-Verify what each write persisted before reporting success; a populated field
-alone does not establish verification.
+Research the exact variant and record the evidence supporting each write.
+A Member session can inspect the member's signed-in browser; the Pi can work
+from its leased records and authorized sources. Read back stored results and
+provenance before reporting completion.
 
 ## Worklist and read shape
 
 For a resumed backlog or delegated sweep, load
-[resumption and worker handoffs](references/resumption.md) before assigning work
+[resumption and worker handoffs](../../../docs/agents/operations.md#work-a-cohort) before assigning work
 or mutating queue members.
 
 For member-input triage, `machinery_read.needs_you` pages the kernel's record
