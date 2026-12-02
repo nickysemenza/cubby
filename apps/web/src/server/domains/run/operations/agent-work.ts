@@ -1,4 +1,5 @@
 import { buildActorContext } from "@cubby/schemas/context";
+import { entitySchema } from "@cubby/schemas/entity";
 import type { LedgerPartyId, UserId } from "@cubby/schemas/identifiers";
 import { runStatus } from "@cubby/schemas/run-fields";
 import { workQueueInput, type WorkQueueInput } from "@cubby/schemas/work-queue";
@@ -61,7 +62,7 @@ async function lastCohort(db: Database, scope: ReadScope) {
       id: run.id,
       status: run.status,
       evidenceChanged: sql<boolean>`exists(select 1 from "RunOperation" a join "AuditLog" change on change."entityId"=(a.result->>'entityId')::uuid where a."runId"=${run.id} and a.kind='member_session_assignment' and change."createdAt" > ${run.endedAt})`,
-      progress: sql<boolean>`exists (select 1 from "RunOperation" a where a."runId" = ${run.id} and a.kind='member_session_assignment' and a.state=${runStatus.enum.completed}) or exists (select 1 from ${runFinding} f where f."runId"=${run.id})`,
+      progress: sql<boolean>`exists (select 1 from "RunOperation" a where a."runId" = ${run.id} and a.kind='member_session_assignment' and a.state=${runStatus.enum.completed}) or exists (select 1 from ${runFinding} f where f."runId"=${run.id} and f."entityKind"=${entitySchema.enum.ledgerParty} and f.kind='unresolved_targets')`,
     })
     .from(run)
     .innerJoin(
@@ -217,7 +218,7 @@ async function selectCohort(db: Database, scope: ReadScope) {
       const rows = await group.records(offset);
       for (const row of rows)
         if (!held.has(row.id)) available.set(row.id, row.basis);
-      if (rows.length < 100 || (!held.size && available.size >= 20)) break;
+      if (!held.size && available.size >= 20) break;
     }
     if (!available.size) continue;
     const cohort = [...available].slice(0, 20);

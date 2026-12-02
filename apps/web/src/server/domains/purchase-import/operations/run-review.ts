@@ -692,7 +692,7 @@ async function stopRunForReviewOnce(
   )
     throw new Error(`Import run is fenced in status ${scope.public.status}`);
   const cohort =
-    scope.public.purpose === "agent_work"
+    scope.public.purpose === "agent_work" && kind !== "other"
       ? await readOperation(getDb(db), { runId, operationId: "cohort" })
       : null;
   const fingerprint =

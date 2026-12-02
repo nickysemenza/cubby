@@ -7,7 +7,7 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
-import { run, runOperation } from "~/server/db/schema";
+import { run, runOperation, runStep } from "~/server/db/schema";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import {
   completeOperation,
@@ -284,8 +284,13 @@ export async function completeMemberSessionAssignment(
       const [finished] = await q
         .select({ id: run.id })
         .from(run)
+        .innerJoin(runStep, eq(runStep.runId, run.id))
         .where(
           and(
+            eq(runStep.key, "reconcile_records"),
+            eq(runStep.state, "done"),
+            eq(runStep.failed, 0),
+            gt(runStep.done, 0),
             eq(run.parentRunId, actor.runId),
             eq(run.purpose, "sweep"),
             eq(run.status, "completed"),

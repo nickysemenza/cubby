@@ -187,11 +187,22 @@ export async function executePurchaseAgentMutation<T>(input: {
                 .min(1),
             })
             .safeParse(result).success;
-        const target = decision
-          ? z.object({ id: z.string() }).parse(input.args).id
-          : imported
-            ? z.object({ runId: z.string() }).parse(input.args).runId
-            : null;
+        const settlement =
+          (input.toolName === "finance.converge" &&
+            z.object({ status: z.literal("applied") }).safeParse(result)
+              .success) ||
+          (input.toolName === "finance.allocate_settlement" &&
+            z
+              .object({ allocations: z.array(z.unknown()).length(1) })
+              .safeParse(result).success);
+        const target = settlement
+          ? z.object({ transactionId: z.string() }).parse(input.args)
+              .transactionId
+          : decision
+            ? z.object({ id: z.string() }).parse(input.args).id
+            : imported
+              ? z.object({ runId: z.string() }).parse(input.args).runId
+              : null;
         if (target) {
           const record = await (
             await import("~/server/kernel/api")

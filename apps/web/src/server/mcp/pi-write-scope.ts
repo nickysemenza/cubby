@@ -58,7 +58,10 @@ import { previewMergeProducts } from "~/server/domains/product/repo/merge";
 import { lookupProductIdentifierSources } from "~/server/domains/product/repo/product-identifier-source";
 import { loadProductIdentifierClaims } from "~/server/domains/product/repo/product-identity-claims";
 import { normalizeOrderKey } from "~/server/domains/purchase-import/policy/order-identity";
-import { provenEmailSettlement } from "~/server/domains/purchase-import/repo/settlement-proof";
+import {
+  provenEmailSettlement,
+  provenPurchasePosting,
+} from "~/server/domains/purchase-import/repo/settlement-proof";
 import { lineIdentifierRequests } from "~/server/domains/purchase-import/repo/writer-decisions";
 import { findActivePurchaseAgentGrant } from "~/server/domains/run/repo/agent-auth";
 import { preparedImportWaitingSql } from "~/server/domains/run/repo/run-execution";
@@ -184,6 +187,26 @@ export async function assertPiWriteScope(
     .limit(1);
   async function unchanged(records: string[]) {
     if (!latest?.completedAt || !records.length) throw notAssigned();
+    if (owner?.purpose === "agent_work") {
+      const [other] = await q
+        .select({ id: runOperation.id })
+        .from(runOperation)
+        .innerJoin(run, eq(run.id, runOperation.runId))
+        .where(
+          and(
+            sql`${run.id} <> ${id}`,
+            eq(run.status, "running"),
+            isNull(run.retiredAt),
+            isNull(run.deletedAt),
+            eq(runOperation.kind, "member_session_assignment"),
+            eq(runOperation.state, "started"),
+            sql`${runOperation.updatedAt} + interval '30 minutes' > clock_timestamp()`,
+            inArray(sql<string>`${runOperation.result}->>'entityId'`, records),
+          ),
+        )
+        .limit(1);
+      requireAssigned(!other);
+    }
     const [outside] = await q
       .select({ id: auditLog.id })
       .from(auditLog)
@@ -468,6 +491,65 @@ async function checkCohortScope(
         (action === "run.member_session_heartbeat" ||
           selected.has(String(args.record))),
     );
+    return;
+  }
+  if (
+    action === "finance.converge" ||
+    action === "finance.allocate_settlement"
+  ) {
+    const { transactionId } = z
+      .object({ transactionId: z.string() })
+      .parse(args);
+    await assigned([{ entity: "financialTransaction", id: transactionId }]);
+    const posting = await resolveOrThrow(
+      db,
+      "financialTransaction",
+      transactionId,
+    );
+    let destination: string | null = null;
+    if (action === "finance.converge") {
+      requireProof(!args.advice);
+      const { emailId } = z.object({ emailId: z.string() }).parse(args);
+      const source = await resolveOrThrow(db, "email", emailId);
+      const proven = await provenEmailSettlement(db, source, posting);
+      destination = proven?.purchaseId ?? null;
+      await unchanged([source]);
+    } else {
+      const input = financialSettlementAllocationInput.parse(args);
+      const [allocation] = input.allocations;
+      requireProof(
+        !input.acknowledgeConflicts &&
+          !input.priorAllocations.length &&
+          input.allocations.length === 1,
+      );
+      if (!allocation || allocation.confirmsMerchant) throw noProof();
+      const purchaseId = await resolveOrThrow(
+        db,
+        "purchase",
+        allocation.purchaseId,
+      );
+      const [row] = await q
+        .select({ amount: financialTransaction.amount })
+        .from(financialTransaction)
+        .where(eq(financialTransaction.id, posting));
+      if (
+        row?.amount === BigInt(Math.round(allocation.amount * 100)) &&
+        (await provenPurchasePosting(db, purchaseId, posting))
+      )
+        destination = allocation.purchaseId;
+    }
+    if (!destination)
+      throw new PiCohortEvidenceWait(
+        "Waiting for a unique posted payment and accepted order. New bank or order evidence reopens settlement.",
+      );
+    const purchaseId = await resolveOrThrow(db, "purchase", destination);
+    const lines = await q
+      .select({ id: expense.id })
+      .from(expense)
+      .where(
+        and(eq(expense.purchaseId, purchaseId), isNull(expense.deletedAt)),
+      );
+    await unchanged([posting, purchaseId, ...lines.map((row) => row.id)]);
     return;
   }
   if (action === "run.sweep") {
